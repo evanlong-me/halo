@@ -29,31 +29,75 @@ function statusMeta(status: PermissionItem["status"]): {
 
 export function PermissionsView(props: PermissionsViewProps) {
   const busy = signal(false);
+  const autoGuide = signal(false);
+  const lastGuidedId = signal<string | null>(null);
   const identity = signal<RuntimeIdentity | null>(null);
   const feedback = signal<{ ok: boolean; text: string } | null>(null);
 
   void Native.runtimeIdentity().then((id) => identity.set(id)).catch(() => undefined);
 
+  const advanceAutoGuideIfNeeded = async () => {
+    if (!autoGuide() || busy()) return;
+    const core = props.permissions().filter((p) => p.category === "core");
+    const pending = core.find((p) => p.status !== "granted");
+    if (!pending) {
+      autoGuide.set(false);
+      lastGuidedId.set(null);
+      feedback.set({ ok: true, text: `全部核心权限已就绪（${core.length}/${core.length}）` });
+      return;
+    }
+    if (pending.id !== lastGuidedId()) {
+      lastGuidedId.set(pending.id);
+      const granted = core.filter((p) => p.status === "granted").length;
+      if (pending.id === "full_disk_access") {
+        const path = identity()?.bundlePath ?? identity()?.executable ?? "";
+        if (path) {
+          void Native.clipboardWrite(path).catch(() => undefined);
+        }
+      }
+      feedback.set({
+        ok: true,
+        text: `已自动跳至「${pending.name}」（${granted}/${core.length}）`,
+      });
+      await Native.requestPermission(pending.id).catch(() => undefined);
+    }
+  };
+
   const timer = setInterval(() => {
-    void props.onRefresh();
-  }, 2000);
+    void props.onRefresh().then(() => advanceAutoGuideIfNeeded());
+  }, 1500);
   cleanup(() => clearInterval(timer));
 
   const requestAllCore = async () => {
+    if (autoGuide()) {
+      autoGuide.set(false);
+      lastGuidedId.set(null);
+      feedback.set({ ok: true, text: "已暂停自动连续引导" });
+      return;
+    }
     busy.set(true);
-    feedback.set({ ok: true, text: "正在触发系统授权…" });
+    feedback.set({ ok: true, text: "正在自动导入 Halo 至各权限列表…" });
     try {
       const list = await Native.requestAllCorePermissions();
       await props.onRefresh();
       const core = list.filter((p) => p.category === "core");
       const granted = core.filter((p) => p.status === "granted").length;
       const pending = core.find((p) => p.status !== "granted");
-      feedback.set({
-        ok: true,
-        text: pending
-          ? `已打开「${pending.name}」（${granted}/${core.length}）`
-          : `核心权限已就绪（${granted}/${core.length}）`,
-      });
+      if (pending) {
+        autoGuide.set(true);
+        lastGuidedId.set(pending.id);
+        feedback.set({
+          ok: true,
+          text: `已导入并打开「${pending.name}」，开启后自动跳下一项（${granted}/${core.length}）`,
+        });
+      } else {
+        autoGuide.set(false);
+        lastGuidedId.set(null);
+        feedback.set({
+          ok: true,
+          text: `核心权限已全部就绪（${granted}/${core.length}）`,
+        });
+      }
     } catch (err) {
       feedback.set({
         ok: false,
@@ -457,14 +501,25 @@ export function PermissionsView(props: PermissionsViewProps) {
             paddingVertical: 5,
             borderRadius: THEME.radiusRow,
             borderCurve: "continuous",
-            backgroundColor: THEME.ctaBg,
+            backgroundColor: autoGuide() ? THEME.bgPillActive : THEME.ctaBg,
             opacity: busy() ? 0.6 : 1,
             ...TRANSITION_FAST,
           }}
-          hoverStyle={{ backgroundColor: THEME.ctaBgHover }}
+          hoverStyle={{ backgroundColor: autoGuide() ? THEME.bgRowHover : THEME.ctaBgHover }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "600", color: THEME.ctaText }}>
-            {busy() ? "请求中…" : "一键拉满核心权限"}
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 11.5,
+              fontWeight: "600",
+              color: autoGuide() ? THEME.textPrimary : THEME.ctaText,
+            }}
+          >
+            {busy()
+              ? "导入中…"
+              : autoGuide()
+                ? "连续引导中 · 停止"
+                : "一键拉满核心权限"}
           </Text>
         </Button>
       </View>

@@ -335,26 +335,40 @@ pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
 pub fn request_all_core_permissions() -> Result<Vec<PermissionItem>, String> {
     #[cfg(target_os = "macos")]
     {
+        // Trigger macOS official permission registration APIs so Halo is automatically
+        // imported into Accessibility, Screen Recording, Input Monitoring, and Automation lists
+        // (eliminating manual "+" file picking in System Settings).
         if !ffi::is_accessibility_trusted() {
             let _ = ffi::request_accessibility_prompt();
+            std::thread::sleep(Duration::from_millis(120));
         }
         if !ffi::preflight_screen_capture() {
             let _ = ffi::request_screen_capture();
+            std::thread::sleep(Duration::from_millis(120));
         }
         if !ffi::preflight_input_monitoring() {
             let _ = ffi::request_input_monitoring();
+            std::thread::sleep(Duration::from_millis(120));
         }
         std::thread::spawn(|| {
             let _ = check_automation_system_events();
         });
 
         let refreshed = check_all_permissions();
-        let target_url = refreshed
+        if let Some(pending) = refreshed
             .iter()
             .find(|p| p.category == "core" && p.status != "granted")
-            .map(|p| p.settings_url.as_str())
-            .unwrap_or("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility");
-        open_system_settings(target_url)?;
+        {
+            // For Full Disk Access (which macOS does not auto-import via API),
+            // put Halo.app's path on the clipboard so Cmd+Shift+G works immediately.
+            if pending.id == "full_disk_access" {
+                let id = runtime_identity();
+                if let Some(path) = id.bundle_path.or(Some(id.executable)) {
+                    let _ = crate::mac_tools::clipboard_write(&path);
+                }
+            }
+            open_system_settings(&pending.settings_url)?;
+        }
         return Ok(refreshed);
     }
     #[cfg(not(target_os = "macos"))]

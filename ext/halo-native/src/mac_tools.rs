@@ -334,46 +334,54 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             "click" => {
                 let lbl = p.label.as_deref().unwrap_or("点击中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(145));
+                std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 if !ffi::ax_press_at(lx, ly) {
                     ffi::mouse_click(lx, ly, false, 1);
                 }
+                std::thread::sleep(Duration::from_millis(120));
             }
             "double_click" => {
                 let lbl = p.label.as_deref().unwrap_or("双击中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(145));
+                std::thread::sleep(Duration::from_millis(240));
+                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(85));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 ffi::mouse_click(lx, ly, false, 2);
+                std::thread::sleep(Duration::from_millis(120));
             }
             "triple_click" => {
                 let lbl = p.label.as_deref().unwrap_or("三击中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(145));
+                std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 ffi::mouse_click(lx, ly, false, 3);
+                std::thread::sleep(Duration::from_millis(120));
             }
             "right_click" => {
                 let lbl = p.label.as_deref().unwrap_or("右键中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(145));
+                std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 ffi::mouse_click(lx, ly, true, 1);
+                std::thread::sleep(Duration::from_millis(120));
             }
             "drag" => {
                 let (lx2, ly2) =
                     scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
                 let lbl = p.label.as_deref().unwrap_or("拖拽中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(Duration::from_millis(220));
+                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 let _ = cursor_daemon::send("move", Some(lx2), Some(ly2), Some(lbl));
                 ffi::mouse_drag(lx, ly, lx2, ly2);
+                std::thread::sleep(Duration::from_millis(120));
             }
             "scroll" => {
                 let lbl = p.label.as_deref().unwrap_or("滚动中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(110));
+                std::thread::sleep(Duration::from_millis(200));
                 ffi::mouse_scroll(lx, ly, p.dx.unwrap_or(0), p.dy.unwrap_or(-240));
             }
             other => return Err(format!("Unknown mouse action: {other}")),
