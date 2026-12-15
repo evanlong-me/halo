@@ -166,6 +166,7 @@ export interface HaloSettings {
   mode: AgentMode;
   maxSteps: number;
   mouseTakeoverGuard: boolean;
+  voiceAutoSpeak: boolean;
 }
 
 const STORAGE_KEY = "halo.settings.v1";
@@ -198,6 +199,7 @@ function buildDefaultSettings(): HaloSettings {
     mode: "control",
     maxSteps: 20,
     mouseTakeoverGuard: true,
+    voiceAutoSpeak: true,
   };
 }
 
@@ -247,6 +249,10 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.mouseTakeoverGuard === "boolean"
             ? parsed.mouseTakeoverGuard
             : defaults.mouseTakeoverGuard,
+        voiceAutoSpeak:
+          typeof parsed.voiceAutoSpeak === "boolean"
+            ? parsed.voiceAutoSpeak
+            : defaults.voiceAutoSpeak,
       });
     }
   } catch (err) {

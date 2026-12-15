@@ -23,6 +23,9 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   const app = await open("./App.tsx");
   await app.press("设置");
   expect(app.texts()).toContain("模型与 BYOK 设置");
+  expect(app.texts()).toContain("本地语音模型（中英混合）");
+  expect(app.texts()).toContain("Qwen3-ASR 0.6B");
+  expect(app.texts()).toContain("Paradee-zh");
   expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");

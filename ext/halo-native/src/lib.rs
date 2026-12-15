@@ -4,6 +4,7 @@ mod cursor_daemon;
 mod ffi;
 mod mac_tools;
 mod permissions;
+mod voice;
 
 use nsh_core::prelude::*;
 use serde::Deserialize;
@@ -208,6 +209,41 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             cursor_daemon::handle_payload(args)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "voice_status" => to_json(&voice::get_status()),
+        "voice_download" => {
+            let args: voice::VoiceModelArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::start_download(&args.model)?)
+        }
+        "voice_cancel_download" => {
+            let args: voice::VoiceModelArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::cancel_download(&args.model)?)
+        }
+        "voice_delete_model" => {
+            let args: voice::VoiceModelArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::delete_model(&args.model)?)
+        }
+        "voice_record_start" => {
+            voice::record_start()?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_record_cancel" => {
+            voice::record_cancel()?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_record_stop" => to_json(&voice::record_stop_and_transcribe()?),
+        "voice_speak" => {
+            let args: voice::VoiceSpeakArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            voice::speak(&args.text, args.speed.unwrap_or(1.05))?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_stop_speak" => {
+            voice::stop_speaking();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "clipboard_read" => {
             let text = mac_tools::clipboard_read()?;
             to_json(&serde_json::json!({ "text": text }))
@@ -290,5 +326,23 @@ mod tests {
         assert!(ok.contains("true"));
         let hide = dispatch("virtual_cursor", r#"{"cmd":"hide"}"#).unwrap();
         assert!(hide.contains("true"));
+    }
+
+    #[test]
+    fn voice_status_reports_both_models_without_auto_download() {
+        let raw = dispatch("voice_status", "{}").unwrap();
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val["asr"]["name"], "Qwen3-ASR 0.6B");
+        assert_eq!(val["tts"]["name"], "Paradee-zh");
+        assert_ne!(val["asr"]["status"], "downloading");
+        assert_ne!(val["tts"]["status"], "downloading");
+    }
+
+    #[test]
+    fn clean_text_for_speech_strips_markdown() {
+        let cleaned = voice::clean_text_for_speech("### 完成\n- **PR** 已 `review`\n```bash\necho hi\n```");
+        assert!(cleaned.contains("完成"));
+        assert!(cleaned.contains("PR 已 review"));
+        assert!(!cleaned.contains("echo hi"));
     }
 }

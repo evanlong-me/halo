@@ -1,12 +1,27 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import downloadIcon from "../../assets/icons/download.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import keyIcon from "../../assets/icons/key.svg";
 import layersIcon from "../../assets/icons/layers.svg";
 import linkIcon from "../../assets/icons/link.svg";
+import micIcon from "../../assets/icons/mic.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
+import trashIcon from "../../assets/icons/trash.svg";
+import volumeIcon from "../../assets/icons/volume.svg";
+import {
+  cancelVoiceDownload,
+  deleteVoiceModel,
+  downloadVoiceModel,
+  formatBytes,
+  isTtsReady,
+  refreshVoiceStatus,
+  speakTextIfReady,
+  voiceNotice,
+  voiceStatus,
+} from "../agent/voice";
 import { testConnection } from "../llm/client";
 import {
   getActiveProvider,
@@ -18,16 +33,19 @@ import {
   updateActiveCredentials,
   type ProviderPreset,
 } from "../llm/providers";
-import { SectionTitle, StatusDot, SvgIcon } from "./primitives";
+import { HairlineProgress, SectionTitle, StatusDot, SvgIcon } from "./primitives";
 import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
 
 export interface SettingsViewProps {
+  focusSection?: () => "model" | "voice";
   onBack: () => void;
 }
 
 export function SettingsView(props: SettingsViewProps) {
   const testing = signal(false);
   const testResult = signal<{ ok: boolean; text: string } | null>(null);
+
+  void refreshVoiceStatus();
 
   const overseas = () => PROVIDERS.filter((p) => p.region === "overseas");
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
@@ -145,6 +163,12 @@ export function SettingsView(props: SettingsViewProps) {
 
       {/* Containerless full-bleed inspector body */}
       <Scroll style={{ flex: 1 }}>
+        <View
+          style={{
+            flexDirection: props.focusSection?.() === "voice" ? "column-reverse" : "column",
+          }}
+        >
+        <View>
         {/* Provider selectors */}
         <View
           style={{
@@ -386,6 +410,371 @@ export function SettingsView(props: SettingsViewProps) {
             </Button>
           </View>
         </View>
+        </View>
+
+        {/* Local bilingual voice models (on-demand download, never auto-downloaded) */}
+        <View style={{ borderBottomWidth: 1, borderColor: THEME.divider }}>
+          <SectionTitle text="本地语音模型（中英混合）" right="默认不自动下载" />
+
+          {/* Qwen3-ASR 0.6B (STT) */}
+          <View
+            style={{
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              gap: 6,
+              borderTopWidth: 1,
+              borderBottomWidth: 1,
+              borderColor: THEME.dividerSoft,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+              }}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                  <SvgIcon src={micIcon} size={12} color={THEME.textMuted} />
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 12,
+                      fontWeight: "500",
+                      color: THEME.textPrimary,
+                    }}
+                  >
+                    Qwen3-ASR 0.6B
+                  </Text>
+                  <StatusDot
+                    color={
+                      voiceStatus().asr.status === "ready"
+                        ? THEME.emerald
+                        : voiceStatus().asr.status === "downloading"
+                          ? THEME.textPrimary
+                          : voiceStatus().asr.status === "error"
+                            ? THEME.rose
+                            : THEME.textMuted
+                    }
+                    size={4.5}
+                    pulse={voiceStatus().asr.status === "downloading"}
+                  />
+                </View>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+                  {voiceStatus().asr.status === "downloading"
+                    ? `下载中 ${Math.round(voiceStatus().asr.progress * 100)}% · ${formatBytes(voiceStatus().asr.downloadedBytes)} / ${formatBytes(voiceStatus().asr.totalBytes)}`
+                    : voiceStatus().asr.status === "ready"
+                      ? `语音听写已就绪 · ${formatBytes(voiceStatus().asr.downloadedBytes)}`
+                      : voiceStatus().asr.status === "error"
+                        ? voiceStatus().asr.error || "下载失败，请重试"
+                        : `语音听写（听）· 约 ${formatBytes(voiceStatus().asr.totalBytes)}，下载后可用`}
+                </Text>
+              </View>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <If
+                  when={
+                    voiceStatus().asr.status === "not_downloaded" ||
+                    voiceStatus().asr.status === "error"
+                  }
+                >
+                  <Button
+                    onPress={() => void downloadVoiceModel("asr")}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: THEME.bgPillSubtle,
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                  >
+                    <SvgIcon src={downloadIcon} size={11} color={THEME.textPrimary} />
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11,
+                        fontWeight: "500",
+                        color: THEME.textPrimary,
+                      }}
+                    >
+                      下载
+                    </Text>
+                  </Button>
+                </If>
+                <If when={voiceStatus().asr.status === "downloading"}>
+                  <Button
+                    onPress={() => void cancelVoiceDownload("asr")}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: THEME.roseBg,
+                      ...TRANSITION_FAST,
+                    }}
+                  >
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.rose }}>取消</Text>
+                  </Button>
+                </If>
+                <If when={voiceStatus().asr.status === "ready"}>
+                  <Button
+                    onPress={() => void deleteVoiceModel("asr")}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: THEME.roseBg }}
+                  >
+                    <SvgIcon src={trashIcon} size={11} color={THEME.textMuted} />
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>删除</Text>
+                  </Button>
+                </If>
+              </View>
+            </View>
+
+            <If when={voiceStatus().asr.status === "downloading"}>
+              <HairlineProgress
+                total={100}
+                filled={Math.max(2, Math.round(voiceStatus().asr.progress * 100))}
+                color={THEME.textPrimary}
+              />
+            </If>
+          </View>
+
+          {/* Paradee-zh (TTS) */}
+          <View
+            style={{
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              gap: 6,
+              borderBottomWidth: 1,
+              borderColor: THEME.dividerSoft,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+              }}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                  <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 12,
+                      fontWeight: "500",
+                      color: THEME.textPrimary,
+                    }}
+                  >
+                    Paradee-zh
+                  </Text>
+                  <StatusDot
+                    color={
+                      voiceStatus().tts.status === "ready"
+                        ? THEME.emerald
+                        : voiceStatus().tts.status === "downloading"
+                          ? THEME.textPrimary
+                          : voiceStatus().tts.status === "error"
+                            ? THEME.rose
+                            : THEME.textMuted
+                    }
+                    size={4.5}
+                    pulse={voiceStatus().tts.status === "downloading"}
+                  />
+                </View>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+                  {voiceStatus().tts.status === "downloading"
+                    ? `下载中 ${Math.round(voiceStatus().tts.progress * 100)}% · ${formatBytes(voiceStatus().tts.downloadedBytes)} / ${formatBytes(voiceStatus().tts.totalBytes)}`
+                    : voiceStatus().tts.status === "ready"
+                      ? `双语朗读已就绪 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
+                      : voiceStatus().tts.status === "error"
+                        ? voiceStatus().tts.error || "下载失败，请重试"
+                        : `双语朗读（说）· 约 ${formatBytes(voiceStatus().tts.totalBytes)}，下载后可用`}
+                </Text>
+              </View>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <If
+                  when={
+                    voiceStatus().tts.status === "not_downloaded" ||
+                    voiceStatus().tts.status === "error"
+                  }
+                >
+                  <Button
+                    onPress={() => void downloadVoiceModel("tts")}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: THEME.bgPillSubtle,
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                  >
+                    <SvgIcon src={downloadIcon} size={11} color={THEME.textPrimary} />
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11,
+                        fontWeight: "500",
+                        color: THEME.textPrimary,
+                      }}
+                    >
+                      下载
+                    </Text>
+                  </Button>
+                </If>
+                <If when={voiceStatus().tts.status === "downloading"}>
+                  <Button
+                    onPress={() => void cancelVoiceDownload("tts")}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: THEME.roseBg,
+                      ...TRANSITION_FAST,
+                    }}
+                  >
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.rose }}>取消</Text>
+                  </Button>
+                </If>
+                <If when={voiceStatus().tts.status === "ready"}>
+                  <Button
+                    onPress={() =>
+                      void speakTextIfReady("你好，我是 Halo，中英混合对话 ready。", true)
+                    }
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: THEME.bgPillSubtle,
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                  >
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textPrimary }}>
+                      试听
+                    </Text>
+                  </Button>
+                  <Button
+                    onPress={() => void deleteVoiceModel("tts")}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: THEME.roseBg }}
+                  >
+                    <SvgIcon src={trashIcon} size={11} color={THEME.textMuted} />
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>删除</Text>
+                  </Button>
+                </If>
+              </View>
+            </View>
+
+            <If when={voiceStatus().tts.status === "downloading"}>
+              <HairlineProgress
+                total={100}
+                filled={Math.max(2, Math.round(voiceStatus().tts.progress * 100))}
+                color={THEME.textPrimary}
+              />
+            </If>
+          </View>
+
+          {/* Auto-speak reply toggle (gated on Paradee-zh being downloaded) */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 16,
+              paddingVertical: 9,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                自动语音回复
+              </Text>
+            </View>
+            <Button
+              disabled={!isTtsReady()}
+              onPress={() =>
+                void saveSettings({
+                  ...settings(),
+                  voiceAutoSpeak: !settings().voiceAutoSpeak,
+                })
+              }
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+                backgroundColor: "transparent",
+                opacity: isTtsReady() ? 1 : 0.6,
+                ...TRANSITION_FAST,
+              }}
+              hoverStyle={{ backgroundColor: isTtsReady() ? THEME.bgRowHover : "transparent" }}
+            >
+              <StatusDot
+                color={
+                  isTtsReady() && settings().voiceAutoSpeak ? THEME.emerald : THEME.textMuted
+                }
+                size={5}
+              />
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 11.5,
+                  color:
+                    isTtsReady() && settings().voiceAutoSpeak
+                      ? THEME.textPrimary
+                      : THEME.textMuted,
+                }}
+              >
+                {!isTtsReady()
+                  ? "需先下载 Paradee-zh"
+                  : settings().voiceAutoSpeak
+                    ? "已开启"
+                    : "已关闭"}
+              </Text>
+            </Button>
+          </View>
+        </View>
+        </View>
 
         {/* Agent behavior inline rows */}
         <View>
@@ -492,10 +881,14 @@ export function SettingsView(props: SettingsViewProps) {
               ? testResult()?.ok
                 ? THEME.emerald
                 : THEME.rose
-              : THEME.textMuted,
+              : voiceNotice()
+                ? voiceNotice()?.ok
+                  ? THEME.emerald
+                  : THEME.amber
+                : THEME.textMuted,
           }}
         >
-          {testResult()?.text ?? "自动保存"}
+          {testResult()?.text ?? voiceNotice()?.text ?? "自动保存"}
         </Text>
 
         <Button

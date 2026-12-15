@@ -18,6 +18,7 @@ import {
   type TimelineItem,
 } from "./sessions";
 import { getToolsForMode } from "./tools";
+import { speakTextIfReady, stopVoiceAll } from "./voice";
 
 export type { TimelineItem } from "./sessions";
 export type AgentStatus = "idle" | "running" | "paused" | "error";
@@ -439,6 +440,7 @@ async function runLoop(sessionId: string): Promise<void> {
   agentStatus.set("running");
   let lastFailedSig = "";
   let repeatFailCount = 0;
+  let handoffToSpeech = false;
 
   try {
     // Unlimited step loop — protected by rolling semantic context compaction & Esc/Stop
@@ -551,6 +553,9 @@ async function runLoop(sessionId: string): Promise<void> {
       if (response.toolCalls.length === 0) {
         agentStatus.set("idle");
         agentStatusText.set("已完成");
+        if (response.text.trim()) {
+          handoffToSpeech = await speakTextIfReady(response.text.trim());
+        }
         return;
       }
 
@@ -643,7 +648,9 @@ async function runLoop(sessionId: string): Promise<void> {
   } finally {
     currentAbort = null;
     runningSessionId = null;
-    hideVirtualCursor();
+    if (!handoffToSpeech) {
+      hideVirtualCursor();
+    }
   }
 }
 
@@ -738,6 +745,7 @@ export function stopTask(): void {
     currentAbort = null;
   }
   runningSessionId = null;
+  stopVoiceAll();
   hideVirtualCursor();
   annotations.set([]);
   agentStatus.set("idle");

@@ -5,9 +5,12 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
 
-        println!("cargo:rerun-if-changed=helper/halo_cursor.m");
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
-        let out_bin = std::path::Path::new(&out_dir).join("halo-cursor");
+        let out_path = std::path::Path::new(&out_dir);
+
+        // 1. Independent virtual cursor daemon (AppKit + CoreGraphics + QuartzCore)
+        println!("cargo:rerun-if-changed=helper/halo_cursor.m");
+        let cursor_bin = out_path.join("halo-cursor");
         let status = std::process::Command::new("/usr/bin/clang")
             .args([
                 "-fobjc-arc",
@@ -21,9 +24,68 @@ fn main() {
                 "helper/halo_cursor.m",
                 "-o",
             ])
-            .arg(&out_bin)
+            .arg(&cursor_bin)
             .status()
             .expect("Failed to invoke clang to compile halo-cursor helper");
         assert!(status.success(), "clang failed compiling helper/halo_cursor.m");
+
+        // 2. Native macOS AVFoundation 16kHz PCM16 microphone recorder
+        println!("cargo:rerun-if-changed=helper/halo_mic.m");
+        let mic_bin = out_path.join("halo-mic");
+        let status = std::process::Command::new("/usr/bin/clang")
+            .args([
+                "-fobjc-arc",
+                "-O2",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "AVFoundation",
+                "helper/halo_mic.m",
+                "-o",
+            ])
+            .arg(&mic_bin)
+            .status()
+            .expect("Failed to invoke clang to compile halo-mic helper");
+        assert!(status.success(), "clang failed compiling helper/halo_mic.m");
+
+        // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
+        let qwen_dir = std::path::Path::new("vendor/qwen-asr");
+        let qwen_srcs = [
+            "main.c",
+            "qwen_asr.c",
+            "qwen_asr_kernels.c",
+            "qwen_asr_kernels_generic.c",
+            "qwen_asr_kernels_neon.c",
+            "qwen_asr_kernels_avx.c",
+            "qwen_asr_audio.c",
+            "qwen_asr_encoder.c",
+            "qwen_asr_decoder.c",
+            "qwen_asr_tokenizer.c",
+            "qwen_asr_safetensors.c",
+        ];
+        for src in &qwen_srcs {
+            println!("cargo:rerun-if-changed=vendor/qwen-asr/{src}");
+        }
+        let qwen_bin = out_path.join("halo-qwen-asr");
+        let mut cmd = std::process::Command::new("/usr/bin/clang");
+        cmd.args([
+            "-O3",
+            "-ffast-math",
+            "-DUSE_BLAS",
+            "-DACCELERATE_NEW_LAPACK",
+            "-Wno-unused-function",
+            "-Wno-unused-parameter",
+            "-Wno-deprecated-declarations",
+        ]);
+        cmd.arg("-I").arg(qwen_dir);
+        for src in &qwen_srcs {
+            cmd.arg(qwen_dir.join(src));
+        }
+        cmd.args(["-lm", "-lpthread", "-framework", "Accelerate", "-o"])
+            .arg(&qwen_bin);
+        let status = cmd
+            .status()
+            .expect("Failed to invoke clang to compile halo-qwen-asr");
+        assert!(status.success(), "clang failed compiling vendor/qwen-asr");
     }
 }

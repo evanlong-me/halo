@@ -218,10 +218,21 @@ typedef struct {
     CGPathRelease(ptrPath);
 
     // 3. Containerless floating status text right beside the virtual pointer (ZERO box/background!)
+    // If label ends with "…" or "...", animate the ellipsis smoothly as a minimalist loading indicator
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {
         NSFont *font = [NSFont fontWithName:@"Maple Mono NF CN" size:12.0];
         if (!font) {
             font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+        }
+
+        BOOL hasEllipsis = NO;
+        NSString *baseText = self.statusLabel;
+        if ([baseText hasSuffix:@"…"]) {
+            hasEllipsis = YES;
+            baseText = [baseText substringToIndex:baseText.length - 1];
+        } else if ([baseText hasSuffix:@"..."]) {
+            hasEllipsis = YES;
+            baseText = [baseText substringToIndex:baseText.length - 3];
         }
 
         CGFloat la = self.labelAlpha;
@@ -249,14 +260,47 @@ typedef struct {
 
         // Subtle horizontal glide-in with popScale
         CGFloat textSlideX = (1.0 - fmin(1.0, self.popScale)) * -6.0;
-        NSRect textRect = NSMakeRect(
-            kHotspotX + 24.0 + textSlideX,
-            kHotspotY + 4.0 + self.popOffsetY * 0.5,
-            kWindowWidth - kHotspotX - 30.0,
-            24.0
-        );
-        [self.statusLabel drawInRect:textRect withAttributes:shadowAttrs];
-        [self.statusLabel drawInRect:textRect withAttributes:attrs];
+        CGFloat textX = kHotspotX + 24.0 + textSlideX;
+        CGFloat textY = kHotspotY + 4.0 + self.popOffsetY * 0.5;
+        NSRect textRect = NSMakeRect(textX, textY, kWindowWidth - kHotspotX - 54.0, 24.0);
+        [baseText drawInRect:textRect withAttributes:shadowAttrs];
+        [baseText drawInRect:textRect withAttributes:attrs];
+
+        if (hasEllipsis) {
+            NSSize baseSz = [baseText sizeWithAttributes:attrs];
+            CGFloat dotStartX = textX + baseSz.width + 2.0;
+            // Minimalist sequential 3-dot wave (smooth fade-in, calm ~1.15s rhythm)
+            CGFloat phase = (CGFloat)fmod(now * 2.8, 3.6);
+            for (int d = 0; d < 3; d++) {
+                CGFloat dist = phase - (CGFloat)d;
+                CGFloat dotOp;
+                if (dist < 0.0) {
+                    dotOp = 0.14;
+                } else if (dist < 0.45) {
+                    CGFloat u = dist / 0.45;
+                    dotOp = 0.14 + 0.84 * (u * u * (3.0 - 2.0 * u));
+                } else if (dist < 2.2) {
+                    dotOp = 0.98;
+                } else if (dist < 2.9) {
+                    CGFloat u = (dist - 2.2) / 0.7;
+                    dotOp = 0.98 - 0.84 * u;
+                } else {
+                    dotOp = 0.14;
+                }
+                CGFloat finalAlpha = dotOp * la;
+                NSShadow *dShadow = [[NSShadow alloc] init];
+                dShadow.shadowOffset = NSMakeSize(0.0, -1.0);
+                dShadow.shadowBlurRadius = 4.0;
+                dShadow.shadowColor = [NSColor colorWithCalibratedWhite:0.0 alpha:0.85 * finalAlpha];
+                NSDictionary *dAttrs = @{
+                    NSFontAttributeName: font,
+                    NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.97 alpha:finalAlpha],
+                    NSShadowAttributeName: dShadow,
+                };
+                NSRect dRect = NSMakeRect(dotStartX + d * 5.2, textY, 10.0, 24.0);
+                [@"." drawInRect:dRect withAttributes:dAttrs];
+            }
+        }
     }
 }
 
@@ -492,6 +536,12 @@ typedef struct {
     }
 
     if ([self.cursorView hasActiveRipplesAt:now]) {
+        needsRedraw = YES;
+    }
+
+    // Keep animating dynamic ellipsis dots when statusLabel ends with "…" or "..."
+    if (self.desiredVisible && self.curAlpha > 0.05 &&
+        ([self.cursorView.statusLabel hasSuffix:@"…"] || [self.cursorView.statusLabel hasSuffix:@"..."])) {
         needsRedraw = YES;
     }
 

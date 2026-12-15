@@ -71,6 +71,29 @@ export interface HumanTakeoverResult {
   cursorY: number;
 }
 
+export interface VoiceModelState {
+  id: "asr" | "tts";
+  name: string;
+  status: "not_downloaded" | "downloading" | "ready" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+  currentFile: string;
+  error?: string | null;
+}
+
+export interface VoiceStatusResult {
+  asr: VoiceModelState;
+  tts: VoiceModelState;
+  recording: boolean;
+  speaking: boolean;
+}
+
+export interface TranscribeResult {
+  ok: boolean;
+  text: string;
+}
+
 async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const raw = await MacBridge.call(action, JSON.stringify(payload));
   return JSON.parse(raw) as T;
@@ -103,6 +126,19 @@ export const Native = {
     y?: number;
     label?: string;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
+  voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
+  voiceDownload: (model: "asr" | "tts") =>
+    callBridge<VoiceStatusResult>("voice_download", { model }),
+  voiceCancelDownload: (model: "asr" | "tts") =>
+    callBridge<VoiceStatusResult>("voice_cancel_download", { model }),
+  voiceDeleteModel: (model: "asr" | "tts") =>
+    callBridge<VoiceStatusResult>("voice_delete_model", { model }),
+  voiceRecordStart: () => callBridge<{ ok: boolean }>("voice_record_start"),
+  voiceRecordCancel: () => callBridge<{ ok: boolean }>("voice_record_cancel"),
+  voiceRecordStop: () => callBridge<TranscribeResult>("voice_record_stop"),
+  voiceSpeak: (text: string, speed = 1.05) =>
+    callBridge<{ ok: boolean }>("voice_speak", { text, speed }),
+  voiceStopSpeak: () => callBridge<{ ok: boolean }>("voice_stop_speak"),
   checkHumanTakeover: (thresholdPx = 65) =>
     callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),
   resetCursorTracking: () => callBridge<{ ok: boolean }>("reset_cursor_tracking"),

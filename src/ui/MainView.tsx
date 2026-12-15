@@ -6,12 +6,14 @@ import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import folderIcon from "../../assets/icons/folder.svg";
 import layersIcon from "../../assets/icons/layers.svg";
+import micIcon from "../../assets/icons/mic.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
 import stopIcon from "../../assets/icons/stop.svg";
 import terminalIcon from "../../assets/icons/terminal.svg";
 import trashIcon from "../../assets/icons/trash.svg";
+import volumeIcon from "../../assets/icons/volume.svg";
 import pointerIcon from "../../assets/tray.svg";
 import {
   agentStatus,
@@ -25,6 +27,16 @@ import {
   timeline,
 } from "../agent/runner";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
+import {
+  isAsrReady,
+  isTtsReady,
+  speakTextIfReady,
+  toggleVoiceInput,
+  voiceNotice,
+  voiceRecording,
+  voiceStatus,
+  voiceTranscribing,
+} from "../agent/voice";
 import { getActiveProvider, setAgentMode, settings } from "../llm/providers";
 import type { PermissionItem } from "../native";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
@@ -34,7 +46,7 @@ export interface MainViewProps {
   permissions: () => PermissionItem[];
   shortcutLabel: () => string;
   onOpenPermissions: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: "model" | "voice") => void;
 }
 
 const QUICK_PROMPTS: { label: string; hint: string; icon: ImageAsset }[] = [
@@ -62,7 +74,32 @@ export function MainView(props: MainViewProps) {
     const val = (text ?? promptText()).trim();
     if (!val) return;
     if (!text) promptText.set("");
+    voiceNotice.set(null);
     void startTask(val);
+  };
+
+  const voiceSummaryText = () => {
+    const st = voiceStatus();
+    const asrOk = st.asr.status === "ready";
+    const ttsOk = st.tts.status === "ready";
+    if (asrOk && ttsOk) return "Qwen3-ASR · Paradee-zh 已就绪";
+    if (st.asr.status === "downloading" || st.tts.status === "downloading") {
+      return "语音模型下载中…";
+    }
+    if (asrOk) return "仅语音听写已就绪";
+    if (ttsOk) return "仅双语朗读已就绪";
+    return "未下载（按需下载）";
+  };
+
+  const handleMicPress = () => {
+    void toggleVoiceInput(
+      (transcript) => {
+        submitPrompt(transcript);
+      },
+      () => {
+        props.onOpenSettings("voice");
+      },
+    );
   };
 
   const statusColor = () => {
@@ -122,7 +159,13 @@ export function MainView(props: MainViewProps) {
           onSubmit={() => submitPrompt()}
           submitBehavior="submit"
           placeholder={
-            currentSession() !== null ? "继续对话，回车发送…" : "输入指令，启动新 Agent…"
+            voiceRecording()
+              ? "正在聆听（中英混合），点击右侧麦克风结束…"
+              : voiceTranscribing()
+                ? "正在本地识别语音…"
+                : currentSession() !== null
+                  ? "继续对话，回车发送…"
+                  : "输入或语音指令，启动新 Agent…"
           }
           style={{
             ...TEXT_BASE,
@@ -130,12 +173,54 @@ export function MainView(props: MainViewProps) {
             fontSize: 14,
             fontWeight: "400",
             color: THEME.textPrimary,
-            placeholderColor: THEME.textMuted,
+            placeholderColor: voiceRecording() ? THEME.rose : THEME.textMuted,
             caretColor: THEME.textPrimary,
             paddingVertical: 2,
             backgroundColor: "transparent",
           }}
         />
+
+        <Button
+          disabled={voiceTranscribing() || agentStatus() === "running"}
+          onPress={handleMicPress}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingHorizontal: voiceRecording() ? 9 : 7,
+            paddingVertical: 5,
+            borderRadius: THEME.radiusControl,
+            borderCurve: "continuous",
+            backgroundColor: voiceRecording() ? THEME.roseBg : "transparent",
+            opacity: voiceTranscribing() || agentStatus() === "running" ? 0.45 : 1,
+            ...TRANSITION_FAST,
+          }}
+          hoverStyle={{
+            backgroundColor: voiceRecording()
+              ? "rgba(248, 113, 113, 0.24)"
+              : THEME.bgRowHover,
+          }}
+        >
+          <If when={voiceRecording()}>
+            <StatusDot color={THEME.rose} size={5} pulse />
+          </If>
+          <SvgIcon
+            src={micIcon}
+            size={13}
+            color={
+              voiceRecording()
+                ? THEME.rose
+                : isAsrReady()
+                  ? THEME.textPrimary
+                  : THEME.textMuted
+            }
+          />
+          <If when={voiceRecording()}>
+            <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: THEME.rose }}>
+              完成
+            </Text>
+          </If>
+        </Button>
 
         <Button
           onPress={() => {
@@ -359,7 +444,7 @@ export function MainView(props: MainViewProps) {
               <SectionTitle text="配置" />
               <View style={{ paddingHorizontal: 8, gap: 2 }}>
                 <Button
-                  onPress={props.onOpenSettings}
+                  onPress={() => props.onOpenSettings("model")}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -419,6 +504,47 @@ export function MainView(props: MainViewProps) {
                   </View>
                   <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
                     {isGuide() ? "仅视觉观察与标注" : "模拟鼠标与系统自动化"}
+                  </Text>
+                </Button>
+
+                <Button
+                  onPress={() => props.onOpenSettings("voice")}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    paddingHorizontal: 10,
+                    paddingVertical: 9,
+                    borderRadius: THEME.radiusRow,
+                    borderCurve: "continuous",
+                    backgroundColor: "transparent",
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <SvgIcon
+                      src={micIcon}
+                      size={13.5}
+                      color={isAsrReady() || isTtsReady() ? THEME.emerald : THEME.textMuted}
+                    />
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                      语音
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11.5,
+                      color:
+                        isAsrReady() && isTtsReady()
+                          ? THEME.emerald
+                          : isAsrReady() || isTtsReady()
+                            ? THEME.textPrimary
+                            : THEME.textMuted,
+                    }}
+                  >
+                    {voiceSummaryText()}
                   </Text>
                 </Button>
               </View>
@@ -512,16 +638,35 @@ export function MainView(props: MainViewProps) {
                   </If>
 
                   <If when={kind() === "assistant"}>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 12.5,
-                        lineHeight: 20,
-                        color: "#D4D4D8",
-                      }}
-                    >
-                      {item().title}
-                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          flex: 1,
+                          fontSize: 12.5,
+                          lineHeight: 20,
+                          color: "#D4D4D8",
+                        }}
+                      >
+                        {item().title}
+                      </Text>
+                      <If when={isTtsReady()}>
+                        <Button
+                          onPress={() => void speakTextIfReady(item().title, true)}
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 5,
+                            borderRadius: THEME.radiusControl,
+                            borderCurve: "continuous",
+                            backgroundColor: "transparent",
+                            ...TRANSITION_FAST,
+                          }}
+                          hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                        >
+                          <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
+                        </Button>
+                      </If>
+                    </View>
                   </If>
 
                   <If when={kind() === "tool"}>
@@ -759,7 +904,7 @@ export function MainView(props: MainViewProps) {
           <VerticalDivider />
 
           <Button
-            onPress={props.onOpenSettings}
+            onPress={() => props.onOpenSettings("model")}
             style={{
               flexDirection: "row",
               alignItems: "center",

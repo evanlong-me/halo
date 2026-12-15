@@ -10,6 +10,7 @@ import {
 import trayIcon from "./assets/tray.svg";
 import { agentStatus, annotations, backToAgentsHome, stopTask } from "./src/agent/runner";
 import { activeAgent, loadAgents } from "./src/agent/sessions";
+import { refreshVoiceStatus, stopVoiceAll, voiceRecording } from "./src/agent/voice";
 import { loadSettings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { MainView } from "./src/ui/MainView";
@@ -21,6 +22,7 @@ type ActiveTab = "main" | "permissions" | "settings";
 
 function HaloApp() {
   const activeTab = signal<ActiveTab>("main");
+  const settingsFocus = signal<"model" | "voice">("model");
   const permissions = signal<PermissionItem[]>([]);
   const shortcutLabel = signal("Ctrl+Space");
 
@@ -38,6 +40,7 @@ function HaloApp() {
   void loadSettings();
   void loadAgents();
   void refreshPermissions();
+  void refreshVoiceStatus();
 
   const toggleMainWindow = () => {
     const win = Window.get("main");
@@ -108,13 +111,16 @@ function HaloApp() {
   keymap.bind(
     "escape",
     () => {
-      if (agentStatus() === "running") {
+      if (voiceRecording()) {
+        stopVoiceAll();
+      } else if (agentStatus() === "running") {
         stopTask();
       } else if (activeTab() !== "main") {
         activeTab.set("main");
       } else if (activeAgent() !== null) {
         backToAgentsHome();
       } else {
+        stopVoiceAll();
         Window.get("main")?.hide();
       }
     },
@@ -182,7 +188,10 @@ function HaloApp() {
                 void refreshPermissions();
                 activeTab.set("permissions");
               }}
-              onOpenSettings={() => activeTab.set("settings")}
+              onOpenSettings={(section?: "model" | "voice") => {
+                settingsFocus.set(section ?? "model");
+                activeTab.set("settings");
+              }}
             />
           </If>
           <If when={activeTab() === "permissions"}>
@@ -193,7 +202,10 @@ function HaloApp() {
             />
           </If>
           <If when={activeTab() === "settings"}>
-            <SettingsView onBack={() => activeTab.set("main")} />
+            <SettingsView
+              focusSection={settingsFocus}
+              onBack={() => activeTab.set("main")}
+            />
           </If>
         </View>
       </Window>
