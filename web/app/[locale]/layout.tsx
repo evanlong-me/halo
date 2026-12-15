@@ -7,6 +7,7 @@ import { getDictionary } from "@/lib/dictionaries";
 import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
 import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { getWaitlistCount } from "@/lib/waitlist-db";
+import { HaloScrollCursor } from "../components/halo-scroll-cursor";
 import { I18nProvider } from "../components/i18n-context";
 import { PageScroll } from "../components/scroll";
 import { WaitlistProvider } from "../components/waitlist-context";
@@ -119,7 +120,7 @@ export async function generateMetadata({
 }
 
 export const viewport: Viewport = {
-  themeColor: "#060608",
+  themeColor: "#050507",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
@@ -145,10 +146,13 @@ export default async function LocaleLayout({
       lang={locale === "en" ? "en" : "zh-CN"}
       className={`${inter.variable} ${jetbrainsMono.variable} dark`}
     >
-      <body className="bg-canvas font-sans text-ink antialiased selection:bg-[#ff6363]/30 selection:text-white">
+      <body className="bg-canvas font-sans text-ink antialiased selection:bg-white/20 selection:text-white">
         <I18nProvider locale={locale}>
           <WaitlistProvider initialCount={initialCount}>
-            <PageScroll>{children}</PageScroll>
+            <PageScroll>
+              {children}
+              <HaloScrollCursor />
+            </PageScroll>
             <WaitlistVerifyDialog />
           </WaitlistProvider>
         </I18nProvider>

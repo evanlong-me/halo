@@ -21,6 +21,7 @@ import {
   TerminalIcon,
   TrashIcon,
 } from "./halo-logo";
+import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { HaloScrollArea } from "./scroll";
 
@@ -416,7 +417,7 @@ export function HeroCommandStage() {
         : "#34D399";
 
   return (
-    <div className="relative mx-auto mt-12 w-full max-w-[920px] sm:mt-14">
+    <div data-halo-waypoint="hud" className="relative mx-auto mt-12 w-full max-w-[920px] sm:mt-14">
       {/* Organic macOS wallpaper bloom behind the real Halo HUD */}
       <div className="halo-desktop-stage relative rounded-[28px] px-2 py-8 sm:px-8 sm:py-12">
         {/* Authentic Guide Mode Click-Through Floating Ring Overlay (from App.tsx) */}
@@ -1184,15 +1185,38 @@ export function HeroCommandStage() {
                     setView("home");
                     setMode("guide");
                     setShowGuideOverlay(true);
+                    dispatchHaloCursorCue({
+                      label: isEn ? "overlay_highlight · Guide ring active" : "overlay_highlight · 穿透标注层已激活",
+                      click: true,
+                    });
                   } else if (tab.id === "home") {
                     setView("home");
                     setShowGuideOverlay(false);
+                    dispatchHaloCursorCue({
+                      label: isEn ? "⌃Space · Halo Launcher" : "⌃Space · Halo 悬浮主页",
+                      click: true,
+                    });
                   } else if (tab.id === "trajectory") {
                     setShowGuideOverlay(false);
                     openTrajectory(trajectories[0]?.id ?? "release", true);
+                    dispatchHaloCursorCue({
+                      label: isEn ? "load_trajectory · 18 steps" : "load_trajectory · 恢复 18 步轨迹",
+                      click: true,
+                    });
                   } else {
                     setShowGuideOverlay(false);
                     setView(tab.id);
+                    dispatchHaloCursorCue({
+                      label:
+                        tab.id === "permissions"
+                          ? isEn
+                            ? "check_permissions · 5/5 ready"
+                            : "check_permissions · 核心权限 5/5"
+                          : isEn
+                            ? "byok_settings · Local storage"
+                            : "byok_settings · 本地模型设置",
+                      click: true,
+                    });
                   }
                 }}
                 className={`relative py-1 transition-colors duration-200 ${
@@ -1204,7 +1228,7 @@ export function HeroCommandStage() {
                 {isEn ? tab.en : tab.zh}
                 <span
                   aria-hidden="true"
-                  className={`absolute right-0 -bottom-0.5 left-0 h-[1.5px] rounded-full bg-[#ff6363] transition-opacity duration-200 ${
+                  className={`absolute right-0 -bottom-0.5 left-0 h-[1.5px] rounded-full bg-ink transition-opacity duration-200 ${
                     isSelected ? "opacity-100" : "opacity-0"
                   }`}
                 />

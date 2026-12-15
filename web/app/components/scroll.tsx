@@ -2,16 +2,28 @@
 
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 interface ScrollStateContextValue {
   scrolled: boolean;
+  viewportRef: RefObject<HTMLDivElement | null>;
   scrollToElement: (id: string) => void;
   scrollToTop: () => void;
 }
 
+const fallbackRef: RefObject<HTMLDivElement | null> = { current: null };
+
 const ScrollStateContext = createContext<ScrollStateContextValue>({
   scrolled: false,
+  viewportRef: fallbackRef,
   scrollToElement: () => {},
   scrollToTop: () => {},
 });
@@ -54,7 +66,10 @@ export function HaloScrollArea({
         }
         className={`min-h-0 w-full flex-auto outline-none ${viewportClassName}`}
       >
-        <ScrollArea.Content className={axis === "y" ? "w-full min-w-0" : "min-w-full"}>
+        <ScrollArea.Content
+          style={axis === "y" ? { minWidth: 0, width: "100%" } : undefined}
+          className={axis === "y" ? "w-full min-w-0" : "min-w-full"}
+        >
           {children}
         </ScrollArea.Content>
       </ScrollArea.Viewport>
@@ -105,7 +120,9 @@ export function PageScroll({ children }: { children: ReactNode }) {
   };
 
   return (
-    <ScrollStateContext.Provider value={{ scrolled, scrollToElement, scrollToTop }}>
+    <ScrollStateContext.Provider
+      value={{ scrolled, viewportRef, scrollToElement, scrollToTop }}
+    >
       <ScrollArea.Root className="relative h-dvh w-full max-w-full overflow-hidden bg-canvas">
         <ScrollArea.Viewport
           ref={viewportRef}

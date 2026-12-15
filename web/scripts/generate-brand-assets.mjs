@@ -29,18 +29,18 @@ function buildOgSvg(locale) {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
   <defs>
-    <radialGradient id="aurora" cx="50%" cy="20%" r="64%">
-      <stop offset="0%" stop-color="#FF5555" stop-opacity="0.28"/>
-      <stop offset="48%" stop-color="#FF7A52" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#060608" stop-opacity="0"/>
+    <radialGradient id="aurora" cx="50%" cy="18%" r="64%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="48%" stop-color="#D4D8E4" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#050507" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="hudGlow" cx="50%" cy="68%" r="45%">
-      <stop offset="0%" stop-color="#FF6363" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#060608" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#050507" stop-opacity="0"/>
     </radialGradient>
   </defs>
 
-  <rect width="1200" height="630" fill="#060608"/>
+  <rect width="1200" height="630" fill="#050507"/>
   <rect width="1200" height="630" fill="url(#aurora)"/>
   <rect width="1200" height="630" fill="url(#hudGlow)"/>
 

@@ -29,8 +29,9 @@ export default async function HomePage({
     <div className="relative min-h-dvh overflow-x-clip bg-canvas text-ink">
       <HaloJsonLd locale={locale} />
 
-      {/* Pure Raycast velvety crimson-obsidian aurora from y = 0 (zero gridlines) */}
-      <div className="halo-aurora" aria-hidden="true" />
+      {/* Pure monochrome lunar-white Halo optical atmosphere (zero gridlines, zero Raycast red) */}
+      <div className="halo-lunar-aura" aria-hidden="true" />
+      <div className="halo-eclipse-arc" aria-hidden="true" />
 
       <SiteHeader />
 
@@ -64,7 +65,10 @@ export default async function HomePage({
         <ModelsSection />
 
         {/* Final Horizon Waitlist Stage */}
-        <section className="relative overflow-hidden border-t border-white/[0.06]">
+        <section
+          data-halo-waypoint="closing"
+          className="relative overflow-hidden border-t border-white/[0.06]"
+        >
           <div
             aria-hidden="true"
             className="halo-closing-glow pointer-events-none absolute inset-0"

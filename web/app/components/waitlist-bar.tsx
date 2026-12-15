@@ -74,7 +74,7 @@ export function WaitlistBar({
         </div>
 
         {isEarlyBird ? (
-          <p className="mt-1.5 text-[14px] font-medium text-[#ff7d7d]">
+          <p className="mt-1.5 text-[14px] font-medium text-emerald">
             {dict.waitlist.passEarlyBirdNote}
           </p>
         ) : null}

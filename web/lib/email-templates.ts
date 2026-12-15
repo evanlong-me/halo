@@ -5,7 +5,8 @@ const LOGO_URL = `${SITE_URL}/email-logo.png`;
 const SANS_STACK =
   '-apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",system-ui,sans-serif';
 const MONO_STACK = '"JetBrains Mono","SF Mono",ui-monospace,Menlo,Monaco,Consolas,monospace';
-const ACCENT_CORAL = "#FF6363";
+const ACCENT_SILVER = "#F5F5F7";
+const ACCENT_EMERALD = "#34D399";
 
 export function escapeHtml(value: string): string {
   return value
@@ -164,7 +165,7 @@ export function renderWelcomeEmail(input: {
             <td style="padding:14px 16px;font-size:13px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">
               ${isEn ? "Early-bird perk" : "种子专属权益"}
             </td>
-            <td align="right" style="padding:14px 16px;font-size:13px;font-weight:600;color:#FF6363;border-bottom:1px solid #1E1E26;">
+            <td align="right" style="padding:14px 16px;font-size:13px;font-weight:600;color:${ACCENT_EMERALD};border-bottom:1px solid #1E1E26;">
               ${isEn ? "50% off first purchase" : "正式版首次 50% 优惠"}
             </td>
           </tr>`
@@ -173,7 +174,7 @@ export function renderWelcomeEmail(input: {
   const bodyHtml = `
     <tr>
       <td style="padding:28px 24px 24px;">
-        <p style="margin:0 0 8px;font-family:${MONO_STACK};font-size:13px;font-weight:600;color:${ACCENT_CORAL};">
+        <p style="margin:0 0 8px;font-family:${MONO_STACK};font-size:13px;font-weight:600;color:${ACCENT_SILVER};">
           ${isEn ? `Seed pass ${queueTag}` : `种子席位 ${queueTag}`}
         </p>
         <h1 style="margin:0 0 12px;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-0.025em;color:#F5F5F7;">
@@ -268,7 +269,7 @@ export function renderAdminNewMemberEmail(input: {
   const bodyHtml = `
     <tr>
       <td style="padding:24px;">
-        <p style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;color:${ACCENT_CORAL};">
+        <p style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;color:${ACCENT_SILVER};">
           NEW SEED USER ${escapeHtml(queueTag)}
         </p>
         <h1 style="margin:0 0 16px;font-size:18px;font-weight:600;color:#F5F5F7;">

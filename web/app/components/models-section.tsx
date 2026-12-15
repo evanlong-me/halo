@@ -22,6 +22,7 @@ export function ModelsSection() {
   return (
     <section
       id="models"
+      data-halo-waypoint="models"
       className="mx-auto max-w-[1080px] scroll-mt-20 border-t border-white/[0.06] px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
@@ -102,7 +103,7 @@ export function ModelsSection() {
                   <span
                     aria-hidden="true"
                     className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-150 ${
-                      isSelected ? "bg-[#ff6363]" : "bg-white/20"
+                      isSelected ? "bg-ink" : "bg-white/20"
                     }`}
                   />
                   <span className="truncate">{provider.name}</span>

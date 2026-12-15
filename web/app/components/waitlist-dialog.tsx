@@ -125,7 +125,7 @@ function WaitlistOtpForm({
               value={digit}
               onChange={(e) => handleDigitChange(idx, e.target.value)}
               onKeyDown={(e) => handleKeyDown(idx, e.key)}
-              className="h-13 w-full rounded-xl border border-white/14 bg-white/[0.04] text-center font-mono text-[22px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-[#ff6363]/70 focus:bg-white/[0.07]"
+              className="h-13 w-full rounded-xl border border-white/14 bg-white/[0.04] text-center font-mono text-[22px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-white/55 focus:bg-white/[0.08]"
             />
           ))}
         </div>

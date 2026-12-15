@@ -21,7 +21,7 @@ export function HeroCountLine() {
           <span
             aria-hidden="true"
             className={`h-1.5 w-1.5 rounded-full ${
-              isFull ? "bg-ink-muted" : "bg-[#ff6363] halo-dot-pulse"
+              isFull ? "bg-ink-muted" : "bg-ink halo-dot-pulse"
             }`}
           />
           {dict.hero.earlyBirdTitle}
@@ -31,21 +31,19 @@ export function HeroCountLine() {
         </span>
       </div>
 
-      {/* Smooth hairline early-bird progress bar */}
+      {/* Pure monochrome luminous hairline progress bar */}
       <div
         role="progressbar"
         aria-valuenow={filled}
         aria-valuemin={0}
         aria-valuemax={EARLY_BIRD_CAP}
         aria-label={dict.hero.earlyBirdTitle}
-        className="relative mt-2.5 h-[4px] w-full overflow-hidden rounded-full bg-white/[0.08]"
+        className="relative mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.09]"
       >
         <div
-          className="halo-progress-sheen relative h-full overflow-hidden rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          className="halo-progress-sheen relative h-full overflow-hidden rounded-full bg-gradient-to-r from-white/75 via-white to-white shadow-[0_0_12px_rgba(255,255,255,0.45)] transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
           style={{
             width: filled > 0 ? `${Math.max(4, pct)}%` : "3%",
-            background:
-              "linear-gradient(90deg, #ff6363 0%, #ff8259 62%, #f5f5f7 100%)",
           }}
         />
       </div>

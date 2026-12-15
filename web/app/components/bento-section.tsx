@@ -8,6 +8,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
   return (
     <section
       id="architecture"
+      data-halo-waypoint="architecture"
       className="mx-auto max-w-[1080px] scroll-mt-20 border-t border-white/[0.06] px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="max-w-[620px]">
@@ -41,8 +42,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
         {/* Cell 2: Physical Safety */}
         <article className="border-b border-white/[0.06] py-8 md:pl-10">
           <div className="flex items-center justify-between font-mono text-[13px] text-ink-muted">
-            <span>cursor_daemon.rs</span>
-            <span className="text-[#ff7d7d]">Esc</span>
+            <span>halo-cursor · cursor_daemon.rs</span>
+            <span className="text-ink-secondary">Esc</span>
           </div>
           <h3 className="mt-5 text-[16px] font-semibold text-ink">
             {dict.bentoSection.safetyTitle}

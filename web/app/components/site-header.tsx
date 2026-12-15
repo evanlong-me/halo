@@ -25,7 +25,7 @@ export function SiteHeader() {
     <header
       className={`sticky top-0 z-40 w-full transition-colors duration-200 ${
         scrolled
-          ? "border-b border-white/[0.08] bg-[#060608]/92 backdrop-blur-2xl"
+          ? "border-b border-white/[0.08] bg-[#050507]/92 backdrop-blur-2xl"
           : "border-b border-transparent bg-transparent"
       }`}
     >
@@ -35,7 +35,15 @@ export function SiteHeader() {
           onClick={scrollToTop}
           className="inline-flex items-center gap-2 text-left text-ink outline-none transition-opacity duration-150 hover:opacity-90"
         >
-          <HaloPointerMark className="h-[21px] w-[21px] text-ink" />
+          {/* Anchor slot: when scrolling, the living Halo pointer detaches from here and glides down the page */}
+          <span
+            data-halo-logo-anchor
+            className={`inline-flex items-center justify-center transition-opacity duration-300 ${
+              scrolled ? "opacity-20" : "opacity-100"
+            }`}
+          >
+            <HaloPointerMark className="h-[22px] w-[22px] text-ink" />
+          </span>
           <span className="text-[19px] font-semibold tracking-[-0.03em] text-ink">
             Halo
           </span>
