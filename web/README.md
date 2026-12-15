@@ -1,0 +1,31 @@
+# Halo Waitlist (`halo.evanlong.me`)
+
+Next.js App Router on OpenNext and Cloudflare Workers (`halo-evanlong-me`). The parent repository holds the native macOS Halo app built with Native Shell (`nsh.dev`).
+
+## Stack
+
+- Next.js 16 (`next@16.4.6`), React 19 (`react@19.3.0`), Tailwind CSS v4 (`@tailwindcss/turbopack`), `@base-ui/react`
+- `@opennextjs/cloudflare@1.20.17` with `staticAssetsIncrementalCache`
+- Cloudflare D1 (`halo-evanlong-me`), KV (`HALO_CACHE_KV`), Workers Email Service (`halo@evanlong.me`)
+
+## Development
+
+```sh
+pnpm install
+pnpm run db:migrate:local
+pnpm dev
+```
+
+Before pushing, run:
+
+```sh
+pnpm test && pnpm run typecheck && pnpm run lint && pnpm run build
+```
+
+## Deployment
+
+Connected to Cloudflare Workers Builds on `evanlong-me/halo` (`main` branch, root directory `web/`):
+
+- Build command: `pnpm exec opennextjs-cloudflare build`
+- Deploy command: `pnpm exec opennextjs-cloudflare deploy`
+- Custom domain: `halo.evanlong.me`

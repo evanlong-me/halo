@@ -1,0 +1,90 @@
+"use client";
+
+import { HaloPointerMark } from "./halo-logo";
+import { useI18n } from "./i18n-context";
+import { LocaleSwitcher } from "./locale-switcher";
+import { usePageScroll } from "./scroll";
+import { useWaitlist } from "./waitlist-context";
+
+export function SiteHeader() {
+  const { dict } = useI18n();
+  const { scrolled, scrollToElement, scrollToTop } = usePageScroll();
+  const { member } = useWaitlist();
+
+  const focusWaitlist = () => {
+    scrollToTop();
+    window.setTimeout(() => {
+      const input = document.getElementById("waitlist-email-hero");
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+      }
+    }, 220);
+  };
+
+  return (
+    <header
+      className={`sticky top-0 z-40 w-full transition-colors duration-200 ${
+        scrolled
+          ? "border-b border-white/[0.1] bg-[#070709]/95 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-2xl"
+          : "border-b border-transparent bg-transparent"
+      }`}
+    >
+      <div className="mx-auto flex h-16 max-w-[1120px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
+        <button
+          type="button"
+          onClick={scrollToTop}
+          className="inline-flex items-center gap-2.5 text-left outline-none"
+        >
+          <HaloPointerMark framed />
+          <span className="text-[18px] font-semibold tracking-[-0.03em] text-ink">
+            Halo
+          </span>
+        </button>
+
+        <nav
+          aria-label="Primary"
+          className="hidden items-center gap-7 text-[14px] text-ink-secondary md:flex"
+        >
+          <button
+            type="button"
+            onClick={() => scrollToElement("modes")}
+            className="transition-colors duration-150 hover:text-ink"
+          >
+            {dict.nav.modes}
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("architecture")}
+            className="transition-colors duration-150 hover:text-ink"
+          >
+            {dict.nav.architecture}
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("models")}
+            className="transition-colors duration-150 hover:text-ink"
+          >
+            {dict.nav.models}
+          </button>
+        </nav>
+
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          <LocaleSwitcher />
+          <button
+            type="button"
+            onClick={focusWaitlist}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-[14px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7]"
+          >
+            {member ? (
+              <span className="font-mono tabular-nums">
+                #{String(member.position).padStart(3, "0")}
+              </span>
+            ) : (
+              <span>{dict.nav.joinWaitlist}</span>
+            )}
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}

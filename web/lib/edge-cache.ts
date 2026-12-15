@@ -1,0 +1,132 @@
+export interface KVNamespaceLike {
+  get(key: string, type: "json"): Promise<unknown>;
+  get(key: string, type?: "text"): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete?(key: string): Promise<void>;
+}
+
+export interface D1ResultLike<T = Record<string, unknown>> {
+  results?: T[];
+  success?: boolean;
+  meta?: {
+    changes?: number;
+    last_row_id?: number;
+  };
+}
+
+export interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  run<T = Record<string, unknown>>(): Promise<D1ResultLike<T>>;
+  all<T = Record<string, unknown>>(): Promise<D1ResultLike<T>>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+  batch?<T = Record<string, unknown>>(
+    statements: readonly D1PreparedStatementLike[],
+  ): Promise<D1ResultLike<T>[]>;
+}
+
+export interface EmailSendPayload {
+  to: string | string[];
+  from: { email: string; name?: string } | string;
+  subject: string;
+  text?: string;
+  html?: string;
+}
+
+export interface EmailBindingLike {
+  send(message: EmailSendPayload): Promise<{ messageId?: string } | void>;
+}
+
+export interface CloudflareEnvLike {
+  CACHE_KV?: KVNamespaceLike;
+  DB?: D1DatabaseLike;
+  EMAIL?: EmailBindingLike;
+}
+
+interface CloudflareContextLike {
+  env?: CloudflareEnvLike;
+  ctx?: {
+    waitUntil?: (promise: Promise<unknown>) => void;
+  };
+}
+
+function getCloudflareContext(): CloudflareContextLike | null {
+  try {
+    const sym = Symbol.for("__cloudflare-context__");
+    const ctx = (globalThis as Record<symbol, unknown>)[sym] as CloudflareContextLike | undefined;
+    return ctx ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getCloudflareEnvAsync(): Promise<CloudflareEnvLike | null> {
+  const syncEnv = getCloudflareContext()?.env;
+  if (syncEnv) return syncEnv;
+  try {
+    const mod = await import("@opennextjs/cloudflare");
+    if (typeof mod.getCloudflareContext === "function") {
+      const ctx = (await mod.getCloudflareContext({
+        async: true,
+      })) as CloudflareContextLike | undefined;
+      return ctx?.env ?? null;
+    }
+  } catch {
+    // Ignore outside Cloudflare / Next dev contexts.
+  }
+  return null;
+}
+
+export function getCacheKvBinding(): KVNamespaceLike | null {
+  const kv = getCloudflareContext()?.env?.CACHE_KV;
+  return kv && typeof kv.get === "function" && typeof kv.put === "function" ? kv : null;
+}
+
+export async function getCacheKvBindingAsync(): Promise<KVNamespaceLike | null> {
+  const syncKv = getCacheKvBinding();
+  if (syncKv) return syncKv;
+  const env = await getCloudflareEnvAsync();
+  const kv = env?.CACHE_KV;
+  return kv && typeof kv.get === "function" && typeof kv.put === "function" ? kv : null;
+}
+
+export function getD1Binding(): D1DatabaseLike | null {
+  const db = getCloudflareContext()?.env?.DB;
+  return db && typeof db.prepare === "function" ? db : null;
+}
+
+export async function getD1BindingAsync(): Promise<D1DatabaseLike | null> {
+  const syncDb = getD1Binding();
+  if (syncDb) return syncDb;
+  const env = await getCloudflareEnvAsync();
+  const db = env?.DB;
+  return db && typeof db.prepare === "function" ? db : null;
+}
+
+export function getEmailBinding(): EmailBindingLike | null {
+  const email = getCloudflareContext()?.env?.EMAIL;
+  return email && typeof email.send === "function" ? email : null;
+}
+
+export async function getEmailBindingAsync(): Promise<EmailBindingLike | null> {
+  const syncEmail = getEmailBinding();
+  if (syncEmail) return syncEmail;
+  const env = await getCloudflareEnvAsync();
+  const email = env?.EMAIL;
+  return email && typeof email.send === "function" ? email : null;
+}
+
+export function runInBackground(promise: Promise<unknown>): void {
+  const safe = promise.catch(() => {});
+  try {
+    const ctx = getCloudflareContext()?.ctx;
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(safe);
+    }
+  } catch {
+    // Ignore outside Workers request context.
+  }
+}

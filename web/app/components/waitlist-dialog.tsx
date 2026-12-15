@@ -1,0 +1,216 @@
+"use client";
+
+import { Dialog } from "@base-ui/react/dialog";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { HaloPointerMark } from "./halo-logo";
+import { useI18n } from "./i18n-context";
+import { useWaitlist } from "./waitlist-context";
+
+function WaitlistOtpForm({
+  pendingEmail,
+  cooldownSec,
+  onClose,
+  verifyOtp,
+  resendOtp,
+}: {
+  pendingEmail: string;
+  cooldownSec: number;
+  onClose: () => void;
+  verifyOtp: (code: string) => Promise<{ ok: true } | { ok: false; message: string }>;
+  resendOtp: () => Promise<{ ok: true } | { ok: false; message: string }>;
+}) {
+  const { dict } = useI18n();
+  const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
+  const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      inputRefs.current[0]?.focus();
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const code = digits.join("");
+
+  const handleDigitChange = (idx: number, raw: string) => {
+    const clean = raw.replace(/\D/g, "");
+    setError(null);
+    if (!clean) {
+      const next = [...digits];
+      next[idx] = "";
+      setDigits(next);
+      return;
+    }
+
+    if (clean.length > 1) {
+      const next = [...digits];
+      for (let i = 0; i < 6 && i < clean.length; i += 1) {
+        next[i] = clean[i] ?? "";
+      }
+      setDigits(next);
+      const focusIdx = Math.min(5, clean.length);
+      inputRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    const next = [...digits];
+    next[idx] = clean;
+    setDigits(next);
+    if (idx < 5) {
+      inputRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleKeyDown = (idx: number, key: string) => {
+    if (key === "Backspace" && !digits[idx] && idx > 0) {
+      const next = [...digits];
+      next[idx - 1] = "";
+      setDigits(next);
+      inputRefs.current[idx - 1]?.focus();
+    } else if (key === "ArrowLeft" && idx > 0) {
+      inputRefs.current[idx - 1]?.focus();
+    } else if (key === "ArrowRight" && idx < 5) {
+      inputRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting || code.length !== 6) return;
+    setSubmitting(true);
+    setError(null);
+    const res = await verifyOtp(code);
+    setSubmitting(false);
+    if (!res.ok) {
+      setError(res.message);
+    }
+  };
+
+  const handleResend = async () => {
+    if (resending || cooldownSec > 0) return;
+    setResending(true);
+    setError(null);
+    const res = await resendOtp();
+    setResending(false);
+    if (!res.ok) {
+      setError(res.message);
+    }
+  };
+
+  return (
+    <>
+      <Dialog.Description className="mt-3 text-[15px] leading-relaxed text-ink-secondary">
+        {dict.waitlist.dialogDesc(pendingEmail)}
+      </Dialog.Description>
+
+      <form onSubmit={handleSubmit} className="mt-5">
+        <span className="block text-[14px] font-medium text-ink-secondary">
+          {dict.waitlist.codeLabel}
+        </span>
+        <div className="mt-2.5 grid grid-cols-6 gap-2">
+          {digits.map((digit, idx) => (
+            <input
+              key={idx}
+              ref={(el) => {
+                inputRefs.current[idx] = el;
+              }}
+              type="text"
+              inputMode="numeric"
+              autoComplete={idx === 0 ? "one-time-code" : "off"}
+              maxLength={6}
+              aria-label={`${dict.waitlist.codeLabel} ${idx + 1}`}
+              value={digit}
+              onChange={(e) => handleDigitChange(idx, e.target.value)}
+              onKeyDown={(e) => handleKeyDown(idx, e.key)}
+              className="h-13 w-full rounded-xl border border-white/14 bg-white/[0.04] text-center font-mono text-[22px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-[#ff6363]/70 focus:bg-white/[0.07]"
+            />
+          ))}
+        </div>
+
+        {error ? (
+          <p role="alert" className="mt-3 text-[14px] text-[#ff7d7d]">
+            {error}
+          </p>
+        ) : null}
+
+        <button
+          type="submit"
+          disabled={submitting || code.length !== 6}
+          className="mt-5 h-11 w-full rounded-xl bg-ink text-[15px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {submitting ? dict.waitlist.verifyingButton : dict.waitlist.verifyButton}
+        </button>
+      </form>
+
+      <div className="mt-4 flex items-center justify-between border-t border-white/[0.08] pt-4 text-[14px]">
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-ink-muted transition-colors duration-150 hover:text-ink"
+        >
+          {dict.waitlist.changeEmail}
+        </button>
+        <button
+          type="button"
+          disabled={cooldownSec > 0 || resending}
+          onClick={() => void handleResend()}
+          className="font-medium text-ink-secondary tabular-nums transition-colors duration-150 hover:text-ink disabled:cursor-not-allowed disabled:text-ink-muted"
+        >
+          {cooldownSec > 0
+            ? dict.waitlist.resendCountdown(cooldownSec)
+            : dict.waitlist.resendButton}
+        </button>
+      </div>
+    </>
+  );
+}
+
+export function WaitlistVerifyDialog() {
+  const { dict } = useI18n();
+  const {
+    dialogOpen,
+    setDialogOpen,
+    pendingEmail,
+    cooldownSec,
+    verifyOtp,
+    resendOtp,
+  } = useWaitlist();
+
+  return (
+    <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/72 backdrop-blur-md transition-opacity duration-200" />
+        <Dialog.Popup className="halo-glass-panel fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-6 text-ink outline-none">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <HaloPointerMark framed />
+              <Dialog.Title className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
+                {dict.waitlist.dialogTitle}
+              </Dialog.Title>
+            </div>
+            <Dialog.Close
+              aria-label={dict.waitlist.closeLabel}
+              className="rounded-lg px-2 py-1 text-[14px] text-ink-muted transition-colors duration-150 hover:bg-white/[0.08] hover:text-ink"
+            >
+              Esc
+            </Dialog.Close>
+          </div>
+
+          {dialogOpen ? (
+            <WaitlistOtpForm
+              key={pendingEmail}
+              pendingEmail={pendingEmail}
+              cooldownSec={cooldownSec}
+              onClose={() => setDialogOpen(false)}
+              verifyOtp={verifyOtp}
+              resendOtp={resendOtp}
+            />
+          ) : null}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
