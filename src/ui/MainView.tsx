@@ -1,5 +1,11 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { Image, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import haloMark from "../../assets/halo-mark.png";
+import arrowUpIcon from "../../assets/icons/arrow-up.svg";
+import shieldIcon from "../../assets/icons/shield.svg";
+import slidersIcon from "../../assets/icons/sliders.svg";
+import stopIcon from "../../assets/icons/stop.svg";
+import trashIcon from "../../assets/icons/trash.svg";
 import {
   agentStatus,
   agentStatusText,
@@ -11,6 +17,8 @@ import {
 } from "../agent/runner";
 import { getActiveProvider, setAgentMode, settings } from "../llm/providers";
 import type { PermissionItem } from "../native";
+import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
+import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
 
 export interface MainViewProps {
   permissions: () => PermissionItem[];
@@ -20,9 +28,9 @@ export interface MainViewProps {
 }
 
 const QUICK_PROMPTS = [
-  "查看当前系统资源占用与最耗电应用",
-  "总结我当前屏幕上打开的内容",
-  "整理桌面上的截屏与临时文件",
+  { label: "查看当前系统资源占用与最耗电应用", hint: "系统" },
+  { label: "总结我当前屏幕上打开的内容", hint: "视觉" },
+  { label: "整理桌面上的截屏与临时文件", hint: "自动化" },
 ];
 
 export function MainView(props: MainViewProps) {
@@ -32,7 +40,10 @@ export function MainView(props: MainViewProps) {
   const hasKey = () =>
     Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
 
+  const isGuide = () => settings().mode === "guide";
+
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
+  const coreTotal = () => corePerms().length || 5;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
   const allCoreOk = () => corePerms().length > 0 && coreGranted() === corePerms().length;
 
@@ -45,252 +56,354 @@ export function MainView(props: MainViewProps) {
 
   const statusColor = () => {
     const st = agentStatus();
-    if (st === "running") return "#3b82f6";
-    if (st === "paused") return "#f59e0b";
-    if (st === "error") return "#ef4444";
-    return "#10b981";
+    if (st === "running") return THEME.textPrimary;
+    if (st === "paused") return THEME.amber;
+    if (st === "error") return THEME.rose;
+    return THEME.emerald;
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: "rgba(16, 20, 28, 0.96)" }}>
-      {/* Top draggable HUD header */}
+    <View style={{ flex: 1, backgroundColor: "transparent" }}>
+      {/* Raycast-style flush top command input bar */}
       <View
         desktop={{ windowDrag: true }}
         style={{
           flexDirection: "row",
           alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 14,
-          paddingVertical: 11,
+          paddingHorizontal: 16,
+          paddingVertical: 13,
+          gap: 11,
           borderBottomWidth: 1,
-          borderColor: "rgba(255,255,255,0.08)",
+          borderColor: THEME.divider,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <View
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: 4,
-              backgroundColor: statusColor(),
-            }}
-          />
-          <Text style={{ fontSize: 14, fontWeight: "700", color: "#f8fafc" }}>Halo</Text>
-          <Button
-            onPress={props.onOpenSettings}
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 3,
-              borderRadius: 7,
-              backgroundColor: hasKey()
-                ? "rgba(255,255,255,0.07)"
-                : "rgba(245,158,11,0.18)",
-            }}
-          >
-            <Text style={{ fontSize: 11, color: hasKey() ? "#cbd5e1" : "#fbbf24" }}>
-              {hasKey()
-                ? `${active().preset.shortName} · ${active().creds.model}`
-                : "未配置 API Key"}
-            </Text>
-          </Button>
+        <View
+          style={{
+            width: 22,
+            height: 22,
+            borderRadius: 6,
+            borderCurve: "continuous",
+            overflow: "hidden",
+          }}
+        >
+          <Image src={haloMark} style={{ width: 22, height: 22, objectFit: "cover" }} />
         </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Input
+          autoFocus
+          value={promptText()}
+          onChange={({ value }) => promptText.set(value)}
+          onSubmit={() => submitPrompt()}
+          submitBehavior="submit"
+          placeholder="输入指令，按回车执行…"
+          style={{
+            ...TEXT_BASE,
+            flex: 1,
+            fontSize: 14,
+            fontWeight: "400",
+            color: THEME.textPrimary,
+            placeholderColor: THEME.textMuted,
+            caretColor: THEME.textPrimary,
+            paddingVertical: 2,
+            backgroundColor: "transparent",
+          }}
+        />
+
+        <If when={timeline().length > 0 && agentStatus() !== "running"}>
           <Button
-            onPress={props.onOpenPermissions}
+            onPress={clearTimeline}
             style={{
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: 7,
-              backgroundColor: allCoreOk()
-                ? "rgba(16,185,129,0.14)"
-                : "rgba(245,158,11,0.16)",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 7,
+              paddingVertical: 5,
+              borderRadius: 6,
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+          >
+            <SvgIcon src={trashIcon} size={12} color={THEME.textMuted} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>清空</Text>
+          </Button>
+        </If>
+
+        <Button
+          onPress={() => {
+            if (agentStatus() === "running") {
+              stopTask();
+            } else {
+              submitPrompt();
+            }
+          }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 6,
+            borderCurve: "continuous",
+            backgroundColor:
+              agentStatus() === "running"
+                ? THEME.roseBg
+                : promptText().trim()
+                  ? THEME.ctaBg
+                  : THEME.bgPillSubtle,
+            ...TRANSITION_FAST,
+          }}
+          hoverStyle={{
+            backgroundColor:
+              agentStatus() === "running"
+                ? "rgba(248, 113, 113, 0.22)"
+                : promptText().trim()
+                  ? THEME.ctaBgHover
+                  : THEME.bgPillActive,
+          }}
+        >
+          <SvgIcon
+            src={agentStatus() === "running" ? stopIcon : arrowUpIcon}
+            size={11}
+            color={
+              agentStatus() === "running"
+                ? THEME.rose
+                : promptText().trim()
+                  ? THEME.ctaText
+                  : THEME.textSecondary
+            }
+          />
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 11.5,
+              fontWeight: "500",
+              color:
+                agentStatus() === "running"
+                  ? THEME.rose
+                  : promptText().trim()
+                    ? THEME.ctaText
+                    : THEME.textSecondary,
             }}
           >
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "600",
-                color: allCoreOk() ? "#34d399" : "#fbbf24",
-              }}
-            >
-              权限 {coreGranted()}/{corePerms().length || 5}
-            </Text>
-          </Button>
-          <If when={timeline().length > 0 && agentStatus() !== "running"}>
-            <Button
-              onPress={clearTimeline}
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                borderRadius: 7,
-                backgroundColor: "rgba(255,255,255,0.06)",
-              }}
-            >
-              <Text style={{ fontSize: 11, color: "#94a3b8" }}>清空</Text>
-            </Button>
-          </If>
-          <Button
-            onPress={props.onOpenSettings}
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: 7,
-              backgroundColor: "rgba(255,255,255,0.06)",
-            }}
-          >
-            <Text style={{ fontSize: 11, color: "#cbd5e1" }}>设置</Text>
-          </Button>
-        </View>
+            {agentStatus() === "running" ? "停止" : "发送"}
+          </Text>
+        </Button>
       </View>
 
-      {/* Timeline / Empty state */}
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 14, gap: 10 }}>
+      {/* Main full-bleed content area */}
+      <Scroll style={{ flex: 1 }}>
         <If when={timeline().length === 0}>
-          <View style={{ paddingTop: 42, alignItems: "center", gap: 14 }}>
-            <View
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 22,
-                borderWidth: 2,
-                borderColor: "rgba(96, 165, 250, 0.55)",
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: "rgba(59, 130, 246, 0.12)",
-              }}
-            >
-              <View
-                style={{
-                  width: 12,
-                  height: 12,
-                  borderRadius: 6,
-                  backgroundColor: "#60a5fa",
-                }}
-              />
-            </View>
-            <View style={{ alignItems: "center", gap: 4 }}>
-              <Text style={{ fontSize: 15, fontWeight: "600", color: "#f1f5f9" }}>
-                极简 Mac 桌面操控助手
-              </Text>
-              <Text style={{ fontSize: 12, color: "#94a3b8" }}>
-                {`快捷键 ${props.shortcutLabel()} 呼出 · Esc 随时中断`}
-              </Text>
-            </View>
+          <View style={{ paddingBottom: 10 }}>
+            <SectionTitle
+              text="极简 Mac 桌面操控助手"
+              right={`${props.shortcutLabel()} · Esc 中断`}
+            />
 
-            <View style={{ width: "100%", gap: 7, marginTop: 10 }}>
-              <Each of={QUICK_PROMPTS} key={(p) => p}>
+            <View style={{ paddingHorizontal: 8, gap: 1 }}>
+              <Each of={QUICK_PROMPTS} key={(p) => p.label}>
                 {(p) => (
                   <Button
-                    onPress={() => submitPrompt(p())}
+                    onPress={() => submitPrompt(p().label)}
                     style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 9,
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: "rgba(255,255,255,0.08)",
-                      backgroundColor: "rgba(255,255,255,0.035)",
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 10,
+                      paddingVertical: 10,
+                      borderRadius: 8,
+                      borderCurve: "continuous",
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
                     }}
+                    hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                   >
-                    <Text style={{ fontSize: 12, color: "#cbd5e1" }}>{p()}</Text>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        flex: 1,
+                        fontSize: 12.5,
+                        color: THEME.textPrimary,
+                      }}
+                    >
+                      {p().label}
+                    </Text>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11,
+                        color: THEME.textMuted,
+                      }}
+                    >
+                      {p().hint}
+                    </Text>
                   </Button>
                 )}
               </Each>
             </View>
+
+            {/* Full-bleed hairline divider + quiet configuration overview rows */}
+            <View
+              style={{
+                marginTop: 10,
+                borderTopWidth: 1,
+                borderColor: THEME.dividerSoft,
+              }}
+            >
+              <SectionTitle text="当前配置" />
+              <View style={{ paddingHorizontal: 8, gap: 1 }}>
+                <Button
+                  onPress={props.onOpenSettings}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    paddingHorizontal: 10,
+                    paddingVertical: 9,
+                    borderRadius: 8,
+                    backgroundColor: "transparent",
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                >
+                  <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                    当前模型引擎
+                  </Text>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11.5,
+                      color: hasKey() ? THEME.textPrimary : THEME.amber,
+                    }}
+                  >
+                    {hasKey()
+                      ? `${active().preset.shortName} · ${active().creds.model}`
+                      : "未配置 API Key"}
+                  </Text>
+                </Button>
+
+                <Button
+                  onPress={() => setAgentMode(isGuide() ? "control" : "guide")}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    paddingHorizontal: 10,
+                    paddingVertical: 9,
+                    borderRadius: 8,
+                    backgroundColor: "transparent",
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                >
+                  <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                    执行方式
+                  </Text>
+                  <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
+                    {isGuide() ? "仅观察并标注（不接管键鼠）" : "直接操控键鼠与系统命令"}
+                  </Text>
+                </Button>
+              </View>
+            </View>
           </View>
         </If>
 
+        {/* Full-bleed hairline-divided conversation timeline */}
         <Each of={timeline()} key={(item) => item.id}>
           {(item) => {
             const kind = () => item().kind;
             return (
               <View
                 style={{
-                  alignItems: kind() === "user" ? "flex-end" : "flex-start",
+                  paddingHorizontal: 16,
+                  paddingVertical: kind() === "tool" ? 6 : 11,
+                  borderBottomWidth: kind() === "tool" ? 0 : 1,
+                  borderColor: THEME.dividerSoft,
+                  backgroundColor:
+                    kind() === "system" && item().ok === false
+                      ? "rgba(248, 113, 113, 0.06)"
+                      : "transparent",
                 }}
               >
                 <If when={kind() === "user"}>
-                  <View
-                    style={{
-                      maxWidth: "85%",
-                      paddingHorizontal: 12,
-                      paddingVertical: 8,
-                      borderRadius: 12,
-                      backgroundColor: "#2563eb",
-                    }}
-                  >
-                    <Text style={{ fontSize: 13, color: "#ffffff" }}>
+                  <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 12,
+                        color: THEME.textMuted,
+                        paddingTop: 1,
+                      }}
+                    >
+                      ›
+                    </Text>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        flex: 1,
+                        fontSize: 13,
+                        lineHeight: 20,
+                        fontWeight: "500",
+                        color: THEME.textPrimary,
+                      }}
+                    >
                       {item().title}
                     </Text>
                   </View>
                 </If>
 
                 <If when={kind() === "assistant"}>
-                  <View
+                  <Text
                     style={{
-                      maxWidth: "95%",
-                      paddingHorizontal: 12,
-                      paddingVertical: 9,
-                      borderRadius: 12,
-                      backgroundColor: "rgba(255,255,255,0.06)",
-                      borderWidth: 1,
-                      borderColor: "rgba(255,255,255,0.08)",
+                      ...TEXT_BASE,
+                      fontSize: 12.5,
+                      lineHeight: 20,
+                      color: "#D4D4D8",
                     }}
                   >
-                    <Text style={{ fontSize: 13, lineHeight: 19, color: "#f1f5f9" }}>
-                      {item().title}
-                    </Text>
-                  </View>
+                    {item().title}
+                  </Text>
                 </If>
 
                 <If when={kind() === "tool"}>
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                      paddingHorizontal: 9,
-                      paddingVertical: 5,
-                      borderRadius: 8,
-                      backgroundColor: "rgba(255,255,255,0.03)",
-                    }}
-                  >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <StatusDot
+                      color={item().ok === false ? THEME.rose : THEME.emerald}
+                      size={5}
+                    />
                     <Text
                       style={{
-                        fontSize: 11,
-                        fontWeight: "700",
-                        color: item().ok === false ? "#f87171" : "#34d399",
+                        ...TEXT_BASE,
+                        fontSize: 11.5,
+                        color: item().ok === false ? THEME.rose : THEME.textMuted,
                       }}
                     >
-                      {item().ok === false ? "✗" : "✓"}
+                      {item().title}
                     </Text>
-                    <Text style={{ fontSize: 11, color: "#94a3b8" }}>{item().title}</Text>
                   </View>
                 </If>
 
                 <If when={kind() === "system"}>
-                  <View
-                    style={{
-                      width: "100%",
-                      padding: 10,
-                      borderRadius: 10,
-                      backgroundColor:
-                        item().ok === false
-                          ? "rgba(239,68,68,0.12)"
-                          : "rgba(245,158,11,0.12)",
-                      borderWidth: 1,
-                      borderColor:
-                        item().ok === false
-                          ? "rgba(239,68,68,0.25)"
-                          : "rgba(245,158,11,0.25)",
-                      gap: 2,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#f8fafc" }}>
+                  <View style={{ gap: 2 }}>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 12,
+                        fontWeight: "500",
+                        color: item().ok === false ? THEME.rose : THEME.amber,
+                      }}
+                    >
                       {item().title}
                     </Text>
                     <If when={Boolean(item().detail)}>
-                      <Text style={{ fontSize: 11, color: "#cbd5e1" }}>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 11,
+                          lineHeight: 16,
+                          color: THEME.textSecondary,
+                        }}
+                      >
                         {item().detail ?? ""}
                       </Text>
                     </If>
@@ -302,125 +415,186 @@ export function MainView(props: MainViewProps) {
         </Each>
       </Scroll>
 
-      {/* Active run / pause strip */}
+      {/* Active run / pause inline strip */}
       <If when={agentStatus() === "running" || agentStatus() === "paused"}>
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            paddingHorizontal: 14,
+            paddingHorizontal: 16,
             paddingVertical: 8,
-            backgroundColor: "rgba(30, 41, 59, 0.85)",
             borderTopWidth: 1,
-            borderColor: "rgba(255,255,255,0.08)",
+            borderColor: THEME.divider,
           }}
         >
-          <Text style={{ fontSize: 12, color: "#e2e8f0" }}>{agentStatusText()}</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+            <StatusDot
+              color={agentStatus() === "paused" ? THEME.amber : THEME.textPrimary}
+              size={5}
+              pulse
+            />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                flex: 1,
+                fontSize: 11.5,
+                numberOfLines: 1,
+                color: THEME.textSecondary,
+              }}
+            >
+              {agentStatusText()}
+            </Text>
+          </View>
+
           <View style={{ flexDirection: "row", gap: 6 }}>
             <If when={agentStatus() === "paused"}>
               <Button
                 onPress={() => void resumeTask()}
                 style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  borderRadius: 7,
-                  backgroundColor: "#2563eb",
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                  borderRadius: 5,
+                  backgroundColor: THEME.ctaBg,
                 }}
               >
-                <Text style={{ fontSize: 11, fontWeight: "600", color: "#ffffff" }}>继续</Text>
+                <Text
+                  style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: THEME.ctaText }}
+                >
+                  继续
+                </Text>
               </Button>
             </If>
             <Button
               onPress={stopTask}
               style={{
-                paddingHorizontal: 10,
-                paddingVertical: 5,
-                borderRadius: 7,
-                backgroundColor: "rgba(239,68,68,0.24)",
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 5,
+                backgroundColor: THEME.roseBg,
               }}
             >
-              <Text style={{ fontSize: 11, fontWeight: "600", color: "#fca5a5" }}>停止</Text>
+              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: THEME.rose }}>
+                停止
+              </Text>
             </Button>
           </View>
         </View>
       </If>
 
-      {/* Composer */}
+      {/* Raycast signature flush bottom Action Footer Bar */}
       <View
+        desktop={{ windowDrag: true }}
         style={{
-          padding: 12,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          paddingHorizontal: 14,
+          paddingVertical: 8,
+          backgroundColor: THEME.bgFooter,
           borderTopWidth: 1,
-          borderColor: "rgba(255,255,255,0.08)",
-          gap: 8,
+          borderColor: THEME.divider,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Button
-            onPress={() => setAgentMode(settings().mode === "control" ? "guide" : "control")}
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-              borderRadius: 9,
-              backgroundColor:
-                settings().mode === "control"
-                  ? "rgba(59,130,246,0.2)"
-                  : "rgba(16,185,129,0.2)",
-              borderWidth: 1,
-              borderColor:
-                settings().mode === "control"
-                  ? "rgba(59,130,246,0.35)"
-                  : "rgba(16,185,129,0.35)",
-            }}
-          >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <StatusDot
+              color={statusColor()}
+              size={5}
+              pulse={agentStatus() === "running" || agentStatus() === "paused"}
+            />
             <Text
               style={{
+                ...TEXT_BASE,
                 fontSize: 12,
                 fontWeight: "600",
-                color: settings().mode === "control" ? "#93c5fd" : "#6ee7b7",
+                color: THEME.textPrimary,
               }}
             >
-              {settings().mode === "control" ? "接管" : "引导"}
+              Halo
+            </Text>
+          </View>
+
+          <VerticalDivider />
+
+          <Button
+            onPress={() => setAgentMode(isGuide() ? "control" : "guide")}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 7,
+              paddingVertical: 3,
+              borderRadius: 5,
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+          >
+            <StatusDot color={isGuide() ? THEME.dotGuide : THEME.dotActive} size={5} />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11.5,
+                fontWeight: "500",
+                color: THEME.textPrimary,
+              }}
+            >
+              {isGuide() ? "引导" : "接管"}
+            </Text>
+          </Button>
+        </View>
+
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Button
+            onPress={props.onOpenPermissions}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              borderRadius: 5,
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+          >
+            <SvgIcon
+              src={shieldIcon}
+              size={11.5}
+              color={allCoreOk() ? THEME.emerald : THEME.amber}
+            />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11.5,
+                fontVariant: ["tabular-nums"],
+                color: allCoreOk() ? THEME.textSecondary : THEME.amber,
+              }}
+            >
+              {`权限 ${coreGranted()}/${coreTotal()}`}
             </Text>
           </Button>
 
-          <Input
-            value={promptText()}
-            onChange={({ value }) => promptText.set(value)}
-            onSubmit={() => submitPrompt()}
-            submitBehavior="submit"
-            placeholder="输入指令，按回车执行…"
-            style={{
-              flex: 1,
-              fontSize: 13,
-              color: "#f8fafc",
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: "rgba(255,255,255,0.12)",
-              backgroundColor: "rgba(0,0,0,0.32)",
-            }}
-          />
+          <VerticalDivider />
 
           <Button
-            onPress={() => {
-              if (agentStatus() === "running") {
-                stopTask();
-              } else {
-                submitPrompt();
-              }
-            }}
+            onPress={props.onOpenSettings}
             style={{
-              paddingHorizontal: 14,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: agentStatus() === "running" ? "#dc2626" : "#2563eb",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              borderRadius: 5,
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
             }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
           >
-            <Text style={{ fontSize: 13, fontWeight: "600", color: "#ffffff" }}>
-              {agentStatus() === "running" ? "停止" : "发送"}
-            </Text>
+            <SvgIcon src={slidersIcon} size={11.5} color={THEME.textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>设置</Text>
           </Button>
         </View>
       </View>

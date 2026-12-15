@@ -13,7 +13,9 @@ import { loadSettings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { MainView } from "./src/ui/MainView";
 import { PermissionsView } from "./src/ui/PermissionsView";
+import { StatusDot } from "./src/ui/primitives";
 import { SettingsView } from "./src/ui/SettingsView";
+import { TEXT_BASE, THEME } from "./src/ui/theme";
 
 type ActiveTab = "main" | "permissions" | "settings";
 
@@ -25,7 +27,9 @@ function HaloApp() {
   const refreshPermissions = async () => {
     try {
       const list = await Native.checkPermissions();
-      permissions.set(list);
+      if (JSON.stringify(list) !== JSON.stringify(permissions())) {
+        permissions.set(list);
+      }
     } catch (err) {
       console.warn("Permission probe failed:", err);
     }
@@ -129,8 +133,8 @@ function HaloApp() {
         level="floating"
         workspaces="all"
         backdrop="none"
-        defaultSize={{ width: 440, height: 580 }}
-        minSize={{ width: 380, height: 420 }}
+        defaultSize={{ width: 540, height: 452 }}
+        minSize={{ width: 440, height: 360 }}
         defaultPosition="center"
         resizable
         movable
@@ -142,9 +146,11 @@ function HaloApp() {
           style={{
             flex: 1,
             borderRadius: 14,
+            borderCurve: "continuous",
             overflow: "hidden",
-            borderWidth: 1,
-            borderColor: "rgba(255,255,255,0.12)",
+            backgroundColor: THEME.bgWindow,
+            borderWidth: 0.5,
+            borderColor: THEME.borderWindow,
           }}
         >
           <If when={activeTab() === "main"}>
@@ -189,17 +195,28 @@ function HaloApp() {
               <View
                 style={{
                   position: "absolute",
-                  top: 38,
+                  top: 34,
                   alignSelf: "center",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
                   paddingHorizontal: 14,
-                  paddingVertical: 6,
+                  paddingVertical: 7,
                   borderRadius: 999,
-                  backgroundColor: "rgba(15, 23, 42, 0.85)",
-                  borderWidth: 1,
-                  borderColor: "rgba(59, 130, 246, 0.6)",
+                  backgroundColor: "rgba(12, 12, 14, 0.94)",
+                  borderWidth: 0.5,
+                  borderColor: "rgba(255, 255, 255, 0.14)",
                 }}
               >
-                <Text style={{ fontSize: 12, fontWeight: "600", color: "#93c5fd" }}>
+                <StatusDot color={THEME.textPrimary} size={5} pulse />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 12,
+                    fontWeight: "500",
+                    color: THEME.textPrimary,
+                  }}
+                >
                   Halo 正在运行 · 按 Esc 停止
                 </Text>
               </View>
@@ -215,23 +232,31 @@ function HaloApp() {
                     width: a().width,
                     height: a().height,
                     borderRadius: a().kind === "ring" ? a().width / 2 : 10,
-                    borderWidth: 2,
-                    borderColor: "#38bdf8",
-                    backgroundColor: "rgba(56, 189, 248, 0.14)",
+                    borderCurve: "continuous",
+                    borderWidth: 1.5,
+                    borderColor: "#FFFFFF",
+                    backgroundColor: "rgba(255, 255, 255, 0.08)",
                   }}
                 >
                   <View
                     style={{
                       position: "absolute",
-                      top: -24,
+                      top: -26,
                       left: 0,
                       paddingHorizontal: 8,
                       paddingVertical: 3,
                       borderRadius: 6,
-                      backgroundColor: "#0284c7",
+                      backgroundColor: "rgba(12, 12, 14, 0.95)",
                     }}
                   >
-                    <Text style={{ fontSize: 11, fontWeight: "600", color: "#ffffff" }}>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11,
+                        fontWeight: "500",
+                        color: THEME.textPrimary,
+                      }}
+                    >
                       {a().label}
                     </Text>
                   </View>

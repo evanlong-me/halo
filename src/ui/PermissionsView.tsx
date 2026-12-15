@@ -1,6 +1,11 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import copyIcon from "../../assets/icons/copy.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../native";
+import { HairlineProgress, SectionTitle, StatusDot, SvgIcon } from "./primitives";
+import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
 
 export interface PermissionsViewProps {
   permissions: () => PermissionItem[];
@@ -8,14 +13,17 @@ export interface PermissionsViewProps {
   onBack: () => void;
 }
 
-function statusMeta(status: PermissionItem["status"]): { label: string; dot: string; text: string } {
+function statusMeta(status: PermissionItem["status"]): {
+  dot: string;
+  text: string;
+} {
   if (status === "granted") {
-    return { label: "已授权", dot: "#10b981", text: "#34d399" };
+    return { dot: THEME.emerald, text: THEME.emerald };
   }
   if (status === "denied") {
-    return { label: "未授权", dot: "#f59e0b", text: "#fbbf24" };
+    return { dot: THEME.amber, text: THEME.amber };
   }
-  return { label: "按需授权", dot: "#64748b", text: "#94a3b8" };
+  return { dot: THEME.textMuted, text: THEME.textSecondary };
 }
 
 export function PermissionsView(props: PermissionsViewProps) {
@@ -25,7 +33,6 @@ export function PermissionsView(props: PermissionsViewProps) {
 
   void Native.runtimeIdentity().then((id) => identity.set(id)).catch(() => undefined);
 
-  // Poll every 2s while PermissionsView is open so toggling in System Settings updates live.
   const timer = setInterval(() => {
     void props.onRefresh();
   }, 2000);
@@ -43,13 +50,13 @@ export function PermissionsView(props: PermissionsViewProps) {
       feedback.set({
         ok: true,
         text: pending
-          ? `已触发系统授权并打开「${pending.name}」设置页（核心 ${granted}/${core.length}）`
-          : `核心权限已全部就绪（${granted}/${core.length}），已打开系统设置供确认`,
+          ? `已打开「${pending.name}」设置页（核心 ${granted}/${core.length}）`
+          : `核心权限已全部就绪（${granted}/${core.length}）`,
       });
     } catch (err) {
       feedback.set({
         ok: false,
-        text: `请求权限失败：${err instanceof Error ? err.message : String(err)}`,
+        text: `请求失败：${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
       busy.set(false);
@@ -91,107 +98,116 @@ export function PermissionsView(props: PermissionsViewProps) {
 
   const coreItems = () => props.permissions().filter((p) => p.category === "core");
   const extItems = () => props.permissions().filter((p) => p.category !== "core");
+  const coreTotal = () => coreItems().length || 5;
   const coreGranted = () => coreItems().filter((p) => p.status === "granted").length;
+  const allCoreReady = () => coreItems().length > 0 && coreGranted() === coreItems().length;
 
   return (
-    <View style={{ flex: 1, backgroundColor: "rgba(14, 17, 23, 0.92)" }}>
-      {/* Header */}
+    <View style={{ flex: 1, backgroundColor: "transparent" }}>
+      {/* Flush draggable Header */}
       <View
         desktop={{ windowDrag: true }}
         style={{
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 16,
-          paddingVertical: 12,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
           borderBottomWidth: 1,
-          borderColor: "rgba(255,255,255,0.08)",
+          borderColor: THEME.divider,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Button
             onPress={props.onBack}
             style={{
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 8,
-              backgroundColor: "rgba(255,255,255,0.07)",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 3,
+              paddingHorizontal: 6,
+              paddingVertical: 4,
+              borderRadius: 6,
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+          >
+            <SvgIcon src={chevronLeftIcon} size={13} color={THEME.textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>返回</Text>
+          </Button>
+          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textFaint }}>/</Text>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 12.5,
+              fontWeight: "600",
+              color: THEME.textPrimary,
             }}
           >
-            <Text style={{ fontSize: 12, color: "#e2e8f0" }}>← 返回</Text>
-          </Button>
-          <Text style={{ fontSize: 14, fontWeight: "600", color: "#f8fafc" }}>
             macOS 权限中心
           </Text>
         </View>
-        <Text style={{ fontSize: 12, color: coreGranted() >= 5 ? "#34d399" : "#fbbf24" }}>
-          核心 {coreGranted()}/{coreItems().length}
+        <Text
+          style={{
+            ...TEXT_BASE,
+            fontSize: 11,
+            fontVariant: ["tabular-nums"],
+            color: allCoreReady() ? THEME.emerald : THEME.amber,
+          }}
+        >
+          {`核心 ${coreGranted()}/${coreTotal()}`}
         </Text>
       </View>
 
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 14, gap: 12 }}>
-        {/* Action bar */}
-        <View style={{ flexDirection: "row", gap: 8 }}>
-          <Button
-            disabled={busy()}
-            onPress={() => void requestAllCore()}
-            style={{
-              flex: 1,
-              paddingVertical: 9,
-              borderRadius: 10,
-              alignItems: "center",
-              backgroundColor: "#2563eb",
-              opacity: busy() ? 0.6 : 1,
-            }}
-          >
-            <Text style={{ fontSize: 13, fontWeight: "600", color: "#ffffff" }}>
-              {busy() ? "正在请求…" : "一键拉满核心权限"}
-            </Text>
-          </Button>
-          <Button
-            disabled={busy()}
-            onPress={() => void props.onRefresh()}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 10,
-              alignItems: "center",
-              backgroundColor: "rgba(255,255,255,0.08)",
-            }}
-          >
-            <Text style={{ fontSize: 13, color: "#e2e8f0" }}>刷新</Text>
-          </Button>
-        </View>
-
-        <If when={feedback() !== null}>
+      {/* Containerless full-bleed scroll body */}
+      <Scroll style={{ flex: 1 }}>
+        {/* Readiness progress strip */}
+        <View
+          style={{
+            paddingHorizontal: 16,
+            paddingVertical: 12,
+            gap: 8,
+            borderBottomWidth: 1,
+            borderColor: THEME.divider,
+          }}
+        >
           <View
             style={{
-              padding: 10,
-              borderRadius: 10,
-              backgroundColor: feedback()?.ok
-                ? "rgba(59,130,246,0.14)"
-                : "rgba(239,68,68,0.14)",
-              borderWidth: 1,
-              borderColor: feedback()?.ok
-                ? "rgba(59,130,246,0.3)"
-                : "rgba(239,68,68,0.3)",
+              flexDirection: "row",
+              alignItems: "baseline",
+              justifyContent: "space-between",
             }}
           >
-            <Text style={{ fontSize: 12, color: feedback()?.ok ? "#93c5fd" : "#fca5a5" }}>
-              {feedback()?.text ?? ""}
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 12.5,
+                fontWeight: "500",
+                fontVariant: ["tabular-nums"],
+                color: THEME.textPrimary,
+              }}
+            >
+              {`${coreGranted()} / ${coreTotal()} 核心权限已就绪`}
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+              每 2 秒自动同步
             </Text>
           </View>
-        </If>
+          <HairlineProgress
+            total={coreTotal()}
+            filled={coreGranted()}
+            color={allCoreReady() ? THEME.emerald : THEME.textPrimary}
+          />
+        </View>
 
         <If when={identity() !== null}>
           <View
             style={{
-              padding: 10,
-              borderRadius: 10,
-              backgroundColor: "rgba(255,255,255,0.04)",
-              borderWidth: 1,
-              borderColor: "rgba(255,255,255,0.06)",
-              gap: 6,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              gap: 4,
+              borderBottomWidth: 1,
+              borderColor: THEME.divider,
             }}
           >
             <View
@@ -201,85 +217,107 @@ export function PermissionsView(props: PermissionsViewProps) {
                 justifyContent: "space-between",
               }}
             >
-              <Text style={{ fontSize: 11, color: "#94a3b8" }}>
-                当前授权目标进程（在系统设置中勾选此项）：
+              <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>
+                当前授权目标进程
               </Text>
               <Button
                 onPress={() => void copyPath()}
                 style={{
-                  paddingHorizontal: 8,
-                  paddingVertical: 3,
-                  borderRadius: 6,
-                  backgroundColor: "rgba(255,255,255,0.08)",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                  borderRadius: 5,
+                  backgroundColor: "transparent",
+                  ...TRANSITION_FAST,
                 }}
+                hoverStyle={{ backgroundColor: THEME.bgRowHover }}
               >
-                <Text style={{ fontSize: 11, color: "#93c5fd" }}>复制路径</Text>
+                <SvgIcon src={copyIcon} size={11} color={THEME.textSecondary} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textSecondary }}>
+                  复制路径
+                </Text>
               </Button>
             </View>
-            <Text style={{ fontSize: 11, color: "#cbd5e1" }}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                color: THEME.textSecondary,
+              }}
+            >
               {identity()?.bundlePath ?? identity()?.executable ?? ""}
             </Text>
           </View>
         </If>
 
-        {/* Core permissions */}
-        <Text style={{ fontSize: 11, fontWeight: "600", color: "#94a3b8", marginTop: 2 }}>
-          核心控制权限（建议全部开启）
-        </Text>
-        <View style={{ gap: 8 }}>
+        {/* Core permissions — full-bleed hairline list */}
+        <SectionTitle text="核心控制权限（建议全部开启）" />
+        <View style={{ borderTopWidth: 1, borderColor: THEME.dividerSoft }}>
           <Each of={coreItems()} key={(item) => item.id}>
             {(item) => {
               const meta = () => statusMeta(item().status);
+              const granted = () => item().status === "granted";
               return (
                 <View
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    padding: 10,
-                    borderRadius: 10,
-                    backgroundColor: "rgba(255,255,255,0.045)",
-                    borderWidth: 1,
-                    borderColor: "rgba(255,255,255,0.07)",
-                    gap: 10,
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderBottomWidth: 1,
+                    borderColor: THEME.dividerSoft,
+                    gap: 12,
                   }}
                 >
                   <View style={{ flex: 1, gap: 2 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <View
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <StatusDot color={meta().dot} size={5} />
+                      <Text
                         style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 4,
-                          backgroundColor: meta().dot,
+                          ...TEXT_BASE,
+                          fontSize: 12,
+                          fontWeight: "500",
+                          color: THEME.textPrimary,
                         }}
-                      />
-                      <Text style={{ fontSize: 13, fontWeight: "500", color: "#f1f5f9" }}>
+                      >
                         {item().name}
                       </Text>
                     </View>
-                    <Text style={{ fontSize: 11, color: "#94a3b8" }}>{item().detail}</Text>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        color: THEME.textMuted,
+                        paddingLeft: 13,
+                      }}
+                    >
+                      {item().detail}
+                    </Text>
                   </View>
+
                   <Button
                     onPress={() => void requestOne(item())}
                     style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                      borderRadius: 8,
-                      backgroundColor:
-                        item().status === "granted"
-                          ? "rgba(16,185,129,0.14)"
-                          : "rgba(59,130,246,0.22)",
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 5,
+                      backgroundColor: granted() ? "transparent" : THEME.bgPillSubtle,
+                      ...TRANSITION_FAST,
                     }}
+                    hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                   >
                     <Text
                       style={{
+                        ...TEXT_BASE,
                         fontSize: 11,
-                        fontWeight: "600",
-                        color: item().status === "granted" ? "#34d399" : "#93c5fd",
+                        fontWeight: "500",
+                        color: granted() ? THEME.emerald : THEME.textPrimary,
                       }}
                     >
-                      {item().status === "granted" ? "已就绪" : item().canPrompt ? "授权" : "去开启"}
+                      {granted() ? "已就绪" : item().canPrompt ? "授权" : "去开启"}
                     </Text>
                   </Button>
                 </View>
@@ -288,55 +326,64 @@ export function PermissionsView(props: PermissionsViewProps) {
           </Each>
         </View>
 
-        {/* Extended permissions */}
-        <Text style={{ fontSize: 11, fontWeight: "600", color: "#94a3b8", marginTop: 4 }}>
-          扩展系统权限（文件 / 音视频 / 个人数据）
-        </Text>
-        <View style={{ gap: 8 }}>
+        {/* Extended permissions — full-bleed hairline list */}
+        <SectionTitle text="扩展系统权限（文件 / 音视频 / 个人数据）" />
+        <View style={{ borderTopWidth: 1, borderColor: THEME.dividerSoft }}>
           <Each of={extItems()} key={(item) => item.id}>
             {(item) => {
               const meta = () => statusMeta(item().status);
+              const granted = () => item().status === "granted";
               return (
                 <View
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    padding: 10,
-                    borderRadius: 10,
-                    backgroundColor: "rgba(255,255,255,0.035)",
-                    borderWidth: 1,
-                    borderColor: "rgba(255,255,255,0.06)",
-                    gap: 10,
+                    paddingHorizontal: 16,
+                    paddingVertical: 9,
+                    borderBottomWidth: 1,
+                    borderColor: THEME.dividerSoft,
+                    gap: 12,
                   }}
                 >
                   <View style={{ flex: 1, gap: 2 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <View
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 4,
-                          backgroundColor: meta().dot,
-                        }}
-                      />
-                      <Text style={{ fontSize: 13, fontWeight: "500", color: "#e2e8f0" }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <StatusDot color={meta().dot} size={4.5} />
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textPrimary }}>
                         {item().name}
                       </Text>
                     </View>
-                    <Text style={{ fontSize: 11, color: "#64748b" }}>{item().detail}</Text>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        color: THEME.textMuted,
+                        paddingLeft: 12.5,
+                      }}
+                    >
+                      {item().detail}
+                    </Text>
                   </View>
+
                   <Button
                     onPress={() => void requestOne(item())}
                     style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                      borderRadius: 8,
-                      backgroundColor: "rgba(255,255,255,0.08)",
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 5,
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
                     }}
+                    hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                   >
-                    <Text style={{ fontSize: 11, color: meta().text }}>
-                      {item().status === "granted" ? "已就绪" : "打开设置"}
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11,
+                        color: granted() ? THEME.emerald : THEME.textSecondary,
+                      }}
+                    >
+                      {granted() ? "已就绪" : "打开设置"}
                     </Text>
                   </Button>
                 </View>
@@ -345,6 +392,74 @@ export function PermissionsView(props: PermissionsViewProps) {
           </Each>
         </View>
       </Scroll>
+
+      {/* Flush Raycast bottom Action Footer */}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          paddingHorizontal: 14,
+          paddingVertical: 8,
+          backgroundColor: THEME.bgFooter,
+          borderTopWidth: 1,
+          borderColor: THEME.divider,
+          gap: 10,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+          <Button
+            disabled={busy()}
+            onPress={() => void props.onRefresh()}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              borderRadius: 5,
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+          >
+            <SvgIcon src={refreshIcon} size={11.5} color={THEME.textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>刷新</Text>
+          </Button>
+          <If when={feedback() !== null}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                flex: 1,
+                fontSize: 10.5,
+                numberOfLines: 1,
+                color: feedback()?.ok ? THEME.textSecondary : THEME.rose,
+              }}
+            >
+              {feedback()?.text ?? ""}
+            </Text>
+          </If>
+        </View>
+
+        <Button
+          disabled={busy()}
+          onPress={() => void requestAllCore()}
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 5,
+            borderRadius: 6,
+            borderCurve: "continuous",
+            backgroundColor: THEME.ctaBg,
+            opacity: busy() ? 0.6 : 1,
+            ...TRANSITION_FAST,
+          }}
+          hoverStyle={{ backgroundColor: THEME.ctaBgHover }}
+        >
+          <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "600", color: THEME.ctaText }}>
+            {busy() ? "正在请求…" : "一键拉满核心权限"}
+          </Text>
+        </Button>
+      </View>
     </View>
   );
 }

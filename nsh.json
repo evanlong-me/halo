@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "icon": "assets/icon.png",
-  "appearance": "system",
+  "appearance": "dark",
   "capabilities": {
     "network": {
       "hosts": ["*"]
