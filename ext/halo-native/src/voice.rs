@@ -295,54 +295,76 @@ fn tts_daemon_slot() -> &'static Mutex<Option<WarmTtsDaemon>> {
     TTS_DAEMON.get_or_init(|| Mutex::new(None))
 }
 
-pub fn preset_voices() -> Vec<VoicePresetOption> {
-    vec![
-        VoicePresetOption {
-            id: "Vivian".into(),
-            label: "Vivian".into(),
-            note: "明亮女声 · 中文".into(),
-        },
-        VoicePresetOption {
-            id: "Serena".into(),
-            label: "Serena".into(),
-            note: "温柔女声 · 中文".into(),
-        },
-        VoicePresetOption {
-            id: "Uncle_Fu".into(),
-            label: "Uncle Fu".into(),
-            note: "沉稳男声 · 中文".into(),
-        },
-        VoicePresetOption {
-            id: "Dylan".into(),
-            label: "Dylan".into(),
-            note: "北京青年男声".into(),
-        },
-        VoicePresetOption {
-            id: "Eric".into(),
-            label: "Eric".into(),
-            note: "成都活力男声".into(),
-        },
-        VoicePresetOption {
-            id: "Ryan".into(),
-            label: "Ryan".into(),
-            note: "活力男声 · 英文".into(),
-        },
-        VoicePresetOption {
-            id: "Aiden".into(),
-            label: "Aiden".into(),
-            note: "阳光美式男声".into(),
-        },
-        VoicePresetOption {
-            id: "Ono_Anna".into(),
-            label: "Ono Anna".into(),
-            note: "灵动女声 · 日文".into(),
-        },
-        VoicePresetOption {
-            id: "Sohee".into(),
-            label: "Sohee".into(),
-            note: "温柔女声 · 韩文".into(),
-        },
-    ]
+fn voice_metadata(raw_key: &str) -> (String, String, String) {
+    match raw_key.trim().to_ascii_lowercase().as_str() {
+        "vivian" => ("Vivian".into(), "Vivian".into(), "明亮女声 · 中文".into()),
+        "serena" => ("Serena".into(), "Serena".into(), "温柔女声 · 中文".into()),
+        "uncle_fu" => ("Uncle_Fu".into(), "Uncle Fu".into(), "沉稳男声 · 中文".into()),
+        "dylan" => ("Dylan".into(), "Dylan".into(), "北京青年男声".into()),
+        "eric" => ("Eric".into(), "Eric".into(), "成都活力男声".into()),
+        "ryan" => ("Ryan".into(), "Ryan".into(), "活力男声 · 英文".into()),
+        "aiden" => ("Aiden".into(), "Aiden".into(), "阳光美式男声".into()),
+        "ono_anna" => ("Ono_Anna".into(), "Ono Anna".into(), "灵动女声 · 日文".into()),
+        "sohee" => ("Sohee".into(), "Sohee".into(), "温柔女声 · 韩文".into()),
+        other => {
+            let label = other.replace('_', " ");
+            (raw_key.to_string(), label, "预设音色".into())
+        }
+    }
+}
+
+/// Discovers preset speakers directly from the downloaded Qwen3-TTS model's `config.json`
+/// (`talker_config.spk_id`). Returns an empty list until the model is downloaded.
+pub fn discover_installed_voices() -> Vec<VoicePresetOption> {
+    if !is_model_ready("tts") {
+        return Vec::new();
+    }
+    let Ok(dir) = model_dir("tts") else {
+        return Vec::new();
+    };
+    let cfg_path = dir.join("config.json");
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(spk_map) = val
+        .get("talker_config")
+        .and_then(|t| t.get("spk_id"))
+        .and_then(|s| s.as_object())
+    else {
+        return Vec::new();
+    };
+
+    const PREFERRED_ORDER: &[&str] = &[
+        "vivian",
+        "serena",
+        "uncle_fu",
+        "dylan",
+        "eric",
+        "ryan",
+        "aiden",
+        "ono_anna",
+        "sohee",
+    ];
+
+    let mut keys: Vec<String> = spk_map.keys().cloned().collect();
+    keys.sort_by_key(|k| {
+        let low = k.to_ascii_lowercase();
+        let pos = PREFERRED_ORDER
+            .iter()
+            .position(|&p| p == low)
+            .unwrap_or(PREFERRED_ORDER.len());
+        (pos, low)
+    });
+
+    keys.into_iter()
+        .map(|k| {
+            let (id, label, note) = voice_metadata(&k);
+            VoicePresetOption { id, label, note }
+        })
+        .collect()
 }
 
 fn app_support_dir() -> PathBuf {
@@ -526,7 +548,7 @@ pub fn get_status() -> VoiceStatusResult {
         tts: model_state("tts"),
         recording,
         speaking,
-        voices: preset_voices(),
+        voices: discover_installed_voices(),
     }
 }
 

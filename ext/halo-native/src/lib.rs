@@ -342,7 +342,12 @@ mod tests {
         assert_eq!(val["tts"]["name"], "Qwen3-TTS 1.7B CustomVoice 8-bit");
         assert_ne!(val["asr"]["status"], "downloading");
         assert_ne!(val["tts"]["status"], "downloading");
-        assert!(val["voices"].as_array().unwrap().len() >= 9);
+        let voices = val["voices"].as_array().unwrap();
+        if val["tts"]["status"] == "ready" {
+            assert!(!voices.is_empty());
+        } else {
+            assert!(voices.is_empty());
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Select } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import activityIcon from "../../assets/icons/activity.svg";
 import downloadIcon from "../../assets/icons/download.svg";
@@ -629,7 +629,7 @@ export function SettingsView(props: SettingsViewProps) {
             </If>
           </View>
 
-          {/* Qwen3-TTS 1.7B CustomVoice 8-bit (TTS — Highest Quality + 9 Preset Voices) */}
+          {/* Qwen3-TTS 1.7B CustomVoice 8-bit (TTS — identical description format as ASR; voice selector appears only after download) */}
           <View
             style={{
               paddingHorizontal: 16,
@@ -680,10 +680,10 @@ export function SettingsView(props: SettingsViewProps) {
                       ? voiceStatus().tts.currentFile
                       : `下载中 ${Math.round(voiceStatus().tts.progress * 100)}% · ${formatBytes(voiceStatus().tts.downloadedBytes)} / ${formatBytes(voiceStatus().tts.totalBytes)}`
                     : voiceStatus().tts.status === "ready"
-                      ? `最高音质 24kHz 无损 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
+                      ? `语音朗读已就绪 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
                       : voiceStatus().tts.status === "error"
                         ? voiceStatus().tts.error || "下载失败，请重试"
-                        : `双语朗读（说）· 最高音质 · 约 ${formatBytes(voiceStatus().tts.totalBytes)}`}
+                        : `语音朗读（说）· 约 ${formatBytes(voiceStatus().tts.totalBytes)}，下载后可用`}
                 </Text>
               </View>
 
@@ -738,10 +738,72 @@ export function SettingsView(props: SettingsViewProps) {
                   </Button>
                 </If>
                 <If when={voiceStatus().tts.status === "ready"}>
+                  <If when={voiceStatus().voices.length > 0}>
+                    <Select
+                      value={settings().ttsVoice}
+                      items={voiceStatus().voices.map((v) => ({
+                        value: v.id,
+                        title: `${v.label} · ${v.note}`,
+                      }))}
+                      onChange={({ value }) => {
+                        if (value) {
+                          void saveSettings({ ...settings(), ttsVoice: value });
+                        }
+                      }}
+                      align="end"
+                      offset={6}
+                      popupStyle={{
+                        backgroundColor: "rgba(22, 22, 26, 0.96)",
+                        borderRadius: THEME.radiusRow,
+                        borderCurve: "continuous",
+                        borderWidth: 0.5,
+                        borderColor: THEME.borderWindow,
+                        padding: 4,
+                        minWidth: 168,
+                      }}
+                      itemStyle={{
+                        ...TEXT_BASE,
+                        fontSize: 11.5,
+                        color: THEME.textPrimary,
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        borderRadius: THEME.radiusControl,
+                        borderCurve: "continuous",
+                      }}
+                      trigger={
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 4,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: THEME.radiusControl,
+                            borderCurve: "continuous",
+                            backgroundColor: THEME.bgPillSubtle,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 11,
+                              color: THEME.textPrimary,
+                            }}
+                          >
+                            {voiceStatus().voices.find((v) => v.id === settings().ttsVoice)
+                              ?.label ?? settings().ttsVoice}
+                          </Text>
+                          <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: THEME.textMuted }}>
+                            ▾
+                          </Text>
+                        </View>
+                      }
+                    />
+                  </If>
                   <Button
                     onPress={() =>
                       void speakTextIfReady(
-                        "你好，我是 Halo，中英混合最高音质 CustomVoice ready。",
+                        "你好，我是 Halo，中英混合对话测试 ready。",
                         true,
                       )
                     }
@@ -765,7 +827,7 @@ export function SettingsView(props: SettingsViewProps) {
                       flexDirection: "row",
                       alignItems: "center",
                       gap: 4,
-                      paddingHorizontal: 8,
+                      paddingHorizontal: 7,
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
@@ -775,7 +837,6 @@ export function SettingsView(props: SettingsViewProps) {
                     hoverStyle={{ backgroundColor: THEME.roseBg }}
                   >
                     <SvgIcon src={trashIcon} size={11} color={THEME.textMuted} />
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>删除</Text>
                   </Button>
                 </If>
               </View>
@@ -788,59 +849,6 @@ export function SettingsView(props: SettingsViewProps) {
                 color={THEME.textPrimary}
               />
             </If>
-
-            {/* 9 Official CustomVoice Preset Speakers */}
-            <View style={{ gap: 6, paddingTop: 4 }}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
-                  预设音色
-                </Text>
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textSecondary }}>
-                  {voiceStatus().voices.find((v) => v.id === settings().ttsVoice)?.note ??
-                    "明亮女声 · 中文"}
-                </Text>
-              </View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
-                <Each of={voiceStatus().voices} key={(v) => v.id}>
-                  {(v) => {
-                    const selected = () => settings().ttsVoice === v().id;
-                    return (
-                      <Button
-                        onPress={() => void saveSettings({ ...settings(), ttsVoice: v().id })}
-                        style={{
-                          paddingHorizontal: 7,
-                          paddingVertical: 3,
-                          borderRadius: THEME.radiusControl,
-                          borderCurve: "continuous",
-                          backgroundColor: selected() ? THEME.bgPillActive : "transparent",
-                          ...TRANSITION_FAST,
-                        }}
-                        hoverStyle={{
-                          backgroundColor: selected() ? THEME.bgPillActive : THEME.bgRowHover,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 11,
-                            fontWeight: selected() ? "500" : "400",
-                            color: selected() ? THEME.textPrimary : THEME.textMuted,
-                          }}
-                        >
-                          {v().label}
-                        </Text>
-                      </Button>
-                    );
-                  }}
-                </Each>
-              </View>
-            </View>
           </View>
 
           {/* Auto-speak reply toggle (gated on Qwen3-TTS being downloaded) */}

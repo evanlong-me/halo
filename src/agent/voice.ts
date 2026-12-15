@@ -1,18 +1,6 @@
 import { signal } from "nsh";
 import { settings } from "../llm/providers";
-import { Native, type VoicePresetOption, type VoiceStatusResult } from "../native";
-
-export const QWEN3_TTS_PRESET_VOICES: VoicePresetOption[] = [
-  { id: "Vivian", label: "Vivian", note: "明亮女声 · 中文" },
-  { id: "Serena", label: "Serena", note: "温柔女声 · 中文" },
-  { id: "Uncle_Fu", label: "Uncle Fu", note: "沉稳男声 · 中文" },
-  { id: "Dylan", label: "Dylan", note: "北京青年男声" },
-  { id: "Eric", label: "Eric", note: "成都活力男声" },
-  { id: "Ryan", label: "Ryan", note: "活力男声 · 英文" },
-  { id: "Aiden", label: "Aiden", note: "阳光美式男声" },
-  { id: "Ono_Anna", label: "Ono Anna", note: "灵动女声 · 日文" },
-  { id: "Sohee", label: "Sohee", note: "温柔女声 · 韩文" },
-];
+import { Native, type VoiceStatusResult } from "../native";
 
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   asr: {
@@ -37,7 +25,7 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   },
   recording: false,
   speaking: false,
-  voices: QWEN3_TTS_PRESET_VOICES,
+  voices: [],
 };
 
 export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
@@ -57,7 +45,7 @@ function stopDownloadPolling(): void {
 function applyVoiceStatus(next: VoiceStatusResult): void {
   const normalized: VoiceStatusResult = {
     ...next,
-    voices: next.voices?.length ? next.voices : QWEN3_TTS_PRESET_VOICES,
+    voices: Array.isArray(next.voices) ? next.voices : [],
   };
   if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
     voiceStatus.set(normalized);

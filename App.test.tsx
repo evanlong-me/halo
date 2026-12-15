@@ -31,8 +31,6 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   expect(app.texts()).toContain("本地语音模型（中英混合）");
   expect(app.texts()).toContain("Qwen3-ASR 0.6B");
   expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
-  expect(app.texts()).toContain("Vivian");
-  expect(app.texts()).toContain("Serena");
   expect(app.texts()).toContain("gpt-realtime-2.1");
   expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
   expect(app.texts()).not.toContain("最大步数");
