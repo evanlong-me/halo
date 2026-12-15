@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import copyIcon from "../../assets/icons/copy.svg";
 import refreshIcon from "../../assets/icons/refresh.svg";
+import terminalIcon from "../../assets/icons/terminal.svg";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../native";
 import { HairlineProgress, SectionTitle, StatusDot, SvgIcon } from "./primitives";
 import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
@@ -40,7 +41,7 @@ export function PermissionsView(props: PermissionsViewProps) {
 
   const requestAllCore = async () => {
     busy.set(true);
-    feedback.set({ ok: true, text: "正在触发系统授权并打开系统设置…" });
+    feedback.set({ ok: true, text: "正在触发系统授权…" });
     try {
       const list = await Native.requestAllCorePermissions();
       await props.onRefresh();
@@ -50,8 +51,8 @@ export function PermissionsView(props: PermissionsViewProps) {
       feedback.set({
         ok: true,
         text: pending
-          ? `已打开「${pending.name}」设置页（核心 ${granted}/${core.length}）`
-          : `核心权限已全部就绪（${granted}/${core.length}）`,
+          ? `已打开「${pending.name}」（${granted}/${core.length}）`
+          : `核心权限已就绪（${granted}/${core.length}）`,
       });
     } catch (err) {
       feedback.set({
@@ -70,12 +71,12 @@ export function PermissionsView(props: PermissionsViewProps) {
       await props.onRefresh();
       feedback.set({
         ok: true,
-        text: `已打开「${item.name}」授权 / 系统设置`,
+        text: `已打开「${item.name}」`,
       });
     } catch (err) {
       feedback.set({
         ok: false,
-        text: `打开「${item.name}」失败：${err instanceof Error ? err.message : String(err)}`,
+        text: `打开失败：${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
       busy.set(false);
@@ -87,7 +88,7 @@ export function PermissionsView(props: PermissionsViewProps) {
     if (!path) return;
     try {
       await Native.clipboardWrite(path);
-      feedback.set({ ok: true, text: "已复制进程路径，可在系统设置 + 号中 Cmd+Shift+G 粘贴" });
+      feedback.set({ ok: true, text: "已复制路径（Cmd+Shift+G 可粘贴）" });
     } catch (err) {
       feedback.set({
         ok: false,
@@ -111,8 +112,8 @@ export function PermissionsView(props: PermissionsViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 14,
-          paddingVertical: 10,
+          paddingHorizontal: 10,
+          paddingVertical: 9,
           borderBottomWidth: 1,
           borderColor: THEME.divider,
         }}
@@ -124,9 +125,10 @@ export function PermissionsView(props: PermissionsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 3,
-              paddingHorizontal: 6,
+              paddingHorizontal: 7,
               paddingVertical: 4,
-              borderRadius: 6,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
@@ -152,10 +154,11 @@ export function PermissionsView(props: PermissionsViewProps) {
             ...TEXT_BASE,
             fontSize: 11,
             fontVariant: ["tabular-nums"],
+            paddingRight: 6,
             color: allCoreReady() ? THEME.emerald : THEME.amber,
           }}
         >
-          {`核心 ${coreGranted()}/${coreTotal()}`}
+          {`${coreGranted()}/${coreTotal()}`}
         </Text>
       </View>
 
@@ -165,7 +168,7 @@ export function PermissionsView(props: PermissionsViewProps) {
         <View
           style={{
             paddingHorizontal: 16,
-            paddingVertical: 12,
+            paddingVertical: 11,
             gap: 8,
             borderBottomWidth: 1,
             borderColor: THEME.divider,
@@ -181,17 +184,15 @@ export function PermissionsView(props: PermissionsViewProps) {
             <Text
               style={{
                 ...TEXT_BASE,
-                fontSize: 12.5,
+                fontSize: 12,
                 fontWeight: "500",
                 fontVariant: ["tabular-nums"],
                 color: THEME.textPrimary,
               }}
             >
-              {`${coreGranted()} / ${coreTotal()} 核心权限已就绪`}
+              {`核心权限 ${coreGranted()}/${coreTotal()}`}
             </Text>
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
-              每 2 秒自动同步
-            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>自动同步</Text>
           </View>
           <HairlineProgress
             total={coreTotal()}
@@ -217,18 +218,22 @@ export function PermissionsView(props: PermissionsViewProps) {
                 justifyContent: "space-between",
               }}
             >
-              <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>
-                当前授权目标进程
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <SvgIcon src={terminalIcon} size={11.5} color={THEME.textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>
+                  授权进程
+                </Text>
+              </View>
               <Button
                 onPress={() => void copyPath()}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 4,
-                  paddingHorizontal: 6,
-                  paddingVertical: 2,
-                  borderRadius: 5,
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
                   backgroundColor: "transparent",
                   ...TRANSITION_FAST,
                 }}
@@ -253,7 +258,7 @@ export function PermissionsView(props: PermissionsViewProps) {
         </If>
 
         {/* Core permissions — full-bleed hairline list */}
-        <SectionTitle text="核心控制权限（建议全部开启）" />
+        <SectionTitle text="核心权限" />
         <View style={{ borderTopWidth: 1, borderColor: THEME.dividerSoft }}>
           <Each of={coreItems()} key={(item) => item.id}>
             {(item) => {
@@ -301,9 +306,10 @@ export function PermissionsView(props: PermissionsViewProps) {
                   <Button
                     onPress={() => void requestOne(item())}
                     style={{
-                      paddingHorizontal: 8,
+                      paddingHorizontal: 9,
                       paddingVertical: 4,
-                      borderRadius: 5,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
                       backgroundColor: granted() ? "transparent" : THEME.bgPillSubtle,
                       ...TRANSITION_FAST,
                     }}
@@ -327,7 +333,7 @@ export function PermissionsView(props: PermissionsViewProps) {
         </View>
 
         {/* Extended permissions — full-bleed hairline list */}
-        <SectionTitle text="扩展系统权限（文件 / 音视频 / 个人数据）" />
+        <SectionTitle text="扩展权限" />
         <View style={{ borderTopWidth: 1, borderColor: THEME.dividerSoft }}>
           <Each of={extItems()} key={(item) => item.id}>
             {(item) => {
@@ -368,9 +374,10 @@ export function PermissionsView(props: PermissionsViewProps) {
                   <Button
                     onPress={() => void requestOne(item())}
                     style={{
-                      paddingHorizontal: 8,
+                      paddingHorizontal: 9,
                       paddingVertical: 4,
-                      borderRadius: 5,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
@@ -383,7 +390,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                         color: granted() ? THEME.emerald : THEME.textSecondary,
                       }}
                     >
-                      {granted() ? "已就绪" : "打开设置"}
+                      {granted() ? "已就绪" : "设置"}
                     </Text>
                   </Button>
                 </View>
@@ -399,7 +406,7 @@ export function PermissionsView(props: PermissionsViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 14,
+          paddingHorizontal: 10,
           paddingVertical: 8,
           backgroundColor: THEME.bgFooter,
           borderTopWidth: 1,
@@ -415,9 +422,10 @@ export function PermissionsView(props: PermissionsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 5,
-              paddingHorizontal: 7,
+              paddingHorizontal: 8,
               paddingVertical: 4,
-              borderRadius: 5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
@@ -447,7 +455,7 @@ export function PermissionsView(props: PermissionsViewProps) {
           style={{
             paddingHorizontal: 12,
             paddingVertical: 5,
-            borderRadius: 6,
+            borderRadius: THEME.radiusRow,
             borderCurve: "continuous",
             backgroundColor: THEME.ctaBg,
             opacity: busy() ? 0.6 : 1,
@@ -456,7 +464,7 @@ export function PermissionsView(props: PermissionsViewProps) {
           hoverStyle={{ backgroundColor: THEME.ctaBgHover }}
         >
           <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "600", color: THEME.ctaText }}>
-            {busy() ? "正在请求…" : "一键拉满核心权限"}
+            {busy() ? "请求中…" : "一键拉满核心权限"}
           </Text>
         </Button>
       </View>

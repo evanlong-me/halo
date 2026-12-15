@@ -1,6 +1,12 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import eyeIcon from "../../assets/icons/eye.svg";
+import keyIcon from "../../assets/icons/key.svg";
+import layersIcon from "../../assets/icons/layers.svg";
+import linkIcon from "../../assets/icons/link.svg";
+import shieldIcon from "../../assets/icons/shield.svg";
+import sparkIcon from "../../assets/icons/spark.svg";
 import { testConnection } from "../llm/client";
 import {
   getActiveProvider,
@@ -57,7 +63,8 @@ export function SettingsView(props: SettingsViewProps) {
         style={{
           paddingHorizontal: 9,
           paddingVertical: 5,
-          borderRadius: 6,
+          borderRadius: THEME.radiusControl,
+          borderCurve: "continuous",
           backgroundColor: isSelected() ? THEME.bgPillActive : "transparent",
           flexDirection: "row",
           alignItems: "center",
@@ -94,8 +101,8 @@ export function SettingsView(props: SettingsViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 14,
-          paddingVertical: 10,
+          paddingHorizontal: 10,
+          paddingVertical: 9,
           borderBottomWidth: 1,
           borderColor: THEME.divider,
         }}
@@ -107,9 +114,10 @@ export function SettingsView(props: SettingsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 3,
-              paddingHorizontal: 6,
+              paddingHorizontal: 7,
               paddingVertical: 4,
-              borderRadius: 6,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
@@ -130,7 +138,9 @@ export function SettingsView(props: SettingsViewProps) {
             模型与 BYOK 设置
           </Text>
         </View>
-        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>本地加密存储</Text>
+        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted, paddingRight: 6 }}>
+          本地存储
+        </Text>
       </View>
 
       {/* Containerless full-bleed inspector body */}
@@ -138,20 +148,20 @@ export function SettingsView(props: SettingsViewProps) {
         {/* Provider selectors */}
         <View
           style={{
-            paddingBottom: 12,
+            paddingBottom: 11,
             borderBottomWidth: 1,
             borderColor: THEME.divider,
           }}
         >
           <SectionTitle text="海外主流厂家" />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingHorizontal: 12 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingHorizontal: 10 }}>
             <Each of={overseas()} key={(p) => p.id}>
               {(p) => renderProviderTab(p)}
             </Each>
           </View>
 
-          <SectionTitle text="国内主流厂家 & 自定义" />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingHorizontal: 12 }}>
+          <SectionTitle text="国内厂家 & 自定义" />
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingHorizontal: 10 }}>
             <Each of={domestic()} key={(p) => p.id}>
               {(p) => renderProviderTab(p)}
             </Each>
@@ -166,7 +176,7 @@ export function SettingsView(props: SettingsViewProps) {
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 16,
-              paddingVertical: 11,
+              paddingVertical: 10,
               borderBottomWidth: 1,
               borderColor: THEME.dividerSoft,
             }}
@@ -193,14 +203,15 @@ export function SettingsView(props: SettingsViewProps) {
               alignItems: "center",
               paddingHorizontal: 16,
               paddingVertical: 10,
-              gap: 12,
+              gap: 10,
               borderBottomWidth: 1,
               borderColor: THEME.dividerSoft,
             }}
           >
-            <Text style={{ ...TEXT_BASE, width: 76, fontSize: 11.5, color: THEME.textMuted }}>
-              API Key
-            </Text>
+            <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={keyIcon} size={12} color={THEME.textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>API Key</Text>
+            </View>
             <Input
               masked
               value={active().creds.apiKey}
@@ -229,14 +240,15 @@ export function SettingsView(props: SettingsViewProps) {
               borderColor: THEME.dividerSoft,
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <Text style={{ ...TEXT_BASE, width: 76, fontSize: 11.5, color: THEME.textMuted }}>
-                模型名称
-              </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
+                <SvgIcon src={sparkIcon} size={12} color={THEME.textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>模型</Text>
+              </View>
               <Input
                 value={active().creds.model}
                 onChange={({ value }) => updateActiveCredentials({ model: value })}
-                placeholder={active().preset.defaultModel || "输入模型 ID"}
+                placeholder={active().preset.defaultModel || "模型 ID"}
                 style={{
                   ...TEXT_BASE,
                   flex: 1,
@@ -251,7 +263,7 @@ export function SettingsView(props: SettingsViewProps) {
             </View>
 
             <If when={active().preset.models.length > 0}>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingLeft: 88 }}>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingLeft: 102 }}>
                 <Each of={active().preset.models} key={(m) => m}>
                   {(m) => {
                     const selected = () => active().creds.model === m();
@@ -266,7 +278,8 @@ export function SettingsView(props: SettingsViewProps) {
                         style={{
                           paddingHorizontal: 7,
                           paddingVertical: 3,
-                          borderRadius: 5,
+                          borderRadius: THEME.radiusControl,
+                          borderCurve: "continuous",
                           backgroundColor: selected() ? THEME.bgPillActive : "transparent",
                           ...TRANSITION_FAST,
                         }}
@@ -298,14 +311,15 @@ export function SettingsView(props: SettingsViewProps) {
               alignItems: "center",
               paddingHorizontal: 16,
               paddingVertical: 10,
-              gap: 12,
+              gap: 10,
               borderBottomWidth: 1,
               borderColor: THEME.dividerSoft,
             }}
           >
-            <Text style={{ ...TEXT_BASE, width: 76, fontSize: 11.5, color: THEME.textMuted }}>
-              Base URL
-            </Text>
+            <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={linkIcon} size={12} color={THEME.textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>Base URL</Text>
+            </View>
             <Input
               value={active().creds.baseUrl}
               onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
@@ -330,12 +344,15 @@ export function SettingsView(props: SettingsViewProps) {
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 16,
-              paddingVertical: 10,
+              paddingVertical: 9,
             }}
           >
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
-              视觉识图 (截屏多模态)
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={eyeIcon} size={12} color={THEME.textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                视觉识图
+              </Text>
+            </View>
             <Button
               onPress={() =>
                 updateActiveCredentials({ visionEnabled: !active().creds.visionEnabled })
@@ -346,7 +363,8 @@ export function SettingsView(props: SettingsViewProps) {
                 gap: 6,
                 paddingHorizontal: 8,
                 paddingVertical: 4,
-                borderRadius: 5,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
                 backgroundColor: "transparent",
                 ...TRANSITION_FAST,
               }}
@@ -363,7 +381,7 @@ export function SettingsView(props: SettingsViewProps) {
                   color: active().creds.visionEnabled ? THEME.textPrimary : THEME.textMuted,
                 }}
               >
-                {active().creds.visionEnabled ? "已开启" : "仅 UI 树/文本"}
+                {active().creds.visionEnabled ? "已开启" : "仅文本"}
               </Text>
             </Button>
           </View>
@@ -377,14 +395,17 @@ export function SettingsView(props: SettingsViewProps) {
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 16,
-              paddingVertical: 10,
+              paddingVertical: 9,
               borderBottomWidth: 1,
               borderColor: THEME.dividerSoft,
             }}
           >
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
-              移动鼠标自动暂停 (接管保护)
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={shieldIcon} size={12} color={THEME.textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                鼠标接管保护
+              </Text>
+            </View>
             <Button
               onPress={() =>
                 void saveSettings({
@@ -398,7 +419,8 @@ export function SettingsView(props: SettingsViewProps) {
                 gap: 6,
                 paddingHorizontal: 8,
                 paddingVertical: 4,
-                borderRadius: 5,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
                 backgroundColor: "transparent",
                 ...TRANSITION_FAST,
               }}
@@ -426,12 +448,15 @@ export function SettingsView(props: SettingsViewProps) {
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 16,
-              paddingVertical: 10,
+              paddingVertical: 9,
             }}
           >
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
-              单次任务最大步数
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={layersIcon} size={12} color={THEME.textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                最大步数
+              </Text>
+            </View>
             <View style={{ flexDirection: "row", gap: 3 }}>
               <Each of={[10, 20, 35]} key={(n) => String(n)}>
                 {(n) => {
@@ -442,7 +467,8 @@ export function SettingsView(props: SettingsViewProps) {
                       style={{
                         paddingHorizontal: 9,
                         paddingVertical: 4,
-                        borderRadius: 5,
+                        borderRadius: THEME.radiusControl,
+                        borderCurve: "continuous",
                         backgroundColor: activeStep() ? THEME.bgPillActive : "transparent",
                         ...TRANSITION_FAST,
                       }}
@@ -475,7 +501,7 @@ export function SettingsView(props: SettingsViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 14,
+          paddingHorizontal: 10,
           paddingVertical: 8,
           backgroundColor: THEME.bgFooter,
           borderTopWidth: 1,
@@ -488,6 +514,7 @@ export function SettingsView(props: SettingsViewProps) {
             ...TEXT_BASE,
             flex: 1,
             fontSize: 11,
+            paddingLeft: 6,
             numberOfLines: 1,
             color: testResult()
               ? testResult()?.ok
@@ -496,7 +523,7 @@ export function SettingsView(props: SettingsViewProps) {
               : THEME.textMuted,
           }}
         >
-          {testResult()?.text ?? "修改后自动保存到本地"}
+          {testResult()?.text ?? "自动保存"}
         </Text>
 
         <Button
@@ -505,7 +532,7 @@ export function SettingsView(props: SettingsViewProps) {
           style={{
             paddingHorizontal: 12,
             paddingVertical: 5,
-            borderRadius: 6,
+            borderRadius: THEME.radiusRow,
             borderCurve: "continuous",
             backgroundColor: THEME.ctaBg,
             opacity: testing() ? 0.6 : 1,

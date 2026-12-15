@@ -137,7 +137,7 @@ function HaloApp() {
         level="floating"
         workspaces="all"
         backdrop="none"
-        defaultSize={{ width: 540, height: 452 }}
+        defaultSize={{ width: 540, height: 444 }}
         minSize={{ width: 440, height: 360 }}
         defaultPosition="center"
         resizable
@@ -152,9 +152,16 @@ function HaloApp() {
         }}
       >
         <View
+          macos={{
+            backdrop: {
+              material: "hudWindow",
+              blending: "behindWindow",
+              state: "active",
+            },
+          }}
           style={{
             flex: 1,
-            borderRadius: 14,
+            borderRadius: THEME.radiusWindow,
             borderCurve: "continuous",
             overflow: "hidden",
             backgroundColor: THEME.bgWindow,
@@ -202,6 +209,13 @@ function HaloApp() {
           <View style={{ flex: 1, pointerEvents: "none" }}>
             <If when={agentStatus() === "running"}>
               <View
+                macos={{
+                  backdrop: {
+                    material: "hudWindow",
+                    blending: "behindWindow",
+                    state: "active",
+                  },
+                }}
                 style={{
                   position: "absolute",
                   top: 34,
@@ -212,7 +226,9 @@ function HaloApp() {
                   paddingHorizontal: 14,
                   paddingVertical: 7,
                   borderRadius: 999,
-                  backgroundColor: "rgba(12, 12, 14, 0.94)",
+                  borderCurve: "continuous",
+                  overflow: "hidden",
+                  backgroundColor: "rgba(15, 15, 18, 0.78)",
                   borderWidth: 0.5,
                   borderColor: "rgba(255, 255, 255, 0.14)",
                 }}
@@ -226,7 +242,7 @@ function HaloApp() {
                     color: THEME.textPrimary,
                   }}
                 >
-                  Halo 正在运行 · 按 Esc 停止
+                  运行中 · Esc 停止
                 </Text>
               </View>
             </If>
@@ -254,8 +270,9 @@ function HaloApp() {
                       left: 0,
                       paddingHorizontal: 8,
                       paddingVertical: 3,
-                      borderRadius: 6,
-                      backgroundColor: "rgba(12, 12, 14, 0.95)",
+                      borderRadius: 7,
+                      borderCurve: "continuous",
+                      backgroundColor: "rgba(15, 15, 18, 0.90)",
                     }}
                   >
                     <Text

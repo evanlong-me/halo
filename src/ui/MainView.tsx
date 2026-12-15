@@ -1,11 +1,16 @@
-import { Image, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, Input } from "nsh/base";
-import haloMark from "../../assets/halo-mark.png";
+import activityIcon from "../../assets/icons/activity.svg";
 import arrowUpIcon from "../../assets/icons/arrow-up.svg";
+import eyeIcon from "../../assets/icons/eye.svg";
+import folderIcon from "../../assets/icons/folder.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
+import sparkIcon from "../../assets/icons/spark.svg";
 import stopIcon from "../../assets/icons/stop.svg";
+import terminalIcon from "../../assets/icons/terminal.svg";
 import trashIcon from "../../assets/icons/trash.svg";
+import pointerIcon from "../../assets/tray.svg";
 import {
   agentStatus,
   agentStatusText,
@@ -27,10 +32,10 @@ export interface MainViewProps {
   onOpenSettings: () => void;
 }
 
-const QUICK_PROMPTS = [
-  { label: "查看当前系统资源占用与最耗电应用", hint: "系统" },
-  { label: "总结我当前屏幕上打开的内容", hint: "视觉" },
-  { label: "整理桌面上的截屏与临时文件", hint: "自动化" },
+const QUICK_PROMPTS: { label: string; hint: string; icon: ImageAsset }[] = [
+  { label: "查看当前系统资源占用与最耗电应用", hint: "系统", icon: activityIcon },
+  { label: "总结我当前屏幕上打开的内容", hint: "视觉", icon: eyeIcon },
+  { label: "整理桌面上的截屏与临时文件", hint: "自动化", icon: folderIcon },
 ];
 
 export function MainView(props: MainViewProps) {
@@ -64,7 +69,7 @@ export function MainView(props: MainViewProps) {
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
-      {/* Raycast-style flush top command input bar */}
+      {/* Raycast-style flush top command bar — floating white pointer with zero black box */}
       <View
         desktop={{ windowDrag: true }}
         style={{
@@ -77,17 +82,7 @@ export function MainView(props: MainViewProps) {
           borderColor: THEME.divider,
         }}
       >
-        <View
-          style={{
-            width: 22,
-            height: 22,
-            borderRadius: 6,
-            borderCurve: "continuous",
-            overflow: "hidden",
-          }}
-        >
-          <Image src={haloMark} style={{ width: 22, height: 22, objectFit: "cover" }} />
-        </View>
+        <SvgIcon src={pointerIcon} size={17} color={THEME.textPrimary} />
 
         <Input
           autoFocus
@@ -95,7 +90,7 @@ export function MainView(props: MainViewProps) {
           onChange={({ value }) => promptText.set(value)}
           onSubmit={() => submitPrompt()}
           submitBehavior="submit"
-          placeholder="输入指令，按回车执行…"
+          placeholder="输入指令，回车执行…"
           style={{
             ...TEXT_BASE,
             flex: 1,
@@ -116,9 +111,10 @@ export function MainView(props: MainViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 4,
-              paddingHorizontal: 7,
+              paddingHorizontal: 8,
               paddingVertical: 5,
-              borderRadius: 6,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
@@ -143,7 +139,7 @@ export function MainView(props: MainViewProps) {
             gap: 5,
             paddingHorizontal: 10,
             paddingVertical: 5,
-            borderRadius: 6,
+            borderRadius: THEME.radiusControl,
             borderCurve: "continuous",
             backgroundColor:
               agentStatus() === "running"
@@ -156,7 +152,7 @@ export function MainView(props: MainViewProps) {
           hoverStyle={{
             backgroundColor:
               agentStatus() === "running"
-                ? "rgba(248, 113, 113, 0.22)"
+                ? "rgba(248, 113, 113, 0.24)"
                 : promptText().trim()
                   ? THEME.ctaBgHover
                   : THEME.bgPillActive,
@@ -197,10 +193,10 @@ export function MainView(props: MainViewProps) {
           <View style={{ paddingBottom: 10 }}>
             <SectionTitle
               text="极简 Mac 桌面操控助手"
-              right={`${props.shortcutLabel()} · Esc 中断`}
+              right={`${props.shortcutLabel()} · Esc`}
             />
 
-            <View style={{ paddingHorizontal: 8, gap: 1 }}>
+            <View style={{ paddingHorizontal: 8, gap: 2 }}>
               <Each of={QUICK_PROMPTS} key={(p) => p.label}>
                 {(p) => (
                   <Button
@@ -211,23 +207,27 @@ export function MainView(props: MainViewProps) {
                       justifyContent: "space-between",
                       paddingHorizontal: 10,
                       paddingVertical: 10,
-                      borderRadius: 8,
+                      borderRadius: THEME.radiusRow,
                       borderCurve: "continuous",
+                      gap: 10,
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
                     hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                   >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        flex: 1,
-                        fontSize: 12.5,
-                        color: THEME.textPrimary,
-                      }}
-                    >
-                      {p().label}
-                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+                      <SvgIcon src={p().icon} size={13.5} color={THEME.textMuted} />
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          flex: 1,
+                          fontSize: 12.5,
+                          color: THEME.textPrimary,
+                        }}
+                      >
+                        {p().label}
+                      </Text>
+                    </View>
                     <Text
                       style={{
                         ...TEXT_BASE,
@@ -242,16 +242,16 @@ export function MainView(props: MainViewProps) {
               </Each>
             </View>
 
-            {/* Full-bleed hairline divider + quiet configuration overview rows */}
+            {/* Full-bleed hairline divider + concise configuration rows */}
             <View
               style={{
-                marginTop: 10,
+                marginTop: 8,
                 borderTopWidth: 1,
                 borderColor: THEME.dividerSoft,
               }}
             >
-              <SectionTitle text="当前配置" />
-              <View style={{ paddingHorizontal: 8, gap: 1 }}>
+              <SectionTitle text="配置" />
+              <View style={{ paddingHorizontal: 8, gap: 2 }}>
                 <Button
                   onPress={props.onOpenSettings}
                   style={{
@@ -260,15 +260,19 @@ export function MainView(props: MainViewProps) {
                     justifyContent: "space-between",
                     paddingHorizontal: 10,
                     paddingVertical: 9,
-                    borderRadius: 8,
+                    borderRadius: THEME.radiusRow,
+                    borderCurve: "continuous",
                     backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
                   hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                 >
-                  <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
-                    当前模型引擎
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <SvgIcon src={sparkIcon} size={13.5} color={THEME.textMuted} />
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                      模型
+                    </Text>
+                  </View>
                   <Text
                     style={{
                       ...TEXT_BASE,
@@ -290,17 +294,25 @@ export function MainView(props: MainViewProps) {
                     justifyContent: "space-between",
                     paddingHorizontal: 10,
                     paddingVertical: 9,
-                    borderRadius: 8,
+                    borderRadius: THEME.radiusRow,
+                    borderCurve: "continuous",
                     backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
                   hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                 >
-                  <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
-                    执行方式
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <SvgIcon
+                      src={isGuide() ? eyeIcon : terminalIcon}
+                      size={13.5}
+                      color={THEME.textMuted}
+                    />
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                      模式
+                    </Text>
+                  </View>
                   <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
-                    {isGuide() ? "仅观察并标注（不接管键鼠）" : "直接操控键鼠与系统命令"}
+                    {isGuide() ? "仅视觉观察与标注" : "直接接管键鼠与系统"}
                   </Text>
                 </Button>
               </View>
@@ -321,7 +333,7 @@ export function MainView(props: MainViewProps) {
                   borderColor: THEME.dividerSoft,
                   backgroundColor:
                     kind() === "system" && item().ok === false
-                      ? "rgba(248, 113, 113, 0.06)"
+                      ? "rgba(248, 113, 113, 0.08)"
                       : "transparent",
                 }}
               >
@@ -452,9 +464,10 @@ export function MainView(props: MainViewProps) {
               <Button
                 onPress={() => void resumeTask()}
                 style={{
-                  paddingHorizontal: 9,
+                  paddingHorizontal: 10,
                   paddingVertical: 4,
-                  borderRadius: 5,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
                   backgroundColor: THEME.ctaBg,
                 }}
               >
@@ -468,9 +481,10 @@ export function MainView(props: MainViewProps) {
             <Button
               onPress={stopTask}
               style={{
-                paddingHorizontal: 9,
+                paddingHorizontal: 10,
                 paddingVertical: 4,
-                borderRadius: 5,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
                 backgroundColor: THEME.roseBg,
               }}
             >
@@ -489,14 +503,14 @@ export function MainView(props: MainViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 14,
+          paddingHorizontal: 10,
           paddingVertical: 8,
           backgroundColor: THEME.bgFooter,
           borderTopWidth: 1,
           borderColor: THEME.divider,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <StatusDot
               color={statusColor()}
@@ -523,9 +537,10 @@ export function MainView(props: MainViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 5,
-              paddingHorizontal: 7,
-              paddingVertical: 3,
-              borderRadius: 5,
+              paddingHorizontal: 8,
+              paddingVertical: 4,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
@@ -552,9 +567,10 @@ export function MainView(props: MainViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 5,
-              paddingHorizontal: 7,
+              paddingHorizontal: 8,
               paddingVertical: 4,
-              borderRadius: 5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
@@ -585,9 +601,10 @@ export function MainView(props: MainViewProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: 5,
-              paddingHorizontal: 7,
+              paddingHorizontal: 8,
               paddingVertical: 4,
-              borderRadius: 5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
