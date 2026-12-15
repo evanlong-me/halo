@@ -146,7 +146,8 @@ function HaloApp() {
         closeOnBlur={false}
         closeOnEscape={false}
         onFocusChange={({ focused }) => {
-          if (!focused) {
+          // Keep window open during permission authorization or settings editing
+          if (!focused && activeTab() === "main") {
             Window.get("main")?.hide();
           }
         }}

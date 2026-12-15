@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use crate::ffi;
 
+const PRIVACY_BASE: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionItem {
@@ -159,7 +161,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: ax.into(),
                 required: true,
                 can_prompt: true,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_Accessibility"),
                 detail: "控制鼠标点击、键盘输入与读取窗口 UI 树".into(),
             },
             PermissionItem {
@@ -169,7 +171,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: screen.into(),
                 required: true,
                 can_prompt: true,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_ScreenCapture"),
                 detail: "实时截取屏幕画面供多模态模型理解".into(),
             },
             PermissionItem {
@@ -179,7 +181,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: input.into(),
                 required: true,
                 can_prompt: true,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_ListenEvent"),
                 detail: "全局热键与人工鼠标接管检测".into(),
             },
             PermissionItem {
@@ -189,7 +191,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: automation,
                 required: true,
                 can_prompt: true,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_Automation"),
                 detail: "通过 AppleScript / System Events 控制其他应用".into(),
             },
             PermissionItem {
@@ -199,7 +201,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: fda,
                 required: true,
                 can_prompt: false,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_AllFiles"),
                 detail: "无限制读写系统目录、Safari、邮件等受保护文件".into(),
             },
             PermissionItem {
@@ -209,7 +211,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: files,
                 required: false,
                 can_prompt: false,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_FilesAndFolders"),
                 detail: "访问桌面、文稿、下载目录执行文件自动化".into(),
             },
             PermissionItem {
@@ -219,7 +221,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: "unknown".into(),
                 required: false,
                 can_prompt: false,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_Microphone"),
                 detail: "用于语音指令与听写".into(),
             },
             PermissionItem {
@@ -229,7 +231,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: "unknown".into(),
                 required: false,
                 can_prompt: false,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_Camera"),
                 detail: "工作流显式需要摄像头时使用".into(),
             },
             PermissionItem {
@@ -239,7 +241,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 status: "unknown".into(),
                 required: false,
                 can_prompt: false,
-                settings_url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_Calendars"),
                 detail: "日程与联系人自动化".into(),
             },
         ]
@@ -250,17 +252,43 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
     }
 }
 
+fn is_system_settings_running() -> bool {
+    Command::new("/usr/bin/pgrep")
+        .args(["-x", "System Settings"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn open_system_settings(url: &str) -> Result<(), String> {
     if !url.starts_with("x-apple.systempreferences:") {
         return Err("Invalid system settings URL".into());
     }
-    Command::new("/usr/bin/open")
+
+    let was_running = is_system_settings_running();
+
+    let status = Command::new("/usr/bin/open")
         .arg(url)
         .status()
         .map_err(|e| format!("Failed to open System Settings: {e}"))?;
-    let _ = Command::new("/usr/bin/open")
-        .args(["-b", "com.apple.systempreferences"])
-        .status();
+
+    if !status.success() {
+        return Err(format!("open exited with status {status}"));
+    }
+
+    // On macOS 14+, cold-launching System Settings with a deep-link often lands on the
+    // root pane on the first event; re-sending the exact URL once System Settings finishes
+    // booting navigates directly to the requested Privacy sub-pane without resetting it.
+    if !was_running {
+        let target = url.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(650));
+            let _ = Command::new("/usr/bin/open").arg(&target).status();
+        });
+    }
+
     Ok(())
 }
 
@@ -269,28 +297,28 @@ pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
     {
         match id {
             "accessibility" => {
-                let _ = ffi::request_accessibility_prompt();
-                let _ = open_system_settings(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-                );
+                if !ffi::is_accessibility_trusted() {
+                    let _ = ffi::request_accessibility_prompt();
+                }
+                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Accessibility"))?;
             }
             "screen_recording" => {
-                let _ = ffi::request_screen_capture();
-                let _ = open_system_settings(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-                );
+                if !ffi::preflight_screen_capture() {
+                    let _ = ffi::request_screen_capture();
+                }
+                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_ScreenCapture"))?;
             }
             "input_monitoring" => {
-                let _ = ffi::request_input_monitoring();
-                let _ = open_system_settings(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
-                );
+                if !ffi::preflight_input_monitoring() {
+                    let _ = ffi::request_input_monitoring();
+                }
+                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_ListenEvent"))?;
             }
             "automation" => {
-                let _ = check_automation_system_events();
-                let _ = open_system_settings(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
-                );
+                std::thread::spawn(|| {
+                    let _ = check_automation_system_events();
+                });
+                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Automation"))?;
             }
             other => {
                 let items = check_all_permissions();
@@ -316,15 +344,17 @@ pub fn request_all_core_permissions() -> Result<Vec<PermissionItem>, String> {
         if !ffi::preflight_input_monitoring() {
             let _ = ffi::request_input_monitoring();
         }
-        let _ = check_automation_system_events();
+        std::thread::spawn(|| {
+            let _ = check_automation_system_events();
+        });
 
         let refreshed = check_all_permissions();
         let target_url = refreshed
             .iter()
             .find(|p| p.category == "core" && p.status != "granted")
             .map(|p| p.settings_url.as_str())
-            .unwrap_or("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
-        let _ = open_system_settings(target_url);
+            .unwrap_or("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility");
+        open_system_settings(target_url)?;
         return Ok(refreshed);
     }
     #[cfg(not(target_os = "macos"))]
