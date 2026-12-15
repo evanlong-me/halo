@@ -25,7 +25,7 @@
     "homeDir": true
   },
   "macos": {
-    "activationPolicy": "regular",
+    "activationPolicy": "accessory",
     "infoPlist": {
       "LSMinimumSystemVersion": "14.0",
       "NSHighResolutionCapable": true,

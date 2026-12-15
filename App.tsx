@@ -51,6 +51,8 @@ function HaloApp() {
   };
 
   if (desktopAvailable) {
+    Application.setQuitMode("explicit");
+
     Tray.set({
       icon: trayIcon,
       tooltip: "Halo",
@@ -109,6 +111,8 @@ function HaloApp() {
         stopTask();
       } else if (activeTab() !== "main") {
         activeTab.set("main");
+      } else {
+        Window.get("main")?.hide();
       }
     },
     { when: "always" },
@@ -141,6 +145,11 @@ function HaloApp() {
         activate
         closeOnBlur={false}
         closeOnEscape={false}
+        onFocusChange={({ focused }) => {
+          if (!focused) {
+            Window.get("main")?.hide();
+          }
+        }}
       >
         <View
           style={{
