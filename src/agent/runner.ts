@@ -1,0 +1,579 @@
+import { signal } from "nsh";
+import { callModel, type ChatMessage, type ImageAttachment } from "../llm/client";
+import { getActiveProvider, settings } from "../llm/providers";
+import { Native, type ScreenCaptureResult } from "../native";
+import { getToolsForMode } from "./tools";
+
+export type AgentStatus = "idle" | "running" | "paused" | "error";
+
+export interface TimelineItem {
+  id: string;
+  kind: "user" | "assistant" | "tool" | "system";
+  title: string;
+  detail?: string;
+  ok?: boolean;
+}
+
+export interface ScreenAnnotation {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label: string;
+  kind: "box" | "ring";
+  transient?: boolean;
+}
+
+export const agentStatus = signal<AgentStatus>("idle");
+export const agentStatusText = signal<string>("就绪");
+export const timeline = signal<TimelineItem[]>([]);
+export const annotations = signal<ScreenAnnotation[]>([]);
+
+let currentAbort: AbortController | null = null;
+let lastCaptureMeta: {
+  imageWidth: number;
+  imageHeight: number;
+  logicalWidth: number;
+  logicalHeight: number;
+} | null = null;
+let activeConversation: ChatMessage[] = [];
+let activeStepCount = 0;
+
+function nextId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function appendTimeline(item: Omit<TimelineItem, "id">): void {
+  timeline.update((list) => [...list.slice(-80), { ...item, id: nextId("item") }]);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function scaleToLogical(x: number, y: number, w = 0, h = 0) {
+  if (!lastCaptureMeta) {
+    return { x, y, w, h };
+  }
+  const { imageWidth, imageHeight, logicalWidth, logicalHeight } = lastCaptureMeta;
+  const rx = imageWidth > 0 ? logicalWidth / imageWidth : 1;
+  const ry = imageHeight > 0 ? logicalHeight / imageHeight : 1;
+  return {
+    x: Math.round(x * rx),
+    y: Math.round(y * ry),
+    w: Math.round(w * rx),
+    h: Math.round(h * ry),
+  };
+}
+
+function flashClickRing(logicalX: number, logicalY: number, label?: string): void {
+  const id = nextId("ring");
+  annotations.update((list) => [
+    ...list,
+    {
+      id,
+      x: logicalX - 18,
+      y: logicalY - 18,
+      width: 36,
+      height: 36,
+      label: label || "点击",
+      kind: "ring",
+      transient: true,
+    },
+  ]);
+  setTimeout(() => {
+    annotations.update((list) => list.filter((a) => a.id !== id));
+  }, 1100);
+}
+
+/** Keeps at most the latest 2 image attachments in message history to keep context & cost small. */
+function pruneOldScreenshots(messages: ChatMessage[]): ChatMessage[] {
+  let imageMsgsSeen = 0;
+  const cloned = [...messages];
+  for (let i = cloned.length - 1; i >= 0; i--) {
+    const m = cloned[i];
+    if ((m.role === "user" || m.role === "tool") && m.images && m.images.length > 0) {
+      imageMsgsSeen += 1;
+      if (imageMsgsSeen > 2) {
+        cloned[i] = { ...m, images: undefined, text: "text" in m ? `${m.text}\n[older screenshot omitted]` : undefined } as ChatMessage;
+      }
+    }
+  }
+  return cloned;
+}
+
+function buildSystemPrompt(mode: "control" | "guide", visionEnabled: boolean): string {
+  const modeDesc =
+    mode === "guide"
+      ? "You are in GUIDE MODE. Observe the Mac screen and draw helpful visual highlights using `annotate_screen`, or explain clearly what the user should click next. Do NOT take over the mouse or keyboard."
+      : "You are in CONTROL MODE. You can directly observe and control the user's Mac using mouse, keyboard, AppleScript, zsh shell, and visual annotations (`annotate_screen`).";
+
+  const obsHint = visionEnabled
+    ? "Use `capture_screen` when you need a fresh visual observation; screenshots are automatically scaled from image pixels to macOS logical points when calling `mouse_click`/`mouse_drag`/`mouse_scroll`."
+    : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical coordinates) and `run_applescript` / `run_shell` to automate tasks reliably.";
+
+  return [
+    "You are Halo, a minimalist, fast, reliable macOS desktop assistant.",
+    modeDesc,
+    obsHint,
+    "Prefer fast native commands (`open_app`, `run_applescript`, `run_shell`) when appropriate, and GUI clicks/typing when interacting with visual apps.",
+    "Be concise in your final response to the user (in Chinese if the user writes in Chinese).",
+  ].join("\n\n");
+}
+
+async function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  mode: "control" | "guide",
+): Promise<{ content: string; images?: ImageAttachment[]; ok: boolean; summary: string }> {
+  const s = settings();
+
+  if (mode === "control" && s.mouseTakeoverGuard && name.startsWith("mouse_")) {
+    const takeover = await Native.checkHumanTakeover(65);
+    if (takeover.moved) {
+      throw new Error("__HUMAN_TAKEOVER__");
+    }
+  }
+
+  switch (name) {
+    case "capture_screen": {
+      const cap: ScreenCaptureResult = await Native.captureScreen(1280, true);
+      lastCaptureMeta = {
+        imageWidth: cap.imageWidth,
+        imageHeight: cap.imageHeight,
+        logicalWidth: cap.logicalWidth,
+        logicalHeight: cap.logicalHeight,
+      };
+      return {
+        ok: true,
+        summary: `截屏 (${cap.frontmostApp || "Desktop"})`,
+        content: JSON.stringify({
+          imageWidth: cap.imageWidth,
+          imageHeight: cap.imageHeight,
+          logicalWidth: cap.logicalWidth,
+          logicalHeight: cap.logicalHeight,
+          cursorX: Math.round(cap.cursorX),
+          cursorY: Math.round(cap.cursorY),
+          frontmostApp: cap.frontmostApp,
+          frontmostWindow: cap.frontmostWindow,
+        }),
+        images: [{ base64: cap.base64, mimeType: cap.mimeType }],
+      };
+    }
+
+    case "get_ui_tree": {
+      const maxNodes = typeof args.max_nodes === "number" ? args.max_nodes : 100;
+      const tree = await Native.getUiTree(maxNodes);
+      return {
+        ok: true,
+        summary: `读取 UI 树 (${tree.frontmostApp || "Unknown"}, ${tree.nodes.length} 节点)`,
+        content: JSON.stringify(tree),
+      };
+    }
+
+    case "mouse_click": {
+      const x = Number(args.x ?? 0);
+      const y = Number(args.y ?? 0);
+      const button = args.button === "right" ? "right" : "left";
+      const clicks = Number(args.clicks ?? 1);
+      const action =
+        button === "right"
+          ? "right_click"
+          : clicks >= 3
+            ? "triple_click"
+            : clicks === 2
+              ? "double_click"
+              : "click";
+      const res = await Native.mouseAction({
+        action,
+        x,
+        y,
+        imageWidth: lastCaptureMeta?.imageWidth,
+        imageHeight: lastCaptureMeta?.imageHeight,
+      });
+      flashClickRing(res.logicalX, res.logicalY, typeof args.label === "string" ? args.label : undefined);
+      return {
+        ok: true,
+        summary: `${action} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "mouse_drag": {
+      const res = await Native.mouseAction({
+        action: "drag",
+        x: Number(args.from_x ?? 0),
+        y: Number(args.from_y ?? 0),
+        x2: Number(args.to_x ?? 0),
+        y2: Number(args.to_y ?? 0),
+        imageWidth: lastCaptureMeta?.imageWidth,
+        imageHeight: lastCaptureMeta?.imageHeight,
+      });
+      return {
+        ok: true,
+        summary: `拖拽至 (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "mouse_scroll": {
+      const res = await Native.mouseAction({
+        action: "scroll",
+        x: Number(args.x ?? 400),
+        y: Number(args.y ?? 400),
+        dx: Number(args.dx ?? 0),
+        dy: Number(args.dy ?? -240),
+        imageWidth: lastCaptureMeta?.imageWidth,
+        imageHeight: lastCaptureMeta?.imageHeight,
+      });
+      return {
+        ok: true,
+        summary: `滚动 dy=${args.dy ?? -240}`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "keyboard_type": {
+      const text = String(args.text ?? "");
+      const pressEnter = Boolean(args.press_enter);
+      await Native.keyboardType(text, pressEnter);
+      return {
+        ok: true,
+        summary: `输入 "${text.slice(0, 24)}${text.length > 24 ? "…" : ""}"`,
+        content: JSON.stringify({ ok: true, typedLength: text.length }),
+      };
+    }
+
+    case "keyboard_hotkey": {
+      const keys = Array.isArray(args.keys) ? args.keys.map(String) : [];
+      await Native.keyboardHotkey(keys);
+      return {
+        ok: true,
+        summary: `快捷键 ${keys.join("+")}`,
+        content: JSON.stringify({ ok: true, keys }),
+      };
+    }
+
+    case "run_applescript": {
+      const script = String(args.script ?? "");
+      const language = args.language === "javascript" ? "javascript" : "applescript";
+      const res = await Native.runAppleScript(script, language);
+      return {
+        ok: res.exitCode === 0 && !res.timedOut,
+        summary: `AppleScript (${res.exitCode === 0 ? "成功" : `exit ${res.exitCode}`})`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "run_shell": {
+      const command = String(args.command ?? "");
+      const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
+      const res = await Native.runShell(command, cwd);
+      return {
+        ok: res.exitCode === 0 && !res.timedOut,
+        summary: `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "open_app": {
+      const appName = String(args.name ?? "");
+      await Native.openTarget({ app: appName });
+      return {
+        ok: true,
+        summary: `打开应用 ${appName}`,
+        content: JSON.stringify({ ok: true, app: appName }),
+      };
+    }
+
+    case "open_url": {
+      const url = String(args.url ?? "");
+      await Native.openTarget({ url });
+      return {
+        ok: true,
+        summary: `打开链接 ${url.slice(0, 32)}`,
+        content: JSON.stringify({ ok: true, url }),
+      };
+    }
+
+    case "clipboard_read": {
+      const res = await Native.clipboardRead();
+      return {
+        ok: true,
+        summary: "读取剪贴板",
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "clipboard_write": {
+      const text = String(args.text ?? "");
+      await Native.clipboardWrite(text);
+      return {
+        ok: true,
+        summary: "写入剪贴板",
+        content: JSON.stringify({ ok: true }),
+      };
+    }
+
+    case "annotate_screen": {
+      const rawX = Number(args.x ?? 100);
+      const rawY = Number(args.y ?? 100);
+      const rawW = Number(args.width ?? 140);
+      const rawH = Number(args.height ?? 48);
+      const scaled = scaleToLogical(rawX, rawY, rawW, rawH);
+      const label = String(args.label ?? "");
+      const kind = args.kind === "ring" ? "ring" : "box";
+      annotations.update((list) => [
+        ...list.filter((a) => !a.transient).slice(-5),
+        {
+          id: nextId("ann"),
+          x: scaled.x,
+          y: scaled.y,
+          width: Math.max(32, scaled.w),
+          height: Math.max(32, scaled.h),
+          label,
+          kind,
+        },
+      ]);
+      return {
+        ok: true,
+        summary: `屏幕标注 "${label}"`,
+        content: JSON.stringify({ ok: true, x: scaled.x, y: scaled.y }),
+      };
+    }
+
+    case "wait": {
+      const ms = Math.min(Math.max(Number(args.ms ?? 600), 100), 5000);
+      await sleep(ms);
+      return {
+        ok: true,
+        summary: `等待 ${ms}ms`,
+        content: JSON.stringify({ waitedMs: ms }),
+      };
+    }
+
+    default:
+      return {
+        ok: false,
+        summary: `未知工具 ${name}`,
+        content: JSON.stringify({ error: `Unknown tool: ${name}` }),
+      };
+  }
+}
+
+async function runLoop(): Promise<void> {
+  const s = settings();
+  const { preset, creds } = getActiveProvider();
+  const tools = getToolsForMode(s.mode, creds.visionEnabled);
+  const systemPrompt = buildSystemPrompt(s.mode, creds.visionEnabled);
+
+  currentAbort = new AbortController();
+  const signalRef = currentAbort.signal;
+
+  agentStatus.set("running");
+
+  try {
+    while (activeStepCount < s.maxSteps) {
+      if (signalRef.aborted) {
+        agentStatus.set("idle");
+        agentStatusText.set("已停止");
+        return;
+      }
+
+      activeStepCount += 1;
+      agentStatusText.set(`思考中 (${activeStepCount}/${s.maxSteps})`);
+
+      const response = await callModel({
+        preset,
+        creds,
+        systemPrompt,
+        messages: pruneOldScreenshots(activeConversation),
+        tools,
+        signal: signalRef,
+      });
+
+      if (response.text.trim()) {
+        appendTimeline({
+          kind: "assistant",
+          title: response.text.trim(),
+        });
+      }
+
+      activeConversation.push({
+        role: "assistant",
+        text: response.text,
+        toolCalls: response.toolCalls,
+      });
+
+      if (response.toolCalls.length === 0) {
+        agentStatus.set("idle");
+        agentStatusText.set("已完成");
+        return;
+      }
+
+      for (const tc of response.toolCalls) {
+        if (signalRef.aborted) {
+          agentStatus.set("idle");
+          agentStatusText.set("已停止");
+          return;
+        }
+
+        agentStatusText.set(`执行 ${tc.name}…`);
+        try {
+          const result = await executeTool(tc.name, tc.arguments, s.mode);
+          appendTimeline({
+            kind: "tool",
+            title: result.summary,
+            ok: result.ok,
+          });
+          activeConversation.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: result.content,
+            images: result.images,
+          });
+        } catch (err) {
+          if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
+            agentStatus.set("paused");
+            agentStatusText.set("检测到你移动了鼠标，已交还控制权");
+            appendTimeline({
+              kind: "system",
+              title: "已自动暂停：检测到人工移动鼠标",
+              detail: "点击「继续」恢复执行，或「停止」结束任务。",
+            });
+            return;
+          }
+          const errMsg = err instanceof Error ? err.message : String(err);
+          appendTimeline({
+            kind: "tool",
+            title: `${tc.name} 失败`,
+            detail: errMsg,
+            ok: false,
+          });
+          activeConversation.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify({ error: errMsg }),
+          });
+        }
+      }
+    }
+
+    agentStatus.set("idle");
+    agentStatusText.set(`已达最大步数 (${s.maxSteps})`);
+    appendTimeline({
+      kind: "system",
+      title: `已达到最大步数限制 (${s.maxSteps})`,
+    });
+  } catch (err) {
+    if (signalRef.aborted) {
+      agentStatus.set("idle");
+      agentStatusText.set("已停止");
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    agentStatus.set("error");
+    agentStatusText.set("执行出错");
+    appendTimeline({
+      kind: "system",
+      title: "请求或执行失败",
+      detail: msg,
+      ok: false,
+    });
+  } finally {
+    currentAbort = null;
+  }
+}
+
+export async function startTask(prompt: string): Promise<void> {
+  const trimmed = prompt.trim();
+  if (!trimmed || agentStatus() === "running") return;
+
+  const { preset, creds } = getActiveProvider();
+  if (!creds.apiKey.trim() && preset.id !== "custom") {
+    appendTimeline({
+      kind: "system",
+      title: `请先在设置中配置 ${preset.shortName} 的 API Key`,
+      ok: false,
+    });
+    return;
+  }
+
+  annotations.set([]);
+  await Native.resetCursorTracking().catch(() => undefined);
+
+  appendTimeline({
+    kind: "user",
+    title: trimmed,
+  });
+
+  agentStatus.set("running");
+  agentStatusText.set("正在观察屏幕…");
+
+  let initialContext = `User request: ${trimmed}`;
+  const images: ImageAttachment[] = [];
+
+  if (creds.visionEnabled) {
+    try {
+      const cap = await Native.captureScreen(1280, true);
+      lastCaptureMeta = {
+        imageWidth: cap.imageWidth,
+        imageHeight: cap.imageHeight,
+        logicalWidth: cap.logicalWidth,
+        logicalHeight: cap.logicalHeight,
+      };
+      images.push({ base64: cap.base64, mimeType: cap.mimeType });
+      initialContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)}).`;
+    } catch {
+      // Fallback to UI tree if screen capture permission isn't granted yet
+      const tree = await Native.getUiTree(80).catch(() => null);
+      if (tree) {
+        initialContext += `\nScreen capture unavailable; UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
+      }
+    }
+  } else {
+    const tree = await Native.getUiTree(80).catch(() => null);
+    if (tree) {
+      initialContext += `\nFrontmost UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
+    }
+  }
+
+  activeConversation = [
+    {
+      role: "user",
+      text: initialContext,
+      images: images.length > 0 ? images : undefined,
+    },
+  ];
+  activeStepCount = 0;
+
+  void runLoop();
+}
+
+export async function resumeTask(): Promise<void> {
+  if (agentStatus() !== "paused") return;
+  await Native.resetCursorTracking().catch(() => undefined);
+  void runLoop();
+}
+
+export function stopTask(): void {
+  if (currentAbort) {
+    currentAbort.abort();
+    currentAbort = null;
+  }
+  annotations.set([]);
+  agentStatus.set("idle");
+  agentStatusText.set("已停止");
+}
+
+export function clearTimeline(): void {
+  if (agentStatus() === "running") return;
+  timeline.set([]);
+  annotations.set([]);
+  activeConversation = [];
+  agentStatus.set("idle");
+  agentStatusText.set("就绪");
+}

@@ -1,0 +1,113 @@
+import { MacBridge } from "halo-native";
+
+export interface PermissionItem {
+  id: string;
+  name: string;
+  category: "core" | "extended";
+  status: "granted" | "denied" | "unknown";
+  required: boolean;
+  canPrompt: boolean;
+  settingsUrl: string;
+  detail: string;
+}
+
+export interface RuntimeIdentity {
+  executable: string;
+  bundlePath: string | null;
+  isBundled: boolean;
+  pid: number;
+}
+
+export interface ScreenCaptureResult {
+  base64: string;
+  mimeType: string;
+  imageWidth: number;
+  imageHeight: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  cursorX: number;
+  cursorY: number;
+  frontmostApp: string;
+  frontmostWindow: string;
+}
+
+export interface AxNode {
+  role: string;
+  title?: string;
+  value?: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+
+export interface UiTreeResult {
+  frontmostApp: string;
+  windowTitle: string;
+  pid: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  accessibilityTrusted: boolean;
+  nodes: AxNode[];
+}
+
+export interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+export interface MouseActionResult {
+  ok: boolean;
+  logicalX: number;
+  logicalY: number;
+}
+
+export interface HumanTakeoverResult {
+  moved: boolean;
+  distance: number;
+  cursorX: number;
+  cursorY: number;
+}
+
+async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
+  const raw = await MacBridge.call(action, JSON.stringify(payload));
+  return JSON.parse(raw) as T;
+}
+
+export const Native = {
+  runtimeIdentity: () => callBridge<RuntimeIdentity>("runtime_identity"),
+  checkPermissions: () => callBridge<PermissionItem[]>("check_permissions"),
+  requestPermission: (id: string) => callBridge<PermissionItem[]>("request_permission", { id }),
+  requestAllCorePermissions: () => callBridge<PermissionItem[]>("request_all_core_permissions"),
+  openSystemSettings: (url: string) => callBridge<{ ok: boolean }>("open_system_settings", { url }),
+  captureScreen: (maxWidth = 1280, showCursor = true) =>
+    callBridge<ScreenCaptureResult>("capture_screen", { maxWidth, showCursor }),
+  getUiTree: (maxNodes = 100) => callBridge<UiTreeResult>("get_ui_tree", { maxNodes }),
+  mouseAction: (args: {
+    action: "click" | "double_click" | "triple_click" | "right_click" | "move" | "drag" | "scroll";
+    x: number;
+    y: number;
+    x2?: number;
+    y2?: number;
+    imageWidth?: number;
+    imageHeight?: number;
+    dx?: number;
+    dy?: number;
+  }) => callBridge<MouseActionResult>("mouse_action", args),
+  checkHumanTakeover: (thresholdPx = 65) =>
+    callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),
+  resetCursorTracking: () => callBridge<{ ok: boolean }>("reset_cursor_tracking"),
+  keyboardType: (text: string, pressEnter = false) =>
+    callBridge<{ ok: boolean }>("keyboard_type", { text, pressEnter }),
+  keyboardHotkey: (keys: string[]) => callBridge<{ ok: boolean }>("keyboard_hotkey", { keys }),
+  runAppleScript: (script: string, language: "applescript" | "javascript" = "applescript", timeoutMs = 15000) =>
+    callBridge<ExecResult>("run_applescript", { script, language, timeoutMs }),
+  runShell: (command: string, cwd?: string, timeoutMs = 30000) =>
+    callBridge<ExecResult>("run_shell", { command, cwd, timeoutMs }),
+  openTarget: (args: { app?: string; url?: string; path?: string }) =>
+    callBridge<{ ok: boolean }>("open_target", args),
+  clipboardRead: () => callBridge<{ text: string }>("clipboard_read"),
+  clipboardWrite: (text: string) => callBridge<{ ok: boolean }>("clipboard_write", { text }),
+};

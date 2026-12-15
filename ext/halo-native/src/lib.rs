@@ -1,0 +1,275 @@
+//! Native macOS system bridge for Halo (NSH mixed app).
+
+mod ffi;
+mod mac_tools;
+mod permissions;
+
+use nsh_core::prelude::*;
+use serde::Deserialize;
+
+#[native_module("halo-native")]
+fn native(registry: &mut Registry) {
+    registry.module::<MacBridge>();
+}
+
+/// Native macOS automation, TCC permission, and system bridge.
+#[module]
+pub struct MacBridge;
+
+#[module]
+impl MacBridge {
+    /// Executes a native macOS bridge action with a JSON payload and returns JSON.
+    pub async fn call(action: String, payload: String) -> Result<String, String> {
+        blocking(move || dispatch(&action, &payload))
+            .await
+            .map_err(|e| format!("Task join error: {e}"))?
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CaptureArgs {
+    max_width: Option<u32>,
+    show_cursor: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UiTreeArgs {
+    max_nodes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PermissionIdArgs {
+    id: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SettingsUrlArgs {
+    url: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct TakeoverArgs {
+    threshold_px: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyboardTypeArgs {
+    text: String,
+    press_enter: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HotkeyArgs {
+    keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppleScriptArgs {
+    script: String,
+    language: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShellArgs {
+    command: String,
+    cwd: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OpenArgs {
+    app: Option<String>,
+    url: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardWriteArgs {
+    text: String,
+}
+
+fn parse_or_default<T: for<'de> Deserialize<'de> + Default>(payload: &str) -> Result<T, String> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        Ok(T::default())
+    } else {
+        serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON payload: {e}"))
+    }
+}
+
+fn to_json<T: serde::Serialize>(val: &T) -> Result<String, String> {
+    serde_json::to_string(val).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
+    match action {
+        "runtime_identity" => to_json(&permissions::runtime_identity()),
+        "check_permissions" => to_json(&permissions::check_all_permissions()),
+        "request_permission" => {
+            let args: PermissionIdArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let list = permissions::request_permission(&args.id)?;
+            to_json(&list)
+        }
+        "request_all_core_permissions" => {
+            let list = permissions::request_all_core_permissions()?;
+            to_json(&list)
+        }
+        "open_system_settings" => {
+            let args: SettingsUrlArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            permissions::open_system_settings(&args.url)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "capture_screen" => {
+            let args: CaptureArgs = parse_or_default(payload)?;
+            let res = mac_tools::capture_screen(
+                args.max_width.unwrap_or(1280),
+                args.show_cursor.unwrap_or(true),
+            )?;
+            to_json(&res)
+        }
+        "get_frontmost_info" => to_json(&mac_tools::get_frontmost_info()),
+        "get_ui_tree" => {
+            let args: UiTreeArgs = parse_or_default(payload)?;
+            to_json(&mac_tools::get_ui_tree(args.max_nodes.unwrap_or(100)))
+        }
+        "mouse_action" => {
+            let args: mac_tools::MouseActionPayload =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let res = mac_tools::mouse_action(args)?;
+            to_json(&res)
+        }
+        "check_human_takeover" => {
+            let args: TakeoverArgs = parse_or_default(payload)?;
+            to_json(&mac_tools::check_human_takeover(args.threshold_px.unwrap_or(65.0)))
+        }
+        "reset_cursor_tracking" => {
+            mac_tools::reset_agent_cursor();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "keyboard_type" => {
+            let args: KeyboardTypeArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            mac_tools::keyboard_type(&args.text, args.press_enter.unwrap_or(false))?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "keyboard_hotkey" => {
+            let args: HotkeyArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            mac_tools::keyboard_hotkey(&args.keys)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "run_applescript" => {
+            let args: AppleScriptArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let res = mac_tools::run_applescript(
+                &args.script,
+                args.language.as_deref().unwrap_or("applescript"),
+                args.timeout_ms.unwrap_or(15_000),
+            )?;
+            to_json(&res)
+        }
+        "run_shell" => {
+            let args: ShellArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let res = mac_tools::run_shell(
+                &args.command,
+                args.cwd.as_deref(),
+                args.timeout_ms.unwrap_or(30_000),
+            )?;
+            to_json(&res)
+        }
+        "open_target" => {
+            let args: OpenArgs = parse_or_default(payload)?;
+            mac_tools::open_target(
+                args.app.as_deref(),
+                args.url.as_deref(),
+                args.path.as_deref(),
+            )?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "clipboard_read" => {
+            let text = mac_tools::clipboard_read()?;
+            to_json(&serde_json::json!({ "text": text }))
+        }
+        "clipboard_write" => {
+            let args: ClipboardWriteArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            mac_tools::clipboard_write(&args.text)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        other => Err(format!("Unknown MacBridge action: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinate_scaling_maps_retina_and_1x() {
+        // 1280x800 screenshot on 1512x982 logical display
+        let (x, y) = mac_tools::scale_point(640.0, 400.0, 1280.0, 800.0, 1512.0, 982.0);
+        assert!((x - 756.0).abs() < 0.01);
+        assert!((y - 491.0).abs() < 0.01);
+
+        // Clamps out-of-bounds values cleanly
+        let (cx, cy) = mac_tools::scale_point(9999.0, -20.0, 1280.0, 800.0, 1440.0, 900.0);
+        assert_eq!(cx, 1440.0);
+        assert_eq!(cy, 0.0);
+    }
+
+    #[test]
+    fn parses_hotkeys_and_modifiers() {
+        let (code, flags) =
+            mac_tools::parse_modifiers_and_key(&["cmd".into(), "shift".into(), "4".into()]).unwrap();
+        assert_eq!(code, 0x15);
+        assert_ne!(flags, 0);
+
+        let (space_code, ctrl_flags) =
+            mac_tools::parse_modifiers_and_key(&["ctrl".into(), "space".into()]).unwrap();
+        assert_eq!(space_code, 0x31);
+        assert_ne!(ctrl_flags, 0);
+
+        assert!(mac_tools::parse_modifiers_and_key(&["cmd".into()]).is_err());
+        assert!(mac_tools::parse_modifiers_and_key(&["unknown_key_xyz".into()]).is_err());
+    }
+
+    #[test]
+    fn permissions_probe_does_not_panic() {
+        let perms = permissions::check_all_permissions();
+        assert!(perms.len() >= 5);
+        assert!(perms.iter().any(|p| p.id == "accessibility"));
+        assert!(perms.iter().any(|p| p.id == "screen_recording"));
+    }
+
+    #[test]
+    fn shell_exec_and_timeout_work() {
+        let ok = mac_tools::run_shell("echo halo_ok", None, 5_000).unwrap();
+        assert_eq!(ok.exit_code, 0);
+        assert!(!ok.timed_out);
+        assert!(ok.stdout.contains("halo_ok"));
+
+        let timed = mac_tools::run_shell("sleep 2", None, 500).unwrap();
+        assert!(timed.timed_out);
+    }
+
+    #[test]
+    fn dispatch_rejects_unknown_action() {
+        let err = dispatch("no_such_action", "{}").unwrap_err();
+        assert!(err.contains("Unknown MacBridge action"));
+    }
+}

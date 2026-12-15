@@ -1,0 +1,674 @@
+//! Native macOS automation tools: screen capture, mouse/keyboard control,
+//! Accessibility UI tree, AppleScript/JXA, shell execution, and clipboard.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(target_os = "macos")]
+use crate::ffi;
+
+static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+/// Maps image pixel coordinates `(x, y)` from a screenshot of size `(img_w, img_h)`
+/// onto macOS logical screen points `(logical_w, logical_h)`.
+pub fn scale_point(
+    x: f64,
+    y: f64,
+    img_w: f64,
+    img_h: f64,
+    logical_w: f64,
+    logical_h: f64,
+) -> (f64, f64) {
+    let sx = if img_w > 0.0 && logical_w > 0.0 {
+        (x / img_w) * logical_w
+    } else {
+        x
+    };
+    let sy = if img_h > 0.0 && logical_h > 0.0 {
+        (y / img_h) * logical_h
+    } else {
+        y
+    };
+    (sx.clamp(0.0, logical_w.max(1.0)), sy.clamp(0.0, logical_h.max(1.0)))
+}
+
+fn record_agent_cursor(x: f64, y: f64) {
+    if let Ok(mut guard) = LAST_AGENT_CURSOR.lock() {
+        *guard = Some((x, y));
+    }
+}
+
+pub fn reset_agent_cursor() {
+    if let Ok(mut guard) = LAST_AGENT_CURSOR.lock() {
+        *guard = None;
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanTakeoverResult {
+    pub moved: bool,
+    pub distance: f64,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+}
+
+pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
+    #[cfg(target_os = "macos")]
+    let (cx, cy) = ffi::cursor_location();
+    #[cfg(not(target_os = "macos"))]
+    let (cx, cy) = (0.0, 0.0);
+
+    let last = LAST_AGENT_CURSOR.lock().ok().and_then(|g| *g);
+    if let Some((lx, ly)) = last {
+        let dist = ((cx - lx).powi(2) + (cy - ly).powi(2)).sqrt();
+        HumanTakeoverResult {
+            moved: dist > threshold_px,
+            distance: dist,
+            cursor_x: cx,
+            cursor_y: cy,
+        }
+    } else {
+        HumanTakeoverResult {
+            moved: false,
+            distance: 0.0,
+            cursor_x: cx,
+            cursor_y: cy,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontmostInfo {
+    pub app_name: String,
+    pub bundle_id: String,
+    pub pid: i32,
+    pub window_title: String,
+}
+
+pub fn get_frontmost_info() -> FrontmostInfo {
+    let script = r#"
+tell application "System Events"
+  set fp to first application process whose frontmost is true
+  set appName to name of fp
+  set appId to bundle identifier of fp
+  set appPid to unix id of fp
+  set winTitle to ""
+  try
+    set winTitle to name of front window of fp
+  end try
+  return appName & linefeed & appId & linefeed & (appPid as text) & linefeed & winTitle
+end tell
+"#;
+    let out = Command::new("/usr/bin/osascript")
+        .args(["-e", script])
+        .output();
+    if let Ok(o) = out
+        && o.status.success()
+    {
+        let text = String::from_utf8_lossy(&o.stdout);
+        let mut lines = text.lines();
+        let app_name = lines.next().unwrap_or("").trim().to_string();
+        let bundle_id = lines.next().unwrap_or("").trim().to_string();
+        let pid = lines.next().unwrap_or("0").trim().parse::<i32>().unwrap_or(0);
+        let window_title = lines.next().unwrap_or("").trim().to_string();
+        return FrontmostInfo {
+            app_name,
+            bundle_id,
+            pid,
+            window_title,
+        };
+    }
+    FrontmostInfo {
+        app_name: String::new(),
+        bundle_id: String::new(),
+        pid: 0,
+        window_title: String::new(),
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenCaptureResult {
+    pub base64: String,
+    pub mime_type: String,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub logical_width: f64,
+    pub logical_height: f64,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    pub frontmost_app: String,
+    pub frontmost_window: String,
+}
+
+fn parse_sips_dimension(sips_output: &str, key: &str) -> Option<u32> {
+    for line in sips_output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let val = rest.trim_start_matches(':').trim();
+            if let Ok(n) = val.parse::<u32>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+pub fn capture_screen(max_width: u32, show_cursor: bool) -> Result<ScreenCaptureResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (max_width, show_cursor);
+        return Err("capture_screen is only supported on macOS".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_path = std::env::temp_dir().join(format!("halo_cap_{}_{}.jpg", std::process::id(), ts));
+        let path_str = tmp_path.to_string_lossy().to_string();
+
+        let mut args = vec!["-x", "-t", "jpg"];
+        if show_cursor {
+            args.push("-C");
+        }
+        args.push(&path_str);
+
+        let status = Command::new("/usr/sbin/screencapture")
+            .args(&args)
+            .status()
+            .map_err(|e| format!("screencapture failed to launch: {e}"))?;
+
+        if !status.success() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("screencapture failed (check Screen Recording permission)".into());
+        }
+
+        let target_max = max_width.clamp(640, 2560);
+        let _ = Command::new("/usr/bin/sips")
+            .args([
+                "-Z",
+                &target_max.to_string(),
+                "--setProperty",
+                "formatOptions",
+                "75",
+                &path_str,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        let info_out = Command::new("/usr/bin/sips")
+            .args(["-g", "pixelWidth", "-g", "pixelHeight", &path_str])
+            .output()
+            .map_err(|e| format!("sips failed: {e}"))?;
+        let info_str = String::from_utf8_lossy(&info_out.stdout);
+        let image_width = parse_sips_dimension(&info_str, "pixelWidth").unwrap_or(target_max);
+        let image_height = parse_sips_dimension(&info_str, "pixelHeight").unwrap_or(800);
+
+        let bytes = std::fs::read(&tmp_path).map_err(|e| format!("read screenshot failed: {e}"))?;
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let (logical_width, logical_height) = ffi::main_display_bounds();
+        let (cursor_x, cursor_y) = ffi::cursor_location();
+        let front = get_frontmost_info();
+
+        Ok(ScreenCaptureResult {
+            base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            mime_type: "image/jpeg".into(),
+            image_width,
+            image_height,
+            logical_width,
+            logical_height,
+            cursor_x,
+            cursor_y,
+            frontmost_app: front.app_name,
+            frontmost_window: front.window_title,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiTreeResult {
+    pub frontmost_app: String,
+    pub window_title: String,
+    pub pid: i32,
+    pub logical_width: f64,
+    pub logical_height: f64,
+    pub accessibility_trusted: bool,
+    pub nodes: serde_json::Value,
+}
+
+pub fn get_ui_tree(max_nodes: usize) -> UiTreeResult {
+    let front = get_frontmost_info();
+    #[cfg(target_os = "macos")]
+    {
+        let (logical_width, logical_height) = ffi::main_display_bounds();
+        let trusted = ffi::is_accessibility_trusted();
+        let nodes = if trusted && front.pid > 0 {
+            ffi::collect_ax_tree(front.pid, max_nodes)
+        } else {
+            Vec::new()
+        };
+        UiTreeResult {
+            frontmost_app: front.app_name,
+            window_title: front.window_title,
+            pid: front.pid,
+            logical_width,
+            logical_height,
+            accessibility_trusted: trusted,
+            nodes: serde_json::to_value(nodes).unwrap_or(serde_json::Value::Array(vec![])),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = max_nodes;
+        UiTreeResult {
+            frontmost_app: front.app_name,
+            window_title: front.window_title,
+            pid: front.pid,
+            logical_width: 0.0,
+            logical_height: 0.0,
+            accessibility_trusted: false,
+            nodes: serde_json::Value::Array(vec![]),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MouseActionPayload {
+    pub action: String, // click | double_click | triple_click | right_click | move | drag | scroll
+    pub x: f64,
+    pub y: f64,
+    pub x2: Option<f64>,
+    pub y2: Option<f64>,
+    pub image_width: Option<f64>,
+    pub image_height: Option<f64>,
+    pub dx: Option<i32>,
+    pub dy: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MouseActionResult {
+    pub ok: bool,
+    pub logical_x: f64,
+    pub logical_y: f64,
+}
+
+pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = p;
+        return Err("mouse_action is only supported on macOS".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if !ffi::is_accessibility_trusted() {
+            return Err("Accessibility permission is not granted".into());
+        }
+        let (lw, lh) = ffi::main_display_bounds();
+        let iw = p.image_width.unwrap_or(lw);
+        let ih = p.image_height.unwrap_or(lh);
+        let (lx, ly) = scale_point(p.x, p.y, iw, ih, lw, lh);
+
+        match p.action.as_str() {
+            "move" => {
+                ffi::mouse_move(lx, ly);
+                record_agent_cursor(lx, ly);
+            }
+            "click" => {
+                ffi::mouse_click(lx, ly, false, 1);
+                record_agent_cursor(lx, ly);
+            }
+            "double_click" => {
+                ffi::mouse_click(lx, ly, false, 2);
+                record_agent_cursor(lx, ly);
+            }
+            "triple_click" => {
+                ffi::mouse_click(lx, ly, false, 3);
+                record_agent_cursor(lx, ly);
+            }
+            "right_click" => {
+                ffi::mouse_click(lx, ly, true, 1);
+                record_agent_cursor(lx, ly);
+            }
+            "drag" => {
+                let (lx2, ly2) = scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
+                ffi::mouse_drag(lx, ly, lx2, ly2);
+                record_agent_cursor(lx2, ly2);
+            }
+            "scroll" => {
+                ffi::mouse_scroll(lx, ly, p.dx.unwrap_or(0), p.dy.unwrap_or(-240));
+                record_agent_cursor(lx, ly);
+            }
+            other => return Err(format!("Unknown mouse action: {other}")),
+        }
+
+        Ok(MouseActionResult {
+            ok: true,
+            logical_x: lx,
+            logical_y: ly,
+        })
+    }
+}
+
+pub fn key_name_to_keycode(name: &str) -> Option<u16> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "a" => Some(0x00),
+        "s" => Some(0x01),
+        "d" => Some(0x02),
+        "f" => Some(0x03),
+        "h" => Some(0x04),
+        "g" => Some(0x05),
+        "z" => Some(0x06),
+        "x" => Some(0x07),
+        "c" => Some(0x08),
+        "v" => Some(0x09),
+        "b" => Some(0x0b),
+        "q" => Some(0x0c),
+        "w" => Some(0x0d),
+        "e" => Some(0x0e),
+        "r" => Some(0x0f),
+        "y" => Some(0x10),
+        "t" => Some(0x11),
+        "1" => Some(0x12),
+        "2" => Some(0x13),
+        "3" => Some(0x14),
+        "4" => Some(0x15),
+        "6" => Some(0x16),
+        "5" => Some(0x17),
+        "=" | "equal" => Some(0x18),
+        "9" => Some(0x19),
+        "7" => Some(0x1a),
+        "-" | "minus" => Some(0x1b),
+        "8" => Some(0x1c),
+        "0" => Some(0x1d),
+        "]" => Some(0x1e),
+        "o" => Some(0x1f),
+        "u" => Some(0x20),
+        "[" => Some(0x21),
+        "i" => Some(0x22),
+        "p" => Some(0x23),
+        "return" | "enter" => Some(0x24),
+        "l" => Some(0x25),
+        "j" => Some(0x26),
+        "'" => Some(0x27),
+        "k" => Some(0x28),
+        ";" => Some(0x29),
+        "\\" => Some(0x2a),
+        "," => Some(0x2b),
+        "/" => Some(0x2c),
+        "n" => Some(0x2d),
+        "m" => Some(0x2e),
+        "." => Some(0x2f),
+        "tab" => Some(0x30),
+        "space" => Some(0x31),
+        "`" | "grave" => Some(0x32),
+        "delete" | "backspace" => Some(0x33),
+        "escape" | "esc" => Some(0x35),
+        "f17" => Some(0x40),
+        "f18" => Some(0x4f),
+        "f19" => Some(0x50),
+        "f20" => Some(0x5a),
+        "f5" => Some(0x60),
+        "f6" => Some(0x61),
+        "f7" => Some(0x62),
+        "f3" => Some(0x63),
+        "f8" => Some(0x64),
+        "f9" => Some(0x65),
+        "f11" => Some(0x67),
+        "f13" => Some(0x69),
+        "f16" => Some(0x6a),
+        "f14" => Some(0x6b),
+        "f10" => Some(0x6d),
+        "f12" => Some(0x6f),
+        "f15" => Some(0x71),
+        "home" => Some(0x73),
+        "pageup" => Some(0x74),
+        "forwarddelete" => Some(0x75),
+        "f4" => Some(0x76),
+        "end" => Some(0x77),
+        "f2" => Some(0x78),
+        "pagedown" => Some(0x79),
+        "f1" => Some(0x7a),
+        "left" | "arrowleft" => Some(0x7b),
+        "right" | "arrowright" => Some(0x7c),
+        "down" | "arrowdown" => Some(0x7d),
+        "up" | "arrowup" => Some(0x7e),
+        _ => None,
+    }
+}
+
+pub fn parse_modifiers_and_key(keys: &[String]) -> Result<(u16, u64), String> {
+    #[cfg(target_os = "macos")]
+    let (flag_cmd, flag_ctrl, flag_alt, flag_shift, flag_fn) = (
+        ffi::kCGEventFlagMaskCommand,
+        ffi::kCGEventFlagMaskControl,
+        ffi::kCGEventFlagMaskAlternate,
+        ffi::kCGEventFlagMaskShift,
+        ffi::kCGEventFlagMaskSecondaryFn,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (flag_cmd, flag_ctrl, flag_alt, flag_shift, flag_fn) = (
+        0x0010_0000_u64,
+        0x0004_0000_u64,
+        0x0008_0000_u64,
+        0x0002_0000_u64,
+        0x0080_0000_u64,
+    );
+
+    let mut flags: u64 = 0;
+    let mut main_key: Option<u16> = None;
+
+    for raw in keys {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "cmd" | "command" | "meta" | "super" => flags |= flag_cmd,
+            "ctrl" | "control" => flags |= flag_ctrl,
+            "opt" | "option" | "alt" => flags |= flag_alt,
+            "shift" => flags |= flag_shift,
+            "fn" => flags |= flag_fn,
+            _ => {
+                let code = key_name_to_keycode(&lower)
+                    .ok_or_else(|| format!("Unsupported key name: {raw}"))?;
+                main_key = Some(code);
+            }
+        }
+    }
+
+    let keycode = main_key.ok_or_else(|| "No non-modifier key provided".to_string())?;
+    Ok((keycode, flags))
+}
+
+pub fn keyboard_hotkey(keys: &[String]) -> Result<(), String> {
+    let (keycode, flags) = parse_modifiers_and_key(keys)?;
+    #[cfg(target_os = "macos")]
+    {
+        if !ffi::is_accessibility_trusted() {
+            return Err("Accessibility permission is not granted".into());
+        }
+        ffi::keyboard_hotkey(keycode, flags);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (keycode, flags);
+        Err("keyboard_hotkey is only supported on macOS".into())
+    }
+}
+
+pub fn keyboard_type(text: &str, press_enter: bool) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (text, press_enter);
+        return Err("keyboard_type is only supported on macOS".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if !ffi::is_accessibility_trusted() {
+            return Err("Accessibility permission is not granted".into());
+        }
+        let needs_paste = text.contains('\n') || text.chars().any(|c| !c.is_ascii());
+        if needs_paste {
+            let prev = clipboard_read().ok();
+            clipboard_write(text)?;
+            std::thread::sleep(Duration::from_millis(25));
+            keyboard_hotkey(&["cmd".into(), "v".into()])?;
+            std::thread::sleep(Duration::from_millis(60));
+            if let Some(old) = prev {
+                let _ = clipboard_write(&old);
+            }
+        } else {
+            ffi::keyboard_unicode_text(text);
+        }
+        if press_enter {
+            std::thread::sleep(Duration::from_millis(20));
+            keyboard_hotkey(&["return".into()])?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+fn truncate_output(bytes: &[u8], max_bytes: usize) -> String {
+    if bytes.len() <= max_bytes {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        let mut s = String::from_utf8_lossy(&bytes[..max_bytes]).into_owned();
+        s.push_str("\n...[truncated]");
+        s
+    }
+}
+
+fn run_command_with_timeout(mut cmd: Command, timeout_ms: u64) -> Result<ExecResult, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
+
+    let mut out_handle = child.stdout.take();
+    let mut err_handle = child.stderr.take();
+
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = out_handle {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = err_handle {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let limit = Duration::from_millis(timeout_ms.clamp(500, 120_000));
+    let start = Instant::now();
+    let mut timed_out = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if start.elapsed() >= limit {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break -1;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("wait failed: {e}")),
+        }
+    };
+
+    let stdout_bytes = out_thread.join().unwrap_or_default();
+    let stderr_bytes = err_thread.join().unwrap_or_default();
+
+    Ok(ExecResult {
+        exit_code,
+        stdout: truncate_output(&stdout_bytes, 16_384),
+        stderr: truncate_output(&stderr_bytes, 16_384),
+        timed_out,
+    })
+}
+
+pub fn run_applescript(script: &str, language: &str, timeout_ms: u64) -> Result<ExecResult, String> {
+    let mut cmd = Command::new("/usr/bin/osascript");
+    if language.eq_ignore_ascii_case("javascript") || language.eq_ignore_ascii_case("jxa") {
+        cmd.args(["-l", "JavaScript"]);
+    }
+    cmd.args(["-e", script]);
+    run_command_with_timeout(cmd, timeout_ms)
+}
+
+pub fn run_shell(command: &str, cwd: Option<&str>, timeout_ms: u64) -> Result<ExecResult, String> {
+    let mut cmd = Command::new("/bin/zsh");
+    cmd.args(["-lc", command]);
+    if let Some(dir) = cwd
+        && !dir.trim().is_empty()
+    {
+        cmd.current_dir(dir);
+    }
+    run_command_with_timeout(cmd, timeout_ms)
+}
+
+pub fn open_target(app: Option<&str>, url: Option<&str>, path: Option<&str>) -> Result<(), String> {
+    let mut cmd = Command::new("/usr/bin/open");
+    if let Some(a) = app {
+        cmd.args(["-a", a]);
+    } else if let Some(u) = url {
+        cmd.arg(u);
+    } else if let Some(p) = path {
+        cmd.arg(p);
+    } else {
+        return Err("Provide app, url, or path".into());
+    }
+    let status = cmd.status().map_err(|e| format!("open failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("open command returned non-zero status".into())
+    }
+}
+
+pub fn clipboard_read() -> Result<String, String> {
+    let out = Command::new("/usr/bin/pbpaste")
+        .output()
+        .map_err(|e| format!("pbpaste failed: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn clipboard_write(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("pbcopy failed: {e}"))?;
+    if let Some(ref mut stdin) = child.stdin {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("pbcopy write failed: {e}"))?;
+    }
+    child.wait().map_err(|e| format!("pbcopy wait failed: {e}"))?;
+    Ok(())
+}

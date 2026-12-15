@@ -1,0 +1,302 @@
+import { Storage, signal } from "nsh";
+
+export type ProtocolKind = "openai" | "anthropic" | "gemini";
+export type ProviderRegion = "overseas" | "domestic" | "custom";
+export type AgentMode = "control" | "guide";
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  shortName: string;
+  region: ProviderRegion;
+  protocol: ProtocolKind;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  models: string[];
+  supportsVision: boolean;
+  keyHint: string;
+}
+
+export const TEXT_ONLY_MODELS = new Set(["deepseek-v4-pro"]);
+
+export function isVisionModel(model: string): boolean {
+  return !TEXT_ONLY_MODELS.has(model.trim());
+}
+
+export const PROVIDERS: ProviderPreset[] = [
+  // 海外 3 大主流厂家（2026 最新多模态 + Computer Use / Agent 型号）
+  {
+    id: "openai",
+    name: "OpenAI",
+    shortName: "OpenAI",
+    region: "overseas",
+    protocol: "openai",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-6.2-sol",
+    models: ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"],
+    supportsVision: true,
+    keyHint: "sk-...",
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic (Claude)",
+    shortName: "Claude",
+    region: "overseas",
+    protocol: "anthropic",
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    defaultModel: "claude-sonnet-5-5",
+    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    supportsVision: true,
+    keyHint: "sk-ant-...",
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    shortName: "Gemini",
+    region: "overseas",
+    protocol: "gemini",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-4-hydrogen",
+    models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"],
+    supportsVision: true,
+    keyHint: "AIza...",
+  },
+  // 国内主流厂家（2026 最新原生多模态 / GUI Agent 型号）
+  {
+    id: "qwen",
+    name: "通义千问 (Qwen)",
+    shortName: "千问",
+    region: "domestic",
+    protocol: "openai",
+    defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultModel: "qwen3.6-plus",
+    models: ["qwen3.6-plus", "qwen3.7-max", "qwen3.7-flash", "qwen3-vl-max"],
+    supportsVision: true,
+    keyHint: "sk-...",
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    shortName: "DeepSeek",
+    region: "domestic",
+    protocol: "openai",
+    defaultBaseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-flash",
+    models: ["deepseek-flash", "deepseek-v4-pro"],
+    supportsVision: true,
+    keyHint: "sk-...",
+  },
+  {
+    id: "zhipu",
+    name: "智谱 GLM",
+    shortName: "智谱 GLM",
+    region: "domestic",
+    protocol: "openai",
+    defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    defaultModel: "glm-5v-turbo",
+    models: ["glm-5v-turbo", "glm-4.6v", "glm-4.6v-flash"],
+    supportsVision: true,
+    keyHint: "id.secret",
+  },
+  {
+    id: "kimi",
+    name: "Kimi (Moonshot)",
+    shortName: "Kimi",
+    region: "domestic",
+    protocol: "openai",
+    defaultBaseUrl: "https://api.moonshot.cn/v1",
+    defaultModel: "kimi-k3.1-pro-highspeed",
+    models: ["kimi-k3.1-pro-highspeed", "kimi-k3.1-pro", "kimi-k3"],
+    supportsVision: true,
+    keyHint: "sk-...",
+  },
+  {
+    id: "doubao",
+    name: "豆包 (火山引擎 Ark)",
+    shortName: "豆包",
+    region: "domestic",
+    protocol: "openai",
+    defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    defaultModel: "doubao-seed-evolving",
+    models: [
+      "doubao-seed-evolving",
+      "doubao-seed-2-1-pro-260915",
+      "doubao-seed-2-1-turbo-260628",
+      "doubao-seed-2-1-lite-260915",
+    ],
+    supportsVision: true,
+    keyHint: "Ark API Key",
+  },
+  {
+    id: "minimax",
+    name: "MiniMax",
+    shortName: "MiniMax",
+    region: "domestic",
+    protocol: "openai",
+    defaultBaseUrl: "https://api.minimaxi.com/v1",
+    defaultModel: "MiniMax-M4-Highspeed",
+    models: ["MiniMax-M4-Highspeed", "MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+    supportsVision: true,
+    keyHint: "eyJ...",
+  },
+  {
+    id: "custom",
+    name: "自定义 OpenAI 兼容",
+    shortName: "自定义",
+    region: "custom",
+    protocol: "openai",
+    defaultBaseUrl: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen3-vl:8b",
+    models: [],
+    supportsVision: true,
+    keyHint: "可选 / 本地模型留空或填 ollama",
+  },
+];
+
+export interface ProviderCredentials {
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+  visionEnabled: boolean;
+}
+
+export interface HaloSettings {
+  activeProviderId: string;
+  providers: Record<string, ProviderCredentials>;
+  mode: AgentMode;
+  maxSteps: number;
+  mouseTakeoverGuard: boolean;
+}
+
+const STORAGE_KEY = "halo.settings.v1";
+
+const LEGACY_MODEL_MIGRATIONS: Record<string, string> = {
+  "gpt-5.4": "gpt-6.2-sol",
+  "claude-sonnet-4-6": "claude-sonnet-5-5",
+  "gemini-2.5-pro": "gemini-4-hydrogen",
+  "qwen3-vl-plus": "qwen3.6-plus",
+  "deepseek-chat": "deepseek-flash",
+  "glm-4.6v": "glm-5v-turbo",
+  "kimi-k2.5": "kimi-k3.1-pro-highspeed",
+  "doubao-1-5-vision-pro-32k-250115": "doubao-seed-evolving",
+  "MiniMax-M2.5": "MiniMax-M4-Highspeed",
+};
+
+function buildDefaultSettings(): HaloSettings {
+  const providers: Record<string, ProviderCredentials> = {};
+  for (const p of PROVIDERS) {
+    providers[p.id] = {
+      apiKey: "",
+      model: p.defaultModel,
+      baseUrl: p.defaultBaseUrl,
+      visionEnabled: p.supportsVision,
+    };
+  }
+  return {
+    activeProviderId: "openai",
+    providers,
+    mode: "control",
+    maxSteps: 20,
+    mouseTakeoverGuard: true,
+  };
+}
+
+export const settings = signal<HaloSettings>(buildDefaultSettings());
+export const settingsLoaded = signal(false);
+
+export async function loadSettings(): Promise<void> {
+  try {
+    const raw = await Storage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<HaloSettings>;
+      const defaults = buildDefaultSettings();
+      const mergedProviders = { ...defaults.providers };
+      if (parsed.providers) {
+        for (const [id, creds] of Object.entries(parsed.providers)) {
+          if (mergedProviders[id]) {
+            const migratedModel = LEGACY_MODEL_MIGRATIONS[creds.model] ?? creds.model;
+            const migratedUrl =
+              id === "minimax" && creds.baseUrl === "https://api.minimax.chat/v1"
+                ? "https://api.minimaxi.com/v1"
+                : creds.baseUrl;
+            mergedProviders[id] = {
+              ...mergedProviders[id],
+              ...creds,
+              model: migratedModel,
+              baseUrl: migratedUrl,
+              visionEnabled:
+                migratedModel !== creds.model
+                  ? isVisionModel(migratedModel)
+                  : creds.visionEnabled,
+            };
+          }
+        }
+      }
+      settings.set({
+        activeProviderId:
+          parsed.activeProviderId && mergedProviders[parsed.activeProviderId]
+            ? parsed.activeProviderId
+            : defaults.activeProviderId,
+        providers: mergedProviders,
+        mode: parsed.mode === "guide" ? "guide" : "control",
+        maxSteps:
+          typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
+            ? parsed.maxSteps
+            : defaults.maxSteps,
+        mouseTakeoverGuard:
+          typeof parsed.mouseTakeoverGuard === "boolean"
+            ? parsed.mouseTakeoverGuard
+            : defaults.mouseTakeoverGuard,
+      });
+    }
+  } catch (err) {
+    console.warn("Failed to load settings:", err);
+  } finally {
+    settingsLoaded.set(true);
+  }
+}
+
+export async function saveSettings(next: HaloSettings): Promise<void> {
+  settings.set(next);
+  try {
+    await Storage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch (err) {
+    console.warn("Failed to save settings:", err);
+  }
+}
+
+export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
+  const s = settings();
+  const preset = PROVIDERS.find((p) => p.id === s.activeProviderId) ?? PROVIDERS[0];
+  const creds = s.providers[preset.id] ?? {
+    apiKey: "",
+    model: preset.defaultModel,
+    baseUrl: preset.defaultBaseUrl,
+    visionEnabled: preset.supportsVision,
+  };
+  return { preset, creds };
+}
+
+export function updateActiveCredentials(patch: Partial<ProviderCredentials>): void {
+  const s = settings();
+  const id = s.activeProviderId;
+  const current = s.providers[id] ?? getActiveProvider().creds;
+  void saveSettings({
+    ...s,
+    providers: {
+      ...s.providers,
+      [id]: { ...current, ...patch },
+    },
+  });
+}
+
+export function setActiveProviderId(id: string): void {
+  const s = settings();
+  if (!PROVIDERS.some((p) => p.id === id)) return;
+  void saveSettings({ ...s, activeProviderId: id });
+}
+
+export function setAgentMode(mode: AgentMode): void {
+  const s = settings();
+  void saveSettings({ ...s, mode });
+}

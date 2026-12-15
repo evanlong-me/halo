@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "halo-native",
+      "version": "0.1.0",
+      "path": "ext/halo-native",
+      "module": "halo-native"
+    }
+  ]
+}

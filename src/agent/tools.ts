@@ -1,0 +1,203 @@
+import type { ToolSpec } from "../llm/client";
+import type { AgentMode } from "../llm/providers";
+
+export const ALL_TOOLS: ToolSpec[] = [
+  {
+    name: "capture_screen",
+    description:
+      "Capture a fresh screenshot of the user's macOS screen. Returns image dimensions and logical screen dimensions.",
+    parameters: {
+      type: "object",
+      properties: {
+        reason: { type: "string", description: "Why a fresh screenshot is needed" },
+      },
+    },
+  },
+  {
+    name: "get_ui_tree",
+    description:
+      "Read the Accessibility (AXUIElement) hierarchy of the frontmost macOS app, including element roles, titles, values, and logical bounding boxes (x, y, w, h).",
+    parameters: {
+      type: "object",
+      properties: {
+        max_nodes: { type: "number", description: "Max UI nodes to collect (default 100)" },
+      },
+    },
+  },
+  {
+    name: "mouse_click",
+    description:
+      "Click the mouse at coordinates (x, y). If using coordinates from the latest screenshot, they are automatically scaled to macOS logical points.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "number", description: "X coordinate" },
+        y: { type: "number", description: "Y coordinate" },
+        button: { type: "string", enum: ["left", "right"], description: "Mouse button (default left)" },
+        clicks: { type: "number", description: "1 for single, 2 for double, 3 for triple" },
+        label: { type: "string", description: "Short label of what is being clicked" },
+      },
+      required: ["x", "y"],
+    },
+  },
+  {
+    name: "mouse_drag",
+    description: "Drag the mouse from (from_x, from_y) to (to_x, to_y).",
+    parameters: {
+      type: "object",
+      properties: {
+        from_x: { type: "number" },
+        from_y: { type: "number" },
+        to_x: { type: "number" },
+        to_y: { type: "number" },
+      },
+      required: ["from_x", "from_y", "to_x", "to_y"],
+    },
+  },
+  {
+    name: "mouse_scroll",
+    description: "Scroll at (x, y). Negative dy scrolls down; positive dy scrolls up.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        dx: { type: "number", description: "Horizontal scroll pixels (default 0)" },
+        dy: { type: "number", description: "Vertical scroll pixels (e.g. -240)" },
+      },
+      required: ["x", "y", "dy"],
+    },
+  },
+  {
+    name: "keyboard_type",
+    description: "Type text into the currently focused field (supports Unicode and Chinese).",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        press_enter: { type: "boolean", description: "Press Return after typing" },
+      },
+      required: ["text"],
+    },
+  },
+  {
+    name: "keyboard_hotkey",
+    description:
+      "Press a keyboard shortcut such as ['cmd', 'space'], ['cmd', 'c'], ['cmd', 'shift', '4'], or ['return'].",
+    parameters: {
+      type: "object",
+      properties: {
+        keys: {
+          type: "array",
+          items: { type: "string" },
+          description: "Key combination list",
+        },
+      },
+      required: ["keys"],
+    },
+  },
+  {
+    name: "run_applescript",
+    description:
+      "Execute AppleScript or JXA (JavaScript for Automation) via osascript to control macOS apps cleanly.",
+    parameters: {
+      type: "object",
+      properties: {
+        script: { type: "string" },
+        language: { type: "string", enum: ["applescript", "javascript"] },
+      },
+      required: ["script"],
+    },
+  },
+  {
+    name: "run_shell",
+    description: "Execute a zsh shell command on macOS and return stdout/stderr/exitCode.",
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string" },
+        cwd: { type: "string" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "open_app",
+    description: "Open or activate a macOS application by name (e.g. 'Safari', 'Notes', 'Finder').",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "open_url",
+    description: "Open a URL in the default browser or handler.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "clipboard_read",
+    description: "Read the current text from the macOS clipboard.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "clipboard_write",
+    description: "Write text to the macOS clipboard.",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+      },
+      required: ["text"],
+    },
+  },
+  {
+    name: "annotate_screen",
+    description:
+      "Draw a visual highlight box or ring on the user's screen (non-blocking, click-through) to point out UI elements or guide the user.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "number", description: "Logical or screenshot X coordinate" },
+        y: { type: "number", description: "Logical or screenshot Y coordinate" },
+        width: { type: "number", description: "Highlight width (optional)" },
+        height: { type: "number", description: "Highlight height (optional)" },
+        label: { type: "string", description: "Short caption shown next to highlight" },
+        kind: { type: "string", enum: ["box", "ring"] },
+      },
+      required: ["x", "y", "label"],
+    },
+  },
+  {
+    name: "wait",
+    description: "Wait for a short duration in milliseconds (100 - 5000ms).",
+    parameters: {
+      type: "object",
+      properties: {
+        ms: { type: "number" },
+      },
+      required: ["ms"],
+    },
+  },
+];
+
+const GUIDE_TOOL_NAMES = new Set(["capture_screen", "get_ui_tree", "annotate_screen", "wait"]);
+
+export function getToolsForMode(mode: AgentMode, visionEnabled: boolean): ToolSpec[] {
+  const base = mode === "guide" ? ALL_TOOLS.filter((t) => GUIDE_TOOL_NAMES.has(t.name)) : ALL_TOOLS;
+  if (!visionEnabled) {
+    return base.filter((t) => t.name !== "capture_screen");
+  }
+  return base;
+}
