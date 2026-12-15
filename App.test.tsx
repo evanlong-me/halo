@@ -1,4 +1,12 @@
 import { expect, open, test } from "nsh/test";
+import {
+  buildEffectiveSystemPrompt,
+  buildLocalFallbackSummary,
+  findSafeSplitIndex,
+  isContextOverflowError,
+  pruneEphemeralPayloads,
+} from "./src/agent/context";
+import type { ChatMessage } from "./src/llm/client";
 
 test("renders main Halo HUD exclusively and toggles control/guide mode", async () => {
   const app = await open("./App.tsx");
@@ -15,6 +23,8 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   const app = await open("./App.tsx");
   await app.press("设置");
   expect(app.texts()).toContain("模型与 BYOK 设置");
+  expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
+  expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");
   expect(app.texts()).toContain("海外主流厂家");
   expect(app.texts()).toContain("OpenAI");
@@ -54,4 +64,66 @@ test("opens macOS permissions center exclusively and shows core permissions", as
   expect(app.texts()).toContain("复制路径");
   expect(app.texts()).toContain("辅助功能 (Accessibility)");
   expect(app.texts()).toContain("屏幕录制 (Screen Recording)");
+});
+
+test("creates a persistent Agent trajectory and returns to history list", async () => {
+  const app = await open("./App.tsx");
+  await app.press("查看当前系统资源占用与最耗电应用");
+  await app.waitFor("列表", { timeout: 3000 });
+  expect(app.texts()).toContain("列表");
+  expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
+
+  await app.press("列表");
+  await app.waitFor("Agent 轨迹", { timeout: 3000 });
+  expect(app.texts()).toContain("Agent 轨迹");
+  expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
+});
+
+test("rolling context compaction keeps tool pairs intact and detects overflow", () => {
+  const msgs: ChatMessage[] = [
+    { role: "user", text: "整理桌面文件", images: [{ base64: "AAA", mimeType: "image/jpeg" }] },
+    {
+      role: "assistant",
+      text: "先看一下桌面",
+      toolCalls: [{ id: "tc1", name: "run_shell", arguments: { command: "ls ~/Desktop" } }],
+    },
+    { role: "tool", toolCallId: "tc1", toolName: "run_shell", content: "a".repeat(3000) },
+    { role: "user", text: "继续", images: [{ base64: "BBB", mimeType: "image/jpeg" }] },
+    {
+      role: "assistant",
+      text: "截屏确认",
+      toolCalls: [{ id: "tc2", name: "capture_screen", arguments: {} }],
+    },
+    {
+      role: "tool",
+      toolCallId: "tc2",
+      toolName: "capture_screen",
+      content: "{}",
+      images: [{ base64: "CCC", mimeType: "image/jpeg" }],
+    },
+    { role: "user", text: "最新一步", images: [{ base64: "DDD", mimeType: "image/jpeg" }] },
+  ];
+
+  // Prune keeps latest 2 screenshots raw and drops older ones
+  const pruned = pruneEphemeralPayloads(msgs);
+  const imgCount = pruned.filter(
+    (m) => (m.role === "user" || m.role === "tool") && m.images && m.images.length > 0,
+  ).length;
+  expect(imgCount).toBe(2);
+
+  // Split never starts on a tool message
+  const split = findSafeSplitIndex(msgs, 3);
+  expect(split).toBeGreaterThan(0);
+  expect(msgs[split].role).not.toBe("tool");
+
+  // Fallback summary + system prompt preserves earlier user intent
+  const summary = buildLocalFallbackSummary("", msgs.slice(0, split));
+  expect(summary).toContain("整理桌面文件");
+  const sys = buildEffectiveSystemPrompt("Base", summary);
+  expect(sys).toContain("Rolling Conversation Memory");
+
+  // Overflow error matcher covers major providers
+  expect(isContextOverflowError(new Error("This model's maximum context length is 128000 tokens"))).toBe(true);
+  expect(isContextOverflowError(new Error("prompt is too long: 205000 tokens > 200000"))).toBe(true);
+  expect(isContextOverflowError(new Error("Network timeout"))).toBe(false);
 });

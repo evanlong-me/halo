@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
+use crate::cursor_daemon;
+#[cfg(target_os = "macos")]
 use crate::ffi;
 
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
@@ -296,6 +298,7 @@ pub struct MouseActionPayload {
     pub image_height: Option<f64>,
     pub dx: Option<i32>,
     pub dy: Option<i32>,
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -325,36 +328,60 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
 
         match p.action.as_str() {
             "move" => {
-                ffi::mouse_move(lx, ly);
-                record_agent_cursor(lx, ly);
+                let lbl = p.label.as_deref().unwrap_or("移动中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
             }
             "click" => {
-                ffi::mouse_click(lx, ly, false, 1);
-                record_agent_cursor(lx, ly);
+                let lbl = p.label.as_deref().unwrap_or("点击中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(145));
+                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                if !ffi::ax_press_at(lx, ly) {
+                    ffi::mouse_click(lx, ly, false, 1);
+                }
             }
             "double_click" => {
+                let lbl = p.label.as_deref().unwrap_or("双击中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(145));
+                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 ffi::mouse_click(lx, ly, false, 2);
-                record_agent_cursor(lx, ly);
             }
             "triple_click" => {
+                let lbl = p.label.as_deref().unwrap_or("三击中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(145));
+                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 ffi::mouse_click(lx, ly, false, 3);
-                record_agent_cursor(lx, ly);
             }
             "right_click" => {
+                let lbl = p.label.as_deref().unwrap_or("右键中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(145));
+                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 ffi::mouse_click(lx, ly, true, 1);
-                record_agent_cursor(lx, ly);
             }
             "drag" => {
-                let (lx2, ly2) = scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
+                let (lx2, ly2) =
+                    scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
+                let lbl = p.label.as_deref().unwrap_or("拖拽中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = cursor_daemon::send("move", Some(lx2), Some(ly2), Some(lbl));
                 ffi::mouse_drag(lx, ly, lx2, ly2);
-                record_agent_cursor(lx2, ly2);
             }
             "scroll" => {
+                let lbl = p.label.as_deref().unwrap_or("滚动中…");
+                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(110));
                 ffi::mouse_scroll(lx, ly, p.dx.unwrap_or(0), p.dy.unwrap_or(-240));
-                record_agent_cursor(lx, ly);
             }
             other => return Err(format!("Unknown mouse action: {other}")),
         }
+
+        // Track user's physical cursor (restored untouched) for takeover guard accuracy
+        let (rx, ry) = ffi::cursor_location();
+        record_agent_cursor(rx, ry);
 
         Ok(MouseActionResult {
             ok: true,

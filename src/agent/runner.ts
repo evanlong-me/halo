@@ -2,17 +2,25 @@ import { signal } from "nsh";
 import { callModel, type ChatMessage, type ImageAttachment } from "../llm/client";
 import { getActiveProvider, settings } from "../llm/providers";
 import { Native, type ScreenCaptureResult } from "../native";
+import {
+  buildEffectiveSystemPrompt,
+  compactConversationIfNeeded,
+  isContextOverflowError,
+} from "./context";
+import {
+  activeAgent,
+  activeAgentId,
+  closeActiveAgent,
+  createAgent,
+  deleteAgent,
+  selectAgent,
+  updateAgent,
+  type TimelineItem,
+} from "./sessions";
 import { getToolsForMode } from "./tools";
 
+export type { TimelineItem } from "./sessions";
 export type AgentStatus = "idle" | "running" | "paused" | "error";
-
-export interface TimelineItem {
-  id: string;
-  kind: "user" | "assistant" | "tool" | "system";
-  title: string;
-  detail?: string;
-  ok?: boolean;
-}
 
 export interface ScreenAnnotation {
   id: string;
@@ -27,29 +35,76 @@ export interface ScreenAnnotation {
 
 export const agentStatus = signal<AgentStatus>("idle");
 export const agentStatusText = signal<string>("就绪");
-export const timeline = signal<TimelineItem[]>([]);
 export const annotations = signal<ScreenAnnotation[]>([]);
 
+/** Reactive trajectory items of the currently open Agent session. */
+export function timeline(): TimelineItem[] {
+  return activeAgent()?.timeline ?? [];
+}
+
 let currentAbort: AbortController | null = null;
+let runningSessionId: string | null = null;
 let lastCaptureMeta: {
   imageWidth: number;
   imageHeight: number;
   logicalWidth: number;
   logicalHeight: number;
 } | null = null;
-let activeConversation: ChatMessage[] = [];
-let activeStepCount = 0;
+
+/** Live in-memory messages for the active run (keeps latest 2 raw screenshots in RAM). */
+let liveMessages: ChatMessage[] = [];
 
 function nextId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function appendTimeline(item: Omit<TimelineItem, "id">): void {
-  timeline.update((list) => [...list.slice(-80), { ...item, id: nextId("item") }]);
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function setCursorStatus(label: string, coords?: { x: number; y: number }): void {
+  void Native.virtualCursor({
+    cmd: "status",
+    label,
+    x: coords?.x,
+    y: coords?.y,
+  }).catch(() => undefined);
+}
+
+function hideVirtualCursor(): void {
+  void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+}
+
+function appendTimeline(sessionId: string, item: Omit<TimelineItem, "id" | "timestamp">): void {
+  const entry: TimelineItem = {
+    ...item,
+    id: nextId("item"),
+    timestamp: Date.now(),
+  };
+  updateAgent(sessionId, (s) => ({
+    ...s,
+    updatedAt: Date.now(),
+    timeline: [...s.timeline, entry],
+  }));
+}
+
+function syncSessionState(
+  sessionId: string,
+  patch: {
+    messages?: ChatMessage[];
+    memorySummary?: string;
+    compactedCount?: number;
+    stepCount?: number;
+  },
+): void {
+  updateAgent(sessionId, (s) => ({
+    ...s,
+    updatedAt: Date.now(),
+    messages: patch.messages ?? s.messages,
+    memorySummary: patch.memorySummary ?? s.memorySummary,
+    compactedCount: patch.compactedCount ?? s.compactedCount,
+    stepCount: patch.stepCount ?? s.stepCount,
+  }));
 }
 
 function scaleToLogical(x: number, y: number, w = 0, h = 0) {
@@ -67,47 +122,11 @@ function scaleToLogical(x: number, y: number, w = 0, h = 0) {
   };
 }
 
-function flashClickRing(logicalX: number, logicalY: number, label?: string): void {
-  const id = nextId("ring");
-  annotations.update((list) => [
-    ...list,
-    {
-      id,
-      x: logicalX - 18,
-      y: logicalY - 18,
-      width: 36,
-      height: 36,
-      label: label || "点击",
-      kind: "ring",
-      transient: true,
-    },
-  ]);
-  setTimeout(() => {
-    annotations.update((list) => list.filter((a) => a.id !== id));
-  }, 1100);
-}
-
-/** Keeps at most the latest 2 image attachments in message history to keep context & cost small. */
-function pruneOldScreenshots(messages: ChatMessage[]): ChatMessage[] {
-  let imageMsgsSeen = 0;
-  const cloned = [...messages];
-  for (let i = cloned.length - 1; i >= 0; i--) {
-    const m = cloned[i];
-    if ((m.role === "user" || m.role === "tool") && m.images && m.images.length > 0) {
-      imageMsgsSeen += 1;
-      if (imageMsgsSeen > 2) {
-        cloned[i] = { ...m, images: undefined, text: "text" in m ? `${m.text}\n[older screenshot omitted]` : undefined } as ChatMessage;
-      }
-    }
-  }
-  return cloned;
-}
-
 function buildSystemPrompt(mode: "control" | "guide", visionEnabled: boolean): string {
   const modeDesc =
     mode === "guide"
       ? "You are in GUIDE MODE. Observe the Mac screen and draw helpful visual highlights using `annotate_screen`, or explain clearly what the user should click next. Do NOT take over the mouse or keyboard."
-      : "You are in CONTROL MODE. You can directly observe and control the user's Mac using mouse, keyboard, AppleScript, zsh shell, and visual annotations (`annotate_screen`).";
+      : "You are in CONTROL MODE. You operate macOS through Halo's independent virtual cursor (non-intrusive Accessibility click + synthetic fallback), keyboard, AppleScript, and zsh shell.";
 
   const obsHint = visionEnabled
     ? "Use `capture_screen` when you need a fresh visual observation; screenshots are automatically scaled from image pixels to macOS logical points when calling `mouse_click`/`mouse_drag`/`mouse_scroll`."
@@ -118,8 +137,42 @@ function buildSystemPrompt(mode: "control" | "guide", visionEnabled: boolean): s
     modeDesc,
     obsHint,
     "Prefer fast native commands (`open_app`, `run_applescript`, `run_shell`) when appropriate, and GUI clicks/typing when interacting with visual apps.",
+    "When calling `mouse_click`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that appears smoothly beside Halo's virtual cursor.",
     "Be concise in your final response to the user (in Chinese if the user writes in Chinese).",
   ].join("\n\n");
+}
+
+function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
+  switch (name) {
+    case "capture_screen":
+      return "观察屏幕…";
+    case "get_ui_tree":
+      return "读取界面…";
+    case "keyboard_type":
+      return "输入文字…";
+    case "keyboard_hotkey": {
+      const keys = Array.isArray(args.keys) ? args.keys.map(String).join("+") : "";
+      return keys ? `快捷键 ${keys}` : "快捷键…";
+    }
+    case "run_shell":
+      return "执行命令…";
+    case "run_applescript":
+      return "执行脚本…";
+    case "open_app": {
+      const appName = String(args.name ?? "").trim();
+      return appName ? `打开 ${appName}` : "打开应用…";
+    }
+    case "open_url":
+      return "打开链接…";
+    case "clipboard_read":
+      return "读取剪贴板…";
+    case "clipboard_write":
+      return "写入剪贴板…";
+    case "wait":
+      return "等待中…";
+    default:
+      return null;
+  }
 }
 
 async function executeTool(
@@ -134,6 +187,11 @@ async function executeTool(
     if (takeover.moved) {
       throw new Error("__HUMAN_TAKEOVER__");
     }
+  }
+
+  const cursorHint = cursorHintForTool(name, args);
+  if (cursorHint) {
+    setCursorStatus(cursorHint);
   }
 
   switch (name) {
@@ -185,17 +243,21 @@ async function executeTool(
             : clicks === 2
               ? "double_click"
               : "click";
+      const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
+      const cursorLabel = rawLabel || (button === "right" ? "右键中…" : clicks === 2 ? "双击中…" : "点击中…");
       const res = await Native.mouseAction({
         action,
         x,
         y,
         imageWidth: lastCaptureMeta?.imageWidth,
         imageHeight: lastCaptureMeta?.imageHeight,
+        label: cursorLabel,
       });
-      flashClickRing(res.logicalX, res.logicalY, typeof args.label === "string" ? args.label : undefined);
       return {
         ok: true,
-        summary: `${action} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`,
+        summary: rawLabel
+          ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
+          : `${action} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`,
         content: JSON.stringify(res),
       };
     }
@@ -209,6 +271,7 @@ async function executeTool(
         y2: Number(args.to_y ?? 0),
         imageWidth: lastCaptureMeta?.imageWidth,
         imageHeight: lastCaptureMeta?.imageHeight,
+        label: "拖拽中…",
       });
       return {
         ok: true,
@@ -226,6 +289,7 @@ async function executeTool(
         dy: Number(args.dy ?? -240),
         imageWidth: lastCaptureMeta?.imageWidth,
         imageHeight: lastCaptureMeta?.imageHeight,
+        label: "滚动中…",
       });
       return {
         ok: true,
@@ -362,48 +426,126 @@ async function executeTool(
   }
 }
 
-async function runLoop(): Promise<void> {
+async function runLoop(sessionId: string): Promise<void> {
   const s = settings();
   const { preset, creds } = getActiveProvider();
   const tools = getToolsForMode(s.mode, creds.visionEnabled);
-  const systemPrompt = buildSystemPrompt(s.mode, creds.visionEnabled);
+  const baseSystemPrompt = buildSystemPrompt(s.mode, creds.visionEnabled);
 
   currentAbort = new AbortController();
+  runningSessionId = sessionId;
   const signalRef = currentAbort.signal;
 
   agentStatus.set("running");
+  let lastFailedSig = "";
+  let repeatFailCount = 0;
 
   try {
-    while (activeStepCount < s.maxSteps) {
+    // Unlimited step loop — protected by rolling semantic context compaction & Esc/Stop
+    while (true) {
       if (signalRef.aborted) {
         agentStatus.set("idle");
         agentStatusText.set("已停止");
         return;
       }
 
-      activeStepCount += 1;
-      agentStatusText.set(`思考中 (${activeStepCount}/${s.maxSteps})`);
+      const currentSession = activeAgent();
+      const stepNum = (currentSession?.stepCount ?? 0) + 1;
+      let memorySummary = currentSession?.memorySummary ?? "";
+      let compactedCount = currentSession?.compactedCount ?? 0;
 
-      const response = await callModel({
+      // Tier 1 + Tier 2: Prune ephemeral payloads & compact rolling memory when approaching context limit
+      const compacted = await compactConversationIfNeeded({
         preset,
         creds,
-        systemPrompt,
-        messages: pruneOldScreenshots(activeConversation),
-        tools,
+        baseSystemPrompt,
+        messages: liveMessages,
+        existingSummary: memorySummary,
+        compactedCount,
         signal: signalRef,
       });
 
+      liveMessages = compacted.messages;
+      if (compacted.compacted) {
+        memorySummary = compacted.memorySummary;
+        compactedCount = compacted.compactedCount;
+        syncSessionState(sessionId, {
+          messages: liveMessages,
+          memorySummary,
+          compactedCount,
+        });
+      }
+
+      agentStatusText.set(`思考中 · 第 ${stepNum} 步`);
+      setCursorStatus("思考中…");
+
+      const effectivePrompt = buildEffectiveSystemPrompt(baseSystemPrompt, memorySummary);
+
+      let response;
+      try {
+        response = await callModel({
+          preset,
+          creds,
+          systemPrompt: effectivePrompt,
+          messages: liveMessages,
+          tools,
+          signal: signalRef,
+        });
+      } catch (callErr) {
+        // Tier 3: Reactive overflow recovery — force-compact and retry seamlessly
+        if (!signalRef.aborted && isContextOverflowError(callErr)) {
+          agentStatusText.set("压缩上下文记忆中…");
+          setCursorStatus("整理上下文…");
+          const forced = await compactConversationIfNeeded({
+            preset,
+            creds,
+            baseSystemPrompt,
+            messages: liveMessages,
+            existingSummary: memorySummary,
+            compactedCount,
+            signal: signalRef,
+            force: true,
+          });
+          liveMessages = forced.messages;
+          memorySummary = forced.memorySummary;
+          compactedCount = forced.compactedCount;
+          syncSessionState(sessionId, {
+            messages: liveMessages,
+            memorySummary,
+            compactedCount,
+          });
+          setCursorStatus("思考中…");
+          response = await callModel({
+            preset,
+            creds,
+            systemPrompt: buildEffectiveSystemPrompt(baseSystemPrompt, memorySummary),
+            messages: liveMessages,
+            tools,
+            signal: signalRef,
+          });
+        } else {
+          throw callErr;
+        }
+      }
+
       if (response.text.trim()) {
-        appendTimeline({
+        appendTimeline(sessionId, {
           kind: "assistant",
           title: response.text.trim(),
         });
       }
 
-      activeConversation.push({
+      liveMessages.push({
         role: "assistant",
         text: response.text,
         toolCalls: response.toolCalls,
+      });
+
+      syncSessionState(sessionId, {
+        messages: liveMessages,
+        memorySummary,
+        compactedCount,
+        stepCount: stepNum,
       });
 
       if (response.toolCalls.length === 0) {
@@ -422,23 +564,44 @@ async function runLoop(): Promise<void> {
         agentStatusText.set(`执行 ${tc.name}…`);
         try {
           const result = await executeTool(tc.name, tc.arguments, s.mode);
-          appendTimeline({
+          appendTimeline(sessionId, {
             kind: "tool",
             title: result.summary,
             ok: result.ok,
           });
-          activeConversation.push({
+
+          const sig = `${tc.name}:${JSON.stringify(tc.arguments)}`;
+          let finalContent = result.content;
+          if (!result.ok) {
+            if (sig === lastFailedSig) {
+              repeatFailCount += 1;
+            } else {
+              lastFailedSig = sig;
+              repeatFailCount = 1;
+            }
+            if (repeatFailCount >= 3) {
+              finalContent +=
+                "\n[System hint: this exact tool call has failed 3 times consecutively; try a different strategy or ask the user.]";
+              repeatFailCount = 0;
+            }
+          } else {
+            lastFailedSig = "";
+            repeatFailCount = 0;
+          }
+
+          liveMessages.push({
             role: "tool",
             toolCallId: tc.id,
             toolName: tc.name,
-            content: result.content,
+            content: finalContent,
             images: result.images,
           });
+          syncSessionState(sessionId, { messages: liveMessages });
         } catch (err) {
           if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
             agentStatus.set("paused");
-            agentStatusText.set("检测到你移动了鼠标，已交还控制权");
-            appendTimeline({
+            agentStatusText.set("检测到人工移动鼠标，已暂停");
+            appendTimeline(sessionId, {
               kind: "system",
               title: "已自动暂停：检测到人工移动鼠标",
               detail: "点击「继续」恢复执行，或「停止」结束任务。",
@@ -446,28 +609,22 @@ async function runLoop(): Promise<void> {
             return;
           }
           const errMsg = err instanceof Error ? err.message : String(err);
-          appendTimeline({
+          appendTimeline(sessionId, {
             kind: "tool",
             title: `${tc.name} 失败`,
             detail: errMsg,
             ok: false,
           });
-          activeConversation.push({
+          liveMessages.push({
             role: "tool",
             toolCallId: tc.id,
             toolName: tc.name,
             content: JSON.stringify({ error: errMsg }),
           });
+          syncSessionState(sessionId, { messages: liveMessages });
         }
       }
     }
-
-    agentStatus.set("idle");
-    agentStatusText.set(`已达最大步数 (${s.maxSteps})`);
-    appendTimeline({
-      kind: "system",
-      title: `已达到最大步数限制 (${s.maxSteps})`,
-    });
   } catch (err) {
     if (signalRef.aborted) {
       agentStatus.set("idle");
@@ -477,7 +634,7 @@ async function runLoop(): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
     agentStatus.set("error");
     agentStatusText.set("执行出错");
-    appendTimeline({
+    appendTimeline(sessionId, {
       kind: "system",
       title: "请求或执行失败",
       detail: msg,
@@ -485,6 +642,8 @@ async function runLoop(): Promise<void> {
     });
   } finally {
     currentAbort = null;
+    runningSessionId = null;
+    hideVirtualCursor();
   }
 }
 
@@ -492,9 +651,23 @@ export async function startTask(prompt: string): Promise<void> {
   const trimmed = prompt.trim();
   if (!trimmed || agentStatus() === "running") return;
 
+  const s = settings();
   const { preset, creds } = getActiveProvider();
+
+  // Ensure an Agent session exists (reuse currently open Agent for multi-turn follow-ups, or create new)
+  let session = activeAgent();
+  const isNewSession = !session;
+  if (!session) {
+    session = createAgent(trimmed, s.mode);
+    liveMessages = [];
+  } else if (liveMessages.length === 0 && session.messages.length > 0) {
+    liveMessages = [...session.messages];
+  }
+
+  const sessionId = session.id;
+
   if (!creds.apiKey.trim() && preset.id !== "custom") {
-    appendTimeline({
+    appendTimeline(sessionId, {
       kind: "system",
       title: `请先在设置中配置 ${preset.shortName} 的 API Key`,
       ok: false,
@@ -505,15 +678,16 @@ export async function startTask(prompt: string): Promise<void> {
   annotations.set([]);
   await Native.resetCursorTracking().catch(() => undefined);
 
-  appendTimeline({
+  appendTimeline(sessionId, {
     kind: "user",
     title: trimmed,
   });
 
   agentStatus.set("running");
-  agentStatusText.set("正在观察屏幕…");
+  agentStatusText.set("观察屏幕…");
+  setCursorStatus("观察屏幕…");
 
-  let initialContext = `User request: ${trimmed}`;
+  let turnContext = isNewSession ? `User request: ${trimmed}` : `User follow-up: ${trimmed}`;
   const images: ImageAttachment[] = [];
 
   if (creds.visionEnabled) {
@@ -526,37 +700,36 @@ export async function startTask(prompt: string): Promise<void> {
         logicalHeight: cap.logicalHeight,
       };
       images.push({ base64: cap.base64, mimeType: cap.mimeType });
-      initialContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)}).`;
+      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)}).`;
     } catch {
-      // Fallback to UI tree if screen capture permission isn't granted yet
       const tree = await Native.getUiTree(80).catch(() => null);
       if (tree) {
-        initialContext += `\nScreen capture unavailable; UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
+        turnContext += `\nScreen capture unavailable; UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
       }
     }
   } else {
     const tree = await Native.getUiTree(80).catch(() => null);
     if (tree) {
-      initialContext += `\nFrontmost UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
+      turnContext += `\nFrontmost UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
     }
   }
 
-  activeConversation = [
-    {
-      role: "user",
-      text: initialContext,
-      images: images.length > 0 ? images : undefined,
-    },
-  ];
-  activeStepCount = 0;
+  liveMessages.push({
+    role: "user",
+    text: turnContext,
+    images: images.length > 0 ? images : undefined,
+  });
+  syncSessionState(sessionId, { messages: liveMessages });
 
-  void runLoop();
+  void runLoop(sessionId);
 }
 
 export async function resumeTask(): Promise<void> {
   if (agentStatus() !== "paused") return;
+  const session = activeAgent();
+  if (!session) return;
   await Native.resetCursorTracking().catch(() => undefined);
-  void runLoop();
+  void runLoop(session.id);
 }
 
 export function stopTask(): void {
@@ -564,16 +737,49 @@ export function stopTask(): void {
     currentAbort.abort();
     currentAbort = null;
   }
+  runningSessionId = null;
+  hideVirtualCursor();
   annotations.set([]);
   agentStatus.set("idle");
   agentStatusText.set("已停止");
 }
 
-export function clearTimeline(): void {
-  if (agentStatus() === "running") return;
-  timeline.set([]);
+export function openAgent(id: string): void {
+  if (agentStatus() === "running" && runningSessionId !== id) {
+    return;
+  }
+  const found = selectAgent(id);
+  if (found) {
+    liveMessages = [...found.messages];
+    annotations.set([]);
+    if (agentStatus() !== "running") {
+      agentStatus.set("idle");
+      agentStatusText.set("就绪");
+    }
+  }
+}
+
+export function backToAgentsHome(): void {
+  if (agentStatus() === "running") {
+    stopTask();
+  }
+  closeActiveAgent();
+  liveMessages = [];
   annotations.set([]);
-  activeConversation = [];
   agentStatus.set("idle");
   agentStatusText.set("就绪");
+}
+
+export function removeAgent(id: string): void {
+  if (runningSessionId === id) {
+    stopTask();
+  }
+  const wasActive = activeAgentId() === id;
+  deleteAgent(id);
+  if (wasActive) {
+    liveMessages = [];
+    annotations.set([]);
+    agentStatus.set("idle");
+    agentStatusText.set("就绪");
+  }
 }

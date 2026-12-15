@@ -454,42 +454,14 @@ export function SettingsView(props: SettingsViewProps) {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
               <SvgIcon src={layersIcon} size={12} color={THEME.textMuted} />
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
-                最大步数
+                上下文与步数
               </Text>
             </View>
-            <View style={{ flexDirection: "row", gap: 3 }}>
-              <Each of={[10, 20, 35]} key={(n) => String(n)}>
-                {(n) => {
-                  const activeStep = () => settings().maxSteps === n();
-                  return (
-                    <Button
-                      onPress={() => void saveSettings({ ...settings(), maxSteps: n() })}
-                      style={{
-                        paddingHorizontal: 9,
-                        paddingVertical: 4,
-                        borderRadius: THEME.radiusControl,
-                        borderCurve: "continuous",
-                        backgroundColor: activeStep() ? THEME.bgPillActive : "transparent",
-                        ...TRANSITION_FAST,
-                      }}
-                      hoverStyle={{
-                        backgroundColor: activeStep() ? THEME.bgPillActive : THEME.bgRowHover,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 11.5,
-                          fontVariant: ["tabular-nums"],
-                          color: activeStep() ? THEME.textPrimary : THEME.textMuted,
-                        }}
-                      >
-                        {String(n())}
-                      </Text>
-                    </Button>
-                  );
-                }}
-              </Each>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 8 }}>
+              <StatusDot color={THEME.emerald} size={5} />
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
+                无限步数 · 自动滚动压缩
+              </Text>
             </View>
           </View>
         </View>

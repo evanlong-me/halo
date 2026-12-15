@@ -8,12 +8,12 @@ import {
   Window,
 } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
-import { agentStatus, annotations, stopTask } from "./src/agent/runner";
+import { agentStatus, annotations, backToAgentsHome, stopTask } from "./src/agent/runner";
+import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { loadSettings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { MainView } from "./src/ui/MainView";
 import { PermissionsView } from "./src/ui/PermissionsView";
-import { StatusDot } from "./src/ui/primitives";
 import { SettingsView } from "./src/ui/SettingsView";
 import { TEXT_BASE, THEME } from "./src/ui/theme";
 
@@ -36,6 +36,7 @@ function HaloApp() {
   };
 
   void loadSettings();
+  void loadAgents();
   void refreshPermissions();
 
   const toggleMainWindow = () => {
@@ -111,6 +112,8 @@ function HaloApp() {
         stopTask();
       } else if (activeTab() !== "main") {
         activeTab.set("main");
+      } else if (activeAgent() !== null) {
+        backToAgentsHome();
       } else {
         Window.get("main")?.hide();
       }
@@ -123,7 +126,8 @@ function HaloApp() {
     return d?.bounds ?? { origin: { x: 0, y: 0 }, size: { width: 1440, height: 900 } };
   };
 
-  const showOverlay = () => annotations().length > 0 || agentStatus() === "running";
+  // Overlay window is only used in Guide mode when visual annotations are present
+  const showOverlay = () => annotations().length > 0;
 
   return (
     <>
@@ -208,46 +212,6 @@ function HaloApp() {
           defaultSize={primaryBounds().size}
         >
           <View style={{ flex: 1, pointerEvents: "none" }}>
-            <If when={agentStatus() === "running"}>
-              <View
-                macos={{
-                  backdrop: {
-                    material: "hudWindow",
-                    blending: "behindWindow",
-                    state: "active",
-                  },
-                }}
-                style={{
-                  position: "absolute",
-                  top: 34,
-                  alignSelf: "center",
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 8,
-                  paddingHorizontal: 14,
-                  paddingVertical: 7,
-                  borderRadius: 999,
-                  borderCurve: "continuous",
-                  overflow: "hidden",
-                  backgroundColor: "rgba(15, 15, 18, 0.78)",
-                  borderWidth: 0.5,
-                  borderColor: "rgba(255, 255, 255, 0.14)",
-                }}
-              >
-                <StatusDot color={THEME.textPrimary} size={5} pulse />
-                <Text
-                  style={{
-                    ...TEXT_BASE,
-                    fontSize: 12,
-                    fontWeight: "500",
-                    color: THEME.textPrimary,
-                  }}
-                >
-                  运行中 · Esc 停止
-                </Text>
-              </View>
-            </If>
-
             <Each of={annotations()} key={(a) => a.id}>
               {(a) => (
                 <View

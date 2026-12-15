@@ -2,8 +2,10 @@ import { Scroll, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, Input } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
 import arrowUpIcon from "../../assets/icons/arrow-up.svg";
+import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import folderIcon from "../../assets/icons/folder.svg";
+import layersIcon from "../../assets/icons/layers.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
@@ -14,12 +16,15 @@ import pointerIcon from "../../assets/tray.svg";
 import {
   agentStatus,
   agentStatusText,
-  clearTimeline,
+  backToAgentsHome,
+  openAgent,
+  removeAgent,
   resumeTask,
   startTask,
   stopTask,
   timeline,
 } from "../agent/runner";
+import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import { getActiveProvider, setAgentMode, settings } from "../llm/providers";
 import type { PermissionItem } from "../native";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
@@ -46,6 +51,7 @@ export function MainView(props: MainViewProps) {
     Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
 
   const isGuide = () => settings().mode === "guide";
+  const currentSession = () => activeAgent();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
   const coreTotal = () => corePerms().length || 5;
@@ -69,20 +75,45 @@ export function MainView(props: MainViewProps) {
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
-      {/* Raycast-style flush top command bar — floating white pointer with zero black box */}
+      {/* Raycast-style flush top command bar */}
       <View
         desktop={{ windowDrag: true }}
         style={{
           flexDirection: "row",
           alignItems: "center",
-          paddingHorizontal: 16,
-          paddingVertical: 13,
-          gap: 11,
+          paddingHorizontal: 14,
+          paddingVertical: 12,
+          gap: 10,
           borderBottomWidth: 1,
           borderColor: THEME.divider,
         }}
       >
-        <SvgIcon src={pointerIcon} size={17} color={THEME.textPrimary} />
+        <If when={currentSession() !== null}>
+          <Button
+            onPress={backToAgentsHome}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 3,
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+          >
+            <SvgIcon src={chevronLeftIcon} size={13} color={THEME.textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>列表</Text>
+          </Button>
+        </If>
+
+        <If when={currentSession() === null}>
+          <View style={{ paddingLeft: 2 }}>
+            <SvgIcon src={pointerIcon} size={17} color={THEME.textPrimary} />
+          </View>
+        </If>
 
         <Input
           autoFocus
@@ -90,7 +121,9 @@ export function MainView(props: MainViewProps) {
           onChange={({ value }) => promptText.set(value)}
           onSubmit={() => submitPrompt()}
           submitBehavior="submit"
-          placeholder="输入指令，回车执行…"
+          placeholder={
+            currentSession() !== null ? "继续对话，回车发送…" : "输入指令，启动新 Agent…"
+          }
           style={{
             ...TEXT_BASE,
             flex: 1,
@@ -103,27 +136,6 @@ export function MainView(props: MainViewProps) {
             backgroundColor: "transparent",
           }}
         />
-
-        <If when={timeline().length > 0 && agentStatus() !== "running"}>
-          <Button
-            onPress={clearTimeline}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-              borderRadius: THEME.radiusControl,
-              borderCurve: "continuous",
-              backgroundColor: "transparent",
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
-          >
-            <SvgIcon src={trashIcon} size={12} color={THEME.textMuted} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>清空</Text>
-          </Button>
-        </If>
 
         <Button
           onPress={() => {
@@ -189,8 +201,102 @@ export function MainView(props: MainViewProps) {
 
       {/* Main full-bleed content area */}
       <Scroll style={{ flex: 1 }}>
-        <If when={timeline().length === 0}>
+        {/* Launcher Home: Persistent Agent Trajectories + Quick Prompts + Config */}
+        <If when={currentSession() === null}>
           <View style={{ paddingBottom: 10 }}>
+            <If when={agents().length > 0}>
+              <View
+                style={{
+                  paddingBottom: 8,
+                  borderBottomWidth: 1,
+                  borderColor: THEME.dividerSoft,
+                }}
+              >
+                <SectionTitle
+                  text="Agent 轨迹"
+                  right={`${agents().length} 个会话`}
+                />
+                <View style={{ paddingHorizontal: 8, gap: 2 }}>
+                  <Each of={agents()} key={(a) => a.id}>
+                    {(a) => (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                        }}
+                      >
+                        <Button
+                          onPress={() => openAgent(a().id)}
+                          style={{
+                            flex: 1,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            paddingHorizontal: 10,
+                            paddingVertical: 9,
+                            borderRadius: THEME.radiusRow,
+                            borderCurve: "continuous",
+                            gap: 10,
+                            backgroundColor: "transparent",
+                            ...TRANSITION_FAST,
+                          }}
+                          hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                        >
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 9,
+                              flex: 1,
+                            }}
+                          >
+                            <SvgIcon src={layersIcon} size={13} color={THEME.textMuted} />
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                flex: 1,
+                                fontSize: 12.5,
+                                numberOfLines: 1,
+                                color: THEME.textPrimary,
+                              }}
+                            >
+                              {a().title}
+                            </Text>
+                          </View>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              fontVariant: ["tabular-nums"],
+                              color: THEME.textMuted,
+                            }}
+                          >
+                            {`${a().stepCount} 步 · ${formatRelativeTime(a().updatedAt)}`}
+                          </Text>
+                        </Button>
+
+                        <Button
+                          onPress={() => removeAgent(a().id)}
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 7,
+                            borderRadius: THEME.radiusControl,
+                            borderCurve: "continuous",
+                            backgroundColor: "transparent",
+                            ...TRANSITION_FAST,
+                          }}
+                          hoverStyle={{ backgroundColor: THEME.roseBg }}
+                        >
+                          <SvgIcon src={trashIcon} size={11.5} color={THEME.textFaint} />
+                        </Button>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </View>
+            </If>
+
             <SectionTitle
               text="极简 Mac 桌面操控助手"
               right={`${props.shortcutLabel()} · Esc`}
@@ -312,7 +418,7 @@ export function MainView(props: MainViewProps) {
                     </Text>
                   </View>
                   <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
-                    {isGuide() ? "仅视觉观察与标注" : "直接接管键鼠与系统"}
+                    {isGuide() ? "仅视觉观察与标注" : "模拟鼠标与系统自动化"}
                   </Text>
                 </Button>
               </View>
@@ -320,111 +426,168 @@ export function MainView(props: MainViewProps) {
           </View>
         </If>
 
-        {/* Full-bleed hairline-divided conversation timeline */}
-        <Each of={timeline()} key={(item) => item.id}>
-          {(item) => {
-            const kind = () => item().kind;
-            return (
-              <View
+        {/* Active Agent Trajectory View */}
+        <If when={currentSession() !== null}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+              borderBottomWidth: 1,
+              borderColor: THEME.dividerSoft,
+              gap: 10,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
+              <SvgIcon src={layersIcon} size={12} color={THEME.textMuted} />
+              <Text
                 style={{
-                  paddingHorizontal: 16,
-                  paddingVertical: kind() === "tool" ? 6 : 11,
-                  borderBottomWidth: kind() === "tool" ? 0 : 1,
-                  borderColor: THEME.dividerSoft,
-                  backgroundColor:
-                    kind() === "system" && item().ok === false
-                      ? "rgba(248, 113, 113, 0.08)"
-                      : "transparent",
+                  ...TEXT_BASE,
+                  flex: 1,
+                  fontSize: 11.5,
+                  numberOfLines: 1,
+                  color: THEME.textSecondary,
                 }}
               >
-                <If when={kind() === "user"}>
-                  <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 12,
-                        color: THEME.textMuted,
-                        paddingTop: 1,
-                      }}
-                    >
-                      ›
-                    </Text>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        flex: 1,
-                        fontSize: 13,
-                        lineHeight: 20,
-                        fontWeight: "500",
-                        color: THEME.textPrimary,
-                      }}
-                    >
-                      {item().title}
-                    </Text>
-                  </View>
-                </If>
+                {currentSession()?.title ?? ""}
+              </Text>
+            </View>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontVariant: ["tabular-nums"],
+                color: THEME.textMuted,
+              }}
+            >
+              {(currentSession()?.compactedCount ?? 0) > 0
+                ? `${currentSession()?.stepCount ?? 0} 步 · 已压缩 ${currentSession()?.compactedCount ?? 0} 条记忆`
+                : `${currentSession()?.stepCount ?? 0} 步`}
+            </Text>
+          </View>
 
-                <If when={kind() === "assistant"}>
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 12.5,
-                      lineHeight: 20,
-                      color: "#D4D4D8",
-                    }}
-                  >
-                    {item().title}
-                  </Text>
-                </If>
-
-                <If when={kind() === "tool"}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <StatusDot
-                      color={item().ok === false ? THEME.rose : THEME.emerald}
-                      size={5}
-                    />
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 11.5,
-                        color: item().ok === false ? THEME.rose : THEME.textMuted,
-                      }}
-                    >
-                      {item().title}
-                    </Text>
-                  </View>
-                </If>
-
-                <If when={kind() === "system"}>
-                  <View style={{ gap: 2 }}>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 12,
-                        fontWeight: "500",
-                        color: item().ok === false ? THEME.rose : THEME.amber,
-                      }}
-                    >
-                      {item().title}
-                    </Text>
-                    <If when={Boolean(item().detail)}>
+          <Each of={timeline()} key={(item) => item.id}>
+            {(item) => {
+              const kind = () => item().kind;
+              return (
+                <View
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: kind() === "tool" ? 6 : 11,
+                    borderBottomWidth: kind() === "tool" ? 0 : 1,
+                    borderColor: THEME.dividerSoft,
+                    backgroundColor:
+                      kind() === "system" && item().ok === false
+                        ? "rgba(248, 113, 113, 0.08)"
+                        : "transparent",
+                  }}
+                >
+                  <If when={kind() === "user"}>
+                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
                       <Text
                         style={{
                           ...TEXT_BASE,
-                          fontSize: 11,
-                          lineHeight: 16,
-                          color: THEME.textSecondary,
+                          fontSize: 12,
+                          color: THEME.textMuted,
+                          paddingTop: 1,
                         }}
                       >
-                        {item().detail ?? ""}
+                        ›
                       </Text>
-                    </If>
-                  </View>
-                </If>
-              </View>
-            );
-          }}
-        </Each>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          flex: 1,
+                          fontSize: 13,
+                          lineHeight: 20,
+                          fontWeight: "500",
+                          color: THEME.textPrimary,
+                        }}
+                      >
+                        {item().title}
+                      </Text>
+                    </View>
+                  </If>
+
+                  <If when={kind() === "assistant"}>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 12.5,
+                        lineHeight: 20,
+                        color: "#D4D4D8",
+                      }}
+                    >
+                      {item().title}
+                    </Text>
+                  </If>
+
+                  <If when={kind() === "tool"}>
+                    <View style={{ gap: 2 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <StatusDot
+                          color={item().ok === false ? THEME.rose : THEME.emerald}
+                          size={5}
+                        />
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11.5,
+                            color: item().ok === false ? THEME.rose : THEME.textMuted,
+                          }}
+                        >
+                          {item().title}
+                        </Text>
+                      </View>
+                      <If when={Boolean(item().detail)}>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11,
+                            lineHeight: 16,
+                            paddingLeft: 13,
+                            color: THEME.textMuted,
+                          }}
+                        >
+                          {item().detail ?? ""}
+                        </Text>
+                      </If>
+                    </View>
+                  </If>
+
+                  <If when={kind() === "system"}>
+                    <View style={{ gap: 2 }}>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 12,
+                          fontWeight: "500",
+                          color: item().ok === false ? THEME.rose : THEME.amber,
+                        }}
+                      >
+                        {item().title}
+                      </Text>
+                      <If when={Boolean(item().detail)}>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11,
+                            lineHeight: 16,
+                            color: THEME.textSecondary,
+                          }}
+                        >
+                          {item().detail ?? ""}
+                        </Text>
+                      </If>
+                    </View>
+                  </If>
+                </View>
+              );
+            }}
+          </Each>
+        </If>
       </Scroll>
 
       {/* Active run / pause inline strip */}

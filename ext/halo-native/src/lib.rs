@@ -1,5 +1,6 @@
 //! Native macOS system bridge for Halo (NSH mixed app).
 
+mod cursor_daemon;
 mod ffi;
 mod mac_tools;
 mod permissions;
@@ -201,6 +202,12 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             )?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "virtual_cursor" => {
+            let args: cursor_daemon::VirtualCursorPayload =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            cursor_daemon::handle_payload(args)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "clipboard_read" => {
             let text = mac_tools::clipboard_read()?;
             to_json(&serde_json::json!({ "text": text }))
@@ -271,5 +278,17 @@ mod tests {
     fn dispatch_rejects_unknown_action() {
         let err = dispatch("no_such_action", "{}").unwrap_err();
         assert!(err.contains("Unknown MacBridge action"));
+    }
+
+    #[test]
+    fn virtual_cursor_dispatch_works_in_test_mode() {
+        let ok = dispatch(
+            "virtual_cursor",
+            r#"{"cmd":"status","x":640,"y":360,"label":"思考中…"}"#,
+        )
+        .unwrap();
+        assert!(ok.contains("true"));
+        let hide = dispatch("virtual_cursor", r#"{"cmd":"hide"}"#).unwrap();
+        assert!(hide.contains("true"));
     }
 }

@@ -95,7 +95,14 @@ export const Native = {
     imageHeight?: number;
     dx?: number;
     dy?: number;
+    label?: string;
   }) => callBridge<MouseActionResult>("mouse_action", args),
+  virtualCursor: (args: {
+    cmd: "move" | "click" | "status" | "hide";
+    x?: number;
+    y?: number;
+    label?: string;
+  }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   checkHumanTakeover: (thresholdPx = 65) =>
     callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),
   resetCursorTracking: () => callBridge<{ ok: boolean }>("reset_cursor_tracking"),
