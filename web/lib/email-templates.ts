@@ -158,6 +158,18 @@ export function renderWelcomeEmail(input: {
     ? `You're ${queueTag} on the Halo seed waitlist`
     : `你已加入 Halo 种子用户候补（第 ${queueTag} 位）`;
 
+  const isEarlyBird = input.position <= 100;
+  const perkRow = isEarlyBird
+    ? `<tr>
+            <td style="padding:14px 16px;font-size:13px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">
+              ${isEn ? "Early-bird perk" : "种子专属权益"}
+            </td>
+            <td align="right" style="padding:14px 16px;font-size:13px;font-weight:600;color:#FF6363;border-bottom:1px solid #1E1E26;">
+              ${isEn ? "50% off first purchase" : "正式版首次 50% 优惠"}
+            </td>
+          </tr>`
+    : "";
+
   const bodyHtml = `
     <tr>
       <td style="padding:28px 24px 24px;">
@@ -183,6 +195,7 @@ export function renderWelcomeEmail(input: {
               ${escapeHtml(queueTag)}
             </td>
           </tr>
+          ${perkRow}
           <tr>
             <td style="padding:14px 16px;font-size:13px;color:#9A9AA6;">
               ${isEn ? "Requirement" : "运行环境"}

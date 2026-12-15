@@ -8,8 +8,8 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   const llmsHref = locale === "en" ? "/llms.txt?lang=en" : "/llms.txt?lang=zh";
 
   return (
-    <footer className="border-t border-white/[0.08] bg-[#070709]">
-      <div className="mx-auto flex max-w-[1120px] flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-8 text-[14px] text-ink-muted sm:px-8">
+    <footer className="border-t border-white/[0.06] bg-canvas">
+      <div className="mx-auto flex max-w-[1080px] flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-8 text-[14px] text-ink-muted sm:px-8">
         <div className="flex items-center gap-2.5">
           <HaloPointerMark className="h-4 w-4 text-ink-secondary" />
           <p>{dict.footer.note}</p>

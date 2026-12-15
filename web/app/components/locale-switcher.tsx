@@ -20,7 +20,7 @@ export function LocaleSwitcher() {
     <div
       role="group"
       aria-label={locale === "en" ? "Language" : "切换语言"}
-      className="inline-flex items-center rounded-lg border border-white/10 bg-white/[0.04] p-0.5 text-[13px]"
+      className="inline-flex items-center rounded-lg bg-white/[0.05] p-0.5 text-[13px]"
     >
       <button
         type="button"

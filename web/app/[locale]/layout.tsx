@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { notFound } from "next/navigation";
+import Script from "next/script";
 import type { ReactNode } from "react";
 import { getDictionary } from "@/lib/dictionaries";
 import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
@@ -11,6 +12,9 @@ import { PageScroll } from "../components/scroll";
 import { WaitlistProvider } from "../components/waitlist-context";
 import { WaitlistVerifyDialog } from "../components/waitlist-dialog";
 import "../globals.css";
+
+const GA_MEASUREMENT_ID =
+  process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID ?? "G-6KSQBYSJBQ";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -115,7 +119,7 @@ export async function generateMetadata({
 }
 
 export const viewport: Viewport = {
-  themeColor: "#070709",
+  themeColor: "#060608",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
@@ -148,6 +152,22 @@ export default async function LocaleLayout({
             <WaitlistVerifyDialog />
           </WaitlistProvider>
         </I18nProvider>
+        {process.env.NODE_ENV === "production" && GA_MEASUREMENT_ID ? (
+          <>
+            <Script
+              async
+              strategy="afterInteractive"
+              src={`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`}
+            />
+            <Script
+              id="google-analytics"
+              strategy="afterInteractive"
+              dangerouslySetInnerHTML={{
+                __html: `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${GA_MEASUREMENT_ID}');`,
+              }}
+            />
+          </>
+        ) : null}
       </body>
     </html>
   );

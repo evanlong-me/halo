@@ -44,16 +44,21 @@ export function WaitlistBar({
 
   if (member) {
     const queueLabel = `#${String(member.position).padStart(3, "0")}`;
-    const currentWorkflow = workflow === "general" && member.workflow !== "general" ? member.workflow : workflow;
-    const currentProvider = provider === "any" && member.preferredProvider !== "any" ? member.preferredProvider : provider;
+    const isEarlyBird = member.position <= 100;
+    const currentWorkflow =
+      workflow === "general" && member.workflow !== "general" ? member.workflow : workflow;
+    const currentProvider =
+      provider === "any" && member.preferredProvider !== "any"
+        ? member.preferredProvider
+        : provider;
 
     return (
-      <div className="mx-auto w-full max-w-[560px] rounded-2xl border border-white/14 bg-white/[0.04] p-5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_20px_50px_rgba(0,0,0,0.45)] backdrop-blur-xl">
+      <div className="halo-view-enter mx-auto w-full max-w-[540px] rounded-2xl bg-white/[0.035] p-5 text-left backdrop-blur-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="h-2 w-2 rounded-full bg-emerald shadow-[0_0_12px_rgba(52,211,153,0.7)]"
+              className="h-2 w-2 rounded-full bg-emerald"
             />
             <p className="text-[16px] font-semibold tracking-[-0.015em] text-ink tabular-nums">
               {dict.waitlist.passTitle(queueLabel)}
@@ -67,12 +72,19 @@ export function WaitlistBar({
             {dict.waitlist.leaveWaitlist}
           </button>
         </div>
+
+        {isEarlyBird ? (
+          <p className="mt-1.5 text-[14px] font-medium text-[#ff7d7d]">
+            {dict.waitlist.passEarlyBirdNote}
+          </p>
+        ) : null}
+
         <p className="mt-1.5 text-[14px] leading-relaxed text-ink-secondary">
           {dict.waitlist.passSubtitle(member.maskedEmail)}
         </p>
 
         {!compact ? (
-          <div className="mt-4 border-t border-white/[0.08] pt-4">
+          <div className="mt-4 border-t border-white/[0.07] pt-4">
             <p className="text-[14px] text-ink-secondary">{dict.waitlist.profilePrompt}</p>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1.5">
@@ -83,10 +95,10 @@ export function WaitlistBar({
                     setWorkflow(e.target.value as WaitlistWorkflow);
                     setSavedNotice(false);
                   }}
-                  className="h-10 rounded-xl border border-white/12 bg-[#111117] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:border-white/30"
+                  className="h-10 rounded-xl bg-white/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-white/[0.09]"
                 >
                   {WORKFLOW_OPTIONS.map((key) => (
-                    <option key={key} value={key} className="bg-[#111117] text-ink">
+                    <option key={key} value={key} className="bg-[#111116] text-ink">
                       {dict.waitlist.workflows[key]}
                     </option>
                   ))}
@@ -101,13 +113,13 @@ export function WaitlistBar({
                     setProvider(e.target.value as PreferredProvider);
                     setSavedNotice(false);
                   }}
-                  className="h-10 rounded-xl border border-white/12 bg-[#111117] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:border-white/30"
+                  className="h-10 rounded-xl bg-white/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-white/[0.09]"
                 >
-                  <option value="any" className="bg-[#111117] text-ink">
+                  <option value="any" className="bg-[#111116] text-ink">
                     {dict.waitlist.providerAny}
                   </option>
                   {HALO_PROVIDERS.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-[#111117] text-ink">
+                    <option key={p.id} value={p.id} className="bg-[#111116] text-ink">
                       {p.name}
                     </option>
                   ))}
@@ -146,7 +158,7 @@ export function WaitlistBar({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="group relative flex flex-col gap-2 rounded-2xl border border-white/15 bg-[#111117]/88 p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_20px_56px_rgba(0,0,0,0.65)] backdrop-blur-xl transition-colors duration-200 focus-within:border-[#ff6363]/55 sm:flex-row sm:items-center"
+        className="flex flex-col gap-2 rounded-2xl border border-white/[0.11] bg-white/[0.04] p-1.5 backdrop-blur-xl transition-colors duration-200 focus-within:border-white/25 focus-within:bg-white/[0.055] sm:flex-row sm:items-center"
       >
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}
@@ -168,11 +180,11 @@ export function WaitlistBar({
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-ink px-5 text-[15px] font-semibold text-[#09090b] shadow-[0_1px_2px_rgba(0,0,0,0.4)] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:cursor-not-allowed disabled:opacity-65"
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-ink px-5 text-[15px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:cursor-not-allowed disabled:opacity-65"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (
-            <kbd className="hidden rounded border border-black/15 bg-black/[0.06] px-1.5 py-0.5 font-mono text-[12px] font-medium text-black/65 sm:inline-block">
+            <kbd className="hidden rounded bg-black/[0.07] px-1.5 py-0.5 font-mono text-[12px] font-medium text-black/60 sm:inline-block">
               ↵
             </kbd>
           ) : null}

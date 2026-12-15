@@ -183,10 +183,10 @@ export function WaitlistVerifyDialog() {
     <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/72 backdrop-blur-md transition-opacity duration-200" />
-        <Dialog.Popup className="halo-glass-panel fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-6 text-ink outline-none">
+        <Dialog.Popup className="halo-macos-window fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-6 text-ink outline-none">
           <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <HaloPointerMark framed />
+            <div className="flex items-center gap-2.5">
+              <HaloPointerMark className="h-5 w-5 text-ink" />
               <Dialog.Title className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.waitlist.dialogTitle}
               </Dialog.Title>

@@ -25,25 +25,25 @@ export function SiteHeader() {
     <header
       className={`sticky top-0 z-40 w-full transition-colors duration-200 ${
         scrolled
-          ? "border-b border-white/[0.1] bg-[#070709]/95 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-2xl"
+          ? "border-b border-white/[0.08] bg-[#060608]/92 backdrop-blur-2xl"
           : "border-b border-transparent bg-transparent"
       }`}
     >
-      <div className="mx-auto flex h-16 max-w-[1120px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
+      <div className="mx-auto flex h-16 max-w-[1080px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
         <button
           type="button"
           onClick={scrollToTop}
-          className="inline-flex items-center gap-2.5 text-left outline-none"
+          className="inline-flex items-center gap-2 text-left text-ink outline-none transition-opacity duration-150 hover:opacity-90"
         >
-          <HaloPointerMark framed />
-          <span className="text-[18px] font-semibold tracking-[-0.03em] text-ink">
+          <HaloPointerMark className="h-[21px] w-[21px] text-ink" />
+          <span className="text-[19px] font-semibold tracking-[-0.03em] text-ink">
             Halo
           </span>
         </button>
 
         <nav
           aria-label="Primary"
-          className="hidden items-center gap-7 text-[14px] text-ink-secondary md:flex"
+          className="hidden items-center gap-8 text-[14px] text-ink-secondary md:flex"
         >
           <button
             type="button"

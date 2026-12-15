@@ -29,8 +29,8 @@ export default async function HomePage({
     <div className="relative min-h-dvh overflow-x-clip bg-canvas text-ink">
       <HaloJsonLd locale={locale} />
 
-      {/* Full-bleed atmospheric Raycast crimson-obsidian lighting from y = 0 */}
-      <div className="halo-hero-rays" aria-hidden="true" />
+      {/* Pure Raycast velvety crimson-obsidian aurora from y = 0 (zero gridlines) */}
+      <div className="halo-aurora" aria-hidden="true" />
 
       <SiteHeader />
 
@@ -64,20 +64,21 @@ export default async function HomePage({
         <ModelsSection />
 
         {/* Final Horizon Waitlist Stage */}
-        <section className="relative overflow-hidden border-t border-white/[0.07]">
+        <section className="relative overflow-hidden border-t border-white/[0.06]">
           <div
             aria-hidden="true"
             className="halo-closing-glow pointer-events-none absolute inset-0"
           />
-          <div className="relative z-10 mx-auto max-w-[780px] px-5 py-24 text-center sm:px-8 sm:py-32">
+          <div className="relative z-10 mx-auto max-w-[780px] px-4 py-24 text-center sm:px-8 sm:py-32">
             <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
               {dict.closingSection.heading}
             </h2>
-            <p className="mx-auto mt-4 max-w-[54ch] text-[16px] leading-[1.65] text-ink-secondary">
+            <p className="mx-auto mt-4 max-w-[54ch] text-[16px] leading-[1.68] text-ink-secondary">
               {dict.closingSection.body}
             </p>
             <div className="mt-8">
               <WaitlistBar inputId="waitlist-email-bottom" compact />
+              <HeroCountLine />
             </div>
           </div>
         </section>

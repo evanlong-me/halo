@@ -19,8 +19,9 @@ export interface Dictionary {
     emailPlaceholder: string;
     submitLabel: string;
     submittingLabel: string;
-    countLabel: (count: number) => string;
-    countEmpty: string;
+    earlyBirdTitle: string;
+    earlyBirdRemaining: (filled: number, remaining: number) => string;
+    earlyBirdFull: (total: number) => string;
     platformNote: string;
     shortcutHint: string;
   };
@@ -101,6 +102,7 @@ export interface Dictionary {
     changeEmail: string;
     closeLabel: string;
     passTitle: (pos: string) => string;
+    passEarlyBirdNote: string;
     passSubtitle: (maskedEmail: string) => string;
     profilePrompt: string;
     workflowLabel: string;
@@ -145,8 +147,10 @@ export const zh: Dictionary = {
     emailPlaceholder: "输入你的邮箱，锁定首批内测席位",
     submitLabel: "加入候补",
     submittingLabel: "发送验证码…",
-    countLabel: (count) => `已有 ${count.toLocaleString("zh-CN")} 位 macOS 种子用户加入候补`,
-    countEmpty: "首批 macOS 种子用户招募已开启",
+    earlyBirdTitle: "前 100 位种子用户立享正式版首次 50% 优惠",
+    earlyBirdRemaining: (filled, remaining) =>
+      `已报名 ${filled} / 100 · 剩余 ${remaining} 个早鸟席位`,
+    earlyBirdFull: (total) => `前 100 位早鸟席位已满 · 当前共 ${total} 人候补`,
     platformNote: "macOS 14+ · Native Rust 与 AppKit · 本地 BYOK",
     shortcutHint: "按 ⌃Space 随时呼出",
   },
@@ -299,6 +303,7 @@ export const zh: Dictionary = {
     changeEmail: "更换邮箱",
     closeLabel: "关闭",
     passTitle: (pos) => `已锁定种子用户席位 ${pos}`,
+    passEarlyBirdNote: "前 100 位专属 · 正式版首次 50% 优惠资格已生效",
     passSubtitle: (maskedEmail) => `已验证邮箱 ${maskedEmail}，轮到你的批次时会发送内测安装包。`,
     profilePrompt: "补充你的常用场景与模型（可选），帮助我们优先适配你的工作流：",
     workflowLabel: "主要使用场景",

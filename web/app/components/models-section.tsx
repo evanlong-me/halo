@@ -22,23 +22,23 @@ export function ModelsSection() {
   return (
     <section
       id="models"
-      className="mx-auto max-w-[1120px] scroll-mt-20 border-t border-white/[0.07] px-5 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1080px] scroll-mt-20 border-t border-white/[0.06] px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-        <div className="max-w-[620px]">
+        <div className="max-w-[600px]">
           <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
             {dict.modelsSection.heading}
           </h2>
-          <p className="mt-4 text-[16px] leading-[1.65] text-ink-secondary">
+          <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
             {dict.modelsSection.body}
           </p>
         </div>
 
-        {/* Region Filter Tabs */}
+        {/* Minimal inline filter tabs */}
         <div
           role="tablist"
           aria-label={dict.modelsSection.heading}
-          className="inline-flex shrink-0 flex-wrap self-start rounded-xl border border-white/12 bg-white/[0.035] p-1 md:self-auto"
+          className="inline-flex shrink-0 flex-wrap gap-1 self-start rounded-xl bg-white/[0.04] p-1 md:self-auto"
         >
           {(
             [
@@ -76,12 +76,12 @@ export function ModelsSection() {
         </div>
       </div>
 
-      {/* Raycast-style Split Command List + Inspector */}
-      <div className="halo-bento-tile mt-10 grid grid-cols-1 overflow-hidden rounded-2xl lg:grid-cols-12">
+      {/* Containerless Raycast Split List + Inspector */}
+      <div className="mt-12 grid grid-cols-1 border-t border-white/[0.06] lg:grid-cols-12">
         <div
           role="listbox"
           aria-label={dict.modelsSection.heading}
-          className="divide-y divide-white/[0.06] border-b border-white/[0.08] lg:col-span-7 lg:border-r lg:border-b-0"
+          className="divide-y divide-white/[0.05] border-b border-white/[0.06] lg:col-span-7 lg:border-r lg:border-b-0 lg:pr-6"
         >
           {visibleProviders.map((provider) => {
             const isSelected = provider.id === selected.id;
@@ -92,16 +92,16 @@ export function ModelsSection() {
                 type="button"
                 aria-selected={isSelected}
                 onClick={() => setSelectedId(provider.id)}
-                className={`flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors duration-150 ${
+                className={`my-0.5 flex w-full items-center justify-between gap-4 rounded-lg px-3 py-3 text-left transition-colors duration-150 ${
                   isSelected
-                    ? "bg-white/[0.08] text-ink"
+                    ? "bg-white/[0.075] text-ink"
                     : "text-ink-secondary hover:bg-white/[0.035] hover:text-ink"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-3 text-[16px] font-medium">
                   <span
                     aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-150 ${
                       isSelected ? "bg-[#ff6363]" : "bg-white/20"
                     }`}
                   />
@@ -115,20 +115,23 @@ export function ModelsSection() {
           })}
         </div>
 
-        {/* Provider Direct Endpoint Inspector */}
-        <div className="flex flex-col justify-between p-6 sm:p-8 lg:col-span-5">
+        {/* Inspector matching SettingsView inline rows */}
+        <div
+          key={selected.id}
+          className="halo-view-enter flex flex-col justify-between pt-8 lg:col-span-5 lg:pt-6 lg:pl-10"
+        >
           <div>
             <h3 className="text-[16px] font-semibold text-ink">{selected.name}</h3>
-            <dl className="mt-6 space-y-4 border-t border-white/[0.08] pt-5 text-[14px]">
-              <div className="flex items-center justify-between gap-4">
+            <dl className="mt-6 divide-y divide-white/[0.06] border-t border-white/[0.06] text-[14px]">
+              <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.protocolLabel}</dt>
                 <dd className="font-mono text-ink">{selected.protocol}</dd>
               </div>
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.defaultModelLabel}</dt>
                 <dd className="font-mono text-ink">{selected.defaultModel}</dd>
               </div>
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.endpointLabel}</dt>
                 <dd className="truncate font-mono text-ink-secondary">
                   {selected.endpointHost}
@@ -137,7 +140,7 @@ export function ModelsSection() {
             </dl>
           </div>
 
-          <p className="mt-8 border-t border-white/[0.08] pt-4 text-[14px] leading-relaxed text-ink-muted">
+          <p className="mt-8 border-t border-white/[0.06] pt-5 text-[14px] leading-relaxed text-ink-muted">
             {dict.modelsSection.privacyNote}
           </p>
         </div>

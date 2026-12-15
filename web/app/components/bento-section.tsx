@@ -8,120 +8,91 @@ export function BentoSection({ locale }: { locale: Locale }) {
   return (
     <section
       id="architecture"
-      className="mx-auto max-w-[1120px] scroll-mt-20 border-t border-white/[0.07] px-5 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1080px] scroll-mt-20 border-t border-white/[0.06] px-4 py-20 sm:px-8 sm:py-28"
     >
-      <div className="max-w-[640px]">
+      <div className="max-w-[620px]">
         <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
           {dict.bentoSection.heading}
         </h2>
-        <p className="mt-4 text-[16px] leading-[1.65] text-ink-secondary">
+        <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
           {dict.bentoSection.body}
         </p>
       </div>
 
-      {/* Raycast-style 2-row Asymmetric Glass Bento Grid (7+5, then 5+7) */}
-      <div className="mt-10 grid grid-cols-1 gap-5 md:grid-cols-12">
-        {/* Tile 1: Wide Native AppKit HUD */}
-        <article className="halo-bento-tile relative overflow-hidden rounded-2xl p-6 sm:p-8 md:col-span-7">
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 font-mono text-[14px] text-ink-muted">
+      {/* Containerless 2x2 Architectural Hairline Grid — zero thick box borders */}
+      <div className="mt-14 grid grid-cols-1 border-t border-white/[0.06] md:grid-cols-2">
+        {/* Cell 1: Native hudWindow */}
+        <article className="border-b border-white/[0.06] py-8 md:border-r md:pr-10">
+          <div className="flex items-center justify-between font-mono text-[13px] text-ink-muted">
             <span>NSVisualEffectView · hudWindow</span>
             <span className="text-ink-secondary">⌃ Space</span>
           </div>
-          <div className="mt-6">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.nativeTitle}
-            </h3>
-            <p className="mt-2.5 max-w-[54ch] text-[16px] leading-[1.65] text-ink-secondary">
-              {dict.bentoSection.nativeDesc}
-            </p>
-          </div>
-          <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/[0.06] pt-4 font-mono text-[14px] text-ink-muted">
-            <span>activationPolicy: accessory</span>
-            <span>borderCurve: continuous</span>
-            <span>LSMinimumSystemVersion: 14.0</span>
-          </div>
+          <h3 className="mt-5 text-[16px] font-semibold text-ink">
+            {dict.bentoSection.nativeTitle}
+          </h3>
+          <p className="mt-2.5 max-w-[52ch] text-[16px] leading-[1.68] text-ink-secondary">
+            {dict.bentoSection.nativeDesc}
+          </p>
+          <p className="mt-6 font-mono text-[13px] text-ink-muted">
+            activationPolicy: accessory · borderCurve: continuous
+          </p>
         </article>
 
-        {/* Tile 2: Safety by Physics */}
-        <article className="halo-bento-tile relative overflow-hidden rounded-2xl p-6 sm:p-8 md:col-span-5">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -bottom-12 h-40 w-40 rounded-full bg-[#ff6363]/16 blur-3xl"
-          />
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 font-mono text-[14px] text-ink-muted">
+        {/* Cell 2: Physical Safety */}
+        <article className="border-b border-white/[0.06] py-8 md:pl-10">
+          <div className="flex items-center justify-between font-mono text-[13px] text-ink-muted">
             <span>cursor_daemon.rs</span>
             <span className="text-[#ff7d7d]">Esc</span>
           </div>
-          <div className="mt-6">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.safetyTitle}
-            </h3>
-            <p className="mt-2.5 text-[16px] leading-[1.65] text-ink-secondary">
-              {dict.bentoSection.safetyDesc}
-            </p>
-          </div>
+          <h3 className="mt-5 text-[16px] font-semibold text-ink">
+            {dict.bentoSection.safetyTitle}
+          </h3>
+          <p className="mt-2.5 max-w-[52ch] text-[16px] leading-[1.68] text-ink-secondary">
+            {dict.bentoSection.safetyDesc}
+          </p>
+          <p className="mt-6 font-mono text-[13px] text-ink-muted">
+            mouseTakeoverGuard: true · hardware interrupt
+          </p>
         </article>
 
-        {/* Tile 3: Built-in Permissions Center */}
-        <article className="halo-bento-tile rounded-2xl p-6 sm:p-8 md:col-span-5">
-          <div className="space-y-2 border-b border-white/[0.08] pb-4 font-mono text-[14px]">
-            <div className="flex items-center justify-between">
-              <span className="text-ink-secondary">
-                {isEn ? "Accessibility" : "辅助功能"}
-              </span>
-              <span className="text-emerald">{isEn ? "Granted" : "已就绪"}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-ink-secondary">
-                {isEn ? "Screen Recording" : "屏幕录制"}
-              </span>
-              <span className="text-emerald">{isEn ? "Granted" : "已就绪"}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-ink-secondary">
-                {isEn ? "Automation" : "自动化与 AppleEvents"}
-              </span>
-              <span className="text-emerald">{isEn ? "Granted" : "已就绪"}</span>
-            </div>
+        {/* Cell 3: Permissions Center with real 5-segment HairlineProgress */}
+        <article className="border-b border-white/[0.06] py-8 md:border-r md:border-b-0 md:pr-10">
+          <div className="flex items-center justify-between font-mono text-[13px] text-ink-muted tabular-nums">
+            <span>{isEn ? "Core TCC permissions" : "核心权限状态"}</span>
+            <span className="text-emerald">5/5</span>
           </div>
-          <div className="mt-6">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.permissionsTitle}
-            </h3>
-            <p className="mt-2.5 text-[16px] leading-[1.65] text-ink-secondary">
-              {dict.bentoSection.permissionsDesc}
-            </p>
+          <div className="mt-2.5 flex items-center gap-1.5" aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <span key={i} className="h-[2px] flex-1 rounded-full bg-emerald" />
+            ))}
           </div>
+          <h3 className="mt-6 text-[16px] font-semibold text-ink">
+            {dict.bentoSection.permissionsTitle}
+          </h3>
+          <p className="mt-2.5 max-w-[52ch] text-[16px] leading-[1.68] text-ink-secondary">
+            {dict.bentoSection.permissionsDesc}
+          </p>
         </article>
 
-        {/* Tile 4: Wide Persistent Trajectories */}
-        <article className="halo-bento-tile rounded-2xl p-6 sm:p-8 md:col-span-7">
-          <div className="space-y-2 border-b border-white/[0.08] pb-4 font-mono text-[14px] tabular-nums">
-            <div className="flex items-center justify-between gap-4">
-              <span className="truncate text-ink">
-                {isEn ? "Release verification & notarization" : "发布前签名检查与构建核对"}
-              </span>
-              <span className="shrink-0 text-ink-muted">
-                {isEn ? "18 steps · compacted" : "18 步 · 已压缩记忆"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <span className="truncate text-ink-secondary">
-                {isEn ? "Organize desktop screenshots" : "按月份整理桌面截屏"}
-              </span>
-              <span className="shrink-0 text-ink-muted">
-                {isEn ? "6 steps · 4m ago" : "6 步 · 4 分钟前"}
-              </span>
-            </div>
+        {/* Cell 4: Persistent Trajectories */}
+        <article className="py-8 md:pl-10">
+          <div className="flex items-center justify-between font-mono text-[13px] text-ink-muted tabular-nums">
+            <span>sessions.ts · context.ts</span>
+            <span className="text-ink-secondary">
+              {isEn ? "Auto-compaction" : "自动滚动压缩"}
+            </span>
           </div>
-          <div className="mt-6">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.trajectoriesTitle}
-            </h3>
-            <p className="mt-2.5 max-w-[54ch] text-[16px] leading-[1.65] text-ink-secondary">
-              {dict.bentoSection.trajectoriesDesc}
-            </p>
-          </div>
+          <h3 className="mt-5 text-[16px] font-semibold text-ink">
+            {dict.bentoSection.trajectoriesTitle}
+          </h3>
+          <p className="mt-2.5 max-w-[52ch] text-[16px] leading-[1.68] text-ink-secondary">
+            {dict.bentoSection.trajectoriesDesc}
+          </p>
+          <p className="mt-6 font-mono text-[13px] text-ink-muted">
+            {isEn
+              ? "Unlimited steps · Resumable local trajectories"
+              : "无限步数 · 本地可续跑轨迹"}
+          </p>
         </article>
       </div>
     </section>

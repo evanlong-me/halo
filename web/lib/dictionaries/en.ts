@@ -21,9 +21,11 @@ export const en: Dictionary = {
     emailPlaceholder: "Enter your email for early macOS access",
     submitLabel: "Join waitlist",
     submittingLabel: "Sending code…",
-    countLabel: (count) =>
-      `${count.toLocaleString("en-US")} macOS seed users on the waitlist`,
-    countEmpty: "Private macOS seed waitlist is now open",
+    earlyBirdTitle: "First 100 seed users lock 50% off their first purchase at launch",
+    earlyBirdRemaining: (filled, remaining) =>
+      `${filled} / 100 claimed · ${remaining} early-bird spots left`,
+    earlyBirdFull: (total) =>
+      `First 100 early-bird spots claimed · ${total} total on waitlist`,
     platformNote: "macOS 14+ · Native Rust and AppKit · Local BYOK",
     shortcutHint: "Summon anywhere with ⌃Space",
   },
@@ -178,6 +180,7 @@ export const en: Dictionary = {
     changeEmail: "Use another email",
     closeLabel: "Close",
     passTitle: (pos) => `Seed pass ${pos} locked`,
+    passEarlyBirdNote: "First 100 pioneer perk · 50% off your first purchase at launch",
     passSubtitle: (maskedEmail) =>
       `Verified as ${maskedEmail}. Your macOS build invite will arrive directly at this address.`,
     profilePrompt:
