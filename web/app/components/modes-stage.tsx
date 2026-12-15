@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { EyeIcon, HaloPointerMark, ShieldIcon, TerminalIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
+import { SmoothTabs } from "./smooth-tabs";
 
 interface SandboxTarget {
   id: string;
@@ -303,7 +304,7 @@ export function ModesStage() {
     <section
       id="modes"
       data-halo-waypoint="modes"
-      className="mx-auto max-w-[1080px] scroll-mt-20 border-t border-white/[0.06] px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-20 px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[600px]">
@@ -315,46 +316,21 @@ export function ModesStage() {
           </p>
         </div>
 
-        {/* Silky smooth sliding segmented control */}
-        <div
-          role="tablist"
-          aria-label={dict.modesSection.heading}
-          className="relative grid shrink-0 grid-cols-2 self-start rounded-xl bg-white/[0.05] p-1 md:self-auto"
-        >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-ink transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
-            style={{
-              transform: isControl ? "translateX(0)" : "translateX(100%)",
-            }}
-          />
-          <button
-            role="tab"
-            type="button"
-            aria-selected={isControl}
-            onClick={() => setMode("control")}
-            className={`relative z-10 min-w-[116px] rounded-lg px-4 py-2 text-center text-[14px] font-medium transition-colors duration-200 ${
-              isControl ? "text-[#09090b]" : "text-ink-secondary hover:text-ink"
-            }`}
-          >
-            {dict.modesSection.controlTab}
-          </button>
-          <button
-            role="tab"
-            type="button"
-            aria-selected={!isControl}
-            onClick={() => setMode("guide")}
-            className={`relative z-10 min-w-[116px] rounded-lg px-4 py-2 text-center text-[14px] font-medium transition-colors duration-200 ${
-              !isControl ? "text-[#09090b]" : "text-ink-secondary hover:text-ink"
-            }`}
-          >
-            {dict.modesSection.guideTab}
-          </button>
-        </div>
+        <SmoothTabs
+          items={[
+            { id: "control", label: dict.modesSection.controlTab },
+            { id: "guide", label: dict.modesSection.guideTab },
+          ]}
+          value={mode}
+          onChange={setMode}
+          ariaLabel={dict.modesSection.heading}
+          variant="pill"
+          className="self-start md:self-auto"
+        />
       </div>
 
-      {/* Containerless Split: Left Editorial + Right Live 120fps Cursor / Overlay Sandbox */}
-      <div className="mt-14 grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-0">
+      {/* Balanced 12-column Frosted Luxury Studio */}
+      <div className="halo-studio-surface mt-12 grid grid-cols-1 gap-10 rounded-[24px] p-6 sm:p-10 lg:grid-cols-12 lg:gap-0">
         <div
           key={`copy-${mode}`}
           className="halo-view-enter flex flex-col justify-between lg:col-span-5 lg:border-r lg:border-white/[0.06] lg:pr-10"

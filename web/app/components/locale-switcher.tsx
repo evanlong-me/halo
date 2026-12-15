@@ -3,6 +3,12 @@
 import { usePathname, useRouter } from "next/navigation";
 import { LOCALE_COOKIE_NAME, type Locale } from "@/lib/i18n";
 import { useI18n } from "./i18n-context";
+import { SmoothTabs } from "./smooth-tabs";
+
+const LOCALE_ITEMS = [
+  { id: "zh", label: "中文" },
+  { id: "en", label: "EN" },
+] as const;
 
 export function LocaleSwitcher() {
   const { locale } = useI18n();
@@ -17,35 +23,13 @@ export function LocaleSwitcher() {
   };
 
   return (
-    <div
-      role="group"
-      aria-label={locale === "en" ? "Language" : "切换语言"}
-      className="inline-flex items-center rounded-lg bg-white/[0.05] p-0.5 text-[13px]"
-    >
-      <button
-        type="button"
-        onClick={() => switchTo("zh")}
-        aria-pressed={locale === "zh"}
-        className={`rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-          locale === "zh"
-            ? "bg-white/14 text-ink"
-            : "text-ink-secondary hover:text-ink"
-        }`}
-      >
-        中文
-      </button>
-      <button
-        type="button"
-        onClick={() => switchTo("en")}
-        aria-pressed={locale === "en"}
-        className={`rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-          locale === "en"
-            ? "bg-white/14 text-ink"
-            : "text-ink-secondary hover:text-ink"
-        }`}
-      >
-        EN
-      </button>
-    </div>
+    <SmoothTabs
+      items={LOCALE_ITEMS}
+      value={locale}
+      onChange={switchTo}
+      ariaLabel={locale === "en" ? "Language" : "切换语言"}
+      variant="glass"
+      size="sm"
+    />
   );
 }

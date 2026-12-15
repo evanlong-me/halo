@@ -23,19 +23,18 @@ export function SiteHeader() {
 
   return (
     <header
-      className={`sticky top-0 z-40 w-full transition-colors duration-200 ${
+      className={`sticky top-0 z-40 w-full transition-[background-color,border-color,backdrop-filter] duration-250 ${
         scrolled
-          ? "border-b border-white/[0.08] bg-[#050507]/92 backdrop-blur-2xl"
+          ? "border-b border-white/[0.08] bg-[#06070b]/82 backdrop-blur-2xl"
           : "border-b border-transparent bg-transparent"
       }`}
     >
-      <div className="mx-auto flex h-16 max-w-[1080px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
+      <div className="mx-auto flex h-16 max-w-[1160px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
         <button
           type="button"
           onClick={scrollToTop}
           className="inline-flex items-center gap-2 text-left text-ink outline-none transition-opacity duration-150 hover:opacity-90"
         >
-          {/* Anchor slot: when scrolling, the living Halo pointer detaches from here and glides down the page */}
           <span
             data-halo-logo-anchor
             className={`inline-flex items-center justify-center transition-opacity duration-300 ${

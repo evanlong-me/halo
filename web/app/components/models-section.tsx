@@ -1,15 +1,26 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HALO_PROVIDERS, type HaloProviderInfo } from "@/lib/halo-catalog";
+import { HaloPointerMark } from "./halo-logo";
 import { useI18n } from "./i18n-context";
+import { SmoothTabs } from "./smooth-tabs";
 
 type RegionFilter = "all" | "global" | "china" | "local";
 
 export function ModelsSection() {
   const { dict, locale } = useI18n();
+  const isEn = locale === "en";
   const [region, setRegion] = useState<RegionFilter>("all");
   const [selectedId, setSelectedId] = useState<string>("anthropic");
+
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [rowHighlight, setRowHighlight] = useState<{
+    top: number;
+    height: number;
+    ready: boolean;
+  }>({ top: 0, height: 0, ready: false });
 
   const visibleProviders: readonly HaloProviderInfo[] =
     region === "all"
@@ -18,15 +29,47 @@ export function ModelsSection() {
 
   const selected =
     visibleProviders.find((p) => p.id === selectedId) ?? visibleProviders[0] ?? HALO_PROVIDERS[0]!;
+  const activeId = selected.id;
+
+  useLayoutEffect(() => {
+    const btn = itemRefs.current.get(activeId);
+    if (!btn) return;
+    setRowHighlight({
+      top: btn.offsetTop,
+      height: btn.offsetHeight,
+      ready: true,
+    });
+  }, [activeId, region]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const sync = () => {
+      const btn = itemRefs.current.get(activeId);
+      if (!btn) return;
+      setRowHighlight({
+        top: btn.offsetTop,
+        height: btn.offsetHeight,
+        ready: true,
+      });
+    };
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    window.addEventListener("resize", sync);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [activeId]);
 
   return (
     <section
       id="models"
       data-halo-waypoint="models"
-      className="mx-auto max-w-[1080px] scroll-mt-20 border-t border-white/[0.06] px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-20 px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-        <div className="max-w-[600px]">
+        <div className="max-w-[700px]">
           <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
             {dict.modelsSection.heading}
           </h2>
@@ -35,95 +78,127 @@ export function ModelsSection() {
           </p>
         </div>
 
-        {/* Minimal inline filter tabs */}
-        <div
-          role="tablist"
-          aria-label={dict.modelsSection.heading}
-          className="inline-flex shrink-0 flex-wrap gap-1 self-start rounded-xl bg-white/[0.04] p-1 md:self-auto"
-        >
-          {(
-            [
-              { id: "all", label: locale === "en" ? "All" : "全部" },
-              { id: "global", label: dict.modelsSection.globalGroup },
-              { id: "china", label: dict.modelsSection.chinaGroup },
-              { id: "local", label: dict.modelsSection.localGroup },
-            ] as const
-          ).map((tab) => {
-            const active = region === tab.id;
-            return (
-              <button
-                key={tab.id}
-                role="tab"
-                type="button"
-                aria-selected={active}
-                onClick={() => {
-                  setRegion(tab.id);
-                  const nextList =
-                    tab.id === "all"
-                      ? HALO_PROVIDERS
-                      : HALO_PROVIDERS.filter((p) => p.region === tab.id);
-                  if (!nextList.some((p) => p.id === selectedId) && nextList[0]) {
-                    setSelectedId(nextList[0].id);
-                  }
-                }}
-                className={`rounded-lg px-3.5 py-1.5 text-[14px] font-medium transition-colors duration-150 ${
-                  active ? "bg-ink text-[#09090b]" : "text-ink-secondary hover:text-ink"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        <SmoothTabs
+          items={[
+            { id: "all", label: isEn ? "All" : "全部" },
+            { id: "global", label: dict.modelsSection.globalGroup },
+            { id: "china", label: dict.modelsSection.chinaGroup },
+            { id: "local", label: dict.modelsSection.localGroup },
+          ]}
+          value={region}
+          onChange={(nextRegion) => {
+            setRegion(nextRegion);
+            const nextList =
+              nextRegion === "all"
+                ? HALO_PROVIDERS
+                : HALO_PROVIDERS.filter((p) => p.region === nextRegion);
+            if (!nextList.some((p) => p.id === selectedId) && nextList[0]) {
+              setSelectedId(nextList[0].id);
+            }
+          }}
+          ariaLabel={dict.modelsSection.heading}
+          variant="pill"
+          className="flex-wrap self-start md:self-auto"
+        />
       </div>
 
-      {/* Containerless Raycast Split List + Inspector */}
-      <div className="mt-12 grid grid-cols-1 border-t border-white/[0.06] lg:grid-cols-12">
+      {/* Balanced 12-column Frosted BYOK Direct-Connect Studio */}
+      <div className="halo-studio-surface mt-12 grid grid-cols-1 overflow-hidden rounded-[24px] lg:grid-cols-12">
+        {/* Left Provider List with Smooth Vertical Sliding Active Highlight */}
         <div
+          ref={listRef}
           role="listbox"
           aria-label={dict.modelsSection.heading}
-          className="divide-y divide-white/[0.05] border-b border-white/[0.06] lg:col-span-7 lg:border-r lg:border-b-0 lg:pr-6"
+          className="relative border-b border-white/[0.06] p-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:p-4"
         >
-          {visibleProviders.map((provider) => {
-            const isSelected = provider.id === selected.id;
-            return (
-              <button
-                key={provider.id}
-                role="option"
-                type="button"
-                aria-selected={isSelected}
-                onClick={() => setSelectedId(provider.id)}
-                className={`my-0.5 flex w-full items-center justify-between gap-4 rounded-lg px-3 py-3 text-left transition-colors duration-150 ${
-                  isSelected
-                    ? "bg-white/[0.075] text-ink"
-                    : "text-ink-secondary hover:bg-white/[0.035] hover:text-ink"
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-3 text-[16px] font-medium">
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-150 ${
-                      isSelected ? "bg-ink" : "bg-white/20"
-                    }`}
-                  />
-                  <span className="truncate">{provider.name}</span>
-                </span>
-                <span className="max-w-[46%] shrink-0 truncate font-mono text-[14px] text-ink-muted">
-                  {provider.defaultModel}
-                </span>
-              </button>
-            );
-          })}
+          {/* GPU-accelerated vertical sliding pill */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-3 left-3 rounded-xl bg-white/[0.08] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-4 lg:left-4"
+            style={{
+              transform: `translate3d(0, ${rowHighlight.top}px, 0)`,
+              height: `${rowHighlight.height}px`,
+              opacity: rowHighlight.ready ? 1 : 0,
+            }}
+          />
+
+          <div className="relative z-10 space-y-0.5">
+            {visibleProviders.map((provider) => {
+              const isSelected = provider.id === selected.id;
+              return (
+                <button
+                  key={provider.id}
+                  ref={(el) => {
+                    if (el) itemRefs.current.set(provider.id, el);
+                    else itemRefs.current.delete(provider.id);
+                  }}
+                  role="option"
+                  type="button"
+                  aria-selected={isSelected}
+                  onClick={() => setSelectedId(provider.id)}
+                  className={`flex w-full items-center justify-between gap-4 rounded-xl px-3.5 py-3 text-left transition-colors duration-200 ${
+                    isSelected ? "text-ink" : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-3 text-[15px] font-medium">
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200 ${
+                        isSelected ? "bg-ink shadow-[0_0_8px_rgba(255,255,255,0.75)]" : "bg-white/20"
+                      }`}
+                    />
+                    <span className="truncate">{provider.name}</span>
+                  </span>
+                  <span className="max-w-[46%] shrink-0 truncate font-mono text-[13.5px] text-ink-muted">
+                    {provider.defaultModel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Inspector matching SettingsView inline rows */}
+        {/* Right Direct-Connect Architecture Inspector */}
         <div
           key={selected.id}
-          className="halo-view-enter flex flex-col justify-between pt-8 lg:col-span-5 lg:pt-6 lg:pl-10"
+          className="halo-view-enter flex flex-col justify-between p-6 sm:p-9 lg:col-span-6"
         >
           <div>
-            <h3 className="text-[16px] font-semibold text-ink">{selected.name}</h3>
-            <dl className="mt-6 divide-y divide-white/[0.06] border-t border-white/[0.06] text-[14px]">
+            {/* Animated Mac -> Direct TLS -> Provider Architecture Diagram */}
+            <div className="rounded-2xl bg-white/[0.03] p-5">
+              <div className="flex items-center justify-between gap-3 font-mono text-[12.5px]">
+                <span className="inline-flex items-center gap-2 text-ink">
+                  <HaloPointerMark className="h-4 w-4 text-ink" />
+                  <span>{isEn ? "Your Mac" : "你的 Mac"}</span>
+                </span>
+
+                {/* Animated luminous TLS signal stream */}
+                <div className="relative mx-2 h-[2px] flex-1 overflow-hidden rounded-full bg-white/[0.1]">
+                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-white to-transparent" />
+                </div>
+
+                <span className="inline-flex items-center gap-1.5 text-emerald">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
+                  <span>{selected.shortName}</span>
+                </span>
+              </div>
+              <p className="mt-3 text-center font-mono text-[11.5px] text-ink-muted">
+                {isEn
+                  ? "Direct TLS · Zero proxy servers · Keys never leave macOS"
+                  : "本机直连 TLS · 零中转服务器 · API Key 仅存本地"}
+              </p>
+            </div>
+
+            <div className="mt-7 flex items-baseline justify-between gap-4">
+              <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
+                {selected.name}
+              </h3>
+              <span className="font-mono text-[13px] text-emerald">
+                {isEn ? "Vision ready" : "原生支持识图"}
+              </span>
+            </div>
+
+            <dl className="mt-5 divide-y divide-white/[0.06] border-t border-white/[0.06] text-[14px]">
               <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.protocolLabel}</dt>
                 <dd className="font-mono text-ink">{selected.protocol}</dd>

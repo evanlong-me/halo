@@ -26,18 +26,17 @@ export default async function HomePage({
   const dict = getDictionary(locale);
 
   return (
-    <div className="relative min-h-dvh overflow-x-clip bg-canvas text-ink">
+    <div className="relative min-h-dvh overflow-x-clip text-ink">
       <HaloJsonLd locale={locale} />
 
-      {/* Pure monochrome lunar-white Halo optical atmosphere (zero gridlines, zero Raycast red) */}
-      <div className="halo-lunar-aura" aria-hidden="true" />
+      {/* Subtle zenith lunar eclipse arc above the living ambient light field */}
       <div className="halo-eclipse-arc" aria-hidden="true" />
 
       <SiteHeader />
 
       <main className="relative z-10">
-        {/* Centered Monumental Hero + Interactive Halo Command Bar Stage */}
-        <section className="mx-auto max-w-[1120px] px-4 pt-12 pb-20 sm:px-8 sm:pt-18 sm:pb-28">
+        {/* Centered Monumental Hero + Composed Full-Width macOS Desktop & HUD Stage */}
+        <section className="mx-auto max-w-[1160px] px-4 pt-14 pb-20 sm:px-8 sm:pt-20 sm:pb-28">
           <div className="mx-auto max-w-[920px] text-center">
             <h1 className="halo-display-gradient text-[clamp(2.4rem,5.8vw,4.85rem)] leading-[1.04] font-bold tracking-[-0.045em] text-balance">
               {dict.hero.headline}

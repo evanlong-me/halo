@@ -5,67 +5,123 @@ import { useI18n } from "./i18n-context";
 import { usePageScroll } from "./scroll";
 
 /**
- * 1:1 Web port of Halo's native macOS virtual cursor daemon (`ext/halo-native/helper/halo_cursor.m`):
- * - Critically-damped 2D spring glide (omega = 16.5)
- * - Velocity-driven banking (up to ±6.5 deg)
- * - Underdamped pop-in spring & tactile press-rebound (1.0 -> 0.78 -> 1.05 -> 1.0)
- * - Expanding concentric monochrome click ripple rings centered on the exact apex hotspot
- * - Containerless floating monospace status whisper right beside the pointer (+24px, +4px)
- *
- * At scroll = 0 the pointer rests cleanly in the navbar Logo (`[data-halo-logo-anchor]`).
- * As the visitor scrolls, the Logo pointer smoothly lifts off and glides down the page,
- * arriving at each chapter's `[data-halo-waypoint]` with a crisp ripple click & live status whisper.
+ * S-Curve Docent Halo Virtual Cursor (1:1 physics from `ext/halo-native/helper/halo_cursor.m`):
+ * - Rests seamlessly in the navbar Logo (`[data-halo-logo-anchor]`) at scroll = 0
+ * - On scroll, lifts off with underdamped pop-in spring and sweeps along a graceful
+ *   continuous S-curve across BOTH left & right sides of the viewport like a live tour guide
+ * - Leaves a delicate fading lunar-white S-curve optical trail behind the apex
+ * - Fires real tactile press-rebound + expanding concentric white click ripples at each chapter
+ * - Whispers conversational tour-guide introductions beside the pointer (+24px, +4px, ZERO box)
+ * - Politely steps aside a touch when the visitor's real cursor approaches, and yields on Esc
  */
 
 interface Ripple {
   startTime: number;
+  x: number;
+  y: number;
 }
 
-interface CursorWaypoint {
+interface TrailPoint {
+  x: number;
+  y: number;
+  time: number;
+}
+
+interface TourStop {
   id: string;
+  waypoint: string;
+  xFrac: number; // viewport horizontal fraction creating a sweeping S-curve across left & right margins
+  yFrac: number; // viewport vertical fraction kept in upper-band breathing room
   labelZh: string;
   labelEn: string;
-  offsetX: number;
-  offsetY: number;
 }
 
-const WAYPOINTS: readonly CursorWaypoint[] = [
+const TOUR_STOPS: readonly TourStop[] = [
   {
     id: "hud",
-    labelZh: "⌃Space · 呼出悬浮指令栏",
-    labelEn: "⌃Space · Summon HUD",
-    offsetX: -28,
-    offsetY: 18,
+    waypoint: "hud",
+    xFrac: 0.78,
+    yFrac: 0.14,
+    labelZh: "这是真实 1:1 悬浮窗，直接点进去试试",
+    labelEn: "Real 1:1 HUD — click inside to try",
   },
   {
     id: "modes",
-    labelZh: "CGEvent · 接管或穿透引导",
-    labelEn: "CGEvent · Control or Guide",
-    offsetX: -14,
-    offsetY: 16,
+    waypoint: "modes",
+    xFrac: 0.11,
+    yFrac: 0.14,
+    labelZh: "让我直接接管，或只画圈指路",
+    labelEn: "Let me drive, or just point the way",
   },
   {
     id: "architecture",
-    labelZh: "cursor_daemon · 动鼠标即停手",
-    labelEn: "cursor_daemon · Move to yield",
-    offsetX: -18,
-    offsetY: 14,
+    waypoint: "architecture",
+    xFrac: 0.76,
+    yFrac: 0.14,
+    labelZh: "原生 Rust + AppKit，动鼠标立刻停手",
+    labelEn: "Native Rust + AppKit — move to pause",
   },
   {
     id: "models",
-    labelZh: "BYOK · 本地密钥直连模型",
-    labelEn: "BYOK · Direct local key",
-    offsetX: -16,
-    offsetY: 14,
+    waypoint: "models",
+    xFrac: 0.12,
+    yFrac: 0.14,
+    labelZh: "用你的 API Key，本地直连 10 家旗舰模型",
+    labelEn: "Your key, direct to 10 frontier models",
   },
   {
     id: "closing",
-    labelZh: "前 100 名 · 锁定首次 50% 优惠",
-    labelEn: "First 100 · Lock 50% off",
-    offsetX: -12,
-    offsetY: 18,
+    waypoint: "closing",
+    xFrac: 0.68,
+    yFrac: 0.16,
+    labelZh: "前 100 位种子席位，享首次 50% 优惠",
+    labelEn: "First 100 seed spots lock 50% off",
   },
 ];
+
+// Measure live DOM section tops to map scroll progress continuously along a true S-curve
+function sampleSCurveFromDom(
+  scrollTop: number,
+  maxScroll: number,
+  viewW: number,
+  viewH: number,
+) {
+  const stopsWithP = TOUR_STOPS.map((stop, idx) => {
+    const el = document.querySelector<HTMLElement>(`[data-halo-waypoint="${stop.waypoint}"]`);
+    if (el) {
+      const absTop = scrollTop + el.getBoundingClientRect().top - viewH * 0.28;
+      const sp = Math.max(0.02, Math.min(0.98, absTop / Math.max(1, maxScroll)));
+      return { ...stop, scrollP: sp };
+    }
+    return { ...stop, scrollP: 0.08 + idx * 0.22 };
+  });
+
+  const p = Math.max(0, Math.min(1, scrollTop / Math.max(1, maxScroll)));
+  let idx = 0;
+  for (let i = 0; i < stopsWithP.length - 1; i += 1) {
+    if (p >= stopsWithP[i]!.scrollP) idx = i;
+  }
+  const a = stopsWithP[idx]!;
+  const b = stopsWithP[Math.min(stopsWithP.length - 1, idx + 1)]!;
+  const span = Math.max(0.001, b.scrollP - a.scrollP);
+  const rawT = Math.max(0, Math.min(1, (p - a.scrollP) / span));
+  const t = rawT * rawT * (3 - 2 * rawT);
+
+  // Sweeping S-bend amplitude between opposite sides of the viewport
+  const bendDir = idx % 2 === 0 ? 1 : -1;
+  const arcX = Math.sin(rawT * Math.PI) * 0.09 * bendDir;
+  const arcY = Math.sin(rawT * Math.PI) * 0.11;
+
+  const xFrac = a.xFrac + (b.xFrac - a.xFrac) * t + arcX;
+  const yFrac = a.yFrac + (b.yFrac - a.yFrac) * t + arcY;
+
+  const activeStop = rawT > 0.55 ? b : a;
+  return {
+    x: Math.max(44, Math.min(viewW - 44, xFrac * viewW)),
+    y: Math.max(82, Math.min(viewH - 80, yFrac * viewH)),
+    stop: activeStop,
+  };
+}
 
 // Exact symmetric smooth-rounded pointer path ported from halo_cursor.m
 function drawHaloPointer(
@@ -96,14 +152,10 @@ function drawHaloPointer(
     originY + (ry - apexY) * scale,
   ] as const);
 
-  const outerR = scale * 0.14;
-  const innerR = scale * 0.11;
-  const radii = [outerR, outerR, innerR, outerR];
+  const radii = [scale * 0.14, scale * 0.14, scale * 0.11, scale * 0.14];
 
   ctx.beginPath();
-  const startMidX = (pts[3]![0] + pts[0]![0]) * 0.5;
-  const startMidY = (pts[3]![1] + pts[0]![1]) * 0.5;
-  ctx.moveTo(startMidX, startMidY);
+  ctx.moveTo((pts[3]![0] + pts[0]![0]) * 0.5, (pts[3]![1] + pts[0]![1]) * 0.5);
   for (let i = 0; i < 4; i += 1) {
     const [cx, cy] = pts[i]!;
     const [nx, ny] = pts[(i + 1) % 4]!;
@@ -127,6 +179,7 @@ export function HaloScrollCursor() {
   const { viewportRef } = usePageScroll();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const localeRef = useRef(locale);
+
   useEffect(() => {
     localeRef.current = locale;
   }, [locale]);
@@ -161,13 +214,11 @@ export function HaloScrollCursor() {
       const anchor = document.querySelector<HTMLElement>("[data-halo-logo-anchor]");
       if (!anchor) return { x: 40, y: 26 };
       const r = anchor.getBoundingClientRect();
-      // Align pointer apex precisely with the icon slot's top-left tip
       return { x: r.left + r.width * 0.28, y: r.top + r.height * 0.24 };
     };
 
     const initPos = getLogoAnchorPos();
 
-    // Physics state mirrored from halo_cursor.m
     let curX = initPos.x;
     let curY = initPos.y;
     let velX = 0;
@@ -181,101 +232,24 @@ export function HaloScrollCursor() {
     let labelAlpha = 0;
     let statusLabel = "";
     let clickStartTime = 0;
-    let lastWaypointId = "top";
+    let lastStopId = "top";
     let overrideUntil = 0;
     let escPausedUntil = 0;
-    const ripples: Ripple[] = [];
+    let realMouseX = -999;
+    let realMouseY = -999;
 
-    const triggerClick = (nowSec: number) => {
+    const ripples: Ripple[] = [];
+    const trail: TrailPoint[] = [];
+
+    const triggerClick = (nowSec: number, x = curX, y = curY) => {
       clickStartTime = nowSec;
-      ripples.push({ startTime: nowSec });
-      if (ripples.length > 4) ripples.shift();
+      ripples.push({ startTime: nowSec, x, y });
+      if (ripples.length > 5) ripples.shift();
     };
 
-    const resolveScrollTarget = (nowSec: number) => {
-      const vp = viewportRef.current;
-      const scrollTop = vp ? vp.scrollTop : window.scrollY;
-
-      if (scrollTop < 22) {
-        const home = getLogoAnchorPos();
-        targetX = home.x;
-        targetY = home.y;
-        if (detached) {
-          detached = false;
-          statusLabel = "";
-          lastWaypointId = "top";
-        }
-        return;
-      }
-
-      if (!detached) {
-        detached = true;
-        // Playful spring pop-in ("蹦出") as Logo pointer lifts off to follow scroll
-        popScale = 0.72;
-        popVel = 3.8;
-      }
-
-      if (nowSec < overrideUntil) {
-        return;
-      }
-
-      const isEn = localeRef.current === "en";
-      const isMobile = viewW < 768;
-
-      // Find the waypoint closest to the upper-middle focal band (~34% viewport height)
-      const focalY = viewH * 0.34;
-      let best: {
-        wp: CursorWaypoint;
-        rect: DOMRect;
-        dist: number;
-      } | null = null;
-
-      for (const wp of WAYPOINTS) {
-        const el = document.querySelector<HTMLElement>(`[data-halo-waypoint="${wp.id}"]`);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.bottom < 72 || rect.top > viewH - 40) continue;
-        const centerY = rect.top + Math.min(rect.height * 0.35, 180);
-        const dist = Math.abs(centerY - focalY);
-        if (!best || dist < best.dist) {
-          best = { wp, rect, dist };
-        }
-      }
-
-      if (best) {
-        const { wp, rect } = best;
-        // Keep pointer smoothly docked on the right side on narrow mobile so text stays 100% legible
-        if (isMobile) {
-          targetX = viewW - 34;
-          targetY = Math.max(84, Math.min(viewH - 72, rect.top + 22));
-        } else {
-          const desiredX = Math.max(
-            48,
-            Math.min(viewW - 230, rect.left + wp.offsetX),
-          );
-          const desiredY = Math.max(
-            84,
-            Math.min(viewH - 86, rect.top + wp.offsetY),
-          );
-          targetX = desiredX;
-          targetY = desiredY;
-        }
-
-        if (nowSec > escPausedUntil) {
-          statusLabel = isMobile ? "" : isEn ? wp.labelEn : wp.labelZh;
-        }
-
-        if (lastWaypointId !== wp.id) {
-          lastWaypointId = wp.id;
-          triggerClick(nowSec);
-        }
-      } else {
-        // Gentle scroll-linked vertical travel between waypoints
-        const maxScroll = vp ? Math.max(1, vp.scrollHeight - vp.clientHeight) : 1;
-        const progress = Math.max(0, Math.min(1, scrollTop / maxScroll));
-        targetX = isMobile ? viewW - 34 : Math.max(48, Math.min(viewW - 230, viewW * 0.08));
-        targetY = 92 + progress * (viewH - 184);
-      }
+    const onPointerMove = (e: PointerEvent) => {
+      realMouseX = e.clientX;
+      realMouseY = e.clientY;
     };
 
     const onCue = (event: Event) => {
@@ -304,17 +278,18 @@ export function HaloScrollCursor() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && detached) {
         const nowSec = performance.now() / 1000;
-        escPausedUntil = nowSec + 2.2;
+        escPausedUntil = nowSec + 2.4;
         statusLabel =
           viewW < 768
             ? ""
             : localeRef.current === "en"
-              ? "Esc · Control yielded"
-              : "Esc · 已暂停并交还控制权";
+              ? "Esc · Control yielded to you"
+              : "Esc · 已停手并交还控制权";
         triggerClick(nowSec);
       }
     };
 
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("halo-cursor-cue", onCue);
     window.addEventListener("keydown", onKeyDown);
 
@@ -328,38 +303,80 @@ export function HaloScrollCursor() {
       if (dt < 0.001) dt = 0.001;
       if (dt > 0.033) dt = 0.033;
 
-      resolveScrollTarget(now);
+      const vp = viewportRef.current;
+      const scrollTop = vp ? vp.scrollTop : window.scrollY;
+      const maxScroll = vp ? Math.max(1, vp.scrollHeight - vp.clientHeight) : 1;
+      const progress = Math.max(0, Math.min(1, scrollTop / maxScroll));
+      const isMobile = viewW < 768;
 
-      // 1. Critically-damped 2D spring glide (exact halo_cursor.m omega = 16.5)
-      const dx = targetX - curX;
-      const dy = targetY - curY;
-      if (
-        Math.abs(dx) > 0.08 ||
-        Math.abs(dy) > 0.08 ||
-        Math.abs(velX) > 0.8 ||
-        Math.abs(velY) > 0.8
-      ) {
-        const omega = 16.5;
-        const ax = omega * omega * dx - 2.0 * omega * velX;
-        const ay = omega * omega * dy - 2.0 * omega * velY;
-        velX += ax * dt;
-        velY += ay * dt;
-        curX += velX * dt;
-        curY += velY * dt;
+      if (scrollTop < 20) {
+        const home = getLogoAnchorPos();
+        targetX = home.x;
+        targetY = home.y;
+        if (detached) {
+          detached = false;
+          statusLabel = "";
+          lastStopId = "top";
+        }
       } else {
-        curX = targetX;
-        curY = targetY;
-        velX = 0;
-        velY = 0;
+        if (!detached) {
+          detached = true;
+          popScale = 0.7;
+          popVel = 4.0;
+        }
+
+        if (now >= overrideUntil) {
+          if (isMobile) {
+            // Subtle S-wave tucked near the right edge on narrow mobile so text stays 100% unobstructed
+            targetX = viewW - 26 - Math.sin(progress * Math.PI * 3) * 8;
+            targetY = 92 + progress * (viewH - 176);
+            statusLabel = "";
+          } else {
+            const sample = sampleSCurveFromDom(scrollTop, maxScroll, viewW, viewH);
+            let tx = sample.x;
+            let ty = sample.y;
+
+            // Gentle courtesy dodge if visitor's real cursor gets within 86px
+            const mdx = tx - realMouseX;
+            const mdy = ty - realMouseY;
+            const mdist = Math.hypot(mdx, mdy);
+            if (mdist > 1 && mdist < 86) {
+              const push = (86 - mdist) * 0.42;
+              tx += (mdx / mdist) * push;
+              ty += (mdy / mdist) * push;
+            }
+
+            targetX = Math.max(40, Math.min(viewW - 40, tx));
+            targetY = Math.max(82, Math.min(viewH - 72, ty));
+
+            if (now > escPausedUntil) {
+              statusLabel =
+                localeRef.current === "en" ? sample.stop.labelEn : sample.stop.labelZh;
+            }
+            if (lastStopId !== sample.stop.id) {
+              lastStopId = sample.stop.id;
+              triggerClick(now, targetX, targetY);
+            }
+          }
+        }
       }
 
-      // 2. Velocity-driven banking (up to ±6.5 deg, exact halo_cursor.m math)
-      const targetTilt = detached
-        ? Math.max(-6.5, Math.min(6.5, velX * 0.0045))
-        : 0;
-      tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
+      // 1. Critically-damped 2D spring glide (silky S-curve follow, omega = 13.5 for graceful sweep)
+      const dx = targetX - curX;
+      const dy = targetY - curY;
+      const omega = detached ? 13.5 : 16.5;
+      velX += (omega * omega * dx - 2.0 * omega * velX) * dt;
+      velY += (omega * omega * dy - 2.0 * omega * velY) * dt;
+      curX += velX * dt;
+      curY += velY * dt;
 
-      // 3. Underdamped spring pop scale (k=440, c=23)
+      // 2. Expressive velocity-driven banking (up to ±9.5 deg into S-curve turns)
+      const targetTilt = detached
+        ? Math.max(-9.5, Math.min(9.5, velX * 0.0065))
+        : 0;
+      tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 14.0);
+
+      // 3. Underdamped spring pop scale
       const aScale = 440.0 * (1.0 - popScale) - 23.0 * popVel;
       popVel += aScale * dt;
       popScale += popVel * dt;
@@ -368,15 +385,14 @@ export function HaloScrollCursor() {
         popVel = 0;
       }
 
-      // 4. Tactile click press-rebound (0.24s, 1.0 -> 0.78 -> 1.05 -> 1.0)
+      // 4. Click press-rebound (0.24s)
       let clickScale = 1.0;
       if (clickStartTime > 0) {
         const elapsed = now - clickStartTime;
         if (elapsed < 0.24) {
           const t = elapsed / 0.24;
           if (t < 0.32) {
-            const u = t / 0.32;
-            clickScale = 1.0 - 0.22 * Math.sin(u * Math.PI * 0.5);
+            clickScale = 1.0 - 0.22 * Math.sin((t / 0.32) * Math.PI * 0.5);
           } else {
             const u = (t - 0.32) / 0.68;
             clickScale =
@@ -387,23 +403,50 @@ export function HaloScrollCursor() {
         }
       }
 
-      // 5. Smooth floating status label alpha
-      const desiredLabelAlpha = detached && statusLabel ? 1.0 : 0.0;
-      labelAlpha += (desiredLabelAlpha - labelAlpha) * Math.min(1, dt * 9.0);
+      // 5. Record fading gossamer S-curve trail while moving
+      const speed = Math.hypot(velX, velY);
+      if (detached && speed > 18) {
+        trail.push({ x: curX, y: curY, time: now });
+        if (trail.length > 22) trail.shift();
+      }
+      while (trail.length > 0 && now - trail[0]!.time > 0.38) {
+        trail.shift();
+      }
 
-      // Draw frame on full-viewport pointer-events-none canvas
+      const desiredLabelAlpha = detached && statusLabel ? 1.0 : 0.0;
+      labelAlpha += (desiredLabelAlpha - labelAlpha) * Math.min(1, dt * 8.5);
+
+      // Render canvas
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, viewW, viewH);
 
-      // Only draw on canvas once detached OR mid-glide back home (so crisp SVG sits cleanly at rest at y=0)
       const home = getLogoAnchorPos();
       const distHome = Math.hypot(curX - home.x, curY - home.y);
       const isFlying = detached || distHome > 1.2 || ripples.length > 0;
 
       if (isFlying) {
-        // A. Concentric monochrome click ripples centered on exact apex hotspot (0.44s)
+        // A. Gossamer fading lunar-white S-curve ribbon trail
+        if (trail.length > 2) {
+          for (let i = 1; i < trail.length; i += 1) {
+            const p0 = trail[i - 1]!;
+            const p1 = trail[i]!;
+            const age = (now - p1.time) / 0.38;
+            const frac = i / trail.length;
+            const alpha = Math.max(0, (1 - age) * frac * 0.26);
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.strokeStyle = `rgba(226, 236, 255, ${alpha})`;
+            ctx.lineWidth = Math.max(0.5, frac * 2.0);
+            ctx.lineCap = "round";
+            ctx.stroke();
+          }
+        }
+
+        // B. Concentric monochrome click ripples (exact halo_cursor.m 0.44s curve)
         for (let i = ripples.length - 1; i >= 0; i -= 1) {
-          const elapsed = now - ripples[i]!.startTime;
+          const r = ripples[i]!;
+          const elapsed = now - r.startTime;
           if (elapsed >= 0.44) {
             ripples.splice(i, 1);
             continue;
@@ -412,20 +455,16 @@ export function HaloScrollCursor() {
           const ease = 1.0 - Math.pow(1.0 - t, 3.0);
           const fade = Math.pow(1.0 - t, 1.45);
 
-          // Soft inner pulse glow
-          const fillRadius = 3.0 + 13.0 * ease;
           ctx.save();
           ctx.beginPath();
-          ctx.arc(curX, curY, fillRadius, 0, Math.PI * 2);
+          ctx.arc(r.x, r.y, 3.0 + 13.0 * ease, 0, Math.PI * 2);
           ctx.fillStyle = `rgba(255, 255, 255, ${0.26 * fade})`;
           ctx.fill();
           ctx.restore();
 
-          // Crisp outer expanding white ring
-          const ringRadius = 4.0 + 24.0 * ease;
           ctx.save();
           ctx.beginPath();
-          ctx.arc(curX, curY, ringRadius, 0, Math.PI * 2);
+          ctx.arc(r.x, r.y, 4.0 + 25.0 * ease, 0, Math.PI * 2);
           ctx.shadowColor = `rgba(0, 0, 0, ${0.42 * fade})`;
           ctx.shadowBlur = 3;
           ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * fade})`;
@@ -434,14 +473,25 @@ export function HaloScrollCursor() {
           ctx.restore();
         }
 
-        // B. Pure white smooth-rounded pointer (scale 11.2 matches halo_cursor.m's 11.5pt)
-        const baseScale = detached ? 11.2 : 10.0;
+        // C. Soft subtle halo glow right under the live pointer
+        if (detached) {
+          const glow = ctx.createRadialGradient(curX, curY, 0, curX, curY, 34);
+          glow.addColorStop(0, "rgba(220, 234, 255, 0.16)");
+          glow.addColorStop(1, "rgba(220, 234, 255, 0)");
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(curX, curY, 34, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // D. Pure white smooth-rounded pointer
+        const baseScale = detached ? 11.5 : 10.0;
         const s = Math.max(0.5, baseScale * popScale * clickScale);
 
         ctx.save();
         drawHaloPointer(ctx, curX, curY, s, tiltDeg);
-        ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-        ctx.shadowBlur = 6;
+        ctx.shadowColor = "rgba(0, 0, 0, 0.62)";
+        ctx.shadowBlur = 7;
         ctx.shadowOffsetY = 2;
         ctx.fillStyle = "#FFFFFF";
         ctx.fill();
@@ -449,25 +499,27 @@ export function HaloScrollCursor() {
 
         ctx.save();
         drawHaloPointer(ctx, curX, curY, s, tiltDeg);
-        ctx.strokeStyle = "rgba(13, 13, 18, 0.36)";
+        ctx.strokeStyle = "rgba(10, 12, 18, 0.38)";
         ctx.lineWidth = 0.75;
         ctx.stroke();
         ctx.restore();
 
-        // C. Containerless floating status whisper (+24px, +4px, ZERO box/background!)
+        // E. Containerless floating monospace docent whisper (auto-flips left if near right viewport edge!)
         if (statusLabel && labelAlpha > 0.02) {
           ctx.save();
           ctx.font =
             '500 12px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
           ctx.textBaseline = "top";
           const slideX = (1.0 - Math.min(1.0, popScale)) * -6.0;
-          const tx = curX + 24 + slideX;
-          const ty = curY + 4;
+          const textW = ctx.measureText(statusLabel).width;
+          const placeLeft = curX + 24 + textW > viewW - 56;
+          const tx = placeLeft ? Math.max(16, curX - textW - 14) : curX + 24 + slideX;
+          const ty = curY + 5;
 
-          ctx.shadowColor = `rgba(0, 0, 0, ${0.88 * labelAlpha})`;
-          ctx.shadowBlur = 6;
+          ctx.shadowColor = `rgba(0, 0, 0, ${0.92 * labelAlpha})`;
+          ctx.shadowBlur = 7;
           ctx.shadowOffsetY = 1;
-          ctx.fillStyle = `rgba(247, 247, 249, ${0.96 * labelAlpha})`;
+          ctx.fillStyle = `rgba(247, 248, 252, ${0.95 * labelAlpha})`;
           ctx.fillText(statusLabel, tx, ty);
           ctx.restore();
         }
@@ -481,6 +533,7 @@ export function HaloScrollCursor() {
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
+      window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("halo-cursor-cue", onCue);
       window.removeEventListener("keydown", onKeyDown);
     };

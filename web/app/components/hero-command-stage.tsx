@@ -24,6 +24,7 @@ import {
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { HaloScrollArea } from "./scroll";
+import { SmoothTabs } from "./smooth-tabs";
 
 type HudView = "home" | "trajectory" | "permissions" | "settings";
 type AgentMode = "control" | "guide";
@@ -416,33 +417,118 @@ export function HeroCommandStage() {
         ? "#FBBF24"
         : "#34D399";
 
+  const activeTabKey =
+    showGuideOverlay && view === "home"
+      ? "overlay"
+      : view === "home"
+        ? "home"
+        : view;
+
+  const tabItems = [
+    { id: "home", label: isEn ? "Launcher" : "悬浮主页" },
+    { id: "trajectory", label: isEn ? "Trajectories" : "Agent 轨迹" },
+    { id: "overlay", label: isEn ? "Visual overlay" : "视觉标注层" },
+    { id: "permissions", label: isEn ? "Permissions" : "权限中心" },
+    { id: "settings", label: isEn ? "BYOK Settings" : "BYOK 设置" },
+  ] as const;
+
   return (
-    <div data-halo-waypoint="hud" className="relative mx-auto mt-12 w-full max-w-[920px] sm:mt-14">
-      {/* Organic macOS wallpaper bloom behind the real Halo HUD */}
-      <div className="halo-desktop-stage relative rounded-[28px] px-2 py-8 sm:px-8 sm:py-12">
-        {/* Authentic Guide Mode Click-Through Floating Ring Overlay (from App.tsx) */}
-        {showGuideOverlay ? (
-          <div className="halo-view-enter pointer-events-none absolute top-4 right-4 z-20 hidden sm:block">
-            <div className="relative">
-              <div className="mb-1.5 inline-block rounded-[7px] bg-[#0F0F12]/90 px-2.5 py-1 font-mono text-[11px] font-medium text-[#F5F5F7] shadow-lg">
-                {isEn ? "Step 1 · Click Switch" : "第 1 步 · 点击此处开关"}
+    <div
+      id="hud-stage"
+      data-halo-waypoint="hud"
+      className="relative mx-auto mt-12 w-full max-w-[1160px] scroll-mt-20 sm:mt-16"
+    >
+      {/* Full-Width Composed macOS Desktop Scene (eliminates empty side voids!) */}
+      <div className="halo-desktop-canvas relative overflow-hidden rounded-[26px]">
+        {/* Authentic Translucent macOS Menu Bar */}
+        <div className="flex h-8 items-center justify-between border-b border-white/[0.06] bg-black/35 px-4 font-sans text-[12px] text-white/75 backdrop-blur-md">
+          <div className="flex items-center gap-4">
+            <span className="font-semibold text-white">Finder</span>
+            <span className="hidden text-white/55 sm:inline">{isEn ? "File" : "文件"}</span>
+            <span className="hidden text-white/55 sm:inline">{isEn ? "Edit" : "编辑"}</span>
+            <span className="hidden text-white/55 sm:inline">{isEn ? "View" : "显示"}</span>
+            <span className="hidden text-white/55 md:inline">{isEn ? "Window" : "窗口"}</span>
+          </div>
+          <div className="flex items-center gap-3.5 font-mono text-[11.5px] text-white/75">
+            <span className="inline-flex items-center gap-1.5 text-white">
+              <HaloPointerMark className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">⌃Space</span>
+            </span>
+            <span className="h-2.5 w-px bg-white/15" />
+            <span className="text-white/60 tabular-nums">macOS 15</span>
+          </div>
+        </div>
+
+        {/* Desktop Workspace Canvas with flanking ambient macOS window depth + centered real Halo HUD */}
+        <div className="relative px-3 py-8 sm:px-8 sm:py-12 lg:py-14">
+          {/* Left Background macOS Terminal Silhouette (adds depth & desktop context on wide viewports) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-14 left-6 hidden w-[260px] rounded-xl border border-white/[0.06] bg-white/[0.025] p-4 font-mono text-[11px] text-white/35 blur-[0.4px] lg:block"
+          >
+            <div className="mb-3 flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-white/15" />
+              <span className="h-2 w-2 rounded-full bg-white/15" />
+              <span className="h-2 w-2 rounded-full bg-white/15" />
+              <span className="ml-2 text-[10.5px] text-white/30">zsh — halo</span>
+            </div>
+            <p>$ nsh check</p>
+            <p className="mt-1 text-emerald/45">✓ rustc + tsc ok (1.4s)</p>
+            <p className="mt-2">$ codesign --verify Halo.app</p>
+            <p className="mt-1 text-white/30">valid on disk · hardened</p>
+            <p className="mt-2">$ ps -o %cpu,comm | head -3</p>
+            <p className="mt-1 text-white/25">38.1 Xcode Indexer</p>
+            <p className="text-white/25">16.4 Chrome Renderer</p>
+          </div>
+
+          {/* Right Background macOS System Settings Silhouette */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-6 bottom-16 hidden w-[250px] rounded-xl border border-white/[0.06] bg-white/[0.025] p-4 font-mono text-[11px] text-white/35 blur-[0.4px] lg:block"
+          >
+            <div className="mb-3 flex items-center justify-between text-[10.5px] text-white/35">
+              <span>{isEn ? "Privacy & Security" : "隐私与安全性"}</span>
+              <span>TCC</span>
+            </div>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span>{isEn ? "Accessibility" : "辅助功能"}</span>
+                <span className="h-3.5 w-6 rounded-full bg-emerald/40" />
               </div>
-              <div className="halo-overlay-ring flex h-12 w-40 items-center justify-between rounded-[10px] border-[1.5px] border-white bg-white/[0.08] px-3 backdrop-blur-xs">
-                <span className="font-mono text-[11.5px] text-white/90">
-                  {isEn ? "Screen Recording" : "屏幕录制权限"}
-                </span>
-                <span className="flex h-5 w-9 items-center justify-end rounded-full bg-emerald p-0.5">
-                  <span className="h-4 w-4 rounded-full bg-white" />
-                </span>
+              <div className="flex items-center justify-between">
+                <span>{isEn ? "Screen Recording" : "屏幕录制"}</span>
+                <span className="h-3.5 w-6 rounded-full bg-emerald/40" />
+              </div>
+              <div className="flex items-center justify-between">
+                <span>{isEn ? "Automation" : "自动化"}</span>
+                <span className="h-3.5 w-6 rounded-full bg-emerald/40" />
               </div>
             </div>
           </div>
-        ) : null}
 
-        {/* 1:1 Authentic Halo macOS AppKit hudWindow Panel */}
-        <div
-          className="halo-macos-window relative z-10 mx-auto flex h-[488px] w-full max-w-[560px] flex-col overflow-hidden rounded-[16px] text-left font-mono"
-        >
+          {/* Authentic Guide Mode Click-Through Floating Ring Overlay (from App.tsx) */}
+          {showGuideOverlay ? (
+            <div className="halo-view-enter pointer-events-none absolute top-10 right-6 z-20 hidden sm:block lg:right-10">
+              <div className="relative">
+                <div className="mb-1.5 inline-block rounded-[7px] bg-[#0F0F12]/92 px-2.5 py-1 font-mono text-[11px] font-medium text-[#F5F5F7] shadow-lg">
+                  {isEn ? "Step 1 · Click Switch" : "第 1 步 · 点击此处开关"}
+                </div>
+                <div className="halo-overlay-ring flex h-12 w-44 items-center justify-between rounded-[10px] border-[1.5px] border-white bg-white/[0.08] px-3 backdrop-blur-xs">
+                  <span className="font-mono text-[11.5px] text-white/95">
+                    {isEn ? "Screen Recording" : "屏幕录制权限"}
+                  </span>
+                  <span className="flex h-5 w-9 items-center justify-end rounded-full bg-emerald p-0.5">
+                    <span className="h-4 w-4 rounded-full bg-white" />
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* 1:1 Authentic Halo macOS AppKit hudWindow Panel */}
+          <div
+            className="halo-macos-window relative z-10 mx-auto flex h-[488px] w-full max-w-[560px] flex-col overflow-hidden rounded-[16px] text-left font-mono"
+          >
           {/* ================= VIEW: MAIN (LAUNCHER HOME & TRAJECTORY) ================= */}
           {view === "home" || view === "trajectory" ? (
             <>
@@ -1153,88 +1239,60 @@ export function HeroCommandStage() {
           ) : null}
         </div>
 
-        {/* Minimal containerless view switcher rail below the real HUD */}
-        <div
-          role="tablist"
-          aria-label={isEn ? "Inspect Halo screens" : "切换体验 Halo 真实界面"}
-          className="mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[14px]"
-        >
-          {(
-            [
-              { id: "home", zh: "悬浮主页", en: "Launcher" },
-              { id: "trajectory", zh: "Agent 轨迹", en: "Trajectories" },
-              { id: "overlay", zh: "视觉标注层", en: "Visual overlay" },
-              { id: "permissions", zh: "权限中心", en: "Permissions" },
-              { id: "settings", zh: "BYOK 设置", en: "BYOK Settings" },
-            ] as const
-          ).map((tab) => {
-            const isSelected =
-              tab.id === "overlay"
-                ? showGuideOverlay && view === "home"
-                : tab.id === "home"
-                  ? view === "home" && !showGuideOverlay
-                  : view === tab.id;
-            return (
-              <button
-                key={tab.id}
-                role="tab"
-                type="button"
-                aria-selected={isSelected}
-                onClick={() => {
-                  if (tab.id === "overlay") {
-                    setView("home");
-                    setMode("guide");
-                    setShowGuideOverlay(true);
-                    dispatchHaloCursorCue({
-                      label: isEn ? "overlay_highlight · Guide ring active" : "overlay_highlight · 穿透标注层已激活",
-                      click: true,
-                    });
-                  } else if (tab.id === "home") {
-                    setView("home");
-                    setShowGuideOverlay(false);
-                    dispatchHaloCursorCue({
-                      label: isEn ? "⌃Space · Halo Launcher" : "⌃Space · Halo 悬浮主页",
-                      click: true,
-                    });
-                  } else if (tab.id === "trajectory") {
-                    setShowGuideOverlay(false);
-                    openTrajectory(trajectories[0]?.id ?? "release", true);
-                    dispatchHaloCursorCue({
-                      label: isEn ? "load_trajectory · 18 steps" : "load_trajectory · 恢复 18 步轨迹",
-                      click: true,
-                    });
-                  } else {
-                    setShowGuideOverlay(false);
-                    setView(tab.id);
-                    dispatchHaloCursorCue({
-                      label:
-                        tab.id === "permissions"
-                          ? isEn
-                            ? "check_permissions · 5/5 ready"
-                            : "check_permissions · 核心权限 5/5"
-                          : isEn
-                            ? "byok_settings · Local storage"
-                            : "byok_settings · 本地模型设置",
-                      click: true,
-                    });
-                  }
-                }}
-                className={`relative py-1 transition-colors duration-200 ${
-                  isSelected
-                    ? "font-medium text-ink"
-                    : "text-ink-muted hover:text-ink-secondary"
-                }`}
-              >
-                {isEn ? tab.en : tab.zh}
-                <span
-                  aria-hidden="true"
-                  className={`absolute right-0 -bottom-0.5 left-0 h-[1.5px] rounded-full bg-ink transition-opacity duration-200 ${
-                    isSelected ? "opacity-100" : "opacity-0"
-                  }`}
-                />
-              </button>
-            );
-          })}
+          {/* Smooth spring-gliding view switcher rail below the real HUD */}
+          <div className="mt-8 flex justify-center">
+            <SmoothTabs
+              items={tabItems}
+              value={activeTabKey}
+              onChange={(id) => {
+                if (id === "overlay") {
+                  setView("home");
+                  setMode("guide");
+                  setShowGuideOverlay(true);
+                  dispatchHaloCursorCue({
+                    label: isEn
+                      ? "overlay_highlight · Guide ring active"
+                      : "overlay_highlight · 穿透标注层已激活",
+                    click: true,
+                  });
+                } else if (id === "home") {
+                  setView("home");
+                  setShowGuideOverlay(false);
+                  dispatchHaloCursorCue({
+                    label: isEn ? "⌃Space · Halo Launcher" : "⌃Space · Halo 悬浮主页",
+                    click: true,
+                  });
+                } else if (id === "trajectory") {
+                  setShowGuideOverlay(false);
+                  openTrajectory(trajectories[0]?.id ?? "release", true);
+                  dispatchHaloCursorCue({
+                    label: isEn
+                      ? "load_trajectory · 18 steps"
+                      : "load_trajectory · 恢复 18 步轨迹",
+                    click: true,
+                  });
+                } else {
+                  setShowGuideOverlay(false);
+                  setView(id);
+                  dispatchHaloCursorCue({
+                    label:
+                      id === "permissions"
+                        ? isEn
+                          ? "check_permissions · 5/5 ready"
+                          : "check_permissions · 核心权限 5/5"
+                        : isEn
+                          ? "byok_settings · Local storage"
+                          : "byok_settings · 本地模型设置",
+                    click: true,
+                  });
+                }
+              }}
+              ariaLabel={isEn ? "Inspect Halo screens" : "切换体验 Halo 真实界面"}
+              variant="glass"
+              size="sm"
+              className="flex-wrap justify-center"
+            />
+          </div>
         </div>
       </div>
     </div>
