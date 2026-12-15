@@ -1,9 +1,0 @@
-[package]
-name = "paradee-dsp"
-version = "2.0.0"
-edition = "2021"
-license = "Apache-2.0"
-
-[dependencies]
-crc32fast = "1.5"
-realfft = "3.4"

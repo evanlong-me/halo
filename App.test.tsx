@@ -6,6 +6,8 @@ import {
   isContextOverflowError,
   pruneEphemeralPayloads,
 } from "./src/agent/context";
+import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
+import { getToolsForMode } from "./src/agent/tools";
 import type { ChatMessage } from "./src/llm/client";
 
 test("renders main Halo HUD exclusively and toggles control/guide mode", async () => {
@@ -17,6 +19,9 @@ test("renders main Halo HUD exclusively and toggles control/guide mode", async (
 
   await app.press("接管");
   expect(app.texts()).toContain("引导");
+
+  await app.press("引导");
+  expect(app.texts()).toContain("实时");
 });
 
 test("opens BYOK settings exclusively and switches overseas/domestic providers", async () => {
@@ -25,7 +30,10 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   expect(app.texts()).toContain("模型与 BYOK 设置");
   expect(app.texts()).toContain("本地语音模型（中英混合）");
   expect(app.texts()).toContain("Qwen3-ASR 0.6B");
-  expect(app.texts()).toContain("Paradee-zh");
+  expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
+  expect(app.texts()).toContain("Vivian");
+  expect(app.texts()).toContain("Serena");
+  expect(app.texts()).toContain("gpt-realtime-2.1");
   expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");
@@ -129,4 +137,49 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
   expect(isContextOverflowError(new Error("This model's maximum context length is 128000 tokens"))).toBe(true);
   expect(isContextOverflowError(new Error("prompt is too long: 205000 tokens > 200000"))).toBe(true);
   expect(isContextOverflowError(new Error("Network timeout"))).toBe(false);
+});
+
+test("realtime mode excludes screenshots and replay playbook formats recorded steps", () => {
+  const rtTools = getToolsForMode("realtime", true);
+  expect(rtTools.some((t) => t.name === "capture_screen")).toBe(false);
+  expect(rtTools.some((t) => t.name === "mouse_click")).toBe(true);
+  expect(rtTools.some((t) => t.name === "get_ui_tree")).toBe(true);
+
+  const mockSession: AgentSession = {
+    id: "agent_tax_1",
+    title: "电子税务局季度申报",
+    mode: "control",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    stepCount: 2,
+    recordedSteps: [
+      {
+        id: "s1",
+        kind: "open",
+        label: "打开链接 https://etax.example.gov.cn",
+        tool: "open_url",
+        args: { url: "https://etax.example.gov.cn" },
+        timestamp: Date.now(),
+      },
+      {
+        id: "s2",
+        kind: "click",
+        label: "点击 提交申报",
+        tool: "mouse_click",
+        args: { label: "点击 提交申报" },
+        logicalX: 920,
+        logicalY: 640,
+        timestamp: Date.now(),
+      },
+    ],
+    timeline: [],
+    messages: [],
+    memorySummary: "",
+    compactedCount: 0,
+  };
+
+  const playbook = buildReplayPrompt(mockSession);
+  expect(playbook).toContain("电子税务局季度申报");
+  expect(playbook).toContain("点击 提交申报");
+  expect(playbook).toContain("920, 640");
 });

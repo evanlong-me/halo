@@ -1,6 +1,18 @@
 import { signal } from "nsh";
 import { settings } from "../llm/providers";
-import { Native, type VoiceStatusResult } from "../native";
+import { Native, type VoicePresetOption, type VoiceStatusResult } from "../native";
+
+export const QWEN3_TTS_PRESET_VOICES: VoicePresetOption[] = [
+  { id: "Vivian", label: "Vivian", note: "明亮女声 · 中文" },
+  { id: "Serena", label: "Serena", note: "温柔女声 · 中文" },
+  { id: "Uncle_Fu", label: "Uncle Fu", note: "沉稳男声 · 中文" },
+  { id: "Dylan", label: "Dylan", note: "北京青年男声" },
+  { id: "Eric", label: "Eric", note: "成都活力男声" },
+  { id: "Ryan", label: "Ryan", note: "活力男声 · 英文" },
+  { id: "Aiden", label: "Aiden", note: "阳光美式男声" },
+  { id: "Ono_Anna", label: "Ono Anna", note: "灵动女声 · 日文" },
+  { id: "Sohee", label: "Sohee", note: "温柔女声 · 韩文" },
+];
 
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   asr: {
@@ -15,16 +27,17 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   },
   tts: {
     id: "tts",
-    name: "Paradee-zh",
+    name: "Qwen3-TTS 1.7B CustomVoice 8-bit",
     status: "not_downloaded",
     downloadedBytes: 0,
-    totalBytes: 15_965_468,
+    totalBytes: 3_080_141_659,
     progress: 0,
     currentFile: "",
     error: null,
   },
   recording: false,
   speaking: false,
+  voices: QWEN3_TTS_PRESET_VOICES,
 };
 
 export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
@@ -42,11 +55,15 @@ function stopDownloadPolling(): void {
 }
 
 function applyVoiceStatus(next: VoiceStatusResult): void {
-  if (JSON.stringify(next) !== JSON.stringify(voiceStatus())) {
-    voiceStatus.set(next);
+  const normalized: VoiceStatusResult = {
+    ...next,
+    voices: next.voices?.length ? next.voices : QWEN3_TTS_PRESET_VOICES,
+  };
+  if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
+    voiceStatus.set(normalized);
   }
   const anyDownloading =
-    next.asr.status === "downloading" || next.tts.status === "downloading";
+    normalized.asr.status === "downloading" || normalized.tts.status === "downloading";
   if (anyDownloading && !downloadPollTimer) {
     downloadPollTimer = setInterval(() => {
       void refreshVoiceStatus();
@@ -147,7 +164,6 @@ export async function toggleVoiceInput(
     return;
   }
 
-  // Stop recording & transcribe locally with Qwen3-ASR 0.6B
   voiceRecording.set(false);
   voiceTranscribing.set(true);
   try {
@@ -169,17 +185,22 @@ export async function toggleVoiceInput(
 }
 
 /**
- * Speaks text via local Paradee-zh (Mandarin + English code-switching).
- * Returns true if speech playback was started (caller should let speech watcher hide virtual cursor).
+ * Speaks text at highest quality via local Qwen3-TTS 1.7B CustomVoice 8-bit using selected preset speaker.
+ * Returns true if speech playback started (caller lets playback watcher hide virtual cursor).
  */
-export async function speakTextIfReady(text: string, force = false): Promise<boolean> {
+export async function speakTextIfReady(
+  text: string,
+  force = false,
+  voiceOverride?: string,
+): Promise<boolean> {
   const trimmed = text.trim();
   if (!trimmed) return false;
   if (!force && !settings().voiceAutoSpeak) return false;
   if (!isTtsReady()) return false;
 
+  const voice = voiceOverride || settings().ttsVoice || "Vivian";
   try {
-    await Native.voiceSpeak(trimmed, 1.05);
+    await Native.voiceSpeak(trimmed, voice);
     return true;
   } catch (err) {
     voiceNotice.set({

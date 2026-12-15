@@ -195,6 +195,10 @@ export const ALL_TOOLS: ToolSpec[] = [
 const GUIDE_TOOL_NAMES = new Set(["capture_screen", "get_ui_tree", "annotate_screen", "wait"]);
 
 export function getToolsForMode(mode: AgentMode, visionEnabled: boolean): ToolSpec[] {
+  if (mode === "realtime") {
+    // Realtime mode: ZERO screenshots (Skydive-fast direct native UI/system actions only)
+    return ALL_TOOLS.filter((t) => t.name !== "capture_screen" && t.name !== "wait");
+  }
   const base = mode === "guide" ? ALL_TOOLS.filter((t) => GUIDE_TOOL_NAMES.has(t.name)) : ALL_TOOLS;
   if (!visionEnabled) {
     return base.filter((t) => t.name !== "capture_screen");

@@ -7,6 +7,7 @@ import eyeIcon from "../../assets/icons/eye.svg";
 import folderIcon from "../../assets/icons/folder.svg";
 import layersIcon from "../../assets/icons/layers.svg";
 import micIcon from "../../assets/icons/mic.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
@@ -20,11 +21,14 @@ import {
   agentStatusText,
   backToAgentsHome,
   openAgent,
+  realtimeConnected,
   removeAgent,
+  replayAgentSteps,
   resumeTask,
   startTask,
   stopTask,
   timeline,
+  type TimelineItem,
 } from "../agent/runner";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import {
@@ -37,7 +41,8 @@ import {
   voiceStatus,
   voiceTranscribing,
 } from "../agent/voice";
-import { getActiveProvider, setAgentMode, settings } from "../llm/providers";
+import { getActiveProvider, setAgentMode, settings, type AgentMode } from "../llm/providers";
+import { closeRealtimeSession } from "../llm/realtime";
 import type { PermissionItem } from "../native";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
 import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
@@ -49,26 +54,90 @@ export interface MainViewProps {
   onOpenSettings: (section?: "model" | "voice") => void;
 }
 
+type TimelineBlock =
+  | { kind: "item"; id: string; item: TimelineItem }
+  | { kind: "tool_group"; id: string; items: TimelineItem[] };
+
 const QUICK_PROMPTS: { label: string; hint: string; icon: ImageAsset }[] = [
   { label: "查看当前系统资源占用与最耗电应用", hint: "系统", icon: activityIcon },
   { label: "总结我当前屏幕上打开的内容", hint: "视觉", icon: eyeIcon },
   { label: "整理桌面上的截屏与临时文件", hint: "自动化", icon: folderIcon },
 ];
 
+function groupTimeline(items: TimelineItem[]): TimelineBlock[] {
+  const blocks: TimelineBlock[] = [];
+  let toolBuf: TimelineItem[] = [];
+
+  const flushTools = () => {
+    if (toolBuf.length > 0) {
+      blocks.push({
+        kind: "tool_group",
+        id: `tg_${toolBuf[0].id}`,
+        items: toolBuf,
+      });
+      toolBuf = [];
+    }
+  };
+
+  for (const item of items) {
+    if (item.kind === "tool") {
+      toolBuf.push(item);
+    } else {
+      flushTools();
+      blocks.push({ kind: "item", id: item.id, item });
+    }
+  }
+  flushTools();
+  return blocks;
+}
+
+function nextAgentMode(cur: AgentMode): AgentMode {
+  if (cur === "control") return "guide";
+  if (cur === "guide") return "realtime";
+  return "control";
+}
+
+function modeLabel(mode: AgentMode): string {
+  if (mode === "guide") return "引导";
+  if (mode === "realtime") return "实时";
+  return "接管";
+}
+
 export function MainView(props: MainViewProps) {
   const promptText = signal("");
+  const expandedGroups = signal<Record<string, boolean>>({});
+  const showPlaybook = signal(false);
 
   const active = () => getActiveProvider();
   const hasKey = () =>
     Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
 
-  const isGuide = () => settings().mode === "guide";
+  const mode = () => settings().mode;
+  const isGuide = () => mode() === "guide";
+  const isRealtime = () => mode() === "realtime";
   const currentSession = () => activeAgent();
+
+  const timelineBlocks = () => groupTimeline(timeline());
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
   const coreTotal = () => corePerms().length || 5;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
   const allCoreOk = () => corePerms().length > 0 && coreGranted() === corePerms().length;
+
+  const cycleMode = () => {
+    const next = nextAgentMode(mode());
+    if (next !== "realtime") {
+      void closeRealtimeSession();
+    }
+    setAgentMode(next);
+  };
+
+  const toggleToolGroup = (groupId: string) => {
+    expandedGroups.update((prev) => ({
+      ...prev,
+      [groupId]: !prev[groupId],
+    }));
+  };
 
   const submitPrompt = (text?: string) => {
     const val = (text ?? promptText()).trim();
@@ -82,13 +151,22 @@ export function MainView(props: MainViewProps) {
     const st = voiceStatus();
     const asrOk = st.asr.status === "ready";
     const ttsOk = st.tts.status === "ready";
-    if (asrOk && ttsOk) return "Qwen3-ASR · Paradee-zh 已就绪";
+    if (asrOk && ttsOk) return `Qwen3-ASR · ${settings().ttsVoice || "Vivian"}`;
     if (st.asr.status === "downloading" || st.tts.status === "downloading") {
       return "语音模型下载中…";
     }
     if (asrOk) return "仅语音听写已就绪";
-    if (ttsOk) return "仅双语朗读已就绪";
+    if (ttsOk) return `仅朗读就绪 · ${settings().ttsVoice || "Vivian"}`;
     return "未下载（按需下载）";
+  };
+
+  const modeSummaryText = () => {
+    if (isGuide()) return "仅视觉观察与标注";
+    if (isRealtime()) {
+      const rtModel = active().creds.realtimeModel || active().preset.defaultRealtimeModel;
+      return rtModel ? `实时无截图 · ${rtModel}` : "实时极速对话（无截图）";
+    }
+    return "模拟鼠标与系统自动化";
   };
 
   const handleMicPress = () => {
@@ -127,7 +205,10 @@ export function MainView(props: MainViewProps) {
       >
         <If when={currentSession() !== null}>
           <Button
-            onPress={backToAgentsHome}
+            onPress={() => {
+              showPlaybook.set(false);
+              backToAgentsHome();
+            }}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -163,9 +244,11 @@ export function MainView(props: MainViewProps) {
               ? "正在聆听（中英混合），点击右侧麦克风结束…"
               : voiceTranscribing()
                 ? "正在本地识别语音…"
-                : currentSession() !== null
-                  ? "继续对话，回车发送…"
-                  : "输入或语音指令，启动新 Agent…"
+                : isRealtime()
+                  ? "实时对话（无截图极速响应）…"
+                  : currentSession() !== null
+                    ? "继续对话，回车发送…"
+                    : "输入或语音指令，启动新 Agent…"
           }
           style={{
             ...TEXT_BASE,
@@ -308,11 +391,14 @@ export function MainView(props: MainViewProps) {
                         style={{
                           flexDirection: "row",
                           alignItems: "center",
-                          gap: 4,
+                          gap: 3,
                         }}
                       >
                         <Button
-                          onPress={() => openAgent(a().id)}
+                          onPress={() => {
+                            showPlaybook.set(false);
+                            openAgent(a().id);
+                          }}
                           style={{
                             flex: 1,
                             flexDirection: "row",
@@ -360,6 +446,35 @@ export function MainView(props: MainViewProps) {
                             {`${a().stepCount} 步 · ${formatRelativeTime(a().updatedAt)}`}
                           </Text>
                         </Button>
+
+                        <If when={a().stepCount > 0}>
+                          <Button
+                            onPress={() => void replayAgentSteps(a().id)}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 3,
+                              paddingHorizontal: 7,
+                              paddingVertical: 6,
+                              borderRadius: THEME.radiusControl,
+                              borderCurve: "continuous",
+                              backgroundColor: "transparent",
+                              ...TRANSITION_FAST,
+                            }}
+                            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                          >
+                            <SvgIcon src={refreshIcon} size={11} color={THEME.textSecondary} />
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 10.5,
+                                color: THEME.textSecondary,
+                              }}
+                            >
+                              复用
+                            </Text>
+                          </Button>
+                        </If>
 
                         <Button
                           onPress={() => removeAgent(a().id)}
@@ -478,7 +593,7 @@ export function MainView(props: MainViewProps) {
                 </Button>
 
                 <Button
-                  onPress={() => setAgentMode(isGuide() ? "control" : "guide")}
+                  onPress={cycleMode}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -494,16 +609,22 @@ export function MainView(props: MainViewProps) {
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <SvgIcon
-                      src={isGuide() ? eyeIcon : terminalIcon}
+                      src={isGuide() ? eyeIcon : isRealtime() ? activityIcon : terminalIcon}
                       size={13.5}
-                      color={THEME.textMuted}
+                      color={isRealtime() ? THEME.emerald : THEME.textMuted}
                     />
                     <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
                       模式
                     </Text>
                   </View>
-                  <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
-                    {isGuide() ? "仅视觉观察与标注" : "模拟鼠标与系统自动化"}
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11.5,
+                      color: isRealtime() ? THEME.emerald : THEME.textPrimary,
+                    }}
+                  >
+                    {modeSummaryText()}
                   </Text>
                 </Button>
 
@@ -559,11 +680,11 @@ export function MainView(props: MainViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 8,
+              paddingHorizontal: 14,
+              paddingVertical: 7,
               borderBottomWidth: 1,
               borderColor: THEME.dividerSoft,
-              gap: 10,
+              gap: 8,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
@@ -580,151 +701,374 @@ export function MainView(props: MainViewProps) {
                 {currentSession()?.title ?? ""}
               </Text>
             </View>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10.5,
-                fontVariant: ["tabular-nums"],
-                color: THEME.textMuted,
-              }}
-            >
-              {(currentSession()?.compactedCount ?? 0) > 0
-                ? `${currentSession()?.stepCount ?? 0} 步 · 已压缩 ${currentSession()?.compactedCount ?? 0} 条记忆`
-                : `${currentSession()?.stepCount ?? 0} 步`}
-            </Text>
-          </View>
 
-          <Each of={timeline()} key={(item) => item.id}>
-            {(item) => {
-              const kind = () => item().kind;
-              return (
-                <View
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <Button
+                onPress={() => showPlaybook.set(!showPlaybook())}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: showPlaybook() ? THEME.bgPillActive : "transparent",
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+              >
+                <Text
                   style={{
-                    paddingHorizontal: 16,
-                    paddingVertical: kind() === "tool" ? 6 : 11,
-                    borderBottomWidth: kind() === "tool" ? 0 : 1,
-                    borderColor: THEME.dividerSoft,
-                    backgroundColor:
-                      kind() === "system" && item().ok === false
-                        ? "rgba(248, 113, 113, 0.08)"
-                        : "transparent",
+                    ...TEXT_BASE,
+                    fontSize: 10.5,
+                    fontVariant: ["tabular-nums"],
+                    color: showPlaybook() ? THEME.textPrimary : THEME.textMuted,
                   }}
                 >
-                  <If when={kind() === "user"}>
-                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 12,
-                          color: THEME.textMuted,
-                          paddingTop: 1,
-                        }}
-                      >
-                        ›
-                      </Text>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          flex: 1,
-                          fontSize: 13,
-                          lineHeight: 20,
-                          fontWeight: "500",
-                          color: THEME.textPrimary,
-                        }}
-                      >
-                        {item().title}
-                      </Text>
-                    </View>
-                  </If>
+                  {(currentSession()?.compactedCount ?? 0) > 0
+                    ? `${currentSession()?.stepCount ?? 0} 步操作 · 记忆 ${currentSession()?.compactedCount ?? 0}`
+                    : `${currentSession()?.stepCount ?? 0} 步操作`}
+                </Text>
+              </Button>
 
-                  <If when={kind() === "assistant"}>
-                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+              <If
+                when={
+                  (currentSession()?.recordedSteps.length ?? 0) > 0 &&
+                  agentStatus() !== "running"
+                }
+              >
+                <Button
+                  onPress={() => {
+                    const id = currentSession()?.id;
+                    if (id) void replayAgentSteps(id);
+                  }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: THEME.radiusControl,
+                    borderCurve: "continuous",
+                    backgroundColor: THEME.bgPillSubtle,
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                >
+                  <SvgIcon src={refreshIcon} size={10.5} color={THEME.textPrimary} />
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 10.5,
+                      fontWeight: "500",
+                      color: THEME.textPrimary,
+                    }}
+                  >
+                    复用步骤
+                  </Text>
+                </Button>
+              </If>
+            </View>
+          </View>
+
+          {/* Expandable Learned Reusable Action Steps Playbook */}
+          <If when={showPlaybook()}>
+            <View
+              style={{
+                paddingHorizontal: 16,
+                paddingVertical: 9,
+                gap: 5,
+                borderBottomWidth: 1,
+                borderColor: THEME.divider,
+                backgroundColor: "rgba(255, 255, 255, 0.025)",
+              }}
+            >
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+                {(currentSession()?.recordedSteps.length ?? 0) > 0
+                  ? "已记录的鼠标操作与预览步骤（可点击「复用步骤」一键重放）："
+                  : "当前会话尚未记录鼠标操作或预览步骤"}
+              </Text>
+              <Each of={currentSession()?.recordedSteps ?? []} key={(s) => s.id}>
+                {(step, idx) => (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        fontVariant: ["tabular-nums"],
+                        color: THEME.textFaint,
+                        width: 18,
+                      }}
+                    >
+                      {`${idx() + 1}.`}
+                    </Text>
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        flex: 1,
+                        fontSize: 11.5,
+                        numberOfLines: 1,
+                        color: THEME.textSecondary,
+                      }}
+                    >
+                      {step().label}
+                    </Text>
+                    <If when={typeof step().logicalX === "number"}>
                       <Text
                         style={{
                           ...TEXT_BASE,
-                          flex: 1,
-                          fontSize: 12.5,
-                          lineHeight: 20,
-                          color: "#D4D4D8",
+                          fontSize: 10,
+                          fontVariant: ["tabular-nums"],
+                          color: THEME.textFaint,
                         }}
                       >
-                        {item().title}
+                        {`${Math.round(step().logicalX ?? 0)},${Math.round(step().logicalY ?? 0)}`}
                       </Text>
-                      <If when={isTtsReady()}>
-                        <Button
-                          onPress={() => void speakTextIfReady(item().title, true)}
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          {/* Conversation timeline with collapsible tool execution phases */}
+          <Each of={timelineBlocks()} key={(b) => b.id}>
+            {(block) => {
+              const isToolGroup = () => block().kind === "tool_group";
+              const groupItems = () => {
+                const b = block();
+                return b.kind === "tool_group" ? b.items : [];
+              };
+              const isExpanded = () => Boolean(expandedGroups()[block().id]);
+              const hasFailure = () => groupItems().some((t) => t.ok === false);
+              const singleItem = () => {
+                const b = block();
+                return b.kind === "item" ? b.item : null;
+              };
+
+              return (
+                <View>
+                  {/* Collapsible Tool Execution Stage (between user & assistant turns) */}
+                  <If when={isToolGroup()}>
+                    <View
+                      style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 5,
+                        borderBottomWidth: 1,
+                        borderColor: THEME.dividerSoft,
+                      }}
+                    >
+                      <Button
+                        onPress={() => toggleToolGroup(block().id)}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 7,
+                          paddingHorizontal: 4,
+                          paddingVertical: 4,
+                          borderRadius: THEME.radiusControl,
+                          borderCurve: "continuous",
+                          backgroundColor: "transparent",
+                          ...TRANSITION_FAST,
+                        }}
+                        hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                      >
+                        <Text
                           style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 5,
-                            borderRadius: THEME.radiusControl,
-                            borderCurve: "continuous",
-                            backgroundColor: "transparent",
-                            ...TRANSITION_FAST,
+                            ...TEXT_BASE,
+                            fontSize: 10.5,
+                            color: THEME.textFaint,
+                            width: 10,
                           }}
-                          hoverStyle={{ backgroundColor: THEME.bgRowHover }}
                         >
-                          <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
-                        </Button>
-                      </If>
-                    </View>
-                  </If>
-
-                  <If when={kind() === "tool"}>
-                    <View style={{ gap: 2 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                          {isExpanded() ? "▾" : "▸"}
+                        </Text>
                         <StatusDot
-                          color={item().ok === false ? THEME.rose : THEME.emerald}
-                          size={5}
+                          color={hasFailure() ? THEME.rose : THEME.emerald}
+                          size={4.5}
                         />
                         <Text
                           style={{
                             ...TEXT_BASE,
-                            fontSize: 11.5,
-                            color: item().ok === false ? THEME.rose : THEME.textMuted,
-                          }}
-                        >
-                          {item().title}
-                        </Text>
-                      </View>
-                      <If when={Boolean(item().detail)}>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
+                            flex: 1,
                             fontSize: 11,
-                            lineHeight: 16,
-                            paddingLeft: 13,
+                            numberOfLines: 1,
                             color: THEME.textMuted,
                           }}
                         >
-                          {item().detail ?? ""}
+                          {`执行过程 · ${groupItems().length} 项 · ${groupItems()[groupItems().length - 1]?.title ?? ""}`}
                         </Text>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 10,
+                            color: THEME.textFaint,
+                          }}
+                        >
+                          {isExpanded() ? "收起" : "展开"}
+                        </Text>
+                      </Button>
+
+                      <If when={isExpanded()}>
+                        <View
+                          style={{
+                            marginLeft: 10,
+                            marginTop: 4,
+                            marginBottom: 4,
+                            paddingLeft: 12,
+                            gap: 5,
+                            borderLeftWidth: 1,
+                            borderColor: THEME.divider,
+                          }}
+                        >
+                          <Each of={groupItems()} key={(t) => t.id}>
+                            {(t) => (
+                              <View style={{ gap: 2 }}>
+                                <View
+                                  style={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    gap: 7,
+                                  }}
+                                >
+                                  <StatusDot
+                                    color={t().ok === false ? THEME.rose : THEME.emerald}
+                                    size={4.5}
+                                  />
+                                  <Text
+                                    style={{
+                                      ...TEXT_BASE,
+                                      flex: 1,
+                                      fontSize: 11,
+                                      color:
+                                        t().ok === false ? THEME.rose : THEME.textSecondary,
+                                    }}
+                                  >
+                                    {t().title}
+                                  </Text>
+                                </View>
+                                <If when={Boolean(t().detail)}>
+                                  <Text
+                                    style={{
+                                      ...TEXT_BASE,
+                                      fontSize: 10.5,
+                                      lineHeight: 15,
+                                      paddingLeft: 12,
+                                      color: THEME.textMuted,
+                                    }}
+                                  >
+                                    {t().detail ?? ""}
+                                  </Text>
+                                </If>
+                              </View>
+                            )}
+                          </Each>
+                        </View>
                       </If>
                     </View>
                   </If>
 
-                  <If when={kind() === "system"}>
-                    <View style={{ gap: 2 }}>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 12,
-                          fontWeight: "500",
-                          color: item().ok === false ? THEME.rose : THEME.amber,
-                        }}
-                      >
-                        {item().title}
-                      </Text>
-                      <If when={Boolean(item().detail)}>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 11,
-                            lineHeight: 16,
-                            color: THEME.textSecondary,
-                          }}
-                        >
-                          {item().detail ?? ""}
-                        </Text>
+                  {/* User / Assistant / System Turn */}
+                  <If when={!isToolGroup() && singleItem() !== null}>
+                    <View
+                      style={{
+                        paddingHorizontal: 16,
+                        paddingVertical: 11,
+                        borderBottomWidth: 1,
+                        borderColor: THEME.dividerSoft,
+                        backgroundColor:
+                          singleItem()?.kind === "system" && singleItem()?.ok === false
+                            ? "rgba(248, 113, 113, 0.08)"
+                            : "transparent",
+                      }}
+                    >
+                      <If when={singleItem()?.kind === "user"}>
+                        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 12,
+                              color: THEME.textMuted,
+                              paddingTop: 1,
+                            }}
+                          >
+                            ›
+                          </Text>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              flex: 1,
+                              fontSize: 13,
+                              lineHeight: 20,
+                              fontWeight: "500",
+                              color: THEME.textPrimary,
+                            }}
+                          >
+                            {singleItem()?.title ?? ""}
+                          </Text>
+                        </View>
+                      </If>
+
+                      <If when={singleItem()?.kind === "assistant"}>
+                        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              flex: 1,
+                              fontSize: 12.5,
+                              lineHeight: 20,
+                              color: "#D4D4D8",
+                            }}
+                          >
+                            {singleItem()?.title ?? ""}
+                          </Text>
+                          <If when={isTtsReady()}>
+                            <Button
+                              onPress={() =>
+                                void speakTextIfReady(singleItem()?.title ?? "", true)
+                              }
+                              style={{
+                                paddingHorizontal: 6,
+                                paddingVertical: 5,
+                                borderRadius: THEME.radiusControl,
+                                borderCurve: "continuous",
+                                backgroundColor: "transparent",
+                                ...TRANSITION_FAST,
+                              }}
+                              hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                            >
+                              <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
+                            </Button>
+                          </If>
+                        </View>
+                      </If>
+
+                      <If when={singleItem()?.kind === "system"}>
+                        <View style={{ gap: 2 }}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 12,
+                              fontWeight: "500",
+                              color: singleItem()?.ok === false ? THEME.rose : THEME.amber,
+                            }}
+                          >
+                            {singleItem()?.title ?? ""}
+                          </Text>
+                          <If when={Boolean(singleItem()?.detail)}>
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 11,
+                                lineHeight: 16,
+                                color: THEME.textSecondary,
+                              }}
+                            >
+                              {singleItem()?.detail ?? ""}
+                            </Text>
+                          </If>
+                        </View>
                       </If>
                     </View>
                   </If>
@@ -840,7 +1184,7 @@ export function MainView(props: MainViewProps) {
           <VerticalDivider />
 
           <Button
-            onPress={() => setAgentMode(isGuide() ? "control" : "guide")}
+            onPress={cycleMode}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -854,16 +1198,26 @@ export function MainView(props: MainViewProps) {
             }}
             hoverStyle={{ backgroundColor: THEME.bgRowHover }}
           >
-            <StatusDot color={isGuide() ? THEME.dotGuide : THEME.dotActive} size={5} />
+            <StatusDot
+              color={
+                isRealtime()
+                  ? THEME.emerald
+                  : isGuide()
+                    ? THEME.dotGuide
+                    : THEME.dotActive
+              }
+              size={5}
+              pulse={isRealtime() && realtimeConnected()}
+            />
             <Text
               style={{
                 ...TEXT_BASE,
                 fontSize: 11.5,
                 fontWeight: "500",
-                color: THEME.textPrimary,
+                color: isRealtime() ? THEME.emerald : THEME.textPrimary,
               }}
             >
-              {isGuide() ? "引导" : "接管"}
+              {modeLabel(mode())}
             </Text>
           </Button>
         </View>

@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import activityIcon from "../../assets/icons/activity.svg";
 import downloadIcon from "../../assets/icons/download.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import keyIcon from "../../assets/icons/key.svg";
@@ -328,6 +329,79 @@ export function SettingsView(props: SettingsViewProps) {
             </If>
           </View>
 
+          {/* Realtime Model inline row (shown when provider supports WebSocket Realtime) */}
+          <If when={Boolean(active().preset.realtimeProtocol)}>
+            <View
+              style={{
+                paddingHorizontal: 16,
+                paddingVertical: 10,
+                gap: 8,
+                borderBottomWidth: 1,
+                borderColor: THEME.dividerSoft,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
+                  <SvgIcon src={activityIcon} size={12} color={THEME.emerald} />
+                  <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>
+                    实时模型
+                  </Text>
+                </View>
+                <Input
+                  value={active().creds.realtimeModel}
+                  onChange={({ value }) => updateActiveCredentials({ realtimeModel: value })}
+                  placeholder={active().preset.defaultRealtimeModel || "实时模型 ID"}
+                  style={{
+                    ...TEXT_BASE,
+                    flex: 1,
+                    fontSize: 12,
+                    color: THEME.textPrimary,
+                    placeholderColor: THEME.textFaint,
+                    caretColor: THEME.textPrimary,
+                    paddingVertical: 2,
+                    backgroundColor: "transparent",
+                  }}
+                />
+              </View>
+
+              <If when={(active().preset.realtimeModels?.length ?? 0) > 0}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingLeft: 102 }}>
+                  <Each of={active().preset.realtimeModels ?? []} key={(m) => m}>
+                    {(m) => {
+                      const selected = () => active().creds.realtimeModel === m();
+                      return (
+                        <Button
+                          onPress={() => updateActiveCredentials({ realtimeModel: m() })}
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 3,
+                            borderRadius: THEME.radiusControl,
+                            borderCurve: "continuous",
+                            backgroundColor: selected() ? THEME.bgPillActive : "transparent",
+                            ...TRANSITION_FAST,
+                          }}
+                          hoverStyle={{
+                            backgroundColor: selected() ? THEME.bgPillActive : THEME.bgRowHover,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 11,
+                              color: selected() ? THEME.textPrimary : THEME.textMuted,
+                            }}
+                          >
+                            {m()}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
+            </View>
+          </If>
+
           {/* Base URL inline row */}
           <View
             style={{
@@ -555,7 +629,7 @@ export function SettingsView(props: SettingsViewProps) {
             </If>
           </View>
 
-          {/* Paradee-zh (TTS) */}
+          {/* Qwen3-TTS 1.7B CustomVoice 8-bit (TTS — Highest Quality + 9 Preset Voices) */}
           <View
             style={{
               paddingHorizontal: 16,
@@ -584,7 +658,7 @@ export function SettingsView(props: SettingsViewProps) {
                       color: THEME.textPrimary,
                     }}
                   >
-                    Paradee-zh
+                    Qwen3-TTS 1.7B CustomVoice 8-bit
                   </Text>
                   <StatusDot
                     color={
@@ -602,12 +676,14 @@ export function SettingsView(props: SettingsViewProps) {
                 </View>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
                   {voiceStatus().tts.status === "downloading"
-                    ? `下载中 ${Math.round(voiceStatus().tts.progress * 100)}% · ${formatBytes(voiceStatus().tts.downloadedBytes)} / ${formatBytes(voiceStatus().tts.totalBytes)}`
+                    ? voiceStatus().tts.currentFile.startsWith("正在准备")
+                      ? voiceStatus().tts.currentFile
+                      : `下载中 ${Math.round(voiceStatus().tts.progress * 100)}% · ${formatBytes(voiceStatus().tts.downloadedBytes)} / ${formatBytes(voiceStatus().tts.totalBytes)}`
                     : voiceStatus().tts.status === "ready"
-                      ? `双语朗读已就绪 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
+                      ? `最高音质 24kHz 无损 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
                       : voiceStatus().tts.status === "error"
                         ? voiceStatus().tts.error || "下载失败，请重试"
-                        : `双语朗读（说）· 约 ${formatBytes(voiceStatus().tts.totalBytes)}，下载后可用`}
+                        : `双语朗读（说）· 最高音质 · 约 ${formatBytes(voiceStatus().tts.totalBytes)}`}
                 </Text>
               </View>
 
@@ -664,7 +740,10 @@ export function SettingsView(props: SettingsViewProps) {
                 <If when={voiceStatus().tts.status === "ready"}>
                   <Button
                     onPress={() =>
-                      void speakTextIfReady("你好，我是 Halo，中英混合对话 ready。", true)
+                      void speakTextIfReady(
+                        "你好，我是 Halo，中英混合最高音质 CustomVoice ready。",
+                        true,
+                      )
                     }
                     style={{
                       paddingHorizontal: 8,
@@ -709,9 +788,62 @@ export function SettingsView(props: SettingsViewProps) {
                 color={THEME.textPrimary}
               />
             </If>
+
+            {/* 9 Official CustomVoice Preset Speakers */}
+            <View style={{ gap: 6, paddingTop: 4 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+                  预设音色
+                </Text>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textSecondary }}>
+                  {voiceStatus().voices.find((v) => v.id === settings().ttsVoice)?.note ??
+                    "明亮女声 · 中文"}
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                <Each of={voiceStatus().voices} key={(v) => v.id}>
+                  {(v) => {
+                    const selected = () => settings().ttsVoice === v().id;
+                    return (
+                      <Button
+                        onPress={() => void saveSettings({ ...settings(), ttsVoice: v().id })}
+                        style={{
+                          paddingHorizontal: 7,
+                          paddingVertical: 3,
+                          borderRadius: THEME.radiusControl,
+                          borderCurve: "continuous",
+                          backgroundColor: selected() ? THEME.bgPillActive : "transparent",
+                          ...TRANSITION_FAST,
+                        }}
+                        hoverStyle={{
+                          backgroundColor: selected() ? THEME.bgPillActive : THEME.bgRowHover,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11,
+                            fontWeight: selected() ? "500" : "400",
+                            color: selected() ? THEME.textPrimary : THEME.textMuted,
+                          }}
+                        >
+                          {v().label}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
           </View>
 
-          {/* Auto-speak reply toggle (gated on Paradee-zh being downloaded) */}
+          {/* Auto-speak reply toggle (gated on Qwen3-TTS being downloaded) */}
           <View
             style={{
               flexDirection: "row",
@@ -766,7 +898,7 @@ export function SettingsView(props: SettingsViewProps) {
                 }}
               >
                 {!isTtsReady()
-                  ? "需先下载 Paradee-zh"
+                  ? "需先下载 Qwen3-TTS"
                   : settings().voiceAutoSpeak
                     ? "已开启"
                     : "已关闭"}

@@ -12,13 +12,34 @@ export interface TimelineItem {
   timestamp?: number;
 }
 
+/**
+ * A meaningful, reusable desktop action or visual preview step learned during an Agent run
+ * (mouse clicks/drags/scrolls, typing/hotkeys, app/URL navigation, and screen/UI previews).
+ * Stored in order so the user can inspect and one-click replay the learned workflow later
+ * (e.g., repeating a tax-filing or multi-form submission sequence).
+ */
+export interface RecordedStep {
+  id: string;
+  kind: "click" | "drag" | "scroll" | "type" | "hotkey" | "open" | "preview";
+  label: string;
+  tool: string;
+  args: Record<string, unknown>;
+  logicalX?: number;
+  logicalY?: number;
+  app?: string;
+  windowTitle?: string;
+  timestamp: number;
+}
+
 export interface AgentSession {
   id: string;
   title: string;
   mode: AgentMode;
   createdAt: number;
   updatedAt: number;
+  /** Comprehensive count of reusable mouse/input/navigation & preview steps (NOT internal LLM iterations). */
   stepCount: number;
+  recordedSteps: RecordedStep[];
   timeline: TimelineItem[];
   messages: ChatMessage[];
   memorySummary: string;
@@ -28,6 +49,7 @@ export interface AgentSession {
 const STORAGE_KEY = "halo.agents.v1";
 const MAX_SAVED_AGENTS = 60;
 const MAX_TIMELINE_PER_AGENT = 200;
+const MAX_RECORDED_STEPS_PER_AGENT = 120;
 const MAX_STORAGE_BYTES = 3_500_000;
 
 export const agents = signal<AgentSession[]>([]);
@@ -53,10 +75,10 @@ function prepareForDisk(list: AgentSession[]): AgentSession[] {
   const trimmed = list.slice(0, MAX_SAVED_AGENTS).map((a) => ({
     ...a,
     timeline: a.timeline.slice(-MAX_TIMELINE_PER_AGENT),
+    recordedSteps: a.recordedSteps.slice(-MAX_RECORDED_STEPS_PER_AGENT),
     messages: stripImagesForStorage(a.messages),
   }));
 
-  // Ensure total serialized JSON stays safely under Storage's 5 MB quota
   let candidate = trimmed;
   while (candidate.length > 1) {
     const raw = JSON.stringify(candidate);
@@ -90,18 +112,30 @@ export async function loadAgents(): Promise<void> {
       if (Array.isArray(parsed)) {
         const valid: AgentSession[] = parsed
           .filter((item): item is AgentSession => Boolean(item && typeof item.id === "string"))
-          .map((item) => ({
-            id: item.id,
-            title: typeof item.title === "string" ? item.title : "未命名 Agent",
-            mode: (item.mode === "guide" ? "guide" : "control") as AgentMode,
-            createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
-            updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
-            stepCount: typeof item.stepCount === "number" ? item.stepCount : 0,
-            timeline: Array.isArray(item.timeline) ? item.timeline : [],
-            messages: Array.isArray(item.messages) ? item.messages : [],
-            memorySummary: typeof item.memorySummary === "string" ? item.memorySummary : "",
-            compactedCount: typeof item.compactedCount === "number" ? item.compactedCount : 0,
-          }))
+          .map((item) => {
+            const steps: RecordedStep[] = Array.isArray(item.recordedSteps)
+              ? item.recordedSteps
+              : [];
+            return {
+              id: item.id,
+              title: typeof item.title === "string" ? item.title : "未命名 Agent",
+              mode: (
+                item.mode === "guide"
+                  ? "guide"
+                  : item.mode === "realtime"
+                    ? "realtime"
+                    : "control"
+              ) as AgentMode,
+              createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+              updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
+              recordedSteps: steps,
+              stepCount: steps.length,
+              timeline: Array.isArray(item.timeline) ? item.timeline : [],
+              messages: Array.isArray(item.messages) ? item.messages : [],
+              memorySummary: typeof item.memorySummary === "string" ? item.memorySummary : "",
+              compactedCount: typeof item.compactedCount === "number" ? item.compactedCount : 0,
+            };
+          })
           .sort((a, b) => b.updatedAt - a.updatedAt);
         agents.set(valid);
       }
@@ -122,6 +156,7 @@ export function createAgent(prompt: string, mode: AgentMode): AgentSession {
     createdAt: now,
     updatedAt: now,
     stepCount: 0,
+    recordedSteps: [],
     timeline: [],
     messages: [],
     memorySummary: "",
@@ -142,7 +177,11 @@ export function updateAgent(
   const next = agents()
     .map((s) => {
       if (s.id !== id) return s;
-      updated = updater(s);
+      const res = updater(s);
+      updated = {
+        ...res,
+        stepCount: res.recordedSteps.length,
+      };
       return updated;
     })
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -173,6 +212,27 @@ export function deleteAgent(id: string): void {
     activeAgentId.set(null);
   }
   void persistAgents(next);
+}
+
+/**
+ * Formats an Agent's learned mouse/input/preview steps into a structured reusable SOP prompt
+ * so Halo can replay the exact workflow (e.g. recurring tax filing / form submissions) cleanly.
+ */
+export function buildReplayPrompt(session: AgentSession): string {
+  const lines = session.recordedSteps.map((step, i) => {
+    const loc =
+      typeof step.logicalX === "number" && typeof step.logicalY === "number"
+        ? ` @(logical ${Math.round(step.logicalX)}, ${Math.round(step.logicalY)})`
+        : "";
+    const appCtx = step.app ? ` [${step.app}]` : "";
+    const argsStr = Object.keys(step.args).length > 0 ? ` args=${JSON.stringify(step.args)}` : "";
+    return `${i + 1}. [${step.kind}] ${step.label}${appCtx}${loc}${argsStr}`;
+  });
+
+  return [
+    `请复用我之前教你的操作流程「${session.title}」，按以下已记录的操作与预览步骤依次执行；如果页面坐标有轻微偏移请结合界面智能微调，关键表单确认无误后再提交：`,
+    ...lines,
+  ].join("\n");
 }
 
 export function formatRelativeTime(ts: number): string {

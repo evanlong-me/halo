@@ -71,6 +71,12 @@ export interface HumanTakeoverResult {
   cursorY: number;
 }
 
+export interface VoicePresetOption {
+  id: string;
+  label: string;
+  note: string;
+}
+
 export interface VoiceModelState {
   id: "asr" | "tts";
   name: string;
@@ -87,6 +93,7 @@ export interface VoiceStatusResult {
   tts: VoiceModelState;
   recording: boolean;
   speaking: boolean;
+  voices: VoicePresetOption[];
 }
 
 export interface TranscribeResult {
@@ -136,8 +143,10 @@ export const Native = {
   voiceRecordStart: () => callBridge<{ ok: boolean }>("voice_record_start"),
   voiceRecordCancel: () => callBridge<{ ok: boolean }>("voice_record_cancel"),
   voiceRecordStop: () => callBridge<TranscribeResult>("voice_record_stop"),
-  voiceSpeak: (text: string, speed = 1.05) =>
-    callBridge<{ ok: boolean }>("voice_speak", { text, speed }),
+  voiceSpeak: (text: string, voice?: string, instruct?: string) =>
+    callBridge<{ ok: boolean }>("voice_speak", { text, voice, instruct }),
+  voicePlayPcm: (base64Pcm: string, sampleRate = 24000) =>
+    callBridge<{ ok: boolean }>("voice_play_pcm", { base64Pcm, sampleRate }),
   voiceStopSpeak: () => callBridge<{ ok: boolean }>("voice_stop_speak"),
   checkHumanTakeover: (thresholdPx = 65) =>
     callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),

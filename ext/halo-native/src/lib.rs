@@ -237,7 +237,13 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "voice_speak" => {
             let args: voice::VoiceSpeakArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::speak(&args.text, args.speed.unwrap_or(1.05))?;
+            voice::speak(&args.text, args.voice.as_deref(), args.instruct.as_deref())?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_play_pcm" => {
+            let args: voice::PlayPcmArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            voice::play_pcm_base64(&args.base64_pcm, args.sample_rate.unwrap_or(24_000))?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stop_speak" => {
@@ -333,9 +339,10 @@ mod tests {
         let raw = dispatch("voice_status", "{}").unwrap();
         let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(val["asr"]["name"], "Qwen3-ASR 0.6B");
-        assert_eq!(val["tts"]["name"], "Paradee-zh");
+        assert_eq!(val["tts"]["name"], "Qwen3-TTS 1.7B CustomVoice 8-bit");
         assert_ne!(val["asr"]["status"], "downloading");
         assert_ne!(val["tts"]["status"], "downloading");
+        assert!(val["voices"].as_array().unwrap().len() >= 9);
     }
 
     #[test]

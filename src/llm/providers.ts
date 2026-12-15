@@ -1,8 +1,9 @@
 import { Storage, signal } from "nsh";
 
 export type ProtocolKind = "openai" | "anthropic" | "gemini";
+export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-realtime";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
-export type AgentMode = "control" | "guide";
+export type AgentMode = "control" | "guide" | "realtime";
 
 export interface ProviderPreset {
   id: string;
@@ -15,6 +16,10 @@ export interface ProviderPreset {
   models: string[];
   supportsVision: boolean;
   keyHint: string;
+  realtimeProtocol?: RealtimeProtocolKind;
+  defaultRealtimeModel?: string;
+  realtimeModels?: string[];
+  realtimeWsUrl?: string;
 }
 
 export const TEXT_ONLY_MODELS = new Set(["deepseek-v4-pro"]);
@@ -36,6 +41,10 @@ export const PROVIDERS: ProviderPreset[] = [
     models: ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"],
     supportsVision: true,
     keyHint: "sk-...",
+    realtimeProtocol: "openai-realtime",
+    defaultRealtimeModel: "gpt-realtime-2.1",
+    realtimeModels: ["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-live-1.1"],
+    realtimeWsUrl: "wss://api.openai.com/v1/realtime",
   },
   {
     id: "anthropic",
@@ -60,6 +69,11 @@ export const PROVIDERS: ProviderPreset[] = [
     models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"],
     supportsVision: true,
     keyHint: "AIza...",
+    realtimeProtocol: "gemini-live",
+    defaultRealtimeModel: "gemini-4-live",
+    realtimeModels: ["gemini-4-live", "gemini-3.8-live"],
+    realtimeWsUrl:
+      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
   },
   // 国内主流厂家（2026 最新原生多模态 / GUI Agent 型号）
   {
@@ -73,6 +87,10 @@ export const PROVIDERS: ProviderPreset[] = [
     models: ["qwen3.6-plus", "qwen3.7-max", "qwen3.7-flash", "qwen3-vl-max"],
     supportsVision: true,
     keyHint: "sk-...",
+    realtimeProtocol: "qwen-realtime",
+    defaultRealtimeModel: "qwen3.8-omni-flash-realtime",
+    realtimeModels: ["qwen3.8-omni-flash-realtime", "qwen3.5-omni-flash-realtime"],
+    realtimeWsUrl: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
   },
   {
     id: "deepseek",
@@ -150,12 +168,16 @@ export const PROVIDERS: ProviderPreset[] = [
     models: [],
     supportsVision: true,
     keyHint: "可选 / 本地模型留空或填 ollama",
+    realtimeProtocol: "openai-realtime",
+    defaultRealtimeModel: "gpt-realtime-2.1",
+    realtimeModels: [],
   },
 ];
 
 export interface ProviderCredentials {
   apiKey: string;
   model: string;
+  realtimeModel: string;
   baseUrl: string;
   visionEnabled: boolean;
 }
@@ -167,6 +189,7 @@ export interface HaloSettings {
   maxSteps: number;
   mouseTakeoverGuard: boolean;
   voiceAutoSpeak: boolean;
+  ttsVoice: string;
 }
 
 const STORAGE_KEY = "halo.settings.v1";
@@ -189,6 +212,7 @@ function buildDefaultSettings(): HaloSettings {
     providers[p.id] = {
       apiKey: "",
       model: p.defaultModel,
+      realtimeModel: p.defaultRealtimeModel ?? "",
       baseUrl: p.defaultBaseUrl,
       visionEnabled: p.supportsVision,
     };
@@ -200,6 +224,7 @@ function buildDefaultSettings(): HaloSettings {
     maxSteps: 20,
     mouseTakeoverGuard: true,
     voiceAutoSpeak: true,
+    ttsVoice: "Vivian",
   };
 }
 
@@ -240,7 +265,12 @@ export async function loadSettings(): Promise<void> {
             ? parsed.activeProviderId
             : defaults.activeProviderId,
         providers: mergedProviders,
-        mode: parsed.mode === "guide" ? "guide" : "control",
+        mode:
+          parsed.mode === "guide"
+            ? "guide"
+            : parsed.mode === "realtime"
+              ? "realtime"
+              : "control",
         maxSteps:
           typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
             ? parsed.maxSteps
@@ -253,6 +283,10 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.voiceAutoSpeak === "boolean"
             ? parsed.voiceAutoSpeak
             : defaults.voiceAutoSpeak,
+        ttsVoice:
+          typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
+            ? parsed.ttsVoice.trim()
+            : defaults.ttsVoice,
       });
     }
   } catch (err) {
@@ -277,6 +311,7 @@ export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCr
   const creds = s.providers[preset.id] ?? {
     apiKey: "",
     model: preset.defaultModel,
+    realtimeModel: preset.defaultRealtimeModel ?? "",
     baseUrl: preset.defaultBaseUrl,
     visionEnabled: preset.supportsVision,
   };
