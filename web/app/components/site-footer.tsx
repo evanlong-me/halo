@@ -27,7 +27,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden border-t border-white/[0.07] bg-[#05060a]/80 backdrop-blur-xl">
+    <footer className="relative overflow-hidden border-t border-white/[0.06] bg-[#05060a]/82 backdrop-blur-xl">
       <div className="mx-auto max-w-[1220px] px-4 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
@@ -50,7 +50,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 {dict.nav.joinWaitlist}
               </button>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
+                <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
                 {isEn ? "First 100 · 50% off" : "前 100 席 · 首次 50% 优惠"}
               </span>
             </div>
@@ -68,7 +68,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                     onClick={() => scrollToElement("hud-stage")}
                     className="transition-colors duration-150 hover:text-ink"
                   >
-                    {isEn ? "Interactive HUD" : "真实浮窗体验"}
+                    {isEn ? "Live preview" : "浮窗预览"}
                   </button>
                 </li>
                 <li>
@@ -103,19 +103,19 @@ export function SiteFooter({ locale }: { locale: Locale }) {
 
             <div>
               <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Architecture" : "技术规格"}
+                {isEn ? "Highlights" : "产品特性"}
               </p>
-              <ul className="mt-4 space-y-3 font-mono text-[13px] text-ink-muted">
-                <li>macOS 14+ Native</li>
-                <li>AppKit · hudWindow</li>
-                <li>120Hz halo-cursor</li>
-                <li>Local BYOK Only</li>
+              <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
+                <li>{isEn ? "Built for macOS 14+" : "专为 macOS 14+ 打造"}</li>
+                <li>{isEn ? "Control & Guide modes" : "接管与引导双模式"}</li>
+                <li>{isEn ? "Bring your own key" : "自带模型密钥直连"}</li>
+                <li>{isEn ? "Move mouse to pause" : "动鼠标随时停手"}</li>
               </ul>
             </div>
 
             <div>
               <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Connect" : "连接与索引"}
+                {isEn ? "Links" : "相关链接"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
                 <li>
@@ -126,14 +126,6 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                     className="transition-colors duration-150 hover:text-ink"
                   >
                     Evan Long
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="mailto:halo@evanlong.me"
-                    className="font-mono text-[13px] transition-colors duration-150 hover:text-ink"
-                  >
-                    halo@evanlong.me
                   </a>
                 </li>
                 <li>

@@ -21,6 +21,7 @@ import {
   TerminalIcon,
   TrashIcon,
 } from "./halo-logo";
+import { AmbientBackdrop } from "./ambient-backdrop";
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { HaloScrollArea } from "./scroll";
@@ -51,100 +52,88 @@ interface TrajectoryItem {
 
 const INITIAL_TRAJECTORIES: TrajectoryItem[] = [
   {
-    id: "release",
-    titleZh: "发布前签名检查与构建核对",
-    titleEn: "Release signing check and build verification",
-    stepCount: 18,
-    compactedCount: 6,
-    timeZh: "3 分钟前",
-    timeEn: "3m ago",
-    mode: "control",
-    stepsZh: [
-      { kind: "user", title: "检查 Halo.app 签名状态与核心权限，确认可打包发布" },
-      {
-        kind: "tool",
-        title: "run_shell · codesign --verify --deep .nsh/out/Halo.app",
-        detail: "签名有效 · Hardened Runtime 已启用，无沙盒阻塞项",
-        ok: true,
-      },
-      {
-        kind: "tool",
-        title: "check_permissions · 校验 5 项核心 TCC 权限",
-        detail: "辅助功能、屏幕录制、自动化、完整磁盘、剪贴板均已就绪",
-        ok: true,
-      },
-      {
-        kind: "assistant",
-        title: "Halo.app 签名与 5 项核心权限均已通过校验，可以直接开始公证与归档。",
-      },
-    ],
-    stepsEn: [
-      { kind: "user", title: "Verify Halo.app code signing and core permissions before release" },
-      {
-        kind: "tool",
-        title: "run_shell · codesign --verify --deep .nsh/out/Halo.app",
-        detail: "Valid signature · Hardened Runtime active, zero sandbox blockers",
-        ok: true,
-      },
-      {
-        kind: "tool",
-        title: "check_permissions · Inspect 5 core TCC grants",
-        detail: "Accessibility, Screen Recording, Automation, Full Disk, Clipboard ready",
-        ok: true,
-      },
-      {
-        kind: "assistant",
-        title: "Code signature and all 5 core macOS permissions passed. Ready to archive and ship.",
-      },
-    ],
-  },
-  {
     id: "screenshots",
     titleZh: "整理桌面上的截屏与临时文件",
     titleEn: "Organize desktop screenshots and temp files",
     stepCount: 6,
     compactedCount: 0,
-    timeZh: "14 分钟前",
-    timeEn: "14m ago",
+    timeZh: "3 分钟前",
+    timeEn: "3m ago",
     mode: "control",
     stepsZh: [
-      { kind: "user", title: "整理桌面上的截屏与临时文件" },
+      { kind: "user", title: "把桌面上的截屏按月份整理好，临时安装包放到一边" },
       {
         kind: "tool",
-        title: "capture_screen · 读取主屏幕窗口与桌面文件",
-        detail: "定位到 14 张截屏与 3 个未清理安装包",
+        title: "查看桌面窗口与文件列表",
+        detail: "找到 14 张截屏图片与 3 个未清理的安装包",
         ok: true,
       },
       {
         kind: "tool",
-        title: "run_shell · 归档至 ~/Desktop/Screenshots/2026-12",
-        detail: "安全移动 14 个文件，未覆盖任何同名文件",
+        title: "创建月份文件夹并安全归档",
+        detail: "已整理 14 张截屏至 Desktop/Screenshots/2026-12，未覆盖原有文件",
         ok: true,
       },
       {
         kind: "system",
-        title: "检测到物理鼠标移动，已自动交还控制权",
-        detail: "点击下方「继续」恢复后续步骤，或按 Esc 结束任务",
+        title: "检测到你移动了鼠标，已自动暂停",
+        detail: "点下方「继续」恢复后续步骤，或按 Esc 结束任务",
       },
     ],
     stepsEn: [
-      { kind: "user", title: "Organize desktop screenshots and temporary files" },
+      { kind: "user", title: "Sort desktop screenshots by month and group loose installers" },
       {
         kind: "tool",
-        title: "capture_screen · Read main display and Desktop folder",
-        detail: "Located 14 loose screenshots and 3 installer archives",
+        title: "Scan active desktop and files",
+        detail: "Found 14 loose screenshots and 3 installer files",
         ok: true,
       },
       {
         kind: "tool",
-        title: "run_shell · Move screenshots into ~/Desktop/Screenshots/2026-12",
-        detail: "Safely archived 14 files with zero overwrites",
+        title: "Create monthly folder and move safely",
+        detail: "Archived 14 screenshots into Desktop/Screenshots/2026-12 with zero overwrites",
         ok: true,
       },
       {
         kind: "system",
-        title: "Physical mouse movement detected, control yielded",
-        detail: "Press Resume below to continue or Esc to stop",
+        title: "Mouse movement detected, paused automatically",
+        detail: "Click Resume below to continue or press Esc to stop",
+      },
+    ],
+  },
+  {
+    id: "battery",
+    titleZh: "排查耗电应用与内存占用",
+    titleEn: "Check top battery and memory apps",
+    stepCount: 4,
+    compactedCount: 0,
+    timeZh: "18 分钟前",
+    timeEn: "18m ago",
+    mode: "control",
+    stepsZh: [
+      { kind: "user", title: "看看现在是哪些应用在后台最耗电" },
+      {
+        kind: "tool",
+        title: "检查当前活跃应用与后台能耗",
+        detail: "已完成实时能耗与内存压力采样",
+        ok: true,
+      },
+      {
+        kind: "assistant",
+        title: "目前占用最高的是浏览器视频标签页（32%）和云盘同步（14%），其余应用均正常。",
+      },
+    ],
+    stepsEn: [
+      { kind: "user", title: "Check which apps are draining the battery most right now" },
+      {
+        kind: "tool",
+        title: "Inspect active apps and energy impact",
+        detail: "Sampled live battery usage and memory pressure",
+        ok: true,
+      },
+      {
+        kind: "assistant",
+        title: "Top usage is coming from a browser video tab (32%) and cloud sync (14%). Everything else is quiet.",
       },
     ],
   },
@@ -155,21 +144,21 @@ const QUICK_PROMPTS = [
     id: "power",
     icon: "activity" as const,
     labelZh: "查看当前系统资源占用与最耗电应用",
-    labelEn: "Inspect system resource usage and top power apps",
+    labelEn: "Check system usage and top battery apps",
     hintZh: "系统",
     hintEn: "System",
     stepsZh: [
-      { kind: "tool" as const, title: "run_shell · top -l 1 -o cpu -n 5", detail: "采样 CPU 与能耗占比完成", ok: true },
+      { kind: "tool" as const, title: "查看当前运行应用与能耗排行", detail: "已汇总前 5 个高占用应用", ok: true },
       {
         kind: "assistant" as const,
-        title: "当前最耗电进程为 Xcode Indexer（38% CPU）与 Chrome Renderer（16% CPU），内存压力正常。",
+        title: "当前最耗电的是浏览器视频标签页（32%）与云盘后台同步（14%），内存占用平稳。",
       },
     ],
     stepsEn: [
-      { kind: "tool" as const, title: "run_shell · top -l 1 -o cpu -n 5", detail: "Sampled live CPU and energy impact", ok: true },
+      { kind: "tool" as const, title: "Check running apps and energy impact", detail: "Ranked top 5 active apps", ok: true },
       {
         kind: "assistant" as const,
-        title: "Top energy consumers right now are Xcode Indexer (38% CPU) and Chrome Renderer (16% CPU). Memory pressure is green.",
+        title: "Highest usage right now is a browser video tab (32%) and cloud sync (14%). Memory pressure looks healthy.",
       },
     ],
   },
@@ -177,21 +166,21 @@ const QUICK_PROMPTS = [
     id: "vision",
     icon: "eye" as const,
     labelZh: "总结我当前屏幕上打开的内容",
-    labelEn: "Summarize what is currently open on my screen",
-    hintZh: "视觉",
-    hintEn: "Vision",
+    labelEn: "Summarize what is open on my screen",
+    hintZh: "识屏",
+    hintEn: "Screen",
     stepsZh: [
-      { kind: "tool" as const, title: "capture_screen · 抓取当前显示器画面", detail: "已识别 2 个前端编辑器窗口与 1 个终端会话", ok: true },
+      { kind: "tool" as const, title: "理解当前屏幕画面与重点内容", detail: "已识别正在阅读的文档与邮件窗口", ok: true },
       {
         kind: "assistant" as const,
-        title: "你当前正在编辑 Halo 的 Next.js Waitlist 页面，终端显示 10 项测试全部通过。",
+        title: "你正在查看产品发布计划文档，待确认的 3 项事项已为你整理成清单。",
       },
     ],
     stepsEn: [
-      { kind: "tool" as const, title: "capture_screen · Capture active display", detail: "Detected 2 editor panes and 1 terminal session", ok: true },
+      { kind: "tool" as const, title: "Read active screen content", detail: "Identified open document and mail window", ok: true },
       {
         kind: "assistant" as const,
-        title: "You are editing Halo's waitlist frontend while the terminal shows 10/10 unit tests passing.",
+        title: "You are reviewing the launch plan document. I extracted the 3 open action items for you.",
       },
     ],
   },
@@ -199,26 +188,26 @@ const QUICK_PROMPTS = [
     id: "desktop",
     icon: "folder" as const,
     labelZh: "整理桌面上的截屏与临时文件",
-    labelEn: "Organize desktop screenshots and temporary files",
-    hintZh: "自动化",
-    hintEn: "Automation",
+    labelEn: "Organize desktop screenshots and temp files",
+    hintZh: "整理",
+    hintEn: "Files",
     stepsZh: [
-      { kind: "tool" as const, title: "run_shell · find ~/Desktop -maxdepth 1 -name '截屏*'", detail: "找到 14 张截屏文件，准备按月份归档", ok: true },
-      { kind: "assistant" as const, title: "已将 14 张截屏归档至 ~/Desktop/Screenshots/2026-12，桌面已清理完毕。" },
+      { kind: "tool" as const, title: "扫描桌面上的截屏与临时文件", detail: "找到 14 张截屏图片，准备按月份分类", ok: true },
+      { kind: "assistant" as const, title: "已将 14 张截屏整理到 Desktop/Screenshots/2026-12，桌面现在清爽多了。" },
     ],
     stepsEn: [
-      { kind: "tool" as const, title: "run_shell · find ~/Desktop -maxdepth 1 -name 'Screenshot*'", detail: "Found 14 screenshots ready to sort by month", ok: true },
-      { kind: "assistant" as const, title: "Archived 14 screenshots into ~/Desktop/Screenshots/2026-12. Your Desktop is clear." },
+      { kind: "tool" as const, title: "Scan desktop screenshots and temp files", detail: "Found 14 screenshots ready to sort by month", ok: true },
+      { kind: "assistant" as const, title: "Sorted 14 screenshots into Desktop/Screenshots/2026-12. Your Desktop is tidy now." },
     ],
   },
 ];
 
 const CORE_PERMISSIONS = [
-  { id: "ax", zh: "辅助功能", en: "Accessibility", detailZh: "读取 UI 树与模拟精准点击", detailEn: "Read UI tree and drive pointer input" },
-  { id: "screen", zh: "屏幕录制", en: "Screen Recording", detailZh: "多模态视觉理解与标注定位", detailEn: "Visual screen understanding & overlay" },
-  { id: "auto", zh: "自动化 · AppleEvents", en: "Automation · AppleEvents", detailZh: "控制 Finder、Safari 等原生应用", detailEn: "Automate native macOS applications" },
-  { id: "disk", zh: "文件与目录", en: "Files & Folders", detailZh: "整理桌面、文稿与下载目录", detailEn: "Organize Desktop, Documents, Downloads" },
-  { id: "clip", zh: "剪贴板与快捷键", en: "Clipboard & Hotkeys", detailZh: "全局 Ctrl+Space 唤起与粘贴", detailEn: "Global Ctrl+Space summon & clipboard" },
+  { id: "ax", zh: "辅助功能", en: "Accessibility", detailZh: "识别界面按钮并完成流畅点击", detailEn: "Locate controls and interact smoothly" },
+  { id: "screen", zh: "屏幕录制", en: "Screen Recording", detailZh: "看懂当前画面并显示引导光环", detailEn: "See screen context and show visual guides" },
+  { id: "auto", zh: "应用自动化", en: "App Automation", detailZh: "配合访达、浏览器等日常应用", detailEn: "Work with Finder, browsers, and everyday apps" },
+  { id: "disk", zh: "文件与目录", en: "Files & Folders", detailZh: "整理桌面、文稿与下载文件夹", detailEn: "Organize Desktop, Documents, Downloads" },
+  { id: "clip", zh: "快捷键与剪贴板", en: "Hotkeys & Clipboard", detailZh: "随时呼出浮窗与快捷粘贴内容", detailEn: "Summon anywhere and paste results" },
 ];
 
 export function HeroCommandStage() {
@@ -230,7 +219,7 @@ export function HeroCommandStage() {
   const [showGuideOverlay, setShowGuideOverlay] = useState(false);
   const [promptInput, setPromptInput] = useState("");
   const [trajectories, setTrajectories] = useState<TrajectoryItem[]>(INITIAL_TRAJECTORIES);
-  const [activeTrajectoryId, setActiveTrajectoryId] = useState<string>("release");
+  const [activeTrajectoryId, setActiveTrajectoryId] = useState<string>("screenshots");
   const [runState, setRunState] = useState<"idle" | "running" | "paused">("idle");
   const [visibleSteps, setVisibleSteps] = useState<number>(4);
 
@@ -336,12 +325,12 @@ export function HeroCommandStage() {
           kind: "tool",
           title:
             mode === "guide"
-              ? "overlay_highlight · 绘制全屏穿透标注"
-              : "capture_screen · 分析当前桌面与窗口树",
+              ? "在屏幕上定位目标按钮并显示引导光环"
+              : "理解当前屏幕画面并规划执行步骤",
           detail:
             mode === "guide"
-              ? "已定位目标控件并高亮引导，未模拟键鼠输入"
-              : "已通过原生 AppKit + Accessibility 树解析界面结构",
+              ? "已用柔和光环标出点击位置，不会接管你的鼠标"
+              : "已识别当前窗口与按钮位置，准备按步骤完成",
           ok: true,
         },
         {
@@ -349,7 +338,7 @@ export function HeroCommandStage() {
           title:
             mode === "guide"
               ? "已在屏幕上标出操作步骤，直接点击高亮区域即可继续。"
-              : "已规划好执行路径。加入上方候补名单，即可在你的 Mac 上实际运行。",
+              : "已为你规划好操作步骤。加入上方候补名单，即可在你的 Mac 上直接运行。",
         },
       ],
       stepsEn: [
@@ -358,12 +347,12 @@ export function HeroCommandStage() {
           kind: "tool",
           title:
             mode === "guide"
-              ? "overlay_highlight · Draw click-through guide ring"
-              : "capture_screen · Inspect active screen and AX tree",
+              ? "Highlight target control on screen"
+              : "Understand active screen and plan steps",
           detail:
             mode === "guide"
-              ? "Target control highlighted with zero synthetic clicks"
-              : "Resolved native macOS window hierarchy via AppKit",
+              ? "Soft guide ring is active without touching your cursor"
+              : "Identified active windows and controls to complete the task",
           ok: true,
         },
         {
@@ -371,7 +360,7 @@ export function HeroCommandStage() {
           title:
             mode === "guide"
               ? "Step callout is live on screen. Click straight through to continue."
-              : "Execution plan ready. Join the waitlist above to run Halo natively on your Mac.",
+              : "Steps are ready. Join the waitlist above to run Halo on your Mac.",
         },
       ],
     };
@@ -426,10 +415,10 @@ export function HeroCommandStage() {
 
   const tabItems = [
     { id: "home", label: isEn ? "Launcher" : "悬浮主页" },
-    { id: "trajectory", label: isEn ? "Trajectories" : "Agent 轨迹" },
-    { id: "overlay", label: isEn ? "Visual overlay" : "视觉标注层" },
-    { id: "permissions", label: isEn ? "Permissions" : "权限中心" },
-    { id: "settings", label: isEn ? "BYOK Settings" : "BYOK 设置" },
+    { id: "trajectory", label: isEn ? "History" : "任务记录" },
+    { id: "overlay", label: isEn ? "Visual guide" : "引导标注" },
+    { id: "permissions", label: isEn ? "Permissions" : "权限状态" },
+    { id: "settings", label: isEn ? "Models" : "模型设置" },
   ] as const;
 
   return (
@@ -438,21 +427,21 @@ export function HeroCommandStage() {
       data-halo-waypoint="hud"
       className="relative mx-auto w-full scroll-mt-24"
     >
-      {/* Full-Width macOS Pro Display Stage backed by bespoke titanium/sapphire wallpaper */}
-      <div className="relative overflow-hidden rounded-[26px] border border-white/[0.11] shadow-[0_40px_110px_-24px_rgba(0,0,0,0.85)]">
-        <img
+      {/* Full-Width macOS Pro Display Stage with living wallpaper */}
+      <div className="relative overflow-hidden rounded-[26px] shadow-[0_40px_110px_-24px_rgba(0,0,0,0.85),0_0_0_0.5px_rgba(255,255,255,0.08)]">
+        <AmbientBackdrop
           src="/visuals/macos-desktop-wallpaper.webp"
-          alt=""
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center select-none"
+          opacityClass="opacity-95"
+          driftVariant="b"
+          parallax={14}
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[#06080f]/35"
+          className="pointer-events-none absolute inset-0 bg-[#06080f]/34"
         />
 
-        {/* Authentic Translucent macOS Menu Bar */}
-        <div className="relative z-10 flex h-9 items-center justify-between border-b border-white/[0.08] bg-black/42 px-4 font-sans text-[12px] text-white/85 backdrop-blur-xl">
+        {/* Translucent macOS Menu Bar */}
+        <div className="relative z-10 flex h-9 items-center justify-between border-b border-white/[0.06] bg-black/38 px-4 font-sans text-[12px] text-white/85 backdrop-blur-xl">
           <div className="flex items-center gap-4">
             <span className="font-semibold text-white">Finder</span>
             <span className="hidden text-white/65 sm:inline">{isEn ? "File" : "文件"}</span>
@@ -465,71 +454,81 @@ export function HeroCommandStage() {
               <HaloPointerMark className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">⌃Space</span>
             </span>
-            <span className="h-2.5 w-px bg-white/20" />
-            <span className="text-white/70 tabular-nums">macOS 15</span>
+            <span className="h-2.5 w-px bg-white/15" />
+            <span className="text-white/70 tabular-nums">macOS</span>
           </div>
         </div>
 
         {/* Desktop Workspace Canvas: flanking translucent macOS windows + centered real Halo hudWindow */}
         <div className="relative z-10 px-3 py-8 sm:px-8 sm:py-12 lg:py-16">
-          {/* Left Background macOS Terminal Window (frosted glass over real wallpaper!) */}
+          {/* Left Background macOS Finder Window (everyday desktop organization scenario) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-14 left-6 hidden w-[270px] rounded-2xl border border-white/[0.12] bg-[#0b0d14]/65 p-4 font-mono text-[11px] text-white/55 shadow-2xl backdrop-blur-xl lg:block"
+            className="halo-glass-soft pointer-events-none absolute top-14 left-6 hidden w-[264px] rounded-2xl p-4 text-[12px] text-white/60 lg:block"
           >
             <div className="mb-3 flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-white/20" />
-              <span className="h-2.5 w-2.5 rounded-full bg-white/20" />
-              <span className="h-2.5 w-2.5 rounded-full bg-white/20" />
-              <span className="ml-2 text-[10.5px] text-white/45">zsh — halo</span>
+              <span className="h-2.5 w-2.5 rounded-full bg-white/18" />
+              <span className="h-2.5 w-2.5 rounded-full bg-white/18" />
+              <span className="h-2.5 w-2.5 rounded-full bg-white/18" />
+              <span className="ml-2 text-[11px] text-white/45">
+                {isEn ? "Desktop" : "桌面"}
+              </span>
             </div>
-            <p className="text-white/70">$ nsh check</p>
-            <p className="mt-1 text-emerald/80">✓ rustc + tsc ok (1.4s)</p>
-            <p className="mt-2 text-white/70">$ codesign --verify Halo.app</p>
-            <p className="mt-1 text-white/45">valid on disk · hardened</p>
-            <p className="mt-2 text-white/70">$ ps -o %cpu,comm | head -3</p>
-            <p className="mt-1 text-white/45">38.1 Xcode Indexer</p>
-            <p className="text-white/45">16.4 Chrome Renderer</p>
+            <div className="space-y-2 text-[11.5px]">
+              <p className="flex items-center justify-between text-white/82">
+                <span className="truncate">Screenshots / 2026-12</span>
+                <span className="font-mono text-[10.5px] text-white/45">14</span>
+              </p>
+              <p className="truncate text-white/55">
+                {isEn ? "Q4 Launch Plan.pdf" : "产品发布计划.pdf"}
+              </p>
+              <p className="truncate text-white/55">
+                {isEn ? "Weekly Notes.md" : "本周会议纪要.md"}
+              </p>
+              <p className="mt-2.5 border-t border-white/[0.06] pt-2 text-[11px] text-white/45">
+                {isEn ? "Sorted automatically by Halo" : "已由 Halo 自动分类归档"}
+              </p>
+            </div>
           </div>
 
           {/* Right Background macOS System Settings Window */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute right-6 bottom-20 hidden w-[260px] rounded-2xl border border-white/[0.12] bg-[#0b0d14]/65 p-4 font-mono text-[11px] text-white/60 shadow-2xl backdrop-blur-xl lg:block"
+            className="halo-glass-soft pointer-events-none absolute right-6 bottom-20 hidden w-[256px] rounded-2xl p-4 text-[12px] text-white/65 lg:block"
           >
-            <div className="mb-3 flex items-center justify-between text-[10.5px] text-white/55">
+            <div className="mb-3 flex items-center justify-between text-[11px] text-white/50">
               <span>{isEn ? "Privacy & Security" : "隐私与安全性"}</span>
-              <span>TCC</span>
+              <span>{isEn ? "Ready" : "已就绪"}</span>
             </div>
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Accessibility" : "辅助功能"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-emerald/75" />
+                <span className="h-3.5 w-6 rounded-full bg-white/75" />
               </div>
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Screen Recording" : "屏幕录制"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-emerald/75" />
+                <span className="h-3.5 w-6 rounded-full bg-white/75" />
               </div>
               <div className="flex items-center justify-between">
-                <span>{isEn ? "Automation" : "自动化"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-emerald/75" />
+                <span>{isEn ? "Automation" : "应用自动化"}</span>
+                <span className="h-3.5 w-6 rounded-full bg-white/75" />
               </div>
             </div>
           </div>
 
-          {/* Authentic Guide Mode Click-Through Floating Ring Overlay (from App.tsx) */}
+          {/* Guide Mode Click-Through Floating Ring Overlay */}
           {showGuideOverlay ? (
-            <div className="halo-view-enter pointer-events-none absolute top-10 right-6 z-20 hidden sm:block lg:right-10">
+            <div className="halo-view-enter pointer-events-none absolute top-28 right-6 z-20 hidden sm:block lg:right-8">
               <div className="relative">
-                <div className="mb-1.5 inline-block rounded-[7px] bg-[#0F0F12]/92 px-2.5 py-1 font-mono text-[11px] font-medium text-[#F5F5F7] shadow-lg">
+                <div className="mb-1.5 inline-block rounded-[7px] bg-[#0F0F12]/90 px-2.5 py-1 text-[11.5px] font-medium text-[#F5F5F7] shadow-lg">
                   {isEn ? "Step 1 · Click Switch" : "第 1 步 · 点击此处开关"}
                 </div>
                 <div className="halo-overlay-ring flex h-12 w-44 items-center justify-between rounded-[10px] border-[1.5px] border-white bg-white/[0.08] px-3 backdrop-blur-xs">
-                  <span className="font-mono text-[11.5px] text-white/95">
+                  <span className="text-[12px] text-white/95">
                     {isEn ? "Screen Recording" : "屏幕录制权限"}
                   </span>
-                  <span className="flex h-5 w-9 items-center justify-end rounded-full bg-emerald p-0.5">
-                    <span className="h-4 w-4 rounded-full bg-white" />
+                  <span className="flex h-5 w-9 items-center justify-end rounded-full bg-white/85 p-0.5">
+                    <span className="h-4 w-4 rounded-full bg-[#09090b]" />
                   </span>
                 </div>
               </div>
@@ -577,8 +576,8 @@ export function HeroCommandStage() {
                         ? "Continue conversation, Enter to send…"
                         : "继续对话，回车发送…"
                       : isEn
-                        ? "Type a command to launch a new Agent…"
-                        : "输入指令，启动新 Agent…"
+                        ? "Tell Halo what you'd like done…"
+                        : "输入想让 Halo 帮你做的事…"
                   }
                   aria-label={isEn ? "Halo command input preview" : "Halo 指令输入演示"}
                   className="min-w-0 flex-1 bg-transparent py-0.5 text-[13.5px] text-[#F5F5F7] placeholder:text-[#71717A] outline-none"
@@ -621,17 +620,17 @@ export function HeroCommandStage() {
               <HaloScrollArea axis="y" className="min-h-0 flex-1">
                 {view === "home" ? (
                   <div key="home" className="halo-view-enter pb-2.5">
-                    {/* Agent Trajectories */}
+                    {/* Recent Tasks */}
                     {trajectories.length > 0 ? (
                       <div className="border-b border-white/[0.05] pb-2">
                         <div className="flex items-center justify-between px-4 pt-3 pb-1.5 text-[11px]">
                           <span className="font-medium text-[#71717A]">
-                            {isEn ? "Agent Trajectories" : "Agent 轨迹"}
+                            {isEn ? "Recent tasks" : "最近任务"}
                           </span>
                           <span className="text-[10.5px] text-[#4B4B55] tabular-nums">
                             {isEn
-                              ? `${trajectories.length} sessions`
-                              : `${trajectories.length} 个会话`}
+                              ? `${trajectories.length} saved`
+                              : `${trajectories.length} 条记录`}
                           </span>
                         </div>
                         <div className="space-y-0.5 px-2">
@@ -675,7 +674,7 @@ export function HeroCommandStage() {
                     {/* Quick Prompts (exact 3 prompts from MainView.tsx) */}
                     <div className="flex items-center justify-between px-4 pt-3 pb-1.5 text-[11px]">
                       <span className="font-medium text-[#71717A]">
-                        {isEn ? "Minimalist Mac Desktop Agent" : "极简 Mac 桌面操控助手"}
+                        {isEn ? "Quick actions" : "常用快捷指令"}
                       </span>
                       <span className="text-[10.5px] text-[#4B4B55]">Ctrl+Space · Esc</span>
                     </div>
@@ -843,11 +842,11 @@ export function HeroCommandStage() {
                     <span className="truncate text-[11.5px] text-[#A1A1AA]">
                       {runState === "paused"
                         ? isEn
-                          ? "Paused by cursor guard"
-                          : "已暂停 · 鼠标接管保护已触发"
+                          ? "Paused · You moved the mouse"
+                          : "已暂停 · 检测到你移动了鼠标"
                         : isEn
-                          ? "Executing native macOS tool…"
-                          : "正在调用原生 macOS 工具…"}
+                          ? "Working on your request…"
+                          : "正在为你处理中…"}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1073,7 +1072,7 @@ export function HeroCommandStage() {
                   </button>
                   <span className="text-[11.5px] text-[#4B4B55]">/</span>
                   <span className="text-[12.5px] font-semibold text-[#F5F5F7]">
-                    {isEn ? "Models & BYOK" : "模型与 BYOK 设置"}
+                    {isEn ? "Model settings" : "模型设置"}
                   </span>
                 </div>
                 <span className="pr-1.5 text-[10.5px] text-[#71717A]">
@@ -1217,7 +1216,7 @@ export function HeroCommandStage() {
                     </span>
                     <span className="inline-flex items-center gap-1.5 pr-1 text-[#F5F5F7]">
                       <span className="h-[5px] w-[5px] rounded-full bg-[#34D399]" />
-                      {isEn ? "Unlimited · Auto-compact" : "无限步数 · 自动滚动压缩"}
+                      {isEn ? "Auto-resume long tasks" : "长任务自动续接"}
                     </span>
                   </div>
                 </div>
@@ -1262,8 +1261,8 @@ export function HeroCommandStage() {
                   setShowGuideOverlay(true);
                   dispatchHaloCursorCue({
                     label: isEn
-                      ? "overlay_highlight · Guide ring active"
-                      : "overlay_highlight · 穿透标注层已激活",
+                      ? "Visual guide · Click straight through"
+                      : "引导标注 · 直接点击下方按钮",
                     click: true,
                   });
                 } else if (id === "home") {
@@ -1275,11 +1274,11 @@ export function HeroCommandStage() {
                   });
                 } else if (id === "trajectory") {
                   setShowGuideOverlay(false);
-                  openTrajectory(trajectories[0]?.id ?? "release", true);
+                  openTrajectory(trajectories[0]?.id ?? "screenshots", true);
                   dispatchHaloCursorCue({
                     label: isEn
-                      ? "load_trajectory · 18 steps"
-                      : "load_trajectory · 恢复 18 步轨迹",
+                      ? "Resume previous task anytime"
+                      : "随时回看并续跑历史任务",
                     click: true,
                   });
                 } else {
@@ -1289,19 +1288,19 @@ export function HeroCommandStage() {
                     label:
                       id === "permissions"
                         ? isEn
-                          ? "check_permissions · 5/5 ready"
-                          : "check_permissions · 核心权限 5/5"
+                          ? "macOS permissions · 5/5 ready"
+                          : "系统授权状态 · 5/5 已就绪"
                         : isEn
-                          ? "byok_settings · Local storage"
-                          : "byok_settings · 本地模型设置",
+                          ? "Model settings · Stored locally"
+                          : "模型设置 · 密钥仅存本机",
                     click: true,
                   });
                 }
               }}
-              ariaLabel={isEn ? "Inspect Halo screens" : "切换体验 Halo 真实界面"}
+              ariaLabel={isEn ? "Inspect Halo screens" : "切换体验 Halo 界面"}
               variant="glass"
               size="sm"
-              className="flex-wrap justify-center border border-white/[0.12] bg-[#090b12]/72 shadow-xl backdrop-blur-2xl"
+              className="halo-glass-soft flex-wrap justify-center"
             />
           </div>
         </div>

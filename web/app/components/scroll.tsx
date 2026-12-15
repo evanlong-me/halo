@@ -46,10 +46,10 @@ const THUMB_X =
 
 const CHAPTERS = [
   { id: "top", zh: "首页", en: "Top", p: 0 },
-  { id: "hud-stage", zh: "浮窗", en: "HUD", p: 0.2 },
+  { id: "hud-stage", zh: "预览", en: "Preview", p: 0.2 },
   { id: "modes", zh: "双模式", en: "Modes", p: 0.44 },
-  { id: "architecture", zh: "原生", en: "Native", p: 0.66 },
-  { id: "models", zh: "模型", en: "BYOK", p: 0.85 },
+  { id: "architecture", zh: "体验", en: "Feel", p: 0.66 },
+  { id: "models", zh: "模型", en: "Models", p: 0.85 },
 ] as const;
 
 export function HaloScrollArea({

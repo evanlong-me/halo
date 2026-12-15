@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { AmbientBackdrop } from "./ambient-backdrop";
 import { EyeIcon, HaloPointerMark, ShieldIcon, TerminalIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
@@ -22,34 +23,34 @@ const SANDBOX_TARGETS: readonly SandboxTarget[] = [
     id: "archive",
     xPct: 24,
     yPct: 36,
-    labelZh: "归档截屏",
-    labelEn: "Archive screenshots",
-    whisperZh: "click · 整理 14 张桌面临时截屏",
-    whisperEn: "click · Archive 14 desktop screenshots",
-    guideStepZh: "第 1 步 · 点击归档桌面截屏",
-    guideStepEn: "Step 1 · Click Archive screenshots",
+    labelZh: "整理桌面截屏",
+    labelEn: "Sort screenshots",
+    whisperZh: "正在归档 14 张桌面截屏",
+    whisperEn: "Sorting 14 desktop screenshots",
+    guideStepZh: "第 1 步 · 点击整理桌面截屏",
+    guideStepEn: "Step 1 · Click Sort screenshots",
   },
   {
     id: "permissions",
     xPct: 72,
     yPct: 34,
-    labelZh: "屏幕录制",
+    labelZh: "开启屏幕权限",
     labelEn: "Screen Recording",
-    whisperZh: "ax_click · 核验系统隐私权限开关",
-    whisperEn: "ax_click · Verify privacy toggle",
+    whisperZh: "正在定位系统隐私开关",
+    whisperEn: "Locating privacy switch",
     guideStepZh: "第 2 步 · 开启屏幕录制权限",
     guideStepEn: "Step 2 · Enable Screen Recording",
   },
   {
-    id: "release",
+    id: "summary",
     xPct: 52,
     yPct: 72,
-    labelZh: "打包 Halo.app",
-    labelEn: "Package Halo.app",
-    whisperZh: "run_shell · nsh package --target macos",
-    whisperEn: "run_shell · nsh package --target macos",
-    guideStepZh: "第 3 步 · 触发本地签包构建",
-    guideStepEn: "Step 3 · Run native macOS build",
+    labelZh: "总结当前文档",
+    labelEn: "Summarize document",
+    whisperZh: "正在提炼当前窗口要点",
+    whisperEn: "Summarizing active window",
+    guideStepZh: "第 3 步 · 一键生成要点总结",
+    guideStepEn: "Step 3 · Generate quick summary",
   },
 ];
 
@@ -97,7 +98,7 @@ export function ModesStage() {
   const goalRef = useRef({
     x: 140,
     y: 110,
-    label: isEn ? "click · Archive 14 desktop screenshots" : "click · 整理 14 张桌面临时截屏",
+    label: isEn ? "Sorting 14 desktop screenshots" : "正在归档 14 张桌面截屏",
     clickAt: 0,
   });
 
@@ -289,9 +290,7 @@ export function ModesStage() {
     goalRef.current = {
       x,
       y,
-      label: isEn
-        ? `click (${Math.round(x)}, ${Math.round(y)})`
-        : `click (${Math.round(x)}, ${Math.round(y)})`,
+      label: isEn ? "Smooth click here" : "已平滑移动并点击",
       clickAt: performance.now() / 1000,
     };
   };
@@ -353,9 +352,9 @@ export function ModesStage() {
             </ul>
           </div>
 
-          <div className="mt-10 flex items-center gap-2.5 border-t border-white/[0.06] pt-5 font-mono text-[14px] text-ink-muted">
+          <div className="mt-10 flex items-center gap-2.5 border-t border-white/[0.06] pt-5 text-[14px] text-ink-muted">
             {isControl ? (
-              <ShieldIcon className="h-3.5 w-3.5 text-emerald" />
+              <ShieldIcon className="h-3.5 w-3.5 text-ink/80" />
             ) : (
               <EyeIcon className="h-3.5 w-3.5 text-ink-secondary" />
             )}
@@ -363,15 +362,15 @@ export function ModesStage() {
               {isControl
                 ? dict.modesSection.guardCaption
                 : isEn
-                  ? "Overlay pointerEvents: none · 0 synthetic clicks"
-                  : "全屏点击穿透 · 零模拟键鼠事件"}
+                  ? "Click straight through guides · Zero simulated input"
+                  : "提示框不挡点击 · 零模拟鼠标操作"}
             </span>
           </div>
         </div>
 
         {/* Interactive Live Virtual Cursor / Visual Guide Stage */}
         <div className="flex flex-col justify-between lg:col-span-7 lg:pl-10">
-          <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] pb-4 font-mono text-[13px] text-ink-muted">
+          <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] pb-4 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isControl ? (
                 <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
@@ -381,33 +380,33 @@ export function ModesStage() {
               <span className="truncate">
                 {isControl
                   ? isEn
-                    ? "halo-cursor · Click below for 120fps spring cursor"
-                    : "halo-cursor · 点击下方体验 120fps 弹簧鼠标"
+                    ? "Click anywhere below to test the smooth pointer"
+                    : "点击下方任意区域，体验丝滑跟随与点击反馈"
                   : isEn
-                    ? "overlay · Click targets for click-through ring"
-                    : "overlay · 点击下方体验全屏穿透高亮环"}
+                    ? "Click any button below to preview step highlights"
+                    : "点击下方按钮，体验不遮挡操作的屏幕高亮指引"}
               </span>
             </span>
             <span className="hidden shrink-0 whitespace-nowrap text-ink-secondary sm:inline">
-              {isControl ? "ω = 16.5 · ±6.5°" : "aboveDock"}
+              {isEn ? "Interactive" : "可点击互动"}
             </span>
           </div>
 
           <div
             ref={stageRef}
             onClick={handleStageClick}
-            className="relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl border border-white/[0.1] select-none"
+            className="relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_0_0_0.5px_rgba(255,255,255,0.08)] select-none"
           >
-            {/* Subtle dark macOS wallpaper atmosphere inside the 120fps cursor sandbox */}
-            <img
+            <AmbientBackdrop
               src="/visuals/macos-desktop-wallpaper.webp"
-              alt=""
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 h-full w-full scale-105 object-cover opacity-50 blur-[6px] select-none"
+              blurClass="blur-[6px]"
+              opacityClass="opacity-55"
+              driftVariant="a"
+              parallax={10}
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[#070910]/62"
+              className="pointer-events-none absolute inset-0 bg-[#070910]/60"
             />
 
             {/* Interactive target controls inside the mini macOS surface */}
@@ -469,11 +468,11 @@ export function ModesStage() {
               <span>
                 {isControl
                   ? isEn
-                    ? "Isolated Mach-O daemon · Invisible to Dock & Cmd+Tab"
-                    : "独立 Mach-O 光标进程 · 不占 Dock 与 Cmd+Tab"
+                    ? "Smooth cursor glide · Move your mouse anytime to pause"
+                    : "流畅跟随与点击反馈 · 动一下鼠标随时暂停"
                   : isEn
-                    ? "Zero synthetic input · Click straight through to apps"
-                    : "零模拟输入 · 点击直接穿透下方真实窗口"}
+                    ? "Guides float cleanly above apps · Never blocks your clicks"
+                    : "柔和光环轻浮在界面上方 · 点击直接作用到原窗口"}
               </span>
             </span>
             <span className="font-mono">Esc</span>

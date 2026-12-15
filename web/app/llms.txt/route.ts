@@ -10,52 +10,50 @@ export async function GET(request: Request): Promise<NextResponse> {
   const locale: Locale = hasLocale(langParam) ? langParam : "en";
   const isEn = locale === "en";
 
-  const providerLines = HALO_PROVIDERS.map(
-    (p) => `- **${p.name}** (${p.protocol}): default \`${p.defaultModel}\` -> \`${p.endpointHost}\``,
-  ).join("\n");
+  const providerLines = HALO_PROVIDERS.map((p) => `- **${p.name}** (${p.defaultModel})`).join("\n");
 
   const body = isEn
-    ? `# Halo · Native macOS Desktop Control & Visual Guide Agent
+    ? `# Halo · Native Mac Desktop Assistant
 
-> A native AppKit floating command bar and click-through visual overlay for macOS. Built with Native Shell (TSX + Rust) directly on AppKit and CoreGraphics, with BYOK multi-model support.
+> Sees your screen, acts for you, or simply points the way. A lightweight native macOS floating assistant that works with your own model API keys. First 100 seed users receive 50% off their first purchase at launch.
 
 Built by [Evan Long](https://evanlong.me/en).
 
 ## Core Pages
 
-- [Halo Waitlist (English)](${SITE_URL}/en): Seed user waitlist, interactive command bar preview, dual-mode architecture, and BYOK model matrix
+- [Halo Waitlist (English)](${SITE_URL}/en): Seed user waitlist and interactive product preview
 - [Halo Waitlist (Chinese)](${SITE_URL}/zh): 中文版 Halo 种子用户候补与交互演示
 - [Sitemap](${SITE_URL}/sitemap.xml): Bilingual XML sitemap
 
-## Key Capabilities
+## Everyday Use Cases
 
-- **Dual Mode**: Control Mode (vision + Accessibility UI tree + mouse/keyboard + AppleScript + zsh with instant mouse-takeover guard and Esc emergency stop) and Guide Mode (read-only screen observation with full-screen click-through visual annotations).
-- **Native macOS Craft**: Borderless hudWindow vibrancy, continuous corners, menu bar accessory mode, Ctrl+Space / Option+Space global summon, and built-in macOS TCC Permissions Center.
-- **Persistent Agent Trajectories**: Multi-session local task history with automatic memory compaction.
+- **Control Mode**: Clean up desktop screenshots, inspect power-hungry apps, and handle repetitive cross-app workflows while pausing immediately whenever you move your mouse or press Esc.
+- **Guide Mode**: Highlight buttons and settings directly on screen without touching your mouse or blocking your clicks.
+- **Native Mac Feel**: Lives in the menu bar, wakes instantly with a shortcut, and keeps past task sessions saved locally so you can resume anytime.
 
-## Supported BYOK Providers
+## Supported Models (Bring Your Own Key)
 
 ${providerLines}
 `
-    : `# Halo · 原生 macOS 桌面操控与视觉引导助手
+    : `# Halo · 你的 Mac 桌面智能助手
 
-> 原生 AppKit 悬浮指令栏与全屏点击穿透视觉标注层。基于 Native Shell（TSX + Rust）直连 macOS AppKit 与 CoreGraphics，支持自带密钥（BYOK）直连国内外旗舰与本地模型。
+> 看懂你的屏幕，替你完成繁琐操作，或只在界面上为你指路。轻量原生 macOS 悬浮助手，支持自带模型 API Key。前 100 位种子用户立享正式版首次 50% 优惠。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 
 ## 核心页面
 
-- [Halo 种子用户候补（中文）](${SITE_URL}/zh): 种子用户候补注册、交互式指令栏预览、双模式架构与 BYOK 模型矩阵
+- [Halo 种子用户候补（中文）](${SITE_URL}/zh): 种子用户候补注册与交互预览
 - [Halo Waitlist (English)](${SITE_URL}/en): English waitlist and product preview
 - [站点地图](${SITE_URL}/sitemap.xml): 中英双语 XML 站点地图
 
-## 核心特性
+## 核心使用场景
 
-- **双模式协作**：接管模式（视觉 + 辅助功能 UI 树 + 键鼠控制 + AppleScript + zsh，支持移动鼠标自动交还控制权与 Esc 一键急停）与引导模式（仅屏幕观察与全屏点击穿透可视化标注）。
-- **原生 macOS 体验**：无边框 hudWindow 原生毛玻璃材质、菜单栏常驻、Ctrl+Space / Option+Space 全局唤起，以及内置 macOS 权限中心。
-- **持久化 Agent 轨迹**：多会话本地历史记录与长流程记忆自动压缩。
+- **接管模式**：自动整理桌面截屏、排查高耗电应用与处理跨窗口繁琐步骤，移动鼠标或按下 Esc 随时交还控制权。
+- **引导模式**：不触碰鼠标，只在屏幕对应位置浮现高亮光环与步骤提示，适合陌生软件或敏感设置。
+- **轻盈原生体验**：常驻菜单栏，快捷键随呼随到，自动保存历史任务轨迹以便随时继续。
 
-## 支持的 BYOK 模型服务
+## 支持的模型服务（自带密钥）
 
 ${providerLines}
 `;

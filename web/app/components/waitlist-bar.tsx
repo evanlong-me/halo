@@ -53,12 +53,12 @@ export function WaitlistBar({
         : provider;
 
     return (
-      <div className="halo-view-enter mx-auto w-full max-w-[540px] rounded-2xl bg-white/[0.035] p-5 text-left backdrop-blur-xl">
+      <div className="halo-view-enter halo-glass-soft mx-auto w-full max-w-[540px] rounded-2xl p-5 text-left">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="h-2 w-2 rounded-full bg-emerald"
+              className="h-2 w-2 rounded-full bg-white"
             />
             <p className="text-[16px] font-semibold tracking-[-0.015em] text-ink tabular-nums">
               {dict.waitlist.passTitle(queueLabel)}
@@ -74,7 +74,7 @@ export function WaitlistBar({
         </div>
 
         {isEarlyBird ? (
-          <p className="mt-1.5 text-[14px] font-medium text-emerald">
+          <p className="mt-1.5 text-[14px] font-medium text-ink/90">
             {dict.waitlist.passEarlyBirdNote}
           </p>
         ) : null}
@@ -127,7 +127,7 @@ export function WaitlistBar({
               </label>
             </div>
             <div className="mt-3 flex items-center justify-between gap-3">
-              <span className="text-[14px] text-emerald">
+              <span className="text-[14px] text-ink-secondary">
                 {savedNotice ? dict.waitlist.savedProfile : ""}
               </span>
               <button
@@ -158,7 +158,7 @@ export function WaitlistBar({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex flex-col gap-2 rounded-2xl border border-white/[0.16] bg-[#0a0c14]/72 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl transition-colors duration-200 focus-within:border-white/35 focus-within:bg-[#0d101a]/82 sm:flex-row sm:items-center"
+        className="halo-glass-soft flex flex-col gap-2 rounded-2xl p-1.5 transition-[background-color,box-shadow] duration-200 focus-within:bg-[#0d101a]/75 focus-within:shadow-[0_24px_64px_-20px_rgba(0,0,0,0.72),0_0_0_1px_rgba(255,255,255,0.22)] sm:flex-row sm:items-center"
       >
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}

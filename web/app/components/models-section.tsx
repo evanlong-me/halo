@@ -164,28 +164,28 @@ export function ModelsSection() {
           className="halo-view-enter flex flex-col justify-between p-6 sm:p-9 lg:col-span-6"
         >
           <div>
-            {/* Animated Mac -> Direct TLS -> Provider Architecture Diagram */}
-            <div className="rounded-2xl bg-white/[0.03] p-5">
+            {/* Animated Mac -> Direct Connection -> Provider Diagram */}
+            <div className="rounded-2xl bg-white/[0.025] p-5">
               <div className="flex items-center justify-between gap-3 font-mono text-[12.5px]">
                 <span className="inline-flex items-center gap-2 text-ink">
                   <HaloPointerMark className="h-4 w-4 text-ink" />
                   <span>{isEn ? "Your Mac" : "你的 Mac"}</span>
                 </span>
 
-                {/* Animated luminous TLS signal stream */}
-                <div className="relative mx-2 h-[2px] flex-1 overflow-hidden rounded-full bg-white/[0.1]">
+                {/* Animated luminous signal stream */}
+                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-white/[0.1]">
                   <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-white to-transparent" />
                 </div>
 
-                <span className="inline-flex items-center gap-1.5 text-emerald">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
+                <span className="inline-flex items-center gap-1.5 text-ink">
+                  <span className="h-1.5 w-1.5 rounded-full bg-white/85" />
                   <span>{selected.shortName}</span>
                 </span>
               </div>
-              <p className="mt-3 text-center font-mono text-[11.5px] text-ink-muted">
+              <p className="mt-3 text-center text-[12.5px] text-ink-muted">
                 {isEn
-                  ? "Direct TLS · Zero proxy servers · Keys never leave macOS"
-                  : "本机直连 TLS · 零中转服务器 · API Key 仅存本地"}
+                  ? "Direct connection · No proxy servers · Keys stay on Mac"
+                  : "直连官方服务 · 无需中转 · 密钥仅存本机"}
               </p>
             </div>
 
@@ -193,8 +193,8 @@ export function ModelsSection() {
               <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {selected.name}
               </h3>
-              <span className="font-mono text-[13px] text-emerald">
-                {isEn ? "Vision ready" : "原生支持识图"}
+              <span className="text-[13px] text-ink-secondary">
+                {isEn ? "Screen vision ready" : "支持看图理解"}
               </span>
             </div>
 

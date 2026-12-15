@@ -11,7 +11,8 @@ import { useWaitlist } from "./waitlist-context";
  * Bleeds cleanly over the y = 0 full-bleed hero visual without a stiff top bar.
  */
 export function SiteHeader() {
-  const { dict } = useI18n();
+  const { dict, locale } = useI18n();
+  const isEn = locale === "en";
   const { scrolled, scrollToElement, scrollToTop } = usePageScroll();
   const { member } = useWaitlist();
 
@@ -28,10 +29,10 @@ export function SiteHeader() {
   return (
     <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-4 pt-4 sm:px-6 sm:pt-5">
       <div
-        className={`pointer-events-auto mx-auto flex h-13 max-w-[1220px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,border-color,box-shadow,max-width] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
+        className={`pointer-events-auto mx-auto flex h-13 max-w-[1220px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
           scrolled
-            ? "max-w-[820px] border border-white/[0.12] bg-[#080a10]/82 shadow-[0_20px_50px_rgba(0,0,0,0.65)] backdrop-blur-2xl"
-            : "border border-white/[0.08] bg-[#080a10]/45 backdrop-blur-xl"
+            ? "max-w-[800px] bg-[#090b12]/78 shadow-[0_20px_54px_rgba(0,0,0,0.62),0_0_0_0.5px_rgba(255,255,255,0.09)] backdrop-blur-2xl"
+            : "bg-[#090b12]/38 shadow-[0_0_0_0.5px_rgba(255,255,255,0.06)] backdrop-blur-xl"
         }`}
       >
         <button
@@ -61,7 +62,7 @@ export function SiteHeader() {
             onClick={() => scrollToElement("hud-stage")}
             className="transition-colors duration-150 hover:text-ink"
           >
-            HUD
+            {isEn ? "Preview" : "浮窗预览"}
           </button>
           <button
             type="button"
