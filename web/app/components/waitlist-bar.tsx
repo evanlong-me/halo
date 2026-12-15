@@ -158,7 +158,7 @@ export function WaitlistBar({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex flex-col gap-2 rounded-2xl border border-white/[0.11] bg-white/[0.04] p-1.5 backdrop-blur-xl transition-colors duration-200 focus-within:border-white/25 focus-within:bg-white/[0.055] sm:flex-row sm:items-center"
+        className="flex flex-col gap-2 rounded-2xl border border-white/[0.16] bg-[#0a0c14]/72 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl transition-colors duration-200 focus-within:border-white/35 focus-within:bg-[#0d101a]/82 sm:flex-row sm:items-center"
       >
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}

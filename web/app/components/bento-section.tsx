@@ -1,6 +1,11 @@
 import { getDictionary } from "@/lib/dictionaries";
 import type { Locale } from "@/lib/i18n";
 
+/**
+ * Full-bleed tactile materiality showcase backed by `prism-glass-craft.webp`:
+ * Left column rests cleanly in the quiet dark gallery negative space;
+ * Right column floats 4 genuine frosted smoked-glass surfaces refracting the machined aluminum & optical glass underneath.
+ */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
   const isEn = locale === "en";
@@ -9,181 +14,163 @@ export function BentoSection({ locale }: { locale: Locale }) {
     <section
       id="architecture"
       data-halo-waypoint="architecture"
-      className="mx-auto max-w-[1160px] scroll-mt-20 px-4 py-20 sm:px-8 sm:py-28"
+      className="relative w-full scroll-mt-24 overflow-hidden border-y border-white/[0.07]"
     >
-      <div className="max-w-[640px]">
-        <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
-          {dict.bentoSection.heading}
-        </h2>
-        <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
-          {dict.bentoSection.body}
-        </p>
-      </div>
+      {/* Full-bleed precision aluminum & frosted glass macro studio visual */}
+      <img
+        src="/visuals/prism-glass-craft.webp"
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right opacity-80 select-none"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            "linear-gradient(90deg, rgba(6,7,11,0.94) 0%, rgba(6,7,11,0.78) 42%, rgba(6,7,11,0.42) 76%, rgba(6,7,11,0.58) 100%)",
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            "linear-gradient(180deg, #06070b 0%, rgba(6,7,11,0.12) 18%, rgba(6,7,11,0.12) 82%, #06070b 100%)",
+        }}
+      />
 
-      {/* Balanced 2x2 Luxury Architectural Gallery — equal visual density & bespoke live schematics */}
-      <div className="mt-12 grid grid-cols-1 gap-5 md:grid-cols-2">
-        {/* Panel 1: Native hudWindow Vibrancy & Shortcut Keycaps */}
-        <article className="halo-studio-surface relative flex flex-col justify-between overflow-hidden rounded-[24px] p-7 sm:p-9">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-20 right-0 h-56 w-56 rounded-full bg-white/[0.045] blur-3xl"
-          />
-          <div className="relative flex min-h-[124px] items-center justify-between gap-4 border-b border-white/[0.07] pb-6">
-            {/* Layered translucent glass depth visual */}
-            <div className="relative h-20 w-40">
-              <div className="absolute top-0 left-0 h-14 w-32 rounded-xl border border-white/[0.08] bg-white/[0.025]" />
-              <div className="absolute top-3 left-4 h-14 w-32 rounded-xl border border-white/[0.12] bg-white/[0.05] backdrop-blur-md" />
-              <div className="absolute top-6 left-8 flex h-14 w-32 items-center justify-between rounded-xl border border-white/[0.18] bg-[#10121a]/90 px-3 font-mono text-[11px] text-ink shadow-xl">
-                <span>hudWindow</span>
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
+      <div className="relative z-10 mx-auto max-w-[1220px] px-4 py-24 sm:px-8 sm:py-32">
+        <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12 lg:gap-10">
+          {/* Left Editorial Column in clean dark negative space */}
+          <div className="lg:col-span-5 lg:pt-4">
+            <h2 className="halo-display-gradient text-[clamp(2rem,3.6vw,2.75rem)] leading-[1.08] font-bold tracking-[-0.04em]">
+              {dict.bentoSection.heading}
+            </h2>
+            <p className="mt-5 max-w-[44ch] text-[16px] leading-[1.7] text-ink/85">
+              {dict.bentoSection.body}
+            </p>
+
+            {/* Tactile macOS Shortcut Keycap Cluster */}
+            <div className="mt-9 flex flex-wrap items-center gap-3 font-mono text-[13px] text-ink">
+              <div className="inline-flex items-center gap-1.5 rounded-2xl border border-white/[0.12] bg-[#0a0c12]/70 p-2 backdrop-blur-xl">
+                <kbd className="flex h-9 min-w-9 items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.06] px-2.5">
+                  ⌃
+                </kbd>
+                <kbd className="flex h-9 items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.06] px-3.5">
+                  Space
+                </kbd>
+                <span className="px-2 text-[12px] text-ink-secondary">
+                  {isEn ? "Summon" : "毫秒唤起"}
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-2xl border border-white/[0.12] bg-[#0a0c12]/70 p-2 backdrop-blur-xl">
+                <kbd className="flex h-9 items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.06] px-3">
+                  Esc
+                </kbd>
+                <span className="px-2 text-[12px] text-ink-secondary">
+                  {isEn ? "Instant stop" : "物理急停"}
+                </span>
               </div>
             </div>
 
-            {/* Tactile macOS Shortcut Keycaps */}
-            <div className="flex items-center gap-2 font-mono text-[13px] text-ink">
-              <kbd className="flex h-10 min-w-10 items-center justify-center rounded-xl border border-white/[0.14] bg-white/[0.05] px-3 shadow-[0_6px_16px_rgba(0,0,0,0.45)]">
-                ⌃
-              </kbd>
-              <kbd className="flex h-10 items-center justify-center rounded-xl border border-white/[0.14] bg-white/[0.05] px-4 shadow-[0_6px_16px_rgba(0,0,0,0.45)]">
-                Space
-              </kbd>
+            {/* Live 5-segment TCC HairlineProgress */}
+            <div className="mt-10 max-w-[380px] border-t border-white/[0.1] pt-6 font-mono text-[13px]">
+              <div className="flex items-center justify-between tabular-nums">
+                <span className="text-ink/90">
+                  {isEn ? "macOS Core TCC Permissions" : "macOS 核心 TCC 权限"}
+                </span>
+                <span className="text-emerald">5 / 5</span>
+              </div>
+              <div className="mt-2.5 flex items-center gap-1.5" aria-hidden="true">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <span key={i} className="h-[2.5px] flex-1 rounded-full bg-emerald" />
+                ))}
+              </div>
+              <p className="mt-3 text-[12px] text-ink-secondary/80">
+                {isEn
+                  ? "Accessibility · Screen Recording · Automation · Files · Clipboard"
+                  : "辅助功能 · 屏幕录制 · 自动化 · 文件目录 · 剪贴板"}
+              </p>
             </div>
           </div>
 
-          <div className="mt-7">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.nativeTitle}
-            </h3>
-            <p className="mt-2.5 text-[16px] leading-[1.68] text-ink-secondary">
-              {dict.bentoSection.nativeDesc}
-            </p>
-            <p className="mt-5 font-mono text-[13px] text-ink-muted">
-              NSVisualEffectView · activationPolicy: accessory
-            </p>
-          </div>
-        </article>
+          {/* Right Column: 4 Real Frosted Smoked-Glass Panels Refracting the Aluminum/Glass Macro Photo */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
+            <article className="flex flex-col justify-between rounded-[22px] border border-white/[0.12] bg-[#090b12]/68 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
+              <div className="flex items-center justify-between font-mono text-[12px] text-ink-secondary">
+                <span>hudWindow</span>
+                <span className="text-emerald">AppKit</span>
+              </div>
+              <div className="mt-5">
+                <h3 className="text-[16px] font-semibold text-ink">
+                  {dict.bentoSection.nativeTitle}
+                </h3>
+                <p className="mt-2.5 text-[15px] leading-[1.65] text-ink/80">
+                  {dict.bentoSection.nativeDesc}
+                </p>
+              </div>
+              <p className="mt-5 border-t border-white/[0.08] pt-3.5 font-mono text-[12px] text-ink-muted">
+                activationPolicy: accessory
+              </p>
+            </article>
 
-        {/* Panel 2: Physical Cursor Daemon & Spring Physics Curve */}
-        <article className="halo-studio-surface relative flex flex-col justify-between overflow-hidden rounded-[24px] p-7 sm:p-9">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-20 left-0 h-56 w-56 rounded-full bg-[#9ab8ff]/[0.06] blur-3xl"
-          />
-          <div className="relative flex min-h-[124px] items-center justify-between gap-4 border-b border-white/[0.07] pb-6">
-            {/* Critically-damped spring curve schematic */}
-            <svg
-              viewBox="0 0 220 76"
-              fill="none"
-              aria-hidden="true"
-              className="h-[74px] w-[200px] shrink-0"
-            >
-              <line x1="0" y1="62" x2="220" y2="62" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
-              <line x1="0" y1="22" x2="220" y2="22" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" strokeWidth="1" />
-              <path
-                d="M4 62 C 36 62, 48 12, 86 19 C 118 25, 146 21, 214 22"
-                stroke="rgba(245,246,250,0.88)"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
-              <circle cx="86" cy="19" r="3.5" fill="#FFFFFF" />
-              <circle cx="86" cy="19" r="10" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
-            </svg>
+            <article className="flex flex-col justify-between rounded-[22px] border border-white/[0.12] bg-[#090b12]/68 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
+              <div className="flex items-center justify-between font-mono text-[12px] text-ink-secondary">
+                <span>halo-cursor</span>
+                <span>120Hz · ω=16.5</span>
+              </div>
+              <div className="mt-5">
+                <h3 className="text-[16px] font-semibold text-ink">
+                  {dict.bentoSection.safetyTitle}
+                </h3>
+                <p className="mt-2.5 text-[15px] leading-[1.65] text-ink/80">
+                  {dict.bentoSection.safetyDesc}
+                </p>
+              </div>
+              <p className="mt-5 border-t border-white/[0.08] pt-3.5 font-mono text-[12px] text-ink-muted">
+                cursor_daemon.rs · hardware interrupt
+              </p>
+            </article>
 
-            <div className="flex flex-col items-end gap-2 font-mono">
-              <kbd className="flex h-10 items-center justify-center rounded-xl border border-white/[0.14] bg-white/[0.05] px-4 text-[13px] text-ink shadow-[0_6px_16px_rgba(0,0,0,0.45)]">
-                Esc
-              </kbd>
-              <span className="text-[11.5px] text-ink-muted">120Hz · ω=16.5</span>
-            </div>
-          </div>
+            <article className="flex flex-col justify-between rounded-[22px] border border-white/[0.12] bg-[#090b12]/68 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
+              <div className="flex items-center justify-between font-mono text-[12px] text-ink-secondary">
+                <span>TCC Center</span>
+                <span className="text-emerald">5 / 5</span>
+              </div>
+              <div className="mt-5">
+                <h3 className="text-[16px] font-semibold text-ink">
+                  {dict.bentoSection.permissionsTitle}
+                </h3>
+                <p className="mt-2.5 text-[15px] leading-[1.65] text-ink/80">
+                  {dict.bentoSection.permissionsDesc}
+                </p>
+              </div>
+              <p className="mt-5 border-t border-white/[0.08] pt-3.5 font-mono text-[12px] text-ink-muted">
+                System Settings deep-links
+              </p>
+            </article>
 
-          <div className="mt-7">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.safetyTitle}
-            </h3>
-            <p className="mt-2.5 text-[16px] leading-[1.68] text-ink-secondary">
-              {dict.bentoSection.safetyDesc}
-            </p>
-            <p className="mt-5 font-mono text-[13px] text-ink-muted">
-              halo-cursor · cursor_daemon.rs · hardware interrupt
-            </p>
+            <article className="flex flex-col justify-between rounded-[22px] border border-white/[0.12] bg-[#090b12]/68 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
+              <div className="flex items-center justify-between font-mono text-[12px] text-ink-secondary">
+                <span>Trajectories</span>
+                <span>Auto-compact</span>
+              </div>
+              <div className="mt-5">
+                <h3 className="text-[16px] font-semibold text-ink">
+                  {dict.bentoSection.trajectoriesTitle}
+                </h3>
+                <p className="mt-2.5 text-[15px] leading-[1.65] text-ink/80">
+                  {dict.bentoSection.trajectoriesDesc}
+                </p>
+              </div>
+              <p className="mt-5 border-t border-white/[0.08] pt-3.5 font-mono text-[12px] text-ink-muted">
+                sessions.ts · unlimited steps
+              </p>
+            </article>
           </div>
-        </article>
-
-        {/* Panel 3: Built-in Permissions Center with 5-segment HairlineProgress */}
-        <article className="halo-studio-surface relative flex flex-col justify-between overflow-hidden rounded-[24px] p-7 sm:p-9">
-          <div className="min-h-[124px] border-b border-white/[0.07] pb-6 font-mono text-[13px]">
-            <div className="flex items-center justify-between tabular-nums">
-              <span className="text-ink">{isEn ? "Core TCC permissions" : "核心权限状态"}</span>
-              <span className="text-emerald">5 / 5</span>
-            </div>
-            <div className="mt-2.5 flex items-center gap-1.5" aria-hidden="true">
-              {[0, 1, 2, 3, 4].map((i) => (
-                <span key={i} className="h-[2.5px] flex-1 rounded-full bg-emerald" />
-              ))}
-            </div>
-            <div className="mt-4 grid grid-cols-3 gap-2 text-[12px] text-ink-secondary">
-              <span className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
-                {isEn ? "Accessibility" : "辅助功能"}
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
-                {isEn ? "Screen" : "屏幕录制"}
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
-                {isEn ? "Automation" : "自动化"}
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-7">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.permissionsTitle}
-            </h3>
-            <p className="mt-2.5 text-[16px] leading-[1.68] text-ink-secondary">
-              {dict.bentoSection.permissionsDesc}
-            </p>
-            <p className="mt-5 font-mono text-[13px] text-ink-muted">
-              System Settings deep-links · live TCC polling
-            </p>
-          </div>
-        </article>
-
-        {/* Panel 4: Persistent Trajectories & Memory Compaction */}
-        <article className="halo-studio-surface relative flex flex-col justify-between overflow-hidden rounded-[24px] p-7 sm:p-9">
-          <div className="min-h-[124px] space-y-2.5 border-b border-white/[0.07] pb-6 font-mono text-[12.5px] tabular-nums">
-            <div className="flex items-center justify-between rounded-lg bg-white/[0.04] px-3 py-2">
-              <span className="truncate text-ink">
-                {isEn ? "Release signing verification" : "发布前签名检查与构建核对"}
-              </span>
-              <span className="shrink-0 text-emerald">
-                {isEn ? "18 steps · 6 compacted" : "18 步 · 压缩 6 条"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-white/[0.025] px-3 py-2">
-              <span className="truncate text-ink-secondary">
-                {isEn ? "Archive desktop screenshots" : "整理桌面截屏与临时文件"}
-              </span>
-              <span className="shrink-0 text-ink-muted">
-                {isEn ? "6 steps · 14m ago" : "6 步 · 14 分钟前"}
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-7">
-            <h3 className="text-[16px] font-semibold text-ink">
-              {dict.bentoSection.trajectoriesTitle}
-            </h3>
-            <p className="mt-2.5 text-[16px] leading-[1.68] text-ink-secondary">
-              {dict.bentoSection.trajectoriesDesc}
-            </p>
-            <p className="mt-5 font-mono text-[13px] text-ink-muted">
-              sessions.ts · context.ts · unlimited steps
-            </p>
-          </div>
-        </article>
+        </div>
       </div>
     </section>
   );

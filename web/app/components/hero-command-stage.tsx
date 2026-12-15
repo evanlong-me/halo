@@ -436,72 +436,83 @@ export function HeroCommandStage() {
     <div
       id="hud-stage"
       data-halo-waypoint="hud"
-      className="relative mx-auto mt-12 w-full max-w-[1160px] scroll-mt-20 sm:mt-16"
+      className="relative mx-auto w-full scroll-mt-24"
     >
-      {/* Full-Width Composed macOS Desktop Scene (eliminates empty side voids!) */}
-      <div className="halo-desktop-canvas relative overflow-hidden rounded-[26px]">
+      {/* Full-Width macOS Pro Display Stage backed by bespoke titanium/sapphire wallpaper */}
+      <div className="relative overflow-hidden rounded-[26px] border border-white/[0.11] shadow-[0_40px_110px_-24px_rgba(0,0,0,0.85)]">
+        <img
+          src="/visuals/macos-desktop-wallpaper.webp"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center select-none"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[#06080f]/35"
+        />
+
         {/* Authentic Translucent macOS Menu Bar */}
-        <div className="flex h-8 items-center justify-between border-b border-white/[0.06] bg-black/35 px-4 font-sans text-[12px] text-white/75 backdrop-blur-md">
+        <div className="relative z-10 flex h-9 items-center justify-between border-b border-white/[0.08] bg-black/42 px-4 font-sans text-[12px] text-white/85 backdrop-blur-xl">
           <div className="flex items-center gap-4">
             <span className="font-semibold text-white">Finder</span>
-            <span className="hidden text-white/55 sm:inline">{isEn ? "File" : "文件"}</span>
-            <span className="hidden text-white/55 sm:inline">{isEn ? "Edit" : "编辑"}</span>
-            <span className="hidden text-white/55 sm:inline">{isEn ? "View" : "显示"}</span>
-            <span className="hidden text-white/55 md:inline">{isEn ? "Window" : "窗口"}</span>
+            <span className="hidden text-white/65 sm:inline">{isEn ? "File" : "文件"}</span>
+            <span className="hidden text-white/65 sm:inline">{isEn ? "Edit" : "编辑"}</span>
+            <span className="hidden text-white/65 sm:inline">{isEn ? "View" : "显示"}</span>
+            <span className="hidden text-white/65 md:inline">{isEn ? "Window" : "窗口"}</span>
           </div>
-          <div className="flex items-center gap-3.5 font-mono text-[11.5px] text-white/75">
+          <div className="flex items-center gap-3.5 font-mono text-[11.5px] text-white/85">
             <span className="inline-flex items-center gap-1.5 text-white">
               <HaloPointerMark className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">⌃Space</span>
             </span>
-            <span className="h-2.5 w-px bg-white/15" />
-            <span className="text-white/60 tabular-nums">macOS 15</span>
+            <span className="h-2.5 w-px bg-white/20" />
+            <span className="text-white/70 tabular-nums">macOS 15</span>
           </div>
         </div>
 
-        {/* Desktop Workspace Canvas with flanking ambient macOS window depth + centered real Halo HUD */}
-        <div className="relative px-3 py-8 sm:px-8 sm:py-12 lg:py-14">
-          {/* Left Background macOS Terminal Silhouette (adds depth & desktop context on wide viewports) */}
+        {/* Desktop Workspace Canvas: flanking translucent macOS windows + centered real Halo hudWindow */}
+        <div className="relative z-10 px-3 py-8 sm:px-8 sm:py-12 lg:py-16">
+          {/* Left Background macOS Terminal Window (frosted glass over real wallpaper!) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-14 left-6 hidden w-[260px] rounded-xl border border-white/[0.06] bg-white/[0.025] p-4 font-mono text-[11px] text-white/35 blur-[0.4px] lg:block"
+            className="pointer-events-none absolute top-14 left-6 hidden w-[270px] rounded-2xl border border-white/[0.12] bg-[#0b0d14]/65 p-4 font-mono text-[11px] text-white/55 shadow-2xl backdrop-blur-xl lg:block"
           >
             <div className="mb-3 flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-white/15" />
-              <span className="h-2 w-2 rounded-full bg-white/15" />
-              <span className="h-2 w-2 rounded-full bg-white/15" />
-              <span className="ml-2 text-[10.5px] text-white/30">zsh — halo</span>
+              <span className="h-2.5 w-2.5 rounded-full bg-white/20" />
+              <span className="h-2.5 w-2.5 rounded-full bg-white/20" />
+              <span className="h-2.5 w-2.5 rounded-full bg-white/20" />
+              <span className="ml-2 text-[10.5px] text-white/45">zsh — halo</span>
             </div>
-            <p>$ nsh check</p>
-            <p className="mt-1 text-emerald/45">✓ rustc + tsc ok (1.4s)</p>
-            <p className="mt-2">$ codesign --verify Halo.app</p>
-            <p className="mt-1 text-white/30">valid on disk · hardened</p>
-            <p className="mt-2">$ ps -o %cpu,comm | head -3</p>
-            <p className="mt-1 text-white/25">38.1 Xcode Indexer</p>
-            <p className="text-white/25">16.4 Chrome Renderer</p>
+            <p className="text-white/70">$ nsh check</p>
+            <p className="mt-1 text-emerald/80">✓ rustc + tsc ok (1.4s)</p>
+            <p className="mt-2 text-white/70">$ codesign --verify Halo.app</p>
+            <p className="mt-1 text-white/45">valid on disk · hardened</p>
+            <p className="mt-2 text-white/70">$ ps -o %cpu,comm | head -3</p>
+            <p className="mt-1 text-white/45">38.1 Xcode Indexer</p>
+            <p className="text-white/45">16.4 Chrome Renderer</p>
           </div>
 
-          {/* Right Background macOS System Settings Silhouette */}
+          {/* Right Background macOS System Settings Window */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute right-6 bottom-16 hidden w-[250px] rounded-xl border border-white/[0.06] bg-white/[0.025] p-4 font-mono text-[11px] text-white/35 blur-[0.4px] lg:block"
+            className="pointer-events-none absolute right-6 bottom-20 hidden w-[260px] rounded-2xl border border-white/[0.12] bg-[#0b0d14]/65 p-4 font-mono text-[11px] text-white/60 shadow-2xl backdrop-blur-xl lg:block"
           >
-            <div className="mb-3 flex items-center justify-between text-[10.5px] text-white/35">
+            <div className="mb-3 flex items-center justify-between text-[10.5px] text-white/55">
               <span>{isEn ? "Privacy & Security" : "隐私与安全性"}</span>
               <span>TCC</span>
             </div>
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Accessibility" : "辅助功能"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-emerald/40" />
+                <span className="h-3.5 w-6 rounded-full bg-emerald/75" />
               </div>
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Screen Recording" : "屏幕录制"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-emerald/40" />
+                <span className="h-3.5 w-6 rounded-full bg-emerald/75" />
               </div>
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Automation" : "自动化"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-emerald/40" />
+                <span className="h-3.5 w-6 rounded-full bg-emerald/75" />
               </div>
             </div>
           </div>
@@ -1290,7 +1301,7 @@ export function HeroCommandStage() {
               ariaLabel={isEn ? "Inspect Halo screens" : "切换体验 Halo 真实界面"}
               variant="glass"
               size="sm"
-              className="flex-wrap justify-center"
+              className="flex-wrap justify-center border border-white/[0.12] bg-[#090b12]/72 shadow-xl backdrop-blur-2xl"
             />
           </div>
         </div>

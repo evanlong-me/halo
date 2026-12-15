@@ -304,7 +304,7 @@ export function ModesStage() {
     <section
       id="modes"
       data-halo-waypoint="modes"
-      className="mx-auto max-w-[1160px] scroll-mt-20 px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1220px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[600px]">
@@ -396,16 +396,18 @@ export function ModesStage() {
           <div
             ref={stageRef}
             onClick={handleStageClick}
-            className="relative mt-5 h-[290px] w-full cursor-crosshair overflow-hidden rounded-2xl bg-white/[0.025] select-none"
+            className="relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl border border-white/[0.1] select-none"
           >
-            {/* Subtle lunar ambient glow inside the interactive stage */}
+            {/* Subtle dark macOS wallpaper atmosphere inside the 120fps cursor sandbox */}
+            <img
+              src="/visuals/macos-desktop-wallpaper.webp"
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full scale-105 object-cover opacity-50 blur-[6px] select-none"
+            />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background:
-                  "radial-gradient(ellipse 64% 58% at 50% 45%, rgba(255,255,255,0.055) 0%, transparent 74%)",
-              }}
+              className="pointer-events-none absolute inset-0 bg-[#070910]/62"
             />
 
             {/* Interactive target controls inside the mini macOS surface */}

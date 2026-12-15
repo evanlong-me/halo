@@ -6,6 +6,10 @@ import { LocaleSwitcher } from "./locale-switcher";
 import { usePageScroll } from "./scroll";
 import { useWaitlist } from "./waitlist-context";
 
+/**
+ * Scrolltide Synapse-inspired floating frosted-glass pill navigation:
+ * Bleeds cleanly over the y = 0 full-bleed hero visual without a stiff top bar.
+ */
 export function SiteHeader() {
   const { dict } = useI18n();
   const { scrolled, scrollToElement, scrollToTop } = usePageScroll();
@@ -18,22 +22,22 @@ export function SiteHeader() {
       if (input instanceof HTMLInputElement) {
         input.focus();
       }
-    }, 220);
+    }, 240);
   };
 
   return (
-    <header
-      className={`sticky top-0 z-40 w-full transition-[background-color,border-color,backdrop-filter] duration-250 ${
-        scrolled
-          ? "border-b border-white/[0.08] bg-[#06070b]/82 backdrop-blur-2xl"
-          : "border-b border-transparent bg-transparent"
-      }`}
-    >
-      <div className="mx-auto flex h-16 max-w-[1160px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
+    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-4 pt-4 sm:px-6 sm:pt-5">
+      <div
+        className={`pointer-events-auto mx-auto flex h-13 max-w-[1220px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,border-color,box-shadow,max-width] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
+          scrolled
+            ? "max-w-[820px] border border-white/[0.12] bg-[#080a10]/82 shadow-[0_20px_50px_rgba(0,0,0,0.65)] backdrop-blur-2xl"
+            : "border border-white/[0.08] bg-[#080a10]/45 backdrop-blur-xl"
+        }`}
+      >
         <button
           type="button"
           onClick={scrollToTop}
-          className="inline-flex items-center gap-2 text-left text-ink outline-none transition-opacity duration-150 hover:opacity-90"
+          className="inline-flex items-center gap-2 pl-1 text-left text-ink outline-none transition-opacity duration-150 hover:opacity-90"
         >
           <span
             data-halo-logo-anchor
@@ -41,17 +45,24 @@ export function SiteHeader() {
               scrolled ? "opacity-20" : "opacity-100"
             }`}
           >
-            <HaloPointerMark className="h-[22px] w-[22px] text-ink" />
+            <HaloPointerMark className="h-[20px] w-[20px] text-ink" />
           </span>
-          <span className="text-[19px] font-semibold tracking-[-0.03em] text-ink">
+          <span className="text-[17px] font-semibold tracking-[-0.03em] text-ink">
             Halo
           </span>
         </button>
 
         <nav
           aria-label="Primary"
-          className="hidden items-center gap-8 text-[14px] text-ink-secondary md:flex"
+          className="hidden items-center gap-7 text-[14px] text-ink-secondary md:flex"
         >
+          <button
+            type="button"
+            onClick={() => scrollToElement("hud-stage")}
+            className="transition-colors duration-150 hover:text-ink"
+          >
+            HUD
+          </button>
           <button
             type="button"
             onClick={() => scrollToElement("modes")}
@@ -75,12 +86,12 @@ export function SiteHeader() {
           </button>
         </nav>
 
-        <div className="flex items-center gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-2">
           <LocaleSwitcher />
           <button
             type="button"
             onClick={focusWaitlist}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-[14px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7]"
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-ink px-4 text-[13.5px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7]"
           >
             {member ? (
               <span className="font-mono tabular-nums">
