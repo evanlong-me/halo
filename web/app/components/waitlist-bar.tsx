@@ -170,7 +170,7 @@ export function WaitlistBar({
                     {member.promoCode}
                   </p>
                   <p className="mt-0.5 truncate text-[11.5px] text-ink-muted">
-                    {isEn ? "Single-use · Never expires · Emailed" : "一次性有效 · 永不过期 · 已发邮箱"}
+                    {isEn ? "Never expires · Emailed" : "永不过期 · 已发邮箱"}
                   </p>
                 </div>
 
