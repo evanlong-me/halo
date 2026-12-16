@@ -7,6 +7,7 @@ import { getDictionary } from "@/lib/dictionaries";
 import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
 import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { getWaitlistCount } from "@/lib/waitlist-db";
+import { CommunityGroupDialog } from "../components/community-group-dialog";
 import { HaloAmbientField } from "../components/halo-ambient-field";
 import { HaloScrollCursor } from "../components/halo-scroll-cursor";
 import { I18nProvider } from "../components/i18n-context";
@@ -156,6 +157,7 @@ export default async function LocaleLayout({
               <HaloScrollCursor />
             </PageScroll>
             <WaitlistVerifyDialog />
+            <CommunityGroupDialog />
           </WaitlistProvider>
         </I18nProvider>
         {process.env.NODE_ENV === "production" && GA_MEASUREMENT_ID ? (

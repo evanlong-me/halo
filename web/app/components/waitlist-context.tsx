@@ -25,9 +25,11 @@ interface WaitlistContextValue {
   member: WaitlistMemberClient | null;
   loading: boolean;
   dialogOpen: boolean;
+  communityDialogOpen: boolean;
   pendingEmail: string;
   cooldownSec: number;
   setDialogOpen: (open: boolean) => void;
+  setCommunityDialogOpen: (open: boolean) => void;
   requestOtp: (email: string) => Promise<{ ok: true } | { ok: false; message: string }>;
   verifyOtp: (code: string) => Promise<{ ok: true } | { ok: false; message: string }>;
   resendOtp: () => Promise<{ ok: true } | { ok: false; message: string }>;
@@ -52,6 +54,7 @@ export function WaitlistProvider({
   const [member, setMember] = useState<WaitlistMemberClient | null>(null);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [communityDialogOpen, setCommunityDialogOpen] = useState(false);
   const [pendingEmail, setPendingEmail] = useState("");
   const [cooldownSec, setCooldownSec] = useState(0);
 
@@ -214,6 +217,7 @@ export function WaitlistProvider({
       const res = await fetch("/api/waitlist", { method: "DELETE" });
       const data = (await res.json()) as { ok?: boolean; totalCount?: number };
       setMember(null);
+      setCommunityDialogOpen(false);
       if (typeof data.totalCount === "number") {
         setTotalCount(data.totalCount);
       }
@@ -229,9 +233,11 @@ export function WaitlistProvider({
         member,
         loading,
         dialogOpen,
+        communityDialogOpen,
         pendingEmail,
         cooldownSec,
         setDialogOpen,
+        setCommunityDialogOpen,
         requestOtp,
         verifyOtp,
         resendOtp,

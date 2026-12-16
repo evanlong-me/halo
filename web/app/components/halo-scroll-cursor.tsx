@@ -1,6 +1,16 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import {
+  computeHaloClickScale,
+  drawHaloClickRipple,
+  drawHaloCursorPointer,
+  drawHaloStatusLabel,
+  HALO_CLICK_PRESS_DURATION,
+  HALO_CURSOR_SCALE,
+  HALO_MAX_TILT_DEG,
+  HALO_SPRING_OMEGA,
+} from "@/lib/halo-cursor";
 import { useI18n } from "./i18n-context";
 import { usePageScroll } from "./scroll";
 
@@ -20,13 +30,6 @@ interface Ripple {
   x: number;
   y: number;
   subtle?: boolean;
-  sage?: boolean;
-}
-
-interface TrailPoint {
-  x: number;
-  y: number;
-  time: number;
 }
 
 export interface HaloCursorCueDetail {
@@ -96,57 +99,6 @@ export function dispatchHaloCancelAssist(token: string) {
 export function dispatchHaloFocusFrame(detail: HaloCursorFrameDetail) {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent("halo-cursor-focus-frame", { detail }));
-}
-
-function formatAnimatedStatus(raw: string, nowSec: number): string {
-  if (!raw) return "";
-  if (raw.endsWith("...") || raw.endsWith("…")) {
-    const base = raw.endsWith("...") ? raw.slice(0, -3) : raw.slice(0, -1);
-    const step = (Math.floor(nowSec * 2.8) % 3) + 1;
-    return `${base}${".".repeat(step)}`;
-  }
-  return raw;
-}
-
-// Exact symmetric smooth-rounded pointer path matching HaloPointerMark SVG & halo_cursor.m
-function drawHaloPointer(
-  ctx: CanvasRenderingContext2D,
-  originX: number,
-  originY: number,
-  scale: number,
-  extraDeg: number,
-) {
-  const raw: ReadonlyArray<[number, number]> = [
-    [0.0, -0.96],
-    [0.84, 0.74],
-    [0.0, 0.32],
-    [-0.84, 0.74],
-  ];
-  const angle = ((-42.0 + extraDeg) * Math.PI) / 180.0;
-  const ca = Math.cos(angle);
-  const sa = Math.sin(angle);
-
-  const rotated = raw.map(([rx, ry]) => [
-    rx * ca - ry * sa,
-    rx * sa + ry * ca,
-  ] as const);
-
-  const [apexX, apexY] = rotated[0]!;
-  const pts = rotated.map(([rx, ry]) => [
-    originX + (rx - apexX) * scale,
-    originY + (ry - apexY) * scale,
-  ] as const);
-
-  const radii = [scale * 0.14, scale * 0.14, scale * 0.11, scale * 0.14];
-
-  ctx.beginPath();
-  ctx.moveTo((pts[3]![0] + pts[0]![0]) * 0.5, (pts[3]![1] + pts[0]![1]) * 0.5);
-  for (let i = 0; i < 4; i += 1) {
-    const [cx, cy] = pts[i]!;
-    const [nx, ny] = pts[(i + 1) % 4]!;
-    ctx.arcTo(cx, cy, nx, ny, radii[i]!);
-  }
-  ctx.closePath();
 }
 
 function traceRoundedRect(
@@ -403,7 +355,6 @@ export function HaloScrollCursor() {
     let hoverFrameTimer: number | null = null;
 
     const ripples: Ripple[] = [];
-    const trail: TrailPoint[] = [];
 
     const setAnchorHidden = (el: HTMLElement | null, hidden: boolean) => {
       if (!el) return;
@@ -413,15 +364,9 @@ export function HaloScrollCursor() {
       }
     };
 
-    const triggerClick = (
-      nowSec: number,
-      x = curX,
-      y = curY,
-      subtle = false,
-      sage = false,
-    ) => {
+    const triggerClick = (nowSec: number, x = curX, y = curY, subtle = false) => {
       if (!subtle) clickStartTime = nowSec;
-      ripples.push({ startTime: nowSec, x, y, subtle, sage });
+      ripples.push({ startTime: nowSec, x, y, subtle });
       if (ripples.length > 6) ripples.shift();
     };
 
@@ -548,7 +493,7 @@ export function HaloScrollCursor() {
         statusLabel = detail.label;
       }
       if (detail.click && airborne) {
-        triggerClick(nowSec, targetX, targetY, false, true);
+        triggerClick(nowSec, targetX, targetY, false);
       }
     };
 
@@ -643,10 +588,10 @@ export function HaloScrollCursor() {
       }
 
       const home = getLogoAnchor();
-      const flyingScale = 10.2;
+      const flyingScale = HALO_CURSOR_SCALE;
       const isEn = localeRef.current === "en";
 
-      let springOmega = detached ? 13.5 : 16.0;
+      let springOmega = detached ? HALO_SPRING_OMEGA : 16.0;
       let directDrag = false;
       let frameBox: {
         x0: number;
@@ -678,7 +623,7 @@ export function HaloScrollCursor() {
             if (dist < 7 || now - activeAssist.startTime >= 0.24) {
               activeAssist.clicked = true;
               activeAssist.clickedAt = now;
-              triggerClick(now, targetX, targetY, false, true);
+              triggerClick(now, targetX, targetY, false);
               const cb = activeAssist.onClick;
               activeAssist.onClick = undefined;
               cb?.();
@@ -718,7 +663,7 @@ export function HaloScrollCursor() {
             if (dist < 9 || now - activeFrame.phaseStart >= 0.28) {
               activeFrame.phase = "drawing";
               activeFrame.phaseStart = now;
-              triggerClick(now, x0, y0, true, true);
+              triggerClick(now, x0, y0, true);
             }
           } else if (activeFrame.phase === "drawing") {
             const drawDur = 0.56;
@@ -754,7 +699,7 @@ export function HaloScrollCursor() {
               activeFrame.phase = "holding";
               activeFrame.phaseStart = now;
               activeFrame.lockPulseAt = now;
-              triggerClick(now, x1, y1, false, true);
+              triggerClick(now, x1, y1, false);
             }
           } else if (activeFrame.phase === "holding") {
             activeFrame.alpha = 1;
@@ -839,7 +784,7 @@ export function HaloScrollCursor() {
             }
             if (lastStopId !== sample.id) {
               lastStopId = sample.id;
-              triggerClick(now, targetX, targetY, true, true);
+              triggerClick(now, targetX, targetY, true);
             }
 
             // Auto-frame key showcase area once user settles comfortably in a section
@@ -900,25 +845,19 @@ export function HaloScrollCursor() {
         (scaleOmega * scaleOmega * (desiredScale - curScale) - 2.0 * scaleOmega * scaleVel) * dt;
       curScale += scaleVel * dt;
 
-      // 3. Expressive velocity-driven banking
+      // 3. Velocity-driven banking matching halo_cursor.m (±6.5 deg)
       const distHome = Math.hypot(curX - home.x, curY - home.y);
       const bankFactor = detached ? 1.0 : Math.min(1, distHome / 90);
-      const targetTilt = Math.max(-8.5, Math.min(8.5, velX * 0.0055)) * bankFactor;
-      tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 15.0);
+      const targetTilt =
+        Math.max(-HALO_MAX_TILT_DEG, Math.min(HALO_MAX_TILT_DEG, velX * 0.0045)) * bankFactor;
+      tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
 
-      // 4. Tactile click press-rebound (0.24s)
+      // 4. Tactile click press-rebound (0.24s) matching halo_cursor.m
       let clickScale = 1.0;
       if (clickStartTime > 0) {
         const elapsed = now - clickStartTime;
-        if (elapsed < 0.24) {
-          const t = elapsed / 0.24;
-          if (t < 0.32) {
-            clickScale = 1.0 - 0.2 * Math.sin((t / 0.32) * Math.PI * 0.5);
-          } else {
-            const u = (t - 0.32) / 0.68;
-            clickScale =
-              0.8 + 0.2 * (1.0 - (1.0 - u) * (1.0 - u)) + 0.05 * Math.sin(u * Math.PI);
-          }
+        if (elapsed < HALO_CLICK_PRESS_DURATION) {
+          clickScale = computeHaloClickScale(elapsed);
         } else {
           clickStartTime = 0;
         }
@@ -941,20 +880,10 @@ export function HaloScrollCursor() {
         velY = 0;
         scaleVel = 0;
         tiltDeg = 0;
-        trail.length = 0;
         triggerClick(now, home.x + 5, home.y + 5, true);
       }
 
       setAnchorHidden(home.el, airborne);
-
-      // 6. Gossamer trail while gliding
-      if (airborne && speed > 28 && distHome > 18) {
-        trail.push({ x: curX, y: curY, time: now });
-        if (trail.length > 20) trail.shift();
-      }
-      while (trail.length > 0 && now - trail[0]!.time > 0.32) {
-        trail.shift();
-      }
 
       const desiredLabelAlpha = detached && statusLabel ? 1.0 : 0.0;
       labelAlpha += (desiredLabelAlpha - labelAlpha) * Math.min(1, dt * 9.0);
@@ -963,7 +892,7 @@ export function HaloScrollCursor() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, viewW, viewH);
 
-      // Render authentic macOS desktop drag-selection marquee underneath trail & pointer
+      // Render authentic macOS desktop drag-selection marquee underneath pointer
       if (activeFrame && frameBox) {
         drawFocusFrameCanvas(
           ctx,
@@ -976,104 +905,37 @@ export function HaloScrollCursor() {
       }
 
       if (airborne || ripples.length > 0) {
-        // A. Gossamer fading ribbon trail (botanical sage tint)
-        if (airborne && trail.length > 2) {
-          for (let i = 1; i < trail.length; i += 1) {
-            const p0 = trail[i - 1]!;
-            const p1 = trail[i]!;
-            const age = (now - p1.time) / 0.32;
-            const frac = i / trail.length;
-            const alpha = Math.max(0, (1 - age) * frac * 0.24);
-            ctx.beginPath();
-            ctx.moveTo(p0.x, p0.y);
-            ctx.lineTo(p1.x, p1.y);
-            ctx.strokeStyle = `rgba(35, 108, 78, ${alpha})`;
-            ctx.lineWidth = Math.max(0.6, frac * 1.85);
-            ctx.lineCap = "round";
-            ctx.stroke();
-          }
-        }
-
-        // B. Concentric click ripples
+        // A. Expanding concentric monochrome ink ripples matching halo_cursor.m
         for (let i = ripples.length - 1; i >= 0; i -= 1) {
           const r = ripples[i]!;
-          const dur = r.subtle ? 0.34 : 0.44;
-          const elapsed = now - r.startTime;
-          if (elapsed >= dur) {
+          const alive = drawHaloClickRipple(ctx, r.x, r.y, now - r.startTime, {
+            polarity: "light",
+            subtle: r.subtle,
+          });
+          if (!alive) {
             ripples.splice(i, 1);
-            continue;
-          }
-          const t = Math.max(0, elapsed / dur);
-          const ease = 1.0 - Math.pow(1.0 - t, 3.0);
-          const fade = Math.pow(1.0 - t, 1.5);
-          const rgb = r.sage ? "35, 108, 78" : "17, 19, 24";
-
-          if (r.subtle) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(r.x, r.y, 4.0 + 14.0 * ease, 0, Math.PI * 2);
-            ctx.strokeStyle = `rgba(${rgb}, ${0.42 * fade})`;
-            ctx.lineWidth = Math.max(0.6, 1.35 - 0.7 * ease);
-            ctx.stroke();
-            ctx.restore();
-          } else {
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(r.x, r.y, 3.0 + 12.0 * ease, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(${rgb}, ${0.12 * fade})`;
-            ctx.fill();
-            ctx.restore();
-
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(r.x, r.y, 4.0 + 23.0 * ease, 0, Math.PI * 2);
-            ctx.strokeStyle = `rgba(${rgb}, ${0.45 * fade})`;
-            ctx.lineWidth = Math.max(0.75, 1.75 - 1.0 * ease);
-            ctx.stroke();
-            ctx.restore();
           }
         }
 
-        // C. Shadowless flat daylight pointer (white fill + crisp dark rim)
+        // B. Shadowless flat pointer (white fill + crisp dark rim) matching halo_cursor.m
         if (airborne) {
           const dragPress = activeFrame && activeFrame.phase === "drawing" ? 0.94 : 1.0;
           const s = Math.max(0.5, curScale * clickScale * dragPress);
           const flightBlend = detached ? 1.0 : Math.min(1, distHome / 56);
-          const borderAlpha = 0.88 * flightBlend;
 
-          ctx.save();
-          drawHaloPointer(ctx, curX, curY, s, tiltDeg);
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fill();
-          if (borderAlpha > 0.01) {
-            ctx.strokeStyle = `rgba(18, 18, 22, ${borderAlpha})`;
-            ctx.lineWidth = 1.25;
-            ctx.lineJoin = "round";
-            ctx.stroke();
-          }
-          ctx.restore();
+          drawHaloCursorPointer(ctx, curX, curY, s, tiltDeg, {
+            borderAlpha: 0.9 * flightBlend,
+          });
 
-          // D. Containerless floating monospace live status whisper (with animated ellipsis)
+          // C. Containerless monospace status + calm 3-dot sequential glow ellipsis
           if (statusLabel && labelAlpha > 0.02) {
-            const displayLabel = formatAnimatedStatus(statusLabel, now);
-            ctx.save();
-            ctx.font =
-              '500 12px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
-            ctx.textBaseline = "top";
-            const textW = ctx.measureText(displayLabel).width;
-            const placeLeft = curX + 24 + textW > viewW - 44;
-            const tx = placeLeft ? Math.max(16, curX - textW - 14) : curX + 24;
-            const ty = Math.min(viewH - 22, curY + 5);
-
-            // Soft sunlit halo behind text so it remains legible over any wildflower or copy
-            ctx.lineWidth = 3.2;
-            ctx.lineJoin = "round";
-            ctx.strokeStyle = `rgba(250, 250, 247, ${0.86 * labelAlpha})`;
-            ctx.strokeText(displayLabel, tx, ty);
-
-            ctx.fillStyle = `rgba(18, 24, 21, ${0.9 * labelAlpha})`;
-            ctx.fillText(displayLabel, tx, ty);
-            ctx.restore();
+            drawHaloStatusLabel(ctx, statusLabel, curX, curY, s, now, {
+              alpha: labelAlpha,
+              maxWidth: viewW,
+              maxHeight: viewH,
+              polarity: "light",
+              margin: 20,
+            });
           }
         }
       }

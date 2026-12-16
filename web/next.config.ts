@@ -23,6 +23,15 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        source: "/wechat-group-qr.jpg",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=3600, must-revalidate",
+          },
+        ],
+      },
     ];
   },
 };

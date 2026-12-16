@@ -86,6 +86,13 @@ export interface Dictionary {
     saveProfile: string;
     savedProfile: string;
     leaveWaitlist: string;
+    joinGroupButton: string;
+    joinGroupSublabel: string;
+    groupDialogTitle: string;
+    groupDialogDesc: string;
+    groupQrAlt: string;
+    groupMobileHint: string;
+    groupSaveQr: string;
     workflows: Record<WaitlistWorkflow, string>;
     errors: {
       invalidEmail: string;
@@ -197,6 +204,13 @@ export const zh: Dictionary = {
     saveProfile: "保存偏好",
     savedProfile: "偏好已更新",
     leaveWaitlist: "退出候补",
+    joinGroupButton: "加入用户群",
+    joinGroupSublabel: "微信扫码",
+    groupDialogTitle: "加入 Halo 内测用户群",
+    groupDialogDesc: "微信扫一扫下方二维码加入内测群，第一时间获取内测版本、更新动态与使用交流。",
+    groupQrAlt: "Halo 内测用户微信群二维码",
+    groupMobileHint: "手机端可长按识别，或保存后微信扫一扫",
+    groupSaveQr: "保存二维码",
     workflows: {
       general: "日常效率与桌面整理",
       dev: "开发辅助与日常批处理",

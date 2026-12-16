@@ -1,6 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  computeHaloClickScale,
+  drawHaloClickRipple,
+  drawHaloCursorPointer,
+  drawHaloHandDrawnCircle,
+  drawHaloStatusLabel,
+  HALO_CIRCLE_DRAW_DURATION,
+  HALO_CURSOR_SCALE,
+  HALO_MAX_TILT_DEG,
+  HALO_SPRING_OMEGA,
+  haloHandDrawnPoint,
+} from "@/lib/halo-cursor";
 import { ActivityIcon, EyeIcon, HaloPointerMark, MicIcon, ShieldIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SkyBackdrop } from "./sky-backdrop";
@@ -54,36 +66,22 @@ const SANDBOX_TARGETS: readonly SandboxTarget[] = [
   },
 ];
 
-// Draw exact Halo smooth-rounded white pointer inside interactive sandbox
-function drawPointer(
-  ctx: CanvasRenderingContext2D,
-  ox: number,
-  oy: number,
-  s: number,
-  extraDeg: number,
-) {
-  const raw: ReadonlyArray<[number, number]> = [
-    [0.0, -0.96],
-    [0.84, 0.74],
-    [0.0, 0.32],
-    [-0.84, 0.74],
-  ];
-  const angle = ((-42.0 + extraDeg) * Math.PI) / 180.0;
-  const ca = Math.cos(angle);
-  const sa = Math.sin(angle);
-  const rotated = raw.map(([rx, ry]) => [rx * ca - ry * sa, rx * sa + ry * ca] as const);
-  const [ax, ay] = rotated[0]!;
-  const pts = rotated.map(([rx, ry]) => [ox + (rx - ax) * s, oy + (ry - ay) * s] as const);
-  const radii = [s * 0.14, s * 0.14, s * 0.11, s * 0.14];
-
-  ctx.beginPath();
-  ctx.moveTo((pts[3]![0] + pts[0]![0]) * 0.5, (pts[3]![1] + pts[0]![1]) * 0.5);
-  for (let i = 0; i < 4; i += 1) {
-    const [cx, cy] = pts[i]!;
-    const [nx, ny] = pts[(i + 1) % 4]!;
-    ctx.arcTo(cx, cy, nx, ny, radii[i]!);
-  }
-  ctx.closePath();
+interface CircleGuideState {
+  targetId: string | null;
+  phase: "swoop" | "draw" | "hold";
+  phaseStart: number;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  hintLabel: string;
+  swoopStart: { x: number; y: number };
+  swoopCtrl: { x: number; y: number };
+  swoopEnd: { x: number; y: number };
+  swoopDur: number;
+  drawProgress: number;
+  hintAlpha: number;
+  hintOffsetY: number;
 }
 
 export function ModesStage() {
@@ -98,6 +96,9 @@ export function ModesStage() {
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const targetBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const isCircleRef = useRef(isCircle);
+
   const goalRef = useRef({
     x: 140,
     y: 110,
@@ -105,24 +106,71 @@ export function ModesStage() {
     clickAt: 0,
   });
 
+  const circleRequestRef = useRef<{
+    seq: number;
+    targetId: string | null;
+    cx: number;
+    cy: number;
+    rx: number;
+    ry: number;
+    hintLabel: string;
+  } | null>(null);
+  const circleSeqRef = useRef(0);
+
   const activeTarget =
     SANDBOX_TARGETS.find((t) => t.id === activeTargetId) ?? SANDBOX_TARGETS[0]!;
 
   useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    goalRef.current = {
-      x: (rect.width * activeTarget.xPct) / 100 + 20,
-      y: (rect.height * activeTarget.yPct) / 100 + 22,
-      label: isEn ? activeTarget.whisperEn : activeTarget.whisperZh,
-      clickAt: performance.now() / 1000,
-    };
-  }, [activeTarget, isEn]);
+    isCircleRef.current = isCircle;
+  }, [isCircle]);
 
-  const showLiveCursorCanvas = !isCircle;
+  const measureTargetBounds = (target: SandboxTarget) => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const stageRect = stage.getBoundingClientRect();
+    const btn = targetBtnRefs.current.get(target.id);
+    if (btn) {
+      const br = btn.getBoundingClientRect();
+      return {
+        cx: br.left - stageRect.left + br.width * 0.5,
+        cy: br.top - stageRect.top + br.height * 0.5,
+        rx: Math.max(36, br.width * 0.5 + 14),
+        ry: Math.max(22, br.height * 0.5 + 12),
+      };
+    }
+    return {
+      cx: (stageRect.width * target.xPct) / 100,
+      cy: (stageRect.height * target.yPct) / 100,
+      rx: 68,
+      ry: 26,
+    };
+  };
+
   useEffect(() => {
-    if (!showLiveCursorCanvas) return;
+    const bounds = measureTargetBounds(activeTarget);
+    if (!bounds) return;
+    if (isCircle) {
+      circleSeqRef.current += 1;
+      circleRequestRef.current = {
+        seq: circleSeqRef.current,
+        targetId: activeTarget.id,
+        cx: bounds.cx,
+        cy: bounds.cy,
+        rx: bounds.rx,
+        ry: bounds.ry,
+        hintLabel: isEn ? activeTarget.circleHintEn : activeTarget.circleHintZh,
+      };
+    } else {
+      goalRef.current = {
+        x: bounds.cx + 12,
+        y: bounds.cy + 10,
+        label: isEn ? activeTarget.whisperEn : activeTarget.whisperZh,
+        clickAt: performance.now() / 1000,
+      };
+    }
+  }, [activeTarget, isCircle, isEn]);
+
+  useEffect(() => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
     if (!stage || !canvas) return;
@@ -134,6 +182,9 @@ export function ModesStage() {
     let w = stage.clientWidth;
     let h = stage.clientHeight;
 
+    let lastCircleSeq = 0;
+    let circleState: CircleGuideState | null = null;
+
     const resize = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = stage.clientWidth;
@@ -142,6 +193,18 @@ export function ModesStage() {
       canvas.height = Math.round(h * dpr);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
+
+      if (circleState?.targetId) {
+        const btn = targetBtnRefs.current.get(circleState.targetId);
+        if (btn) {
+          const sr = stage.getBoundingClientRect();
+          const br = btn.getBoundingClientRect();
+          circleState.cx = br.left - sr.left + br.width * 0.5;
+          circleState.cy = br.top - sr.top + br.height * 0.5;
+          circleState.rx = Math.max(36, br.width * 0.5 + 14);
+          circleState.ry = Math.max(22, br.height * 0.5 + 12);
+        }
+      }
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -152,8 +215,9 @@ export function ModesStage() {
     let velX = 0;
     let velY = 0;
     let tiltDeg = 0;
+    let flightScale = 1.0;
     let lastClickSeen = 0;
-    const ripples: number[] = [];
+    const ripples: Array<{ startTime: number; x: number; y: number }> = [];
     let lastTime = performance.now() / 1000;
     let rafId = 0;
 
@@ -172,95 +236,199 @@ export function ModesStage() {
       if (dt < 0.001) dt = 0.001;
       if (dt > 0.033) dt = 0.033;
 
-      const g = goalRef.current;
-      if (g.clickAt > lastClickSeen) {
-        lastClickSeen = g.clickAt;
-        ripples.push(now);
-        if (ripples.length > 4) ripples.shift();
-      }
+      const circleMode = isCircleRef.current;
+      let showLabel = !circleMode;
 
-      if (reducedMotion) {
-        curX = g.x;
-        curY = g.y;
-        tiltDeg = 0;
-      } else {
-        const dx = g.x - curX;
-        const dy = g.y - curY;
-        const omega = 16.5;
-        velX += (omega * omega * dx - 2 * omega * velX) * dt;
-        velY += (omega * omega * dy - 2 * omega * velY) * dt;
-        curX += velX * dt;
-        curY += velY * dt;
-        const targetTilt = Math.max(-6.5, Math.min(6.5, velX * 0.0045));
-        tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
-      }
-
-      let clickScale = 1.0;
-      const clickElapsed = now - lastClickSeen;
-      if (clickElapsed >= 0 && clickElapsed < 0.24) {
-        const t = clickElapsed / 0.24;
-        if (t < 0.32) {
-          clickScale = 1.0 - 0.22 * Math.sin((t / 0.32) * Math.PI * 0.5);
-        } else {
-          const u = (t - 0.32) / 0.68;
-          clickScale =
-            0.78 + 0.22 * (1.0 - (1.0 - u) * (1.0 - u)) + 0.06 * Math.sin(u * Math.PI);
+      if (circleMode) {
+        const req = circleRequestRef.current;
+        if (req && req.seq !== lastCircleSeq) {
+          lastCircleSeq = req.seq;
+          const penStart = haloHandDrawnPoint(req.cx, req.cy, req.rx, req.ry, 0);
+          const dist = Math.hypot(penStart.x - curX, penStart.y - curY);
+          const arcH = Math.min(dist * 0.16, 48.0);
+          circleState = {
+            targetId: req.targetId,
+            phase: reducedMotion ? "hold" : "swoop",
+            phaseStart: now,
+            cx: req.cx,
+            cy: req.cy,
+            rx: req.rx,
+            ry: req.ry,
+            hintLabel: req.hintLabel,
+            swoopStart: { x: curX, y: curY },
+            swoopCtrl: {
+              x: (curX + penStart.x) * 0.5,
+              y: (curY + penStart.y) * 0.5 - arcH,
+            },
+            swoopEnd: penStart,
+            swoopDur: Math.min(Math.max(dist / 1200.0, 0.24), 0.52),
+            drawProgress: reducedMotion ? 1.0 : 0.0,
+            hintAlpha: reducedMotion ? 1.0 : 0.0,
+            hintOffsetY: reducedMotion ? 0.0 : 4.0,
+          };
+          velX = 0;
+          velY = 0;
+          if (reducedMotion) {
+            curX = req.cx + req.rx * 0.78 + 8;
+            curY = req.cy + req.ry * 0.78 + 8;
+          }
         }
+
+        if (circleState) {
+          if (circleState.phase === "swoop") {
+            const lin = Math.min(
+              1,
+              Math.max(0, (now - circleState.phaseStart) / Math.max(0.1, circleState.swoopDur)),
+            );
+            const t = lin * lin * (3.0 - 2.0 * lin);
+            const omt = 1.0 - t;
+            curX =
+              omt * omt * circleState.swoopStart.x +
+              2.0 * omt * t * circleState.swoopCtrl.x +
+              t * t * circleState.swoopEnd.x;
+            curY =
+              omt * omt * circleState.swoopStart.y +
+              2.0 * omt * t * circleState.swoopCtrl.y +
+              t * t * circleState.swoopEnd.y;
+            const tanX =
+              2.0 * omt * (circleState.swoopCtrl.x - circleState.swoopStart.x) +
+              2.0 * t * (circleState.swoopEnd.x - circleState.swoopCtrl.x);
+            tiltDeg = Math.max(-8.0, Math.min(8.0, tanX * 0.014));
+            flightScale = 1.0 + Math.sin(lin * Math.PI) * 0.09;
+
+            if (lin >= 1) {
+              circleState.phase = "draw";
+              circleState.phaseStart = now;
+              circleState.drawProgress = 0.01;
+              flightScale = 1.0;
+            }
+          } else if (circleState.phase === "draw") {
+            const lin = Math.min(
+              1,
+              Math.max(0, (now - circleState.phaseStart) / HALO_CIRCLE_DRAW_DURATION),
+            );
+            const eased =
+              lin < 0.5 ? 2.0 * lin * lin : 1.0 - Math.pow(-2.0 * lin + 2.0, 2.0) * 0.5;
+            const tip = haloHandDrawnPoint(
+              circleState.cx,
+              circleState.cy,
+              circleState.rx,
+              circleState.ry,
+              eased,
+            );
+            curX = tip.x;
+            curY = tip.y;
+            circleState.drawProgress = eased;
+            const hintFade = eased > 0.65 ? Math.min(1, (eased - 0.65) / 0.35) : 0;
+            circleState.hintAlpha = hintFade * hintFade * (3.0 - 2.0 * hintFade);
+            circleState.hintOffsetY = (1.0 - circleState.hintAlpha) * 4.0;
+            tiltDeg = Math.sin(lin * Math.PI * 2.0) * 5.0;
+            flightScale = 1.0;
+
+            if (lin >= 1) {
+              circleState.phase = "hold";
+              circleState.phaseStart = now;
+              circleState.drawProgress = 1.0;
+              circleState.hintAlpha = 1.0;
+              circleState.hintOffsetY = 0.0;
+              velX = 0;
+              velY = 0;
+            }
+          } else {
+            // Park neatly beside rim (matches halo_cursor.m line 934)
+            const parkX = Math.min(w - 22, circleState.cx + circleState.rx * 0.78 + 8.0);
+            const parkY = Math.min(h - 22, circleState.cy + circleState.ry * 0.78 + 8.0);
+            const dx = parkX - curX;
+            const dy = parkY - curY;
+            velX += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dx - 2 * HALO_SPRING_OMEGA * velX) * dt;
+            velY += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dy - 2 * HALO_SPRING_OMEGA * velY) * dt;
+            curX += velX * dt;
+            curY += velY * dt;
+            const targetTilt = Math.max(
+              -HALO_MAX_TILT_DEG,
+              Math.min(HALO_MAX_TILT_DEG, velX * 0.0045),
+            );
+            tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
+            flightScale = 1.0;
+          }
+        }
+      } else {
+        circleState = null;
+        flightScale = 1.0;
+        const g = goalRef.current;
+        if (g.clickAt > lastClickSeen) {
+          lastClickSeen = g.clickAt;
+          ripples.push({ startTime: now, x: g.x, y: g.y });
+          if (ripples.length > 4) ripples.shift();
+        }
+
+        if (reducedMotion) {
+          curX = g.x;
+          curY = g.y;
+          tiltDeg = 0;
+        } else {
+          const dx = g.x - curX;
+          const dy = g.y - curY;
+          velX += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dx - 2 * HALO_SPRING_OMEGA * velX) * dt;
+          velY += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dy - 2 * HALO_SPRING_OMEGA * velY) * dt;
+          curX += velX * dt;
+          curY += velY * dt;
+          const targetTilt = Math.max(
+            -HALO_MAX_TILT_DEG,
+            Math.min(HALO_MAX_TILT_DEG, velX * 0.0045),
+          );
+          tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
+        }
+        showLabel = Boolean(g.label);
       }
+
+      const clickScale = circleMode ? 1.0 : computeHaloClickScale(now - lastClickSeen);
+      const scale = HALO_CURSOR_SCALE * clickScale * flightScale;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      for (let i = ripples.length - 1; i >= 0; i -= 1) {
-        const elapsed = now - ripples[i]!;
-        if (elapsed >= 0.44) {
-          ripples.splice(i, 1);
-          continue;
-        }
-        const t = Math.max(0, elapsed / 0.44);
-        const ease = 1.0 - Math.pow(1.0 - t, 3.0);
-        const fade = Math.pow(1.0 - t, 1.45);
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(curX, curY, 3.0 + 13.0 * ease, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(255, 255, 255, ${0.26 * fade})`;
-        ctx.fill();
-        ctx.restore();
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(curX, curY, 4.0 + 24.0 * ease, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * fade})`;
-        ctx.lineWidth = Math.max(0.75, 2.0 - 1.25 * ease);
-        ctx.stroke();
-        ctx.restore();
+      // 1. Hand-drawn vermilion-coral circle + anchored hint pill (underneath pointer, exact halo_cursor.m layering)
+      if (circleMode && circleState && circleState.drawProgress > 0.005) {
+        drawHaloHandDrawnCircle(ctx, {
+          cx: circleState.cx,
+          cy: circleState.cy,
+          rx: circleState.rx,
+          ry: circleState.ry,
+          drawProgress: circleState.drawProgress,
+          strokeAlpha: 1.0,
+          breathPhase: now * 2.8,
+          hintLabel: circleState.hintLabel,
+          hintAlpha: circleState.hintAlpha,
+          hintOffsetY: circleState.hintOffsetY,
+          stageWidth: w,
+          stageHeight: h,
+        });
       }
 
-      ctx.save();
-      drawPointer(ctx, curX, curY, 11.5 * clickScale, tiltDeg);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fill();
-      ctx.strokeStyle = "rgba(18, 18, 22, 0.42)";
-      ctx.lineWidth = 1.05;
-      ctx.lineJoin = "round";
-      ctx.stroke();
-      ctx.restore();
+      // 2. Concentric click ripples (monochrome ink polarity over sky backdrop)
+      for (let i = ripples.length - 1; i >= 0; i -= 1) {
+        const r = ripples[i]!;
+        const alive = drawHaloClickRipple(ctx, r.x, r.y, now - r.startTime, {
+          polarity: "dark",
+        });
+        if (!alive) {
+          ripples.splice(i, 1);
+        }
+      }
 
-      if (g.label) {
-        const displayLabel = g.label.endsWith("...")
-          ? `${g.label.slice(0, -3)}${".".repeat((Math.floor(now * 2.8) % 3) + 1)}`
-          : g.label;
-        ctx.save();
-        ctx.font =
-          '500 12px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.textBaseline = "top";
-        const labelW = ctx.measureText(displayLabel).width;
-        const tx = curX + 22 + labelW > w - 14 ? Math.max(14, curX - labelW - 14) : curX + 22;
-        const ty = Math.min(h - 24, curY + 8);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
-        ctx.fillText(displayLabel, tx, ty);
-        ctx.restore();
+      // 3. Canonical flat white Halo pointer with crisp 1.35px dark rim
+      drawHaloCursorPointer(ctx, curX, curY, scale, tiltDeg, { borderAlpha: 0.9 });
+
+      // 4. Containerless monospace status label + calm 3-dot sequential glow ellipsis
+      if (showLabel && goalRef.current.label) {
+        drawHaloStatusLabel(ctx, goalRef.current.label, curX, curY, scale, now, {
+          alpha: 1.0,
+          maxWidth: w,
+          maxHeight: h,
+          polarity: "dark",
+          margin: 14,
+        });
       }
 
       rafId = window.requestAnimationFrame(tick);
@@ -273,13 +441,26 @@ export function ModesStage() {
       window.clearInterval(patrolTimer);
       ro.disconnect();
     };
-  }, [showLiveCursorCanvas]);
+  }, []);
 
   const handleStageClick = (e: MouseEvent<HTMLDivElement>) => {
-    if (!showLiveCursorCanvas || !stageRef.current) return;
+    if (!stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+    if (isCircle) {
+      circleSeqRef.current += 1;
+      circleRequestRef.current = {
+        seq: circleSeqRef.current,
+        targetId: null,
+        cx: x,
+        cy: y,
+        rx: 52,
+        ry: 28,
+        hintLabel: isEn ? "Look right here" : "看这里",
+      };
+      return;
+    }
     goalRef.current = {
       x,
       y,
@@ -446,7 +627,7 @@ export function ModesStage() {
           <div
             ref={stageRef}
             onClick={handleStageClick}
-            className="relative mt-4 h-[260px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_14px_38px_-14px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)] select-none sm:mt-5 sm:h-[300px]"
+            className="relative mt-4 h-[260px] w-full cursor-pointer overflow-hidden rounded-2xl shadow-[0_14px_38px_-14px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)] select-none sm:mt-5 sm:h-[300px]"
           >
             <SkyBackdrop
               src="/visuals/macos-sky-clouds.webp"
@@ -475,15 +656,31 @@ export function ModesStage() {
               return (
                 <button
                   key={target.id}
+                  ref={(el) => {
+                    if (el) targetBtnRefs.current.set(target.id, el);
+                    else targetBtnRefs.current.delete(target.id);
+                  }}
                   type="button"
                   onClick={(ev) => {
                     ev.stopPropagation();
                     setActiveTargetId(target.id);
-                    if (stageRef.current) {
-                      const rect = stageRef.current.getBoundingClientRect();
+                    const bounds = measureTargetBounds(target);
+                    if (!bounds) return;
+                    if (isCircle) {
+                      circleSeqRef.current += 1;
+                      circleRequestRef.current = {
+                        seq: circleSeqRef.current,
+                        targetId: target.id,
+                        cx: bounds.cx,
+                        cy: bounds.cy,
+                        rx: bounds.rx,
+                        ry: bounds.ry,
+                        hintLabel: isEn ? target.circleHintEn : target.circleHintZh,
+                      };
+                    } else {
                       goalRef.current = {
-                        x: (rect.width * target.xPct) / 100 + 20,
-                        y: (rect.height * target.yPct) / 100 + 22,
+                        x: bounds.cx + 12,
+                        y: bounds.cy + 10,
                         label: isEn ? target.whisperEn : target.whisperZh,
                         clickAt: performance.now() / 1000,
                       };
@@ -493,48 +690,22 @@ export function ModesStage() {
                     left: `${target.xPct}%`,
                     top: `${target.yPct}%`,
                   }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-[10px] px-3 py-1.5 font-mono text-[12px] backdrop-blur-md transition-colors duration-200 sm:px-4 sm:py-2 sm:text-[13px] ${
-                    isCircle && selected
-                      ? "bg-[#111318]/68 text-white"
-                      : selected
-                        ? "bg-[#111318]/65 text-white shadow-lg"
-                        : "bg-[#111318]/44 text-white/90 hover:bg-[#111318]/62 hover:text-white"
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer whitespace-nowrap rounded-[10px] px-3 py-1.5 font-mono text-[12px] backdrop-blur-md transition-colors duration-200 sm:px-4 sm:py-2 sm:text-[13px] ${
+                    selected
+                      ? "bg-[#111318]/68 text-white shadow-lg"
+                      : "bg-[#111318]/44 text-white/90 hover:bg-[#111318]/62 hover:text-white"
                   }`}
                 >
-                  {/* Animated hand-drawn organic circle around button in Circle Guide preview */}
-                  {isCircle && selected ? (
-                    <>
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 180 76"
-                        fill="none"
-                        className="halo-view-enter pointer-events-none absolute -inset-x-5 -inset-y-4 h-[calc(100%+32px)] w-[calc(100%+40px)]"
-                      >
-                        <path
-                          d="M22 44 C12 20, 48 8, 96 10 C146 12, 174 26, 168 46 C162 66, 122 70, 74 68 C30 66, 8 56, 18 34"
-                          stroke="#FFFFFF"
-                          strokeWidth="2.4"
-                          strokeLinecap="round"
-                          className="halo-circle-draw"
-                        />
-                      </svg>
-                      <span className="halo-view-enter pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#111318]/88 px-3 py-1 text-[11.5px] font-medium text-white shadow-md">
-                        {isEn ? target.circleHintEn : target.circleHintZh}
-                      </span>
-                    </>
-                  ) : null}
                   {isEn ? target.labelEn : target.labelZh}
                 </button>
               );
             })}
 
-            {showLiveCursorCanvas ? (
-              <canvas
-                ref={canvasRef}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 z-10"
-              />
-            ) : null}
+            <canvas
+              ref={canvasRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10"
+            />
           </div>
 
           <div className="mt-4 flex items-center justify-between text-[13.5px] text-ink-muted">
