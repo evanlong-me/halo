@@ -1,13 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import {
-  ActivityIcon,
-  EyeIcon,
-  HaloPointerMark,
-  ShieldIcon,
-  TerminalIcon,
-} from "./halo-logo";
+import { ActivityIcon, EyeIcon, HaloPointerMark, MicIcon, ShieldIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
@@ -20,47 +14,47 @@ interface SandboxTarget {
   labelEn: string;
   whisperZh: string;
   whisperEn: string;
-  guideStepZh: string;
-  guideStepEn: string;
+  circleHintZh: string;
+  circleHintEn: string;
 }
 
 const SANDBOX_TARGETS: readonly SandboxTarget[] = [
   {
-    id: "browser",
-    xPct: 24,
+    id: "tax",
+    xPct: 26,
     yPct: 36,
-    labelZh: "浏览器自动比价",
-    labelEn: "Compare in browser",
-    whisperZh: "正在浏览页面并筛选最低价",
-    whisperEn: "Browsing pages to compare prices",
-    guideStepZh: "第 1 步 · 点击筛选并对比方案",
-    guideStepEn: "Step 1 · Click to compare options",
+    labelZh: "网页申报纳税",
+    labelEn: "Tax portal form",
+    whisperZh: "正在核对并填入申报项",
+    whisperEn: "Filling tax portal fields",
+    circleHintZh: "点这里核对本月税额",
+    circleHintEn: "Click here to verify amount",
   },
   {
-    id: "typing",
+    id: "phones",
     xPct: 72,
     yPct: 34,
-    labelZh: "本地文档写文案",
-    labelEn: "Draft in Notes",
-    whisperZh: "正在本地文档中输入整理好的文案",
-    whisperEn: "Typing polished draft into Notes",
-    guideStepZh: "第 2 步 · 选中文档正文区域",
-    guideStepEn: "Step 2 · Focus the document editor",
+    labelZh: "多台手机窗口",
+    labelEn: "Mirrored phones",
+    whisperZh: "正在操作第 2 台手机窗口",
+    whisperEn: "Acting inside phone #2",
+    circleHintZh: "这里切到下一台手机",
+    circleHintEn: "Switch to next phone here",
   },
   {
-    id: "archive",
+    id: "replay",
     xPct: 50,
     yPct: 72,
-    labelZh: "整理桌面截屏",
-    labelEn: "Sort screenshots",
-    whisperZh: "正在归档 14 张桌面截屏",
-    whisperEn: "Sorting 14 desktop screenshots",
-    guideStepZh: "第 3 步 · 一键按月份归档文件",
-    guideStepEn: "Step 3 · Archive files by month",
+    labelZh: "表格批量填报",
+    labelEn: "Batch sheet fill",
+    whisperZh: "按已存轨迹一键重跑中",
+    whisperEn: "Replaying saved trajectory",
+    circleHintZh: "点这里一键复用步骤",
+    circleHintEn: "Click to replay saved flow",
   },
 ];
 
-// Draw exact halo_cursor.m smooth-rounded white pointer inside interactive sandbox
+// Draw exact Halo smooth-rounded white pointer inside interactive sandbox
 function drawPointer(
   ctx: CanvasRenderingContext2D,
   ox: number,
@@ -94,11 +88,11 @@ function drawPointer(
 
 export function ModesStage() {
   const { dict, locale } = useI18n();
-  const [mode, setMode] = useState<"control" | "guide" | "realtime">("realtime");
-  const [realtimeChannel, setRealtimeChannel] = useState<"ui_tree" | "stream">("ui_tree");
-  const [activeTargetId, setActiveTargetId] = useState<string>("browser");
+  const [mode, setMode] = useState<"control" | "realtime">("control");
+  const [controlScene, setControlScene] = useState<"act" | "circle">("act");
+  const [activeTargetId, setActiveTargetId] = useState<string>("tax");
   const isControl = mode === "control";
-  const isGuide = mode === "guide";
+  const isCircle = isControl && controlScene === "circle";
   const isRealtime = mode === "realtime";
   const isEn = locale === "en";
 
@@ -107,7 +101,7 @@ export function ModesStage() {
   const goalRef = useRef({
     x: 140,
     y: 110,
-    label: isEn ? "Browsing pages to compare prices" : "正在浏览页面并筛选最低价",
+    label: isEn ? "Filling tax portal fields" : "正在核对并填入申报项",
     clickAt: 0,
   });
 
@@ -126,8 +120,7 @@ export function ModesStage() {
     };
   }, [activeTarget, isEn]);
 
-  // Live 120fps halo_cursor.m physics playground inside Control & Realtime Stream stages
-  const showLiveCursorCanvas = isControl || (isRealtime && realtimeChannel === "stream");
+  const showLiveCursorCanvas = !isCircle;
   useEffect(() => {
     if (!showLiveCursorCanvas) return;
     const stage = stageRef.current;
@@ -154,7 +147,7 @@ export function ModesStage() {
     const ro = new ResizeObserver(resize);
     ro.observe(stage);
 
-    let curX = w * 0.24;
+    let curX = w * 0.26;
     let curY = h * 0.36;
     let velX = 0;
     let velY = 0;
@@ -164,7 +157,6 @@ export function ModesStage() {
     let lastTime = performance.now() / 1000;
     let rafId = 0;
 
-    // Gentle autonomous patrol every 3.6s so visitors immediately see Halo's cursor alive
     let patrolIdx = 0;
     const patrolTimer = window.setInterval(() => {
       if (reducedMotion) return;
@@ -219,7 +211,6 @@ export function ModesStage() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Concentric monochrome click ripples (exact halo_cursor.m 0.44s curve)
       for (let i = ripples.length - 1; i >= 0; i -= 1) {
         const elapsed = now - ripples[i]!;
         if (elapsed >= 0.44) {
@@ -246,7 +237,6 @@ export function ModesStage() {
         ctx.restore();
       }
 
-      // Pure white shadowless pointer with crisp dark hairline
       ctx.save();
       drawPointer(ctx, curX, curY, 11.5 * clickScale, tiltDeg);
       ctx.fillStyle = "#FFFFFF";
@@ -257,7 +247,6 @@ export function ModesStage() {
       ctx.stroke();
       ctx.restore();
 
-      // Containerless floating monospace text right beside pointer (+22px, +6px), staying clear of edges
       if (g.label) {
         ctx.save();
         ctx.font =
@@ -296,27 +285,11 @@ export function ModesStage() {
     };
   };
 
-  const title = isControl
-    ? dict.modesSection.controlTitle
-    : isGuide
-      ? dict.modesSection.guideTitle
-      : dict.modesSection.realtimeTitle;
-  const desc = isControl
-    ? dict.modesSection.controlDesc
-    : isGuide
-      ? dict.modesSection.guideDesc
-      : dict.modesSection.realtimeDesc;
-  const points = isControl
-    ? dict.modesSection.controlPoints
-    : isGuide
-      ? dict.modesSection.guidePoints
-      : dict.modesSection.realtimePoints;
-  const activeTabLabel = isControl
-    ? dict.modesSection.controlTab
-    : isGuide
-      ? dict.modesSection.guideTab
-      : dict.modesSection.realtimeTab;
-  const modeIndex = isRealtime ? "01" : isControl ? "02" : "03";
+  const title = isControl ? dict.modesSection.controlTitle : dict.modesSection.realtimeTitle;
+  const desc = isControl ? dict.modesSection.controlDesc : dict.modesSection.realtimeDesc;
+  const points = isControl ? dict.modesSection.controlPoints : dict.modesSection.realtimePoints;
+  const activeTabLabel = isControl ? dict.modesSection.controlTab : dict.modesSection.realtimeTab;
+  const modeIndex = isControl ? "01" : "02";
 
   return (
     <section
@@ -337,19 +310,14 @@ export function ModesStage() {
         <SmoothTabs
           items={[
             {
-              id: "realtime",
-              label: dict.modesSection.realtimeTab,
-              icon: <ActivityIcon className="h-3.5 w-3.5" />,
-            },
-            {
               id: "control",
               label: dict.modesSection.controlTab,
               icon: <HaloPointerMark className="h-3.5 w-3.5" />,
             },
             {
-              id: "guide",
-              label: dict.modesSection.guideTab,
-              icon: <EyeIcon className="h-3.5 w-3.5" />,
+              id: "realtime",
+              label: dict.modesSection.realtimeTab,
+              icon: <ActivityIcon className="h-3.5 w-3.5" />,
             },
           ]}
           value={mode}
@@ -360,7 +328,7 @@ export function ModesStage() {
         />
       </div>
 
-      {/* Clean aligned 12-column interactive stage (zero duplication with Bento below) */}
+      {/* Clean aligned 12-column interactive stage matching Halo's real 2 modes */}
       <div className="mt-12 grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12 lg:gap-12">
         <div
           key={`copy-${mode}`}
@@ -378,11 +346,7 @@ export function ModesStage() {
                 <li key={idx} className="flex items-start gap-3">
                   <span
                     aria-hidden="true"
-                    className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
-                      isGuide
-                        ? "bg-[#2d6a9f]"
-                        : "bg-[#236c4e]"
-                    }`}
+                    className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#236c4e]"
                   />
                   <span>{pt}</span>
                 </li>
@@ -392,71 +356,61 @@ export function ModesStage() {
 
           <div className="mt-8 flex items-center gap-2.5 text-[13.5px] text-ink-muted">
             {isRealtime ? (
-              <ActivityIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-            ) : isControl ? (
-              <ShieldIcon className="h-3.5 w-3.5 text-ink/75" />
+              <MicIcon className="h-3.5 w-3.5 text-[#236c4e]" />
             ) : (
-              <EyeIcon className="h-3.5 w-3.5 text-ink-secondary" />
+              <ShieldIcon className="h-3.5 w-3.5 text-[#236c4e]" />
             )}
             <span>
               {isRealtime
                 ? isEn
-                  ? "Hold Right Option to speak · Switch anytime"
-                  : "按住右 Option 说话 · 两种模式一键切换"
-                : isControl
-                  ? dict.modesSection.guardCaption
-                  : isEn
-                    ? "Click through guides · Zero simulated input"
-                    : "光环不挡点击 · 零模拟操作"}
+                  ? "Speak directly · Press hotkey anytime to interrupt"
+                  : "直接开口通话 · 按热键随时插话打断"
+                : dict.modesSection.guardCaption}
             </span>
           </div>
         </div>
 
-        {/* Interactive Live Virtual Cursor / Visual Guide / Realtime Sky Viewport */}
+        {/* Interactive Sky Playground: Control (Act / Hand-Drawn Circle) & Realtime Voice */}
         <div className="flex flex-col justify-between lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isRealtime ? (
-                <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[#1f7a5c]" />
-              ) : isControl ? (
-                <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
+                <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[#236c4e]" />
+              ) : isCircle ? (
+                <EyeIcon className="h-3.5 w-3.5 shrink-0 text-[#2d6a9f]" />
               ) : (
-                <EyeIcon className="h-3.5 w-3.5 shrink-0" />
+                <HaloPointerMark className="h-3.5 w-3.5 shrink-0 text-ink" />
               )}
               <span className="truncate">
                 {isRealtime
-                  ? realtimeChannel === "ui_tree"
+                  ? isEn
+                    ? "Live voice call · Watches screen seamlessly"
+                    : "实时语音通话 · 边看屏边自然对话与操作"
+                  : isCircle
                     ? isEn
-                      ? "Screenshot-free mode · Instant & token-light"
-                      : "免截图直达 · 速度极快且省 Token"
+                      ? "Click any button to preview hand-drawn circle guidance"
+                      : "点击下方目标，体验不挡点击的手绘圆圈指路"
                     : isEn
-                      ? "Fluid live view · Smooth real-time screen awareness"
-                      : "流畅实时看屏 · 像真人一样看着界面"
-                  : isControl
-                    ? isEn
-                      ? "Click anywhere below to test the smooth pointer"
-                      : "点击下方任意区域，体验丝滑跟随与点击反馈"
-                    : isEn
-                      ? "Click any button below to preview step highlights"
-                      : "点击下方按钮，体验不遮挡操作的屏幕高亮指引"}
+                      ? "Click anywhere below to test smooth mouse control"
+                      : "点击下方任意区域，体验独立模拟鼠标的丝滑操控"}
               </span>
             </span>
 
-            {isRealtime ? (
+            {isControl ? (
               <SmoothTabs
                 items={[
-                  { id: "ui_tree", label: isEn ? "No-Snapshot" : "免截图极速" },
-                  { id: "stream", label: isEn ? "Live View" : "实时看屏" },
+                  { id: "act", label: isEn ? "Act" : "键鼠接管" },
+                  { id: "circle", label: isEn ? "Circle Guide" : "画圈指路" },
                 ]}
-                value={realtimeChannel}
-                onChange={setRealtimeChannel}
-                ariaLabel={isEn ? "Live screen mode" : "实时看屏方式"}
+                value={controlScene}
+                onChange={setControlScene}
+                ariaLabel={isEn ? "Control preview" : "操控模式演示"}
                 variant="glass"
                 size="sm"
               />
             ) : (
-              <span className="hidden shrink-0 whitespace-nowrap text-ink-secondary sm:inline">
-                {isEn ? "Interactive" : "可点击互动"}
+              <span className="hidden shrink-0 whitespace-nowrap text-[#236c4e] sm:inline">
+                {isEn ? "Live Call" : "实时通话"}
               </span>
             )}
           </div>
@@ -477,26 +431,19 @@ export function ModesStage() {
               className="pointer-events-none absolute inset-0 bg-[#0d2240]/16"
             />
 
-            {/* Top-left live status pill inside Realtime stage */}
             {isRealtime ? (
-              <div className="pointer-events-none absolute top-3.5 left-3.5 z-20 inline-flex items-center gap-2 rounded-full bg-[#0d1826]/72 px-3 py-1 text-[12px] font-medium text-white/95 ring-1 ring-white/18 backdrop-blur-md">
+              <div className="pointer-events-none absolute top-3.5 left-3.5 z-20 inline-flex items-center gap-2 rounded-full bg-[#0d1826]/74 px-3 py-1 text-[12px] font-medium text-white/95 ring-1 ring-white/18 backdrop-blur-md">
                 <span className="halo-dot-pulse h-1.5 w-1.5 rounded-full bg-[#34d399]" />
                 <span>
-                  {realtimeChannel === "ui_tree"
-                    ? isEn
-                      ? "Screenshot-free · Instant · Token-light"
-                      : "免截图直达 · 极速响应 · 省 Token"
-                    : isEn
-                      ? "Fluid live view · Smooth real-time following"
-                      : "流畅实时看屏 · 边看边操作"}
+                  {isEn
+                    ? "Live voice active · Watching screen · Interrupt anytime"
+                    : "实时通话中 · 无感看屏 · 随时开口打断"}
                 </span>
               </div>
             ) : null}
 
-            {/* Interactive target controls inside the sunlit macOS sky canvas */}
             {SANDBOX_TARGETS.map((target) => {
               const selected = target.id === activeTarget.id;
-              const isZeroPixelView = isRealtime && realtimeChannel === "ui_tree";
               return (
                 <button
                   key={target.id}
@@ -519,34 +466,40 @@ export function ModesStage() {
                     top: `${target.yPct}%`,
                   }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-[10px] px-4 py-2 font-mono text-[13px] backdrop-blur-md transition-colors duration-200 ${
-                    isZeroPixelView && selected
-                      ? "border-[1.5px] border-[#34d399] bg-[#0b1822]/80 text-white shadow-[0_0_24px_rgba(52,211,153,0.35)]"
-                      : isGuide && selected
-                        ? "halo-overlay-ring border-[1.5px] border-white bg-[#111318]/68 text-white"
-                        : selected
-                          ? "bg-[#111318]/65 text-white shadow-lg"
-                          : "bg-[#111318]/44 text-white/90 hover:bg-[#111318]/62 hover:text-white"
+                    isCircle && selected
+                      ? "bg-[#111318]/68 text-white"
+                      : selected
+                        ? "bg-[#111318]/65 text-white shadow-lg"
+                        : "bg-[#111318]/44 text-white/90 hover:bg-[#111318]/62 hover:text-white"
                   }`}
                 >
-                  {/* Clean user-facing target lock pill in screenshot-free mode */}
-                  {isZeroPixelView && selected ? (
-                    <span className="halo-view-enter pointer-events-none absolute -top-9 left-0 whitespace-nowrap rounded-[7px] bg-[#0b1822]/92 px-2.5 py-1 text-[11.5px] font-medium text-[#6ee7b7] ring-1 ring-[#34d399]/35 shadow-md">
-                      {isEn ? "Located instantly · No screenshot" : "免截图已定位 · 极速省 Token"}
-                    </span>
-                  ) : null}
-
-                  {/* Floating guide step label in Guide Mode */}
-                  {isGuide && selected ? (
-                    <span className="halo-view-enter pointer-events-none absolute -top-9 left-0 whitespace-nowrap rounded-[7px] bg-[#111318]/92 px-2.5 py-1 text-[11.5px] font-medium text-white shadow-md">
-                      {isEn ? target.guideStepEn : target.guideStepZh}
-                    </span>
+                  {/* Animated hand-drawn organic circle around button in Circle Guide preview */}
+                  {isCircle && selected ? (
+                    <>
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 180 76"
+                        fill="none"
+                        className="halo-view-enter pointer-events-none absolute -inset-x-5 -inset-y-4 h-[calc(100%+32px)] w-[calc(100%+40px)]"
+                      >
+                        <path
+                          d="M22 44 C12 20, 48 8, 96 10 C146 12, 174 26, 168 46 C162 66, 122 70, 74 68 C30 66, 8 56, 18 34"
+                          stroke="#FFFFFF"
+                          strokeWidth="2.4"
+                          strokeLinecap="round"
+                          opacity="0.95"
+                        />
+                      </svg>
+                      <span className="halo-view-enter pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#111318]/88 px-3 py-1 text-[11.5px] font-medium text-white shadow-md">
+                        {isEn ? target.circleHintEn : target.circleHintZh}
+                      </span>
+                    </>
                   ) : null}
                   {isEn ? target.labelEn : target.labelZh}
                 </button>
               );
             })}
 
-            {/* Real 120fps halo_cursor.m canvas layer in Control & Realtime Stream modes */}
             {showLiveCursorCanvas ? (
               <canvas
                 ref={canvasRef}
@@ -562,15 +515,15 @@ export function ModesStage() {
               <span>
                 {isRealtime
                   ? isEn
-                    ? "Faster response · Lower token cost"
-                    : "更快响应 · 更省 Token"
-                  : isControl
+                    ? "Live screen + voice · Fast & token-light"
+                    : "无感看屏 + 实时通话 · 更快也更省 Token"
+                  : isCircle
                     ? isEn
-                      ? "Smooth cursor glide · Move mouse to pause"
-                      : "流畅跟随 · 动鼠标随时暂停"
+                      ? "Hand-drawn circle · Click-through & fades gently"
+                      : "手绘圆圈不挡点击 · 提示后缓缓淡出"
                     : isEn
-                      ? "Floats cleanly above apps · Never blocks clicks"
-                      : "柔和光环轻浮上方 · 不挡原窗口点击"}
+                      ? "Saves every step · Replay in 1 click anytime"
+                      : "自动留存键鼠轨迹 · 下次一键重跑并播报"}
               </span>
             </span>
             <span className="font-mono">Esc</span>

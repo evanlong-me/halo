@@ -94,7 +94,7 @@ function buildOgSvg(locale) {
     <text x="296" y="520" fill="#F5F5F7" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600">Halo</text>
     <line x1="342" y1="509" x2="342" y2="523" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1"/>
     <circle cx="358" cy="516" r="3" fill="#F5F5F7"/>
-    <text x="369" y="520" fill="#F5F5F7" font-family="${fontStack}" font-size="13">${isEn ? "Control" : "接管"}</text>
+    <text x="369" y="520" fill="#F5F5F7" font-family="${fontStack}" font-size="13">${isEn ? "Control" : "操控"}</text>
     <text x="916" y="520" text-anchor="end" fill="#A1A1AA" font-family="SF Mono, Menlo, monospace" font-size="13">${isEn ? "Permissions 4/4 · Settings" : "权限 4/4 · 设置"}</text>
   </g>
 

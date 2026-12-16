@@ -47,7 +47,7 @@ const THUMB_X =
 const CHAPTERS = [
   { id: "top", zh: "首页", en: "Top" },
   { id: "scenarios", zh: "场景", en: "Scenarios" },
-  { id: "modes", zh: "三模式", en: "Modes" },
+  { id: "modes", zh: "双模式", en: "Modes" },
   { id: "architecture", zh: "体验", en: "Core" },
   { id: "models", zh: "模型", en: "Models" },
   { id: "closing", zh: "加入", en: "Join" },

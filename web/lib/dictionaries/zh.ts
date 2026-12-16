@@ -29,14 +29,10 @@ export interface Dictionary {
     heading: string;
     body: string;
     controlTab: string;
-    guideTab: string;
     realtimeTab: string;
     controlTitle: string;
     controlDesc: string;
     controlPoints: string[];
-    guideTitle: string;
-    guideDesc: string;
-    guidePoints: string[];
     realtimeTitle: string;
     realtimeDesc: string;
     realtimePoints: string[];
@@ -113,7 +109,7 @@ export const zh: Dictionary = {
     ogAlt: "Halo 你的 Mac 桌面智能助手",
   },
   nav: {
-    modes: "三模式",
+    modes: "双模式",
     architecture: "核心体验",
     models: "模型接入",
     joinWaitlist: "加入候补",
@@ -121,7 +117,7 @@ export const zh: Dictionary = {
   },
   hero: {
     headline: "你的 Mac，一句话接管",
-    subheadline: "按住右 Option 开口，替你操作、对话或指路。",
+    subheadline: "按住热键开口，操控电脑、画圈指路或实时对话。",
     emailPlaceholder: "输入邮箱，预约内测资格",
     submitLabel: "加入候补",
     submittingLabel: "发送中…",
@@ -133,45 +129,37 @@ export const zh: Dictionary = {
     shortcutHint: "右 Option 说话 · Ctrl+Space 呼出",
   },
   modesSection: {
-    heading: "三种模式，按需切换",
-    body: "免截图极速、键鼠接管，或只画光环指路。",
-    controlTab: "接管模式",
-    guideTab: "引导模式",
-    realtimeTab: "实时极速",
-    controlTitle: "键鼠协同，跑通即留存",
-    controlDesc: "跨网页与应用自然操作，常用步骤一键复用。",
+    heading: "双模式，操控与对话一体",
+    body: "操控模式既能动手干活也能手绘指路；实时模式边看屏边自然通话。",
+    controlTab: "操控模式",
+    realtimeTab: "实时模式",
+    controlTitle: "接管键鼠，也会手绘圆圈指路",
+    controlDesc: "让你动手就干活，问「在哪」就画圈提示，跑通自动存轨迹。",
     controlPoints: [
-      "自然点击、滚动与中文录入",
-      "常用流程自动留存，一键重跑",
-      "动鼠标或按 Esc 随时停手",
+      "纯键鼠操作：跨软件、多屏与投屏手机都能点",
+      "手绘圆圈引导：不挡点击，缓缓淡出不打扰",
+      "三段式任务轨迹：需求 → 轨迹 → 语音播报，一键复用",
     ],
-    guideTitle: "只画光环，键鼠归你",
-    guideDesc: "屏幕轻浮光环指路，零点击零干扰。",
-    guidePoints: [
-      "不碰键鼠，完全由你操作",
-      "光环穿透点击，不挡按钮",
-      "跟随你的每一步实时更新",
-    ],
-    realtimeTitle: "免截图直达，或流畅看屏",
-    realtimeDesc: "日常操作免截图秒响，复杂画面实时跟进。",
+    realtimeTitle: "边看屏边通话，随时插话打断",
+    realtimeDesc: "免反复截图等待，像坐身边的朋友一样边聊边办妥。",
     realtimePoints: [
-      "免截图精准操作，大幅省 Token",
-      "流畅实时看屏，告别截图卡顿",
-      "自然语音通话，随时插话打断",
+      "无感看屏响应极快，常规操作大幅省 Token",
+      "自然口语交流，随时开口或按热键打断",
+      "通话中也能直接动手操作，或画圈指出位置",
     ],
     guardCaption: "动鼠标即停 · Esc 随时停止",
   },
   bentoSection: {
     heading: "轻盈顺手，随时可控",
     body: "常驻菜单栏，用完即隐。",
-    nativeTitle: "常规免截图，复杂画面流畅跟屏",
-    nativeDesc: "日常操作不传图秒完成，看细节时流畅跟屏。",
-    safetyTitle: "右 Option 开口，动鼠标即停",
-    safetyDesc: "免开窗口直接说话，支持实时与离线中英语音。",
+    nativeTitle: "屏幕看得见，就能帮你操作",
+    nativeDesc: "不装插件，跨网页、本地应用、多屏与多台投屏手机都能操作。",
+    safetyTitle: "自定义热键开口，自然如朋友",
+    safetyDesc: "默认按住右 Option 说话，支持自由录制热键与离线多音色中英语音。",
     permissionsTitle: "仅 4 项最小权限",
     permissionsDesc: "不装浏览器插件，网页与本地软件全覆盖。",
-    trajectoriesTitle: "长任务不断线，步骤一键复用",
-    trajectoriesDesc: "久聊不丢上下文，跑通的填表与报税步骤下次一键重跑。",
+    trajectoriesTitle: "教一次，下次一键重跑",
+    trajectoriesDesc: "只留干净键鼠轨迹，报税填表跑通一次即可一键重跑并播报。",
   },
   modelsSection: {
     heading: "直连主流模型",

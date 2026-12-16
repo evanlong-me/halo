@@ -125,10 +125,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 {isEn ? "Highlights" : "产品特性"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
-                <li>{isEn ? "Fast, token-light operation" : "极速响应 · 大幅省 Token"}</li>
-                <li>{isEn ? "Control, Guide & Realtime" : "接管 · 引导 · 实时三模式"}</li>
-                <li>{isEn ? "Hold Right Option to talk" : "按住右 Option 直接说话"}</li>
-                <li>{isEn ? "Direct model keys · Local-first" : "自带密钥直连 · 数据留本机"}</li>
+                <li>{isEn ? "Control & Realtime modes" : "操控 · 实时双模式"}</li>
+                <li>{isEn ? "Hand-drawn circle guide" : "手绘圆圈不挡点击指路"}</li>
+                <li>{isEn ? "1-click trajectory replay" : "三段式轨迹一键复用"}</li>
+                <li>{isEn ? "Custom hotkey · Multi-phone" : "自定义热键 · 多窗多手机"}</li>
               </ul>
             </div>
 

@@ -1,12 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { CompassIcon, EyeIcon, GlobeIcon, MicIcon, PenIcon } from "./halo-logo";
+import {
+  EyeIcon,
+  GlobeIcon,
+  LayersIcon,
+  MicIcon,
+  PenIcon,
+  SmartphoneIcon,
+} from "./halo-logo";
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 
-type ScenarioCategoryId = "web" | "writing" | "research" | "voice" | "guide";
+type ScenarioCategoryId = "tax" | "phones" | "web" | "office" | "voice" | "guide";
 
 interface MicroScenario {
   id: string;
@@ -24,10 +31,6 @@ interface ScenarioCategory {
   id: ScenarioCategoryId;
   tabZh: string;
   tabEn: string;
-  taglineZh: string;
-  taglineEn: string;
-  summaryZh: string;
-  summaryEn: string;
   cueZh: string;
   cueEn: string;
   cards: readonly [MicroScenario, MicroScenario, MicroScenario];
@@ -35,15 +38,95 @@ interface ScenarioCategory {
 
 const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
   {
+    id: "tax",
+    tabZh: "报税与填表",
+    tabEn: "Tax & forms",
+    cueZh: "网页申报纳税与批量填表，跑通一次下次一键复用",
+    cueEn: "Browser tax filing and form filling—replay in one click",
+    cards: [
+      {
+        id: "tax-filing",
+        titleZh: "浏览器申报纳税",
+        titleEn: "Online tax filing",
+        badgeZh: "提交前停手",
+        badgeEn: "Pauses to review",
+        promptZh: "“核对本月报表数据，逐项填完税务网页申报表，提交前等我确认。”",
+        promptEn: "“Check this month's figures, fill every tax portal field, and pause before submit.”",
+        modeZh: "操控模式 · 轨迹留存",
+        modeEn: "Control · Saved flow",
+      },
+      {
+        id: "batch-forms",
+        titleZh: "多页表单批量录入",
+        titleEn: "Batch form entry",
+        badgeZh: "精准填表",
+        badgeEn: "Auto-fill",
+        promptZh: "“把表格里的 30 条客户资料，逐行录入网页后台并核对状态。”",
+        promptEn: "“Enter these 30 rows from my sheet into the web portal one by one.”",
+        modeZh: "纯键鼠录入",
+        modeEn: "Pure mouse & keys",
+      },
+      {
+        id: "recurring-replay",
+        titleZh: "周期报销一键重跑",
+        titleEn: "1-click monthly replay",
+        badgeZh: "一键复用",
+        badgeEn: "1-click replay",
+        promptZh: "“复用上月申报轨迹，换上本月新数据再跑一遍并播报结果。”",
+        promptEn: "“Replay last month's filing trajectory with new figures and speak the summary.”",
+        modeZh: "需求 → 轨迹 → 播报",
+        modeEn: "Intent → Steps → Voice",
+      },
+    ],
+  },
+  {
+    id: "phones",
+    tabZh: "多台手机同屏",
+    tabEn: "Multi-phone",
+    cueZh: "电脑屏幕上投屏的多台手机、云手机与模拟器都能操控",
+    cueEn: "Control multiple mirrored or cloud phones right on your Mac",
+    cards: [
+      {
+        id: "multi-phone-ops",
+        titleZh: "多开手机窗口批处理",
+        titleEn: "Multi-phone batch ops",
+        badgeZh: "多窗联动",
+        badgeEn: "Multi-window",
+        promptZh: "“依次在屏幕上的 4 台手机窗口里发布图文、回复评论并点赞。”",
+        promptEn: "“Across all four phone windows on screen, publish posts and reply to comments.”",
+        modeZh: "不挑软件 · 见屏即点",
+        modeEn: "Works on any window",
+      },
+      {
+        id: "phone-mirror",
+        titleZh: "iPhone 镜像 / 云手机代办",
+        titleEn: "Mirrored & cloud phones",
+        badgeZh: "同屏操控",
+        badgeEn: "On-screen",
+        promptZh: "“帮我在投屏手机里把几个 App 的每日签到、领券和消息清一遍。”",
+        promptEn: "“Inside the mirrored phone window, clear daily check-ins and unread messages.”",
+        modeZh: "纯键鼠模拟",
+        modeEn: "Natural touch/click",
+      },
+      {
+        id: "phone-to-mac",
+        titleZh: "手机与电脑跨端填表",
+        titleEn: "Phone-to-Mac sync",
+        badgeZh: "跨端搬运",
+        badgeEn: "Cross-device",
+        promptZh: "“把手机窗口里的客户报价整理好，直接填进电脑上的报价表。”",
+        promptEn: "“Read the quotes from the phone window and enter them into my Mac sheet.”",
+        modeZh: "跨窗口协同",
+        modeEn: "Cross-window",
+      },
+    ],
+  },
+  {
     id: "web",
     tabZh: "网页与比价",
     tabEn: "Web & shopping",
-    taglineZh: "浏览器全流程 · 敏感步自动停手",
-    taglineEn: "Full browser flow · Pauses before checkout",
-    summaryZh: "直接操作你已登录的真实浏览器，点击、筛选、填表一气呵成。",
-    summaryEn: "Acts inside your real signed-in browser—clicking, filtering, and filling forms naturally.",
-    cueZh: "像真人一样操控浏览器，付款前自动停手",
-    cueEn: "Navigates real websites and pauses before checkout",
+    cueZh: "直接操控真实浏览器，比价预约一气呵成",
+    cueEn: "Operates your real signed-in browser end to end",
     cards: [
       {
         id: "compare",
@@ -52,44 +135,40 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         badgeZh: "付款前停手",
         badgeEn: "Pauses at pay",
         promptZh: "“对比三家同款价格，最划算的加购物车，结账前停下。”",
-        promptEn: "“Compare three stores, add the best deal, pause at pay.”",
+        promptEn: "“Compare three stores, add the best deal, and pause at checkout.”",
         modeZh: "流畅看屏",
         modeEn: "Live view",
       },
       {
         id: "booking",
-        titleZh: "餐厅与机酒预约",
+        titleZh: "餐厅与差旅预约",
         titleEn: "Dining & travel booking",
         badgeZh: "自动填表",
         badgeEn: "Auto-fill",
-        promptZh: "“找周五晚靠窗双人座，填好信息等我确认。”",
-        promptEn: "“Find a Friday window table, fill details, wait for me.”",
+        promptZh: "“找周五晚靠窗双人座，填好姓名手机，提交前让我确认。”",
+        promptEn: "“Find a Friday window table, fill my details, and pause to confirm.”",
         modeZh: "免截图直达",
         modeEn: "Screenshot-free",
       },
       {
         id: "admin",
-        titleZh: "后台批量核对",
-        titleEn: "Batch dashboard checks",
+        titleZh: "网页后台批量核对",
+        titleEn: "Admin portal checks",
         badgeZh: "跨页翻阅",
         badgeEn: "Multi-page",
-        promptZh: "“核对今天 20 条待审工单，导出汇总放桌面。”",
-        promptEn: "“Review today's 20 tickets and export to Desktop.”",
-        modeZh: "步骤可复用",
-        modeEn: "1-click replay",
+        promptZh: "“核对今天 20 条待审工单，导出汇总表放桌面。”",
+        promptEn: "“Review today's 20 pending tickets and export a summary to Desktop.”",
+        modeZh: "轨迹可复用",
+        modeEn: "Replayable",
       },
     ],
   },
   {
-    id: "writing",
-    tabZh: "写作与邮件",
-    tabEn: "Writing & mail",
-    taglineZh: "本地直输 · 告别来回复制粘贴",
-    taglineEn: "Direct local typing · Zero copy-paste",
-    summaryZh: "看懂眼前打开的文档或邮件，润色整理后直接帮你逐段输入到位。",
-    summaryEn: "Reads open docs or threads and types polished drafts straight into your Mac apps.",
-    cueZh: "直接切进文档与邮件应用帮你代输入",
-    cueEn: "Drafts and types directly inside local Mac apps",
+    id: "office",
+    tabZh: "办公与写作",
+    tabEn: "Docs & mail",
+    cueZh: "看懂眼前文档与邮件，直接输入排好版",
+    cueEn: "Drafts, formats, and types directly into your Mac apps",
     cards: [
       {
         id: "weekly",
@@ -97,170 +176,116 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Notes to weekly update",
         badgeZh: "本地直输",
         badgeEn: "Direct type",
-        promptZh: "“把零散会议记录整理成周报，排进 Notion。”",
-        promptEn: "“Turn rough notes into a clean update in Notion.”",
-        modeZh: "省 Token",
+        promptZh: "“把零散会议记录整理成周报，排进 Notion 或飞书。”",
+        promptEn: "“Turn rough notes into a clean weekly update inside Notion.”",
+        modeZh: "大幅省 Token",
         modeEn: "Token-light",
       },
       {
         id: "mail",
-        titleZh: "看屏草拟邮件",
-        titleEn: "Screen-aware email reply",
-        badgeZh: "附上附件",
-        badgeEn: "With file",
-        promptZh: "“看这封客户邮件草拟回复，附上报价单等我发。”",
-        promptEn: "“Draft a reply to this thread with the quote attached.”",
-        modeZh: "发送前确认",
-        modeEn: "Hold to send",
+        titleZh: "看屏草拟带附件邮件",
+        titleEn: "Email reply with file",
+        badgeZh: "发送前确认",
+        badgeEn: "Hold to send",
+        promptZh: "“看完这封客户邮件草拟回复，附上桌面报价单等我点发送。”",
+        promptEn: "“Draft a reply to this thread, attach the quote from Desktop, and hold.”",
+        modeZh: "看懂当前窗",
+        modeEn: "Screen-aware",
       },
       {
         id: "schedule",
-        titleZh: "节点提炼进日历",
-        titleEn: "Proposal to calendar",
+        titleZh: "方案节点自动建日程",
+        titleEn: "Deadlines to Calendar",
         badgeZh: "跨应用",
         badgeEn: "Cross-app",
-        promptZh: "“提炼方案里的三个截止节点，建进日历。”",
-        promptEn: "“Pull three deadlines from this doc into Calendar.”",
+        promptZh: "“提炼方案里的三个截止节点，直接建进系统日历。”",
+        promptEn: "“Pull three deadlines from this doc and add them to Calendar.”",
         modeZh: "一步到位",
         modeEn: "1 step",
       },
     ],
   },
   {
-    id: "research",
-    tabZh: "调研与复用",
-    tabEn: "Research & replay",
-    taglineZh: "多窗汇总 · 跑通一次下次一键复用",
-    taglineEn: "Multi-tab research · Replay learned flows",
-    summaryZh: "跨网页搜集并结构化填表，周期性繁琐流程自动留存轨迹、一键重放。",
-    summaryEn: "Collects info across tabs into sheets and saves recurring multi-step flows for one-click replay.",
-    cueZh: "调研填表一次跑通，周期任务下次一键复用",
-    cueEn: "Research into sheets and replay recurring steps in one click",
-    cards: [
-      {
-        id: "competitor",
-        titleZh: "竞品定价填表格",
-        titleEn: "Competitor sheet fill",
-        badgeZh: "多标签",
-        badgeEn: "Multi-tab",
-        promptZh: "“看完这 5 家官网定价，逐行填进表格。”",
-        promptEn: "“Check five pricing pages and fill my sheet.”",
-        modeZh: "跨窗协同",
-        modeEn: "Cross-window",
-      },
-      {
-        id: "tax",
-        titleZh: "周期报税一键复用",
-        titleEn: "Recurring form replay",
-        badgeZh: "一键复用",
-        badgeEn: "1-click replay",
-        promptZh: "“复用上月申报步骤，换本月数据再跑一遍。”",
-        promptEn: "“Replay last month's filing with this month's figures.”",
-        modeZh: "教一次用十次",
-        modeEn: "Teach once",
-      },
-      {
-        id: "longtask",
-        titleZh: "长任务随时续跑",
-        titleEn: "Resumable long sessions",
-        badgeZh: "不丢失",
-        badgeEn: "Resumable",
-        promptZh: "“先处理前 30 条，下午回来接着跑第 31 条。”",
-        promptEn: "“Finish items 1–30 now; resume from #31 later.”",
-        modeZh: "随时续跑",
-        modeEn: "Resume anytime",
-      },
-    ],
-  },
-  {
     id: "voice",
-    tabZh: "语音与桌面",
-    tabEn: "Voice & desktop",
-    taglineZh: "右 Option 全局开口 · 秒级响应",
-    taglineEn: "Right-Option voice · Instant action",
-    summaryZh: "免呼出窗口直接说话，支持实时对话与本地离线中英双语语音。",
-    summaryEn: "Speak without opening a window, with live voice or optional offline bilingual speech.",
-    cueZh: "按住右 Option 随口一句，秒级办妥",
-    cueEn: "Hold Right Option anywhere for instant action",
+    tabZh: "语音与多屏",
+    tabEn: "Voice & screens",
+    cueZh: "按住热键直接说话，或开启实时通话边聊边做",
+    cueEn: "Hold a hotkey to speak, or start a live voice call",
     cards: [
-      {
-        id: "ptt",
-        titleZh: "右 Option 盲操整理",
-        titleEn: "Hands-free file tidy",
-        badgeZh: "免开窗口",
-        badgeEn: "No popup",
-        promptZh: "“按住右 Option：把下载里的截屏和 PDF 按项目归档。”",
-        promptEn: "“Hold Right Option: sort Downloads into project folders.”",
-        modeZh: "免截图极速",
-        modeEn: "Screenshot-free",
-      },
       {
         id: "livecall",
-        titleZh: "实时边聊边改",
+        titleZh: "实时通话边聊边改",
         titleEn: "Live voice co-editing",
         badgeZh: "随时插话",
         badgeEn: "Interrupt anytime",
-        promptZh: "“边看 PPT 边口述：标题改短，图表字号放大。”",
-        promptEn: "“Talk over slides: shorten title, enlarge chart text.”",
-        modeZh: "实时看屏",
-        modeEn: "Fluid live view",
+        promptZh: "“开着实时通话边看 PPT 边口述：标题改短，图表字号放大。”",
+        promptEn: "“Talk live over slides: shorten this title and enlarge the chart text.”",
+        modeZh: "实时模式 · 边聊边做",
+        modeEn: "Realtime voice",
       },
       {
-        id: "health",
-        titleZh: "秒查卡顿与耗电",
-        titleEn: "Instant system check",
-        badgeZh: "直给结论",
-        badgeEn: "Direct answer",
-        promptZh: "“看看谁在吃内存和电量，关掉闲置进程。”",
-        promptEn: "“Find battery drains and quit idle background apps.”",
-        modeZh: "极省 Token",
-        modeEn: "Minimal tokens",
+        id: "ptt",
+        titleZh: "按住热键盲操归档",
+        titleEn: "Hands-free file tidy",
+        badgeZh: "自定义热键",
+        badgeEn: "Custom hotkey",
+        promptZh: "“按住右 Option 随口说：把下载里的截屏和 PDF 按项目分类。”",
+        promptEn: "“Hold Right Option: sort screenshots and PDFs in Downloads into folders.”",
+        modeZh: "离线中英语音",
+        modeEn: "Offline voice",
+      },
+      {
+        id: "multimonitor",
+        titleZh: "多块外接屏跨窗整理",
+        titleEn: "Multi-monitor flow",
+        badgeZh: "多屏支持",
+        badgeEn: "Multi-display",
+        promptZh: "“把副屏参考资料里的核心数据，整理进主屏表格并汇总。”",
+        promptEn: "“Pull key numbers from the side monitor into my main spreadsheet.”",
+        modeZh: "全屏视野",
+        modeEn: "All displays",
       },
     ],
   },
   {
     id: "guide",
-    tabZh: "只指路不乱点",
-    tabEn: "Hands-off guide",
-    taglineZh: "引导模式 · 只画光环不碰键鼠",
-    taglineEn: "Guide mode · Soft rings, zero clicks",
-    summaryZh: "面对陌生软件或敏感设置，Halo 只在屏幕上温柔圈出下一步位置，完全由你亲手点击。",
-    summaryEn: "For unfamiliar tools or sensitive settings, Halo simply draws click-through rings while you stay in control.",
-    cueZh: "敏感操作只画圈指路，键鼠全程由你掌控",
-    cueEn: "Click-through visual rings with zero simulated input",
+    tabZh: "手绘画圈指路",
+    tabEn: "Circle guide",
+    cueZh: "只画柔和手绘圆圈指路，零点击零误操作",
+    cueEn: "Draws soft hand-drawn circles without clicking",
     cards: [
       {
         id: "newapp",
         titleZh: "陌生软件快速上手",
         titleEn: "Learn unfamiliar apps",
-        badgeZh: "零干扰",
-        badgeEn: "Non-blocking",
-        promptZh: "“教我导出透明通道视频，只圈按钮别替我点。”",
-        promptEn: "“Show how to export alpha video—highlight, don't click.”",
-        modeZh: "柔和光环",
-        modeEn: "Visual rings",
+        badgeZh: "手绘圆圈",
+        badgeEn: "Drawn circle",
+        promptZh: "“教我导出透明通道视频，只画圈指路别替我点。”",
+        promptEn: "“Show me how to export alpha video—circle the steps, don't click.”",
+        modeZh: "缓缓淡出",
+        modeEn: "Gentle fade",
       },
       {
         id: "settings",
-        titleZh: "系统与后台配置",
+        titleZh: "系统与后台逐步配置",
         titleEn: "System & DNS setup",
         badgeZh: "穿透点击",
         badgeEn: "Click-through",
-        promptZh: "“带我配好域名与权限，我点完再标下一步。”",
-        promptEn: "“Walk me through DNS and settings, one ring at a time.”",
-        modeZh: "零误操作",
-        modeEn: "Read-only",
+        promptZh: "“带我配好域名与权限开关，我点完一步再圈下一步。”",
+        promptEn: "“Walk me through DNS and Mac settings, one circle at a time.”",
+        modeZh: "不挡操作",
+        modeEn: "Non-blocking",
       },
       {
         id: "finance",
         titleZh: "敏感财务逐栏核对",
         titleEn: "Sensitive review",
-        badgeZh: "亲手提交",
+        badgeZh: "亲手确认",
         badgeEn: "Manual submit",
-        promptZh: "“把和发票不符的金额圈出来，我自己确认。”",
-        promptEn: "“Highlight any field that mismatches the invoice.”",
-        modeZh: "绝对可控",
-        modeEn: "Full control",
+        promptZh: "“把报销单和发票不一致的栏位圈出来，我自己确认。”",
+        promptEn: "“Circle any reimbursement field that disagrees with the invoice.”",
+        modeZh: "零点击零误操",
+        modeEn: "Zero misclicks",
       },
     ],
   },
@@ -269,15 +294,16 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
 export function ScenariosSection() {
   const { locale } = useI18n();
   const isEn = locale === "en";
-  const [activeId, setActiveId] = useState<ScenarioCategoryId>("web");
+  const [activeId, setActiveId] = useState<ScenarioCategoryId>("tax");
 
   const active =
     SCENARIO_CATEGORIES.find((c) => c.id === activeId) ?? SCENARIO_CATEGORIES[0]!;
 
   const getTabIcon = (id: ScenarioCategoryId) => {
+    if (id === "tax") return <LayersIcon className="h-3.5 w-3.5" />;
+    if (id === "phones") return <SmartphoneIcon className="h-3.5 w-3.5" />;
     if (id === "web") return <GlobeIcon className="h-3.5 w-3.5" />;
-    if (id === "writing") return <PenIcon className="h-3.5 w-3.5" />;
-    if (id === "research") return <CompassIcon className="h-3.5 w-3.5" />;
+    if (id === "office") return <PenIcon className="h-3.5 w-3.5" />;
     if (id === "voice") return <MicIcon className="h-3.5 w-3.5" />;
     return <EyeIcon className="h-3.5 w-3.5" />;
   };
@@ -288,18 +314,18 @@ export function ScenariosSection() {
       data-halo-waypoint="scenarios"
       className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-24 sm:px-8 sm:py-32"
     >
-      <div className="max-w-[620px]">
+      <div className="max-w-[640px]">
         <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
           {isEn ? "Everyday tasks, done in one line" : "日常高频事，一句话办妥"}
         </h2>
         <p className="mt-3.5 text-[16px] leading-[1.7] text-ink-secondary">
           {isEn
-            ? "Across browser, docs, and native Mac apps."
-            : "跨网页、文档与系统应用，直接帮做到位。"}
+            ? "Browser tax filing, forms, native Mac apps, and even multiple phones mirrored on your screen."
+            : "报税填表、多台投屏手机、网页软件与多屏办公，屏幕上看得见就能帮做到位。"}
         </p>
       </div>
 
-      {/* Open borderless underline tabs */}
+      {/* Clean borderless underline tabs */}
       <div className="mt-9">
         <SmoothTabs
           items={SCENARIO_CATEGORIES.map((c) => ({
@@ -324,7 +350,7 @@ export function ScenariosSection() {
         />
       </div>
 
-      {/* Seamless open 3-column canvas — no divider lines, pure sunlit whitespace */}
+      {/* Seamless open 3-column canvas — tidy aligned heights, zero divider clutter */}
       <div
         key={active.id}
         className="halo-view-enter mt-10 grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12"

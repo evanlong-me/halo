@@ -1,12 +1,21 @@
 import { getDictionary } from "@/lib/dictionaries";
 import type { Locale } from "@/lib/i18n";
-import { EyeIcon, MicIcon, RefreshIcon, ShieldIcon, ZapIcon } from "./halo-logo";
+import {
+  GlobeIcon,
+  LayersIcon,
+  MicIcon,
+  RefreshIcon,
+  ShieldIcon,
+  SmartphoneIcon,
+  ZapIcon,
+} from "./halo-logo";
 import { SkyBackdrop } from "./sky-backdrop";
 
 /**
  * Sunlit Wildflower Meadow & Airy 12-Column Bento Grid:
  * Mathematically aligned 7/5 + 5/7 translucent mist tiles floating over wildflowers —
- * tidy, calm, borderless, zero duplication with ModesStage.
+ * synced with Halo's real latest capabilities (pure mouse/keyboard across apps/monitors/phones,
+ * 3-stage trajectory 1-click replay, custom global PTT + offline multi-voice speech, 4 permissions).
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
@@ -41,7 +50,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
 
         {/* Neat 12-column airy sunlit Bento grid (7+5 / 5+7) */}
         <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-12">
-          {/* Tile 01 (7 cols): Fast & Token-light */}
+          {/* Tile 01 (7 cols): Pure Mouse & Keyboard Across Everything on Screen */}
           <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-7 sm:p-8">
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
@@ -49,37 +58,70 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <ZapIcon className="h-3.5 w-3.5" />
                   <span>01</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Speed & Tokens" : "极速 · 省 Token"}</span>
+                <span className="text-ink-muted">{isEn ? "Universal Control" : "全场景通吃"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.nativeTitle}
               </h3>
-              <p className="mt-2 max-w-[44ch] text-[14.5px] leading-[1.68] text-ink-secondary">
+              <p className="mt-2 max-w-[48ch] text-[14.5px] leading-[1.68] text-ink-secondary">
                 {dict.bentoSection.nativeDesc}
               </p>
             </div>
 
             <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-ink-secondary">
               <span className="inline-flex items-center gap-1.5">
-                <ZapIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Screenshot-free routine" : "常规操作免截图"}</span>
+                <GlobeIcon className="h-3.5 w-3.5 text-[#236c4e]" />
+                <span>{isEn ? "Web & Mac apps" : "浏览器与软件"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <EyeIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
-                <span>{isEn ? "Fluid live view" : "复杂界面实时看屏"}</span>
+                <LayersIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
+                <span>{isEn ? "Multi-monitor" : "多块外接屏"}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <SmartphoneIcon className="h-3.5 w-3.5 text-[#236c4e]" />
+                <span>{isEn ? "Mirrored phones" : "多台投屏手机"}</span>
               </span>
             </div>
           </article>
 
-          {/* Tile 02 (5 cols): Voice & Instant Stop */}
+          {/* Tile 02 (5 cols): 3-Stage Task Trajectory & 1-Click Replay */}
+          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-5 sm:p-8">
+            <div>
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
+                  <RefreshIcon className="h-3.5 w-3.5" />
+                  <span>02</span>
+                </span>
+                <span className="text-ink-muted">{isEn ? "Replayable" : "三段式复用"}</span>
+              </div>
+              <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
+                {dict.bentoSection.trajectoriesTitle}
+              </h3>
+              <p className="mt-2 text-[14.5px] leading-[1.68] text-ink-secondary">
+                {dict.bentoSection.trajectoriesDesc}
+              </p>
+            </div>
+
+            <div className="mt-7 flex flex-wrap items-center gap-2.5 font-mono text-[12.5px] text-ink-secondary">
+              <span className="text-ink">{isEn ? "Intent" : "需求"}</span>
+              <span className="text-ink-muted">→</span>
+              <span className="text-ink">{isEn ? "Steps" : "键鼠轨迹"}</span>
+              <span className="text-ink-muted">→</span>
+              <span className="font-medium text-[#236c4e]">
+                {isEn ? "Voice readout" : "语音播报"}
+              </span>
+            </div>
+          </article>
+
+          {/* Tile 03 (5 cols): Customizable Global Hotkey & Natural Voice */}
           <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-5 sm:p-8">
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
                   <MicIcon className="h-3.5 w-3.5" />
-                  <span>02</span>
+                  <span>03</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Voice & Safety" : "语音 · 随时停"}</span>
+                <span className="text-ink-muted">{isEn ? "Voice & Hotkey" : "热键 · 离线语音"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.safetyTitle}
@@ -92,11 +134,11 @@ export function BentoSection({ locale }: { locale: Locale }) {
             <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[12.5px] text-ink">
               <span>
                 {isEn ? "Right ⌥" : "右 Option"}{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "Talk" : "说话"}</span>
+                <span className="font-sans text-ink-muted">{isEn ? "Default" : "默认"}</span>
               </span>
               <span>
-                ⌃ Space{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "Open" : "呼出"}</span>
+                {isEn ? "Custom" : "自由录制"}{" "}
+                <span className="font-sans text-ink-muted">{isEn ? "Hotkey" : "热键"}</span>
               </span>
               <span>
                 Esc{" "}
@@ -105,21 +147,23 @@ export function BentoSection({ locale }: { locale: Locale }) {
             </div>
           </article>
 
-          {/* Tile 03 (5 cols): Minimal 4 Permissions */}
-          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-5 sm:p-8">
+          {/* Tile 04 (7 cols): Minimal 4 Permissions + Calm Native Polish */}
+          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-7 sm:p-8">
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
                   <ShieldIcon className="h-3.5 w-3.5" />
-                  <span>03</span>
+                  <span>04</span>
                 </span>
                 <span className="font-mono text-ink-muted">4 / 4</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.permissionsTitle}
               </h3>
-              <p className="mt-2 text-[14.5px] leading-[1.68] text-ink-secondary">
-                {dict.bentoSection.permissionsDesc}
+              <p className="mt-2 max-w-[48ch] text-[14.5px] leading-[1.68] text-ink-secondary">
+                {isEn
+                  ? "No browser extensions. Subtle tactile sound effects, day/night frosted glass, and instant pause if you move your mouse."
+                  : "不装浏览器插件；内置轻柔交互音效与日夜自适应毛玻璃，轻动鼠标随时停手。"}
               </p>
             </div>
 
@@ -137,35 +181,6 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   ? "Accessibility · Screen · Mic · Automation"
                   : "辅助功能 · 录屏 · 麦克风 · 自动化"}
               </p>
-            </div>
-          </article>
-
-          {/* Tile 04 (7 cols): Long Memory & 1-Click Replay */}
-          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-7 sm:p-8">
-            <div>
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
-                  <RefreshIcon className="h-3.5 w-3.5" />
-                  <span>04</span>
-                </span>
-                <span className="text-ink-muted">{isEn ? "Replayable" : "不断线 · 可复用"}</span>
-              </div>
-              <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
-                {dict.bentoSection.trajectoriesTitle}
-              </h3>
-              <p className="mt-2 max-w-[44ch] text-[14.5px] leading-[1.68] text-ink-secondary">
-                {dict.bentoSection.trajectoriesDesc}
-              </p>
-            </div>
-
-            <div className="mt-7 flex flex-wrap items-center gap-3 font-mono text-[12.5px] text-ink-secondary">
-              <span className="text-ink">{isEn ? "Run once" : "跑通一次"}</span>
-              <span className="text-ink-muted">→</span>
-              <span className="text-ink">{isEn ? "Saved on Mac" : "留存本机"}</span>
-              <span className="text-ink-muted">→</span>
-              <span className="font-medium text-[#236c4e]">
-                {isEn ? "1-click replay" : "下次一键重跑"}
-              </span>
             </div>
           </article>
         </div>

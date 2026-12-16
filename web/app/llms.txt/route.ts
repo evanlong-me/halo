@@ -42,10 +42,10 @@ Built by [Evan Long](https://evanlong.me/en).
 
 ## Everyday Use Cases & Highlights
 
-- **Fast & Token-Light Screen Understanding**: Routine clicks and form fills happen instantly without taking screenshots, saving substantial token costs; complex visual screens stay fluid and continuously followed.
-- **Hold Right Option to Speak & Live Voice**: Hold Right Option anywhere on macOS to give a voice command without opening a window, or start a live voice call via supported providers where you can interrupt naturally at any time.
-- **Browser & Local App Automation + One-Click Replay**: Click, scroll, filter, draft, and replay multi-step workflows in one click—pausing automatically before checkout or sensitive steps.
-- **Guide Mode & Minimal 4 Permissions**: Highlight buttons directly on screen without touching your mouse or keyboard, requiring only 4 macOS permissions (Accessibility, Screen Recording, Microphone, Automation).
+- **Two Unified Modes (Control & Realtime)**: In **Control** mode, Halo acts across your Mac via pure mouse & keyboard—or automatically draws gentle click-through hand-drawn circles when you ask where/how. In **Realtime** mode, Halo sees your screen seamlessly and talks live like a sharp friend with instant interruption.
+- **Works Across Everything on Screen**: No browser extensions needed—handles online tax filing, multi-page forms, native Mac apps, multiple monitors, and even multiple mirrored or cloud phone windows displayed on your Mac.
+- **3-Stage Trajectory & 1-Click Replay**: Saves clean, clutter-free task trajectories (Intent → Ordered Mouse/Keyboard Steps → Spoken Outcome) locally so recurring flows like monthly filings replay in one click.
+- **Customizable Global Hotkey & Offline Multi-Voice Speech**: Default Right Option push-to-talk (customizable to any preset or recorded key), optional offline bilingual speech with multiple voices, subtle tactile sound effects, and only 4 Mac permissions.
 
 ## Supported Models (Your Own Keys)
 
@@ -53,7 +53,7 @@ ${providerLines}
 `
     : `# Halo · 你的 Mac 桌面智能助手
 
-> 能看屏、能动手，也能实时对话。原生适配 macOS 14+，极速省 Token。加入候补可优先获得 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。
+> 能看屏、能动手，也能实时对话。原生适配 macOS 14+，操控 / 实时双模式自由切换，极速省 Token。加入候补可优先获得 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 
@@ -67,10 +67,10 @@ ${providerLines}
 
 ## 核心体验与使用场景
 
-- **极速响应，大幅省 Token**：日常点选与填表免截图直接完成，响应飞快并大幅降低 Token 消耗；遇到图表、设计稿或复杂页面时流畅实时跟进画面，告别反复截图等待。
-- **按住右 Option 直接说话 & 实时语音**：无需呼出窗口即可按住右侧 Option 说出指令，也支持直连主流实时语音服务边看屏边自然对话、随时插话打断，或选用可选本地离线中英语音。
-- **跨浏览器与本地应用自动化 + 步骤一键复用**：自然协助完成比价填表、整理文案、桌面归档，已跑通的步骤留存本机并支持下次一键复用；动鼠标或按 Esc 立刻停手。
-- **引导模式 & 仅 4 项基础权限**：面对陌生软件或敏感设置只画圈指路不碰键鼠，全站仅申请辅助功能、屏幕录制、麦克风与自动化 4 项必要权限。
+- **操控 · 实时双模式合一**：操控模式下既能纯键鼠替你干活，问「在哪 / 怎么弄」时也会自动飞过去手绘柔和圆圈指路（穿透不挡点击）；实时模式下边无感看屏边自然通话，随时开口或按热键打断。
+- **纯键鼠操作，屏幕看得见都能控**：免装浏览器插件，全面覆盖浏览器在线申报纳税、批量填表、本地文档邮件、多块外接显示器，以及投屏/多开在电脑上的多台手机、iPhone 镜像与云手机窗口。
+- **三段式任务轨迹，教一次一键复用**：不堆冗长聊天记录，只留存「原需求 → 有序键鼠轨迹 → 语音播报结果」；周期性填表报税下次一键重跑，界面微调也能自动适配。
+- **自定义全局说话热键 & 离线多音色语音**：默认按住右 Option 开口，支持预设或自由录制任意热键；可选本地离线中英双语听写与多音色自然播报、轻柔交互音效与仅 4 项基础权限。
 
 ## 支持的模型服务（自带密钥）
 
