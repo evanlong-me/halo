@@ -48,8 +48,8 @@ export default async function TermsPage({
   const sections = isEn
     ? [
         {
-          title: "Waitlist, Priority Beta & Early-Bird Voucher",
-          body: "Joining the Halo waitlist reserves your queue priority for macOS beta invitations. In addition, the first 100 verified members receive a personal, single-use Stripe discount code for 50% off their first purchase at launch—emailed upon verification and valid with no expiration date. You may leave the waitlist at any time via the unsubscribe link in any waitlist email.",
+          title: "Waitlist, Priority Beta & 50% Universal Voucher",
+          body: "Joining the Halo waitlist reserves your queue priority for macOS beta invitations. In addition, the first 100 verified members receive a single-use, never-expiring 50% universal Stripe voucher emailed upon verification. You may leave the waitlist at any time via the unsubscribe link in any waitlist email.",
         },
         {
           title: "Software License",
@@ -74,8 +74,8 @@ export default async function TermsPage({
       ]
     : [
         {
-          title: "优先内测候补与早鸟折扣券",
-          body: "加入 Halo 候补名单后，我们将按候补顺序优先为你发放 macOS 内测资格。同时，前 100 位完成邮箱验证的用户在加入后将随确认邮件获赠一张一次性有效、永不过期的 Stripe 50% 专属折扣码，可用于正式版首次购买。你可以随时通过任意候补邮件底部的「退出候补」链接取消登记。",
+          title: "优先内测与 50% 通用折扣券",
+          body: "加入 Halo 候补名单后，我们将按候补顺序优先为你发放 macOS 内测资格。同时，前 100 位完成邮箱验证的用户将随确认邮件获赠一张一次性有效、永不过期的 Stripe 50% 通用折扣券。你可以随时通过任意候补邮件底部的「退出候补」链接取消登记。",
         },
         {
           title: "软件授权许可",

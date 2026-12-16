@@ -5,10 +5,8 @@ import {
   ActivityIcon,
   EyeIcon,
   HaloPointerMark,
-  MicIcon,
   ShieldIcon,
   TerminalIcon,
-  ZapIcon,
 } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SkyBackdrop } from "./sky-backdrop";
@@ -362,56 +360,8 @@ export function ModesStage() {
         />
       </div>
 
-      {/* Seamless 3-pillar highlights — pure whitespace, crisp subtle icons */}
-      <div className="mt-11 grid grid-cols-1 gap-8 md:grid-cols-3 md:gap-12">
-        <div>
-          <p className="inline-flex items-center gap-1.5 font-mono text-[12px] font-medium text-[#236c4e]">
-            <ZapIcon className="h-3.5 w-3.5" />
-            <span>{isEn ? "01 · Token-light" : "01 · 省 Token"}</span>
-          </p>
-          <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
-            {isEn ? "Screenshot-free speed" : "免截图也能精准操作"}
-          </p>
-          <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
-            {isEn
-              ? "Routine controls skip images—fast and economical."
-              : "常规操作不传图片，响应极快更省 Token。"}
-          </p>
-        </div>
-
-        <div>
-          <p className="inline-flex items-center gap-1.5 font-mono text-[12px] font-medium text-[#2d6a9f]">
-            <EyeIcon className="h-3.5 w-3.5" />
-            <span>{isEn ? "02 · Live view" : "02 · 无感跟屏"}</span>
-          </p>
-          <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
-            {isEn ? "Fluid real-time view" : "流畅实时看屏，不卡顿"}
-          </p>
-          <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
-            {isEn
-              ? "Follows complex screens smoothly without snapshot pauses."
-              : "实时跟进复杂画面，告别截图等待。"}
-          </p>
-        </div>
-
-        <div>
-          <p className="inline-flex items-center gap-1.5 font-mono text-[12px] font-medium text-[#236c4e]">
-            <MicIcon className="h-3.5 w-3.5" />
-            <span>{isEn ? "03 · Right ⌥" : "03 · 右 Option"}</span>
-          </p>
-          <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
-            {isEn ? "Hold to speak anytime" : "按住直接说话，随时插话"}
-          </p>
-          <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
-            {isEn
-              ? "Speak without opening a window, interrupt mid-task."
-              : "免呼出窗口直接开口，随时插话打断。"}
-          </p>
-        </div>
-      </div>
-
-      {/* Seamless 12-column editorial split — zero internal horizontal rules */}
-      <div className="mt-14 grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
+      {/* Clean aligned 12-column interactive stage (zero duplication with Bento below) */}
+      <div className="mt-12 grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12 lg:gap-12">
         <div
           key={`copy-${mode}`}
           className="halo-view-enter flex flex-col justify-between lg:col-span-5"

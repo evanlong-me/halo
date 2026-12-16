@@ -73,8 +73,8 @@ export default async function HomePage({
                   <WaitlistBar inputId="waitlist-email-hero" />
                   <p className="mt-2.5 text-left font-mono text-[13px] text-white/88 drop-shadow-[0_1px_10px_rgba(10,24,20,0.35)] lg:text-right">
                     {isEn
-                      ? "Hold Right Option to speak · Ctrl+Space · Esc to stop"
-                      : "按住右 Option 直接说话 · Ctrl+Space 呼出 · Esc 停止"}
+                      ? "Right Option to speak · Ctrl+Space · Esc to stop"
+                      : "右 Option 说话 · Ctrl+Space 呼出 · Esc 停止"}
                   </p>
                 </div>
               </div>

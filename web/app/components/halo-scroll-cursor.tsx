@@ -77,8 +77,8 @@ const TOUR_STOPS: readonly TourStop[] = [
     waypoint: "closing",
     xFrac: 0.78,
     yFrac: 0.22,
-    labelZh: "预约优先内测，前 100 位赠 50% 券",
-    labelEn: "Priority beta · First 100 get 50% off",
+    labelZh: "预约优先内测，赠 50% 通用折扣券",
+    labelEn: "Priority beta · 50% universal voucher",
   },
 ];
 

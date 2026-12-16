@@ -91,7 +91,7 @@ export function WaitlistBar({
                   {member.promoCode}
                 </p>
                 <p className="text-[12px] text-ink-muted">
-                  {isEn ? "50% off first purchase · Never expires" : "一次性 50% 折扣码 · 永不过期"}
+                  {isEn ? "50% universal voucher · Single-use, never expires" : "50% 通用折扣券 · 一次性有效，永不过期"}
                 </p>
               </div>
             </div>

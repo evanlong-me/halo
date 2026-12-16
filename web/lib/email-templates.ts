@@ -357,13 +357,13 @@ export function renderWelcomeEmail(input: {
           <tr>
             <td align="center" style="padding:24px 20px 22px;">
               <div class="halo-sage" style="font-family:${MONO_STACK};font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:${DAY.sage};">
-                ${isEn ? "50% Off First Purchase · Never Expires" : "专属一次性 50% 折扣券 · 永不过期"}
+                ${isEn ? "50% Universal Voucher · Never Expires" : "50% 通用折扣券 · 永不过期"}
               </div>
               <div class="halo-ink" style="margin-top:10px;padding-left:0.12em;font-family:${MONO_STACK};font-size:26px;line-height:34px;font-weight:600;letter-spacing:0.12em;color:${DAY.ink};">
                 ${escapeHtml(cleanPromoCode)}
               </div>
               <div class="halo-muted" style="margin-top:8px;font-size:12.5px;line-height:18px;color:${DAY.muted};">
-                ${isEn ? "Enter this Stripe code at checkout when Halo launches · Single-use" : "正式版首购结账时填入此 Stripe 折扣码即可 · 一次性有效，永不过期"}
+                ${isEn ? "Enter this Stripe code at checkout · Single-use, never expires" : "结账时填入此 Stripe 通用折扣券即可 · 一次性有效，永不过期"}
               </div>
             </td>
           </tr>
@@ -373,7 +373,7 @@ export function renderWelcomeEmail(input: {
   const perkRow = isEarlyBird
     ? `<tr>
             <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
-              ${isEn ? "Early-bird voucher" : "早鸟 50% 折扣券"}
+              ${isEn ? "50% universal voucher" : "50% 通用折扣券"}
             </td>
             <td align="right" class="halo-sage halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;font-weight:600;color:${DAY.sage};border-bottom:1px solid ${DAY.divider};">
               ${cleanPromoCode ? escapeHtml(cleanPromoCode) : isEn ? "Single-use · Never expires" : "一次性有效 · 永不过期"}
@@ -427,10 +427,10 @@ export function renderWelcomeEmail(input: {
     locale: input.locale,
     preheader: isEn
       ? cleanPromoCode
-        ? `Priority beta ${queueTag} confirmed — your 50% code: ${cleanPromoCode}`
+        ? `Priority beta ${queueTag} confirmed — your 50% universal voucher: ${cleanPromoCode}`
         : `Priority beta ${queueTag} confirmed on the Halo waitlist.`
       : cleanPromoCode
-        ? `优先内测席位 ${queueTag} 已确认，专属 50% 折扣码：${cleanPromoCode}`
+        ? `优先内测 ${queueTag} 已确认，50% 通用折扣券：${cleanPromoCode}`
         : `已确认：你是 Halo 第 ${queueTag} 位优先内测候补用户。`,
     bodyHtml,
     unsubscribeUrl: input.unsubscribeUrl,
@@ -445,7 +445,7 @@ export function renderWelcomeEmail(input: {
         ...(cleanPromoCode
           ? [
               "",
-              `Your personal 50% off Stripe code (single-use, never expires): ${cleanPromoCode}`,
+              `Your 50% universal Stripe voucher (single-use, never expires): ${cleanPromoCode}`,
             ]
           : []),
         "",
@@ -460,7 +460,7 @@ export function renderWelcomeEmail(input: {
         ...(cleanPromoCode
           ? [
               "",
-              `你的专属一次性 50% Stripe 折扣码（永不过期）：${cleanPromoCode}`,
+              `你的 50% Stripe 通用折扣券（一次性有效，永不过期）：${cleanPromoCode}`,
             ]
           : []),
         "",
@@ -500,7 +500,7 @@ export function renderAdminNewMemberEmail(input: {
 
   const promoRow = cleanPromoCode
     ? `<tr>
-            <td class="halo-muted halo-divider" style="padding:13px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">50% 折扣码</td>
+            <td class="halo-muted halo-divider" style="padding:13px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">50% 通用折扣券</td>
             <td align="right" class="halo-sage halo-divider" style="padding:13px 0;color:${DAY.sage};font-family:${MONO_STACK};font-weight:600;border-bottom:1px solid ${DAY.divider};">${escapeHtml(cleanPromoCode)}</td>
           </tr>`
     : "";
@@ -546,7 +546,7 @@ export function renderAdminNewMemberEmail(input: {
     `Halo 新候补用户 ${queueTag}`,
     `邮箱：${input.email}`,
     `当前总人数：${input.totalCount}`,
-    ...(cleanPromoCode ? [`50% 折扣码：${cleanPromoCode}`] : []),
+    ...(cleanPromoCode ? [`50% 通用折扣券：${cleanPromoCode}`] : []),
     `语言：${input.locale}`,
     `场景 / 模型：${input.workflow} / ${input.preferredProvider}`,
     `时间：${timeText}`,

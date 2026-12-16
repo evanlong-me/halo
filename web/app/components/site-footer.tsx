@@ -70,7 +70,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
               </button>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]" />
-                {isEn ? "Priority beta · First 100 get 50% off" : "优先内测 · 前 100 席赠 50% 券"}
+                {isEn ? "Priority beta · 50% universal voucher" : "优先内测 · 赠 50% 通用折扣券"}
               </span>
             </div>
           </div>
