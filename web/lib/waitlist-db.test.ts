@@ -6,6 +6,7 @@ import test from "node:test";
 import type { D1DatabaseLike, D1PreparedStatementLike, KVNamespaceLike } from "./edge-cache.ts";
 import {
   buildWaitlistCookie,
+  claimPooledPromoCode,
   deactivateMemberByAuthToken,
   deactivateMemberByUnsubToken,
   extractWaitlistToken,
@@ -31,8 +32,13 @@ function createTestD1(): D1DatabaseLike {
     resolve(import.meta.dirname, "../migrations/0002_add_promo_code.sql"),
     "utf8",
   );
+  const migration3Sql = readFileSync(
+    resolve(import.meta.dirname, "../migrations/0003_add_promo_code_pool.sql"),
+    "utf8",
+  );
   sqlite.exec(migrationSql);
   sqlite.exec(migration2Sql);
+  sqlite.exec(migration3Sql);
 
   return {
     prepare(query: string): D1PreparedStatementLike {
@@ -168,6 +174,18 @@ test("OTP lifecycle, cooldown, queue rank, profile update, and unsubscribe", asy
   const fetchedWithPromo = await getMemberByAuthToken(db, verified2.member.authToken);
   assert.equal(fetchedWithPromo?.promoCode, "HALO50-ABC234");
   assert.equal(fetchedWithPromo?.stripePromoId, "promo_abc");
+
+  await db
+    .prepare(
+      `INSERT INTO promo_code_pool (code, stripe_promo_id, created_at)
+       VALUES (?1, ?2, ?3), (?4, ?5, ?3)`,
+    )
+    .bind("HALO50-POOL01", "promo_pool_1", t0, "HALO50-POOL02", "promo_pool_2")
+    .run();
+  const claimed1 = await claimPooledPromoCode(db, verified1.member.id, t0 + 47);
+  assert.deepEqual(claimed1, { code: "HALO50-POOL01", stripePromoId: "promo_pool_1" });
+  const claimedAgain = await claimPooledPromoCode(db, verified1.member.id, t0 + 48);
+  assert.deepEqual(claimedAgain, { code: "HALO50-POOL01", stripePromoId: "promo_pool_1" });
 
   const updated = await updateMemberProfile(
     db,

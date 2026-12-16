@@ -21,7 +21,8 @@
     "@opennextjs/cloudflare": "1.20.17",
     "next": "16.4.6",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "stripe": "^23.3.0"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

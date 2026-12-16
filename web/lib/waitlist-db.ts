@@ -449,6 +449,56 @@ export async function setMemberPromoCode(
     .run();
 }
 
+export async function claimPooledPromoCode(
+  db: D1DatabaseLike,
+  memberId: number,
+  nowSec = Math.floor(Date.now() / 1000),
+): Promise<{ code: string; stripePromoId: string } | null> {
+  const existing = await db
+    .prepare(
+      `SELECT code, stripe_promo_id
+       FROM promo_code_pool
+       WHERE assigned_signup_id = ?1`,
+    )
+    .bind(memberId)
+    .first<{ code: string; stripe_promo_id: string }>();
+
+  if (existing?.code && existing.stripe_promo_id) {
+    await setMemberPromoCode(db, memberId, existing.code, existing.stripe_promo_id, nowSec);
+    return { code: existing.code, stripePromoId: existing.stripe_promo_id };
+  }
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const candidate = await db
+      .prepare(
+        `SELECT id, code, stripe_promo_id
+         FROM promo_code_pool
+         WHERE assigned_signup_id IS NULL
+         ORDER BY id ASC
+         LIMIT 1`,
+      )
+      .first<{ id: number; code: string; stripe_promo_id: string }>();
+
+    if (!candidate) return null;
+
+    const claimed = await db
+      .prepare(
+        `UPDATE promo_code_pool
+         SET assigned_signup_id = ?2, assigned_at = ?3
+         WHERE id = ?1 AND assigned_signup_id IS NULL`,
+      )
+      .bind(candidate.id, memberId, nowSec)
+      .run();
+
+    if (Number(claimed.meta?.changes ?? 0) > 0) {
+      await setMemberPromoCode(db, memberId, candidate.code, candidate.stripe_promo_id, nowSec);
+      return { code: candidate.code, stripePromoId: candidate.stripe_promo_id };
+    }
+  }
+
+  return null;
+}
+
 export async function deactivateMemberByAuthToken(
   db: D1DatabaseLike,
   authToken: string,

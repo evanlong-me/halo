@@ -16,6 +16,7 @@ import { ADMIN_NOTIFY_EMAIL, sendSiteEmail } from "@/lib/mail";
 import { createSingleUseStripePromoCode, EARLY_BIRD_PROMO_CAP } from "@/lib/stripe-promo";
 import {
   buildWaitlistCookie,
+  claimPooledPromoCode,
   clearEmailOtp,
   getWaitlistCount,
   invalidateWaitlistCountCache,
@@ -140,24 +141,35 @@ export async function POST(request: Request): Promise<NextResponse> {
     ]);
 
     let promoCode = verified.member.promoCode;
-    if (
-      !promoCode &&
-      verified.member.position <= EARLY_BIRD_PROMO_CAP &&
-      stripeConfig.secretKey &&
-      stripeConfig.couponId
-    ) {
-      const created = await createSingleUseStripePromoCode({
-        secretKey: stripeConfig.secretKey,
-        couponId: stripeConfig.couponId,
-        memberId: verified.member.id,
-        position: verified.member.position,
-        email: verified.member.email,
-      });
-      if (created.ok) {
-        promoCode = created.code;
-        await setMemberPromoCode(db, verified.member.id, created.code, created.id);
-      } else {
-        console.warn("[waitlist-stripe-promo] failed to issue promo code:", created.error);
+    if (!promoCode && verified.member.position <= EARLY_BIRD_PROMO_CAP) {
+      if (stripeConfig.secretKey && stripeConfig.couponId) {
+        const created = await createSingleUseStripePromoCode({
+          secretKey: stripeConfig.secretKey,
+          couponId: stripeConfig.couponId,
+          memberId: verified.member.id,
+          position: verified.member.position,
+          email: verified.member.email,
+        });
+        if (created.ok) {
+          promoCode = created.code;
+          await setMemberPromoCode(db, verified.member.id, created.code, created.id);
+        } else {
+          console.warn("[waitlist-stripe-promo] SDK issuance failed:", created.error);
+        }
+      }
+
+      if (!promoCode) {
+        try {
+          const pooled = await claimPooledPromoCode(db, verified.member.id);
+          if (pooled) {
+            promoCode = pooled.code;
+          }
+        } catch (err) {
+          console.warn(
+            "[waitlist-stripe-promo] pool claim failed:",
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       }
     }
 
