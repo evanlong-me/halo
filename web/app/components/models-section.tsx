@@ -12,6 +12,8 @@ export function ModelsSection() {
   const { dict, locale } = useI18n();
   const isEn = locale === "en";
   const [region, setRegion] = useState<RegionFilter>("all");
+  const [regionDir, setRegionDir] = useState<"right" | "left">("right");
+  const prevRegionIdxRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string>("openai");
 
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -70,7 +72,13 @@ export function ModelsSection() {
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[700px]">
-          <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+          <h2
+            data-halo-anchor="models"
+            data-halo-anchor-align="right-top"
+            data-halo-whisper-zh="接入你常用的海外、国内与本地模型"
+            data-halo-whisper-en="Connect your favorite cloud or local models"
+            className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
+          >
             {dict.modelsSection.heading}
           </h2>
           <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
@@ -80,13 +88,33 @@ export function ModelsSection() {
 
         <SmoothTabs
           items={[
-            { id: "all", label: isEn ? "All" : "全部" },
-            { id: "global", label: dict.modelsSection.globalGroup },
-            { id: "china", label: dict.modelsSection.chinaGroup },
-            { id: "local", label: dict.modelsSection.localGroup },
+            {
+              id: "all",
+              label: isEn ? "All" : "全部",
+              hoverLabel: isEn ? "Show all providers" : "查看 · 全部模型",
+            },
+            {
+              id: "global",
+              label: dict.modelsSection.globalGroup,
+              hoverLabel: isEn ? "Global providers" : "筛选 · 海外模型",
+            },
+            {
+              id: "china",
+              label: dict.modelsSection.chinaGroup,
+              hoverLabel: isEn ? "China providers" : "筛选 · 国内模型",
+            },
+            {
+              id: "local",
+              label: dict.modelsSection.localGroup,
+              hoverLabel: isEn ? "Local & custom endpoints" : "筛选 · 本地运行",
+            },
           ]}
           value={region}
           onChange={(nextRegion) => {
+            const order: RegionFilter[] = ["all", "global", "china", "local"];
+            const nextIdx = order.indexOf(nextRegion);
+            setRegionDir(nextIdx >= prevRegionIdxRef.current ? "right" : "left");
+            prevRegionIdxRef.current = nextIdx >= 0 ? nextIdx : 0;
             setRegion(nextRegion);
             const nextList =
               nextRegion === "all"
@@ -122,7 +150,12 @@ export function ModelsSection() {
             }}
           />
 
-          <div className="relative z-10 space-y-0.5">
+          <div
+            key={region}
+            className={`${
+              regionDir === "right" ? "halo-tab-from-right" : "halo-tab-from-left"
+            } relative z-10 space-y-0.5`}
+          >
             {visibleProviders.map((provider) => {
               const isSelected = provider.id === selected.id;
               return (
@@ -173,7 +206,14 @@ export function ModelsSection() {
         {/* Right Open Direct-Connect Inspector — borderless over sunlit canvas */}
         <div
           key={selected.id}
-          className="halo-view-enter flex flex-col justify-between py-2 lg:col-span-6"
+          data-halo-frame="models-inspector"
+          data-halo-auto-frame="true"
+          data-halo-hover-frame="true"
+          data-halo-frame-pad="16"
+          data-halo-frame-radius="18"
+          data-halo-frame-label-zh={`直连 · ${selected.shortName}`}
+          data-halo-frame-label-en={`Direct · ${selected.shortName}`}
+          className="halo-view-enter flex flex-col justify-between rounded-2xl py-2 lg:col-span-6"
         >
           <div>
             {/* Open Animated Mac -> Direct Connection -> Provider Signal Line */}

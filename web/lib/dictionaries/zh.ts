@@ -159,7 +159,7 @@ export const zh: Dictionary = {
     permissionsTitle: "仅 4 项最小权限",
     permissionsDesc: "不装浏览器插件，网页与本地软件全覆盖。",
     trajectoriesTitle: "教一次，下次一键重跑",
-    trajectoriesDesc: "只留干净键鼠轨迹，报税填表跑通一次即可一键重跑并播报。",
+    trajectoriesDesc: "只留干净键鼠轨迹，报税填表跑通一次即可一键重跑。",
   },
   modelsSection: {
     heading: "直连主流模型",

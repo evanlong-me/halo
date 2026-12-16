@@ -121,13 +121,27 @@ export default async function HomePage({
           />
 
           <div className="relative z-10 mx-auto w-full max-w-[700px] px-4 py-24 text-center sm:px-8 sm:py-32">
-            <h2 className="halo-display-ink text-[clamp(2rem,4vw,3rem)] leading-[1.1] font-bold tracking-[-0.04em]">
+            <h2
+              data-halo-anchor="closing"
+              data-halo-anchor-align="right-top"
+              data-halo-whisper-zh="预约优先内测，赠 50% 通用折扣券"
+              data-halo-whisper-en="Priority beta · 50% universal voucher"
+              className="halo-display-ink inline-block text-[clamp(2rem,4vw,3rem)] leading-[1.1] font-bold tracking-[-0.04em]"
+            >
               {dict.closingSection.heading}
             </h2>
             <p className="mx-auto mt-4 max-w-[34rem] text-balance text-[16px] leading-[1.7] text-ink/85">
               {dict.closingSection.body}
             </p>
-            <div className="mt-8">
+            <div
+              data-halo-frame="closing-waitlist"
+              data-halo-auto-frame="true"
+              data-halo-frame-pad="14"
+              data-halo-frame-radius="22"
+              data-halo-frame-label-zh="聚焦 · 预约优先内测与 50% 通用折扣券"
+              data-halo-frame-label-en="Focus · Priority beta & 50% universal voucher"
+              className="mt-8"
+            >
               <WaitlistBar inputId="waitlist-email-bottom" compact />
               <HeroCountLine align="center" tone="light" />
             </div>

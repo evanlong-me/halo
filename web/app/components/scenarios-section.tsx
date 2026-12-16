@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   EyeIcon,
   GlobeIcon,
@@ -9,7 +9,7 @@ import {
   PenIcon,
   SmartphoneIcon,
 } from "./halo-logo";
-import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
+import { dispatchHaloFocusFrame } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 
@@ -295,6 +295,8 @@ export function ScenariosSection() {
   const { locale } = useI18n();
   const isEn = locale === "en";
   const [activeId, setActiveId] = useState<ScenarioCategoryId>("tax");
+  const [slideDir, setSlideDir] = useState<"right" | "left">("right");
+  const prevIdxRef = useRef(0);
 
   const active =
     SCENARIO_CATEGORIES.find((c) => c.id === activeId) ?? SCENARIO_CATEGORIES[0]!;
@@ -315,7 +317,13 @@ export function ScenariosSection() {
       className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-24 sm:px-8 sm:py-32"
     >
       <div className="max-w-[640px]">
-        <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+        <h2
+          data-halo-anchor="scenarios"
+          data-halo-anchor-align="right-top"
+          data-halo-whisper-zh="报税填表、多台投屏手机，见屏就能操作"
+          data-halo-whisper-en="Tax forms, Mac apps & mirrored phones on screen"
+          className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
+        >
           {isEn ? "Everyday tasks, done in one line" : "日常高频事，一句话办妥"}
         </h2>
         <p className="mt-3.5 text-[16px] leading-[1.7] text-ink-secondary">
@@ -325,24 +333,21 @@ export function ScenariosSection() {
         </p>
       </div>
 
-      {/* Clean borderless underline tabs */}
+      {/* Clean borderless underline tabs with simulated-cursor hover-to-click */}
       <div className="mt-9">
         <SmoothTabs
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
             label: isEn ? c.tabEn : c.tabZh,
+            hoverLabel: isEn ? c.cueEn : c.cueZh,
             icon: getTabIcon(c.id),
           }))}
           value={activeId}
           onChange={(next) => {
+            const nextIdx = SCENARIO_CATEGORIES.findIndex((c) => c.id === next);
+            setSlideDir(nextIdx >= prevIdxRef.current ? "right" : "left");
+            prevIdxRef.current = nextIdx >= 0 ? nextIdx : 0;
             setActiveId(next);
-            const target = SCENARIO_CATEGORIES.find((c) => c.id === next);
-            if (target) {
-              dispatchHaloCursorCue({
-                label: isEn ? target.cueEn : target.cueZh,
-                click: true,
-              });
-            }
           }}
           ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 细分使用场景"}
           variant="underline"
@@ -350,22 +355,43 @@ export function ScenariosSection() {
         />
       </div>
 
-      {/* Seamless open 3-column canvas — tidy aligned heights, zero divider clutter */}
+      {/* Seamless open 3-column canvas — directional glide, focus-frame ready */}
       <div
         key={active.id}
-        className="halo-view-enter mt-10 grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12"
+        data-halo-frame={`scenarios-${active.id}`}
+        data-halo-auto-frame="true"
+        data-halo-frame-pad="16"
+        data-halo-frame-radius="18"
+        data-halo-frame-label-zh={`聚焦 · ${active.tabZh}`}
+        data-halo-frame-label-en={`Focus · ${active.tabEn}`}
+        className={`${
+          slideDir === "right" ? "halo-tab-from-right" : "halo-tab-from-left"
+        } mt-10 grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12`}
       >
-        {active.cards.map((card) => (
+        {active.cards.map((card, cardIdx) => (
           <button
             key={card.id}
             type="button"
-            onClick={() =>
-              dispatchHaloCursorCue({
-                label: isEn ? `${card.titleEn} · ${card.badgeEn}` : `${card.titleZh} · ${card.badgeZh}`,
-                click: true,
+            data-halo-frame={`scenario-card-${card.id}`}
+            data-halo-hover-frame="true"
+            data-halo-frame-pad="14"
+            data-halo-frame-radius="16"
+            data-halo-frame-label-zh={`${card.titleZh} · ${card.badgeZh}`}
+            data-halo-frame-label-en={`${card.titleEn} · ${card.badgeEn}`}
+            style={{ animationDelay: `${cardIdx * 38}ms` }}
+            onClick={(e) =>
+              dispatchHaloFocusFrame({
+                el: e.currentTarget,
+                id: `scenario-card-${card.id}`,
+                label: isEn
+                  ? `${card.titleEn} · ${card.badgeEn}`
+                  : `${card.titleZh} · ${card.badgeZh}`,
+                pad: 14,
+                radius: 16,
+                holdSec: 3.2,
               })
             }
-            className="group flex flex-col justify-between text-left transition-opacity duration-200 hover:opacity-80"
+            className="halo-card-stagger group flex cursor-pointer flex-col justify-between rounded-2xl p-1 text-left transition-colors duration-200"
           >
             <div>
               <div className="flex items-baseline justify-between gap-3">

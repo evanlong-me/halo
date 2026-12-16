@@ -40,7 +40,13 @@ export function BentoSection({ locale }: { locale: Locale }) {
 
       <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-24 sm:px-8 sm:py-32">
         <div className="max-w-[540px]">
-          <h2 className="halo-display-ink text-balance text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+          <h2
+            data-halo-anchor="architecture"
+            data-halo-anchor-align="right-top"
+            data-halo-whisper-zh="自定义热键开口，任务轨迹一键重跑"
+            data-halo-whisper-en="Custom hotkey to speak, replay steps in 1 click"
+            className="halo-display-ink inline-block text-balance text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
+          >
             {dict.bentoSection.heading}
           </h2>
           <p className="mt-3 text-[16px] leading-[1.68] text-ink/80">
@@ -51,7 +57,16 @@ export function BentoSection({ locale }: { locale: Locale }) {
         {/* Neat 12-column airy sunlit Bento grid (7+5 / 5+7) */}
         <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-12">
           {/* Tile 01 (7 cols): Pure Mouse & Keyboard Across Everything on Screen */}
-          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-7 sm:p-8">
+          <article
+            data-halo-frame="bento-01"
+            data-halo-auto-frame="true"
+            data-halo-hover-frame="true"
+            data-halo-frame-pad="6"
+            data-halo-frame-radius="24"
+            data-halo-frame-label-zh="聚焦 · 屏幕看得见就能操作"
+            data-halo-frame-label-en="Focus · Universal screen control"
+            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-7 sm:p-8"
+          >
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
@@ -85,7 +100,15 @@ export function BentoSection({ locale }: { locale: Locale }) {
           </article>
 
           {/* Tile 02 (5 cols): 3-Stage Task Trajectory & 1-Click Replay */}
-          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-5 sm:p-8">
+          <article
+            data-halo-frame="bento-02"
+            data-halo-hover-frame="true"
+            data-halo-frame-pad="6"
+            data-halo-frame-radius="24"
+            data-halo-frame-label-zh="聚焦 · 三段式轨迹一键重跑"
+            data-halo-frame-label-en="Focus · 1-click trajectory replay"
+            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-5 sm:p-8"
+          >
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
@@ -114,7 +137,15 @@ export function BentoSection({ locale }: { locale: Locale }) {
           </article>
 
           {/* Tile 03 (5 cols): Customizable Global Hotkey & Natural Voice */}
-          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-5 sm:p-8">
+          <article
+            data-halo-frame="bento-03"
+            data-halo-hover-frame="true"
+            data-halo-frame-pad="6"
+            data-halo-frame-radius="24"
+            data-halo-frame-label-zh="聚焦 · 自定义热键与离线语音"
+            data-halo-frame-label-en="Focus · Custom hotkey & voice"
+            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-5 sm:p-8"
+          >
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
@@ -148,7 +179,15 @@ export function BentoSection({ locale }: { locale: Locale }) {
           </article>
 
           {/* Tile 04 (7 cols): Minimal 4 Permissions + Calm Native Polish */}
-          <article className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl md:col-span-7 sm:p-8">
+          <article
+            data-halo-frame="bento-04"
+            data-halo-hover-frame="true"
+            data-halo-frame-pad="6"
+            data-halo-frame-radius="24"
+            data-halo-frame-label-zh="聚焦 · 仅 4 项最小权限"
+            data-halo-frame-label-en="Focus · 4 minimal permissions"
+            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-7 sm:p-8"
+          >
             <div>
               <div className="flex items-center justify-between text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">

@@ -299,7 +299,13 @@ export function ModesStage() {
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[620px]">
-          <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+          <h2
+            data-halo-anchor="modes"
+            data-halo-anchor-align="right-top"
+            data-halo-whisper-zh="操控模式能干活也画圈，实时模式边看边聊"
+            data-halo-whisper-en="Control acts or circles; Realtime sees and talks"
+            className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
+          >
             {dict.modesSection.heading}
           </h2>
           <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
@@ -312,11 +318,13 @@ export function ModesStage() {
             {
               id: "control",
               label: dict.modesSection.controlTab,
+              hoverLabel: isEn ? "Switch to Control mode" : "切换 · 操控模式",
               icon: <HaloPointerMark className="h-3.5 w-3.5" />,
             },
             {
               id: "realtime",
               label: dict.modesSection.realtimeTab,
+              hoverLabel: isEn ? "Switch to Realtime mode" : "切换 · 实时模式",
               icon: <ActivityIcon className="h-3.5 w-3.5" />,
             },
           ]}
@@ -332,7 +340,16 @@ export function ModesStage() {
       <div className="mt-12 grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12 lg:gap-12">
         <div
           key={`copy-${mode}`}
-          className="halo-view-enter flex flex-col justify-between lg:col-span-5"
+          data-halo-frame={`modes-copy-${mode}`}
+          data-halo-auto-frame="true"
+          data-halo-hover-frame="true"
+          data-halo-frame-pad="16"
+          data-halo-frame-radius="18"
+          data-halo-frame-label-zh={`聚焦 · ${activeTabLabel}`}
+          data-halo-frame-label-en={`Focus · ${activeTabLabel}`}
+          className={`${
+            isControl ? "halo-tab-from-left" : "halo-tab-from-right"
+          } flex flex-col justify-between rounded-2xl lg:col-span-5`}
         >
           <div>
             <div className="flex items-center justify-between text-[13px] text-ink-muted">
@@ -399,8 +416,16 @@ export function ModesStage() {
             {isControl ? (
               <SmoothTabs
                 items={[
-                  { id: "act", label: isEn ? "Act" : "键鼠接管" },
-                  { id: "circle", label: isEn ? "Circle Guide" : "画圈指路" },
+                  {
+                    id: "act",
+                    label: isEn ? "Act" : "键鼠接管",
+                    hoverLabel: isEn ? "Preview mouse control" : "演示 · 键鼠接管",
+                  },
+                  {
+                    id: "circle",
+                    label: isEn ? "Circle Guide" : "画圈指路",
+                    hoverLabel: isEn ? "Preview hand-drawn circle" : "演示 · 手绘画圈指路",
+                  },
                 ]}
                 value={controlScene}
                 onChange={setControlScene}
@@ -487,7 +512,7 @@ export function ModesStage() {
                           stroke="#FFFFFF"
                           strokeWidth="2.4"
                           strokeLinecap="round"
-                          opacity="0.95"
+                          className="halo-circle-draw"
                         />
                       </svg>
                       <span className="halo-view-enter pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#111318]/88 px-3 py-1 text-[11.5px] font-medium text-white shadow-md">
