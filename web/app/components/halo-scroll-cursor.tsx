@@ -98,6 +98,16 @@ export function dispatchHaloFocusFrame(detail: HaloCursorFrameDetail) {
   window.dispatchEvent(new CustomEvent("halo-cursor-focus-frame", { detail }));
 }
 
+function formatAnimatedStatus(raw: string, nowSec: number): string {
+  if (!raw) return "";
+  if (raw.endsWith("...") || raw.endsWith("…")) {
+    const base = raw.endsWith("...") ? raw.slice(0, -3) : raw.slice(0, -1);
+    const step = (Math.floor(nowSec * 2.8) % 3) + 1;
+    return `${base}${".".repeat(step)}`;
+  }
+  return raw;
+}
+
 // Exact symmetric smooth-rounded pointer path matching HaloPointerMark SVG & halo_cursor.m
 function drawHaloPointer(
   ctx: CanvasRenderingContext2D,
@@ -592,10 +602,7 @@ export function HaloScrollCursor() {
           activeFrame.phase = "fading";
           activeFrame.phaseStart = nowSec;
         }
-        statusLabel =
-          localeRef.current === "en"
-            ? "Esc · Control yielded to you"
-            : "Esc · 已停手并交还控制权";
+        statusLabel = localeRef.current === "en" ? "Paused" : "已停手";
         triggerClick(nowSec);
       }
     };
@@ -658,7 +665,13 @@ export function HaloScrollCursor() {
           targetX = r.left + r.width * 0.52;
           targetY = r.top + r.height * 0.55;
           springOmega = 25.0;
-          statusLabel = activeAssist.label;
+          statusLabel = activeAssist.clicked
+            ? isEn
+              ? "Clicked"
+              : "已点击"
+            : isEn
+              ? "Clicking..."
+              : "点击中...";
 
           if (!activeAssist.clicked) {
             const dist = Math.hypot(curX - targetX, curY - targetY);
@@ -699,7 +712,7 @@ export function HaloScrollCursor() {
             springOmega = 21.5;
             activeFrame.alpha = Math.min(0.45, activeFrame.alpha + dt * 3.5);
             if (now > escPausedUntil) {
-              statusLabel = isEn ? "Framing key area…" : "正在画框聚焦…";
+              statusLabel = isEn ? "Moving..." : "移动中...";
             }
             const dist = Math.hypot(curX - x0, curY - y0);
             if (dist < 9 || now - activeFrame.phaseStart >= 0.28) {
@@ -735,7 +748,7 @@ export function HaloScrollCursor() {
               drawProgress: ease,
             };
             if (now > escPausedUntil) {
-              statusLabel = isEn ? "Framing…" : "画框聚焦中…";
+              statusLabel = isEn ? "Selecting..." : "框选中...";
             }
             if (rawT >= 1) {
               activeFrame.phase = "holding";
@@ -751,7 +764,7 @@ export function HaloScrollCursor() {
             targetY = Math.min(viewH - 44, y1 + 2);
             springOmega = 18.0;
             if (now > escPausedUntil) {
-              statusLabel = activeFrame.label || "";
+              statusLabel = isEn ? "Selected" : "已框选";
             }
             const holdElapsed = now - activeFrame.phaseStart;
             const isHoveringThis =
@@ -817,7 +830,12 @@ export function HaloScrollCursor() {
             targetY = Math.max(82, Math.min(viewH - 72, ty));
 
             if (now > escPausedUntil) {
-              statusLabel = sample.label;
+              statusLabel =
+                scrollIdleFor < 0.25
+                  ? isEn
+                    ? "Scrolling..."
+                    : "滚动中..."
+                  : sample.label || (isEn ? "Thinking..." : "思考中...");
             }
             if (lastStopId !== sample.id) {
               lastStopId = sample.id;
@@ -1035,13 +1053,14 @@ export function HaloScrollCursor() {
           }
           ctx.restore();
 
-          // D. Containerless floating monospace docent whisper
+          // D. Containerless floating monospace live status whisper (with animated ellipsis)
           if (statusLabel && labelAlpha > 0.02) {
+            const displayLabel = formatAnimatedStatus(statusLabel, now);
             ctx.save();
             ctx.font =
               '500 12px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
             ctx.textBaseline = "top";
-            const textW = ctx.measureText(statusLabel).width;
+            const textW = ctx.measureText(displayLabel).width;
             const placeLeft = curX + 24 + textW > viewW - 44;
             const tx = placeLeft ? Math.max(16, curX - textW - 14) : curX + 24;
             const ty = Math.min(viewH - 22, curY + 5);
@@ -1050,10 +1069,10 @@ export function HaloScrollCursor() {
             ctx.lineWidth = 3.2;
             ctx.lineJoin = "round";
             ctx.strokeStyle = `rgba(250, 250, 247, ${0.86 * labelAlpha})`;
-            ctx.strokeText(statusLabel, tx, ty);
+            ctx.strokeText(displayLabel, tx, ty);
 
             ctx.fillStyle = `rgba(18, 24, 21, ${0.9 * labelAlpha})`;
-            ctx.fillText(statusLabel, tx, ty);
+            ctx.fillText(displayLabel, tx, ty);
             ctx.restore();
           }
         }

@@ -25,8 +25,8 @@ const SANDBOX_TARGETS: readonly SandboxTarget[] = [
     yPct: 36,
     labelZh: "网页申报纳税",
     labelEn: "Tax portal form",
-    whisperZh: "正在核对并填入申报项",
-    whisperEn: "Filling tax portal fields",
+    whisperZh: "填入申报项...",
+    whisperEn: "Filling form...",
     circleHintZh: "点这里核对本月税额",
     circleHintEn: "Click here to verify amount",
   },
@@ -36,8 +36,8 @@ const SANDBOX_TARGETS: readonly SandboxTarget[] = [
     yPct: 34,
     labelZh: "桌面云手机窗",
     labelEn: "Desktop phone win",
-    whisperZh: "正在操作桌面里的云手机窗口",
-    whisperEn: "Acting inside desktop phone window",
+    whisperZh: "点击手机窗...",
+    whisperEn: "Clicking window...",
     circleHintZh: "这里切到下一个手机窗口",
     circleHintEn: "Switch desktop phone window",
   },
@@ -47,8 +47,8 @@ const SANDBOX_TARGETS: readonly SandboxTarget[] = [
     yPct: 72,
     labelZh: "表格批量填报",
     labelEn: "Batch sheet fill",
-    whisperZh: "按已存轨迹一键重跑中",
-    whisperEn: "Replaying saved trajectory",
+    whisperZh: "重跑轨迹中...",
+    whisperEn: "Replaying...",
     circleHintZh: "点这里一键复用步骤",
     circleHintEn: "Click to replay saved flow",
   },
@@ -101,7 +101,7 @@ export function ModesStage() {
   const goalRef = useRef({
     x: 140,
     y: 110,
-    label: isEn ? "Filling tax portal fields" : "正在核对并填入申报项",
+    label: isEn ? "Filling form..." : "填入申报项...",
     clickAt: 0,
   });
 
@@ -248,15 +248,18 @@ export function ModesStage() {
       ctx.restore();
 
       if (g.label) {
+        const displayLabel = g.label.endsWith("...")
+          ? `${g.label.slice(0, -3)}${".".repeat((Math.floor(now * 2.8) % 3) + 1)}`
+          : g.label;
         ctx.save();
         ctx.font =
           '500 12px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textBaseline = "top";
-        const labelW = ctx.measureText(g.label).width;
+        const labelW = ctx.measureText(displayLabel).width;
         const tx = curX + 22 + labelW > w - 14 ? Math.max(14, curX - labelW - 14) : curX + 22;
         const ty = Math.min(h - 24, curY + 8);
         ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
-        ctx.fillText(g.label, tx, ty);
+        ctx.fillText(displayLabel, tx, ty);
         ctx.restore();
       }
 
@@ -280,7 +283,7 @@ export function ModesStage() {
     goalRef.current = {
       x,
       y,
-      label: isEn ? "Smooth click here" : "已平滑移动并点击",
+      label: isEn ? "Clicked" : "已点击",
       clickAt: performance.now() / 1000,
     };
   };
@@ -302,8 +305,8 @@ export function ModesStage() {
           <h2
             data-halo-anchor="modes"
             data-halo-anchor-align="right-top"
-            data-halo-whisper-zh="操控模式能干活也画圈，实时模式边看边聊"
-            data-halo-whisper-en="Control acts or circles; Realtime sees and talks"
+            data-halo-whisper-zh="实时响应中..."
+            data-halo-whisper-en="Responding..."
             className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
           >
             {dict.modesSection.heading}
@@ -318,13 +321,13 @@ export function ModesStage() {
             {
               id: "control",
               label: dict.modesSection.controlTab,
-              hoverLabel: isEn ? "Switch to Control mode" : "切换 · 操控模式",
+              hoverLabel: isEn ? "Clicking..." : "点击中...",
               icon: <HaloPointerMark className="h-3.5 w-3.5" />,
             },
             {
               id: "realtime",
               label: dict.modesSection.realtimeTab,
-              hoverLabel: isEn ? "Switch to Realtime mode" : "切换 · 实时模式",
+              hoverLabel: isEn ? "Clicking..." : "点击中...",
               icon: <ActivityIcon className="h-3.5 w-3.5" />,
             },
           ]}
@@ -345,8 +348,8 @@ export function ModesStage() {
           data-halo-hover-frame="true"
           data-halo-frame-pad="16"
           data-halo-frame-radius="18"
-          data-halo-frame-label-zh={`聚焦 · ${activeTabLabel}`}
-          data-halo-frame-label-en={`Focus · ${activeTabLabel}`}
+          data-halo-frame-label-zh="已框选"
+          data-halo-frame-label-en="Selected"
           className={`${
             isControl ? "halo-tab-from-left" : "halo-tab-from-right"
           } flex flex-col justify-between rounded-2xl lg:col-span-5`}
@@ -419,12 +422,12 @@ export function ModesStage() {
                   {
                     id: "act",
                     label: isEn ? "Act" : "键鼠接管",
-                    hoverLabel: isEn ? "Preview mouse control" : "演示 · 键鼠接管",
+                    hoverLabel: isEn ? "Clicking..." : "点击中...",
                   },
                   {
                     id: "circle",
                     label: isEn ? "Circle Guide" : "画圈指路",
-                    hoverLabel: isEn ? "Preview hand-drawn circle" : "演示 · 手绘画圈指路",
+                    hoverLabel: isEn ? "Clicking..." : "点击中...",
                   },
                 ]}
                 value={controlScene}

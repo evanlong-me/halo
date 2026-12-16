@@ -75,8 +75,8 @@ export function ModelsSection() {
           <h2
             data-halo-anchor="models"
             data-halo-anchor-align="right-top"
-            data-halo-whisper-zh="接入你常用的海外、国内与本地模型"
-            data-halo-whisper-en="Connect your favorite cloud or local models"
+            data-halo-whisper-zh="已就绪"
+            data-halo-whisper-en="Connected"
             className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
           >
             {dict.modelsSection.heading}
@@ -92,22 +92,22 @@ export function ModelsSection() {
               {
                 id: "all",
                 label: isEn ? "All" : "全部",
-                hoverLabel: isEn ? "Show all providers" : "查看 · 全部模型",
+                hoverLabel: isEn ? "Clicking..." : "点击中...",
               },
               {
                 id: "global",
                 label: dict.modelsSection.globalGroup,
-                hoverLabel: isEn ? "Global providers" : "筛选 · 海外模型",
+                hoverLabel: isEn ? "Clicking..." : "点击中...",
               },
               {
                 id: "china",
                 label: dict.modelsSection.chinaGroup,
-                hoverLabel: isEn ? "China providers" : "筛选 · 国内模型",
+                hoverLabel: isEn ? "Clicking..." : "点击中...",
               },
               {
                 id: "local",
                 label: dict.modelsSection.localGroup,
-                hoverLabel: isEn ? "Local & custom endpoints" : "筛选 · 本地运行",
+                hoverLabel: isEn ? "Clicking..." : "点击中...",
               },
             ]}
             value={region}
@@ -213,8 +213,8 @@ export function ModelsSection() {
           data-halo-hover-frame="true"
           data-halo-frame-pad="16"
           data-halo-frame-radius="18"
-          data-halo-frame-label-zh={`直连 · ${selected.shortName}`}
-          data-halo-frame-label-en={`Direct · ${selected.shortName}`}
+          data-halo-frame-label-zh="已框选"
+          data-halo-frame-label-en="Selected"
           className="halo-view-enter flex flex-col justify-between rounded-2xl py-2 lg:col-span-6"
         >
           <div>

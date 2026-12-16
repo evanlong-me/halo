@@ -125,8 +125,8 @@ export default async function HomePage({
             <h2
               data-halo-anchor="closing"
               data-halo-anchor-align="right-top"
-              data-halo-whisper-zh="预约优先内测，赠 50% 通用折扣券"
-              data-halo-whisper-en="Priority beta · 50% universal voucher"
+              data-halo-whisper-zh="等待输入..."
+              data-halo-whisper-en="Waiting..."
               className="halo-display-ink inline-block text-[clamp(2rem,4vw,3rem)] leading-[1.1] font-bold tracking-[-0.04em]"
             >
               {dict.closingSection.heading}
@@ -139,8 +139,8 @@ export default async function HomePage({
               data-halo-auto-frame="true"
               data-halo-frame-pad="14"
               data-halo-frame-radius="22"
-              data-halo-frame-label-zh="聚焦 · 预约优先内测与 50% 通用折扣券"
-              data-halo-frame-label-en="Focus · Priority beta & 50% universal voucher"
+              data-halo-frame-label-zh="已框选"
+              data-halo-frame-label-en="Selected"
               className="mt-8"
             >
               <WaitlistBar inputId="waitlist-email-bottom" compact tone="light" />

@@ -43,8 +43,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
           <h2
             data-halo-anchor="architecture"
             data-halo-anchor-align="right-top"
-            data-halo-whisper-zh="自定义热键开口，任务轨迹一键重跑"
-            data-halo-whisper-en="Custom hotkey to speak, replay steps in 1 click"
+            data-halo-whisper-zh="待命中"
+            data-halo-whisper-en="Ready"
             className="halo-display-ink inline-block text-balance text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
           >
             {dict.bentoSection.heading}
@@ -63,8 +63,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
             data-halo-hover-frame="true"
             data-halo-frame-pad="6"
             data-halo-frame-radius="24"
-            data-halo-frame-label-zh="聚焦 · 屏幕看得见就能操作"
-            data-halo-frame-label-en="Focus · Universal screen control"
+            data-halo-frame-label-zh="已框选"
+            data-halo-frame-label-en="Selected"
             className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-7 sm:p-8"
           >
             <div>
@@ -105,8 +105,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
             data-halo-hover-frame="true"
             data-halo-frame-pad="6"
             data-halo-frame-radius="24"
-            data-halo-frame-label-zh="聚焦 · 三段式轨迹一键重跑"
-            data-halo-frame-label-en="Focus · 1-click trajectory replay"
+            data-halo-frame-label-zh="已框选"
+            data-halo-frame-label-en="Selected"
             className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-5 sm:p-8"
           >
             <div>
@@ -142,8 +142,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
             data-halo-hover-frame="true"
             data-halo-frame-pad="6"
             data-halo-frame-radius="24"
-            data-halo-frame-label-zh="聚焦 · 自定义热键与离线语音"
-            data-halo-frame-label-en="Focus · Custom hotkey & voice"
+            data-halo-frame-label-zh="已框选"
+            data-halo-frame-label-en="Selected"
             className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-5 sm:p-8"
           >
             <div>
@@ -184,8 +184,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
             data-halo-hover-frame="true"
             data-halo-frame-pad="6"
             data-halo-frame-radius="24"
-            data-halo-frame-label-zh="聚焦 · 仅 4 项最小权限"
-            data-halo-frame-label-en="Focus · 4 minimal permissions"
+            data-halo-frame-label-zh="已框选"
+            data-halo-frame-label-en="Selected"
             className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-7 sm:p-8"
           >
             <div>

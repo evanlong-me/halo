@@ -320,8 +320,8 @@ export function ScenariosSection() {
         <h2
           data-halo-anchor="scenarios"
           data-halo-anchor-align="right-top"
-          data-halo-whisper-zh="报税填表、电脑里的手机窗口，见屏就能操作"
-          data-halo-whisper-en="Tax forms, Mac apps & desktop phone windows"
+          data-halo-whisper-zh="思考中..."
+          data-halo-whisper-en="Thinking..."
           className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
         >
           {isEn ? "Everyday tasks, done in one line" : "日常高频事，一句话办妥"}
@@ -339,7 +339,7 @@ export function ScenariosSection() {
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
             label: isEn ? c.tabEn : c.tabZh,
-            hoverLabel: isEn ? c.cueEn : c.cueZh,
+            hoverLabel: isEn ? "Clicking..." : "点击中...",
             icon: getTabIcon(c.id),
           }))}
           value={activeId}
@@ -362,8 +362,8 @@ export function ScenariosSection() {
         data-halo-auto-frame="true"
         data-halo-frame-pad="16"
         data-halo-frame-radius="18"
-        data-halo-frame-label-zh={`聚焦 · ${active.tabZh}`}
-        data-halo-frame-label-en={`Focus · ${active.tabEn}`}
+        data-halo-frame-label-zh="已框选"
+        data-halo-frame-label-en="Selected"
         className={`${
           slideDir === "right" ? "halo-tab-from-right" : "halo-tab-from-left"
         } mt-8 grid grid-cols-1 gap-8 sm:mt-10 md:grid-cols-3 md:gap-12`}
@@ -376,16 +376,14 @@ export function ScenariosSection() {
             data-halo-hover-frame="true"
             data-halo-frame-pad="14"
             data-halo-frame-radius="16"
-            data-halo-frame-label-zh={`${card.titleZh} · ${card.badgeZh}`}
-            data-halo-frame-label-en={`${card.titleEn} · ${card.badgeEn}`}
+            data-halo-frame-label-zh="已框选"
+            data-halo-frame-label-en="Selected"
             style={{ animationDelay: `${cardIdx * 38}ms` }}
             onClick={(e) =>
               dispatchHaloFocusFrame({
                 el: e.currentTarget,
                 id: `scenario-card-${card.id}`,
-                label: isEn
-                  ? `${card.titleEn} · ${card.badgeEn}`
-                  : `${card.titleZh} · ${card.badgeZh}`,
+                label: isEn ? "Selected" : "已框选",
                 pad: 14,
                 radius: 16,
                 holdSec: 3.2,
