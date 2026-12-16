@@ -15,7 +15,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   const body = isEn
     ? `# Halo · Native Mac Desktop Assistant
 
-> Sees your screen, acts for you, or talks in real time. Supports zero-disk 1 FPS ScreenCaptureKit streaming and strictly zero-pixel Accessibility UI tree reading—blazing fast and radically token-light on macOS 14+. First 100 early-bird users receive 50% off their first purchase at launch.
+> Sees your screen, acts for you, or talks in real time. Blazing fast, screenshot-free for routine actions, and radically token-light on macOS 14+. First 100 early-bird users receive 50% off their first purchase at launch.
 
 Built by [Evan Long](https://evanlong.me/en).
 
@@ -27,20 +27,20 @@ Built by [Evan Long](https://evanlong.me/en).
 - [Privacy Policy](${SITE_URL}/en/privacy): Local-first desktop privacy and minimal waitlist data policy
 - [Sitemap](${SITE_URL}/sitemap.xml): Bilingual XML sitemap
 
-## Everyday Use Cases & Architecture
+## Everyday Use Cases & Highlights
 
-- **Zero-Pixel UI Tree & 1 FPS Live Frame Stream**: Read native macOS Accessibility UI trees with strictly zero pixels captured (ultra-fast and slashing vision token costs), or switch seamlessly to zero-disk 1 FPS ScreenCaptureKit memory streaming.
-- **Full-Duplex Realtime Voice & Push-to-Talk**: Hold Right Option anywhere on macOS to speak without opening a window, or start full-duplex realtime calls (OpenAI Realtime, Gemini Live, Qwen-Omni Realtime) with instant barge-in.
-- **Full Browser & Local App Automation**: Click, scroll, filter, type drafts, and replay recorded multi-step workflows in one click—pausing automatically before checkout or sensitive steps.
+- **Fast & Token-Light Screen Understanding**: Routine clicks and form fills happen instantly without taking screenshots, saving substantial token costs; complex visual screens stay fluid and continuously followed.
+- **Hold Right Option to Speak & Live Voice**: Hold Right Option anywhere on macOS to give a voice command without opening a window, or start a live voice call (OpenAI Realtime, Gemini Live, Qwen-Omni Realtime) where you can interrupt naturally at any time.
+- **Browser & Local App Automation + One-Click Replay**: Click, scroll, filter, draft, and replay multi-step workflows in one click—pausing automatically before checkout or sensitive steps.
 - **Guide Mode & Minimal 4 Permissions**: Highlight buttons directly on screen without touching your mouse or keyboard, requiring only 4 macOS permissions (Accessibility, Screen Recording, Microphone, Automation).
 
-## Supported Models (Bring Your Own Key)
+## Supported Models (Your Own Keys)
 
 ${providerLines}
 `
     : `# Halo · 你的 Mac 桌面智能助手
 
-> 支持无感视频帧流与严格零像素真不采图——速度极快、大幅省 Token。原生 macOS 14+ 桌面智能助手，接管 / 引导 / 实时全双工三模式自由切换，全局按住右 Option 直接说话。前 100 位内测用户立享正式版首次 50% 优惠。
+> 能看屏、能动手，也能实时对话。常规操作免截图直达、复杂画面流畅跟进，速度极快且大幅省 Token。原生适配 macOS 14+，接管 / 引导 / 实时三模式自由切换，按住右 Option 随时说话。前 100 位内测用户立享正式版首次 50% 优惠。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 
@@ -52,12 +52,12 @@ ${providerLines}
 - [隐私政策](${SITE_URL}/zh/privacy): 本机隐私优先与极简候补数据说明
 - [站点地图](${SITE_URL}/sitemap.xml): 中英双语 XML 站点地图
 
-## 核心架构与使用场景
+## 核心体验与使用场景
 
-- **无感视频帧流 & 严格零像素真不采图**：常规操作直读系统辅助功能 UI 树、0 像素上传，速度极快并省下海量视觉 Token；需要看细节时一键切换 ScreenCaptureKit 1 FPS 零落盘内存视频帧流，彻底告别反复截图卡顿循环。
-- **全局按住右 Option 说话 & 全双工实时语音**：无需呼出窗口即可全局按住右侧 Option 发语音指令，支持直连 OpenAI Realtime / Gemini Live / Qwen-Omni 全双工实时通话与随时插话打断，也支持可选离线本地中英双语语音。
-- **跨浏览器与本地应用自动化 + 步骤一键复用**：自然模拟键鼠完成比价填表、整理文案、桌面归档，已跑通的操作轨迹留存本机并支持下次一键复用；动鼠标或按 Esc 立刻停手。
-- **引导模式 & 精简 4 项最小权限**：面对陌生软件或敏感设置只画圈指路不碰键鼠，全站仅申请辅助功能、屏幕录制、麦克风与自动化 4 项必要权限。
+- **极速响应，大幅省 Token**：日常点选与填表免截图直接完成，响应飞快并大幅降低 Token 消耗；遇到图表、设计稿或复杂页面时流畅实时跟进画面，告别反复截图等待。
+- **按住右 Option 直接说话 & 实时语音**：无需呼出窗口即可按住右侧 Option 说出指令，也支持直连 OpenAI Realtime / Gemini Live / Qwen-Omni 边看屏边自然对话、随时插话打断，或选用可选本地离线中英语音。
+- **跨浏览器与本地应用自动化 + 步骤一键复用**：自然协助完成比价填表、整理文案、桌面归档，已跑通的步骤留存本机并支持下次一键复用；动鼠标或按 Esc 立刻停手。
+- **引导模式 & 仅 4 项基础权限**：面对陌生软件或敏感设置只画圈指路不碰键鼠，全站仅申请辅助功能、屏幕录制、麦克风与自动化 4 项必要权限。
 
 ## 支持的模型服务（自带密钥）
 

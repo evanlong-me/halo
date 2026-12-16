@@ -22,7 +22,7 @@ export async function generateMetadata({
   return {
     title: isEn ? "Terms of Service" : "服务条款",
     description: isEn
-      ? "Clear, concise terms for Halo waitlist, licensing, BYOK model connections, and refunds."
+      ? "Clear, concise terms for Halo waitlist, licensing, direct model connections, and refunds."
       : "清晰、简洁的 Halo 内测候补、授权许可、自带密钥与退款约定。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "terms")}`,
@@ -56,7 +56,7 @@ export default async function TermsPage({
           body: "Halo is native desktop automation software built for macOS 14 and later. Each license grants you a non-exclusive, non-transferable right to run Halo on your Mac for personal or commercial desktop workflows. You may not resell, redistribute, or reverse-engineer the packaged application without prior permission.",
         },
         {
-          title: "BYOK & Third-Party AI Models",
+          title: "Your Own API Keys & Third-Party AI Models",
           body: "Halo connects directly from your Mac to model providers you configure using your own API keys (such as OpenAI, Anthropic, Google Gemini, Qwen, DeepSeek, or local endpoints). Usage charges, rate limits, and model outputs from third-party providers are governed by your agreement with each respective provider.",
         },
         {
@@ -82,7 +82,7 @@ export default async function TermsPage({
           body: "Halo 是专为 macOS 14 及以上系统打造的桌面操控助手。获得授权后，你享有在个人或商业桌面环境中运行 Halo 的非独占、不可转让许可。未经许可，不得转售、再分发或对软件本体进行逆向工程。",
         },
         {
-          title: "自带密钥（BYOK）与第三方模型",
+          title: "自带密钥与第三方模型",
           body: "Halo 支持由你的 Mac 直连你自行配置 API Key 的模型服务（包括 OpenAI、Claude、Gemini、千问、DeepSeek 或本地模型接口）。第三方模型的接口计费、服务可用性与输出内容受对应服务商条款约束。",
         },
         {

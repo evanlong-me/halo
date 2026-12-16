@@ -198,11 +198,11 @@ export function ModelsSection() {
               <span className="text-[13px] text-[#1f7a5c]">
                 {selected.realtimeModel
                   ? isEn
-                    ? "Vision + Realtime voice"
-                    : "视觉 + 全双工实时语音"
+                    ? "Screen view + Live voice"
+                    : "支持看屏 + 实时语音"
                   : isEn
-                    ? "Screen vision & UI tree"
-                    : "支持视觉与零像素直读"}
+                    ? "Smart screen view"
+                    : "支持多模态看屏"}
               </span>
             </div>
 

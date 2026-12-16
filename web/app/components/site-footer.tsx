@@ -125,10 +125,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 {isEn ? "Highlights" : "产品特性"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
-                <li>{isEn ? "1 FPS stream & 0-pixel mode" : "无感帧流 & 严格零像素"}</li>
+                <li>{isEn ? "Fast, token-light operation" : "极速响应 · 大幅省 Token"}</li>
                 <li>{isEn ? "Control, Guide & Realtime" : "接管 · 引导 · 实时三模式"}</li>
-                <li>{isEn ? "Right-Option push-to-talk" : "右 Option 全局按住说话"}</li>
-                <li>{isEn ? "BYOK direct · Token-light" : "自带密钥 · 极速省 Token"}</li>
+                <li>{isEn ? "Hold Right Option to talk" : "按住右 Option 直接说话"}</li>
+                <li>{isEn ? "Direct model keys · Local-first" : "自带密钥直连 · 数据留本机"}</li>
               </ul>
             </div>
 

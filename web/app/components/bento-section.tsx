@@ -4,8 +4,8 @@ import { SkyBackdrop } from "./sky-backdrop";
 
 /**
  * Full-bleed Sunlit Wildflower Meadow & Pale Sky showcase:
- * Highlights Halo's core native architecture (1 FPS ScreenCaptureKit stream & strictly zero-pixel UI tree,
- * Right-Option global push-to-talk, minimal 4-permission model, and reusable action playbooks).
+ * Highlights Halo's everyday user benefits: fast & token-light operation,
+ * Right-Option push-to-talk & instant pause, minimal 4-permission model, and one-click replay.
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
@@ -18,8 +18,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
       title: dict.bentoSection.nativeTitle,
       desc: dict.bentoSection.nativeDesc,
       foot: isEn
-        ? "1 FPS ScreenCaptureKit · 0-pixel AX UI tree"
-        : "ScreenCaptureKit 帧流 · 严格零像素",
+        ? "Screenshot-free speed · Fluid live view"
+        : "常规免截图直达 · 复杂画面实时跟进",
     },
     {
       num: "02",
@@ -27,7 +27,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
       title: dict.bentoSection.safetyTitle,
       desc: dict.bentoSection.safetyDesc,
       foot: isEn
-        ? "Right Option PTT · Mouse or Esc to pause"
+        ? "Hold Right Option to talk · Move mouse or Esc to pause"
         : "右 Option 按住说话 · 动鼠标或 Esc 暂停",
     },
     {
@@ -45,8 +45,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
       title: dict.bentoSection.trajectoriesTitle,
       desc: dict.bentoSection.trajectoriesDesc,
       foot: isEn
-        ? "Rolling memory compaction · One-click replay"
-        : "自动滚动上下文压缩 · 操作轨迹一键复用",
+        ? "Long-task memory · One-click step replay"
+        : "长任务全程稳记 · 操作步骤一键复用",
     },
   ] as const;
 

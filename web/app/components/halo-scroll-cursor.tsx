@@ -53,8 +53,8 @@ const TOUR_STOPS: readonly TourStop[] = [
     waypoint: "modes",
     xFrac: 0.56,
     yFrac: 0.11,
-    labelZh: "无感视频帧流 × 严格零像素，极速又省 Token",
-    labelEn: "1 FPS stream × strictly zero-pixel, ultra-fast",
+    labelZh: "免截图极速直达，看屏流畅又省 Token",
+    labelEn: "Screenshot-free speed, fluid and token-light",
   },
   {
     id: "architecture",

@@ -359,8 +359,8 @@ export function renderWelcomeEmail(input: {
         <p class="halo-secondary" style="margin:0 0 24px;font-size:15px;line-height:24px;color:${LIGHT.secondary};">
           ${
             isEn
-              ? "We are inviting early macOS users in small waves as we polish live 1 FPS frame streaming, strictly zero-pixel UI tree actions, full-duplex realtime voice, and BYOK model routing. When your invite is ready, we will send the macOS build directly to this address."
-              : "我们正在分批邀请首批 macOS 内测用户，共同打磨无感视频帧流、严格零像素真不采图、全双工实时语音与 BYOK 多模型直连。轮到你的批次时，我们会直接把签名好的 macOS 安装包发到这个邮箱。"
+              ? "We are inviting early macOS users in small waves as we polish fast, token-light screen actions, fluid live viewing, natural voice control, and direct model connections. When your invite is ready, we will send the macOS build directly to this address."
+              : "我们正在分批邀请首批 macOS 内测用户，共同打磨极速免截图响应、流畅实时看屏、自然语音交互与自带密钥直连体验。轮到你的批次时，我们会直接把签名好的 macOS 安装包发到这个邮箱。"
           }
         </p>
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 28px;border-collapse:separate;background-color:${LIGHT.panelBg};border:1px solid ${LIGHT.panelBorder};border-radius:14px;">

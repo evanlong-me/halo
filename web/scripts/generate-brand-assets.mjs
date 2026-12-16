@@ -20,8 +20,8 @@ function buildOgSvg(locale) {
     : "PingFang SC, Hiragino Sans GB, Helvetica Neue, sans-serif";
   const title = isEn ? "Your Mac, commanded in one line" : "你的 Mac，一句话接管";
   const subtitle = isEn
-    ? "1 FPS frame stream &amp; strictly zero-pixel UI speed · Native macOS assistant."
-    : "无感视频帧流 &amp; 严格零像素省 Token · 极速原生 macOS 智能助手";
+    ? "Fast, token-light screen assistance · Native macOS assistant."
+    : "极速响应，大幅省 Token · 原生 macOS 桌面智能助手";
   const promptText = isEn ? "Type a command to launch a new agent…" : "输入指令，启动新 Agent…";
   const footerLeft = isEn
     ? "halo.evanlong.me · First 100 early-bird users get 50% off"
@@ -91,7 +91,7 @@ function buildOgSvg(locale) {
     <line x1="342" y1="509" x2="342" y2="523" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1"/>
     <circle cx="358" cy="516" r="3" fill="#F5F5F7"/>
     <text x="369" y="520" fill="#F5F5F7" font-family="${fontStack}" font-size="13">${isEn ? "Control" : "接管"}</text>
-    <text x="916" y="520" text-anchor="end" fill="#A1A1AA" font-family="SF Mono, Menlo, monospace" font-size="13">${isEn ? "Permissions 5/5 · Settings" : "权限 5/5 · 设置"}</text>
+    <text x="916" y="520" text-anchor="end" fill="#A1A1AA" font-family="SF Mono, Menlo, monospace" font-size="13">${isEn ? "Permissions 4/4 · Settings" : "权限 4/4 · 设置"}</text>
   </g>
 
   <!-- Bottom Meta -->

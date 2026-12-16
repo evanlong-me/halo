@@ -342,36 +342,36 @@ export function ModesStage() {
         />
       </div>
 
-      {/* 3-Pillar Speed & Token Architecture Strip (concise, scannable at a glance) */}
+      {/* 3-Pillar User-Benefit Strip (plain, zero internal tech leaks) */}
       <div className="mt-9 grid grid-cols-1 gap-3.5 md:grid-cols-3">
         <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
-          <span className="mt-0.5 shrink-0 rounded-lg bg-[#1f7a5c]/[0.1] px-2.5 py-1 font-mono text-[12px] font-semibold text-[#1f7a5c]">
-            0 px
+          <span className="mt-0.5 shrink-0 rounded-lg bg-[#1f7a5c]/[0.1] px-2.5 py-1 text-[12px] font-semibold text-[#1f7a5c]">
+            {isEn ? "Light" : "省 Token"}
           </span>
           <div className="min-w-0">
             <p className="text-[14.5px] font-semibold text-ink">
-              {isEn ? "Strictly zero-pixel UI tree" : "严格零像素 · 真不采图"}
+              {isEn ? "Screenshot-free speed" : "免截图也能精准操作"}
             </p>
             <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
               {isEn
-                ? "Reads native macOS controls directly—instant speed, huge token savings."
-                : "直读系统控件与坐标，0 像素上传，极速响应且省下海量视觉 Token。"}
+                ? "Handles routine controls without sending heavy screenshots—fast and economical."
+                : "常规界面操作不用上传图片，响应极快，帮你大幅节省 Token 消耗。"}
             </p>
           </div>
         </div>
 
         <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
-          <span className="mt-0.5 shrink-0 rounded-lg bg-[#2b6cb0]/[0.1] px-2.5 py-1 font-mono text-[12px] font-semibold text-[#2b6cb0]">
-            1 FPS
+          <span className="mt-0.5 shrink-0 rounded-lg bg-[#2b6cb0]/[0.1] px-2.5 py-1 text-[12px] font-semibold text-[#2b6cb0]">
+            {isEn ? "Live" : "无感跟屏"}
           </span>
           <div className="min-w-0">
             <p className="text-[14.5px] font-semibold text-ink">
-              {isEn ? "Seamless video frame stream" : "无感视频帧流 · 0 落盘"}
+              {isEn ? "Fluid real-time view" : "流畅实时看屏，不卡顿"}
             </p>
             <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
               {isEn
-                ? "ScreenCaptureKit memory stream—no sluggish screenshot-and-wait loop."
-                : "ScreenCaptureKit 原生内存流实时看屏，告别截一张等几秒的卡顿。"}
+                ? "Follows complex screens smoothly without slow snapshot-and-wait pauses."
+                : "需要看细节时实时跟进画面，彻底告别截一张图等几秒的顿挫感。"}
             </p>
           </div>
         </div>
@@ -382,12 +382,12 @@ export function ModesStage() {
           </span>
           <div className="min-w-0">
             <p className="text-[14.5px] font-semibold text-ink">
-              {isEn ? "Hold to speak · Live barge-in" : "全局按住说话 · 随时插话"}
+              {isEn ? "Hold to speak anytime" : "按住直接说话，随时插话"}
             </p>
             <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
               {isEn
-                ? "Talk anywhere without opening a window, or run full-duplex voice calls."
-                : "免呼出窗口直接开口发指令，支持全双工实时语音通话与毫秒级打断。"}
+                ? "Speak anywhere without opening a window, and interrupt naturally mid-task."
+                : "免呼出窗口直接开口发指令，支持自然语音对话与随时开口打断。"}
             </p>
           </div>
         </div>
@@ -434,8 +434,8 @@ export function ModesStage() {
             <span>
               {isRealtime
                 ? isEn
-                  ? "Hold Right Option to speak · Switch stream / 0-pixel live"
-                  : "按住右 Option 随时说话 · 帧流 / 零像素一键切换"
+                  ? "Hold Right Option to speak · Switch view mode anytime"
+                  : "按住右 Option 随时说话 · 两种模式一键切换"
                 : isControl
                   ? dict.modesSection.guardCaption
                   : isEn
@@ -445,7 +445,7 @@ export function ModesStage() {
           </div>
         </div>
 
-        {/* Interactive Live Virtual Cursor / Visual Guide / Dual-Channel Realtime Stage */}
+        {/* Interactive Live Virtual Cursor / Visual Guide / Realtime Stage */}
         <div className="flex flex-col justify-between lg:col-span-7 lg:pl-10">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
@@ -460,11 +460,11 @@ export function ModesStage() {
                 {isRealtime
                   ? realtimeChannel === "ui_tree"
                     ? isEn
-                      ? "Strictly 0-pixel AX UI tree · Zero screenshots"
-                      : "严格零像素 · 真不采图，仅直读原生 UI 树"
+                      ? "Screenshot-free mode · Instant & token-light"
+                      : "免截图直达 · 速度极快且省 Token"
                     : isEn
-                      ? "Zero-disk 1 FPS ScreenCaptureKit live frame stream"
-                      : "ScreenCaptureKit 1 FPS 无感内存视频帧流"
+                      ? "Fluid live view · Smooth real-time screen awareness"
+                      : "流畅实时看屏 · 像真人一样看着界面"
                   : isControl
                     ? isEn
                       ? "Click anywhere below to test the smooth pointer"
@@ -478,12 +478,12 @@ export function ModesStage() {
             {isRealtime ? (
               <SmoothTabs
                 items={[
-                  { id: "ui_tree", label: isEn ? "0-Pixel" : "严格零像素" },
-                  { id: "stream", label: isEn ? "1 FPS Stream" : "无感帧流" },
+                  { id: "ui_tree", label: isEn ? "No-Snapshot" : "免截图极速" },
+                  { id: "stream", label: isEn ? "Live View" : "实时看屏" },
                 ]}
                 value={realtimeChannel}
                 onChange={setRealtimeChannel}
-                ariaLabel={isEn ? "Realtime screen perception channel" : "实时看屏通道切换"}
+                ariaLabel={isEn ? "Live screen mode" : "实时看屏方式"}
                 variant="glass"
                 size="sm"
               />
@@ -510,18 +510,18 @@ export function ModesStage() {
               className="pointer-events-none absolute inset-0 bg-[#0d2240]/16"
             />
 
-            {/* Top-left live channel telemetry badge inside Realtime stage */}
+            {/* Top-left live status pill inside Realtime stage */}
             {isRealtime ? (
-              <div className="pointer-events-none absolute top-3.5 left-3.5 z-20 inline-flex items-center gap-2 rounded-full bg-[#0d1826]/74 px-3 py-1 font-mono text-[11.5px] text-white/95 ring-1 ring-white/18 backdrop-blur-md">
+              <div className="pointer-events-none absolute top-3.5 left-3.5 z-20 inline-flex items-center gap-2 rounded-full bg-[#0d1826]/72 px-3 py-1 text-[12px] font-medium text-white/95 ring-1 ring-white/18 backdrop-blur-md">
                 <span className="halo-dot-pulse h-1.5 w-1.5 rounded-full bg-[#34d399]" />
                 <span>
                   {realtimeChannel === "ui_tree"
                     ? isEn
-                      ? "0 px uploaded · AXUIElement · Ultra-low tokens"
-                      : "0 像素上传 · 真不采图 · 极速省 Token"
+                      ? "Screenshot-free · Instant · Token-light"
+                      : "免截图直达 · 极速响应 · 省 Token"
                     : isEn
-                      ? "ScreenCaptureKit · 1 FPS · 0 Disk I/O"
-                      : "ScreenCaptureKit · 1 FPS 内存帧流 · 0 落盘"}
+                      ? "Fluid live view · Smooth real-time following"
+                      : "流畅实时看屏 · 边看边操作"}
                 </span>
               </div>
             ) : null}
@@ -561,10 +561,10 @@ export function ModesStage() {
                           : "bg-[#111318]/44 text-white/90 hover:bg-[#111318]/62 hover:text-white"
                   }`}
                 >
-                  {/* Floating zero-pixel AXUIElement coordinate pill in Realtime 0-pixel mode */}
+                  {/* Clean user-facing target lock pill in screenshot-free mode */}
                   {isZeroPixelView && selected ? (
-                    <span className="halo-view-enter pointer-events-none absolute -top-9 left-0 whitespace-nowrap rounded-[7px] bg-[#0b1822]/92 px-2.5 py-1 font-mono text-[11px] font-medium text-[#6ee7b7] ring-1 ring-[#34d399]/35 shadow-md">
-                      {`AXButton · (${Math.round(target.xPct * 12)}, ${Math.round(target.yPct * 7)}) · 0 px`}
+                    <span className="halo-view-enter pointer-events-none absolute -top-9 left-0 whitespace-nowrap rounded-[7px] bg-[#0b1822]/92 px-2.5 py-1 text-[11.5px] font-medium text-[#6ee7b7] ring-1 ring-[#34d399]/35 shadow-md">
+                      {isEn ? "Located instantly · No screenshot" : "免截图已定位 · 极速省 Token"}
                     </span>
                   ) : null}
 
@@ -595,8 +595,8 @@ export function ModesStage() {
               <span>
                 {isRealtime
                   ? isEn
-                    ? "Zero screenshot pauses · Instant full-duplex voice & UI tree"
-                    : "告别「截图→等待→点击」循环 · 极速响应且大幅省 Token"
+                    ? "No sluggish screenshot waits · Faster response & lower token cost"
+                    : "告别「截图→等待→点击」循环 · 更快响应也更省 Token"
                   : isControl
                     ? isEn
                       ? "Smooth cursor glide · Move your mouse anytime to pause"

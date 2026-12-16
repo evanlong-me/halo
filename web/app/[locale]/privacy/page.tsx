@@ -22,7 +22,7 @@ export async function generateMetadata({
   return {
     title: isEn ? "Privacy Policy" : "隐私政策",
     description: isEn
-      ? "Minimal data, local-first macOS desktop privacy, and direct BYOK model connections."
+      ? "Minimal data, local-first macOS desktop privacy, and direct model connections."
       : "极简必要数据，桌面画面、语音与模型密钥全部留在你的 Mac 本机。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "privacy")}`,
@@ -49,11 +49,11 @@ export default async function PrivacyPage({
     ? [
         {
           title: "Local Desktop, Screen & Voice Privacy",
-          body: "Halo runs natively on your Mac. Your API keys, conversation trajectories, optional local Qwen3-ASR / Qwen3-TTS voice models, and desktop automation state are stored strictly on your device. Halo does not route your prompts, screenshots, or voice audio through Zesto, LLC proxy servers.",
+          body: "Halo runs natively on your Mac. Your API keys, conversation history, optional offline local voice models, and desktop state are stored strictly on your device. Halo does not route your prompts, screen content, or voice audio through Zesto, LLC proxy servers.",
         },
         {
-          title: "Direct BYOK Model Connections",
-          body: "When you run a task, Halo sends only the context required for that request directly from your Mac to the AI model provider endpoint you configured. Data handling by your chosen provider is governed by that provider's own privacy policy.",
+          title: "Direct Model Connections",
+          body: "When you run a task, Halo sends only the context required for that request directly from your Mac to the AI model provider you configured using your own key. Data handling by your chosen provider is governed by that provider's own privacy policy.",
         },
         {
           title: "Minimal Waitlist Information",
@@ -71,10 +71,10 @@ export default async function PrivacyPage({
     : [
         {
           title: "桌面画面、语音与本机隐私",
-          body: "Halo 原生运行于你的 Mac 本机。你的模型 API Key、历史任务轨迹、可选下载的本地语音模型（Qwen3-ASR / Qwen3-TTS）以及桌面状态均仅保存在你的电脑本地，绝不经过 Zesto, LLC 中转服务器，也不会在后台私自上传屏幕画面或录音内容。",
+          body: "Halo 原生运行于你的 Mac 本机。你的模型密钥、历史步骤记录、可选下载的本地离线语音模型以及桌面状态均仅保存在你的电脑本地，绝不经过 Zesto, LLC 中转服务器，也不会在后台私自上传屏幕画面或录音内容。",
         },
         {
-          title: "自带密钥（BYOK）直连机制",
+          title: "自带密钥直连机制",
           body: "执行任务时，Halo 仅会将完成当前指令所需的上下文从你的 Mac 直接发往你自行配置的官方或本地模型接口。你所选第三方模型服务商的数据处理方式适用该服务商各自的隐私政策。",
         },
         {
