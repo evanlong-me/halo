@@ -179,146 +179,28 @@ function drawFocusFrameCanvas(
   y0: number,
   x1: number,
   y1: number,
-  drawProgress: number,
-  viewW: number,
-  viewH: number,
-  now: number,
 ) {
-  const w = x1 - x0;
-  const h = y1 - y0;
-  if (w < 6 || h < 6 || frame.alpha <= 0.01) return;
+  const sx0 = Math.round(x0) + 0.5;
+  const sy0 = Math.round(y0) + 0.5;
+  const sx1 = Math.round(x1) - 0.5;
+  const sy1 = Math.round(y1) - 0.5;
+  const w = sx1 - sx0;
+  const h = sy1 - sy0;
+  if (w < 4 || h < 4 || frame.alpha <= 0.01) return;
 
   const a = frame.alpha;
-  const r = Math.min(frame.radius, w * 0.35, h * 0.35);
+  // Exact macOS Finder desktop drag-selection marquee:
+  // subtle translucent mist fill + single razor-sharp 1px hairline border (2px micro-corner, zero extra borders)
+  const r = Math.min(2, w * 0.25, h * 0.25);
 
-  // 1. Subtle outside spotlight veil with clean rounded cutout around the focused module
-  if (frame.spotlight && w > 36 && h > 36) {
-    const spotAlpha = 0.052 * a * Math.min(1, drawProgress * 1.15);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, viewW, viewH);
-    traceRoundedRect(ctx, x0, y0, w, h, r);
-    ctx.fillStyle = `rgba(18, 28, 23, ${spotAlpha})`;
-    ctx.fill("evenodd");
-    ctx.restore();
-  }
-
-  // 2. Whisper-soft sunlit sage tint inside the drawn region
   ctx.save();
-  drawRoundedRect(ctx, x0, y0, w, h, r);
-  ctx.fillStyle = `rgba(35, 108, 78, ${0.032 * a})`;
+  drawRoundedRect(ctx, sx0, sy0, w, h, r);
+  ctx.fillStyle = `rgba(18, 24, 21, ${0.055 * a})`;
   ctx.fill();
-  ctx.restore();
-
-  // 3. Lock-in harmonic halo pulse right when the drag completes
-  if (frame.lockPulseAt > 0) {
-    const pe = now - frame.lockPulseAt;
-    if (pe >= 0 && pe < 0.52) {
-      const pt = pe / 0.52;
-      const expand = pt * 10;
-      const pFade = (1 - pt) * (1 - pt);
-      ctx.save();
-      drawRoundedRect(
-        ctx,
-        x0 - expand,
-        y0 - expand,
-        w + expand * 2,
-        h + expand * 2,
-        r + expand * 0.5,
-      );
-      ctx.strokeStyle = `rgba(35, 108, 78, ${0.32 * pFade * a})`;
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
-  // 4. Precision hairline rounded frame border
-  ctx.save();
-  drawRoundedRect(ctx, x0, y0, w, h, r);
-  if (frame.phase === "drawing") {
-    ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = `rgba(35, 108, 78, ${0.58 * a})`;
-  } else {
-    ctx.strokeStyle = `rgba(35, 108, 78, ${0.42 * a})`;
-  }
-  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = `rgba(18, 24, 21, ${0.22 * a})`;
+  ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
-
-  // 5. Four precision botanical corner brackets hugging the exact rounded-rect radius (zero double-corner gap)
-  const cr = Math.min(r, w * 0.35, h * 0.35);
-  const arm = Math.max(6, Math.min(12, Math.min(w, h) * 0.1));
-  const tick = cr + arm;
-  ctx.save();
-  ctx.strokeStyle = `rgba(35, 108, 78, ${0.92 * a})`;
-  ctx.lineWidth = 2;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-
-  // Top-left
-  ctx.beginPath();
-  ctx.moveTo(x0, y0 + tick);
-  ctx.lineTo(x0, y0 + cr);
-  ctx.quadraticCurveTo(x0, y0, x0 + cr, y0);
-  ctx.lineTo(x0 + tick, y0);
-  ctx.stroke();
-
-  // Top-right
-  ctx.beginPath();
-  ctx.moveTo(x1 - tick, y0);
-  ctx.lineTo(x1 - cr, y0);
-  ctx.quadraticCurveTo(x1, y0, x1, y0 + cr);
-  ctx.lineTo(x1, y0 + tick);
-  ctx.stroke();
-
-  // Bottom-right
-  ctx.beginPath();
-  ctx.moveTo(x1, y1 - tick);
-  ctx.lineTo(x1, y1 - cr);
-  ctx.quadraticCurveTo(x1, y1, x1 - cr, y1);
-  ctx.lineTo(x1 - tick, y1);
-  ctx.stroke();
-
-  // Bottom-left
-  ctx.beginPath();
-  ctx.moveTo(x0 + tick, y1);
-  ctx.lineTo(x0 + cr, y1);
-  ctx.quadraticCurveTo(x0, y1, x0, y1 - cr);
-  ctx.lineTo(x0, y1 - tick);
-  ctx.stroke();
-  ctx.restore();
-
-  // 6. Architectural floating frame tag straddling the top-left border cleanly (never crowds tabs/copy above)
-  if (frame.label && w > 120 && drawProgress > 0.35) {
-    const badgeAlpha = a * Math.min(1, (drawProgress - 0.35) / 0.42);
-    ctx.save();
-    ctx.font =
-      '500 11px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
-    const textW = ctx.measureText(frame.label).width;
-    const pillW = textW + 24;
-    const pillH = 20;
-    const bx = Math.max(12, Math.min(viewW - pillW - 12, x0 + Math.max(22, tick + 6)));
-    const by = Math.max(74, y0 - pillH * 0.5);
-
-    drawRoundedRect(ctx, bx, by, pillW, pillH, 999);
-    ctx.fillStyle = `rgba(250, 250, 247, ${0.97 * badgeAlpha})`;
-    ctx.fill();
-    ctx.strokeStyle = `rgba(35, 108, 78, ${0.3 * badgeAlpha})`;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Small sage indicator dot
-    ctx.beginPath();
-    ctx.arc(bx + 10, by + pillH * 0.5, 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(35, 108, 78, ${0.95 * badgeAlpha})`;
-    ctx.fill();
-
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = `rgba(22, 51, 39, ${0.94 * badgeAlpha})`;
-    ctx.fillText(frame.label, bx + 17, by + pillH * 0.5 + 0.5);
-    ctx.restore();
-  }
 }
 
 interface DomAnchorSample {
@@ -864,13 +746,12 @@ export function HaloScrollCursor() {
           } else if (activeFrame.phase === "holding") {
             activeFrame.alpha = 1;
             frameBox = { x0, y0, x1, y1, drawProgress: 1 };
-            // Park neatly at the bottom-right corner of the drawn focus frame
-            targetX = Math.min(viewW - 44, x1 + 4);
-            targetY = Math.min(viewH - 44, y1 + 4);
+            // Park neatly at the bottom-right corner of the macOS selection marquee
+            targetX = Math.min(viewW - 44, x1 + 2);
+            targetY = Math.min(viewH - 44, y1 + 2);
             springOmega = 18.0;
-            // Frame's top-left tag already displays the focus label — avoid duplicate whisper text
             if (now > escPausedUntil) {
-              statusLabel = "";
+              statusLabel = activeFrame.label || "";
             }
             const holdElapsed = now - activeFrame.phaseStart;
             const isHoveringThis =
@@ -1064,7 +945,7 @@ export function HaloScrollCursor() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, viewW, viewH);
 
-      // Render spotlight focus frame underneath trail & pointer
+      // Render authentic macOS desktop drag-selection marquee underneath trail & pointer
       if (activeFrame && frameBox) {
         drawFocusFrameCanvas(
           ctx,
@@ -1073,10 +954,6 @@ export function HaloScrollCursor() {
           frameBox.y0,
           frameBox.x1,
           frameBox.y1,
-          frameBox.drawProgress,
-          viewW,
-          viewH,
-          now,
         );
       }
 
@@ -1141,7 +1018,8 @@ export function HaloScrollCursor() {
 
         // C. Shadowless flat daylight pointer (white fill + crisp dark rim)
         if (airborne) {
-          const s = Math.max(0.5, curScale * clickScale);
+          const dragPress = activeFrame && activeFrame.phase === "drawing" ? 0.94 : 1.0;
+          const s = Math.max(0.5, curScale * clickScale * dragPress);
           const flightBlend = detached ? 1.0 : Math.min(1, distHome / 56);
           const borderAlpha = 0.88 * flightBlend;
 
