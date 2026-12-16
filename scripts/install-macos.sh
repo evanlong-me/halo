@@ -126,6 +126,11 @@ pkill -x halo-mic 2>/dev/null || true
 pkill -x halo-sfx 2>/dev/null || true
 pkill -x halo-capture 2>/dev/null || true
 pkill -f halo_qwen_tts.py 2>/dev/null || true
+rm -f "$HOME/Library/Application Support/$APP_ID/halo-ptt" \
+      "$HOME/Library/Application Support/$APP_ID/halo-audio-out" \
+      "$HOME/Library/Application Support/$APP_ID/halo-mic" \
+      "$HOME/Library/Application Support/$APP_ID/halo-sfx" \
+      "$HOME/Library/Application Support/$APP_ID/halo-capture"
 sleep 0.3
 
 if [[ "$RESET_PERMS" -eq 1 ]]; then

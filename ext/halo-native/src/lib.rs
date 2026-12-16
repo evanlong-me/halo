@@ -1,5 +1,6 @@
 //! Native macOS system bridge for Halo (NSH mixed app).
 
+mod audio_native;
 mod cursor_daemon;
 mod ffi;
 mod mac_tools;

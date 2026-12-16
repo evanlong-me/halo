@@ -14,42 +14,34 @@ use crate::cursor_daemon;
 use crate::ffi;
 
 #[cfg(target_os = "macos")]
-use std::os::unix::fs::PermissionsExt;
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
+unsafe extern "C" {
+    fn halo_capture_probe_json(exclude_pid: i32) -> *mut std::ffi::c_char;
+    fn halo_capture_screens_json(
+        max_width: i32,
+        quality: f64,
+        cursor_only: i32,
+        aspect_align: i32,
+        show_cursor: i32,
+        exclude_pid: i32,
+    ) -> *mut std::ffi::c_char;
+    fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
+}
 
 #[cfg(target_os = "macos")]
-const CAPTURE_HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-capture"));
+fn take_bridge_string(ptr: *mut std::ffi::c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
+    unsafe {
+        halo_bridge_free_str(ptr);
+    }
+    Some(s)
+}
 
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
-
-#[cfg(target_os = "macos")]
-fn ensure_capture_helper() -> Result<PathBuf, String> {
-    let base = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Library/Application Support/me.evanlong.halo");
-    std::fs::create_dir_all(&base).map_err(|e| format!("create helper dir failed: {e}"))?;
-    let bin_path = base.join("halo-capture");
-    let needs_write = match std::fs::read(&bin_path) {
-        Ok(existing) => existing != CAPTURE_HELPER_BYTES,
-        Err(_) => true,
-    };
-    if needs_write {
-        let tmp_path = base.join(format!("halo-capture.tmp.{}", std::process::id()));
-        std::fs::write(&tmp_path, CAPTURE_HELPER_BYTES)
-            .map_err(|e| format!("write halo-capture failed: {e}"))?;
-        let mut perms = std::fs::metadata(&tmp_path)
-            .map_err(|e| format!("metadata failed: {e}"))?
-            .permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&tmp_path, perms)
-            .map_err(|e| format!("chmod halo-capture failed: {e}"))?;
-        std::fs::rename(&tmp_path, &bin_path)
-            .map_err(|e| format!("rename halo-capture failed: {e}"))?;
-    }
-    Ok(bin_path)
-}
 
 /// Maps image pixel coordinates `(x, y)` from a screenshot of size `(img_w, img_h)`
 /// onto macOS logical screen points `(logical_w, logical_h)`.
@@ -241,47 +233,33 @@ pub fn probe_screen_content() -> ScreenContentProbeResult {
                 error: String::new(),
             };
         }
-        let Ok(bin) = ensure_capture_helper() else {
+        let pid = std::process::id() as i32;
+        let Some(text) = take_bridge_string(unsafe { halo_capture_probe_json(pid) }) else {
             return ScreenContentProbeResult {
                 ok: false,
                 width: 0,
                 height: 0,
-                error: "Failed to prepare halo-capture helper".into(),
+                error: "ScreenCaptureKit probe returned empty".into(),
             };
         };
-        let pid_str = std::process::id().to_string();
-        match Command::new(bin)
-            .args(["--probe", "--exclude-pid", &pid_str])
-            .output()
-        {
-            Ok(out) => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) {
-                    ScreenContentProbeResult {
-                        ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
-                        width: v.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                        height: v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                        error: v
-                            .get("error")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                    }
-                } else {
-                    ScreenContentProbeResult {
-                        ok: out.status.success(),
-                        width: 0,
-                        height: 0,
-                        error: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                    }
-                }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+            ScreenContentProbeResult {
+                ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+                width: v.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                height: v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                error: v
+                    .get("error")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             }
-            Err(e) => ScreenContentProbeResult {
+        } else {
+            ScreenContentProbeResult {
                 ok: false,
                 width: 0,
                 height: 0,
-                error: format!("probe failed: {e}"),
-            },
+                error: "Failed to parse ScreenCaptureKit probe response".into(),
+            }
         }
     }
 }
@@ -314,50 +292,38 @@ pub fn capture_screen(
 
     #[cfg(target_os = "macos")]
     {
-        // Primary path: ScreenCaptureKit zero-disk-IO multi-monitor capture excluding Halo windows
-        if let Ok(bin) = ensure_capture_helper() {
-            let target_max = max_width.clamp(320, 2560).to_string();
-            let qual_str = format!("{:.2}", quality.unwrap_or(0.78).clamp(0.3, 0.95));
-            let pid_str = std::process::id().to_string();
-            let mut cmd = Command::new(bin);
-            cmd.args([
-                if cursor_only { "--cursor-only" } else { "--all-screens" },
-                "--max-width",
-                &target_max,
-                "--quality",
-                &qual_str,
-                "--exclude-pid",
-                &pid_str,
-            ]);
-            if show_cursor {
-                cmd.arg("--show-cursor");
-            }
-            if aspect_align {
-                cmd.arg("--aspect-align");
-            }
-
-            if let Ok(out) = cmd.output()
-                && out.status.success()
-                && let Ok(parsed) = serde_json::from_slice::<HelperCaptureOutput>(&out.stdout)
-                && let Some(primary) = parsed.screens.first()
-            {
-                let front = get_frontmost_info();
-                return Ok(ScreenCaptureResult {
-                    base64: primary.base64.clone(),
-                    mime_type: primary.mime_type.clone(),
-                    image_width: primary.image_width,
-                    image_height: primary.image_height,
-                    logical_origin_x: primary.logical_origin_x,
-                    logical_origin_y: primary.logical_origin_y,
-                    logical_width: primary.logical_width,
-                    logical_height: primary.logical_height,
-                    cursor_x: parsed.cursor_x,
-                    cursor_y: parsed.cursor_y,
-                    frontmost_app: front.app_name,
-                    frontmost_window: front.window_title,
-                    screens: parsed.screens,
-                });
-            }
+        // Primary path: in-process ScreenCaptureKit zero-disk-IO multi-monitor capture (zero subprocess)
+        let target_max = max_width.clamp(320, 2560) as i32;
+        let qual = quality.unwrap_or(0.78).clamp(0.3, 0.95);
+        let pid = std::process::id() as i32;
+        if let Some(json) = take_bridge_string(unsafe {
+            halo_capture_screens_json(
+                target_max,
+                qual,
+                i32::from(cursor_only),
+                i32::from(aspect_align),
+                i32::from(show_cursor),
+                pid,
+            )
+        }) && let Ok(parsed) = serde_json::from_str::<HelperCaptureOutput>(&json)
+            && let Some(primary) = parsed.screens.first()
+        {
+            let front = get_frontmost_info();
+            return Ok(ScreenCaptureResult {
+                base64: primary.base64.clone(),
+                mime_type: primary.mime_type.clone(),
+                image_width: primary.image_width,
+                image_height: primary.image_height,
+                logical_origin_x: primary.logical_origin_x,
+                logical_origin_y: primary.logical_origin_y,
+                logical_width: primary.logical_width,
+                logical_height: primary.logical_height,
+                cursor_x: parsed.cursor_x,
+                cursor_y: parsed.cursor_y,
+                frontmost_app: front.app_name,
+                frontmost_window: front.window_title,
+                screens: parsed.screens,
+            });
         }
 
         // Fallback path: screencapture + sips (single display)

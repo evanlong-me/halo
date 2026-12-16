@@ -1,14 +1,49 @@
 fn main() {
     #[cfg(target_os = "macos")]
     {
-        println!("cargo:rustc-link-lib=framework=CoreGraphics");
-        println!("cargo:rustc-link-lib=framework=CoreFoundation");
-        println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        // Pure-Rust in-process macOS frameworks (CoreGraphics, CoreAudio, AudioToolbox, etc.)
+        for fw in [
+            "CoreGraphics",
+            "CoreFoundation",
+            "ApplicationServices",
+            "CoreAudio",
+            "AudioToolbox",
+            "AVFoundation",
+            "Foundation",
+            "ImageIO",
+            "ScreenCaptureKit",
+            "UniformTypeIdentifiers",
+        ] {
+            println!("cargo:rustc-link-lib=framework={fw}");
+        }
 
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
         let out_path = std::path::Path::new(&out_dir);
 
-        // 1. Independent virtual cursor daemon (AppKit + CoreGraphics + QuartzCore)
+        // 1. Minimal in-process static ObjC bridge (ScreenCaptureKit + AVCaptureDevice mic auth)
+        //    Linked directly into halo-native with zero subprocess spawn.
+        println!("cargo:rerun-if-changed=helper/halo_bridge.m");
+        let bridge_obj = out_path.join("halo_bridge.o");
+        let bridge_lib = out_path.join("libhalo_macos_bridge.a");
+        let status = std::process::Command::new("/usr/bin/clang")
+            .args(["-fobjc-arc", "-O2", "-c", "helper/halo_bridge.m", "-o"])
+            .arg(&bridge_obj)
+            .status()
+            .expect("Failed to invoke clang to compile helper/halo_bridge.m");
+        assert!(status.success(), "clang failed compiling helper/halo_bridge.m");
+
+        let status = std::process::Command::new("/usr/bin/ar")
+            .arg("rcs")
+            .arg(&bridge_lib)
+            .arg(&bridge_obj)
+            .status()
+            .expect("Failed to invoke ar to archive libhalo_macos_bridge.a");
+        assert!(status.success(), "ar failed creating libhalo_macos_bridge.a");
+
+        println!("cargo:rustc-link-search=native={out_dir}");
+        println!("cargo:rustc-link-lib=static=halo_macos_bridge");
+
+        // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + CoreGraphics + QuartzCore)
         println!("cargo:rerun-if-changed=helper/halo_cursor.m");
         let cursor_bin = out_path.join("halo-cursor");
         let status = std::process::Command::new("/usr/bin/clang")
@@ -29,118 +64,7 @@ fn main() {
             .expect("Failed to invoke clang to compile halo-cursor helper");
         assert!(status.success(), "clang failed compiling helper/halo_cursor.m");
 
-        // 2. Native macOS AVFoundation + CoreAudio microphone helper (WAV + live PCM16 streaming + built-in Mac mic priority)
-        println!("cargo:rerun-if-changed=helper/halo_mic.m");
-        let mic_bin = out_path.join("halo-mic");
-        let status = std::process::Command::new("/usr/bin/clang")
-            .args([
-                "-fobjc-arc",
-                "-O2",
-                "-framework",
-                "Foundation",
-                "-framework",
-                "AVFoundation",
-                "-framework",
-                "CoreAudio",
-                "-framework",
-                "AudioToolbox",
-                "helper/halo_mic.m",
-                "-o",
-            ])
-            .arg(&mic_bin)
-            .status()
-            .expect("Failed to invoke clang to compile halo-mic helper");
-        assert!(status.success(), "clang failed compiling helper/halo_mic.m");
-
-        // 3. ScreenCaptureKit zero-disk-IO multi-monitor capture helper (excludes Halo windows)
-        println!("cargo:rerun-if-changed=helper/halo_capture.m");
-        let capture_bin = out_path.join("halo-capture");
-        let status = std::process::Command::new("/usr/bin/clang")
-            .args([
-                "-fobjc-arc",
-                "-O2",
-                "-framework",
-                "AppKit",
-                "-framework",
-                "CoreGraphics",
-                "-framework",
-                "Foundation",
-                "-framework",
-                "ImageIO",
-                "-framework",
-                "ScreenCaptureKit",
-                "-framework",
-                "UniformTypeIdentifiers",
-                "helper/halo_capture.m",
-                "-o",
-            ])
-            .arg(&capture_bin)
-            .status()
-            .expect("Failed to invoke clang to compile halo-capture helper");
-        assert!(status.success(), "clang failed compiling helper/halo_capture.m");
-
-        // 4. Listen-only CGEventTap global Push-to-Talk & custom hotkey monitor daemon
-        println!("cargo:rerun-if-changed=helper/halo_ptt.m");
-        let ptt_bin = out_path.join("halo-ptt");
-        let status = std::process::Command::new("/usr/bin/clang")
-            .args([
-                "-fobjc-arc",
-                "-O2",
-                "-framework",
-                "AppKit",
-                "-framework",
-                "ApplicationServices",
-                "-framework",
-                "CoreGraphics",
-                "-framework",
-                "Foundation",
-                "helper/halo_ptt.m",
-                "-o",
-            ])
-            .arg(&ptt_bin)
-            .status()
-            .expect("Failed to invoke clang to compile halo-ptt helper");
-        assert!(status.success(), "clang failed compiling helper/halo_ptt.m");
-
-        // 5. Low-latency streaming PCM16 audio output daemon (AVAudioEngine + instant barge-in stop)
-        println!("cargo:rerun-if-changed=helper/halo_audio_out.m");
-        let audio_out_bin = out_path.join("halo-audio-out");
-        let status = std::process::Command::new("/usr/bin/clang")
-            .args([
-                "-fobjc-arc",
-                "-O2",
-                "-framework",
-                "Foundation",
-                "-framework",
-                "AVFoundation",
-                "helper/halo_audio_out.m",
-                "-o",
-            ])
-            .arg(&audio_out_bin)
-            .status()
-            .expect("Failed to invoke clang to compile halo-audio-out helper");
-        assert!(status.success(), "clang failed compiling helper/halo_audio_out.m");
-
-        // 6. Ultra-low-latency synthesized UI & tactile sound effects daemon (AVAudioEngine)
-        println!("cargo:rerun-if-changed=helper/halo_sfx.m");
-        let sfx_bin = out_path.join("halo-sfx");
-        let status = std::process::Command::new("/usr/bin/clang")
-            .args([
-                "-fobjc-arc",
-                "-O2",
-                "-framework",
-                "Foundation",
-                "-framework",
-                "AVFoundation",
-                "helper/halo_sfx.m",
-                "-o",
-            ])
-            .arg(&sfx_bin)
-            .status()
-            .expect("Failed to invoke clang to compile halo-sfx helper");
-        assert!(status.success(), "clang failed compiling helper/halo_sfx.m");
-
-        // 7. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
+        // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
         let qwen_dir = std::path::Path::new("vendor/qwen-asr");
         let qwen_srcs = [
             "main.c",

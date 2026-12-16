@@ -348,47 +348,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     return path;
 }
 
-- (void)drawWaveformInContext:(CGContextRef)ctx center:(CGPoint)center now:(NSTimeInterval)now inkR:(CGFloat)inkR inkG:(CGFloat)inkG inkB:(CGFloat)inkB scale:(CGFloat)sc {
-    const CGFloat profile[5] = { 0.42, 0.74, 1.00, 0.74, 0.42 };
-    const CGFloat barW = 2.6 * sc;
-    const CGFloat gap = 2.6 * sc;
-    const CGFloat totalW = 5 * barW + 4 * gap;
-    CGFloat startX = center.x - totalW * 0.5 + 8.0 * sc;
-    CGFloat lvl = fmax(0.0, fmin(1.0, self.audioLevel));
-    CGFloat eased = pow(lvl, 0.72);
-
-    CGFloat pillW = totalW + 12.0 * sc;
-    CGFloat pillH = 22.0 * sc;
-    CGRect pillRect = CGRectMake(startX - 6.0 * sc, center.y - pillH * 0.5, pillW, pillH);
-    CGPathRef pill = CGPathCreateWithRoundedRect(pillRect, pillH * 0.5, pillH * 0.5, NULL);
-    CGContextSaveGState(ctx);
-    CGContextAddPath(ctx, pill);
-    CGContextSetRGBFillColor(ctx, 1.0 - inkR * 0.9, 1.0 - inkG * 0.9, 1.0 - inkB * 0.9, 0.86);
-    CGContextFillPath(ctx);
-    CGContextAddPath(ctx, pill);
-    CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.22);
-    CGContextSetLineWidth(ctx, 0.75);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
-    CGPathRelease(pill);
-
-    for (int i = 0; i < 5; i++) {
-        CGFloat phase = (CGFloat)(now * 5.2 + i * 0.58);
-        CGFloat idle = (sin(phase) + 1.0) * 0.5 * 2.2;
-        CGFloat h = (3.4 + eased * 11.5 * profile[i] + idle) * sc;
-        CGFloat x = startX + i * (barW + gap);
-        CGFloat y = center.y - h * 0.5;
-        CGRect r = CGRectMake(x, y, barW, h);
-        CGPathRef bp = CGPathCreateWithRoundedRect(r, barW * 0.5, barW * 0.5, NULL);
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, bp);
-        CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, 0.94);
-        CGContextFillPath(ctx);
-        CGContextRestoreGState(ctx);
-        CGPathRelease(bp);
-    }
-}
-
 - (void)drawRect:(NSRect)dirtyRect {
     [[NSColor clearColor] set];
     NSRectFill(dirtyRect);
@@ -440,14 +399,11 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     //   so its exact visual center is hotspot.y + 9.5 * combinedScale.
     CGFloat anchorY = self.followingRealCursor ? hotspot.y : (hotspot.y + 9.5 * combinedScale);
     CGFloat textOffsetX = 22.0;
-    BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner);
+    BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
 
-    if (self.visualMode == HaloVisualModeWaveform) {
-        [self drawWaveformInContext:ctx center:CGPointMake(hotspot.x + 12.0, anchorY) now:now inkR:inkR inkG:inkG inkB:inkB scale:combinedScale];
-        textOffsetX = 48.0;
-    } else if (self.followingRealCursor) {
-        // Following user's real macOS pointer: no duplicate arrow and no spinner circle —
-        // keep the indicator ultra-clean directly to the right of the real mouse.
+    if (self.followingRealCursor) {
+        // Following user's real macOS pointer: ultra-minimalist — no duplicate arrow,
+        // no waveform pill, and no spinner ring; pure status text directly beside the cursor.
         if (self.visualMode == HaloVisualModeLive) {
             CGFloat pulse = 0.55 + 0.45 * (CGFloat)((sin(now * 4.2) + 1.0) * 0.5);
             CGFloat dotR = 3.2 + self.audioLevel * 1.8;
@@ -556,11 +512,25 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             [baseText drawInRect:textRect withAttributes:attrs];
 
             if (hasEllipsis) {
-                // Clean baseline text + ellipsis only (".", "..", "...") — no bouncing dots or extra icons
-                int dotCount = ((int)floor(now * 2.6) % 3) + 1;
-                NSString *dots = dotCount == 1 ? @"." : (dotCount == 2 ? @".." : @"...");
-                NSRect dRect = NSMakeRect(textX + baseSz.width + 1.0, textY, 28.0, baseSz.height + 4.0);
-                [dots drawInRect:dRect withAttributes:attrs];
+                CGFloat dotStartX = textX + baseSz.width + 2.0;
+                // Minimalist 3-dot sequential glow: 3 steady muted gray dots on the exact baseline
+                // that smoothly illuminate in cycle with zero vertical bounce.
+                CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
+                for (int d = 0; d < 3; d++) {
+                    CGFloat dist = cycle - (CGFloat)d * 0.48;
+                    CGFloat glow = 0.0;
+                    if (dist >= 0.0 && dist < 1.15) {
+                        glow = sin((dist / 1.15) * M_PI);
+                    }
+                    CGFloat dotOp = 0.24 + 0.76 * glow;
+                    NSColor *dotColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:dotOp * la];
+                    NSDictionary *dAttrs = @{
+                        NSFontAttributeName: font,
+                        NSForegroundColorAttributeName: dotColor,
+                    };
+                    NSRect dRect = NSMakeRect(dotStartX + d * 5.0, textY, 10.0, baseSz.height + 4.0);
+                    [@"." drawInRect:dRect withAttributes:dAttrs];
+                }
             }
         }
     }
