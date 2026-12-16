@@ -52,23 +52,28 @@ test("renderAdminNewMemberEmail summarizes new signup", () => {
   assert.ok(mail.text.includes("dev / anthropic"));
 });
 
-test("email shell uses full-width layout, light/dark color-scheme, and botanical visuals", () => {
-  const mail = renderWelcomeEmail({
+test("email shell uses full-width always-daylight botanical layout with top product tagline", () => {
+  const zhMail = renderWelcomeEmail({
     email: "meadow@example.com",
     position: 8,
     locale: "zh",
     unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=abc",
   });
-  assert.ok(mail.html.includes('content="light dark"'));
-  assert.ok(mail.html.includes("@media (prefers-color-scheme: dark)"));
-  assert.ok(mail.html.includes("[data-ogsc]"));
-  assert.ok(!mail.html.includes("max-width:560px"));
-  assert.ok(mail.html.includes("/visuals/email-hero-meadow.jpg"));
-  assert.ok(mail.html.includes("/visuals/email-footer-meadow.jpg"));
-  assert.ok(mail.html.includes("Zesto, LLC"));
-  assert.ok(mail.html.includes("/zh/terms"));
-  assert.ok(mail.html.includes("/zh/privacy"));
+  assert.ok(zhMail.html.includes('content="light only"'));
+  assert.ok(!zhMail.html.includes("prefers-color-scheme: dark"));
+  assert.ok(!zhMail.html.includes("[data-ogsc]"));
+  assert.ok(!zhMail.html.includes("max-width:560px"));
+  assert.ok(zhMail.html.includes("/email-logo-dark.png"));
+  assert.ok(zhMail.html.includes("你的 Mac 桌面智能助手"));
+  assert.ok(zhMail.html.includes("/visuals/email-hero-meadow.jpg"));
+  assert.ok(zhMail.html.includes("/visuals/email-footer-meadow.jpg"));
+  assert.ok(zhMail.html.includes("Zesto, LLC"));
+  assert.ok(zhMail.html.includes("/zh/terms"));
+  assert.ok(zhMail.html.includes("/zh/privacy"));
   // Guard against double-quoted font names breaking inline style="..." attributes
-  assert.ok(!mail.html.includes('font-family:"'));
-  assert.ok(!mail.html.includes('BlinkMacSystemFont,"'));
+  assert.ok(!zhMail.html.includes('font-family:"'));
+  assert.ok(!zhMail.html.includes('BlinkMacSystemFont,"'));
+
+  const enMail = renderOtpEmail({ email: "meadow@example.com", code: "482913", locale: "en" });
+  assert.ok(enMail.html.includes("Your native Mac desktop assistant"));
 });

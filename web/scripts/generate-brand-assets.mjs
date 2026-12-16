@@ -13,6 +13,10 @@ const emailLogoSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height=
   <path d="${POINTER_PATH}" fill="#F5F5F7"/>
 </svg>`;
 
+const emailLogoDarkSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 24 24" fill="none">
+  <path d="${POINTER_PATH}" fill="#171C19"/>
+</svg>`;
+
 function buildOgSvg(locale) {
   const isEn = locale === "en";
   const fontStack = isEn
@@ -105,6 +109,12 @@ const emailPng = new Resvg(emailLogoSvg, {
   .render()
   .asPng();
 
+const emailDarkPng = new Resvg(emailLogoDarkSvg, {
+  fitTo: { mode: "width", value: 80 },
+})
+  .render()
+  .asPng();
+
 const ogZhPng = new Resvg(buildOgSvg("zh"), {
   fitTo: { mode: "width", value: 1200 },
   font: { loadSystemFonts: true },
@@ -130,11 +140,12 @@ export const OG_IMAGE_BASE64: Record<Locale, string> = {
 
 await Promise.all([
   writeFile(resolve(rootDir, "public/email-logo.png"), emailPng),
+  writeFile(resolve(rootDir, "public/email-logo-dark.png"), emailDarkPng),
   writeFile(resolve(rootDir, "public/og-zh.png"), ogZhPng),
   writeFile(resolve(rootDir, "public/og-en.png"), ogEnPng),
   writeFile(resolve(rootDir, "lib/og-images.generated.ts"), generatedModule),
 ]);
 
 console.log(
-  "Generated public/email-logo.png, public/og-zh.png, public/og-en.png, and lib/og-images.generated.ts",
+  "Generated public/email-logo.png, public/email-logo-dark.png, public/og-zh.png, public/og-en.png, and lib/og-images.generated.ts",
 );
