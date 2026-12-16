@@ -27,9 +27,11 @@ Built by [Evan Long](https://evanlong.me/en).
 
 ## Everyday Use Cases
 
-- **Control Mode**: Clean up desktop screenshots, inspect power-hungry apps, and handle repetitive cross-app workflows while pausing immediately whenever you move your mouse or press Esc.
-- **Guide Mode**: Highlight buttons and settings directly on screen without touching your mouse or blocking your clicks.
-- **Native Mac Feel**: Lives in the menu bar, wakes instantly with a shortcut, and keeps past task sessions saved locally so you can resume anytime.
+- **Full Browser Automation**: Click, scroll, filter, and fill forms across your real browser—comparing prices, booking restaurants or travel, and pausing automatically before checkout or sensitive steps.
+- **Typing & Writing in Local Apps**: Turn rough notes into structured reports, polish copy, and type directly into Notes, Docs, Notion, or Mail.
+- **Cross-App Research & Data Entry**: Gather pricing, reviews, or papers across multiple web tabs and organize them directly into spreadsheets or databases.
+- **Mouse Control & Desktop Care**: Tidy desktop screenshots by month, inspect battery-draining apps, and pause immediately whenever you move your mouse or press Esc.
+- **Guide Mode**: Highlight buttons and settings directly on screen without touching your mouse or keyboard.
 
 ## Supported Models (Bring Your Own Key)
 
@@ -49,9 +51,11 @@ ${providerLines}
 
 ## 核心使用场景
 
-- **接管模式**：自动整理桌面截屏、排查高耗电应用与处理跨窗口繁琐步骤，移动鼠标或按下 Esc 随时交还控制权。
-- **引导模式**：不触碰鼠标，只在屏幕对应位置浮现高亮光环与步骤提示，适合陌生软件或敏感设置。
-- **轻盈原生体验**：常驻菜单栏，快捷键随呼随到，自动保存历史任务轨迹以便随时继续。
+- **浏览器全流程操作**：像真人一样点击、滚动、筛选与填表，完成比价加购、订餐厅与查机酒，遇到支付或敏感确认自动停手。
+- **本地应用代输入与整理文案**：把零散记录整理成清晰文档、周报或邮件草稿，直接帮你输入到备忘录、Notion、文档与聊天软件里。
+- **跨网页调研与自动填表**：浏览多个网站与社区收集定价或反馈，整理成对比表格批量录入本地文档或后台。
+- **鼠标操控与桌面整理**：自动整理桌面截屏、排查后台高耗电应用，动一下鼠标或按 Esc 随时立即停手。
+- **引导模式**：面对陌生软件或敏感设置，只在屏幕对应位置浮现柔和光环指路，不触碰你的键盘和鼠标。
 
 ## 支持的模型服务（自带密钥）
 

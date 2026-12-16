@@ -27,10 +27,10 @@ export function BentoSection({ locale }: { locale: Locale }) {
     },
     {
       num: "03",
-      tag: isEn ? "Guided setup" : "一目了然",
+      tag: isEn ? "Every app" : "全场景兼容",
       title: dict.bentoSection.permissionsTitle,
       desc: dict.bentoSection.permissionsDesc,
-      foot: isEn ? "One-click jump to System Settings" : "直达对应系统设置项",
+      foot: isEn ? "Browser, Docs, Sheets & system apps" : "网页、文档、表格与系统应用全覆盖",
     },
     {
       num: "04",

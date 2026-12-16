@@ -40,16 +40,14 @@ export function SiteHeader() {
         <button
           type="button"
           onClick={scrollToTop}
-          className="inline-flex items-center gap-2 pl-1 text-left outline-none transition-opacity duration-150 hover:opacity-85"
+          className="inline-flex items-center gap-1.5 pl-0.5 text-left outline-none transition-opacity duration-150 hover:opacity-85"
         >
           <span
             data-halo-logo-anchor
-            className={`inline-flex items-center justify-center transition-opacity duration-300 ${
-              scrolled ? "opacity-25" : "opacity-100"
-            }`}
+            className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center"
           >
             <HaloPointerMark
-              className={`h-[20px] w-[20px] ${onSky ? "text-white" : "text-ink"}`}
+              className={`h-[24px] w-[24px] ${onSky ? "text-white" : "text-ink"}`}
             />
           </span>
           <span

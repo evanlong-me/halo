@@ -20,37 +20,37 @@ interface SandboxTarget {
 
 const SANDBOX_TARGETS: readonly SandboxTarget[] = [
   {
-    id: "archive",
+    id: "browser",
     xPct: 24,
     yPct: 36,
+    labelZh: "浏览器自动比价",
+    labelEn: "Compare in browser",
+    whisperZh: "正在浏览页面并筛选最低价",
+    whisperEn: "Browsing pages to compare prices",
+    guideStepZh: "第 1 步 · 点击筛选并对比方案",
+    guideStepEn: "Step 1 · Click to compare options",
+  },
+  {
+    id: "typing",
+    xPct: 72,
+    yPct: 34,
+    labelZh: "本地文档写文案",
+    labelEn: "Draft in Notes",
+    whisperZh: "正在本地文档中输入整理好的文案",
+    whisperEn: "Typing polished draft into Notes",
+    guideStepZh: "第 2 步 · 选中文档正文区域",
+    guideStepEn: "Step 2 · Focus the document editor",
+  },
+  {
+    id: "archive",
+    xPct: 50,
+    yPct: 72,
     labelZh: "整理桌面截屏",
     labelEn: "Sort screenshots",
     whisperZh: "正在归档 14 张桌面截屏",
     whisperEn: "Sorting 14 desktop screenshots",
-    guideStepZh: "第 1 步 · 点击整理桌面截屏",
-    guideStepEn: "Step 1 · Click Sort screenshots",
-  },
-  {
-    id: "permissions",
-    xPct: 72,
-    yPct: 34,
-    labelZh: "开启屏幕权限",
-    labelEn: "Screen Recording",
-    whisperZh: "正在定位系统隐私开关",
-    whisperEn: "Locating privacy switch",
-    guideStepZh: "第 2 步 · 开启屏幕录制权限",
-    guideStepEn: "Step 2 · Enable Screen Recording",
-  },
-  {
-    id: "summary",
-    xPct: 52,
-    yPct: 72,
-    labelZh: "总结当前文档",
-    labelEn: "Summarize document",
-    whisperZh: "正在提炼当前窗口要点",
-    whisperEn: "Summarizing active window",
-    guideStepZh: "第 3 步 · 一键生成要点总结",
-    guideStepEn: "Step 3 · Generate quick summary",
+    guideStepZh: "第 3 步 · 一键按月份归档文件",
+    guideStepEn: "Step 3 · Archive files by month",
   },
 ];
 
@@ -89,7 +89,7 @@ function drawPointer(
 export function ModesStage() {
   const { dict, locale } = useI18n();
   const [mode, setMode] = useState<"control" | "guide">("control");
-  const [activeTargetId, setActiveTargetId] = useState<string>("archive");
+  const [activeTargetId, setActiveTargetId] = useState<string>("browser");
   const isControl = mode === "control";
   const isEn = locale === "en";
 
@@ -98,7 +98,7 @@ export function ModesStage() {
   const goalRef = useRef({
     x: 140,
     y: 110,
-    label: isEn ? "Sorting 14 desktop screenshots" : "正在归档 14 张桌面截屏",
+    label: isEn ? "Browsing pages to compare prices" : "正在浏览页面并筛选最低价",
     clickAt: 0,
   });
 

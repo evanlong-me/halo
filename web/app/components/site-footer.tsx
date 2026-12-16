@@ -32,8 +32,8 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
           <div className="md:col-span-5">
-            <div className="flex items-center gap-2.5">
-              <HaloPointerMark className="h-5 w-5 text-ink" />
+            <div className="flex items-center gap-2">
+              <HaloPointerMark className="h-6 w-6 text-ink" />
               <span className="text-[18px] font-semibold tracking-[-0.03em] text-ink">
                 Halo
               </span>
