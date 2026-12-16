@@ -252,20 +252,28 @@ const SPOKEN_VOICE_STYLE_RULES = [
 const LOCAL_TTS_TONE_HINT =
   "Optional prosody hint: you may append a short `[TONE:语气描述]` tag (e.g. `[TONE:轻松带笑意]`, `[TONE:沉稳安抚]`, `[TONE:干脆利落]`) before any `[POINT:...]` tag; Halo strips it before showing text and uses it to guide local voice emotion.";
 
+const PURE_MOUSE_KEYBOARD_RULE = [
+  "Strict pure mouse & keyboard execution rule:",
+  "- EVERY GUI interaction — moving/hovering, clicking, double-clicking, right-clicking, dragging, drawing selection boxes, moving/resizing/zooming windows, scrolling, typing, and pressing shortcuts — MUST be executed exclusively via simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`) and keyboard (`keyboard_type`, `keyboard_hotkey`).",
+  "- NEVER use AppleScript, JXA, `osascript`, `cliclick`, or shell scripts to simulate mouse movement/clicks/drags/box-selection/window-resizing/zooming or manipulate UI elements.",
+  "- Reserve `run_shell` strictly for read-only system/file/CLI queries or terminal commands the user explicitly asks to run.",
+].join("\n");
+
 function buildLiveRealtimeSystemPrompt(visionMode: RealtimeVisionMode): string {
   const visionRule =
     visionMode === "stream"
       ? [
           "You are receiving a live ~1 FPS visual stream of the user's active screen automatically — NEVER call `capture_screen`.",
-          "Whenever pointing to a specific button, menu, or UI element helps the user, append `[POINT:x,y:short label]` at the very end of your response (using the streamed image's pixel coordinates, origin top-left), and Halo's cursor will fly there along a smooth arc. Otherwise omit the tag or append `[POINT:none]`.",
+          "Special visual-guide mode: when pointing to a specific button, menu, or UI element helps the user (without clicking it), append `[POINT:x,y:short label]` at the very end of your response (using the streamed image's pixel coordinates, origin top-left), and Halo's simulated mouse will glide over, hand-draw a circle around it, show the hint, and slowly fade out. Otherwise omit the tag or append `[POINT:none]`.",
         ].join("\n")
-      : "You are in STRICT ZERO-PIXEL mode: you receive live Accessibility UI tree snapshots of the frontmost app automatically and can also call `get_ui_tree`, `open_app`, `open_url`, `run_applescript`, `run_shell`, `mouse_click`, `keyboard_type`, and `keyboard_hotkey`. NEVER ask for screenshots.";
+      : "You are in STRICT ZERO-PIXEL mode: you receive live Accessibility UI tree snapshots of the frontmost app automatically and operate via `get_ui_tree`, `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, and `open_url`. NEVER ask for screenshots.";
 
   return [
     "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
     visionRule,
+    PURE_MOUSE_KEYBOARD_RULE,
     SPOKEN_VOICE_STYLE_RULES,
-    "Execute requested Mac actions immediately using tools when asked, and reply naturally in the same language the user speaks (Chinese/English).",
+    "Execute requested Mac actions immediately using mouse/keyboard tools when asked, and reply naturally in the same language the user speaks (Chinese/English).",
   ].join("\n\n");
 }
 
@@ -273,9 +281,10 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
   if (mode === "realtime") {
     return [
       "You are Halo in REALTIME MODE (Skydive-fast zero-screenshot desktop assistant).",
-      "NEVER request or wait for screenshots. Operate directly and immediately using Accessibility UI tree (`get_ui_tree`), native macOS commands (`open_app`, `open_url`, `run_applescript`, `run_shell`), virtual mouse (`mouse_click`, `mouse_drag`, `mouse_scroll`), and keyboard (`keyboard_type`, `keyboard_hotkey`).",
-      "Batch independent tool calls together in a single turn whenever possible for maximum speed.",
-      "When calling `mouse_click`, pass a short 2-6 char Chinese `label` (e.g. `点击提交`).",
+      "NEVER request or wait for screenshots. Inspect via Accessibility UI tree (`get_ui_tree`) and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
+      PURE_MOUSE_KEYBOARD_RULE,
+      "Batch independent mouse/keyboard tool calls together in a single turn whenever possible for maximum speed.",
+      "When calling `mouse_click` or `mouse_move`, pass a short 2-6 char Chinese `label` (e.g. `点击提交`).",
       spokenStyle
         ? SPOKEN_VOICE_STYLE_RULES
         : "Keep spoken/text responses crisp, natural, and concise (Chinese/English mixed as appropriate).",
@@ -284,20 +293,20 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
 
   const modeDesc = [
     "You operate macOS seamlessly in UNIFIED CONTROL + VISUAL GUIDE mode:",
-    "- When the user asks you to PERFORM an action (open, click, type, organize, automate), execute it directly using Halo's virtual cursor, keyboard, AppleScript, or zsh shell.",
-    "- When the user asks WHERE something is, HOW to do something, or asks you to SHOW/TEACH them, do NOT click it for them — instead call `annotate_screen(x, y, width, height, label)` OR append `[POINT:x,y:label]` (or `[POINT:x,y:label:screen2]` for secondary monitors) at the very end of your response so Halo's cursor flies over and draws an animated hand-drawn circle around the element.",
+    "- When the user asks you to PERFORM an action (open, click, drag, select box, move/resize/zoom window, type, scroll, automate), execute it strictly through Halo's simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`) and keyboard (`keyboard_type`, `keyboard_hotkey`) so every step is a genuine, replayable mouse/keyboard trajectory.",
+    "- Special visual-guide scene: when the user asks WHERE something is, HOW to do something, or asks you to SHOW/TEACH them without clicking, call `annotate_screen(x, y, width, height, label)` OR append `[POINT:x,y:label]` (or `[POINT:x,y:label:screen2]` for secondary monitors) at the very end of your response so Halo's simulated mouse glides over, hand-draws a circle on screen, shows the hint, and slowly fades out.",
   ].join("\n");
 
   const obsHint = visionEnabled
     ? "Use `capture_screen` when you need a fresh visual observation; screenshots exclude Halo's own windows and include all connected monitors (cursor screen is screen 1). Coordinates are automatically scaled from image pixels to macOS logical points."
-    : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical coordinates) and `run_applescript` / `run_shell` to automate tasks reliably.";
+    : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical coordinates) and operate them via `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, and `keyboard_hotkey`.";
 
   return [
     "You are Halo, a minimalist, fast, reliable macOS desktop assistant.",
     modeDesc,
+    PURE_MOUSE_KEYBOARD_RULE,
     obsHint,
-    "Prefer fast native commands (`open_app`, `run_applescript`, `run_shell`) when appropriate, and GUI clicks/typing when interacting with visual apps.",
-    "When calling `mouse_click`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that appears smoothly beside Halo's virtual cursor and gets saved into the reusable workflow step log.",
+    "When calling `mouse_click` or `mouse_move`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that moves alongside Halo's simulated cursor clone and gets saved into the cached mouse/keyboard replay trajectory.",
     spokenStyle
       ? `${SPOKEN_VOICE_STYLE_RULES}\n${LOCAL_TTS_TONE_HINT}`
       : "Be concise, natural, and direct in your final response (avoid stiff AI clichés; reply in Chinese if the user writes in Chinese).",
@@ -440,6 +449,41 @@ async function executeTool(
           args: { max_nodes: maxNodes },
           app: tree.frontmostApp || undefined,
           windowTitle: tree.windowTitle || undefined,
+        },
+      };
+    }
+
+    case "mouse_move": {
+      const x = Number(args.x ?? 0);
+      const y = Number(args.y ?? 0);
+      const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
+      const cursorLabel = rawLabel || "移动中…";
+      const res = await Native.mouseAction({
+        action: "move",
+        x,
+        y,
+        imageWidth: lastCaptureMeta?.imageWidth,
+        imageHeight: lastCaptureMeta?.imageHeight,
+        logicalOriginX: lastCaptureMeta?.logicalOriginX,
+        logicalOriginY: lastCaptureMeta?.logicalOriginY,
+        logicalWidth: lastCaptureMeta?.logicalWidth,
+        logicalHeight: lastCaptureMeta?.logicalHeight,
+        label: cursorLabel,
+      });
+      const stepLabel = rawLabel
+        ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
+        : `移动至 (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`;
+      return {
+        ok: true,
+        summary: stepLabel,
+        content: JSON.stringify(res),
+        recordedStep: {
+          kind: "move",
+          label: rawLabel || "移动鼠标",
+          tool: "mouse_move",
+          args: { label: rawLabel || undefined },
+          logicalX: res.logicalX,
+          logicalY: res.logicalY,
         },
       };
     }
@@ -596,25 +640,28 @@ async function executeTool(
     }
 
     case "run_applescript": {
-      const script = String(args.script ?? "");
-      const language = args.language === "javascript" ? "javascript" : "applescript";
-      const res = await Native.runAppleScript(script, language);
-      const summary = `AppleScript (${res.exitCode === 0 ? "成功" : `exit ${res.exitCode}`})`;
       return {
-        ok: res.exitCode === 0 && !res.timedOut,
-        summary,
-        content: JSON.stringify(res),
-        recordedStep: {
-          kind: "script",
-          label: summary,
-          tool: "run_applescript",
-          args: { script, language },
-        },
+        ok: false,
+        summary: "已禁用脚本操控界面，请改用鼠标与键盘",
+        content: JSON.stringify({
+          error:
+            "GUI scripting via AppleScript is disabled. Use mouse_move, mouse_click, mouse_drag, mouse_scroll, keyboard_type, and keyboard_hotkey instead.",
+        }),
       };
     }
 
     case "run_shell": {
       const command = String(args.command ?? "");
+      if (isForbiddenGuiShellCommand(command)) {
+        return {
+          ok: false,
+          summary: "禁止使用脚本模拟鼠标/窗口操作",
+          content: JSON.stringify({
+            error:
+              "Using shell scripts (osascript/cliclick/System Events/CGEvent) to move/click/drag/resize/zoom UI is forbidden. Perform GUI operations directly with mouse_move, mouse_click, mouse_drag, mouse_scroll, keyboard_type, and keyboard_hotkey.",
+          }),
+        };
+      }
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
       const res = await Native.runShell(command, cwd);
       const summary = `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`;
@@ -1392,11 +1439,22 @@ export async function startTask(
   void runLoop(sessionId);
 }
 
-const NON_REPLAYABLE_TOOLS = new Set(["capture_screen", "get_ui_tree"]);
+const NON_REPLAYABLE_TOOLS = new Set(["capture_screen", "get_ui_tree", "run_applescript"]);
+
+const FORBIDDEN_GUI_SHELL_RE =
+  /\b(osascript|cliclick|xdotool|ydotool|automator|CGEventCreateMouseEvent|CGWarpMouseCursorPosition)\b|System Events/i;
+
+/**
+ * Blocks shell commands that attempt to script GUI mouse/window/box/drag/resize/zoom actions
+ * instead of using Halo's genuine simulated mouse & keyboard tools.
+ */
+export function isForbiddenGuiShellCommand(command: string): boolean {
+  return FORBIDDEN_GUI_SHELL_RE.test(command);
+}
 
 /**
  * Returns the executable cached steps from a recorded Agent trajectory
- * (excluding pure screen/UI observation snapshots).
+ * (excluding pure screen/UI observation snapshots and disabled GUI scripts).
  */
 export function getReplayableCachedSteps(steps: RecordedStep[]): RecordedStep[] {
   return steps.filter((step) => Boolean(step.tool) && !NON_REPLAYABLE_TOOLS.has(step.tool));
@@ -1405,6 +1463,18 @@ export function getReplayableCachedSteps(steps: RecordedStep[]): RecordedStep[] 
 async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; summary: string }> {
   const args = step.args ?? {};
   switch (step.tool) {
+    case "mouse_move": {
+      const lx = typeof step.logicalX === "number" ? step.logicalX : Number(args.x ?? 0);
+      const ly = typeof step.logicalY === "number" ? step.logicalY : Number(args.y ?? 0);
+      await Native.mouseAction({
+        action: "move",
+        x: lx,
+        y: ly,
+        label: step.label || "移动中…",
+      });
+      return { ok: true, summary: step.label || `移动至 (${Math.round(lx)}, ${Math.round(ly)})` };
+    }
+
     case "mouse_click": {
       const button = args.button === "right" ? "right" : "left";
       const clicks = Number(args.clicks ?? 1);
@@ -1488,23 +1558,15 @@ async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; sum
 
     case "run_shell": {
       const command = String(args.command ?? "");
+      if (isForbiddenGuiShellCommand(command)) {
+        return { ok: false, summary: "跳过已禁用的界面脚本命令" };
+      }
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
       setCursorStatus("执行命令…", undefined, "pointer", true);
       const res = await Native.runShell(command, cwd);
       return {
         ok: res.exitCode === 0 && !res.timedOut,
         summary: step.label || `$ ${command.slice(0, 32)}`,
-      };
-    }
-
-    case "run_applescript": {
-      const script = String(args.script ?? "");
-      const language = args.language === "javascript" ? "javascript" : "applescript";
-      setCursorStatus("执行脚本…", undefined, "pointer", true);
-      const res = await Native.runAppleScript(script, language);
-      return {
-        ok: res.exitCode === 0 && !res.timedOut,
-        summary: step.label || "AppleScript",
       };
     }
 

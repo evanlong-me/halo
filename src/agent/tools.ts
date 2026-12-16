@@ -25,6 +25,20 @@ export const ALL_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "mouse_move",
+    description:
+      "Move/hover Halo's simulated mouse cursor to coordinates (x, y) without clicking (useful for hover menus, tooltips, or positioning on a window edge/corner).",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "number", description: "X coordinate" },
+        y: { type: "number", description: "Y coordinate" },
+        label: { type: "string", description: "Short label of what is being hovered" },
+      },
+      required: ["x", "y"],
+    },
+  },
+  {
     name: "mouse_click",
     description:
       "Click the mouse at coordinates (x, y). If using coordinates from the latest screenshot, they are automatically scaled to macOS logical points.",
@@ -97,21 +111,9 @@ export const ALL_TOOLS: ToolSpec[] = [
     },
   },
   {
-    name: "run_applescript",
-    description:
-      "Execute AppleScript or JXA (JavaScript for Automation) via osascript to control macOS apps cleanly.",
-    parameters: {
-      type: "object",
-      properties: {
-        script: { type: "string" },
-        language: { type: "string", enum: ["applescript", "javascript"] },
-      },
-      required: ["script"],
-    },
-  },
-  {
     name: "run_shell",
-    description: "Execute a zsh shell command on macOS and return stdout/stderr/exitCode.",
+    description:
+      "Execute a read-only or pure CLI zsh command (e.g. system/CPU/battery stats, file listing, git). STRICTLY FORBIDDEN for any GUI manipulation — NEVER invoke osascript, cliclick, or any script to move/click/drag/draw/resize/zoom windows or apps; always perform GUI interactions via mouse_* and keyboard_* tools.",
     parameters: {
       type: "object",
       properties: {

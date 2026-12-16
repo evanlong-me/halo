@@ -548,6 +548,8 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             "move" => {
                 let lbl = p.label.as_deref().unwrap_or("移动中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
+                std::thread::sleep(Duration::from_millis(220));
+                ffi::mouse_move(lx, ly);
             }
             "click" => {
                 let lbl = p.label.as_deref().unwrap_or("点击中…");
@@ -555,9 +557,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 let _ = crate::sfx_daemon::play("click");
-                if !ffi::ax_press_at(lx, ly) {
-                    ffi::mouse_click(lx, ly, false, 1);
-                }
+                ffi::mouse_click(lx, ly, false, 1);
                 std::thread::sleep(Duration::from_millis(120));
             }
             "double_click" => {
@@ -596,11 +596,12 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let (lx2, ly2) = (origin_x + local_x2, origin_y + local_y2);
                 let lbl = p.label.as_deref().unwrap_or("拖拽中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(220));
+                std::thread::sleep(Duration::from_millis(230));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
                 let _ = crate::sfx_daemon::play("click");
-                let _ = cursor_daemon::send("move", Some(lx2), Some(ly2), Some(lbl));
-                ffi::mouse_drag(lx, ly, lx2, ly2);
+                ffi::mouse_drag(lx, ly, lx2, ly2, |sx, sy| {
+                    let _ = cursor_daemon::send("move", Some(sx), Some(sy), Some(lbl));
+                });
                 std::thread::sleep(Duration::from_millis(120));
             }
             "scroll" => {

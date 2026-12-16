@@ -94,6 +94,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGFloat strokeAlpha;    // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat darkMix;        // 0.0 = Light, 1.0 = Dark
 @property(nonatomic, assign) CGFloat breathPhase;
+@property(nonatomic, copy) NSString *hintLabel;      // Independent hint pill anchored beside the circle
+@property(nonatomic, assign) CGFloat hintAlpha;      // 0.0 .. 1.0 (fades in on close, slowly fades out with circle)
+@property(nonatomic, assign) CGFloat hintOffsetY;    // Gentle upward float during slow fade-out
 @end
 
 @implementation HaloCircleOverlayView
@@ -134,40 +137,28 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     CGFloat dm = fmax(0.0, fmin(1.0, self.darkMix));
     CGFloat alpha = self.strokeAlpha;
-    CGFloat breath = 0.88 + 0.12 * sin(self.breathPhase);
+    CGFloat breath = 0.90 + 0.10 * sin(self.breathPhase);
 
-    // Subtle tinted interior wash once mostly drawn so the circled element pops clearly
-    if (self.drawProgress > 0.72) {
-        CGFloat fillFactor = (self.drawProgress - 0.72) / 0.28;
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, path);
-        CGContextClosePath(ctx);
-        // Warm luminous coral-amber accent tint (readable on BOTH light and dark macOS UI!)
-        CGContextSetRGBFillColor(ctx, 1.0, 0.42, 0.24, 0.08 * fillFactor * alpha);
-        CGContextFillPath(ctx);
-        CGContextRestoreGState(ctx);
-    }
-
-    // Soft outer glow halo around the hand-drawn stroke
+    // Soft outer glow halo around the hand-drawn stroke (no interior blob obscuring UI)
     CGContextSaveGState(ctx);
     CGContextAddPath(ctx, path);
     CGContextSetLineCap(ctx, kCGLineCapRound);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, 6.5);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.22 * alpha * breath);
+    CGContextSetLineWidth(ctx, 6.2);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.20 * alpha * breath);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 
-    // Crisp outer contrast rim (subtle white in Dark, soft warm edge in Light)
+    // Crisp outer contrast rim (legible on both bright and dark macOS surfaces)
     CGContextSaveGState(ctx);
     CGContextAddPath(ctx, path);
     CGContextSetLineCap(ctx, kCGLineCapRound);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, 3.6);
-    CGFloat rimR = lerpF(1.0, 1.0, dm);
-    CGFloat rimG = lerpF(0.98, 0.75, dm);
-    CGFloat rimB = lerpF(0.96, 0.65, dm);
-    CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.35 * alpha);
+    CGContextSetLineWidth(ctx, 3.8);
+    CGFloat rimR = 1.0;
+    CGFloat rimG = lerpF(0.98, 0.78, dm);
+    CGFloat rimB = lerpF(0.96, 0.68, dm);
+    CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.34 * alpha);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 
@@ -176,12 +167,56 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGContextAddPath(ctx, path);
     CGContextSetLineCap(ctx, kCGLineCapRound);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, 2.55);
+    CGContextSetLineWidth(ctx, 2.75);
     CGContextSetRGBStrokeColor(ctx, 1.0, 0.38, 0.20, 0.96 * alpha * breath);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 
     CGPathRelease(path);
+
+    // Independent floating hint pill anchored cleanly beside the circle (fades in, then slowly fades out)
+    if (self.hintLabel.length > 0 && self.hintAlpha > 0.01) {
+        NSFont *font = [NSFont fontWithName:@"Maple Mono NF CN" size:12.5];
+        if (!font) {
+            font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+        }
+        CGFloat ha = self.hintAlpha;
+        NSDictionary *attrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:0.98 * ha],
+        };
+        NSSize textSz = [self.hintLabel sizeWithAttributes:attrs];
+        CGFloat padX = 11.0;
+        CGFloat pillW = fmin(textSz.width + padX * 2.0, 280.0);
+        CGFloat pillH = 26.0;
+        CGFloat viewW = self.bounds.size.width;
+        CGFloat viewH = self.bounds.size.height;
+
+        // Prefer right side of the circle; flip to left if near right screen edge
+        CGFloat pillX = localCenter.x + self.rx + 14.0;
+        if (pillX + pillW + 12.0 > viewW) {
+            pillX = localCenter.x - self.rx - 14.0 - pillW;
+        }
+        pillX = fmax(12.0, fmin(viewW - pillW - 12.0, pillX));
+        CGFloat pillY = localCenter.y - pillH * 0.5 + self.hintOffsetY;
+        pillY = fmax(12.0, fmin(viewH - pillH - 12.0, pillY));
+
+        CGRect pillRect = CGRectMake(pillX, pillY, pillW, pillH);
+        CGPathRef pill = CGPathCreateWithRoundedRect(pillRect, 8.0, 8.0, NULL);
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, pill);
+        CGContextSetRGBFillColor(ctx, 1.0, 0.38, 0.20, 0.94 * ha);
+        CGContextFillPath(ctx);
+        CGContextAddPath(ctx, pill);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.24 * ha);
+        CGContextSetLineWidth(ctx, 0.9);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        CGPathRelease(pill);
+
+        NSRect textRect = NSMakeRect(pillX + padX, pillY + 4.5, pillW - padX * 2.0, pillH - 6.0);
+        [self.hintLabel drawInRect:textRect withAttributes:attrs];
+    }
 }
 
 @end
@@ -701,7 +736,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 }
 
 - (void)syncFollowMouseImmediately {
-    if (!self.desiredVisible || !self.followMouse || self.bezierActive || self.circlePhase != HaloCirclePhaseNone) {
+    if (!self.desiredVisible || !self.followMouse || self.bezierActive
+        || self.circlePhase == HaloCirclePhaseSwoop || self.circlePhase == HaloCirclePhaseDraw) {
         return;
     }
     CGPoint mouseCg = [self currentMouseInCGCoords];
@@ -757,6 +793,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     self.circlePhase = HaloCirclePhaseNone;
     self.circleView.drawProgress = 0.0;
     self.circleView.strokeAlpha = 0.0;
+    self.circleView.hintAlpha = 0.0;
+    self.circleView.hintOffsetY = 0.0;
+    self.circleView.hintLabel = @"";
     [self.circleView setNeedsDisplay:YES];
     [self.circleWindow orderOut:nil];
 }
@@ -781,7 +820,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.targetDarkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
     }
 
-    if (self.autoHideDeadline > 0.0 && now >= self.autoHideDeadline && self.circlePhase == HaloCirclePhaseNone) {
+    if (self.autoHideDeadline > 0.0 && now >= self.autoHideDeadline
+        && self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
         self.autoHideDeadline = 0.0;
         if (self.desiredVisible) {
             self.desiredVisible = NO;
@@ -822,14 +862,15 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         needsRedraw = YES;
     }
 
-    if (self.followMouse && !self.bezierActive && self.circlePhase == HaloCirclePhaseNone) {
+    if (self.followMouse && !self.bezierActive
+        && self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
         [self syncFollowMouseImmediately];
     }
 
-    // 1. Movement & Live Hand-Drawn Circle State Machine
+    // 1A. Independent Hand-Drawn Circle & Slow-Fade Prompt State Machine
     if (self.circlePhase == HaloCirclePhaseDraw) {
         NSTimeInterval elapsed = now - self.circlePhaseStart;
-        CGFloat drawDur = 0.44;
+        CGFloat drawDur = 0.56;
         CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / drawDur));
         // Smooth pen velocity (gentle start, fluid sweep, soft deceleration)
         CGFloat eased = lin < 0.5
@@ -845,10 +886,14 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
         self.circleView.drawProgress = eased;
         self.circleView.strokeAlpha = 1.0;
-        self.circleView.breathPhase = (CGFloat)(now * 3.4);
+        self.circleView.breathPhase = (CGFloat)(now * 3.0);
+        // Smoothly fade the anchored hint prompt in as the hand-drawn circle closes
+        CGFloat hintFadeIn = (eased > 0.65) ? fmin(1.0, (eased - 0.65) / 0.35) : 0.0;
+        self.circleView.hintAlpha = hintFadeIn * hintFadeIn * (3.0 - 2.0 * hintFadeIn);
+        self.circleView.hintOffsetY = (1.0 - self.circleView.hintAlpha) * 4.0;
         needsCircleRedraw = YES;
 
-        // Slight playful tilt while drawing
+        // Subtle natural pen tilt while tracing the circle
         self.cursorView.useAbsoluteAngle = NO;
         self.cursorView.tiltAngleDeg = sin(lin * M_PI * 2.0) * 5.0;
         needsRedraw = YES;
@@ -856,43 +901,42 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         if (lin >= 1.0) {
             self.circlePhase = HaloCirclePhaseHold;
             self.circlePhaseStart = now;
-            // Park pointer neatly beside bottom-right rim of the hand-drawn circle (never covering target!)
+            self.circleView.drawProgress = 1.0;
+            self.circleView.hintAlpha = 1.0;
+            self.circleView.hintOffsetY = 0.0;
+            // Park pointer briefly beside rim then let it retire cleanly while circle & hint remain
             self.targetX = self.circleCenter.x + self.circleRx * 0.78 + 8.0;
             self.targetY = self.circleCenter.y + self.circleRy * 0.78 + 8.0;
             self.cursorView.tiltAngleDeg = 0.0;
-            [self.cursorView triggerRippleAt:now];
+            self.autoHideDeadline = now + 0.75;
         }
     } else if (self.circlePhase == HaloCirclePhaseHold) {
-        self.circleView.breathPhase = (CGFloat)(now * 3.4);
+        self.circleView.breathPhase = (CGFloat)(now * 2.8);
+        self.circleView.hintAlpha = 1.0;
+        self.circleView.hintOffsetY = 0.0;
         needsCircleRedraw = YES;
-
-        // Glide pointer smoothly to its resting spot beside the circle
-        CGFloat dx = self.targetX - self.curX;
-        CGFloat dy = self.targetY - self.curY;
-        if (fabs(dx) > 0.15 || fabs(dy) > 0.15 || fabs(self.velX) > 1.0 || fabs(self.velY) > 1.0) {
-            CGFloat omega = 18.0;
-            self.velX += (omega * omega * dx - 2.0 * omega * self.velX) * dt;
-            self.velY += (omega * omega * dy - 2.0 * omega * self.velY) * dt;
-            self.curX += self.velX * dt;
-            self.curY += self.velY * dt;
-            [self updateWindowFrame];
-        }
 
         if (now - self.circlePhaseStart >= self.circleHoldSec) {
             self.circlePhase = HaloCirclePhaseFade;
             self.circlePhaseStart = now;
-            if (self.desiredVisible) {
-                self.desiredVisible = NO;
-                self.hideStartTime = now;
-            }
         }
     } else if (self.circlePhase == HaloCirclePhaseFade) {
-        CGFloat t = (CGFloat)fmin(1.0, (now - self.circlePhaseStart) / 0.34);
-        self.circleView.strokeAlpha = pow(1.0 - t, 1.5);
+        // Silky 1.6s slow fade-out for BOTH the hand-drawn circle and its floating hint
+        CGFloat t = (CGFloat)fmin(1.0, (now - self.circlePhaseStart) / 1.60);
+        CGFloat fade = pow(1.0 - t, 1.35);
+        self.circleView.strokeAlpha = fade;
+        self.circleView.hintAlpha = fade;
+        self.circleView.hintOffsetY = -5.0 * t;
+        self.circleView.breathPhase = (CGFloat)(now * 2.8);
         needsCircleRedraw = YES;
         if (t >= 1.0) {
             [self clearCircleOverlay];
         }
+    }
+
+    // 1B. Simulated Pointer Movement (runs freely once circle finishes drawing!)
+    if (self.circlePhase == HaloCirclePhaseDraw) {
+        // Pointer tip is locked to the active circle stroke above
     } else if (self.bezierActive) {
         NSTimeInterval elapsed = now - self.bezierStartTime;
         CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / fmax(0.1, self.bezierDuration)));
@@ -1109,14 +1153,27 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
-    if ([cmd isEqualToString:@"hide"]) {
-        self.autoHideDeadline = 0.0;
-        self.bezierActive = NO;
+    if ([cmd isEqualToString:@"clear_circle"]) {
         [self clearCircleOverlay];
-        if (self.desiredVisible) {
-            self.desiredVisible = NO;
-            self.hideStartTime = now;
+        return;
+    }
+
+    if ([cmd isEqualToString:@"hide"]) {
+        // Hide ONLY the virtual cursor window; let any active hand-drawn circle + hint finish its slow fade!
+        self.autoHideDeadline = 0.0;
+        if (self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
+            self.bezierActive = NO;
+            if (self.desiredVisible) {
+                self.desiredVisible = NO;
+                self.hideStartTime = now;
+            }
         }
+        return;
+    }
+
+    // Do not let background TTS/status pings interrupt an active pointer circle-drawing stroke
+    if ((self.circlePhase == HaloCirclePhaseSwoop || self.circlePhase == HaloCirclePhaseDraw)
+        && ([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"])) {
         return;
     }
 
@@ -1162,33 +1219,36 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.circleCenter = center;
         self.circleRx = rx;
         self.circleRy = ry;
-        self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 4.2;
+        self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 3.2;
         self.circlePhase = HaloCirclePhaseSwoop;
         self.circleView.drawProgress = 0.0;
         self.circleView.strokeAlpha = 0.0;
+        self.circleView.hintAlpha = 0.0;
+        self.circleView.hintOffsetY = 4.0;
+        self.circleView.hintLabel = label ?: @"";
 
-        // Fly smoothly along Bezier arc from real cursor clone to the hand-drawn circle start
+        // Glide cleanly from real cursor clone to the hand-drawn circle start (natural pointer angle, no spin)
         CGPoint startPt = CGPointMake(self.curX, self.curY);
         CGPoint penStart = haloHandDrawnPoint(center, rx, ry, 0.0);
         CGFloat dist = hypot(penStart.x - startPt.x, penStart.y - startPt.y);
-        CGFloat arcH = fmin(dist * 0.22, 80.0);
+        CGFloat arcH = fmin(dist * 0.16, 56.0);
         CGPoint ctrlPt = CGPointMake((startPt.x + penStart.x) * 0.5, (startPt.y + penStart.y) * 0.5 - arcH);
 
         self.bezierStart = startPt;
         self.bezierControl = ctrlPt;
         self.bezierEnd = penStart;
         self.bezierStartTime = now;
-        self.bezierDuration = fmin(fmax(dist / 980.0, 0.34), 0.88);
-        self.bezierRocketMode = YES;
+        self.bezierDuration = fmin(fmax(dist / 1200.0, 0.26), 0.62);
+        self.bezierRocketMode = NO;
         self.bezierActive = YES;
         self.followMouse = NO;
         self.cursorView.followingRealCursor = NO;
         self.cursorView.visualMode = HaloVisualModePointer;
-        self.cursorView.pillLabelStyle = YES;
+        self.cursorView.pillLabelStyle = NO;
+        // Keep the drawing pointer crisp with NO whirling label box attached while tracing
+        self.cursorView.statusLabel = @"";
     } else {
-        if (self.circlePhase != HaloCirclePhaseNone) {
-            [self clearCircleOverlay];
-        }
+        // NEVER clear an active circle/slow-fade overlay here — it has its own dedicated lifecycle!
         self.cursorView.pillLabelStyle = NO;
 
         if (self.followMouse) {
@@ -1254,7 +1314,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.cursorView.labelAlpha = 0.0;
     }
 
-    if (label != nil) {
+    if (label != nil && !isCircleGuide) {
         self.cursorView.statusLabel = label;
         [self.cursorView setNeedsDisplay:YES];
     }

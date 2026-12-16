@@ -21,6 +21,7 @@ export interface TimelineItem {
 export interface RecordedStep {
   id: string;
   kind:
+    | "move"
     | "click"
     | "drag"
     | "scroll"

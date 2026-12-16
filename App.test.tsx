@@ -7,7 +7,7 @@ import {
   isContextOverflowError,
   pruneEphemeralPayloads,
 } from "./src/agent/context";
-import { getReplayableCachedSteps } from "./src/agent/runner";
+import { getReplayableCachedSteps, isForbiddenGuiShellCommand } from "./src/agent/runner";
 import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
 import {
@@ -168,16 +168,25 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
   expect(isContextOverflowError(new Error("Network timeout"))).toBe(false);
 });
 
-test("control mode includes hand-drawn circle tool and realtime mode excludes screenshots", () => {
+test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scripting", () => {
   const controlTools = getToolsForMode("control", true);
   expect(controlTools.some((t) => t.name === "annotate_screen")).toBe(true);
+  expect(controlTools.some((t) => t.name === "mouse_move")).toBe(true);
   expect(controlTools.some((t) => t.name === "mouse_click")).toBe(true);
+  expect(controlTools.some((t) => t.name === "mouse_drag")).toBe(true);
+  expect(controlTools.some((t) => t.name === "run_applescript")).toBe(false);
 
   const rtTools = getToolsForMode("realtime", true);
   expect(rtTools.some((t) => t.name === "capture_screen")).toBe(false);
   expect(rtTools.some((t) => t.name === "annotate_screen")).toBe(true);
+  expect(rtTools.some((t) => t.name === "mouse_move")).toBe(true);
   expect(rtTools.some((t) => t.name === "mouse_click")).toBe(true);
   expect(rtTools.some((t) => t.name === "get_ui_tree")).toBe(true);
+  expect(rtTools.some((t) => t.name === "run_applescript")).toBe(false);
+
+  expect(isForbiddenGuiShellCommand('osascript -e \'tell application "System Events" to click\'')).toBe(true);
+  expect(isForbiddenGuiShellCommand("cliclick m:100,200 c:100,200")).toBe(true);
+  expect(isForbiddenGuiShellCommand("ps aux | head -n 5")).toBe(false);
 
   const mockSession: AgentSession = {
     id: "agent_tax_1",

@@ -30,6 +30,7 @@ mod mac {
     const kCGEventLeftMouseUp: u32 = 2;
     const kCGEventRightMouseDown: u32 = 3;
     const kCGEventRightMouseUp: u32 = 4;
+    const kCGEventMouseMoved: u32 = 5;
     const kCGEventLeftMouseDragged: u32 = 6;
 
     // CGMouseButton
@@ -106,20 +107,12 @@ mod mac {
 
         fn AXIsProcessTrusted() -> u8;
         fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
-        fn AXUIElementCreateSystemWide() -> AXUIElementRef;
         fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
-        fn AXUIElementCopyElementAtPosition(
-            application: AXUIElementRef,
-            x: f32,
-            y: f32,
-            element: *mut AXUIElementRef,
-        ) -> i32;
         fn AXUIElementCopyAttributeValue(
             element: AXUIElementRef,
             attribute: CFStringRef,
             value: *mut CFTypeRef,
         ) -> i32;
-        fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> i32;
         fn AXValueGetValue(value: CFTypeRef, the_type: u32, value_ptr: *mut c_void) -> u8;
     }
 
@@ -269,42 +262,26 @@ mod mac {
         }
     }
 
-    /// Attempts to trigger an Accessibility `AXPress` action at `(x, y)` without touching
-    /// the user's real system mouse cursor. Walks up to 5 ancestor nodes if the hit leaf
-    /// is a static text/image inside a clickable button or row.
-    pub fn ax_press_at(x: f64, y: f64) -> bool {
-        if !is_accessibility_trusted() {
-            return false;
-        }
-        let Some(sys) = (unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }) else {
-            return false;
-        };
-        let Some(press_cf) = cf_string("AXPress") else {
-            return false;
-        };
-        let mut hit: AXUIElementRef = ptr::null();
-        let err = unsafe { AXUIElementCopyElementAtPosition(sys.0, x as f32, y as f32, &mut hit) };
-        if err != kAXErrorSuccess || hit.is_null() {
-            return false;
-        }
-        let mut current = match unsafe { CfOwned::new(hit) } {
-            Some(el) => el,
-            None => return false,
-        };
-        for _ in 0..6 {
-            let res = unsafe { AXUIElementPerformAction(current.0, press_cf.0) };
-            if res == kAXErrorSuccess {
-                return true;
-            }
-            match copy_ax_attr(current.0, "AXParent") {
-                Some(parent) => current = parent,
-                None => break,
+    /// Posts an authentic `kCGEventMouseMoved` at `(x, y)` (for hover menus & window edges)
+    /// and restores the user's physical cursor position.
+    pub fn mouse_move(x: f64, y: f64) {
+        let (orig_x, orig_y) = cursor_location();
+        let pt = CGPoint { x, y };
+        unsafe {
+            if let Some(ev) = CfOwned::new(CGEventCreateMouseEvent(
+                ptr::null(),
+                kCGEventMouseMoved,
+                pt,
+                kCGMouseButtonLeft,
+            )) {
+                CGEventPost(kCGHIDEventTap, ev.0);
             }
         }
-        false
+        thread::sleep(Duration::from_millis(12));
+        warp_cursor(orig_x, orig_y);
     }
 
-    /// Posts synthetic click event(s) at `(x, y)` and immediately restores the user's
+    /// Posts authentic mouse click event(s) at `(x, y)` and immediately restores the user's
     /// real physical cursor position so their pointer stays undisturbed.
     pub fn mouse_click(x: f64, y: f64, right_button: bool, clicks: u32) {
         let (orig_x, orig_y) = cursor_location();
@@ -316,6 +293,16 @@ mod mac {
         let pt = CGPoint { x, y };
         let count = clicks.clamp(1, 3);
         unsafe {
+            // Move hover event onto target first so apps register hover/focus cleanly
+            if let Some(mv) = CfOwned::new(CGEventCreateMouseEvent(
+                ptr::null(),
+                kCGEventMouseMoved,
+                pt,
+                kCGMouseButtonLeft,
+            )) {
+                CGEventPost(kCGHIDEventTap, mv.0);
+            }
+            thread::sleep(Duration::from_millis(8));
             for state in 1..=count {
                 if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(ptr::null(), down_type, pt, btn)) {
                     CGEventSetIntegerValueField(down.0, kCGMouseEventClickState, state as i64);
@@ -335,7 +322,10 @@ mod mac {
         warp_cursor(orig_x, orig_y);
     }
 
-    pub fn mouse_drag(from_x: f64, from_y: f64, to_x: f64, to_y: f64) {
+    pub fn mouse_drag<F>(from_x: f64, from_y: f64, to_x: f64, to_y: f64, mut on_step: F)
+    where
+        F: FnMut(f64, f64),
+    {
         let (orig_x, orig_y) = cursor_location();
         let start = CGPoint { x: from_x, y: from_y };
         let end = CGPoint { x: to_x, y: to_y };
@@ -348,13 +338,13 @@ mod mac {
             )) {
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            let steps = 14;
+            let steps = 16;
             for i in 1..=steps {
                 let t = i as f64 / steps as f64;
-                let pt = CGPoint {
-                    x: from_x + (to_x - from_x) * t,
-                    y: from_y + (to_y - from_y) * t,
-                };
+                let px = from_x + (to_x - from_x) * t;
+                let py = from_y + (to_y - from_y) * t;
+                let pt = CGPoint { x: px, y: py };
+                on_step(px, py);
                 if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(
                     ptr::null(),
                     kCGEventLeftMouseDragged,
