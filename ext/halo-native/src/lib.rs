@@ -466,6 +466,12 @@ mod tests {
         )
         .unwrap();
         assert!(point.contains("true"));
+        let circle = dispatch(
+            "virtual_cursor",
+            r#"{"cmd":"circle","x":520,"y":340,"width":110,"height":46,"label":"点击这里","holdSeconds":3.5}"#,
+        )
+        .unwrap();
+        assert!(circle.contains("true"));
         let wave = dispatch(
             "virtual_cursor",
             r#"{"cmd":"mode","mode":"waveform","level":0.6,"follow":true,"label":"聆听中…"}"#,

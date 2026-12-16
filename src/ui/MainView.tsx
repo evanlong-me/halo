@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, View, type ImageAsset } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, TextView } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
 import arrowUpIcon from "../../assets/icons/arrow-up.svg";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
@@ -106,15 +106,11 @@ function groupTimeline(items: TimelineItem[]): TimelineBlock[] {
 }
 
 function nextAgentMode(cur: AgentMode): AgentMode {
-  if (cur === "control") return "guide";
-  if (cur === "guide") return "realtime";
-  return "control";
+  return cur === "control" ? "realtime" : "control";
 }
 
 function modeLabel(mode: AgentMode): string {
-  if (mode === "guide") return "引导";
-  if (mode === "realtime") return "实时";
-  return "接管";
+  return mode === "realtime" ? "实时" : "操控";
 }
 
 export function MainView(props: MainViewProps) {
@@ -127,7 +123,6 @@ export function MainView(props: MainViewProps) {
     Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
 
   const mode = () => settings().mode;
-  const isGuide = () => mode() === "guide";
   const isRealtime = () => mode() === "realtime";
   const currentSession = () => activeAgent();
 
@@ -183,13 +178,12 @@ export function MainView(props: MainViewProps) {
   };
 
   const modeSummaryText = () => {
-    if (isGuide()) return "仅视觉观察与指针引导";
     if (isRealtime()) {
       const ch = settings().realtimeVisionMode === "stream" ? "1 FPS 画面流" : "零像素 UI 树";
       const rtModel = active().creds.realtimeModel || active().preset.defaultRealtimeModel;
       return rtModel ? `实时语音 · ${ch}` : `实时模式 · ${ch}`;
     }
-    return "模拟鼠标与系统自动化";
+    return "桌面操控 · 动态画圈引导";
   };
 
   const handleMicPress = () => {
@@ -772,7 +766,7 @@ export function MainView(props: MainViewProps) {
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <SvgIcon
-                      src={isGuide() ? eyeIcon : isRealtime() ? activityIcon : terminalIcon}
+                      src={isRealtime() ? activityIcon : terminalIcon}
                       size={13.5}
                       color={isRealtime() ? theme().emerald : theme().textMuted}
                     />
@@ -1177,17 +1171,48 @@ export function MainView(props: MainViewProps) {
 
                       <If when={singleItem()?.kind === "assistant"}>
                         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              flex: 1,
-                              fontSize: 12.5,
-                              lineHeight: 20,
-                              color: theme().textBody,
-                            }}
-                          >
-                            {singleItem()?.title ?? ""}
-                          </Text>
+                          <View style={{ flex: 1 }}>
+                            <TextView
+                              markdown={singleItem()?.title ?? ""}
+                              selectable
+                              links="open"
+                              options={{ streaming: true }}
+                              codeBlockActions={[{ id: "copy" }]}
+                              onCodeBlockAction={() => playSfx("confirm")}
+                              styles={{
+                                root: {
+                                  ...TEXT_BASE,
+                                  fontSize: 12.5,
+                                  lineHeight: 19,
+                                  color: theme().textBody,
+                                },
+                                paragraph: {
+                                  ...TEXT_BASE,
+                                  fontSize: 12.5,
+                                  lineHeight: 19,
+                                  color: theme().textBody,
+                                },
+                                heading1: {
+                                  ...TEXT_BASE,
+                                  fontSize: 14.5,
+                                  fontWeight: "600",
+                                  color: theme().textPrimary,
+                                },
+                                heading2: {
+                                  ...TEXT_BASE,
+                                  fontSize: 13.5,
+                                  fontWeight: "600",
+                                  color: theme().textPrimary,
+                                },
+                                heading3: {
+                                  ...TEXT_BASE,
+                                  fontSize: 12.5,
+                                  fontWeight: "600",
+                                  color: theme().textPrimary,
+                                },
+                              }}
+                            />
+                          </View>
                           <If when={isTtsReady()}>
                             <Button
                               onPress={() =>
@@ -1364,13 +1389,7 @@ export function MainView(props: MainViewProps) {
             hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
             <StatusDot
-              color={
-                isRealtime()
-                  ? theme().emerald
-                  : isGuide()
-                    ? theme().dotGuide
-                    : theme().dotActive
-              }
+              color={isRealtime() ? theme().emerald : theme().dotActive}
               size={5}
               pulse={isRealtime() && realtimeConnected()}
             />

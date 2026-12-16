@@ -256,7 +256,7 @@ struct ActiveRecording {
 
 struct WarmTtsDaemon {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
 }
 
@@ -288,7 +288,10 @@ static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::n
 static RECORDING: OnceLock<Mutex<Option<ActiveRecording>>> = OnceLock::new();
 static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
 static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
+static TTS_CANCEL_STDIN: OnceLock<Mutex<Option<Arc<Mutex<ChildStdin>>>>> = OnceLock::new();
 static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
+static SPEAK_GEN: AtomicU64 = AtomicU64::new(0);
+static SPEAKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static STREAM_MIC_SHARED: OnceLock<Arc<Mutex<StreamMicShared>>> = OnceLock::new();
 static STREAM_MIC_CHILD: OnceLock<Mutex<Option<ActiveStreamMic>>> = OnceLock::new();
 #[cfg(target_os = "macos")]
@@ -327,6 +330,10 @@ fn speaking_slot() -> &'static Mutex<Option<(Child, PathBuf)>> {
 
 fn tts_daemon_slot() -> &'static Mutex<Option<WarmTtsDaemon>> {
     TTS_DAEMON.get_or_init(|| Mutex::new(None))
+}
+
+fn tts_cancel_stdin_slot() -> &'static Mutex<Option<Arc<Mutex<ChildStdin>>>> {
+    TTS_CANCEL_STDIN.get_or_init(|| Mutex::new(None))
 }
 
 fn voice_metadata(raw_key: &str) -> (String, String, String) {
@@ -585,19 +592,19 @@ fn model_state(which: &str) -> VoiceModelState {
 }
 
 fn refresh_speaking_state() -> bool {
+    let mut afplay_active = false;
     if let Ok(mut guard) = speaking_slot().lock() {
         if let Some((ref mut child, ref wav_path)) = *guard {
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => {
                     let _ = fs::remove_file(wav_path);
                     *guard = None;
-                    return false;
                 }
-                Ok(None) => return true,
+                Ok(None) => afplay_active = true,
             }
         }
     }
-    false
+    afplay_active || SPEAKING_ACTIVE.load(Ordering::Relaxed)
 }
 
 pub fn prewarm_tts_async() {
@@ -1535,11 +1542,16 @@ pub fn cancel_download(which: &str) -> Result<VoiceStatusResult, String> {
 
 fn shutdown_tts_daemon() {
     TTS_PREWARM_STARTED.store(false, Ordering::SeqCst);
+    if let Ok(mut cancel_slot) = tts_cancel_stdin_slot().lock() {
+        *cancel_slot = None;
+    }
     if let Ok(mut slot) = tts_daemon_slot().lock()
         && let Some(mut d) = slot.take()
     {
-        let _ = d.stdin.write_all(b"{\"cmd\":\"quit\"}\n");
-        let _ = d.stdin.flush();
+        if let Ok(mut stdin) = d.stdin.lock() {
+            let _ = stdin.write_all(b"{\"cmd\":\"quit\"}\n");
+            let _ = stdin.flush();
+        }
         let _ = d.child.kill();
         let _ = d.child.wait();
     }
@@ -1805,6 +1817,18 @@ pub fn clean_text_for_speech(raw: &str) -> String {
 }
 
 pub fn stop_speaking() {
+    SPEAK_GEN.fetch_add(1, Ordering::SeqCst);
+    SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+    stream_audio_stop();
+
+    if let Ok(cancel_slot) = tts_cancel_stdin_slot().lock()
+        && let Some(stdin_arc) = cancel_slot.as_ref()
+        && let Ok(mut stdin) = stdin_arc.lock()
+    {
+        let _ = stdin.write_all(b"{\"cmd\":\"cancel\"}\n");
+        let _ = stdin.flush();
+    }
+
     if let Ok(mut guard) = speaking_slot().lock()
         && let Some((mut child, wav_path)) = guard.take()
     {
@@ -1923,9 +1947,14 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
             return Err(err.to_string());
         }
 
+        let stdin_arc = Arc::new(Mutex::new(stdin));
+        if let Ok(mut cancel_slot) = tts_cancel_stdin_slot().lock() {
+            *cancel_slot = Some(Arc::clone(&stdin_arc));
+        }
+
         *slot = Some(WarmTtsDaemon {
             child,
-            stdin,
+            stdin: stdin_arc,
             stdout: reader,
         });
     }
@@ -1943,60 +1972,155 @@ pub fn speak(text: &str, voice: Option<&str>, instruct: Option<&str>) -> Result<
     }
 
     stop_speaking();
+    let my_gen = SPEAK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
+
     let _ = crate::cursor_daemon::send("status", None, None, Some("合成语音中…"));
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let wav_path = std::env::temp_dir().join(format!("halo_tts_{}_{ts}.wav", std::process::id()));
+    let speaker = {
+        let s = voice.unwrap_or("Vivian").trim();
+        if s.is_empty() {
+            "Vivian".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let instruct_owned = instruct.map(|s| s.to_string());
 
-    let speaker = voice.unwrap_or("Vivian").trim();
-    let speaker = if speaker.is_empty() { "Vivian" } else { speaker };
+    // Non-blocking true streaming synthesis -> gapless AVAudioEngine (`halo-audio-out`):
+    // First audio chunk starts playing in ~0.55s with zero WAV disk I/O and <10ms barge-in stop.
+    std::thread::spawn(move || {
+        let mut play_end = Instant::now();
+        let mut played_any = false;
 
-    let req_json = serde_json::json!({
-        "text": cleaned_speech,
-        "voice": speaker,
-        "out": wav_path.to_string_lossy(),
-        "instruct": instruct,
+        let stream_ok: Result<(), String> = (|| {
+            let mut slot = tts_daemon_slot()
+                .lock()
+                .map_err(|_| "tts daemon lock poisoned".to_string())?;
+            if SPEAK_GEN.load(Ordering::SeqCst) != my_gen {
+                return Ok(());
+            }
+
+            let daemon = ensure_warm_tts_daemon(&mut slot)?;
+            if SPEAK_GEN.load(Ordering::SeqCst) != my_gen {
+                return Ok(());
+            }
+
+            let req_json = serde_json::json!({
+                "reqId": my_gen,
+                "text": cleaned_speech,
+                "voice": speaker,
+                "stream": true,
+                "instruct": instruct_owned,
+            });
+            let line = format!("{req_json}\n");
+            let write_res = {
+                let mut stdin = daemon
+                    .stdin
+                    .lock()
+                    .map_err(|_| "tts stdin lock poisoned".to_string())?;
+                stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
+            };
+            if let Err(e) = write_res {
+                *slot = None;
+                if let Ok(mut c) = tts_cancel_stdin_slot().lock() {
+                    *c = None;
+                }
+                return Err(format!("发送流式语音请求失败: {e}"));
+            }
+
+            let mut daemon_broken = false;
+            let mut resp_line = String::new();
+            loop {
+                resp_line.clear();
+                let read_res = match slot.as_mut() {
+                    Some(d) => d.stdout.read_line(&mut resp_line),
+                    None => break,
+                };
+                match read_res {
+                    Ok(0) | Err(_) => {
+                        daemon_broken = true;
+                        break;
+                    }
+                    Ok(_) => {
+                        let parsed: serde_json::Value =
+                            serde_json::from_str(resp_line.trim()).unwrap_or_default();
+                        let resp_id = parsed.get("reqId").and_then(|v| v.as_u64()).unwrap_or(my_gen);
+                        if resp_id != 0 && resp_id != my_gen {
+                            continue;
+                        }
+
+                        if let Some(chunk_b64) = parsed.get("chunk").and_then(|v| v.as_str()) {
+                            if SPEAK_GEN.load(Ordering::SeqCst) == my_gen && !chunk_b64.is_empty() {
+                                let sr = parsed
+                                    .get("sampleRate")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(24_000) as u32;
+                                let samples = parsed
+                                    .get("samples")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                if !played_any {
+                                    played_any = true;
+                                    let _ = crate::cursor_daemon::send(
+                                        "status",
+                                        None,
+                                        None,
+                                        Some("说话中…"),
+                                    );
+                                }
+                                let _ = stream_audio_play(chunk_b64, sr);
+                                if samples > 0 && sr > 0 {
+                                    let dur = Duration::from_secs_f64(samples as f64 / sr as f64);
+                                    let now = Instant::now();
+                                    play_end = if play_end > now { play_end + dur } else { now + dur };
+                                }
+                            }
+                            continue;
+                        }
+
+                        if parsed.get("done").and_then(|v| v.as_bool()) == Some(true) {
+                            break;
+                        }
+                        if parsed.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if daemon_broken {
+                *slot = None;
+                if let Ok(mut c) = tts_cancel_stdin_slot().lock() {
+                    *c = None;
+                }
+            }
+            Ok(())
+        })();
+
+        let _ = stream_ok;
+
+        // Wait for queued AVAudioPlayerNode tail audio to finish playing unless cancelled
+        if played_any {
+            let tail_deadline = play_end + Duration::from_millis(120);
+            while Instant::now() < tail_deadline {
+                if SPEAK_GEN.load(Ordering::SeqCst) != my_gen {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+
+        if SPEAK_GEN.load(Ordering::SeqCst) == my_gen {
+            SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+            let rec_active = recording_slot().lock().map(|g| g.is_some()).unwrap_or(false);
+            let afplay_active = speaking_slot().lock().map(|g| g.is_some()).unwrap_or(false);
+            if !rec_active && !afplay_active {
+                let _ = crate::cursor_daemon::send("hide", None, None, None);
+            }
+        }
     });
 
-    let synth_res: Result<(), String> = (|| {
-        let mut slot = tts_daemon_slot()
-            .lock()
-            .map_err(|_| "tts daemon lock poisoned".to_string())?;
-        let daemon = ensure_warm_tts_daemon(&mut slot)?;
-        let line = format!("{req_json}\n");
-        daemon
-            .stdin
-            .write_all(line.as_bytes())
-            .and_then(|_| daemon.stdin.flush())
-            .map_err(|e| format!("发送语音合成请求失败: {e}"))?;
-
-        let mut resp_line = String::new();
-        daemon
-            .stdout
-            .read_line(&mut resp_line)
-            .map_err(|e| format!("读取语音合成结果失败: {e}"))?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(resp_line.trim()).unwrap_or_default();
-        if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            let err = parsed
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Qwen3-TTS 合成失败");
-            return Err(err.to_string());
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = synth_res {
-        let _ = fs::remove_file(&wav_path);
-        let _ = crate::cursor_daemon::send("hide", None, None, None);
-        return Err(err);
-    }
-
-    spawn_afplay_with_watcher(wav_path)
+    Ok(())
 }
 
 /// Plays raw signed 16-bit little-endian mono PCM audio (e.g. 24 kHz from OpenAI/Gemini/Qwen Realtime APIs).

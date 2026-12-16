@@ -4,7 +4,7 @@ import type { PttHotkeyConfig } from "../native";
 export type ProtocolKind = "openai" | "anthropic" | "gemini";
 export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-realtime";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
-export type AgentMode = "control" | "guide" | "realtime";
+export type AgentMode = "control" | "realtime";
 export type RealtimeVisionMode = "stream" | "ui_tree";
 
 export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
@@ -295,12 +295,7 @@ export async function loadSettings(): Promise<void> {
             ? parsed.activeProviderId
             : defaults.activeProviderId,
         providers: mergedProviders,
-        mode:
-          parsed.mode === "guide"
-            ? "guide"
-            : parsed.mode === "realtime"
-              ? "realtime"
-              : "control",
+        mode: parsed.mode === "realtime" ? "realtime" : "control",
         realtimeVisionMode:
           parsed.realtimeVisionMode === "ui_tree" ? "ui_tree" : "stream",
         pttEnabled:

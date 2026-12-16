@@ -165,16 +165,15 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "annotate_screen",
     description:
-      "Draw a visual highlight box or ring on the user's screen (non-blocking, click-through) to point out UI elements or guide the user.",
+      "Fly Halo's virtual cursor over and draw a smooth animated hand-drawn circle around a UI element on screen (non-blocking, click-through) to visually guide or show the user where something is without clicking it.",
     parameters: {
       type: "object",
       properties: {
-        x: { type: "number", description: "Logical or screenshot X coordinate" },
-        y: { type: "number", description: "Logical or screenshot Y coordinate" },
-        width: { type: "number", description: "Highlight width (optional)" },
-        height: { type: "number", description: "Highlight height (optional)" },
-        label: { type: "string", description: "Short caption shown next to highlight" },
-        kind: { type: "string", enum: ["box", "ring"] },
+        x: { type: "number", description: "Center X coordinate (logical or screenshot pixel)" },
+        y: { type: "number", description: "Center Y coordinate (logical or screenshot pixel)" },
+        width: { type: "number", description: "Target element width (optional, default ~76)" },
+        height: { type: "number", description: "Target element height (optional, default ~42)" },
+        label: { type: "string", description: "Short caption shown beside the hand-drawn circle" },
       },
       required: ["x", "y", "label"],
     },
@@ -192,16 +191,13 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
 ];
 
-const GUIDE_TOOL_NAMES = new Set(["capture_screen", "get_ui_tree", "annotate_screen", "wait"]);
-
 export function getToolsForMode(mode: AgentMode, visionEnabled: boolean): ToolSpec[] {
   if (mode === "realtime") {
-    // Realtime mode: ZERO screenshots (Skydive-fast direct native UI/system actions only)
+    // Realtime mode: ZERO explicit capture_screen tool (uses live 1 FPS frame stream or zero-pixel AX UI tree)
     return ALL_TOOLS.filter((t) => t.name !== "capture_screen" && t.name !== "wait");
   }
-  const base = mode === "guide" ? ALL_TOOLS.filter((t) => GUIDE_TOOL_NAMES.has(t.name)) : ALL_TOOLS;
   if (!visionEnabled) {
-    return base.filter((t) => t.name !== "capture_screen");
+    return ALL_TOOLS.filter((t) => t.name !== "capture_screen");
   }
-  return base;
+  return ALL_TOOLS;
 }

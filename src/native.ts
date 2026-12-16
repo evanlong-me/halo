@@ -210,9 +210,11 @@ export const Native = {
     label?: string;
   }) => callBridge<MouseActionResult>("mouse_action", args),
   virtualCursor: (args: {
-    cmd: "move" | "click" | "status" | "hide" | "point" | "mode";
+    cmd: "move" | "click" | "status" | "hide" | "point" | "circle" | "mode";
     x?: number;
     y?: number;
+    width?: number;
+    height?: number;
     label?: string;
     mode?: "pointer" | "waveform" | "spinner" | "live";
     level?: number;

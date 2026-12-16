@@ -120,11 +120,9 @@ export async function loadAgents(): Promise<void> {
               id: item.id,
               title: typeof item.title === "string" ? item.title : "未命名 Agent",
               mode: (
-                item.mode === "guide"
-                  ? "guide"
-                  : item.mode === "realtime"
-                    ? "realtime"
-                    : "control"
+                item.mode === "realtime"
+                  ? "realtime"
+                  : "control"
               ) as AgentMode,
               createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
               updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),

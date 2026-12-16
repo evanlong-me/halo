@@ -114,6 +114,7 @@ pkill -x halo-ptt 2>/dev/null || true
 pkill -x halo-audio-out 2>/dev/null || true
 pkill -x halo-mic 2>/dev/null || true
 pkill -x halo-sfx 2>/dev/null || true
+pkill -f halo_qwen_tts.py 2>/dev/null || true
 sleep 0.3
 
 if [[ "$RESET_PERMS" -eq 1 ]]; then

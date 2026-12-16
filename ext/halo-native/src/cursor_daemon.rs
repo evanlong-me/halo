@@ -21,9 +21,11 @@ const HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-curso
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualCursorPayload {
-    pub cmd: String, // "move" | "click" | "status" | "hide" | "point" | "mode"
+    pub cmd: String, // "move" | "click" | "status" | "hide" | "point" | "circle" | "mode"
     pub x: Option<f64>,
     pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
     pub label: Option<String>,
     pub mode: Option<String>, // "pointer" | "waveform" | "spinner" | "live"
     pub level: Option<f64>,
@@ -39,6 +41,10 @@ struct WireCommand<'a> {
     x: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,9 +123,25 @@ pub fn send_ex(
     follow: Option<bool>,
     hold_seconds: Option<f64>,
 ) -> Result<(), String> {
+    send_full(cmd, x, y, None, None, label, mode, level, follow, hold_seconds)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn send_full(
+    cmd: &str,
+    x: Option<f64>,
+    y: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+    label: Option<&str>,
+    mode: Option<&str>,
+    level: Option<f64>,
+    follow: Option<bool>,
+    hold_seconds: Option<f64>,
+) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (cmd, x, y, label, mode, level, follow, hold_seconds);
+        let _ = (cmd, x, y, width, height, label, mode, level, follow, hold_seconds);
         return Ok(());
     }
 
@@ -167,6 +189,8 @@ pub fn send_ex(
             cmd,
             x: if send_coords { x.or(Some(state.last_x)) } else { None },
             y: if send_coords { y.or(Some(state.last_y)) } else { None },
+            width,
+            height,
             label,
             mode,
             level,
@@ -205,13 +229,15 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
 }
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
-    if p.cmd == "point" {
+    if p.cmd == "point" || p.cmd == "circle" {
         let _ = crate::sfx_daemon::play("point");
     }
-    send_ex(
+    send_full(
         &p.cmd,
         p.x,
         p.y,
+        p.width,
+        p.height,
         p.label.as_deref(),
         p.mode.as_deref(),
         p.level,

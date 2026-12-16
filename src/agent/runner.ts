@@ -60,20 +60,8 @@ export {
 };
 export type AgentStatus = "idle" | "running" | "paused" | "error";
 
-export interface ScreenAnnotation {
-  id: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  label: string;
-  kind: "box" | "ring";
-  transient?: boolean;
-}
-
 export const agentStatus = signal<AgentStatus>("idle");
 export const agentStatusText = signal<string>("就绪");
-export const annotations = signal<ScreenAnnotation[]>([]);
 
 /** Reactive trajectory items of the currently open Agent session. */
 export function timeline(): TimelineItem[] {
@@ -119,11 +107,20 @@ function setCursorStatus(
   }).catch(() => undefined);
 }
 
-function pointVirtualCursorAt(x: number, y: number, label: string, holdSeconds = 3.2): void {
+function circleVirtualCursorAt(
+  x: number,
+  y: number,
+  label: string,
+  width?: number,
+  height?: number,
+  holdSeconds = 4.4,
+): void {
   void Native.virtualCursor({
-    cmd: "point",
+    cmd: "circle",
     x,
     y,
+    width,
+    height,
     label,
     holdSeconds,
   }).catch(() => undefined);
@@ -164,7 +161,7 @@ function triggerCursorPointFromTag(
     parsed.screenNumber,
     explicitScreen,
   );
-  pointVirtualCursorAt(globalPt.x, globalPt.y, parsed.label || "这里", 3.4);
+  circleVirtualCursorAt(globalPt.x, globalPt.y, parsed.label || "这里", 76, 44, 4.4);
   return true;
 }
 
@@ -281,13 +278,11 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
     ].join("\n\n");
   }
 
-  const modeDesc =
-    mode === "guide"
-      ? [
-          "You are in GUIDE MODE. Observe the Mac screen and guide the user clearly without taking over the mouse or keyboard.",
-          "You can either call `annotate_screen` OR (for ultra-fast single-turn pointing!) append `[POINT:x,y:label]` (or `[POINT:x,y:label:screen2]` for secondary monitors) at the very end of your reply using the screenshot's pixel coordinates (top-left origin). Halo's virtual cursor will fly along a smooth arc and point right beside that element.",
-        ].join("\n")
-      : "You are in CONTROL MODE. You operate macOS through Halo's independent virtual cursor (non-intrusive Accessibility click + synthetic fallback), keyboard, AppleScript, and zsh shell.";
+  const modeDesc = [
+    "You operate macOS seamlessly in UNIFIED CONTROL + VISUAL GUIDE mode:",
+    "- When the user asks you to PERFORM an action (open, click, type, organize, automate), execute it directly using Halo's virtual cursor, keyboard, AppleScript, or zsh shell.",
+    "- When the user asks WHERE something is, HOW to do something, or asks you to SHOW/TEACH them, do NOT click it for them — instead call `annotate_screen(x, y, width, height, label)` OR append `[POINT:x,y:label]` (or `[POINT:x,y:label:screen2]` for secondary monitors) at the very end of your response so Halo's cursor flies over and draws an animated hand-drawn circle around the element.",
+  ].join("\n");
 
   const obsHint = visionEnabled
     ? "Use `capture_screen` when you need a fresh visual observation; screenshots exclude Halo's own windows and include all connected monitors (cursor screen is screen 1). Coordinates are automatically scaled from image pixels to macOS logical points."
@@ -363,7 +358,7 @@ async function executeTool(
     };
   }
 
-  if (mode !== "guide" && s.mouseTakeoverGuard && name.startsWith("mouse_")) {
+  if (s.mouseTakeoverGuard && name.startsWith("mouse_")) {
     const takeover = await Native.checkHumanTakeover(65);
     if (takeover.moved) {
       throw new Error("__HUMAN_TAKEOVER__");
@@ -669,36 +664,23 @@ async function executeTool(
     case "annotate_screen": {
       const rawX = Number(args.x ?? 100);
       const rawY = Number(args.y ?? 100);
-      const rawW = Number(args.width ?? 140);
-      const rawH = Number(args.height ?? 48);
+      const rawW = Number(args.width ?? 88);
+      const rawH = Number(args.height ?? 44);
       const scaled = scaleToLogical(rawX, rawY, rawW, rawH);
-      const label = String(args.label ?? "");
-      const kind = args.kind === "ring" ? "ring" : "box";
-      const boxW = Math.max(32, scaled.w);
-      const boxH = Math.max(32, scaled.h);
-      annotations.update((list) => [
-        ...list.filter((a) => !a.transient).slice(-5),
-        {
-          id: nextId("ann"),
-          x: scaled.x,
-          y: scaled.y,
-          width: boxW,
-          height: boxH,
-          label,
-          kind,
-        },
-      ]);
-      // Fly Halo's 120Hz virtual cursor along a Bezier arc directly to the annotated element
-      pointVirtualCursorAt(scaled.x + boxW * 0.5, scaled.y + boxH * 0.5, label || "这里", 4.0);
+      const label = String(args.label ?? "这里").trim() || "这里";
+      const boxW = Math.max(40, scaled.w);
+      const boxH = Math.max(28, scaled.h);
+      // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle
+      circleVirtualCursorAt(scaled.x, scaled.y, label, boxW, boxH, 4.6);
       return {
         ok: true,
-        summary: `屏幕标注 "${label}"`,
-        content: JSON.stringify({ ok: true, x: scaled.x, y: scaled.y }),
+        summary: `画圈引导 "${label}"`,
+        content: JSON.stringify({ ok: true, x: scaled.x, y: scaled.y, width: boxW, height: boxH }),
         recordedStep: {
           kind: "preview",
-          label: `标注 "${label}"`,
+          label: `画圈 "${label}"`,
           tool: "annotate_screen",
-          args: { label, kind },
+          args: { label, width: boxW, height: boxH },
           logicalX: scaled.x,
           logicalY: scaled.y,
         },
@@ -950,8 +932,8 @@ async function runLoop(sessionId: string): Promise<void> {
         }
       }
 
-      const parsedPoint = s.mode === "guide" ? parsePointTag(response.text) : null;
-      const displayText = parsedPoint ? parsedPoint.spokenText : response.text.trim();
+      const parsedPoint = parsePointTag(response.text);
+      const displayText = parsedPoint.spokenText;
 
       if (displayText) {
         appendTimeline(sessionId, {
@@ -972,7 +954,7 @@ async function runLoop(sessionId: string): Promise<void> {
         compactedCount,
       });
 
-      if (parsedPoint && parsedPoint.x !== null && parsedPoint.y !== null) {
+      if (parsedPoint.x !== null && parsedPoint.y !== null) {
         pointedToTarget = triggerCursorPointFromTag(parsedPoint);
       }
 
@@ -996,6 +978,9 @@ async function runLoop(sessionId: string): Promise<void> {
         agentStatusText.set(`执行 ${tc.name}…`);
         try {
           const result = await executeTool(tc.name, tc.arguments, s.mode);
+          if (tc.name === "annotate_screen" && result.ok) {
+            pointedToTarget = true;
+          }
           appendTimeline(sessionId, {
             kind: "tool",
             title: result.summary,
@@ -1266,7 +1251,6 @@ export async function startTask(
   }
 
   playSfx("send");
-  annotations.set([]);
   await Native.resetCursorTracking().catch(() => undefined);
 
   appendTimeline(sessionId, {
@@ -1384,7 +1368,6 @@ export function stopTask(): void {
   void stopLiveRealtimeSession();
   stopVoiceAll();
   hideVirtualCursor();
-  annotations.set([]);
   agentStatus.set("idle");
   agentStatusText.set("已停止");
   if (wasRunning) {
@@ -1400,7 +1383,6 @@ export function openAgent(id: string): void {
   const found = selectAgent(id);
   if (found) {
     liveMessages = [...found.messages];
-    annotations.set([]);
     if (agentStatus() !== "running") {
       agentStatus.set("idle");
       agentStatusText.set("就绪");
@@ -1415,7 +1397,6 @@ export function backToAgentsHome(): void {
   void closeRealtimeSession();
   closeActiveAgent();
   liveMessages = [];
-  annotations.set([]);
   agentStatus.set("idle");
   agentStatusText.set("就绪");
 }
@@ -1428,7 +1409,6 @@ export function removeAgent(id: string): void {
   deleteAgent(id);
   if (wasActive) {
     liveMessages = [];
-    annotations.set([]);
     agentStatus.set("idle");
     agentStatusText.set("就绪");
   }

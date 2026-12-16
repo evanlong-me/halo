@@ -14,17 +14,15 @@ import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
-test("renders main Halo HUD exclusively and toggles control/guide mode", async () => {
+test("renders main Halo HUD exclusively and toggles control/realtime mode", async () => {
   const app = await open("./App.tsx");
   expect(app.texts()).toContain("Halo");
-  expect(app.texts()).toContain("接管");
+  expect(app.texts()).toContain("操控");
+  expect(app.texts()).not.toContain("引导");
   expect(app.texts()).not.toContain("macOS 权限中心");
   expect(app.texts()).not.toContain("模型与 BYOK 设置");
 
-  await app.press("接管");
-  expect(app.texts()).toContain("引导");
-
-  await app.press("引导");
+  await app.press("操控");
   expect(app.texts()).toContain("实时");
   expect(app.texts()).toContain("实时通话");
   expect(app.texts()).toContain("画面流 1 FPS");
@@ -33,6 +31,9 @@ test("renders main Halo HUD exclusively and toggles control/guide mode", async (
   expect(app.texts()).toContain("零像素 UI 树");
   await app.press("零像素 UI 树");
   expect(app.texts()).toContain("画面流 1 FPS");
+
+  await app.press("实时");
+  expect(app.texts()).toContain("操控");
 });
 
 test("opens BYOK settings exclusively and switches overseas/domestic providers", async () => {
@@ -160,9 +161,14 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
   expect(isContextOverflowError(new Error("Network timeout"))).toBe(false);
 });
 
-test("realtime mode excludes screenshots and replay playbook formats recorded steps", () => {
+test("control mode includes hand-drawn circle tool and realtime mode excludes screenshots", () => {
+  const controlTools = getToolsForMode("control", true);
+  expect(controlTools.some((t) => t.name === "annotate_screen")).toBe(true);
+  expect(controlTools.some((t) => t.name === "mouse_click")).toBe(true);
+
   const rtTools = getToolsForMode("realtime", true);
   expect(rtTools.some((t) => t.name === "capture_screen")).toBe(false);
+  expect(rtTools.some((t) => t.name === "annotate_screen")).toBe(true);
   expect(rtTools.some((t) => t.name === "mouse_click")).toBe(true);
   expect(rtTools.some((t) => t.name === "get_ui_tree")).toBe(true);
 
