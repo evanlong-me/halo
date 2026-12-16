@@ -19,6 +19,7 @@ import {
   startPttKeyCapture,
   syncPttConfig,
 } from "../agent/ptt";
+import { playSfx, syncSfxEnabled } from "../agent/sfx";
 import {
   cancelVoiceDownload,
   deleteVoiceModel,
@@ -42,6 +43,7 @@ import {
   setPttEnabled,
   setPttHotkey,
   setRealtimeVisionMode,
+  setSoundEffectsEnabled,
   settings,
   updateActiveCredentials,
   type ProviderPreset,
@@ -70,14 +72,17 @@ export function SettingsView(props: SettingsViewProps) {
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds);
     testResult.set(null);
+    playSfx("confirm");
   };
 
   const runTest = async () => {
     testing.set(true);
     testResult.set(null);
+    playSfx("send");
     try {
       const { preset, creds } = active();
       const res = await testConnection(preset, creds);
+      playSfx(res.ok ? "done" : "error");
       testResult.set({
         ok: res.ok,
         text: res.ok ? `连接成功 (${res.latencyMs}ms)` : res.message,
@@ -142,7 +147,10 @@ export function SettingsView(props: SettingsViewProps) {
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Button
-            onPress={props.onBack}
+            onPress={() => {
+              playSfx("back");
+              props.onBack();
+            }}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -428,7 +436,10 @@ export function SettingsView(props: SettingsViewProps) {
                 </Text>
                 <View style={{ flexDirection: "row", gap: 4 }}>
                   <Button
-                    onPress={() => setRealtimeVisionMode("stream")}
+                    onPress={() => {
+                      setRealtimeVisionMode("stream");
+                      playSfx("confirm");
+                    }}
                     style={{
                       paddingHorizontal: 8,
                       paddingVertical: 3,
@@ -456,7 +467,10 @@ export function SettingsView(props: SettingsViewProps) {
                     </Text>
                   </Button>
                   <Button
-                    onPress={() => setRealtimeVisionMode("ui_tree")}
+                    onPress={() => {
+                      setRealtimeVisionMode("ui_tree");
+                      playSfx("confirm");
+                    }}
                     style={{
                       paddingHorizontal: 8,
                       paddingVertical: 3,
@@ -1041,6 +1055,7 @@ export function SettingsView(props: SettingsViewProps) {
                 onPress={() => {
                   const next = !settings().pttEnabled;
                   setPttEnabled(next);
+                  playSfx("confirm");
                   if (next) void syncPttConfig();
                 }}
                 style={{
@@ -1093,6 +1108,7 @@ export function SettingsView(props: SettingsViewProps) {
                     <Button
                       onPress={() => {
                         setPttHotkey(p());
+                        playSfx("confirm");
                         void syncPttConfig(p());
                       }}
                       style={{
@@ -1173,18 +1189,72 @@ export function SettingsView(props: SettingsViewProps) {
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <SvgIcon src={volumeIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
+                交互与操作音效
+              </Text>
+            </View>
+            <Button
+              onPress={() => {
+                const next = !settings().soundEffectsEnabled;
+                setSoundEffectsEnabled(next);
+                syncSfxEnabled(next);
+                if (next) playSfx("confirm");
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+                backgroundColor: "transparent",
+                ...TRANSITION_FAST,
+              }}
+              hoverStyle={{ backgroundColor: theme().bgRowHover }}
+            >
+              <StatusDot
+                color={settings().soundEffectsEnabled ? theme().emerald : theme().textMuted}
+                size={5}
+              />
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 11.5,
+                  color: settings().soundEffectsEnabled ? theme().textPrimary : theme().textMuted,
+                }}
+              >
+                {settings().soundEffectsEnabled ? "已开启" : "已关闭"}
+              </Text>
+            </Button>
+          </View>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 16,
+              paddingVertical: 9,
+              borderBottomWidth: 1,
+              borderColor: theme().dividerSoft,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
               <SvgIcon src={shieldIcon} size={12} color={theme().textMuted} />
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                 鼠标接管保护
               </Text>
             </View>
             <Button
-              onPress={() =>
+              onPress={() => {
                 void saveSettings({
                   ...settings(),
                   mouseTakeoverGuard: !settings().mouseTakeoverGuard,
-                })
-              }
+                });
+                playSfx("confirm");
+              }}
               style={{
                 flexDirection: "row",
                 alignItems: "center",

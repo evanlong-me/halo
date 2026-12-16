@@ -205,6 +205,9 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
 }
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
+    if p.cmd == "point" {
+        let _ = crate::sfx_daemon::play("point");
+    }
     send_ex(
         &p.cmd,
         p.x,

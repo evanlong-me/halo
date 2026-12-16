@@ -214,6 +214,7 @@ export interface HaloSettings {
   maxSteps: number;
   mouseTakeoverGuard: boolean;
   voiceAutoSpeak: boolean;
+  soundEffectsEnabled: boolean;
   ttsVoice: string;
 }
 
@@ -252,6 +253,7 @@ function buildDefaultSettings(): HaloSettings {
     maxSteps: 20,
     mouseTakeoverGuard: true,
     voiceAutoSpeak: true,
+    soundEffectsEnabled: true,
     ttsVoice: "Vivian",
   };
 }
@@ -331,6 +333,10 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.voiceAutoSpeak === "boolean"
             ? parsed.voiceAutoSpeak
             : defaults.voiceAutoSpeak,
+        soundEffectsEnabled:
+          typeof parsed.soundEffectsEnabled === "boolean"
+            ? parsed.soundEffectsEnabled
+            : defaults.soundEffectsEnabled,
         ttsVoice:
           typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
             ? parsed.ttsVoice.trim()
@@ -403,4 +409,9 @@ export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {
 export function setPttEnabled(pttEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, pttEnabled });
+}
+
+export function setSoundEffectsEnabled(soundEffectsEnabled: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, soundEffectsEnabled });
 }

@@ -153,6 +153,20 @@ export interface PttPollResult {
   events: PttEvent[];
 }
 
+export type SfxName =
+  | "send"
+  | "back"
+  | "confirm"
+  | "click"
+  | "point"
+  | "ptt_start"
+  | "ptt_stop"
+  | "call_start"
+  | "call_end"
+  | "done"
+  | "stop"
+  | "error";
+
 async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const raw = await MacBridge.call(action, JSON.stringify(payload));
   return JSON.parse(raw) as T;
@@ -232,6 +246,8 @@ export const Native = {
   pttPoll: () => callBridge<PttPollResult>("ptt_poll"),
   pttCaptureStart: () => callBridge<{ ok: boolean }>("ptt_capture_start"),
   pttCaptureCancel: () => callBridge<{ ok: boolean }>("ptt_capture_cancel"),
+  sfxPlay: (sound: SfxName) => callBridge<{ ok: boolean }>("sfx_play", { sound }),
+  sfxSetEnabled: (enabled: boolean) => callBridge<{ ok: boolean }>("sfx_set_enabled", { enabled }),
   checkHumanTakeover: (thresholdPx = 65) =>
     callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),
   resetCursorTracking: () => callBridge<{ ok: boolean }>("reset_cursor_tracking"),

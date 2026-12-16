@@ -6,6 +6,7 @@ import folderIcon from "../../assets/icons/folder.svg";
 import refreshIcon from "../../assets/icons/refresh.svg";
 import terminalIcon from "../../assets/icons/terminal.svg";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../native";
+import { playSfx } from "../agent/sfx";
 import { HairlineProgress, SectionTitle, StatusDot, SvgIcon } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
@@ -45,6 +46,7 @@ export function PermissionsView(props: PermissionsViewProps) {
     if (!pending) {
       autoGuide.set(false);
       lastGuidedId.set(null);
+      playSfx("done");
       feedback.set({ ok: true, text: `全部核心权限已就绪（${core.length}/${core.length}）` });
       return;
     }
@@ -116,6 +118,7 @@ export function PermissionsView(props: PermissionsViewProps) {
 
   const requestOne = async (item: PermissionItem) => {
     busy.set(true);
+    playSfx("confirm");
     const alreadyPrompted = Boolean(promptedIds()[item.id]);
     try {
       if (item.status === "granted") {
@@ -147,6 +150,7 @@ export function PermissionsView(props: PermissionsViewProps) {
     if (!path) return;
     try {
       await Native.clipboardWrite(path);
+      playSfx("confirm");
       feedback.set({ ok: true, text: "已复制路径（Cmd+Shift+G 可粘贴）" });
     } catch (err) {
       feedback.set({
@@ -159,6 +163,7 @@ export function PermissionsView(props: PermissionsViewProps) {
   const revealInFinder = async () => {
     try {
       await Native.revealAppInFinder();
+      playSfx("confirm");
       feedback.set({ ok: true, text: "已在 Finder 中定位 Halo（可直接拖入权限列表）" });
     } catch (err) {
       feedback.set({
@@ -190,7 +195,10 @@ export function PermissionsView(props: PermissionsViewProps) {
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Button
-            onPress={props.onBack}
+            onPress={() => {
+              playSfx("back");
+              props.onBack();
+            }}
             style={{
               flexDirection: "row",
               alignItems: "center",

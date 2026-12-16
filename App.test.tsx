@@ -48,6 +48,7 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   expect(app.texts()).toContain("录制自定义按键");
   expect(app.texts()).toContain("无感画面流 (1 FPS)");
   expect(app.texts()).toContain("严格零像素 UI 树");
+  expect(app.texts()).toContain("交互与操作音效");
   expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");

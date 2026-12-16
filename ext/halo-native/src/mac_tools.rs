@@ -554,6 +554,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = crate::sfx_daemon::play("click");
                 if !ffi::ax_press_at(lx, ly) {
                     ffi::mouse_click(lx, ly, false, 1);
                 }
@@ -564,8 +565,10 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = crate::sfx_daemon::play("click");
                 std::thread::sleep(Duration::from_millis(85));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = crate::sfx_daemon::play("click");
                 ffi::mouse_click(lx, ly, false, 2);
                 std::thread::sleep(Duration::from_millis(120));
             }
@@ -574,6 +577,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = crate::sfx_daemon::play("click");
                 ffi::mouse_click(lx, ly, false, 3);
                 std::thread::sleep(Duration::from_millis(120));
             }
@@ -582,6 +586,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(240));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = crate::sfx_daemon::play("click");
                 ffi::mouse_click(lx, ly, true, 1);
                 std::thread::sleep(Duration::from_millis(120));
             }
@@ -593,6 +598,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(220));
                 let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = crate::sfx_daemon::play("click");
                 let _ = cursor_daemon::send("move", Some(lx2), Some(ly2), Some(lbl));
                 ffi::mouse_drag(lx, ly, lx2, ly2);
                 std::thread::sleep(Duration::from_millis(120));

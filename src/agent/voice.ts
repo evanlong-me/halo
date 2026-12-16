@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { settings } from "../llm/providers";
 import { Native, type VoiceStatusResult } from "../native";
+import { playSfx } from "./sfx";
 
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   asr: {
@@ -146,6 +147,7 @@ export async function toggleVoiceInput(
     try {
       await Native.voiceRecordStart();
       voiceRecording.set(true);
+      playSfx("ptt_start");
     } catch (err) {
       voiceRecording.set(false);
       voiceNotice.set({
@@ -158,6 +160,7 @@ export async function toggleVoiceInput(
 
   voiceRecording.set(false);
   voiceTranscribing.set(true);
+  playSfx("ptt_stop");
   try {
     const res = await Native.voiceRecordStop();
     const text = (res.text ?? "").trim();

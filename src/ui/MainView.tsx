@@ -38,6 +38,7 @@ import {
 } from "../agent/runner";
 import { pttActive, pttPressed } from "../agent/ptt";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
+import { playSfx } from "../agent/sfx";
 import {
   isAsrReady,
   isTtsReady,
@@ -144,11 +145,13 @@ export function MainView(props: MainViewProps) {
       void stopRealtimeLiveCall();
     }
     setAgentMode(next);
+    playSfx("confirm");
   };
 
   const toggleRealtimeVisionChannel = () => {
     const cur = settings().realtimeVisionMode;
     setRealtimeVisionMode(cur === "stream" ? "ui_tree" : "stream");
+    playSfx("confirm");
   };
 
   const toggleToolGroup = (groupId: string) => {
@@ -226,6 +229,7 @@ export function MainView(props: MainViewProps) {
         <If when={currentSession() !== null}>
           <Button
             onPress={() => {
+              playSfx("back");
               showPlaybook.set(false);
               backToAgentsHome();
             }}
@@ -490,7 +494,10 @@ export function MainView(props: MainViewProps) {
 
             <If when={realtimeLiveActive()}>
               <Button
-                onPress={() => toggleRealtimeMute()}
+                onPress={() => {
+                  toggleRealtimeMute();
+                  playSfx("confirm");
+                }}
                 style={{
                   paddingHorizontal: 7,
                   paddingVertical: 3,
@@ -544,6 +551,7 @@ export function MainView(props: MainViewProps) {
                       >
                         <Button
                           onPress={() => {
+                            playSfx("confirm");
                             showPlaybook.set(false);
                             openAgent(a().id);
                           }}
@@ -625,7 +633,10 @@ export function MainView(props: MainViewProps) {
                         </If>
 
                         <Button
-                          onPress={() => removeAgent(a().id)}
+                          onPress={() => {
+                            playSfx("back");
+                            removeAgent(a().id);
+                          }}
                           style={{
                             paddingHorizontal: 7,
                             paddingVertical: 7,

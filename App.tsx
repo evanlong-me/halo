@@ -20,6 +20,7 @@ import {
 } from "./src/agent/runner";
 import { initGlobalPtt, syncPttConfig } from "./src/agent/ptt";
 import { activeAgent, loadAgents } from "./src/agent/sessions";
+import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
 import { refreshVoiceStatus, stopVoiceAll, voiceRecording } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
 import { getActiveProvider, loadSettings, settings } from "./src/llm/providers";
@@ -54,6 +55,7 @@ function HaloApp() {
   void loadSettings().then(() => {
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds);
+    syncSfxEnabled(settings().soundEffectsEnabled);
     void syncPttConfig(settings().pttHotkey);
   });
   void loadAgents();
@@ -157,14 +159,17 @@ function HaloApp() {
     "escape",
     () => {
       if (voiceRecording()) {
+        playSfx("stop");
         stopVoiceAll();
       } else if (realtimeLiveActive()) {
         void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {
         stopTask();
       } else if (activeTab() !== "main") {
+        playSfx("back");
         activeTab.set("main");
       } else if (activeAgent() !== null) {
+        playSfx("back");
         backToAgentsHome();
       } else {
         stopVoiceAll();

@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { setPttHotkey, settings } from "../llm/providers";
 import { interruptRealtimeSpeech, realtimeLiveActive } from "../llm/realtime";
 import { Native, type PttHotkeyConfig } from "../native";
+import { playSfx } from "./sfx";
 import { isAsrReady, refreshVoiceStatus, stopVoiceAll, voiceNotice, voiceRecording, voiceTranscribing } from "./voice";
 
 /**
@@ -107,6 +108,7 @@ async function handlePttPressed(): Promise<void> {
     }
     recordingStartedForSeq = seq;
     voiceRecording.set(true);
+    playSfx("ptt_start");
   } catch (err) {
     if (pressSeq === seq) {
       pttPressed.set(false);
@@ -143,6 +145,7 @@ async function handlePttReleased(durationMs?: number): Promise<void> {
   }
 
   voiceTranscribing.set(true);
+  playSfx("ptt_stop");
   try {
     const res = await Native.voiceRecordStop();
     const text = (res.text ?? "").trim();
@@ -199,9 +202,11 @@ export function initGlobalPtt(opts: {
         } else if (ev.event === "captured" && ev.spec) {
           pttCapturing.set(false);
           setPttHotkey(ev.spec);
+          playSfx("confirm");
           handlers?.onCaptured?.(ev.spec);
         } else if (ev.event === "capture_cancelled") {
           pttCapturing.set(false);
+          playSfx("back");
         }
       }
     })();

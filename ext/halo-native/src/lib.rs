@@ -5,6 +5,7 @@ mod ffi;
 mod mac_tools;
 mod permissions;
 mod ptt_daemon;
+mod sfx_daemon;
 mod voice;
 
 use nsh_core::prelude::*;
@@ -49,6 +50,18 @@ struct PttStartArgs {
 #[serde(rename_all = "camelCase")]
 struct StreamMicArgs {
     sample_rate: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SfxPlayArgs {
+    sound: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SfxToggleArgs {
+    enabled: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -308,6 +321,18 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             ptt_daemon::cancel_capture()?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "sfx_play" => {
+            let args: SfxPlayArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            sfx_daemon::play(&args.sound)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "sfx_set_enabled" => {
+            let args: SfxToggleArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            sfx_daemon::set_enabled(args.enabled);
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "clipboard_read" => {
             let text = mac_tools::clipboard_read()?;
             to_json(&serde_json::json!({ "text": text }))
@@ -453,5 +478,13 @@ mod tests {
         assert!(s_poll.contains("chunks"));
         let s_stop = dispatch("voice_stream_stop", "{}").unwrap();
         assert!(s_stop.contains("true"));
+        let sfx_off = dispatch("sfx_set_enabled", r#"{"enabled":false}"#).unwrap();
+        assert!(sfx_off.contains("true"));
+        assert!(!sfx_daemon::is_enabled());
+        let sfx_on = dispatch("sfx_set_enabled", r#"{"enabled":true}"#).unwrap();
+        assert!(sfx_on.contains("true"));
+        assert!(sfx_daemon::is_enabled());
+        let sfx_play = dispatch("sfx_play", r#"{"sound":"click"}"#).unwrap();
+        assert!(sfx_play.contains("true"));
     }
 }

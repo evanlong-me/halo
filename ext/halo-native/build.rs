@@ -117,7 +117,26 @@ fn main() {
             .expect("Failed to invoke clang to compile halo-audio-out helper");
         assert!(status.success(), "clang failed compiling helper/halo_audio_out.m");
 
-        // 6. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
+        // 6. Ultra-low-latency synthesized UI & tactile sound effects daemon (AVAudioEngine)
+        println!("cargo:rerun-if-changed=helper/halo_sfx.m");
+        let sfx_bin = out_path.join("halo-sfx");
+        let status = std::process::Command::new("/usr/bin/clang")
+            .args([
+                "-fobjc-arc",
+                "-O2",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "AVFoundation",
+                "helper/halo_sfx.m",
+                "-o",
+            ])
+            .arg(&sfx_bin)
+            .status()
+            .expect("Failed to invoke clang to compile halo-sfx helper");
+        assert!(status.success(), "clang failed compiling helper/halo_sfx.m");
+
+        // 7. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
         let qwen_dir = std::path::Path::new("vendor/qwen-asr");
         let qwen_srcs = [
             "main.c",

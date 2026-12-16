@@ -46,6 +46,7 @@ import {
   type TimelineItem,
 } from "./sessions";
 import { getToolsForMode } from "./tools";
+import { playSfx } from "./sfx";
 import { speakTextIfReady, stopVoiceAll } from "./voice";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
@@ -978,6 +979,7 @@ async function runLoop(sessionId: string): Promise<void> {
       if (response.toolCalls.length === 0) {
         agentStatus.set("idle");
         agentStatusText.set("已完成");
+        playSfx("done");
         if (displayText) {
           handoffToSpeech = await speakTextIfReady(displayText);
         }
@@ -1034,6 +1036,7 @@ async function runLoop(sessionId: string): Promise<void> {
           if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
             agentStatus.set("paused");
             agentStatusText.set("检测到人工移动鼠标，已暂停");
+            playSfx("stop");
             appendTimeline(sessionId, {
               kind: "system",
               title: "已自动暂停：检测到人工移动鼠标",
@@ -1067,6 +1070,7 @@ async function runLoop(sessionId: string): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
     agentStatus.set("error");
     agentStatusText.set("执行出错");
+    playSfx("error");
     appendTimeline(sessionId, {
       kind: "system",
       title: "请求或执行失败",
@@ -1192,8 +1196,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
         },
       },
     });
+    playSfx("call_start");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    playSfx("error");
     appendTimeline(sessionId, {
       kind: "system",
       title: "启动实时语音通话失败",
@@ -1204,7 +1210,11 @@ export async function startRealtimeLiveCall(): Promise<void> {
 }
 
 export async function stopRealtimeLiveCall(): Promise<void> {
+  const wasActive = realtimeLiveActive();
   await stopLiveRealtimeSession();
+  if (wasActive) {
+    playSfx("call_end");
+  }
 }
 
 export async function toggleRealtimeLiveCall(): Promise<void> {
@@ -1246,6 +1256,7 @@ export async function startTask(
   const sessionId = session.id;
 
   if (!creds.apiKey.trim() && preset.id !== "custom") {
+    playSfx("error");
     appendTimeline(sessionId, {
       kind: "system",
       title: `请先在设置中配置 ${preset.shortName} 的 API Key`,
@@ -1254,6 +1265,7 @@ export async function startTask(
     return;
   }
 
+  playSfx("send");
   annotations.set([]);
   await Native.resetCursorTracking().catch(() => undefined);
 
@@ -1362,6 +1374,7 @@ export async function resumeTask(): Promise<void> {
 }
 
 export function stopTask(): void {
+  const wasRunning = agentStatus() === "running" || realtimeLiveActive();
   if (currentAbort) {
     currentAbort.abort();
     currentAbort = null;
@@ -1374,6 +1387,9 @@ export function stopTask(): void {
   annotations.set([]);
   agentStatus.set("idle");
   agentStatusText.set("已停止");
+  if (wasRunning) {
+    playSfx("stop");
+  }
 }
 
 export function openAgent(id: string): void {
