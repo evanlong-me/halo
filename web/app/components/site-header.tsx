@@ -29,9 +29,9 @@ export function SiteHeader() {
   const onSky = !scrolled;
 
   return (
-    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-4 pt-4 sm:px-8 sm:pt-5">
+    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-3 pt-3 sm:px-8 sm:pt-5">
       <div
-        className={`pointer-events-auto mx-auto flex h-13 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
+        className={`pointer-events-auto mx-auto flex h-12 max-w-[1160px] items-center justify-between gap-1.5 rounded-full px-3 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:h-13 sm:gap-2 sm:px-5 ${
           scrolled
             ? "max-w-[780px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
             : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl"
@@ -103,12 +103,12 @@ export function SiteHeader() {
           </button>
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <LocaleSwitcher tone={onSky ? "sky" : "light"} />
           <button
             type="button"
             onClick={focusWaitlist}
-            className={`inline-flex h-8.5 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-colors duration-150 ${
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold transition-colors duration-150 sm:h-8.5 sm:px-4 sm:text-[13.5px] ${
               onSky
                 ? "bg-white text-[#161b18] hover:bg-white/90"
                 : "bg-[#1b2a23] text-[#fcfbf8] hover:bg-[#263a31]"

@@ -38,7 +38,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
         className="halo-meadow-feather-bento pointer-events-none absolute inset-0"
       />
 
-      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-24 sm:px-8 sm:py-32">
+      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-16 sm:px-8 sm:py-28">
         <div className="max-w-[540px]">
           <h2
             data-halo-anchor="architecture"
@@ -94,7 +94,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <SmartphoneIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Mirrored phones" : "多台投屏手机"}</span>
+                <span>{isEn ? "Desktop phone windows" : "桌面手机窗口"}</span>
               </span>
             </div>
           </article>

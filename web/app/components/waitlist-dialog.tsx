@@ -125,7 +125,7 @@ function WaitlistOtpForm({
               value={digit}
               onChange={(e) => handleDigitChange(idx, e.target.value)}
               onKeyDown={(e) => handleKeyDown(idx, e.key)}
-              className="h-13 w-full rounded-xl border border-ink/[0.12] bg-ink/[0.03] text-center font-mono text-[22px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-[#2563a8]/55 focus:bg-surface"
+              className="h-12 w-full rounded-xl border border-ink/[0.12] bg-ink/[0.03] text-center font-mono text-[20px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-[#236c4e]/60 focus:bg-surface sm:h-13 sm:text-[22px]"
             />
           ))}
         </div>
@@ -139,7 +139,7 @@ function WaitlistOtpForm({
         <button
           type="submit"
           disabled={submitting || code.length !== 6}
-          className="mt-5 h-11 w-full rounded-xl bg-[#111318] text-[15px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] disabled:cursor-not-allowed disabled:opacity-45"
+          className="mt-5 h-11 w-full cursor-pointer rounded-full bg-[#1b2a23] text-[15px] font-semibold text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-45"
         >
           {submitting ? dict.waitlist.verifyingButton : dict.waitlist.verifyButton}
         </button>

@@ -43,7 +43,7 @@ Built by [Evan Long](https://evanlong.me/en).
 ## Everyday Use Cases & Highlights
 
 - **Two Unified Modes (Control & Realtime)**: In **Control** mode, Halo acts across your Mac via pure mouse & keyboard—or automatically draws gentle click-through hand-drawn circles when you ask where/how. In **Realtime** mode, Halo sees your screen seamlessly and talks live like a sharp friend with instant interruption.
-- **Works Across Everything on Screen**: No browser extensions needed—handles online tax filing, multi-page forms, native Mac apps, multiple monitors, and even multiple mirrored or cloud phone windows displayed on your Mac.
+- **Works Across Everything on Screen**: No browser extensions needed—handles online tax filing, multi-page forms, native Mac apps, multiple monitors, and even cloud phone, iPhone Mirroring, or emulator windows open on your Mac.
 - **3-Stage Trajectory & 1-Click Replay**: Saves clean, clutter-free task trajectories (Intent → Ordered Mouse/Keyboard Steps → Spoken Outcome) locally so recurring flows like monthly filings replay in one click.
 - **Customizable Global Hotkey & Offline Multi-Voice Speech**: Default Right Option push-to-talk (customizable to any preset or recorded key), optional offline bilingual speech with multiple voices, subtle tactile sound effects, and only 4 Mac permissions.
 
@@ -68,7 +68,7 @@ ${providerLines}
 ## 核心体验与使用场景
 
 - **操控 · 实时双模式合一**：操控模式下既能纯键鼠替你干活，问「在哪 / 怎么弄」时也会自动飞过去手绘柔和圆圈指路（穿透不挡点击）；实时模式下边无感看屏边自然通话，随时开口或按热键打断。
-- **纯键鼠操作，屏幕看得见都能控**：免装浏览器插件，全面覆盖浏览器在线申报纳税、批量填表、本地文档邮件、多块外接显示器，以及投屏/多开在电脑上的多台手机、iPhone 镜像与云手机窗口。
+- **纯键鼠操作，屏幕看得见都能控**：免装浏览器插件，全面覆盖浏览器在线申报纳税、批量填表、本地文档邮件、多块外接显示器，以及电脑里打开的云手机、iPhone 镜像与模拟器窗口。
 - **三段式任务轨迹，教一次一键复用**：不堆冗长聊天记录，只留存「原需求 → 有序键鼠轨迹 → 语音播报结果」；周期性填表报税下次一键重跑，界面微调也能自动适配。
 - **自定义全局说话热键 & 离线多音色语音**：默认按住右 Option 开口，支持预设或自由录制任意热键；可选本地离线中英双语听写与多音色自然播报、轻柔交互音效与仅 4 项基础权限。
 

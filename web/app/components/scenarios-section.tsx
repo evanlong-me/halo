@@ -81,41 +81,41 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
   },
   {
     id: "phones",
-    tabZh: "多台手机同屏",
-    tabEn: "Multi-phone",
-    cueZh: "电脑屏幕上投屏的多台手机、云手机与模拟器都能操控",
-    cueEn: "Control multiple mirrored or cloud phones right on your Mac",
+    tabZh: "电脑里的手机窗口",
+    tabEn: "Phone windows on Mac",
+    cueZh: "Mac 屏幕上打开的云手机、iPhone 镜像与模拟器窗口，都能直接操作",
+    cueEn: "Operates cloud phones, iPhone Mirroring & emulators open on your Mac",
     cards: [
       {
         id: "multi-phone-ops",
-        titleZh: "多开手机窗口批处理",
-        titleEn: "Multi-phone batch ops",
-        badgeZh: "多窗联动",
-        badgeEn: "Multi-window",
-        promptZh: "“依次在屏幕上的 4 台手机窗口里发布图文、回复评论并点赞。”",
-        promptEn: "“Across all four phone windows on screen, publish posts and reply to comments.”",
-        modeZh: "不挑软件 · 见屏即点",
-        modeEn: "Works on any window",
+        titleZh: "多开云手机 / 模拟器窗口",
+        titleEn: "Desktop cloud phone windows",
+        badgeZh: "桌面多窗",
+        badgeEn: "Mac windows",
+        promptZh: "“在 Mac 屏幕上并排开着的 4 个云手机窗口里，依次发图文、回评论。”",
+        promptEn: "“Across four cloud phone windows open on my Mac, publish posts and reply.”",
+        modeZh: "桌面窗口 · 见屏即点",
+        modeEn: "Any window on Mac",
       },
       {
         id: "phone-mirror",
-        titleZh: "iPhone 镜像 / 云手机代办",
-        titleEn: "Mirrored & cloud phones",
-        badgeZh: "同屏操控",
-        badgeEn: "On-screen",
-        promptZh: "“帮我在投屏手机里把几个 App 的每日签到、领券和消息清一遍。”",
-        promptEn: "“Inside the mirrored phone window, clear daily check-ins and unread messages.”",
-        modeZh: "纯键鼠模拟",
-        modeEn: "Natural touch/click",
+        titleZh: "Mac 里的 iPhone 镜像代办",
+        titleEn: "iPhone Mirroring on Mac",
+        badgeZh: "镜像窗口",
+        badgeEn: "Mirror window",
+        promptZh: "“在电脑的 iPhone 镜像窗口中，把几个 App 的每日签到和未读消息清一遍。”",
+        promptEn: "“Inside the iPhone Mirroring window on my Mac, clear check-ins and unread messages.”",
+        modeZh: "同屏键鼠操作",
+        modeEn: "Direct window click",
       },
       {
         id: "phone-to-mac",
-        titleZh: "手机与电脑跨端填表",
-        titleEn: "Phone-to-Mac sync",
-        badgeZh: "跨端搬运",
-        badgeEn: "Cross-device",
-        promptZh: "“把手机窗口里的客户报价整理好，直接填进电脑上的报价表。”",
-        promptEn: "“Read the quotes from the phone window and enter them into my Mac sheet.”",
+        titleZh: "手机窗口与桌面表格联动",
+        titleEn: "Phone window to Mac sheet",
+        badgeZh: "同屏跨窗",
+        badgeEn: "Same-screen",
+        promptZh: "“把电脑里手机窗口显示的客户报价摘出来，直接填进旁边的表格或后台。”",
+        promptEn: "“Read quotes from a desktop phone window and enter them into my Mac sheet.”",
         modeZh: "跨窗口协同",
         modeEn: "Cross-window",
       },
@@ -314,27 +314,27 @@ export function ScenariosSection() {
     <section
       id="scenarios"
       data-halo-waypoint="scenarios"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-24 sm:px-8 sm:py-32"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-16 sm:px-8 sm:py-28"
     >
-      <div className="max-w-[640px]">
+      <div className="max-w-[660px]">
         <h2
           data-halo-anchor="scenarios"
           data-halo-anchor-align="right-top"
-          data-halo-whisper-zh="报税填表、多台投屏手机，见屏就能操作"
-          data-halo-whisper-en="Tax forms, Mac apps & mirrored phones on screen"
+          data-halo-whisper-zh="报税填表、电脑里的手机窗口，见屏就能操作"
+          data-halo-whisper-en="Tax forms, Mac apps & desktop phone windows"
           className="halo-display-ink inline-block text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
         >
           {isEn ? "Everyday tasks, done in one line" : "日常高频事，一句话办妥"}
         </h2>
-        <p className="mt-3.5 text-[16px] leading-[1.7] text-ink-secondary">
+        <p className="mt-3.5 text-[15.5px] leading-[1.7] text-ink-secondary sm:text-[16px]">
           {isEn
-            ? "Browser tax filing, forms, native Mac apps, and even multiple phones mirrored on your screen."
-            : "报税填表、多台投屏手机、网页软件与多屏办公，屏幕上看得见就能帮做到位。"}
+            ? "Browser tax filing, Mac apps, extra monitors—even cloud phone and iPhone Mirroring windows open on your Mac."
+            : "浏览器报税填表、桌面软件与多块外接屏，连电脑里打开的云手机和镜像窗口都能直接操作。"}
         </p>
       </div>
 
-      {/* Clean borderless underline tabs with simulated-cursor hover-to-click */}
-      <div className="mt-9">
+      {/* Swipeable single-row underline tabs on mobile, full row on desktop */}
+      <div className="halo-no-scrollbar -mx-4 mt-8 overflow-x-auto px-4 sm:mx-0 sm:mt-9 sm:overflow-visible sm:px-0">
         <SmoothTabs
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
@@ -351,7 +351,7 @@ export function ScenariosSection() {
           }}
           ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 细分使用场景"}
           variant="underline"
-          className="flex-wrap"
+          className="flex-nowrap sm:flex-wrap"
         />
       </div>
 
@@ -366,7 +366,7 @@ export function ScenariosSection() {
         data-halo-frame-label-en={`Focus · ${active.tabEn}`}
         className={`${
           slideDir === "right" ? "halo-tab-from-right" : "halo-tab-from-left"
-        } mt-10 grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12`}
+        } mt-8 grid grid-cols-1 gap-8 sm:mt-10 md:grid-cols-3 md:gap-12`}
       >
         {active.cards.map((card, cardIdx) => (
           <button

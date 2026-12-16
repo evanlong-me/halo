@@ -52,17 +52,17 @@ export default async function HomePage({
           />
 
           {/* Upper Asymmetric Editorial Headline floating in open azure sky */}
-          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-28 sm:px-8 sm:pt-32 lg:pt-36">
-            <h1 className="halo-sky-headline max-w-[15ch] text-balance text-[clamp(2.65rem,6.2vw,5.25rem)] leading-[1.04] font-bold tracking-[-0.045em]">
+          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-24 sm:px-8 sm:pt-32 lg:pt-36">
+            <h1 className="halo-sky-headline max-w-[15ch] text-balance text-[clamp(2.35rem,6.2vw,5.25rem)] leading-[1.06] font-bold tracking-[-0.045em]">
               {dict.hero.headline}
             </h1>
           </div>
 
           {/* Lower Horizon Bar over sunlit wildflowers — no hard top divider line */}
-          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-12 pb-20 sm:px-8 sm:pb-24">
-            <div className="grid grid-cols-1 items-end gap-7 lg:grid-cols-12 lg:gap-10">
+          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-10 pb-16 sm:px-8 sm:pt-12 sm:pb-24">
+            <div className="grid grid-cols-1 items-end gap-6 lg:grid-cols-12 lg:gap-10">
               <div className="lg:col-span-6">
-                <p className="max-w-[44ch] text-[16px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)]">
+                <p className="max-w-[44ch] text-[15.5px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)] sm:text-[16px]">
                   {dict.hero.subheadline}
                 </p>
                 <HeroCountLine align="left" tone="sky" />
@@ -70,8 +70,8 @@ export default async function HomePage({
 
               <div className="lg:col-span-6 lg:flex lg:flex-col lg:items-end">
                 <div className="w-full sm:max-w-[520px]">
-                  <WaitlistBar inputId="waitlist-email-hero" />
-                  <p className="mt-2.5 text-left font-mono text-[13px] text-white/88 drop-shadow-[0_1px_10px_rgba(10,24,20,0.35)] lg:text-right">
+                  <WaitlistBar inputId="waitlist-email-hero" tone="sky" />
+                  <p className="mt-2.5 text-left font-mono text-[12.5px] text-white/88 drop-shadow-[0_1px_10px_rgba(10,24,20,0.35)] sm:text-[13px] lg:text-right">
                     {isEn
                       ? "Right Option to speak · Ctrl+Space · Esc to stop"
                       : "右 Option 说话 · Ctrl+Space 呼出 · Esc 停止"}
@@ -107,7 +107,7 @@ export default async function HomePage({
         <section
           id="closing"
           data-halo-waypoint="closing"
-          className="relative flex min-h-[600px] w-full scroll-mt-24 items-center overflow-hidden"
+          className="relative flex min-h-[480px] w-full scroll-mt-24 items-center overflow-hidden sm:min-h-[600px]"
         >
           <SkyBackdrop
             src="/visuals/meadow-horizon-closing.webp"
@@ -142,7 +142,7 @@ export default async function HomePage({
               data-halo-frame-label-en="Focus · Priority beta & 50% universal voucher"
               className="mt-8"
             >
-              <WaitlistBar inputId="waitlist-email-bottom" compact />
+              <WaitlistBar inputId="waitlist-email-bottom" compact tone="light" />
               <HeroCountLine align="center" tone="light" />
             </div>
           </div>

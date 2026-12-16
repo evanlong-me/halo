@@ -68,7 +68,7 @@ export function ModelsSection() {
     <section
       id="models"
       data-halo-waypoint="models"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-16 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[700px]">
@@ -86,48 +86,50 @@ export function ModelsSection() {
           </p>
         </div>
 
-        <SmoothTabs
-          items={[
-            {
-              id: "all",
-              label: isEn ? "All" : "全部",
-              hoverLabel: isEn ? "Show all providers" : "查看 · 全部模型",
-            },
-            {
-              id: "global",
-              label: dict.modelsSection.globalGroup,
-              hoverLabel: isEn ? "Global providers" : "筛选 · 海外模型",
-            },
-            {
-              id: "china",
-              label: dict.modelsSection.chinaGroup,
-              hoverLabel: isEn ? "China providers" : "筛选 · 国内模型",
-            },
-            {
-              id: "local",
-              label: dict.modelsSection.localGroup,
-              hoverLabel: isEn ? "Local & custom endpoints" : "筛选 · 本地运行",
-            },
-          ]}
-          value={region}
-          onChange={(nextRegion) => {
-            const order: RegionFilter[] = ["all", "global", "china", "local"];
-            const nextIdx = order.indexOf(nextRegion);
-            setRegionDir(nextIdx >= prevRegionIdxRef.current ? "right" : "left");
-            prevRegionIdxRef.current = nextIdx >= 0 ? nextIdx : 0;
-            setRegion(nextRegion);
-            const nextList =
-              nextRegion === "all"
-                ? HALO_PROVIDERS
-                : HALO_PROVIDERS.filter((p) => p.region === nextRegion);
-            if (!nextList.some((p) => p.id === selectedId) && nextList[0]) {
-              setSelectedId(nextList[0].id);
-            }
-          }}
-          ariaLabel={dict.modelsSection.heading}
-          variant="underline"
-          className="flex-wrap self-start md:self-auto"
-        />
+        <div className="halo-no-scrollbar -mx-4 max-w-[calc(100%+2rem)] overflow-x-auto px-4 sm:mx-0 sm:max-w-full sm:overflow-visible sm:px-0">
+          <SmoothTabs
+            items={[
+              {
+                id: "all",
+                label: isEn ? "All" : "全部",
+                hoverLabel: isEn ? "Show all providers" : "查看 · 全部模型",
+              },
+              {
+                id: "global",
+                label: dict.modelsSection.globalGroup,
+                hoverLabel: isEn ? "Global providers" : "筛选 · 海外模型",
+              },
+              {
+                id: "china",
+                label: dict.modelsSection.chinaGroup,
+                hoverLabel: isEn ? "China providers" : "筛选 · 国内模型",
+              },
+              {
+                id: "local",
+                label: dict.modelsSection.localGroup,
+                hoverLabel: isEn ? "Local & custom endpoints" : "筛选 · 本地运行",
+              },
+            ]}
+            value={region}
+            onChange={(nextRegion) => {
+              const order: RegionFilter[] = ["all", "global", "china", "local"];
+              const nextIdx = order.indexOf(nextRegion);
+              setRegionDir(nextIdx >= prevRegionIdxRef.current ? "right" : "left");
+              prevRegionIdxRef.current = nextIdx >= 0 ? nextIdx : 0;
+              setRegion(nextRegion);
+              const nextList =
+                nextRegion === "all"
+                  ? HALO_PROVIDERS
+                  : HALO_PROVIDERS.filter((p) => p.region === nextRegion);
+              if (!nextList.some((p) => p.id === selectedId) && nextList[0]) {
+                setSelectedId(nextList[0].id);
+              }
+            }}
+            ariaLabel={dict.modelsSection.heading}
+            variant="underline"
+            className="flex-nowrap self-start sm:flex-wrap md:self-auto"
+          />
+        </div>
       </div>
 
       {/* Seamless 12-column Direct-Connect Layout — open whitespace, zero framing lines */}

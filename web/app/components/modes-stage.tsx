@@ -32,14 +32,14 @@ const SANDBOX_TARGETS: readonly SandboxTarget[] = [
   },
   {
     id: "phones",
-    xPct: 72,
+    xPct: 74,
     yPct: 34,
-    labelZh: "多台手机窗口",
-    labelEn: "Mirrored phones",
-    whisperZh: "正在操作第 2 台手机窗口",
-    whisperEn: "Acting inside phone #2",
-    circleHintZh: "这里切到下一台手机",
-    circleHintEn: "Switch to next phone here",
+    labelZh: "桌面云手机窗",
+    labelEn: "Desktop phone win",
+    whisperZh: "正在操作桌面里的云手机窗口",
+    whisperEn: "Acting inside desktop phone window",
+    circleHintZh: "这里切到下一个手机窗口",
+    circleHintEn: "Switch desktop phone window",
   },
   {
     id: "replay",
@@ -295,7 +295,7 @@ export function ModesStage() {
     <section
       id="modes"
       data-halo-waypoint="modes"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-16 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[620px]">
@@ -443,7 +443,7 @@ export function ModesStage() {
           <div
             ref={stageRef}
             onClick={handleStageClick}
-            className="relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_14px_38px_-14px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)] select-none"
+            className="relative mt-4 h-[260px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_14px_38px_-14px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)] select-none sm:mt-5 sm:h-[300px]"
           >
             <SkyBackdrop
               src="/visuals/macos-sky-clouds.webp"
@@ -490,7 +490,7 @@ export function ModesStage() {
                     left: `${target.xPct}%`,
                     top: `${target.yPct}%`,
                   }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-[10px] px-4 py-2 font-mono text-[13px] backdrop-blur-md transition-colors duration-200 ${
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-[10px] px-3 py-1.5 font-mono text-[12px] backdrop-blur-md transition-colors duration-200 sm:px-4 sm:py-2 sm:text-[13px] ${
                     isCircle && selected
                       ? "bg-[#111318]/68 text-white"
                       : selected

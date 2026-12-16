@@ -136,7 +136,7 @@ export const zh: Dictionary = {
     controlTitle: "接管键鼠，也会手绘圆圈指路",
     controlDesc: "让你动手就干活，问「在哪」就画圈提示，跑通自动存轨迹。",
     controlPoints: [
-      "纯键鼠操作：跨软件、多屏与投屏手机都能点",
+      "纯键鼠操作：跨软件、多屏与桌面手机窗口都能点",
       "手绘圆圈引导：不挡点击，缓缓淡出不打扰",
       "三段式任务轨迹：需求 → 轨迹 → 语音播报，一键复用",
     ],
@@ -153,7 +153,7 @@ export const zh: Dictionary = {
     heading: "轻盈顺手，随时可控",
     body: "常驻菜单栏，用完即隐。",
     nativeTitle: "屏幕看得见，就能帮你操作",
-    nativeDesc: "不装插件，跨网页、本地应用、多屏与多台投屏手机都能操作。",
+    nativeDesc: "不装插件，跨网页、本地应用、多屏与桌面里的手机窗口都能操作。",
     safetyTitle: "自定义热键开口，自然如朋友",
     safetyDesc: "默认按住右 Option 说话，支持自由录制热键与离线多音色中英语音。",
     permissionsTitle: "仅 4 项最小权限",

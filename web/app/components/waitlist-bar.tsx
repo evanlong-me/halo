@@ -1,37 +1,40 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { HALO_PROVIDERS } from "@/lib/halo-catalog";
 import {
   WORKFLOW_OPTIONS,
   type PreferredProvider,
   type WaitlistWorkflow,
 } from "@/lib/waitlist-db";
-import { CheckIcon, CopyIcon, MailIcon, TicketIcon } from "./halo-logo";
+import { CheckIcon, CopyIcon, MailIcon } from "./halo-logo";
+import { HaloSelect } from "./halo-select";
 import { useI18n } from "./i18n-context";
 import { useWaitlist } from "./waitlist-context";
 
 export function WaitlistBar({
   inputId = "waitlist-email",
   compact = false,
+  tone = "sky",
 }: {
   inputId?: string;
   compact?: boolean;
+  tone?: "sky" | "light";
 }) {
   const { dict, locale } = useI18n();
   const isEn = locale === "en";
+  const isSky = tone === "sky";
   const { member, requestOtp, updateProfile, leaveWaitlist } = useWaitlist();
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedPromo, setCopiedPromo] = useState(false);
 
-  const [workflow, setWorkflow] = useState<WaitlistWorkflow>(member?.workflow ?? "general");
-  const [provider, setProvider] = useState<PreferredProvider>(
-    member?.preferredProvider ?? "any",
-  );
+  const [workflowDraft, setWorkflowDraft] = useState<WaitlistWorkflow | null>(null);
+  const [providerDraft, setProviderDraft] = useState<PreferredProvider | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -47,147 +50,182 @@ export function WaitlistBar({
 
   if (member) {
     const queueLabel = `#${String(member.position).padStart(3, "0")}`;
-    const isEarlyBird = member.position <= 100;
-    const currentWorkflow =
-      workflow === "general" && member.workflow !== "general" ? member.workflow : workflow;
-    const currentProvider =
-      provider === "any" && member.preferredProvider !== "any"
-        ? member.preferredProvider
-        : provider;
+    const currentWorkflow = workflowDraft ?? member.workflow;
+    const currentProvider = providerDraft ?? member.preferredProvider;
+
+    const persistPreference = async (
+      nextWorkflow: WaitlistWorkflow,
+      nextProvider: PreferredProvider,
+    ) => {
+      setWorkflowDraft(nextWorkflow);
+      setProviderDraft(nextProvider);
+      setSavingProfile(true);
+      setSavedNotice(false);
+      const ok = await updateProfile({
+        workflow: nextWorkflow,
+        preferredProvider: nextProvider,
+      });
+      setSavingProfile(false);
+      if (ok) {
+        setSavedNotice(true);
+        if (savedTimerRef.current !== null) {
+          window.clearTimeout(savedTimerRef.current);
+        }
+        savedTimerRef.current = window.setTimeout(() => {
+          setSavedNotice(false);
+          savedTimerRef.current = null;
+        }, 2200);
+      }
+    };
+
+    const workflowOptions = WORKFLOW_OPTIONS.map((key) => ({
+      value: key,
+      label: dict.waitlist.workflows[key],
+    }));
+
+    const providerOptions = [
+      { value: "any" as PreferredProvider, label: dict.waitlist.providerAny },
+      ...HALO_PROVIDERS.map((p) => ({
+        value: p.id as PreferredProvider,
+        label: p.name,
+      })),
+    ];
 
     return (
-      <div className="halo-view-enter halo-glass-light mx-auto w-full max-w-[540px] rounded-2xl p-5 text-left text-ink">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+      <div className="halo-view-enter mx-auto w-full max-w-[520px] text-left">
+        {/* Open 1-line status bar — zero outer card clutter */}
+        <div className="flex items-center justify-between gap-3 px-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13.5px]">
             <span
               aria-hidden="true"
-              className="h-2 w-2 rounded-full bg-[#1f7a5c]"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                isSky
+                  ? "bg-[#6ee7b7] shadow-[0_0_10px_rgba(110,231,183,0.75)]"
+                  : "bg-[#236c4e]"
+              }`}
             />
-            <p className="text-[16px] font-semibold tracking-[-0.015em] text-ink tabular-nums">
-              {dict.waitlist.passTitle(queueLabel)}
-            </p>
+            <span
+              className={`font-semibold tracking-[-0.015em] tabular-nums ${
+                isSky ? "text-white drop-shadow-[0_1px_8px_rgba(10,24,20,0.35)]" : "text-ink"
+              }`}
+            >
+              {isEn ? `Priority Beta ${queueLabel}` : `优先内测 ${queueLabel}`}
+            </span>
+            <span
+              className={`truncate text-[13px] ${
+                isSky ? "text-white/82 drop-shadow-[0_1px_8px_rgba(10,24,20,0.32)]" : "text-ink-muted"
+              }`}
+            >
+              · {member.maskedEmail}
+            </span>
+            {savingProfile || savedNotice ? (
+              <span
+                className={`inline-flex items-center gap-1 text-[12px] font-medium ${
+                  isSky ? "text-[#a7f3d0]" : "text-[#236c4e]"
+                }`}
+              >
+                {savedNotice ? (
+                  <>
+                    <CheckIcon className="h-3 w-3" />
+                    <span>{isEn ? "Saved" : "已保存"}</span>
+                  </>
+                ) : (
+                  <span>{isEn ? "Saving…" : "保存中…"}</span>
+                )}
+              </span>
+            ) : null}
           </div>
+
           <button
             type="button"
             onClick={() => void leaveWaitlist()}
-            className="text-[14px] text-ink-muted transition-colors duration-150 hover:text-ink"
+            className={`shrink-0 cursor-pointer text-[13px] transition-opacity duration-150 ${
+              isSky
+                ? "text-white/75 hover:text-white drop-shadow-[0_1px_8px_rgba(10,24,20,0.3)]"
+                : "text-ink-muted hover:text-ink"
+            }`}
           >
             {dict.waitlist.leaveWaitlist}
           </button>
         </div>
 
-        {isEarlyBird ? (
-          <p className="mt-1.5 text-[14px] font-medium text-[#236c4e]">
-            {dict.waitlist.passEarlyBirdNote}
-          </p>
-        ) : null}
-
+        {/* Botanical perforated coupon ticket stub */}
         {member.promoCode ? (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-[#236c4e]/[0.07] px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <TicketIcon className="h-4 w-4 shrink-0 text-[#236c4e]" />
-              <div className="min-w-0">
-                <p className="truncate font-mono text-[14px] font-semibold tracking-[0.06em] text-ink">
-                  {member.promoCode}
-                </p>
-                <p className="text-[12px] text-ink-muted">
-                  {isEn ? "50% universal voucher · Single-use, never expires" : "50% 通用折扣券 · 一次性有效，永不过期"}
-                </p>
+          <div className="mt-2.5 drop-shadow-[0_14px_30px_rgba(14,34,26,0.18)]">
+            <div className="halo-voucher-ticket flex items-stretch overflow-hidden rounded-[18px] bg-[#fcfbf8]/95 text-ink ring-1 ring-[#236c4e]/[0.16] backdrop-blur-2xl">
+              {/* Left 50% botanical stub */}
+              <div className="flex w-[96px] shrink-0 flex-col items-center justify-center bg-gradient-to-br from-[#236c4e]/[0.13] via-[#236c4e]/[0.07] to-transparent px-2.5 py-3.5 text-center sm:w-[108px]">
+                <span className="font-mono text-[22px] leading-none font-bold tracking-[-0.04em] text-[#1d5e43] tabular-nums sm:text-[24px]">
+                  50%
+                </span>
+                <span className="mt-1 text-[10.5px] font-medium tracking-[0.02em] text-[#236c4e]/85 sm:text-[11px]">
+                  {isEn ? "UNIVERSAL" : "通用折扣券"}
+                </span>
+              </div>
+
+              {/* Right code & copy action separated by dashed tear-line */}
+              <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5 border-l border-dashed border-[#236c4e]/28 px-3.5 py-3 sm:px-4">
+                <div className="min-w-0">
+                  <p className="truncate font-mono text-[14.5px] font-semibold tracking-[0.06em] text-[#161b18] sm:text-[15.5px]">
+                    {member.promoCode}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11.5px] text-ink-muted">
+                    {isEn ? "Single-use · Never expires · Emailed" : "一次性有效 · 永不过期 · 已发邮箱"}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!member.promoCode) return;
+                    void navigator.clipboard?.writeText(member.promoCode);
+                    setCopiedPromo(true);
+                    window.setTimeout(() => setCopiedPromo(false), 1800);
+                  }}
+                  className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors duration-150 ${
+                    copiedPromo
+                      ? "bg-[#236c4e] text-white"
+                      : "bg-[#236c4e]/[0.1] text-[#1b4e38] hover:bg-[#236c4e]/[0.17]"
+                  }`}
+                >
+                  {copiedPromo ? (
+                    <>
+                      <CheckIcon className="h-3.5 w-3.5" />
+                      <span>{isEn ? "Copied" : "已复制"}</span>
+                    </>
+                  ) : (
+                    <>
+                      <CopyIcon className="h-3.5 w-3.5" />
+                      <span>{isEn ? "Copy" : "复制"}</span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (!member.promoCode) return;
-                void navigator.clipboard?.writeText(member.promoCode);
-                setCopiedPromo(true);
-                window.setTimeout(() => setCopiedPromo(false), 1800);
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/85 px-3 py-1.5 text-[12.5px] font-medium text-ink transition-colors hover:bg-white"
-            >
-              {copiedPromo ? (
-                <>
-                  <CheckIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                  <span>{isEn ? "Copied" : "已复制"}</span>
-                </>
-              ) : (
-                <>
-                  <CopyIcon className="h-3.5 w-3.5 text-ink-secondary" />
-                  <span>{isEn ? "Copy" : "复制"}</span>
-                </>
-              )}
-            </button>
           </div>
         ) : null}
 
-        <p className="mt-1.5 text-[14px] leading-relaxed text-ink-secondary">
-          {dict.waitlist.passSubtitle(member.maskedEmail)}
-        </p>
-
+        {/* Open Base UI preference selectors — auto-save on change, zero extra buttons or text wall */}
         {!compact ? (
-          <div className="mt-4 border-t border-ink/[0.08] pt-4">
-            <p className="text-[14px] text-ink-secondary">{dict.waitlist.profilePrompt}</p>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[14px] text-ink-muted">{dict.waitlist.workflowLabel}</span>
-                <select
-                  value={currentWorkflow}
-                  onChange={(e) => {
-                    setWorkflow(e.target.value as WaitlistWorkflow);
-                    setSavedNotice(false);
-                  }}
-                  className="h-10 rounded-xl bg-ink/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-ink/[0.08]"
-                >
-                  {WORKFLOW_OPTIONS.map((key) => (
-                    <option key={key} value={key} className="bg-surface text-ink">
-                      {dict.waitlist.workflows[key]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[14px] text-ink-muted">{dict.waitlist.providerLabel}</span>
-                <select
-                  value={currentProvider}
-                  onChange={(e) => {
-                    setProvider(e.target.value as PreferredProvider);
-                    setSavedNotice(false);
-                  }}
-                  className="h-10 rounded-xl bg-ink/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-ink/[0.08]"
-                >
-                  <option value="any" className="bg-surface text-ink">
-                    {dict.waitlist.providerAny}
-                  </option>
-                  {HALO_PROVIDERS.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-surface text-ink">
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="mt-3 flex items-center justify-between gap-3">
-              <span className="text-[14px] text-ink-secondary">
-                {savedNotice ? dict.waitlist.savedProfile : ""}
-              </span>
-              <button
-                type="button"
-                disabled={savingProfile}
-                onClick={async () => {
-                  setSavingProfile(true);
-                  const ok = await updateProfile({
-                    workflow: currentWorkflow,
-                    preferredProvider: currentProvider,
-                  });
-                  setSavingProfile(false);
-                  if (ok) setSavedNotice(true);
-                }}
-                className="rounded-full bg-[#1b2a23] px-5 py-2 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:opacity-60"
-              >
-                {dict.waitlist.saveProfile}
-              </button>
-            </div>
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <HaloSelect
+              value={currentWorkflow}
+              onValueChange={(next) => void persistPreference(next, currentProvider)}
+              options={workflowOptions}
+              prefix={isEn ? "Focus" : "场景"}
+              ariaLabel={dict.waitlist.workflowLabel}
+              tone={tone}
+              disabled={savingProfile}
+            />
+            <HaloSelect
+              value={currentProvider}
+              onValueChange={(next) => void persistPreference(currentWorkflow, next)}
+              options={providerOptions}
+              prefix={isEn ? "Model" : "模型"}
+              ariaLabel={dict.waitlist.providerLabel}
+              tone={tone}
+              disabled={savingProfile}
+            />
           </div>
         ) : null}
       </div>
@@ -222,7 +260,7 @@ export function WaitlistBar({
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4.5 text-[14.5px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
+          className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4 text-[14.5px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (

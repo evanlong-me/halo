@@ -31,6 +31,7 @@ export function LocaleSwitcher({ tone = "light" }: { tone?: "light" | "sky" }) {
       variant="glass"
       tone={tone}
       size="sm"
+      autoClickOnHover={false}
     />
   );
 }

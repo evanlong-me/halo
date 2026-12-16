@@ -35,7 +35,7 @@ export const en: Dictionary = {
     controlTitle: "Act with mouse & keyboard, or draw guiding circles",
     controlDesc: "Executes tasks when asked, circles buttons when you ask how, and saves clean trajectories.",
     controlPoints: [
-      "Pure mouse & keyboard across apps, monitors & mirrored phones",
+      "Pure mouse & keyboard across apps, monitors & desktop phone windows",
       "Hand-drawn guiding circles that never block your clicks",
       "3-stage replay: intent → trajectory → spoken result",
     ],
@@ -52,7 +52,7 @@ export const en: Dictionary = {
     heading: "Quietly fast, always in control",
     body: "Lives in your menu bar, out of the way.",
     nativeTitle: "If it's on your screen, Halo can operate it",
-    nativeDesc: "No browser extensions—works across web, Mac apps, extra monitors, and mirrored phones.",
+    nativeDesc: "No browser extensions—works across web, Mac apps, monitors, and phone windows open on your Mac.",
     safetyTitle: "Custom hotkey to speak, natural voice",
     safetyDesc: "Hold Right Option or record any hotkey, with optional offline multi-voice bilingual speech.",
     permissionsTitle: "Just 4 minimal permissions",

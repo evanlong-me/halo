@@ -83,6 +83,35 @@ body {
   -webkit-backdrop-filter: blur(28px) saturate(160%);
 }
 
+/* Authentic perforated botanical coupon stub with true transparent top/bottom notches */
+.halo-voucher-ticket {
+  --halo-notch-x: 96px;
+  -webkit-mask-image:
+    radial-gradient(circle 7px at var(--halo-notch-x) 0, transparent 6.5px, #000 7px),
+    radial-gradient(circle 7px at var(--halo-notch-x) 100%, transparent 6.5px, #000 7px);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle 7px at var(--halo-notch-x) 0, transparent 6.5px, #000 7px),
+    radial-gradient(circle 7px at var(--halo-notch-x) 100%, transparent 6.5px, #000 7px);
+  mask-composite: intersect;
+}
+
+@media (min-width: 640px) {
+  .halo-voucher-ticket {
+    --halo-notch-x: 108px;
+  }
+}
+
+/* Hide scrollbars cleanly for swipeable mobile tab rails */
+.halo-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.halo-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Quiet elevated frosted porcelain studio surface on light sections */
 .halo-studio-surface {
   background: rgba(255, 255, 255, 0.84);
