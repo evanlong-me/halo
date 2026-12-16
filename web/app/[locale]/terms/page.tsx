@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
-import { HaloPointerMark } from "../../components/halo-logo";
+import { ChevronLeftIcon, HaloPointerMark } from "../../components/halo-logo";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { SiteFooter } from "../../components/site-footer";
 import { SkyBackdrop } from "../../components/sky-backdrop";
@@ -48,8 +48,8 @@ export default async function TermsPage({
   const sections = isEn
     ? [
         {
-          title: "Waitlist & Early-Bird Benefit",
-          body: "Joining the Halo early-access waitlist reserves your place for macOS beta invitations. The first 100 verified early-bird members receive a 50% discount on their first purchase once Halo launches. You may leave the waitlist at any time via the unsubscribe link in any waitlist email.",
+          title: "Waitlist, Priority Beta & Early-Bird Voucher",
+          body: "Joining the Halo waitlist reserves your queue priority for macOS beta invitations. In addition, the first 100 verified members receive a personal, single-use Stripe discount code for 50% off their first purchase at launch—emailed upon verification and valid with no expiration date. You may leave the waitlist at any time via the unsubscribe link in any waitlist email.",
         },
         {
           title: "Software License",
@@ -74,8 +74,8 @@ export default async function TermsPage({
       ]
     : [
         {
-          title: "内测候补与早鸟权益",
-          body: "加入 Halo 首批内测候补名单后，我们将按批次向你发送 macOS 内测邀请。前 100 位完成邮箱验证的早鸟用户在正式版发售时，可享首次购买 50% 专属优惠。你可以随时通过任意候补邮件底部的「退出候补」链接取消登记。",
+          title: "优先内测候补与早鸟折扣券",
+          body: "加入 Halo 候补名单后，我们将按候补顺序优先为你发放 macOS 内测资格。同时，前 100 位完成邮箱验证的用户在加入后将随确认邮件获赠一张一次性有效、永不过期的 Stripe 50% 专属折扣码，可用于正式版首次购买。你可以随时通过任意候补邮件底部的「退出候补」链接取消登记。",
         },
         {
           title: "软件授权许可",
@@ -115,9 +115,10 @@ export default async function TermsPage({
           <LocaleSwitcher tone="light" />
           <Link
             href={localePath(locale)}
-            className="text-[13.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+            className="inline-flex items-center gap-1 text-[13.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
           >
-            {isEn ? "← Back home" : "← 返回首页"}
+            <ChevronLeftIcon className="h-3.5 w-3.5" />
+            <span>{isEn ? "Back home" : "返回首页"}</span>
           </Link>
         </div>
       </header>

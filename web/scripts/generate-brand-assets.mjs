@@ -28,8 +28,8 @@ function buildOgSvg(locale) {
     : "极速响应，大幅省 Token · 原生 macOS 桌面智能助手";
   const promptText = isEn ? "Type a command to launch a new agent…" : "输入指令，启动新 Agent…";
   const footerLeft = isEn
-    ? "halo.evanlong.me · First 100 early-bird users get 50% off"
-    : "halo.evanlong.me · 前 100 位内测用户立享首次 50% 优惠";
+    ? "halo.evanlong.me · Priority beta access · First 100 get 50% off"
+    : "halo.evanlong.me · 优先内测资格 · 前 100 位赠 50% 永不过期折扣券";
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
   <defs>

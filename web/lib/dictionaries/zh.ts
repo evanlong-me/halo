@@ -109,7 +109,7 @@ export const zh: Dictionary = {
   meta: {
     defaultTitle: "Halo · 你的 Mac 桌面智能助手",
     defaultDescription:
-      "更快、更省 Token 的原生 Mac 桌面助手。不用反复等待截图，按住右 Option 就能直接开口——替你操作、实时对话，或只在屏幕上画圈指路。前 100 位内测用户立享正式版首次 50% 优惠。",
+      "更快、更省 Token 的原生 Mac 桌面助手。加入候补优先获取 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 折扣券。",
     ogAlt: "Halo 你的 Mac 桌面智能助手",
   },
   nav: {
@@ -123,10 +123,10 @@ export const zh: Dictionary = {
     headline: "你的 Mac，一句话接管",
     subheadline:
       "极速响应，大幅省 Token。按住右 Option 说话，替你操控、对话或画圈指路。",
-    emailPlaceholder: "输入邮箱，锁定内测席位",
+    emailPlaceholder: "输入邮箱，预约内测资格",
     submitLabel: "加入候补",
     submittingLabel: "发送中…",
-    earlyBirdTitle: "前 100 位内测用户享正式版首次 50% 优惠",
+    earlyBirdTitle: "优先内测资格 · 前 100 位赠 50% 永不过期折扣券",
     earlyBirdRemaining: (filled, remaining) =>
       `已报名 ${filled} / 100 · 剩余 ${remaining} 席`,
     earlyBirdFull: (total) => `前 100 席早鸟已满 · 当前共 ${total} 人候补`,
@@ -187,8 +187,8 @@ export const zh: Dictionary = {
     privacyNote: "密钥仅存本机，请求直发所选服务商，无第三方中转。",
   },
   closingSection: {
-    heading: "加入首批内测",
-    body: "分批发放邀请，前 100 位享正式版首次 50% 优惠。",
+    heading: "预约优先内测资格",
+    body: "按批次优先发放 macOS 内测版；前 100 位加入后将随邮件获赠一次性、永不过期的 50% 折扣券。",
   },
   waitlist: {
     dialogTitle: "验证邮箱以锁定席位",
@@ -200,9 +200,9 @@ export const zh: Dictionary = {
     resendCountdown: (sec) => `${sec} 秒后可重发`,
     changeEmail: "更换邮箱",
     closeLabel: "关闭",
-    passTitle: (pos) => `已锁定首批内测席位 ${pos}`,
-    passEarlyBirdNote: "前 100 位专属 · 正式版首次 50% 优惠资格已生效",
-    passSubtitle: (maskedEmail) => `已验证邮箱 ${maskedEmail}，轮到你的批次时会发送内测安装包。`,
+    passTitle: (pos) => `已锁定优先内测资格 ${pos}`,
+    passEarlyBirdNote: "前 100 位专属 · 一次性 50% 折扣券（永不过期）已随邮件发送",
+    passSubtitle: (maskedEmail) => `已验证邮箱 ${maskedEmail}，我们将按候补顺序优先发送内测安装包。`,
     profilePrompt: "补充你的常用场景与模型（可选），帮助我们优先适配：",
     workflowLabel: "主要使用场景",
     providerLabel: "常用模型服务",

@@ -7,6 +7,7 @@ import {
   type PreferredProvider,
   type WaitlistWorkflow,
 } from "@/lib/waitlist-db";
+import { CheckIcon, CopyIcon, MailIcon, TicketIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { useWaitlist } from "./waitlist-context";
 
@@ -17,11 +18,13 @@ export function WaitlistBar({
   inputId?: string;
   compact?: boolean;
 }) {
-  const { dict } = useI18n();
+  const { dict, locale } = useI18n();
+  const isEn = locale === "en";
   const { member, requestOtp, updateProfile, leaveWaitlist } = useWaitlist();
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedPromo, setCopiedPromo] = useState(false);
 
   const [workflow, setWorkflow] = useState<WaitlistWorkflow>(member?.workflow ?? "general");
   const [provider, setProvider] = useState<PreferredProvider>(
@@ -74,9 +77,47 @@ export function WaitlistBar({
         </div>
 
         {isEarlyBird ? (
-          <p className="mt-1.5 text-[14px] font-medium text-ink">
+          <p className="mt-1.5 text-[14px] font-medium text-[#236c4e]">
             {dict.waitlist.passEarlyBirdNote}
           </p>
+        ) : null}
+
+        {member.promoCode ? (
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-[#236c4e]/[0.07] px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <TicketIcon className="h-4 w-4 shrink-0 text-[#236c4e]" />
+              <div className="min-w-0">
+                <p className="truncate font-mono text-[14px] font-semibold tracking-[0.06em] text-ink">
+                  {member.promoCode}
+                </p>
+                <p className="text-[12px] text-ink-muted">
+                  {isEn ? "50% off first purchase · Never expires" : "一次性 50% 折扣码 · 永不过期"}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (!member.promoCode) return;
+                void navigator.clipboard?.writeText(member.promoCode);
+                setCopiedPromo(true);
+                window.setTimeout(() => setCopiedPromo(false), 1800);
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/85 px-3 py-1.5 text-[12.5px] font-medium text-ink transition-colors hover:bg-white"
+            >
+              {copiedPromo ? (
+                <>
+                  <CheckIcon className="h-3.5 w-3.5 text-[#236c4e]" />
+                  <span>{isEn ? "Copied" : "已复制"}</span>
+                </>
+              ) : (
+                <>
+                  <CopyIcon className="h-3.5 w-3.5 text-ink-secondary" />
+                  <span>{isEn ? "Copy" : "复制"}</span>
+                </>
+              )}
+            </button>
+          </div>
         ) : null}
 
         <p className="mt-1.5 text-[14px] leading-relaxed text-ink-secondary">
@@ -163,6 +204,7 @@ export function WaitlistBar({
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}
         </label>
+        <MailIcon className="h-4 w-4 shrink-0 text-ink-muted/80" />
         <input
           id={inputId}
           type="email"

@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HALO_PROVIDERS, type HaloProviderInfo } from "@/lib/halo-catalog";
-import { HaloPointerMark } from "./halo-logo";
+import { EyeIcon, HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 
@@ -205,18 +205,25 @@ export function ModelsSection() {
               <h3 className="text-[19px] font-semibold tracking-[-0.02em] text-ink">
                 {selected.name}
               </h3>
-              <span className="text-[13px] text-[#236c4e]">
-                {selected.supportsRealtime
-                  ? isEn
-                    ? "Screen view + Live voice"
-                    : "看屏 + 实时语音"
-                  : selected.region === "local"
+              <span className="inline-flex items-center gap-1.5 text-[13px] text-[#236c4e]">
+                {selected.supportsRealtime ? (
+                  <MicIcon className="h-3.5 w-3.5" />
+                ) : (
+                  <EyeIcon className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {selected.supportsRealtime
                     ? isEn
-                      ? "Local & custom"
-                      : "本地与自定义"
-                    : isEn
-                      ? "Multimodal view"
-                      : "多模态看屏"}
+                      ? "Screen view + Live voice"
+                      : "看屏 + 实时语音"
+                    : selected.region === "local"
+                      ? isEn
+                        ? "Local & custom"
+                        : "本地与自定义"
+                      : isEn
+                        ? "Multimodal view"
+                        : "多模态看屏"}
+                </span>
               </span>
             </div>
 
@@ -258,8 +265,9 @@ export function ModelsSection() {
             </dl>
           </div>
 
-          <p className="mt-8 text-[13.5px] leading-relaxed text-ink-muted">
-            {dict.modelsSection.privacyNote}
+          <p className="mt-8 inline-flex items-center gap-2 text-[13.5px] leading-relaxed text-ink-muted">
+            <LockIcon className="h-3.5 w-3.5 shrink-0 text-[#236c4e]" />
+            <span>{dict.modelsSection.privacyNote}</span>
           </p>
         </div>
       </div>

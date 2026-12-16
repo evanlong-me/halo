@@ -4,7 +4,7 @@ export const en: Dictionary = {
   meta: {
     defaultTitle: "Halo · Your Native Mac Desktop Assistant",
     defaultDescription:
-      "A faster, token-light native Mac assistant. Skip sluggish screenshot loops, hold Right Option to speak—let Halo act for you, talk live, or simply point the way. First 100 early-bird users get 50% off.",
+      "A faster, token-light native Mac assistant. Join the waitlist for priority macOS beta access—the first 100 also receive a single-use, never-expiring 50% discount code by email.",
     ogAlt: "Halo native Mac desktop assistant",
   },
   nav: {
@@ -18,10 +18,10 @@ export const en: Dictionary = {
     headline: "Your Mac, in one line",
     subheadline:
       "Fast and token-light. Hold Right Option to act, talk live, or point the way.",
-    emailPlaceholder: "Enter your email to join",
+    emailPlaceholder: "Enter email for beta access",
     submitLabel: "Join waitlist",
     submittingLabel: "Sending…",
-    earlyBirdTitle: "First 100 early-bird users lock 50% off at launch",
+    earlyBirdTitle: "Priority beta access · First 100 get a never-expiring 50% code",
     earlyBirdRemaining: (filled, remaining) =>
       `${filled} / 100 claimed · ${remaining} left`,
     earlyBirdFull: (total) =>
@@ -83,8 +83,8 @@ export const en: Dictionary = {
     privacyNote: "Keys stay on your Mac and connect straight to each provider.",
   },
   closingSection: {
-    heading: "Join early access",
-    body: "Invites roll out in waves. First 100 lock 50% off at launch.",
+    heading: "Reserve priority beta access",
+    body: "macOS beta invites roll out by queue priority—the first 100 also receive a single-use, never-expiring 50% code by email.",
   },
   waitlist: {
     dialogTitle: "Verify your email to lock your spot",
@@ -97,10 +97,10 @@ export const en: Dictionary = {
     resendCountdown: (sec) => `Resend in ${sec}s`,
     changeEmail: "Use another email",
     closeLabel: "Close",
-    passTitle: (pos) => `Early access ${pos} locked`,
-    passEarlyBirdNote: "First 100 early-bird perk · 50% off your first purchase at launch",
+    passTitle: (pos) => `Priority beta ${pos} reserved`,
+    passEarlyBirdNote: "First 100 perk · Your single-use 50% code (never expires) has been emailed",
     passSubtitle: (maskedEmail) =>
-      `Verified as ${maskedEmail}. Your macOS build invite will arrive directly at this address.`,
+      `Verified as ${maskedEmail}. Priority macOS beta invites roll out in queue order.`,
     profilePrompt:
       "Optionally share your main use case and preferred model so we prioritize your setup:",
     workflowLabel: "Primary use case",

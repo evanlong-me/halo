@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export interface SmoothTabItem<T extends string> {
   id: T;
   label: string;
+  icon?: ReactNode;
 }
 
 /**
@@ -157,10 +158,11 @@ export function SmoothTabs<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`relative z-10 inline-flex items-center justify-center whitespace-nowrap font-medium transition-colors duration-200 ${
+            className={`relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-colors duration-200 ${
               isUnderline ? "" : "rounded-full"
             } ${padCls} ${textCls}`}
           >
+            {item.icon ? <span className="shrink-0 opacity-85">{item.icon}</span> : null}
             <span>{item.label}</span>
           </button>
         );

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
-import { HaloPointerMark } from "../../components/halo-logo";
+import { ChevronLeftIcon, HaloPointerMark } from "../../components/halo-logo";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { SiteFooter } from "../../components/site-footer";
 import { SkyBackdrop } from "../../components/sky-backdrop";
@@ -106,9 +106,10 @@ export default async function PrivacyPage({
           <LocaleSwitcher tone="light" />
           <Link
             href={localePath(locale)}
-            className="text-[13.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
+            className="inline-flex items-center gap-1 text-[13.5px] font-medium text-ink-secondary transition-colors hover:text-ink"
           >
-            {isEn ? "← Back home" : "← 返回首页"}
+            <ChevronLeftIcon className="h-3.5 w-3.5" />
+            <span>{isEn ? "Back home" : "返回首页"}</span>
           </Link>
         </div>
       </header>

@@ -25,15 +25,18 @@ test("renderOtpEmail includes 6-digit code in bilingual outputs", () => {
   assert.ok(enMail.html.includes("194028"));
 });
 
-test("renderWelcomeEmail formats queue number and unsubscribe URL", () => {
+test("renderWelcomeEmail formats queue number, Stripe promo code, and unsubscribe URL", () => {
   const mail = renderWelcomeEmail({
     email: "seed@example.com",
     position: 7,
     locale: "en",
     unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=xyz",
+    promoCode: "HALO50-7K4M9P",
   });
   assert.ok(mail.subject.includes("#007"));
   assert.ok(mail.html.includes("#007"));
+  assert.ok(mail.html.includes("HALO50-7K4M9P"));
+  assert.ok(mail.text.includes("HALO50-7K4M9P"));
   assert.ok(mail.html.includes("unsubscribe?token=xyz"));
   assert.ok(mail.text.includes("unsubscribe?token=xyz"));
 });

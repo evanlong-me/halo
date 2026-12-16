@@ -46,5 +46,8 @@
     }
   ],
   "workers_dev": false,
-  "preview_urls": false
+  "preview_urls": false,
+  "vars": {
+    "STRIPE_HALO_COUPON_ID": "U93wRTrD"
+  }
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CompassIcon, EyeIcon, GlobeIcon, MicIcon, PenIcon } from "./halo-logo";
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
@@ -273,6 +274,14 @@ export function ScenariosSection() {
   const active =
     SCENARIO_CATEGORIES.find((c) => c.id === activeId) ?? SCENARIO_CATEGORIES[0]!;
 
+  const getTabIcon = (id: ScenarioCategoryId) => {
+    if (id === "web") return <GlobeIcon className="h-3.5 w-3.5" />;
+    if (id === "writing") return <PenIcon className="h-3.5 w-3.5" />;
+    if (id === "research") return <CompassIcon className="h-3.5 w-3.5" />;
+    if (id === "voice") return <MicIcon className="h-3.5 w-3.5" />;
+    return <EyeIcon className="h-3.5 w-3.5" />;
+  };
+
   return (
     <section
       id="scenarios"
@@ -296,6 +305,7 @@ export function ScenariosSection() {
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
             label: isEn ? c.tabEn : c.tabZh,
+            icon: getTabIcon(c.id),
           }))}
           value={activeId}
           onChange={(next) => {

@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { ActivityIcon, EyeIcon, HaloPointerMark, ShieldIcon, TerminalIcon } from "./halo-logo";
+import {
+  ActivityIcon,
+  EyeIcon,
+  HaloPointerMark,
+  MicIcon,
+  ShieldIcon,
+  TerminalIcon,
+  ZapIcon,
+} from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
@@ -330,9 +338,21 @@ export function ModesStage() {
 
         <SmoothTabs
           items={[
-            { id: "realtime", label: dict.modesSection.realtimeTab },
-            { id: "control", label: dict.modesSection.controlTab },
-            { id: "guide", label: dict.modesSection.guideTab },
+            {
+              id: "realtime",
+              label: dict.modesSection.realtimeTab,
+              icon: <ActivityIcon className="h-3.5 w-3.5" />,
+            },
+            {
+              id: "control",
+              label: dict.modesSection.controlTab,
+              icon: <HaloPointerMark className="h-3.5 w-3.5" />,
+            },
+            {
+              id: "guide",
+              label: dict.modesSection.guideTab,
+              icon: <EyeIcon className="h-3.5 w-3.5" />,
+            },
           ]}
           value={mode}
           onChange={setMode}
@@ -342,11 +362,12 @@ export function ModesStage() {
         />
       </div>
 
-      {/* Seamless 3-pillar highlights — pure whitespace, zero divider clutter */}
+      {/* Seamless 3-pillar highlights — pure whitespace, crisp subtle icons */}
       <div className="mt-11 grid grid-cols-1 gap-8 md:grid-cols-3 md:gap-12">
         <div>
-          <p className="font-mono text-[12px] font-medium text-[#236c4e]">
-            {isEn ? "01 · Token-light" : "01 · 省 Token"}
+          <p className="inline-flex items-center gap-1.5 font-mono text-[12px] font-medium text-[#236c4e]">
+            <ZapIcon className="h-3.5 w-3.5" />
+            <span>{isEn ? "01 · Token-light" : "01 · 省 Token"}</span>
           </p>
           <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
             {isEn ? "Screenshot-free speed" : "免截图也能精准操作"}
@@ -359,8 +380,9 @@ export function ModesStage() {
         </div>
 
         <div>
-          <p className="font-mono text-[12px] font-medium text-[#2d6a9f]">
-            {isEn ? "02 · Live view" : "02 · 无感跟屏"}
+          <p className="inline-flex items-center gap-1.5 font-mono text-[12px] font-medium text-[#2d6a9f]">
+            <EyeIcon className="h-3.5 w-3.5" />
+            <span>{isEn ? "02 · Live view" : "02 · 无感跟屏"}</span>
           </p>
           <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
             {isEn ? "Fluid real-time view" : "流畅实时看屏，不卡顿"}
@@ -373,8 +395,9 @@ export function ModesStage() {
         </div>
 
         <div>
-          <p className="font-mono text-[12px] font-medium text-[#236c4e]">
-            {isEn ? "03 · Right ⌥" : "03 · 右 Option"}
+          <p className="inline-flex items-center gap-1.5 font-mono text-[12px] font-medium text-[#236c4e]">
+            <MicIcon className="h-3.5 w-3.5" />
+            <span>{isEn ? "03 · Right ⌥" : "03 · 右 Option"}</span>
           </p>
           <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
             {isEn ? "Hold to speak anytime" : "按住直接说话，随时插话"}

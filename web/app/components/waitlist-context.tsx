@@ -16,6 +16,7 @@ export interface WaitlistMemberClient {
   maskedEmail: string;
   workflow: WaitlistWorkflow;
   preferredProvider: PreferredProvider;
+  promoCode?: string | null;
   verifiedAt: number;
 }
 

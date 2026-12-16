@@ -44,6 +44,8 @@ export interface CloudflareEnvLike {
   CACHE_KV?: KVNamespaceLike;
   DB?: D1DatabaseLike;
   EMAIL?: EmailBindingLike;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_HALO_COUPON_ID?: string;
 }
 
 interface CloudflareContextLike {
@@ -117,6 +119,22 @@ export async function getEmailBindingAsync(): Promise<EmailBindingLike | null> {
   const env = await getCloudflareEnvAsync();
   const email = env?.EMAIL;
   return email && typeof email.send === "function" ? email : null;
+}
+
+export async function getStripeConfigAsync(): Promise<{
+  secretKey: string | null;
+  couponId: string | null;
+}> {
+  const env = await getCloudflareEnvAsync();
+  const secretKey =
+    (typeof env?.STRIPE_SECRET_KEY === "string" && env.STRIPE_SECRET_KEY.trim()) ||
+    (typeof process !== "undefined" && process.env?.STRIPE_SECRET_KEY?.trim()) ||
+    null;
+  const couponId =
+    (typeof env?.STRIPE_HALO_COUPON_ID === "string" && env.STRIPE_HALO_COUPON_ID.trim()) ||
+    (typeof process !== "undefined" && process.env?.STRIPE_HALO_COUPON_ID?.trim()) ||
+    null;
+  return { secretKey, couponId };
 }
 
 export function runInBackground(promise: Promise<unknown>): void {

@@ -336,24 +336,47 @@ export function renderWelcomeEmail(input: {
   position: number;
   locale: Locale;
   unsubscribeUrl: string;
+  promoCode?: string | null;
   timeZone?: string | null;
 }): { subject: string; text: string; html: string } {
   const isEn = input.locale === "en";
   const siteHomeUrl = `${SITE_URL}${localePath(input.locale)}`;
   const queueTag = `#${String(input.position).padStart(3, "0")}`;
+  const cleanPromoCode =
+    typeof input.promoCode === "string" && input.promoCode.trim()
+      ? input.promoCode.trim()
+      : null;
 
   const subject = isEn
     ? `Welcome to the Halo waitlist (${queueTag})`
     : `欢迎加入 Halo 内测候补（${queueTag}）`;
 
   const isEarlyBird = input.position <= 100;
+  const promoBlock = cleanPromoCode
+    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 28px;border-collapse:separate;background-color:${DAY.meadowTint};border:1px solid ${DAY.meadowBorder};border-radius:16px;">
+          <tr>
+            <td align="center" style="padding:24px 20px 22px;">
+              <div class="halo-sage" style="font-family:${MONO_STACK};font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:${DAY.sage};">
+                ${isEn ? "50% Off First Purchase · Never Expires" : "专属一次性 50% 折扣券 · 永不过期"}
+              </div>
+              <div class="halo-ink" style="margin-top:10px;padding-left:0.12em;font-family:${MONO_STACK};font-size:26px;line-height:34px;font-weight:600;letter-spacing:0.12em;color:${DAY.ink};">
+                ${escapeHtml(cleanPromoCode)}
+              </div>
+              <div class="halo-muted" style="margin-top:8px;font-size:12.5px;line-height:18px;color:${DAY.muted};">
+                ${isEn ? "Enter this Stripe code at checkout when Halo launches · Single-use" : "正式版首购结账时填入此 Stripe 折扣码即可 · 一次性有效，永不过期"}
+              </div>
+            </td>
+          </tr>
+        </table>`
+    : "";
+
   const perkRow = isEarlyBird
     ? `<tr>
             <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
-              ${isEn ? "Early-bird perk" : "早鸟权益"}
+              ${isEn ? "Early-bird voucher" : "早鸟 50% 折扣券"}
             </td>
             <td align="right" class="halo-sage halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;font-weight:600;color:${DAY.sage};border-bottom:1px solid ${DAY.divider};">
-              ${isEn ? "50% off first purchase" : "正式版首次 50% 优惠"}
+              ${cleanPromoCode ? escapeHtml(cleanPromoCode) : isEn ? "Single-use · Never expires" : "一次性有效 · 永不过期"}
             </td>
           </tr>`
     : "";
@@ -362,22 +385,23 @@ export function renderWelcomeEmail(input: {
     <tr>
       <td class="halo-body-cell halo-surface" style="padding:42px 44px 40px;background-color:${DAY.surfaceBg};">
         <p class="halo-sage" style="margin:0 0 10px;font-family:${MONO_STACK};font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:${DAY.sage};">
-          ${isEn ? `Early Access · ${escapeHtml(queueTag)}` : `首批内测席位 · ${escapeHtml(queueTag)}`}
+          ${isEn ? `Priority Beta Access · ${escapeHtml(queueTag)}` : `优先内测资格 · ${escapeHtml(queueTag)}`}
         </p>
         <h1 class="halo-h1 halo-ink" style="margin:0 0 14px;font-size:26px;line-height:34px;font-weight:600;letter-spacing:-0.03em;color:${DAY.ink};">
-          ${isEn ? "You're on the Halo private beta list." : "已为你锁定 Halo 首批内测席位。"}
+          ${isEn ? "Your priority beta spot is reserved." : "已为你锁定 Halo 优先内测资格。"}
         </h1>
         <p class="halo-secondary" style="margin:0 0 28px;font-size:15px;line-height:25px;color:${DAY.secondary};">
           ${
             isEn
-              ? "We are rolling out macOS beta invites in small waves. When your wave opens, we will send the signed build straight to this inbox."
-              : "我们正按批次发放 macOS 内测邀请，轮到你时会直接把签名好的安装包发到这个邮箱。"
+              ? "We roll out macOS beta invites by queue priority and will send the signed build directly to this inbox."
+              : "我们将按候补顺序优先发放 macOS 内测版，轮到你时会直接把签名好的安装包发到这个邮箱。"
           }
         </p>
+        ${promoBlock}
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-divider" style="width:100%;margin:0 0 32px;border-collapse:collapse;border-top:1px solid ${DAY.divider};">
           <tr>
             <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
-              ${isEn ? "Queue position" : "当前排位"}
+              ${isEn ? "Beta queue" : "优先内测排位"}
             </td>
             <td align="right" class="halo-ink halo-divider" style="padding:14px 0;font-family:${MONO_STACK};font-size:15px;line-height:20px;font-weight:600;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">
               ${escapeHtml(queueTag)}
@@ -402,8 +426,12 @@ export function renderWelcomeEmail(input: {
   const html = wrapHaloEmailShell({
     locale: input.locale,
     preheader: isEn
-      ? `Confirmed: you are ${queueTag} on the Halo early-access waitlist.`
-      : `已确认：你是 Halo 第 ${queueTag} 位首批内测候补用户。`,
+      ? cleanPromoCode
+        ? `Priority beta ${queueTag} confirmed — your 50% code: ${cleanPromoCode}`
+        : `Priority beta ${queueTag} confirmed on the Halo waitlist.`
+      : cleanPromoCode
+        ? `优先内测席位 ${queueTag} 已确认，专属 50% 折扣码：${cleanPromoCode}`
+        : `已确认：你是 Halo 第 ${queueTag} 位优先内测候补用户。`,
     bodyHtml,
     unsubscribeUrl: input.unsubscribeUrl,
   });
@@ -412,8 +440,14 @@ export function renderWelcomeEmail(input: {
     ? [
         `Halo · Your native Mac assistant (${queueTag})`,
         "",
-        "You're on the private beta list for Halo on macOS.",
-        "We send early-access invites in small waves and will deliver your macOS build straight to this email.",
+        "Your priority beta spot for Halo on macOS is reserved.",
+        "We send early beta invites in waves and will deliver your signed macOS build straight to this email.",
+        ...(cleanPromoCode
+          ? [
+              "",
+              `Your personal 50% off Stripe code (single-use, never expires): ${cleanPromoCode}`,
+            ]
+          : []),
         "",
         `Visit Halo: ${siteHomeUrl}`,
         `Leave waitlist: ${input.unsubscribeUrl}`,
@@ -421,8 +455,14 @@ export function renderWelcomeEmail(input: {
     : [
         `Halo · 你的 Mac 桌面智能助手（${queueTag}）`,
         "",
-        "你已成功加入 Halo macOS 首批内测候补名单。",
-        "我们将按批次发放内测安装包，轮到你时会直接发送至该邮箱。",
+        "你已锁定 Halo macOS 优先内测资格。",
+        "我们将按候补顺序分批发放内测安装包，轮到你时会直接发送至该邮箱。",
+        ...(cleanPromoCode
+          ? [
+              "",
+              `你的专属一次性 50% Stripe 折扣码（永不过期）：${cleanPromoCode}`,
+            ]
+          : []),
         "",
         `访问 Halo：${siteHomeUrl}`,
         `退出候补：${input.unsubscribeUrl}`,
@@ -438,10 +478,15 @@ export function renderAdminNewMemberEmail(input: {
   totalCount: number;
   workflow: WaitlistWorkflow;
   preferredProvider: PreferredProvider;
+  promoCode?: string | null;
   nowSec?: number;
   timeZone?: string | null;
 }): { subject: string; text: string; html: string } {
   const queueTag = `#${String(input.position).padStart(3, "0")}`;
+  const cleanPromoCode =
+    typeof input.promoCode === "string" && input.promoCode.trim()
+      ? input.promoCode.trim()
+      : null;
   const timeText = formatLocaleDateTime(
     input.nowSec ?? Math.floor(Date.now() / 1000),
     "zh",
@@ -452,6 +497,13 @@ export function renderAdminNewMemberEmail(input: {
     },
   );
   const subject = `[Halo Waitlist] 新候补用户 ${queueTag}：${input.email}`;
+
+  const promoRow = cleanPromoCode
+    ? `<tr>
+            <td class="halo-muted halo-divider" style="padding:13px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">50% 折扣码</td>
+            <td align="right" class="halo-sage halo-divider" style="padding:13px 0;color:${DAY.sage};font-family:${MONO_STACK};font-weight:600;border-bottom:1px solid ${DAY.divider};">${escapeHtml(cleanPromoCode)}</td>
+          </tr>`
+    : "";
 
   const bodyHtml = `
     <tr>
@@ -467,6 +519,7 @@ export function renderAdminNewMemberEmail(input: {
             <td class="halo-muted halo-divider" style="padding:13px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">当前总人数</td>
             <td align="right" class="halo-ink halo-divider" style="padding:13px 0;color:${DAY.ink};font-family:${MONO_STACK};font-weight:600;border-bottom:1px solid ${DAY.divider};">${input.totalCount}</td>
           </tr>
+          ${promoRow}
           <tr>
             <td class="halo-muted halo-divider" style="padding:13px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">语言偏好</td>
             <td align="right" class="halo-ink halo-divider" style="padding:13px 0;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">${input.locale}</td>
@@ -493,6 +546,7 @@ export function renderAdminNewMemberEmail(input: {
     `Halo 新候补用户 ${queueTag}`,
     `邮箱：${input.email}`,
     `当前总人数：${input.totalCount}`,
+    ...(cleanPromoCode ? [`50% 折扣码：${cleanPromoCode}`] : []),
     `语言：${input.locale}`,
     `场景 / 模型：${input.workflow} / ${input.preferredProvider}`,
     `时间：${timeText}`,

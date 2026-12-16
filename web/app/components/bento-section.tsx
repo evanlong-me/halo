@@ -1,5 +1,6 @@
 import { getDictionary } from "@/lib/dictionaries";
 import type { Locale } from "@/lib/i18n";
+import { MicIcon, RefreshIcon, ShieldIcon, ZapIcon } from "./halo-logo";
 import { SkyBackdrop } from "./sky-backdrop";
 
 /**
@@ -106,8 +107,9 @@ export function BentoSection({ locale }: { locale: Locale }) {
             {/* Clean 4-segment minimal readiness indicator */}
             <div className="mt-8 max-w-[340px] text-[13.5px]">
               <div className="flex items-center justify-between tabular-nums">
-                <span className="font-medium text-ink">
-                  {isEn ? "Minimal Permissions" : "精简最小权限"}
+                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                  <ShieldIcon className="h-3.5 w-3.5 text-[#236c4e]" />
+                  <span>{isEn ? "Minimal Permissions" : "精简最小权限"}</span>
                 </span>
                 <span className="font-mono font-medium text-ink">4 / 4</span>
               </div>
@@ -129,20 +131,33 @@ export function BentoSection({ locale }: { locale: Locale }) {
 
           {/* Right Column: Seamless 2x2 Editorial Grid floating freely over sunlit wildflowers */}
           <div className="grid grid-cols-1 gap-x-12 gap-y-10 sm:grid-cols-2 lg:col-span-7">
-            {cards.map((card) => (
-              <article key={card.num}>
-                <div className="flex items-center justify-between text-[12.5px] text-ink-muted">
-                  <span className="font-mono tabular-nums text-[#236c4e]">{card.num}</span>
-                  <span>{card.tag}</span>
-                </div>
-                <h3 className="mt-3 text-[17px] font-semibold tracking-[-0.02em] text-ink">
-                  {card.title}
-                </h3>
-                <p className="mt-2 text-[15px] leading-[1.68] text-ink/82">
-                  {card.desc}
-                </p>
-              </article>
-            ))}
+            {cards.map((card) => {
+              const Icon =
+                card.num === "01"
+                  ? ZapIcon
+                  : card.num === "02"
+                    ? MicIcon
+                    : card.num === "03"
+                      ? ShieldIcon
+                      : RefreshIcon;
+              return (
+                <article key={card.num}>
+                  <div className="flex items-center justify-between text-[12.5px] text-ink-muted">
+                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#236c4e]">
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{card.num}</span>
+                    </span>
+                    <span>{card.tag}</span>
+                  </div>
+                  <h3 className="mt-3 text-[17px] font-semibold tracking-[-0.02em] text-ink">
+                    {card.title}
+                  </h3>
+                  <p className="mt-2 text-[15px] leading-[1.68] text-ink/82">
+                    {card.desc}
+                  </p>
+                </article>
+              );
+            })}
           </div>
         </div>
       </div>

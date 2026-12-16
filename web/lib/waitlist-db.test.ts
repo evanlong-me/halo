@@ -15,6 +15,7 @@ import {
   maskEmail,
   normalizeEmail,
   prepareEmailOtp,
+  setMemberPromoCode,
   updateMemberProfile,
   verifyEmailOtp,
   WAITLIST_COOKIE_NAME,
@@ -26,7 +27,12 @@ function createTestD1(): D1DatabaseLike {
     resolve(import.meta.dirname, "../migrations/0001_init_halo_waitlist.sql"),
     "utf8",
   );
+  const migration2Sql = readFileSync(
+    resolve(import.meta.dirname, "../migrations/0002_add_promo_code.sql"),
+    "utf8",
+  );
   sqlite.exec(migrationSql);
+  sqlite.exec(migration2Sql);
 
   return {
     prepare(query: string): D1PreparedStatementLike {
@@ -155,6 +161,13 @@ test("OTP lifecycle, cooldown, queue rank, profile update, and unsubscribe", asy
 
   const fetched = await getMemberByAuthToken(db, verified2.member.authToken);
   assert.equal(fetched?.email, "second@example.com");
+  assert.equal(fetched?.promoCode, null);
+
+  await setMemberPromoCode(db, verified2.member.id, "HALO50-ABC234", "promo_abc", t0 + 45);
+  await setMemberPromoCode(db, verified2.member.id, "HALO50-OTHER9", "promo_other", t0 + 46);
+  const fetchedWithPromo = await getMemberByAuthToken(db, verified2.member.authToken);
+  assert.equal(fetchedWithPromo?.promoCode, "HALO50-ABC234");
+  assert.equal(fetchedWithPromo?.stripePromoId, "promo_abc");
 
   const updated = await updateMemberProfile(
     db,

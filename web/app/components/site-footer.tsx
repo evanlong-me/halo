@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { getDictionary } from "@/lib/dictionaries";
 import { localePath, type Locale } from "@/lib/i18n";
-import { HaloPointerMark } from "./halo-logo";
+import { ArrowUpIcon, HaloPointerMark, MailIcon } from "./halo-logo";
 import { usePageScroll } from "./scroll";
 
 /**
@@ -69,8 +69,8 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 {dict.nav.joinWaitlist}
               </button>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c]" />
-                {isEn ? "First 100 · 50% off" : "前 100 席 · 首次 50% 优惠"}
+                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]" />
+                {isEn ? "Priority beta · First 100 get 50% off" : "优先内测 · 前 100 席赠 50% 券"}
               </span>
             </div>
           </div>
@@ -140,9 +140,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <a
                     href="mailto:mail@evanlong.me"
-                    className="transition-colors duration-150 hover:text-ink"
+                    className="inline-flex items-center gap-1.5 transition-colors duration-150 hover:text-ink"
                   >
-                    {isEn ? "Contact" : "联系作者"}
+                    <MailIcon className="h-3.5 w-3.5 opacity-75" />
+                    <span>{isEn ? "Contact" : "联系作者"}</span>
                   </a>
                 </li>
                 <li>
@@ -231,9 +232,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
             <button
               type="button"
               onClick={scrollToTop}
-              className="font-mono text-[12.5px] text-ink-secondary transition-colors duration-150 hover:text-ink"
+              className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-ink-secondary transition-colors duration-150 hover:text-ink"
             >
-              {isEn ? "Back to top ↑" : "回到顶部 ↑"}
+              <span>{isEn ? "Back to top" : "回到顶部"}</span>
+              <ArrowUpIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>

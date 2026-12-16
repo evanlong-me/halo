@@ -28,7 +28,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   const body = isEn
     ? `# Halo · Native Mac Desktop Assistant
 
-> Sees your screen, acts for you, or talks in real time. Blazing fast, screenshot-free for routine actions, and radically token-light on macOS 14+. First 100 early-bird users receive 50% off their first purchase at launch.
+> Sees your screen, acts for you, or talks in real time. Blazing fast, screenshot-free for routine actions, and radically token-light on macOS 14+. Join the waitlist for priority macOS beta access—the first 100 also receive a single-use, never-expiring 50% Stripe discount code by email.
 
 Built by [Evan Long](https://evanlong.me/en).
 
@@ -53,7 +53,7 @@ ${providerLines}
 `
     : `# Halo · 你的 Mac 桌面智能助手
 
-> 能看屏、能动手，也能实时对话。常规操作免截图直达、复杂画面流畅跟进，速度极快且大幅省 Token。原生适配 macOS 14+，接管 / 引导 / 实时三模式自由切换，按住右 Option 随时说话。前 100 位内测用户立享正式版首次 50% 优惠。
+> 能看屏、能动手，也能实时对话。常规操作免截图直达、复杂画面流畅跟进，速度极快且大幅省 Token。原生适配 macOS 14+，接管 / 引导 / 实时三模式自由切换，按住右 Option 随时说话。加入候补可优先获得 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 折扣券。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 

@@ -36,6 +36,8 @@ export interface WaitlistMember {
   locale: Locale;
   workflow: WaitlistWorkflow;
   preferredProvider: PreferredProvider;
+  promoCode: string | null;
+  stripePromoId: string | null;
   active: boolean;
   verifiedAt: number;
   createdAt: number;
@@ -57,6 +59,8 @@ interface WaitlistRow {
   locale: string;
   workflow: string;
   preferred_provider: string;
+  promo_code: string | null;
+  stripe_promo_id: string | null;
   active: number;
   verified_at: number;
   created_at: number;
@@ -125,6 +129,11 @@ function rowToMember(row: WaitlistRow, position: number): WaitlistMember {
     locale: hasLocale(row.locale) ? row.locale : "zh",
     workflow: normalizeWorkflow(row.workflow),
     preferredProvider: normalizePreferredProvider(row.preferred_provider),
+    promoCode: typeof row.promo_code === "string" && row.promo_code.trim() ? row.promo_code.trim() : null,
+    stripePromoId:
+      typeof row.stripe_promo_id === "string" && row.stripe_promo_id.trim()
+        ? row.stripe_promo_id.trim()
+        : null,
     active: Number(row.active) === 1,
     verifiedAt: Number(row.verified_at),
     createdAt: Number(row.created_at),
@@ -311,7 +320,7 @@ export async function verifyEmailOtp(
 
   const existing = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
        FROM waitlist_signups WHERE email = ?1`,
     )
     .bind(email)
@@ -356,7 +365,7 @@ export async function verifyEmailOtp(
 
   const inserted = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
        FROM waitlist_signups WHERE email = ?1`,
     )
     .bind(email)
@@ -380,7 +389,7 @@ export async function getMemberByAuthToken(
 ): Promise<WaitlistMember | null> {
   const row = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
        FROM waitlist_signups WHERE auth_token = ?1 AND active = 1`,
     )
     .bind(authToken)
@@ -423,6 +432,23 @@ export async function updateMemberProfile(
   };
 }
 
+export async function setMemberPromoCode(
+  db: D1DatabaseLike,
+  memberId: number,
+  promoCode: string,
+  stripePromoId: string,
+  nowSec = Math.floor(Date.now() / 1000),
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE waitlist_signups
+       SET promo_code = ?2, stripe_promo_id = ?3, updated_at = ?4
+       WHERE id = ?1 AND (promo_code IS NULL OR promo_code = '')`,
+    )
+    .bind(memberId, promoCode, stripePromoId, nowSec)
+    .run();
+}
+
 export async function deactivateMemberByAuthToken(
   db: D1DatabaseLike,
   authToken: string,
@@ -444,7 +470,7 @@ export async function deactivateMemberByUnsubToken(
 ): Promise<WaitlistMember | null> {
   const row = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
        FROM waitlist_signups WHERE unsubscribe_token = ?1`,
     )
     .bind(unsubscribeToken)

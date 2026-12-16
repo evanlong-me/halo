@@ -3,6 +3,7 @@ import {
   getCacheKvBindingAsync,
   getD1BindingAsync,
   getEmailBindingAsync,
+  getStripeConfigAsync,
   runInBackground,
 } from "@/lib/edge-cache";
 import {
@@ -12,6 +13,7 @@ import {
 } from "@/lib/email-templates";
 import { hasLocale, SITE_URL, TIMEZONE_HEADER_NAME, type Locale } from "@/lib/i18n";
 import { ADMIN_NOTIFY_EMAIL, sendSiteEmail } from "@/lib/mail";
+import { createSingleUseStripePromoCode, EARLY_BIRD_PROMO_CAP } from "@/lib/stripe-promo";
 import {
   buildWaitlistCookie,
   clearEmailOtp,
@@ -21,6 +23,7 @@ import {
   normalizePreferredProvider,
   normalizeWorkflow,
   prepareEmailOtp,
+  setMemberPromoCode,
   verifyEmailOtp,
 } from "@/lib/waitlist-db";
 
@@ -131,7 +134,32 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     await invalidateWaitlistCountCache(kv);
-    const totalCount = await getWaitlistCount(db, kv);
+    const [totalCount, stripeConfig] = await Promise.all([
+      getWaitlistCount(db, kv),
+      getStripeConfigAsync(),
+    ]);
+
+    let promoCode = verified.member.promoCode;
+    if (
+      !promoCode &&
+      verified.member.position <= EARLY_BIRD_PROMO_CAP &&
+      stripeConfig.secretKey &&
+      stripeConfig.couponId
+    ) {
+      const created = await createSingleUseStripePromoCode({
+        secretKey: stripeConfig.secretKey,
+        couponId: stripeConfig.couponId,
+        memberId: verified.member.id,
+        position: verified.member.position,
+        email: verified.member.email,
+      });
+      if (created.ok) {
+        promoCode = created.code;
+        await setMemberPromoCode(db, verified.member.id, created.code, created.id);
+      } else {
+        console.warn("[waitlist-stripe-promo] failed to issue promo code:", created.error);
+      }
+    }
 
     const unsubscribeUrl = `${SITE_URL}/api/waitlist/unsubscribe?token=${encodeURIComponent(verified.member.unsubscribeToken)}&locale=${locale}`;
     const welcomeMail = renderWelcomeEmail({
@@ -139,6 +167,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       position: verified.member.position,
       locale,
       unsubscribeUrl,
+      promoCode,
       timeZone,
     });
 
@@ -163,6 +192,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         totalCount,
         workflow: verified.member.workflow,
         preferredProvider: verified.member.preferredProvider,
+        promoCode,
         timeZone,
       });
       backgroundTasks.push(
@@ -192,6 +222,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           maskedEmail: verified.member.maskedEmail,
           workflow: verified.member.workflow,
           preferredProvider: verified.member.preferredProvider,
+          promoCode,
           verifiedAt: verified.member.verifiedAt,
         },
       },

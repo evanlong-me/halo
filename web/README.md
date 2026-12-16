@@ -22,6 +22,16 @@ Before pushing, run:
 pnpm test && pnpm run typecheck && pnpm run lint && pnpm run build
 ```
 
+## Stripe Waitlist Promo Codes
+
+The first 100 verified waitlist members automatically receive a single-use, non-expiring Stripe Promotion Code (`HALO50-XXXXXX`) for 50% off their first purchase, attached to coupon `STRIPE_HALO_COUPON_ID` (`U93wRTrD` in `wrangler.jsonc`).
+
+Configure a least-privilege Stripe Restricted API Key (`rk_live_...` with **Promotion codes: Write** permission) as a Cloudflare Worker secret:
+
+```sh
+pnpm exec wrangler secret put STRIPE_SECRET_KEY
+```
+
 ## Deployment
 
 Connected to Cloudflare Workers Builds on `evanlong-me/halo` (`main` branch, root directory `web/`):
