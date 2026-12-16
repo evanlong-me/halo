@@ -193,7 +193,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "annotate_screen",
     description:
-      "Fly Halo's virtual cursor over and draw a smooth animated hand-drawn circle around a UI element on screen (non-blocking, click-through) to visually guide or show the user where something is without clicking it.",
+      "Fly Halo's virtual cursor over and draw a smooth animated hand-drawn circle around a UI element on screen (non-blocking, click-through) to visually guide or show the user where something is without clicking it. Pass `spoken_text` to speak aloud SIMULTANEOUSLY while the circle is drawn.",
     parameters: {
       type: "object",
       properties: {
@@ -202,6 +202,11 @@ export const ALL_TOOLS: ToolSpec[] = [
         width: { type: "number", description: "Target element width (optional, default ~76)" },
         height: { type: "number", description: "Target element height (optional, default ~42)" },
         label: { type: "string", description: "Short caption shown beside the hand-drawn circle" },
+        spoken_text: {
+          type: "string",
+          description:
+            "Optional concise spoken reply to broadcast aloud simultaneously as the circle appears (recommended for instant circle + voice feedback)",
+        },
       },
       required: ["x", "y", "label"],
     },

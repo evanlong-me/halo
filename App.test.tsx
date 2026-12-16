@@ -181,7 +181,11 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
   const controlTools = getToolsForMode("control", true);
   expect(controlTools.some((t) => t.name === "web_search")).toBe(true);
   expect(controlTools.some((t) => t.name === "web_fetch")).toBe(true);
-  expect(controlTools.some((t) => t.name === "annotate_screen")).toBe(true);
+  const annotateTool = controlTools.find((t) => t.name === "annotate_screen");
+  expect(Boolean(annotateTool)).toBe(true);
+  expect(Object.keys((annotateTool?.parameters.properties ?? {}) as Record<string, unknown>)).toContain(
+    "spoken_text",
+  );
   expect(controlTools.some((t) => t.name === "mouse_move")).toBe(true);
   expect(controlTools.some((t) => t.name === "mouse_click")).toBe(true);
   expect(controlTools.some((t) => t.name === "mouse_drag")).toBe(true);
@@ -258,7 +262,9 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
   const playbook = buildReplayPrompt(mockSession);
   expect(playbook).toContain("电子税务局季度申报");
   expect(playbook).toContain("点击 提交申报");
-  expect(playbook).toContain("920, 640");
+  // Pure semantic SOP replay never hardcodes brittle pixel coordinates
+  expect(playbook).not.toContain("920, 640");
+  expect(playbook).toContain("不要依赖历史鼠标坐标");
 });
 
 test("adapts frosted window theme reactively between Light and Dark appearance", () => {

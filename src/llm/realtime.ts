@@ -740,7 +740,17 @@ export async function startLiveRealtimeSession(params: {
   void (async () => {
     let userTranscriptBuf = "";
     let assistantBuf = "";
+    let pointFiredThisTurn = false;
     let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
+
+    const maybeTriggerStreamingPoint = () => {
+      if (pointFiredThisTurn) return;
+      const parsed = parsePointTag(assistantBuf);
+      if (parsed.x !== null && parsed.y !== null) {
+        pointFiredThisTurn = true;
+        params.callbacks.onPointTag?.(parsed, state.lastFrameScreen);
+      }
+    };
 
     const flushUserTranscript = () => {
       const merged = userTranscriptBuf.trim();
@@ -780,6 +790,7 @@ export async function startLiveRealtimeSession(params: {
               // Instant Barge-in stop when user speaks over model
               void Native.voiceStreamStopAudio().catch(() => undefined);
               assistantBuf = "";
+              pointFiredThisTurn = false;
               state.setLiveStatus("聆听中…", true);
             }
             const inTrans = sc.inputTranscription as Record<string, unknown> | undefined;
@@ -791,7 +802,8 @@ export async function startLiveRealtimeSession(params: {
             if (typeof outTrans?.text === "string" && outTrans.text) {
               flushUserTranscript();
               assistantBuf += outTrans.text;
-              params.callbacks.onAssistantText?.(assistantBuf, false);
+              maybeTriggerStreamingPoint();
+              params.callbacks.onAssistantText?.(parsePointTag(assistantBuf).spokenText, false);
             }
             const modelTurn = sc.modelTurn as Record<string, unknown> | undefined;
             const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
@@ -799,7 +811,8 @@ export async function startLiveRealtimeSession(params: {
               if (typeof part.text === "string" && part.text) {
                 flushUserTranscript();
                 assistantBuf += part.text;
-                params.callbacks.onAssistantText?.(assistantBuf, false);
+                maybeTriggerStreamingPoint();
+                params.callbacks.onAssistantText?.(parsePointTag(assistantBuf).spokenText, false);
               }
               const inline = part.inlineData as Record<string, unknown> | undefined;
               if (inline && typeof inline.data === "string" && inline.data) {
@@ -813,11 +826,12 @@ export async function startLiveRealtimeSession(params: {
               if (assistantBuf.trim()) {
                 const parsed = parsePointTag(assistantBuf);
                 params.callbacks.onAssistantText?.(parsed.spokenText, true);
-                if (parsed.x !== null && parsed.y !== null) {
+                if (!pointFiredThisTurn && parsed.x !== null && parsed.y !== null) {
                   params.callbacks.onPointTag?.(parsed, state.lastFrameScreen);
                 }
               }
               assistantBuf = "";
+              pointFiredThisTurn = false;
               state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
             }
           }
@@ -893,7 +907,8 @@ export async function startLiveRealtimeSession(params: {
             const delta = typeof msg.delta === "string" ? msg.delta : "";
             if (delta) {
               assistantBuf += delta;
-              params.callbacks.onAssistantText?.(assistantBuf, false);
+              maybeTriggerStreamingPoint();
+              params.callbacks.onAssistantText?.(parsePointTag(assistantBuf).spokenText, false);
             }
           } else if (kind === "response.audio.delta" || kind === "response.output_audio.delta") {
             const delta =
@@ -916,11 +931,12 @@ export async function startLiveRealtimeSession(params: {
             if (assistantBuf.trim()) {
               const parsed = parsePointTag(assistantBuf);
               params.callbacks.onAssistantText?.(parsed.spokenText, true);
-              if (parsed.x !== null && parsed.y !== null) {
+              if (!pointFiredThisTurn && parsed.x !== null && parsed.y !== null) {
                 params.callbacks.onPointTag?.(parsed, state.lastFrameScreen);
               }
             }
             assistantBuf = "";
+            pointFiredThisTurn = false;
 
             if (pendingTools.length > 0 && !state.stopped) {
               const batch = pendingTools;

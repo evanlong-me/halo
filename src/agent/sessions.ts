@@ -285,26 +285,50 @@ export function deleteAgent(id: string): void {
   void persistAgents(next);
 }
 
+function formatSemanticStepNote(step: RecordedStep): string {
+  const args = step.args ?? {};
+  switch (step.tool) {
+    case "open_url": {
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      return url ? ` (${url})` : "";
+    }
+    case "keyboard_type": {
+      const text = typeof args.text === "string" ? args.text : "";
+      const enter = args.press_enter ? " 并按回车" : "";
+      return text ? ` [内容: "${text}"${enter}]` : "";
+    }
+    case "keyboard_hotkey": {
+      const keys = Array.isArray(args.keys) ? args.keys.map(String).join("+") : "";
+      return keys ? ` [${keys}]` : "";
+    }
+    case "clipboard_write": {
+      const text = typeof args.text === "string" ? args.text.slice(0, 80) : "";
+      return text ? ` [剪贴板内容: "${text}"]` : "";
+    }
+    default:
+      return "";
+  }
+}
+
 /**
- * Formats a trajectory's learned desktop/mouse steps into a concise SOP fallback prompt
- * when replaying via the Agent after a layout shift or missing coordinates.
+ * Formats a trajectory's learned desktop/mouse steps into a pure semantic SOP prompt
+ * (WITHOUT hardcoded screen coordinates) so Halo observes the live screen freshly and
+ * reliably adapts even when apps, windows, or layouts have changed.
  */
 export function buildReplayPrompt(session: AgentSession): string {
+  const demand = (session.prompt || session.title || "").trim();
   if (session.recordedSteps.length === 0) {
-    return session.prompt || session.title;
+    return demand;
   }
   const lines = session.recordedSteps.map((step, i) => {
-    const loc =
-      typeof step.logicalX === "number" && typeof step.logicalY === "number"
-        ? ` @(logical ${Math.round(step.logicalX)}, ${Math.round(step.logicalY)})`
-        : "";
     const appCtx = step.app ? ` [${step.app}]` : "";
-    const argsStr = Object.keys(step.args).length > 0 ? ` args=${JSON.stringify(step.args)}` : "";
-    return `${i + 1}. [${step.kind}] ${step.label}${appCtx}${loc}${argsStr}`;
+    const detail = formatSemanticStepNote(step);
+    return `${i + 1}. ${step.label}${appCtx}${detail}`;
   });
 
   return [
-    `请重新执行任务「${session.prompt || session.title}」，参考之前记录的桌面操作轨迹依次完成；若元素坐标有偏移请结合当前界面自动微调：`,
+    `请根据当前实时屏幕状态，按以下已验证的操作步骤重新完成任务「${demand}」。`,
+    `注意：当前前台软件、窗口位置或界面布局可能已经变化，请重新观察当前屏幕/界面元素来定位每个目标，不要依赖历史鼠标坐标；如需要指路或圈出位置，请在调用 annotate_screen 时直接传入 spoken_text 以实现画圈与语音同时播报：`,
     ...lines,
   ].join("\n");
 }

@@ -839,18 +839,6 @@ export function MainView(props: MainViewProps) {
                           >
                             {step().label}
                           </Text>
-                          <If when={typeof step().logicalX === "number"}>
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                fontSize: 10,
-                                fontVariant: ["tabular-nums"],
-                                color: theme().textFaint,
-                              }}
-                            >
-                              {`${Math.round(step().logicalX ?? 0)}, ${Math.round(step().logicalY ?? 0)}`}
-                            </Text>
-                          </If>
                         </View>
                       );
                     }}
