@@ -24,6 +24,7 @@ pub fn play(sound: &str) -> Result<(), String> {
             | "back"
             | "confirm"
             | "click"
+            | "key"
             | "point"
             | "ptt_start"
             | "ptt_stop"

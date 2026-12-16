@@ -436,8 +436,49 @@ mod tests {
         )
         .unwrap();
         assert!(ok.contains("true"));
+        let mv = dispatch(
+            "virtual_cursor",
+            r#"{"cmd":"move","x":400,"y":280,"duration":0.36,"label":"点击按钮"}"#,
+        )
+        .unwrap();
+        assert!(mv.contains("true"));
+        let sc = dispatch(
+            "virtual_cursor",
+            r#"{"cmd":"scroll","x":400,"y":280,"dx":0,"dy":-240,"label":"向下滚动…"}"#,
+        )
+        .unwrap();
+        assert!(sc.contains("true"));
         let hide = dispatch("virtual_cursor", r#"{"cmd":"hide"}"#).unwrap();
         assert!(hide.contains("true"));
+    }
+
+    #[test]
+    fn glide_duration_and_typing_cadence_helpers_work() {
+        // Near-zero move stays crisp; cross-screen move stays eye-trackable (240..=520ms)
+        assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 70);
+        let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
+        assert!((240..=520).contains(&mid));
+        let far = mac_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
+        assert_eq!(far, 520);
+
+        // Typing cadence slows slightly on punctuation and adapts for long texts
+        let short_letter = mac_tools::compute_typing_delay_ms(20, 'a', 1);
+        let short_punct = mac_tools::compute_typing_delay_ms(20, '。', 1);
+        assert!(short_punct > short_letter);
+        let long_letter = mac_tools::compute_typing_delay_ms(300, 'a', 1);
+        assert!(long_letter < short_letter);
+
+        // Hotkey formatting & rolling typing preview
+        assert_eq!(
+            mac_tools::format_hotkey_label(&["cmd".into(), "shift".into(), "c".into()]),
+            "⇧⌘C"
+        );
+        assert_eq!(
+            mac_tools::format_hotkey_label(&["cmd".into(), "space".into()]),
+            "⌘Space"
+        );
+        assert_eq!(mac_tools::format_live_typing_preview("你好世界"), "输入 你好世界");
+        assert!(mac_tools::format_live_typing_preview("这是一段非常非常长的实时输入测试预览文本").starts_with("输入 …"));
     }
 
     #[test]

@@ -527,6 +527,114 @@ pub struct MouseActionResult {
     pub logical_y: f64,
 }
 
+/// Computes an eye-trackable smooth Bezier glide duration (in milliseconds) proportional
+/// to screen travel distance so cursor arrival and OS actions stay tightly synchronized.
+pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> u64 {
+    let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
+    if dist < 8.0 {
+        70
+    } else {
+        ((dist / 1200.0) * 1000.0).clamp(240.0, 520.0).round() as u64
+    }
+}
+
+/// Computes natural human-like per-character cadence (in milliseconds) for character-by-character
+/// typing, gently adapting speed for longer texts while adding subtle punctuation breathing.
+pub fn compute_typing_delay_ms(total_chars: usize, ch: char, index: usize) -> u64 {
+    let base: i64 = if total_chars <= 45 {
+        36
+    } else if total_chars <= 120 {
+        24
+    } else if total_chars <= 260 {
+        16
+    } else {
+        12
+    };
+    let rhythm: i64 = match ch {
+        '\n' => 38,
+        '.' | ',' | '!' | '?' | ';' | ':' | '。' | '，' | '！' | '？' | '；' | '：' | '、' => 26,
+        ' ' => 8,
+        _ => 0,
+    };
+    let jitter: i64 = ((index.wrapping_mul(7) % 9) as i64) - 4;
+    (base + rhythm + jitter).clamp(8, 110) as u64
+}
+
+/// Formats a shortcut key array into a clean canonical macOS keycap badge label (e.g. `⇧⌘C`, `⌘Space`).
+pub fn format_hotkey_label(keys: &[String]) -> String {
+    let mut has_ctrl = false;
+    let mut has_opt = false;
+    let mut has_shift = false;
+    let mut has_cmd = false;
+    let mut has_fn = false;
+    let mut main = String::new();
+    for raw in keys {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" => has_ctrl = true,
+            "opt" | "option" | "alt" => has_opt = true,
+            "shift" => has_shift = true,
+            "cmd" | "command" | "meta" | "super" => has_cmd = true,
+            "fn" => has_fn = true,
+            "return" | "enter" => main = "↵".to_string(),
+            "escape" | "esc" => main = "Esc".to_string(),
+            "space" => main = "Space".to_string(),
+            "tab" => main = "⇥".to_string(),
+            "delete" | "backspace" => main = "⌫".to_string(),
+            "up" | "arrowup" => main = "↑".to_string(),
+            "down" | "arrowdown" => main = "↓".to_string(),
+            "left" | "arrowleft" => main = "←".to_string(),
+            "right" | "arrowright" => main = "→".to_string(),
+            _ => {
+                let t = raw.trim();
+                if t.len() == 1 {
+                    main = t.to_ascii_uppercase();
+                } else {
+                    main = t.to_string();
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    if has_fn {
+        out.push_str("fn ");
+    }
+    if has_ctrl {
+        out.push('⌃');
+    }
+    if has_opt {
+        out.push('⌥');
+    }
+    if has_shift {
+        out.push('⇧');
+    }
+    if has_cmd {
+        out.push('⌘');
+    }
+    out.push_str(&main);
+    out
+}
+
+/// Builds a rolling single-line preview of recently typed characters for the virtual cursor badge.
+pub fn format_live_typing_preview(typed_so_far: &str) -> String {
+    let flat: String = typed_so_far
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let trimmed = flat.trim_start();
+    let char_count = trimmed.chars().count();
+    if char_count == 0 {
+        return "输入中".to_string();
+    }
+    const MAX_PREVIEW: usize = 14;
+    if char_count <= MAX_PREVIEW {
+        format!("输入 {trimmed}")
+    } else {
+        let tail: String = trimmed.chars().skip(char_count - MAX_PREVIEW).collect();
+        format!("输入 …{tail}")
+    }
+}
+
 pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -567,70 +675,71 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             )
         };
 
+        let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
+        let glide_ms = compute_glide_duration_ms(anchor_x, anchor_y, lx, ly);
+        let glide_sec = glide_ms as f64 / 1000.0;
+
         match p.action.as_str() {
             "move" => {
                 let lbl = p.label.as_deref().unwrap_or("移动中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(220));
+                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl));
+                std::thread::sleep(Duration::from_millis(glide_ms + 25));
                 ffi::mouse_move(lx, ly);
             }
-            "click" => {
-                let lbl = p.label.as_deref().unwrap_or("点击中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(240));
-                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
-                let _ = crate::sfx_daemon::play("click");
-                ffi::mouse_click(lx, ly, false, 1);
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            "double_click" => {
-                let lbl = p.label.as_deref().unwrap_or("双击中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(240));
-                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
-                let _ = crate::sfx_daemon::play("click");
-                std::thread::sleep(Duration::from_millis(85));
-                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
-                let _ = crate::sfx_daemon::play("click");
-                ffi::mouse_click(lx, ly, false, 2);
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            "triple_click" => {
-                let lbl = p.label.as_deref().unwrap_or("三击中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(240));
-                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
-                let _ = crate::sfx_daemon::play("click");
-                ffi::mouse_click(lx, ly, false, 3);
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            "right_click" => {
-                let lbl = p.label.as_deref().unwrap_or("右键中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(240));
-                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
-                let _ = crate::sfx_daemon::play("click");
-                ffi::mouse_click(lx, ly, true, 1);
-                std::thread::sleep(Duration::from_millis(120));
+            "click" | "double_click" | "triple_click" | "right_click" => {
+                let is_right = p.action == "right_click";
+                let clicks: u32 = match p.action.as_str() {
+                    "double_click" => 2,
+                    "triple_click" => 3,
+                    _ => 1,
+                };
+                let default_lbl = match p.action.as_str() {
+                    "right_click" => "右键中…",
+                    "double_click" => "双击中…",
+                    "triple_click" => "三击中…",
+                    _ => "点击中…",
+                };
+                let lbl = p.label.as_deref().unwrap_or(default_lbl);
+                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl));
+                std::thread::sleep(Duration::from_millis(glide_ms + 25));
+                let click_cmd = if is_right { "right_click" } else { "click" };
+                ffi::mouse_click_with_cb(lx, ly, is_right, clicks, |_| {
+                    let _ = cursor_daemon::send(click_cmd, Some(lx), Some(ly), Some(lbl));
+                    let _ = crate::sfx_daemon::play("click");
+                });
+                std::thread::sleep(Duration::from_millis(145));
             }
             "drag" => {
                 let lx2 = lx2_opt.unwrap_or(lx);
                 let ly2 = ly2_opt.unwrap_or(ly);
                 let lbl = p.label.as_deref().unwrap_or("拖拽中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(230));
-                let _ = cursor_daemon::send("click", Some(lx), Some(ly), Some(lbl));
+                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl));
+                std::thread::sleep(Duration::from_millis(glide_ms + 25));
+                let _ = cursor_daemon::send("drag_start", Some(lx), Some(ly), Some(lbl));
                 let _ = crate::sfx_daemon::play("click");
+                std::thread::sleep(Duration::from_millis(85));
                 ffi::mouse_drag(lx, ly, lx2, ly2, |sx, sy| {
-                    let _ = cursor_daemon::send("move", Some(sx), Some(sy), Some(lbl));
+                    let _ = cursor_daemon::send("drag_move", Some(sx), Some(sy), Some(lbl));
                 });
-                std::thread::sleep(Duration::from_millis(120));
+                let _ = cursor_daemon::send("drag_end", Some(lx2), Some(ly2), Some(lbl));
+                std::thread::sleep(Duration::from_millis(150));
             }
             "scroll" => {
-                let lbl = p.label.as_deref().unwrap_or("滚动中…");
-                let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
-                std::thread::sleep(Duration::from_millis(200));
-                ffi::mouse_scroll(lx, ly, p.dx.unwrap_or(0), p.dy.unwrap_or(-240));
+                let dx = p.dx.unwrap_or(0);
+                let dy = p.dy.unwrap_or(-240);
+                let default_lbl = if dy.abs() >= dx.abs() {
+                    if dy <= 0 { "向下滚动…" } else { "向上滚动…" }
+                } else if dx >= 0 {
+                    "向左滚动…"
+                } else {
+                    "向右滚动…"
+                };
+                let lbl = p.label.as_deref().unwrap_or(default_lbl);
+                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl));
+                std::thread::sleep(Duration::from_millis(glide_ms + 20));
+                let _ = cursor_daemon::send_scroll(lx, ly, dx as f64, dy as f64, Some(lbl));
+                ffi::mouse_scroll(lx, ly, dx, dy);
+                std::thread::sleep(Duration::from_millis(110));
             }
             other => return Err(format!("Unknown mouse action: {other}")),
         }
@@ -782,7 +891,13 @@ pub fn keyboard_hotkey(keys: &[String]) -> Result<(), String> {
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
+        let badge = format_hotkey_label(keys);
+        if !badge.is_empty() {
+            let _ = cursor_daemon::send_hotkey(Some(&badge));
+        }
+        let _ = crate::sfx_daemon::play("key");
         ffi::keyboard_hotkey(keycode, flags);
+        std::thread::sleep(Duration::from_millis(110));
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -803,23 +918,42 @@ pub fn keyboard_type(text: &str, press_enter: bool) -> Result<(), String> {
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
-        let needs_paste = text.contains('\n') || text.chars().any(|c| !c.is_ascii());
-        if needs_paste {
-            let prev = clipboard_read().ok();
-            clipboard_write(text)?;
-            std::thread::sleep(Duration::from_millis(30));
-            keyboard_hotkey(&["cmd".into(), "v".into()])?;
-            // Give Electron/Chromium/WeChat enough time to read NSPasteboard before restoring previous clipboard
-            std::thread::sleep(Duration::from_millis(160));
-            if let Some(old) = prev {
-                let _ = clipboard_write(&old);
+
+        let chars: Vec<char> = text.chars().filter(|&c| c != '\r').collect();
+        let total = chars.len();
+        let mut typed_so_far = String::with_capacity(text.len());
+        let mut last_sfx = Instant::now() - Duration::from_millis(100);
+
+        let _ = cursor_daemon::send_typing(Some("输入中"));
+
+        for (idx, ch) in chars.into_iter().enumerate() {
+            ffi::keyboard_type_char(ch);
+            typed_so_far.push(ch);
+
+            // Stream a live rolling snippet beside the virtual cursor with animated caret
+            if idx == 0 || idx % 2 == 1 || idx + 1 == total {
+                let preview = format_live_typing_preview(&typed_so_far);
+                let _ = cursor_daemon::send_typing(Some(&preview));
             }
-        } else {
-            ffi::keyboard_unicode_text(text);
+
+            // Gentle throttled tactile keystroke tap (never buzzing even on brisk long typing)
+            if !ch.is_whitespace() && last_sfx.elapsed() >= Duration::from_millis(55) {
+                let _ = crate::sfx_daemon::play("key");
+                last_sfx = Instant::now();
+            }
+
+            let delay_ms = compute_typing_delay_ms(total, ch, idx);
+            std::thread::sleep(Duration::from_millis(delay_ms));
         }
+
         if press_enter {
-            std::thread::sleep(Duration::from_millis(20));
-            keyboard_hotkey(&["return".into()])?;
+            std::thread::sleep(Duration::from_millis(65));
+            let _ = cursor_daemon::send_hotkey(Some("↵"));
+            let _ = crate::sfx_daemon::play("key");
+            ffi::keyboard_hotkey(0x24, 0);
+            std::thread::sleep(Duration::from_millis(90));
+        } else {
+            std::thread::sleep(Duration::from_millis(80));
         }
         Ok(())
     }

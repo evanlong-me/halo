@@ -281,9 +281,12 @@ mod mac {
         warp_cursor(orig_x, orig_y);
     }
 
-    /// Posts authentic mouse click event(s) at `(x, y)` and immediately restores the user's
-    /// real physical cursor position so their pointer stays undisturbed.
-    pub fn mouse_click(x: f64, y: f64, right_button: bool, clicks: u32) {
+    /// Posts authentic mouse click event(s) at `(x, y)` with a per-click callback so visual ripples
+    /// and click SFX synchronize precisely with every OS click, then restores the user's real cursor.
+    pub fn mouse_click_with_cb<F>(x: f64, y: f64, right_button: bool, clicks: u32, mut on_click: F)
+    where
+        F: FnMut(u32),
+    {
         let (orig_x, orig_y) = cursor_location();
         let (down_type, up_type, btn) = if right_button {
             (kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight)
@@ -302,19 +305,20 @@ mod mac {
             )) {
                 CGEventPost(kCGHIDEventTap, mv.0);
             }
-            thread::sleep(Duration::from_millis(8));
+            thread::sleep(Duration::from_millis(10));
             for state in 1..=count {
+                on_click(state);
                 if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(ptr::null(), down_type, pt, btn)) {
                     CGEventSetIntegerValueField(down.0, kCGMouseEventClickState, state as i64);
                     CGEventPost(kCGHIDEventTap, down.0);
                 }
-                thread::sleep(Duration::from_millis(16));
+                thread::sleep(Duration::from_millis(20));
                 if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(ptr::null(), up_type, pt, btn)) {
                     CGEventSetIntegerValueField(up.0, kCGMouseEventClickState, state as i64);
                     CGEventPost(kCGHIDEventTap, up.0);
                 }
                 if state < count {
-                    thread::sleep(Duration::from_millis(42));
+                    thread::sleep(Duration::from_millis(76));
                 }
             }
         }
@@ -329,7 +333,18 @@ mod mac {
         let (orig_x, orig_y) = cursor_location();
         let start = CGPoint { x: from_x, y: from_y };
         let end = CGPoint { x: to_x, y: to_y };
+        let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
+        let steps = (dist / 16.0).clamp(18.0, 36.0).round() as usize;
         unsafe {
+            if let Some(mv) = CfOwned::new(CGEventCreateMouseEvent(
+                ptr::null(),
+                kCGEventMouseMoved,
+                start,
+                kCGMouseButtonLeft,
+            )) {
+                CGEventPost(kCGHIDEventTap, mv.0);
+            }
+            thread::sleep(Duration::from_millis(10));
             if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(
                 ptr::null(),
                 kCGEventLeftMouseDown,
@@ -338,9 +353,16 @@ mod mac {
             )) {
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            let steps = 16;
+            // Brief tactile press hold before moving so apps reliably enter drag/selection mode
+            thread::sleep(Duration::from_millis(45));
             for i in 1..=steps {
-                let t = i as f64 / steps as f64;
+                let lin = i as f64 / steps as f64;
+                // Smooth cubic ease-in-out drag motion so user can clearly follow the drag
+                let t = if lin < 0.5 {
+                    4.0 * lin * lin * lin
+                } else {
+                    1.0 - (-2.0 * lin + 2.0).powi(3) * 0.5
+                };
                 let px = from_x + (to_x - from_x) * t;
                 let py = from_y + (to_y - from_y) * t;
                 let pt = CGPoint { x: px, y: py };
@@ -353,8 +375,9 @@ mod mac {
                 )) {
                     CGEventPost(kCGHIDEventTap, drag.0);
                 }
-                thread::sleep(Duration::from_millis(14));
+                thread::sleep(Duration::from_millis(16));
             }
+            thread::sleep(Duration::from_millis(24));
             if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(
                 ptr::null(),
                 kCGEventLeftMouseUp,
@@ -364,27 +387,53 @@ mod mac {
                 CGEventPost(kCGHIDEventTap, up.0);
             }
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(12));
         warp_cursor(orig_x, orig_y);
     }
 
     pub fn mouse_scroll(x: f64, y: f64, dx: i32, dy: i32) {
         let (orig_x, orig_y) = cursor_location();
-        warp_cursor(x, y);
-        thread::sleep(Duration::from_millis(10));
-        unsafe {
-            if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
-                ptr::null(),
-                kCGScrollEventUnitPixel,
-                2,
-                dy,
-                dx,
-            )) {
-                CGEventPost(kCGHIDEventTap, ev.0);
+        // Smooth eased trackpad-like multi-step scroll preserving exact integer total (dx, dy)
+        const WEIGHTS: [f64; 7] = [0.08, 0.14, 0.20, 0.22, 0.18, 0.12, 0.06];
+        let mut rem_x = dx;
+        let mut rem_y = dy;
+        for (idx, &w) in WEIGHTS.iter().enumerate() {
+            let is_last = idx + 1 == WEIGHTS.len();
+            let step_x = if is_last {
+                rem_x
+            } else {
+                let s = ((dx as f64) * w).round() as i32;
+                rem_x -= s;
+                s
+            };
+            let step_y = if is_last {
+                rem_y
+            } else {
+                let s = ((dy as f64) * w).round() as i32;
+                rem_y -= s;
+                s
+            };
+            if step_x == 0 && step_y == 0 {
+                continue;
+            }
+            warp_cursor(x, y);
+            unsafe {
+                if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
+                    ptr::null(),
+                    kCGScrollEventUnitPixel,
+                    2,
+                    step_y,
+                    step_x,
+                )) {
+                    CGEventPost(kCGHIDEventTap, ev.0);
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+            warp_cursor(orig_x, orig_y);
+            if !is_last {
+                thread::sleep(Duration::from_millis(22));
             }
         }
-        thread::sleep(Duration::from_millis(10));
-        warp_cursor(orig_x, orig_y);
     }
 
     pub fn keyboard_hotkey(keycode: u16, flags: u64) {
@@ -393,7 +442,7 @@ mod mac {
                 CGEventSetFlags(down.0, flags);
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            thread::sleep(Duration::from_millis(18));
+            thread::sleep(Duration::from_millis(22));
             if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), keycode, 0)) {
                 CGEventSetFlags(up.0, flags);
                 CGEventPost(kCGHIDEventTap, up.0);
@@ -401,20 +450,35 @@ mod mac {
         }
     }
 
-    pub fn keyboard_unicode_text(text: &str) {
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        for chunk in utf16.chunks(16) {
-            unsafe {
-                if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), 0, 1)) {
-                    CGEventKeyboardSetUnicodeString(down.0, chunk.len(), chunk.as_ptr());
-                    CGEventPost(kCGHIDEventTap, down.0);
-                }
-                if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), 0, 0)) {
-                    CGEventKeyboardSetUnicodeString(up.0, chunk.len(), chunk.as_ptr());
-                    CGEventPost(kCGHIDEventTap, up.0);
-                }
+    /// Types a single Unicode character cleanly as an authentic keystroke event (supporting ASCII,
+    /// CJK/Chinese, and Emoji surrogate pairs) with zero stray modifier flags.
+    pub fn keyboard_type_char(ch: char) {
+        if ch == '\r' {
+            return;
+        }
+        if ch == '\n' {
+            // Shift+Return inserts a real newline in editors AND chat boxes without prematurely sending
+            keyboard_hotkey(0x24, kCGEventFlagMaskShift);
+            return;
+        }
+        if ch == '\t' {
+            keyboard_hotkey(0x30, 0);
+            return;
+        }
+        let mut buf = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut buf);
+        unsafe {
+            if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), 0, 1)) {
+                CGEventSetFlags(down.0, 0);
+                CGEventKeyboardSetUnicodeString(down.0, encoded.len(), encoded.as_ptr());
+                CGEventPost(kCGHIDEventTap, down.0);
             }
-            thread::sleep(Duration::from_millis(8));
+            thread::sleep(Duration::from_millis(6));
+            if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), 0, 0)) {
+                CGEventSetFlags(up.0, 0);
+                CGEventKeyboardSetUnicodeString(up.0, encoded.len(), encoded.as_ptr());
+                CGEventPost(kCGHIDEventTap, up.0);
+            }
         }
     }
 

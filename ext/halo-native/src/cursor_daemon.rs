@@ -21,15 +21,19 @@ const HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-curso
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualCursorPayload {
-    pub cmd: String, // "move" | "click" | "status" | "hide" | "point" | "circle" | "mode"
+    pub cmd: String, // "move" | "click" | "right_click" | "drag_start" | "drag_move" | "drag_end" | "scroll" | "typing" | "hotkey" | "status" | "hide" | "point" | "circle" | "mode" | "clear_circle" | "clear_all"
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub dx: Option<f64>,
+    pub dy: Option<f64>,
+    pub duration: Option<f64>,
     pub label: Option<String>,
     pub mode: Option<String>, // "pointer" | "waveform" | "spinner" | "live"
     pub level: Option<f64>,
     pub follow: Option<bool>,
+    pub force_follow: Option<bool>,
     pub hold_seconds: Option<f64>,
 }
 
@@ -46,6 +50,12 @@ struct WireCommand<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    dx: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'a str>,
@@ -53,6 +63,8 @@ struct WireCommand<'a> {
     level: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     follow: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    force_follow: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hold_seconds: Option<f64>,
 }
@@ -62,6 +74,7 @@ struct CursorState {
     child: Option<Child>,
     last_x: f64,
     last_y: f64,
+    detached: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -112,6 +125,26 @@ fn spawn_helper() -> Result<Child, String> {
         .map_err(|e| format!("spawn halo-cursor failed: {e}"))
 }
 
+/// Returns the virtual cursor's current known logical coordinates if detached,
+/// or falls back to the user's real physical cursor location when not yet detached.
+pub fn current_anchor_position() -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    {
+        if !cfg!(test)
+            && let Ok(guard) = DAEMON.lock()
+            && let Some(state) = guard.as_ref()
+            && state.detached
+        {
+            return (state.last_x, state.last_y);
+        }
+        return crate::ffi::cursor_location();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (0.0, 0.0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn send_ex(
     cmd: &str,
@@ -123,7 +156,22 @@ pub fn send_ex(
     follow: Option<bool>,
     hold_seconds: Option<f64>,
 ) -> Result<(), String> {
-    send_full(cmd, x, y, None, None, label, mode, level, follow, hold_seconds)
+    send_full(
+        cmd,
+        x,
+        y,
+        None,
+        None,
+        None,
+        None,
+        None,
+        label,
+        mode,
+        level,
+        follow,
+        None,
+        hold_seconds,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -133,15 +181,34 @@ pub fn send_full(
     y: Option<f64>,
     width: Option<f64>,
     height: Option<f64>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+    duration: Option<f64>,
     label: Option<&str>,
     mode: Option<&str>,
     level: Option<f64>,
     follow: Option<bool>,
+    force_follow: Option<bool>,
     hold_seconds: Option<f64>,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (cmd, x, y, width, height, label, mode, level, follow, hold_seconds);
+        let _ = (
+            cmd,
+            x,
+            y,
+            width,
+            height,
+            dx,
+            dy,
+            duration,
+            label,
+            mode,
+            level,
+            follow,
+            force_follow,
+            hold_seconds,
+        );
         return Ok(());
     }
 
@@ -166,6 +233,7 @@ pub fn send_full(
                 child: None,
                 last_x: lw * 0.5,
                 last_y: lh * 0.44,
+                detached: false,
             }
         });
 
@@ -175,23 +243,45 @@ pub fn send_full(
         };
         if needs_spawn {
             if is_clear_cmd {
+                state.detached = false;
                 return Ok(());
             }
             state.child = Some(spawn_helper()?);
+            state.detached = false;
         }
 
-        if let (Some(nx), Some(ny)) = (x, y) {
-            state.last_x = nx;
-            state.last_y = ny;
+        let is_spatial_cmd = matches!(
+            cmd,
+            "move"
+                | "click"
+                | "right_click"
+                | "drag_start"
+                | "drag_move"
+                | "drag_end"
+                | "scroll"
+                | "point"
+                | "circle"
+        );
+
+        if is_clear_cmd || force_follow == Some(true) {
+            state.detached = false;
+        } else if is_spatial_cmd {
+            state.detached = true;
+            if let (Some(nx), Some(ny)) = (x, y) {
+                state.last_x = nx;
+                state.last_y = ny;
+            }
         }
 
-        // Never inject stale last_x/last_y from previous tasks into coordinate-less status commands!
-        let effective_follow = if follow.is_some() {
-            follow
-        } else if x.is_none() && y.is_none() && matches!(cmd, "status" | "mode") {
+        // Do NOT force `follow: true` onto coordinate-less status/mode commands when the virtual
+        // cursor is already detached for an active task — `halo_cursor.m` keeps it parked visibly
+        // in place and updates its label/spinner smoothly without ever jumping back mid-task!
+        let effective_follow = if force_follow == Some(true) {
             Some(true)
-        } else {
+        } else if state.detached {
             None
+        } else {
+            follow
         };
         let send_coords = effective_follow != Some(true);
         let safe_label_owned: Option<String> = label.map(|s| {
@@ -210,10 +300,14 @@ pub fn send_full(
             y: if send_coords { y } else { None },
             width,
             height,
+            dx,
+            dy,
+            duration,
             label: safe_label_owned.as_deref(),
             mode,
             level,
             follow: effective_follow,
+            force_follow,
             hold_seconds,
         };
         let mut line = serde_json::to_string(&wire)
@@ -247,6 +341,58 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
     send_ex(cmd, x, y, label, None, None, None, None)
 }
 
+pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>) -> Result<(), String> {
+    send_full(
+        "move",
+        Some(x),
+        Some(y),
+        None,
+        None,
+        None,
+        None,
+        Some(duration_sec),
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+pub fn send_scroll(
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    label: Option<&str>,
+) -> Result<(), String> {
+    send_full(
+        "scroll",
+        Some(x),
+        Some(y),
+        None,
+        None,
+        Some(dx),
+        Some(dy),
+        None,
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+pub fn send_typing(label: Option<&str>) -> Result<(), String> {
+    send("typing", None, None, label)
+}
+
+pub fn send_hotkey(label: Option<&str>) -> Result<(), String> {
+    send("hotkey", None, None, label)
+}
+
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
     if p.cmd == "point" || p.cmd == "circle" {
         let _ = crate::sfx_daemon::play("point");
@@ -257,10 +403,14 @@ pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
         p.y,
         p.width,
         p.height,
+        p.dx,
+        p.dy,
+        p.duration,
         p.label.as_deref(),
         p.mode.as_deref(),
         p.level,
         p.follow,
+        p.force_follow,
         p.hold_seconds,
     )
 }

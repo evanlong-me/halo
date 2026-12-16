@@ -547,11 +547,9 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     case "get_ui_tree":
       return "读取界面…";
     case "keyboard_type":
-      return "输入文字…";
-    case "keyboard_hotkey": {
-      const keys = Array.isArray(args.keys) ? args.keys.map(String).join("+") : "";
-      return keys ? `快捷键 ${keys}` : "快捷键…";
-    }
+    case "keyboard_hotkey":
+      // Native Rust `keyboard_type` / `keyboard_hotkey` drives live typing caret & keycap visuals directly
+      return null;
     case "run_shell":
       return "执行命令…";
     case "run_applescript":
@@ -1514,7 +1512,7 @@ async function runLoop(
               ? `操控 · ${activeModelName} · 已记录 ${recorded} 步`
               : `操控 · ${activeModelName}`,
       );
-      setCursorStatus(planCursorLabel, undefined, "spinner", true);
+      setCursorStatus(planCursorLabel, undefined, "spinner");
 
       const wrapUpNote =
         turnCount >= maxTurns - 2
@@ -1786,7 +1784,7 @@ async function runLoop(
             if (runId === activeRunId) {
               agentStatus.set("paused");
               agentStatusText.set("检测到人工移动鼠标，已暂停");
-              setCursorStatus("已暂停 · 人工接管", undefined, "pointer", true);
+              hideVirtualCursor();
               playSfx("stop");
               appendTimeline(sessionId, {
                 kind: "system",
@@ -2213,7 +2211,7 @@ export async function startTask(
   }
 
   agentStatusText.set("观察屏幕…");
-  setCursorStatus("观察屏幕…", undefined, "spinner", true);
+  setCursorStatus("观察屏幕…", undefined, "spinner");
 
   const initialMsg = await captureObservationMessage(`User request: ${effectivePromptText}`);
   if (runId !== activeRunId) return;
@@ -2234,7 +2232,7 @@ export async function retryLastTask(): Promise<void> {
   const runId = ++activeRunId;
   agentStatus.set("running");
   agentStatusText.set("重新观察屏幕…");
-  setCursorStatus("重试中…", undefined, "spinner", true);
+  setCursorStatus("重试中…", undefined, "spinner");
 
   await Native.resetCursorTracking().catch(() => undefined);
   if (runId !== activeRunId) return;
@@ -2362,7 +2360,7 @@ export async function resumeTask(followUpNote?: string): Promise<void> {
   const runId = ++activeRunId;
   agentStatus.set("running");
   agentStatusText.set("重新观察屏幕并恢复…");
-  setCursorStatus(buildPlanProgressLabel("恢复执行…"), undefined, "spinner", true);
+  setCursorStatus(buildPlanProgressLabel("恢复执行…"), undefined, "spinner");
 
   await Native.resetCursorTracking().catch(() => undefined);
   if (runId !== activeRunId) return;

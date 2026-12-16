@@ -1559,6 +1559,14 @@ fn synthesize_sfx_library() -> HashMap<&'static str, Arc<SfxBuffer>> {
         }),
     );
     lib.insert(
+        "key",
+        build_sfx_buffer(0.022, |l, r| {
+            // Ultra-subtle tactile muted laptop keystroke tap (soft, crisp, never harsh)
+            add_tone(l, r, 0.0, 0.014, 1080.0, 520.0, 0.052, 0.0008, 195.0, 0.08, 0.0);
+            add_tone(l, r, 0.0, 0.018, 280.0, 170.0, 0.042, 0.001, 140.0, 0.05, 0.0);
+        }),
+    );
+    lib.insert(
         "error",
         build_sfx_buffer(0.150, |l, r| {
             add_tone(l, r, 0.0, 0.070, 330.0, 311.1, 0.16, 0.003, 42.0, 0.14, -0.04);

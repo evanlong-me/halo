@@ -167,6 +167,7 @@ export type SfxName =
   | "back"
   | "confirm"
   | "click"
+  | "key"
   | "point"
   | "ptt_start"
   | "ptt_stop"
@@ -221,15 +222,35 @@ export const Native = {
     label?: string;
   }) => callBridge<MouseActionResult>("mouse_action", args),
   virtualCursor: (args: {
-    cmd: "move" | "click" | "status" | "hide" | "point" | "circle" | "mode" | "clear_circle" | "clear_all";
+    cmd:
+      | "move"
+      | "click"
+      | "right_click"
+      | "drag_start"
+      | "drag_move"
+      | "drag_end"
+      | "scroll"
+      | "typing"
+      | "hotkey"
+      | "status"
+      | "hide"
+      | "point"
+      | "circle"
+      | "mode"
+      | "clear_circle"
+      | "clear_all";
     x?: number;
     y?: number;
     width?: number;
     height?: number;
+    dx?: number;
+    dy?: number;
+    duration?: number;
     label?: string;
     mode?: "pointer" | "waveform" | "spinner" | "live";
     level?: number;
     follow?: boolean;
+    forceFollow?: boolean;
     holdSeconds?: number;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
