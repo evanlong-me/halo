@@ -21,6 +21,8 @@ import {
 } from "../agent/ptt";
 import { playSfx, syncSfxEnabled } from "../agent/sfx";
 import {
+  TTS_PREVIEW_INSTRUCT,
+  TTS_PREVIEW_STORY,
   cancelVoiceDownload,
   deleteVoiceModel,
   downloadVoiceModel,
@@ -917,8 +919,10 @@ export function SettingsView(props: SettingsViewProps) {
                   <Button
                     onPress={() =>
                       void speakTextIfReady(
-                        "你好，我是 Halo，中英混合对话测试 ready。",
+                        TTS_PREVIEW_STORY,
                         true,
+                        undefined,
+                        TTS_PREVIEW_INSTRUCT,
                       )
                     }
                     style={{

@@ -179,23 +179,88 @@ export async function toggleVoiceInput(
   }
 }
 
+/** Fixed vivid mini-story used by the local TTS preview button in Settings. */
+export const TTS_PREVIEW_STORY =
+  "深秋的夜里，老钟表匠在阁楼修好了一只停摆三十年的怀表。指针重新走动的那一刻，窗外的风忽然停了，整条街的灯一盏接一盏亮了起来。";
+export const TTS_PREVIEW_INSTRUCT = "温柔沉静地讲故事，语速自然，有画面感";
+
+export interface ParsedVoiceTone {
+  cleanText: string;
+  toneInstruct: string | null;
+}
+
 /**
- * Speaks text at highest quality via local Qwen3-TTS 1.7B CustomVoice 8-bit using selected preset speaker.
+ * Strips optional `[TONE:xxx]` directive emitted by the LLM so spoken prose stays clean
+ * while feeding the requested emotional style directly into Qwen3-TTS CustomVoice.
+ */
+export function parseVoiceToneTag(raw: string): ParsedVoiceTone {
+  const re = /\[TONE:([^\]]+)\]/gi;
+  let toneInstruct: string | null = null;
+  const cleanText = raw
+    .replace(re, (_m, inner: string) => {
+      const t = String(inner ?? "").trim();
+      if (t) toneInstruct = t;
+      return "";
+    })
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return { cleanText, toneInstruct };
+}
+
+/**
+ * Infers a natural, human-sounding Qwen3-TTS `instruct` cue from reply content + user context
+ * so local speech never sounds flat, stiff, or overly formal.
+ */
+export function inferContextVoiceInstruct(text: string, contextHint = ""): string {
+  const combined = `${contextHint}\n${text}`.toLowerCase();
+  const reply = text.trim();
+
+  if (/(故事|从前|那天|夜里|忽然|怀表|传说|森林|月光|story|once upon)/.test(combined)) {
+    return "温柔沉静地讲故事，自然有画面感，语速舒缓";
+  }
+  if (/(报错|失败|错误|没找到|权限|注意|抱歉|不好意思|无法|异常|超时|error|failed|sorry|warning)/.test(reply.toLowerCase())) {
+    return "沉稳平和，带一点安抚感，像朋友耐心帮忙排查，语速自然";
+  }
+  if (/(点这里|点这个|这边|这里|右上角|左上角|右下角|左下角|圈出来|按一下|第一步|先点|看屏幕)/.test(reply)) {
+    return "清晰干脆，像朋友在旁边顺手指路，轻快自然";
+  }
+  if (/(搞定|好了|完成|成功|太棒|没问题|可以了|已经打开|已发|done|all set|nice|awesome|!|！)/.test(reply.toLowerCase())) {
+    return "轻松明快，带一点笑意，像熟人聊天一样自然";
+  }
+  if (/[?？]$/.test(reply) || /(吗[?？]|呢[?？]|要不要|哪一个|哪种)/.test(reply)) {
+    return "温和自然，语尾轻轻上扬，像朋友随口确认一样亲切";
+  }
+  if (/(哈哈|笑死|有趣|好玩|不错|赞|cool|haha|lol)/.test(combined)) {
+    return "轻松幽默，语调活泼自然，像好朋友闲聊";
+  }
+  return "自然口语化，像身边的朋友聊天，简短利落不端着";
+}
+
+/**
+ * Speaks text via local Qwen3-TTS 1.7B CustomVoice 8-bit streaming daemon with automatic
+ * context-aware vocal prosody (`instruct`).
  * Returns true if speech playback started (caller lets playback watcher hide virtual cursor).
  */
 export async function speakTextIfReady(
   text: string,
   force = false,
   voiceOverride?: string,
+  instructOverride?: string,
+  contextHint?: string,
 ): Promise<boolean> {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
+  const { cleanText, toneInstruct } = parseVoiceToneTag(text);
+  if (!cleanText) return false;
   if (!force && !settings().voiceAutoSpeak) return false;
   if (!isTtsReady()) return false;
 
   const voice = voiceOverride || settings().ttsVoice || "Vivian";
+  const instruct =
+    instructOverride?.trim() ||
+    toneInstruct ||
+    inferContextVoiceInstruct(cleanText, contextHint ?? "");
+
   try {
-    await Native.voiceSpeak(trimmed, voice);
+    await Native.voiceSpeak(cleanText, voice, instruct);
     return true;
   } catch (err) {
     voiceNotice.set({

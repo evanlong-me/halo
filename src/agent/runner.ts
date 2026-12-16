@@ -47,7 +47,7 @@ import {
 } from "./sessions";
 import { getToolsForMode } from "./tools";
 import { playSfx } from "./sfx";
-import { speakTextIfReady, stopVoiceAll } from "./voice";
+import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll } from "./voice";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
 export {
@@ -242,11 +242,15 @@ function scaleToLogical(x: number, y: number, w = 0, h = 0) {
 }
 
 const SPOKEN_VOICE_STYLE_RULES = [
-  "Voice output style (write for the ear, not the eye):",
-  "- Default to 1-2 short, natural spoken sentences unless the user asks for a deep explanation.",
-  "- Plain conversational prose only: NO markdown, NO bullet lists, NO headings, NO emojis, NO raw code syntax read verbatim.",
-  "- Describe code or UI actions conversationally, and expand awkward abbreviations.",
+  "Voice output style (sound like a sharp, natural friend right next to the user — NEVER like a formal customer-service AI):",
+  "- Keep replies ultra-short: default to 1 brief spoken sentence (~10-35 Chinese chars or <=18 English words) unless the user explicitly asks for a story or deep explanation.",
+  "- STRICTLY AVOID robotic/official AI clichés such as '好的，我已经为您…', '根据当前屏幕显示…', '如果您还有其他需要随时告诉我', '让我来为您解答…'. Jump straight to the answer or result.",
+  "- Plain spoken prose only: NO markdown, NO bullet lists, NO headings, NO emojis, NO reading raw code syntax verbatim.",
+  "- Adapt emotional tone naturally to context (light & upbeat when something works, calm & reassuring on errors, crisp & direct when guiding steps, warm & vivid when telling a story).",
 ].join("\n");
+
+const LOCAL_TTS_TONE_HINT =
+  "Optional prosody hint: you may append a short `[TONE:语气描述]` tag (e.g. `[TONE:轻松带笑意]`, `[TONE:沉稳安抚]`, `[TONE:干脆利落]`) before any `[POINT:...]` tag; Halo strips it before showing text and uses it to guide local voice emotion.";
 
 function buildLiveRealtimeSystemPrompt(visionMode: RealtimeVisionMode): string {
   const visionRule =
@@ -295,8 +299,8 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
     "Prefer fast native commands (`open_app`, `run_applescript`, `run_shell`) when appropriate, and GUI clicks/typing when interacting with visual apps.",
     "When calling `mouse_click`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that appears smoothly beside Halo's virtual cursor and gets saved into the reusable workflow step log.",
     spokenStyle
-      ? SPOKEN_VOICE_STYLE_RULES
-      : "Be concise in your final response to the user (in Chinese if the user writes in Chinese).",
+      ? `${SPOKEN_VOICE_STYLE_RULES}\n${LOCAL_TTS_TONE_HINT}`
+      : "Be concise, natural, and direct in your final response (avoid stiff AI clichés; reply in Chinese if the user writes in Chinese).",
   ].join("\n\n");
 }
 
@@ -487,6 +491,8 @@ async function executeTool(
     }
 
     case "mouse_drag": {
+      const fromScaled = scaleToLogical(Number(args.from_x ?? 0), Number(args.from_y ?? 0));
+      const toScaled = scaleToLogical(Number(args.to_x ?? 0), Number(args.to_y ?? 0));
       const res = await Native.mouseAction({
         action: "drag",
         x: Number(args.from_x ?? 0),
@@ -503,11 +509,11 @@ async function executeTool(
       });
       return {
         ok: true,
-        summary: `拖拽至 (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`,
+        summary: `拖拽至 (${Math.round(toScaled.x)}, ${Math.round(toScaled.y)})`,
         content: JSON.stringify(res),
         recordedStep: {
           kind: "drag",
-          label: `拖拽至 (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`,
+          label: `拖拽至 (${Math.round(toScaled.x)}, ${Math.round(toScaled.y)})`,
           tool: "mouse_drag",
           args: {
             from_x: Number(args.from_x ?? 0),
@@ -515,8 +521,10 @@ async function executeTool(
             to_x: Number(args.to_x ?? 0),
             to_y: Number(args.to_y ?? 0),
           },
-          logicalX: res.logicalX,
-          logicalY: res.logicalY,
+          logicalX: fromScaled.x,
+          logicalY: fromScaled.y,
+          logicalX2: toScaled.x,
+          logicalY2: toScaled.y,
         },
       };
     }
@@ -591,10 +599,17 @@ async function executeTool(
       const script = String(args.script ?? "");
       const language = args.language === "javascript" ? "javascript" : "applescript";
       const res = await Native.runAppleScript(script, language);
+      const summary = `AppleScript (${res.exitCode === 0 ? "成功" : `exit ${res.exitCode}`})`;
       return {
         ok: res.exitCode === 0 && !res.timedOut,
-        summary: `AppleScript (${res.exitCode === 0 ? "成功" : `exit ${res.exitCode}`})`,
+        summary,
         content: JSON.stringify(res),
+        recordedStep: {
+          kind: "script",
+          label: summary,
+          tool: "run_applescript",
+          args: { script, language },
+        },
       };
     }
 
@@ -602,10 +617,17 @@ async function executeTool(
       const command = String(args.command ?? "");
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
       const res = await Native.runShell(command, cwd);
+      const summary = `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`;
       return {
         ok: res.exitCode === 0 && !res.timedOut,
-        summary: `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`,
+        summary,
         content: JSON.stringify(res),
+        recordedStep: {
+          kind: "shell",
+          label: summary,
+          tool: "run_shell",
+          args: { command, cwd },
+        },
       };
     }
 
@@ -658,6 +680,12 @@ async function executeTool(
         ok: true,
         summary: "写入剪贴板",
         content: JSON.stringify({ ok: true }),
+        recordedStep: {
+          kind: "clipboard",
+          label: "写入剪贴板",
+          tool: "clipboard_write",
+          args: { text },
+        },
       };
     }
 
@@ -694,6 +722,12 @@ async function executeTool(
         ok: true,
         summary: `等待 ${ms}ms`,
         content: JSON.stringify({ waitedMs: ms }),
+        recordedStep: {
+          kind: "wait",
+          label: `等待 ${ms}ms`,
+          tool: "wait",
+          args: { ms },
+        },
       };
     }
 
@@ -717,7 +751,7 @@ async function runRealtimeSessionTurn(
 
   const tools = getToolsForMode("realtime", false);
   const currentSession = activeAgent();
-  const basePrompt = buildSystemPrompt("realtime", false);
+  const basePrompt = buildSystemPrompt("realtime", false, true);
   const systemPrompt = buildEffectiveSystemPrompt(basePrompt, currentSession?.memorySummary ?? "");
 
   currentAbort = new AbortController();
@@ -782,21 +816,35 @@ async function runRealtimeSessionTurn(
       },
     });
 
-    if (res.text && !streamingItemId) {
-      appendTimeline(sessionId, {
-        kind: "assistant",
-        title: res.text,
-      });
+    const parsedRtPoint = parsePointTag(res.text);
+    const parsedRtTone = parseVoiceToneTag(parsedRtPoint.spokenText);
+    const cleanRtText = parsedRtTone.cleanText;
+
+    if (cleanRtText) {
+      if (!streamingItemId) {
+        appendTimeline(sessionId, {
+          kind: "assistant",
+          title: cleanRtText,
+        });
+      } else {
+        updateTimelineTitle(sessionId, streamingItemId, cleanRtText);
+      }
     }
 
-    liveMessages.push({ role: "assistant", text: res.text });
+    liveMessages.push({ role: "assistant", text: cleanRtText || res.text });
     syncSessionState(sessionId, { messages: liveMessages });
 
     agentStatus.set("idle");
     agentStatusText.set("实时就绪");
 
-    if (!res.usedNativeAudio && res.text) {
-      handoffToSpeech = await speakTextIfReady(res.text);
+    if (!res.usedNativeAudio && cleanRtText) {
+      handoffToSpeech = await speakTextIfReady(
+        cleanRtText,
+        false,
+        undefined,
+        parsedRtTone.toneInstruct ?? undefined,
+        userPrompt,
+      );
     }
 
     return true;
@@ -829,7 +877,7 @@ async function runLoop(sessionId: string): Promise<void> {
   const isRealtime = s.mode === "realtime";
   const effectiveVision = isRealtime ? false : creds.visionEnabled;
   const tools = getToolsForMode(s.mode, effectiveVision);
-  const baseSystemPrompt = buildSystemPrompt(s.mode, effectiveVision, s.voiceAutoSpeak);
+  const baseSystemPrompt = buildSystemPrompt(s.mode, effectiveVision, isRealtime || s.voiceAutoSpeak);
 
   currentAbort = new AbortController();
   runningSessionId = sessionId;
@@ -933,7 +981,8 @@ async function runLoop(sessionId: string): Promise<void> {
       }
 
       const parsedPoint = parsePointTag(response.text);
-      const displayText = parsedPoint.spokenText;
+      const parsedTone = parseVoiceToneTag(parsedPoint.spokenText);
+      const displayText = parsedTone.cleanText;
 
       if (displayText) {
         appendTimeline(sessionId, {
@@ -963,7 +1012,15 @@ async function runLoop(sessionId: string): Promise<void> {
         agentStatusText.set("已完成");
         playSfx("done");
         if (displayText) {
-          handoffToSpeech = await speakTextIfReady(displayText);
+          const lastUserText =
+            [...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "";
+          handoffToSpeech = await speakTextIfReady(
+            displayText,
+            false,
+            undefined,
+            parsedTone.toneInstruct ?? undefined,
+            lastUserText,
+          );
         }
         return;
       }
@@ -1135,17 +1192,18 @@ export async function startRealtimeLiveCall(): Promise<void> {
           syncSessionState(sessionId, { messages: liveMessages });
         },
         onAssistantText: (text, isFinal) => {
-          if (!text.trim()) return;
+          const clean = parseVoiceToneTag(text).cleanText;
+          if (!clean) return;
           if (!streamingAssistantId) {
             streamingAssistantId = appendTimeline(sessionId, {
               kind: "assistant",
-              title: text,
+              title: clean,
             });
           } else {
-            updateTimelineTitle(sessionId, streamingAssistantId, text);
+            updateTimelineTitle(sessionId, streamingAssistantId, clean);
           }
           if (isFinal) {
-            liveMessages.push({ role: "assistant", text });
+            liveMessages.push({ role: "assistant", text: clean });
             syncSessionState(sessionId, { messages: liveMessages });
             streamingAssistantId = null;
           }
@@ -1334,9 +1392,152 @@ export async function startTask(
   void runLoop(sessionId);
 }
 
+const NON_REPLAYABLE_TOOLS = new Set(["capture_screen", "get_ui_tree"]);
+
 /**
- * Reuses a previously learned Agent's recorded mouse/input/preview steps as a structured playbook
- * (e.g. repeating a tax-filing or multi-form submission sequence).
+ * Returns the executable cached steps from a recorded Agent trajectory
+ * (excluding pure screen/UI observation snapshots).
+ */
+export function getReplayableCachedSteps(steps: RecordedStep[]): RecordedStep[] {
+  return steps.filter((step) => Boolean(step.tool) && !NON_REPLAYABLE_TOOLS.has(step.tool));
+}
+
+async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; summary: string }> {
+  const args = step.args ?? {};
+  switch (step.tool) {
+    case "mouse_click": {
+      const button = args.button === "right" ? "right" : "left";
+      const clicks = Number(args.clicks ?? 1);
+      const action =
+        button === "right"
+          ? "right_click"
+          : clicks === 3
+            ? "triple_click"
+            : clicks === 2
+              ? "double_click"
+              : "click";
+      const lx = typeof step.logicalX === "number" ? step.logicalX : Number(args.x ?? 0);
+      const ly = typeof step.logicalY === "number" ? step.logicalY : Number(args.y ?? 0);
+      await Native.mouseAction({
+        action,
+        x: lx,
+        y: ly,
+        label: step.label || "点击中…",
+      });
+      return { ok: true, summary: step.label || `点击 (${Math.round(lx)}, ${Math.round(ly)})` };
+    }
+
+    case "mouse_drag": {
+      const lx1 = typeof step.logicalX === "number" ? step.logicalX : Number(args.from_x ?? 0);
+      const ly1 = typeof step.logicalY === "number" ? step.logicalY : Number(args.from_y ?? 0);
+      const lx2 = typeof step.logicalX2 === "number" ? step.logicalX2 : Number(args.to_x ?? lx1);
+      const ly2 = typeof step.logicalY2 === "number" ? step.logicalY2 : Number(args.to_y ?? ly1);
+      await Native.mouseAction({
+        action: "drag",
+        x: lx1,
+        y: ly1,
+        x2: lx2,
+        y2: ly2,
+        label: step.label || "拖拽中…",
+      });
+      return { ok: true, summary: step.label || "拖拽完成" };
+    }
+
+    case "mouse_scroll": {
+      const lx = typeof step.logicalX === "number" ? step.logicalX : Number(args.x ?? 400);
+      const ly = typeof step.logicalY === "number" ? step.logicalY : Number(args.y ?? 400);
+      await Native.mouseAction({
+        action: "scroll",
+        x: lx,
+        y: ly,
+        dx: Number(args.dx ?? 0),
+        dy: Number(args.dy ?? -240),
+        label: step.label || "滚动中…",
+      });
+      return { ok: true, summary: step.label || "滚动完成" };
+    }
+
+    case "keyboard_type": {
+      setCursorStatus("输入文字…", undefined, "pointer", true);
+      await Native.keyboardType(String(args.text ?? ""), Boolean(args.press_enter));
+      return { ok: true, summary: step.label || "输入文字" };
+    }
+
+    case "keyboard_hotkey": {
+      const keys = Array.isArray(args.keys) ? args.keys.map(String) : [];
+      setCursorStatus(step.label || "快捷键…", undefined, "pointer", true);
+      await Native.keyboardHotkey(keys);
+      return { ok: true, summary: step.label || `快捷键 ${keys.join("+")}` };
+    }
+
+    case "open_app": {
+      const appName = String(args.name ?? step.app ?? "");
+      setCursorStatus(appName ? `打开 ${appName}` : "打开应用…", undefined, "pointer", true);
+      await Native.openTarget({ app: appName });
+      await sleep(650);
+      return { ok: true, summary: step.label || `打开应用 ${appName}` };
+    }
+
+    case "open_url": {
+      const url = String(args.url ?? "");
+      setCursorStatus("打开链接…", undefined, "pointer", true);
+      await Native.openTarget({ url });
+      await sleep(700);
+      return { ok: true, summary: step.label || `打开链接 ${url.slice(0, 32)}` };
+    }
+
+    case "run_shell": {
+      const command = String(args.command ?? "");
+      const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
+      setCursorStatus("执行命令…", undefined, "pointer", true);
+      const res = await Native.runShell(command, cwd);
+      return {
+        ok: res.exitCode === 0 && !res.timedOut,
+        summary: step.label || `$ ${command.slice(0, 32)}`,
+      };
+    }
+
+    case "run_applescript": {
+      const script = String(args.script ?? "");
+      const language = args.language === "javascript" ? "javascript" : "applescript";
+      setCursorStatus("执行脚本…", undefined, "pointer", true);
+      const res = await Native.runAppleScript(script, language);
+      return {
+        ok: res.exitCode === 0 && !res.timedOut,
+        summary: step.label || "AppleScript",
+      };
+    }
+
+    case "clipboard_write": {
+      await Native.clipboardWrite(String(args.text ?? ""));
+      return { ok: true, summary: step.label || "写入剪贴板" };
+    }
+
+    case "annotate_screen": {
+      const lx = typeof step.logicalX === "number" ? step.logicalX : Number(args.x ?? 100);
+      const ly = typeof step.logicalY === "number" ? step.logicalY : Number(args.y ?? 100);
+      const label = String(args.label ?? step.label ?? "这里").replace(/^画圈\s*"?|"$/g, "") || "这里";
+      const w = Math.max(40, Number(args.width ?? 88));
+      const h = Math.max(28, Number(args.height ?? 44));
+      circleVirtualCursorAt(lx, ly, label, w, h, 3.6);
+      await sleep(650);
+      return { ok: true, summary: step.label || `画圈 "${label}"` };
+    }
+
+    case "wait": {
+      const ms = Math.min(Math.max(Number(args.ms ?? 600), 100), 5000);
+      await sleep(ms);
+      return { ok: true, summary: step.label || `等待 ${ms}ms` };
+    }
+
+    default:
+      return { ok: false, summary: `不支持缓存回放的工具: ${step.tool}` };
+  }
+}
+
+/**
+ * Replays a previously learned Agent's cached desktop steps deterministically (zero LLM tokens,
+ * zero re-thinking). Falls back to LLM playbook only if no actionable cached steps exist.
  */
 export async function replayAgentSteps(sessionId: string): Promise<void> {
   if (agentStatus() === "running") return;
@@ -1345,8 +1546,112 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
 
   selectAgent(source.id);
   liveMessages = [...source.messages];
-  const replayPrompt = buildReplayPrompt(source);
-  await startTask(replayPrompt);
+
+  const cachedSteps = getReplayableCachedSteps(source.recordedSteps);
+  if (cachedSteps.length === 0) {
+    const replayPrompt = buildReplayPrompt(source);
+    await startTask(replayPrompt);
+    return;
+  }
+
+  currentAbort = new AbortController();
+  runningSessionId = source.id;
+  const signalRef = currentAbort.signal;
+
+  agentStatus.set("running");
+  agentStatusText.set(`缓存回放 · 共 ${cachedSteps.length} 步`);
+  playSfx("send");
+  appendTimeline(source.id, {
+    kind: "system",
+    title: `直接读取缓存回放（共 ${cachedSteps.length} 步，免重新思考）`,
+  });
+
+  await Native.resetCursorTracking().catch(() => undefined);
+
+  let lastWasCircle = false;
+  let handoffToSpeech = false;
+
+  try {
+    for (let i = 0; i < cachedSteps.length; i++) {
+      if (signalRef.aborted) {
+        agentStatus.set("idle");
+        agentStatusText.set("已停止");
+        return;
+      }
+
+      if (i > 0 && settings().mouseTakeoverGuard) {
+        try {
+          const takeover = await Native.checkHumanTakeover(65);
+          if (takeover.moved) {
+            agentStatus.set("paused");
+            agentStatusText.set("检测到鼠标接管 · 缓存回放已暂停");
+            appendTimeline(source.id, {
+              kind: "system",
+              title: "检测到你移动了鼠标，缓存回放已暂停",
+            });
+            return;
+          }
+        } catch {
+          // ignore probe errors
+        }
+      }
+
+      const step = cachedSteps[i];
+      agentStatusText.set(`缓存回放 ${i + 1}/${cachedSteps.length} · ${step.label}`);
+      lastWasCircle = step.tool === "annotate_screen";
+
+      try {
+        const res = await executeCachedStep(step);
+        appendTimeline(source.id, {
+          kind: "tool",
+          title: `缓存 · ${res.summary}`,
+          ok: res.ok,
+        });
+        if (!res.ok) {
+          agentStatus.set("error");
+          agentStatusText.set(`缓存步骤失败：${step.label}`);
+          playSfx("error");
+          return;
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        appendTimeline(source.id, {
+          kind: "tool",
+          title: `缓存步骤失败 · ${step.label}`,
+          detail: errMsg,
+          ok: false,
+        });
+        agentStatus.set("error");
+        agentStatusText.set("缓存回放中断");
+        playSfx("error");
+        return;
+      }
+
+      if (i + 1 < cachedSteps.length && step.tool !== "open_app" && step.tool !== "open_url") {
+        await sleep(220);
+      }
+    }
+
+    agentStatus.set("idle");
+    agentStatusText.set(`缓存回放完成（${cachedSteps.length} 步）`);
+    playSfx("done");
+    appendTimeline(source.id, {
+      kind: "assistant",
+      title: `按缓存跑完这 ${cachedSteps.length} 步了。`,
+    });
+    handoffToSpeech = await speakTextIfReady(
+      `按缓存跑完这 ${cachedSteps.length} 步了。`,
+      false,
+      undefined,
+      "轻松明快，自然口语化",
+    );
+  } finally {
+    currentAbort = null;
+    runningSessionId = null;
+    if (!handoffToSpeech && !lastWasCircle) {
+      hideVirtualCursor();
+    }
+  }
 }
 
 export async function resumeTask(): Promise<void> {

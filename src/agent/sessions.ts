@@ -20,12 +20,25 @@ export interface TimelineItem {
  */
 export interface RecordedStep {
   id: string;
-  kind: "click" | "drag" | "scroll" | "type" | "hotkey" | "open" | "preview";
+  kind:
+    | "click"
+    | "drag"
+    | "scroll"
+    | "type"
+    | "hotkey"
+    | "open"
+    | "preview"
+    | "shell"
+    | "script"
+    | "clipboard"
+    | "wait";
   label: string;
   tool: string;
   args: Record<string, unknown>;
   logicalX?: number;
   logicalY?: number;
+  logicalX2?: number;
+  logicalY2?: number;
   app?: string;
   windowTitle?: string;
   timestamp: number;

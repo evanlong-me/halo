@@ -7,8 +7,15 @@ import {
   isContextOverflowError,
   pruneEphemeralPayloads,
 } from "./src/agent/context";
+import { getReplayableCachedSteps } from "./src/agent/runner";
 import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
+import {
+  TTS_PREVIEW_INSTRUCT,
+  TTS_PREVIEW_STORY,
+  inferContextVoiceInstruct,
+  parseVoiceToneTag,
+} from "./src/agent/voice";
 import { detectImageMimeType, type ChatMessage } from "./src/llm/client";
 import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
@@ -252,4 +259,49 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
   expect(DEFAULT_PTT_HOTKEY.keyCode).toBe(61);
   expect(DEFAULT_PTT_HOTKEY.label).toBe("右侧 Option");
   expect(settings().pttHotkey.keyCode).toBe(61);
+});
+
+test("supports story TTS preview, context-aware voice tone, and cache-first trajectory replay", () => {
+  expect(TTS_PREVIEW_STORY).toContain("怀表");
+  expect(TTS_PREVIEW_INSTRUCT).toContain("讲故事");
+
+  const parsed = parseVoiceToneTag("搞定，已经帮你打开了。[TONE:轻松带点笑意]");
+  expect(parsed.cleanText).toBe("搞定，已经帮你打开了。");
+  expect(parsed.toneInstruct).toBe("轻松带点笑意");
+
+  expect(inferContextVoiceInstruct("报错了，没找到对应文件")).toContain("沉稳");
+  expect(inferContextVoiceInstruct("点右上角那个按钮就行")).toContain("指路");
+  expect(inferContextVoiceInstruct("搞定，发过去了！")).toContain("轻松");
+  expect(inferContextVoiceInstruct("从前有座山，山里有个老钟表匠")).toContain("讲故事");
+
+  const cached = getReplayableCachedSteps([
+    {
+      id: "p1",
+      kind: "preview",
+      label: "预览 Chrome",
+      tool: "capture_screen",
+      args: {},
+      timestamp: 1,
+    },
+    {
+      id: "o1",
+      kind: "open",
+      label: "打开应用 Safari",
+      tool: "open_app",
+      args: { name: "Safari" },
+      timestamp: 2,
+    },
+    {
+      id: "c1",
+      kind: "click",
+      label: "点击提交",
+      tool: "mouse_click",
+      args: { button: "left", clicks: 1 },
+      logicalX: 600,
+      logicalY: 400,
+      timestamp: 3,
+    },
+  ]);
+  expect(cached.length).toBe(2);
+  expect(cached.map((s) => s.tool)).toEqual(["open_app", "mouse_click"]);
 });

@@ -203,6 +203,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGFloat labelAlpha;
 @property(nonatomic, assign) CGFloat darkMix;
 @property(nonatomic, assign) BOOL pillLabelStyle; // Crisp pill badge when circling/pointing an element
+@property(nonatomic, assign) BOOL followingRealCursor; // Hide duplicate arrow when following user's real cursor
 - (void)triggerRippleAt:(NSTimeInterval)now;
 - (BOOL)hasActiveRipplesAt:(NSTimeInterval)now;
 @end
@@ -228,6 +229,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _darkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
         _statusLabel = @"";
         _pillLabelStyle = NO;
+        _followingRealCursor = NO;
     }
     return self;
 }
@@ -352,27 +354,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     }
 }
 
-- (void)drawSpinnerInContext:(CGContextRef)ctx center:(CGPoint)center now:(NSTimeInterval)now inkR:(CGFloat)inkR inkG:(CGFloat)inkG inkB:(CGFloat)inkB scale:(CGFloat)sc {
-    CGFloat cx = center.x + 8.0 * sc;
-    CGFloat cy = center.y;
-    CGFloat radius = 7.5 * sc;
-    CGFloat startAngle = (CGFloat)fmod(now * 5.4, M_PI * 2.0);
-    CGFloat endAngle = startAngle + M_PI * 1.35;
-
-    CGContextSaveGState(ctx);
-    CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.16);
-    CGContextSetLineWidth(ctx, 2.2 * sc);
-    CGContextAddArc(ctx, cx, cy, radius, 0, M_PI * 2.0, 0);
-    CGContextStrokePath(ctx);
-
-    CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.92);
-    CGContextSetLineWidth(ctx, 2.2 * sc);
-    CGContextSetLineCap(ctx, kCGLineCapRound);
-    CGContextAddArc(ctx, cx, cy, radius, startAngle, endAngle, 0);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
-}
-
 - (void)drawRect:(NSRect)dirtyRect {
     [[NSColor clearColor] set];
     NSRectFill(dirtyRect);
@@ -417,15 +398,29 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     CGFloat combinedScale = fmax(0.01, self.popScale * self.clickScale * self.flightScale);
     CGPoint hotspot = CGPointMake(kHotspotX, kHotspotY + self.popOffsetY);
-    CGFloat textOffsetX = 24.0;
+    CGFloat textOffsetX = 22.0;
+    BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner);
 
     if (self.visualMode == HaloVisualModeWaveform) {
-        [self drawWaveformInContext:ctx center:CGPointMake(hotspot.x + 8.0, hotspot.y + 8.0) now:now inkR:inkR inkG:inkG inkB:inkB scale:combinedScale];
-        textOffsetX = 46.0;
-    } else if (self.visualMode == HaloVisualModeSpinner) {
-        [self drawSpinnerInContext:ctx center:CGPointMake(hotspot.x + 4.0, hotspot.y + 8.0) now:now inkR:inkR inkG:inkG inkB:inkB scale:combinedScale];
-        textOffsetX = 32.0;
+        [self drawWaveformInContext:ctx center:CGPointMake(hotspot.x + 12.0, hotspot.y) now:now inkR:inkR inkG:inkG inkB:inkB scale:combinedScale];
+        textOffsetX = 48.0;
+    } else if (self.followingRealCursor) {
+        // Following user's real macOS pointer: no duplicate arrow and no spinner circle —
+        // keep the indicator ultra-clean directly to the right of the real mouse.
+        if (self.visualMode == HaloVisualModeLive) {
+            CGFloat pulse = 0.55 + 0.45 * (CGFloat)((sin(now * 4.2) + 1.0) * 0.5);
+            CGFloat dotR = 3.3 + self.audioLevel * 1.9;
+            CGRect dotRect = CGRectMake(hotspot.x + 5.0 - dotR, hotspot.y - dotR, dotR * 2.0, dotR * 2.0);
+            CGContextSaveGState(ctx);
+            CGContextSetRGBFillColor(ctx, 0.16, 0.78, 0.52, pulse);
+            CGContextFillEllipseInRect(ctx, dotRect);
+            CGContextRestoreGState(ctx);
+            textOffsetX = 14.0;
+        } else {
+            textOffsetX = 2.0;
+        }
     } else {
+        // Autonomous simulated clone cursor (detached from real mouse; label moves with the clone)
         CGFloat s = 11.5 * combinedScale;
         CGFloat pointerDeg = self.useAbsoluteAngle ? self.tiltAngleDeg : (-42.0 + self.tiltAngleDeg);
         CGPathRef ptrPath = [self createPointerPathWithOrigin:hotspot scale:s angleDeg:pointerDeg];
@@ -451,12 +446,12 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         if (self.visualMode == HaloVisualModeLive) {
             CGFloat pulse = 0.55 + 0.45 * (CGFloat)((sin(now * 4.2) + 1.0) * 0.5);
             CGFloat dotR = 3.2 + self.audioLevel * 2.0;
-            CGRect dotRect = CGRectMake(hotspot.x + 17.0 - dotR, hotspot.y + 2.0 - dotR, dotR * 2.0, dotR * 2.0);
+            CGRect dotRect = CGRectMake(hotspot.x + 17.0 - dotR, hotspot.y - dotR, dotR * 2.0, dotR * 2.0);
             CGContextSaveGState(ctx);
             CGContextSetRGBFillColor(ctx, 0.16, 0.78, 0.52, pulse);
             CGContextFillEllipseInRect(ctx, dotRect);
             CGContextRestoreGState(ctx);
-            textOffsetX = 28.0;
+            textOffsetX = 26.0;
         }
     }
 
@@ -466,7 +461,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
         }
 
-        BOOL hasEllipsis = NO;
+        BOOL hasEllipsis = forceAnimatedEllipsis;
         NSString *baseText = self.statusLabel;
         if ([baseText hasSuffix:@"…"]) {
             hasEllipsis = YES;
@@ -477,9 +472,10 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         }
 
         CGFloat la = self.labelAlpha;
-        CGFloat textSlideX = (1.0 - fmin(1.0, self.popScale)) * -6.0;
+        CGFloat textSlideX = self.followingRealCursor ? 0.0 : (1.0 - fmin(1.0, self.popScale)) * -6.0;
         CGFloat textX = kHotspotX + textOffsetX + textSlideX;
-        CGFloat textY = kHotspotY + 4.0 + self.popOffsetY * 0.5;
+        // Vertically centered directly beside cursor (right side, NOT bottom-right)
+        CGFloat textY = kHotspotY - 8.0 + self.popOffsetY * 0.5;
 
         if (self.pillLabelStyle) {
             // Crisp warm-accent pill badge when pointing/circling an element
@@ -512,30 +508,23 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
             if (hasEllipsis) {
                 NSSize baseSz = [baseText sizeWithAttributes:attrs];
-                CGFloat dotStartX = textX + baseSz.width + 2.0;
-                CGFloat phase = (CGFloat)fmod(now * 2.8, 3.6);
+                CGFloat dotStartX = textX + baseSz.width + 2.5;
+                // Fluid 3-dot wave: staggered bounce + opacity pulse serves as the sole loading indicator
+                CGFloat cycle = (CGFloat)fmod(now * 3.2, 3.6);
                 for (int d = 0; d < 3; d++) {
-                    CGFloat dist = phase - (CGFloat)d;
-                    CGFloat dotOp;
-                    if (dist < 0.0) {
-                        dotOp = 0.14;
-                    } else if (dist < 0.45) {
-                        CGFloat u = dist / 0.45;
-                        dotOp = 0.14 + 0.84 * (u * u * (3.0 - 2.0 * u));
-                    } else if (dist < 2.2) {
-                        dotOp = 0.98;
-                    } else if (dist < 2.9) {
-                        CGFloat u = (dist - 2.2) / 0.7;
-                        dotOp = 0.98 - 0.84 * u;
-                    } else {
-                        dotOp = 0.14;
+                    CGFloat dist = cycle - (CGFloat)d * 0.42;
+                    CGFloat wave = 0.0;
+                    if (dist >= 0.0 && dist < 1.15) {
+                        wave = sin((dist / 1.15) * M_PI);
                     }
+                    CGFloat dotOp = 0.22 + 0.78 * wave;
+                    CGFloat liftY = -2.2 * wave;
                     NSColor *dotColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:dotOp * la];
                     NSDictionary *dAttrs = @{
                         NSFontAttributeName: font,
                         NSForegroundColorAttributeName: dotColor,
                     };
-                    NSRect dRect = NSMakeRect(dotStartX + d * 5.2, textY, 10.0, 24.0);
+                    NSRect dRect = NSMakeRect(dotStartX + d * 5.2, textY + liftY, 10.0, 24.0);
                     [@"." drawInRect:dRect withAttributes:dAttrs];
                 }
             }
@@ -587,6 +576,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGPoint bezierStart;
 @property(nonatomic, assign) CGPoint bezierControl;
 @property(nonatomic, assign) CGPoint bezierEnd;
+@property(nonatomic, assign) BOOL bezierRocketMode;
 @property(nonatomic, assign) NSTimeInterval autoHideDeadline;
 
 // Live 120Hz hand-drawn circle state
@@ -596,6 +586,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGFloat circleRy;
 @property(nonatomic, assign) NSTimeInterval circlePhaseStart;
 @property(nonatomic, assign) NSTimeInterval circleHoldSec;
+@property(nonatomic, strong) id mouseMoveMonitor;
 @end
 
 @implementation HaloCursorController
@@ -684,12 +675,48 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                                                     userInfo:nil
                                                      repeats:YES];
         [[NSRunLoop mainRunLoop] addTimer:_animTimer forMode:NSRunLoopCommonModes];
+
+        // Sub-frame zero-lag mouse tracking while following the real cursor
+        __weak HaloCursorController *weakSelf = self;
+        NSEventMask moveMask = NSEventMaskMouseMoved
+            | NSEventMaskLeftMouseDragged
+            | NSEventMaskRightMouseDragged
+            | NSEventMaskOtherMouseDragged;
+        _mouseMoveMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:moveMask handler:^(NSEvent *ev) {
+            (void)ev;
+            HaloCursorController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf syncFollowMouseImmediately];
+        }];
     }
     return self;
 }
 
 - (void)dealloc {
     [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+    if (_mouseMoveMonitor) {
+        [NSEvent removeMonitor:_mouseMoveMonitor];
+        _mouseMoveMonitor = nil;
+    }
+}
+
+- (void)syncFollowMouseImmediately {
+    if (!self.desiredVisible || !self.followMouse || self.bezierActive || self.circlePhase != HaloCirclePhaseNone) {
+        return;
+    }
+    CGPoint mouseCg = [self currentMouseInCGCoords];
+    // Directly to the right of the real mouse cursor (vertically aligned, zero lag)
+    CGFloat nx = mouseCg.x + 18.0;
+    CGFloat ny = mouseCg.y + 8.0;
+    if (nx != self.curX || ny != self.curY) {
+        self.curX = nx;
+        self.curY = ny;
+        self.targetX = nx;
+        self.targetY = ny;
+        self.velX = 0.0;
+        self.velY = 0.0;
+        [self updateWindowFrame];
+    }
 }
 
 - (void)handleSystemThemeChanged:(NSNotification *)note {
@@ -796,9 +823,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     }
 
     if (self.followMouse && !self.bezierActive && self.circlePhase == HaloCirclePhaseNone) {
-        CGPoint mouseCg = [self currentMouseInCGCoords];
-        self.targetX = mouseCg.x + 28.0;
-        self.targetY = mouseCg.y + 18.0;
+        [self syncFollowMouseImmediately];
     }
 
     // 1. Movement & Live Hand-Drawn Circle State Machine
@@ -880,9 +905,16 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
         CGFloat tanX = 2.0 * omt * (self.bezierControl.x - self.bezierStart.x) + 2.0 * t * (self.bezierEnd.x - self.bezierControl.x);
         CGFloat tanY = 2.0 * omt * (self.bezierControl.y - self.bezierStart.y) + 2.0 * t * (self.bezierEnd.y - self.bezierControl.y);
-        self.cursorView.useAbsoluteAngle = YES;
-        self.cursorView.tiltAngleDeg = atan2(tanY, tanX) * (180.0 / M_PI) + 90.0;
-        self.cursorView.flightScale = 1.0 + sin(lin * M_PI) * 0.24;
+        if (self.bezierRocketMode) {
+            self.cursorView.useAbsoluteAngle = YES;
+            self.cursorView.tiltAngleDeg = atan2(tanY, tanX) * (180.0 / M_PI) + 90.0;
+            self.cursorView.flightScale = 1.0 + sin(lin * M_PI) * 0.22;
+        } else {
+            // Clone-detach flight: keep natural pointer orientation with subtle banking & bloom
+            self.cursorView.useAbsoluteAngle = NO;
+            self.cursorView.tiltAngleDeg = fmax(-8.0, fmin(8.0, tanX * 0.014));
+            self.cursorView.flightScale = 1.0 + sin(lin * M_PI) * 0.09;
+        }
         needsRedraw = YES;
 
         if (lin >= 1.0) {
@@ -909,15 +941,13 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                 [self.circleWindow orderFrontRegardless];
                 [self.window orderFrontRegardless];
                 needsCircleRedraw = YES;
-            } else {
-                [self.cursorView triggerRippleAt:now];
             }
         }
-    } else {
+    } else if (!self.followMouse) {
         CGFloat dx = self.targetX - self.curX;
         CGFloat dy = self.targetY - self.curY;
         if (fabs(dx) > 0.12 || fabs(dy) > 0.12 || fabs(self.velX) > 1.0 || fabs(self.velY) > 1.0) {
-            CGFloat omega = self.followMouse ? 22.0 : 16.5;
+            CGFloat omega = 18.5;
             CGFloat ax = omega * omega * dx - 2.0 * omega * self.velX;
             CGFloat ay = omega * omega * dy - 2.0 * omega * self.velY;
             self.velX += ax * dt;
@@ -1092,6 +1122,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     self.autoHideDeadline = 0.0;
     BOOL wasHidden = !self.desiredVisible && self.curAlpha < 0.05;
+    BOOL wasFollowingMouse = self.followMouse;
 
     if (lvl) {
         self.targetAudioLevel = fmax(0.0, fmin(1.0, lvl.doubleValue));
@@ -1108,15 +1139,19 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.followMouse = NO;
     }
 
+    self.cursorView.followingRealCursor = self.followMouse;
+
     BOOL isCircleGuide = ([cmd isEqualToString:@"circle"] || [cmd isEqualToString:@"point"]) && nx && ny;
 
     if (isCircleGuide) {
-        if (wasHidden || !self.initializedPos) {
+        // Clone detaches directly from the user's real mouse position when emerging
+        if (wasHidden || wasFollowingMouse || !self.initializedPos) {
             CGPoint mouseCg = [self currentMouseInCGCoords];
-            self.curX = mouseCg.x + 28.0;
-            self.curY = mouseCg.y + 18.0;
+            self.curX = mouseCg.x;
+            self.curY = mouseCg.y;
             self.initializedPos = YES;
             [self updateWindowFrame];
+            [self.cursorView triggerRippleAt:now];
         }
 
         CGPoint center = CGPointMake(nx.doubleValue, ny.doubleValue);
@@ -1132,7 +1167,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.circleView.drawProgress = 0.0;
         self.circleView.strokeAlpha = 0.0;
 
-        // Fly smoothly along Bezier arc to the hand-drawn circle's pen start point
+        // Fly smoothly along Bezier arc from real cursor clone to the hand-drawn circle start
         CGPoint startPt = CGPointMake(self.curX, self.curY);
         CGPoint penStart = haloHandDrawnPoint(center, rx, ry, 0.0);
         CGFloat dist = hypot(penStart.x - startPt.x, penStart.y - startPt.y);
@@ -1143,9 +1178,11 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.bezierControl = ctrlPt;
         self.bezierEnd = penStart;
         self.bezierStartTime = now;
-        self.bezierDuration = fmin(fmax(dist / 980.0, 0.36), 0.92);
+        self.bezierDuration = fmin(fmax(dist / 980.0, 0.34), 0.88);
+        self.bezierRocketMode = YES;
         self.bezierActive = YES;
         self.followMouse = NO;
+        self.cursorView.followingRealCursor = NO;
         self.cursorView.visualMode = HaloVisualModePointer;
         self.cursorView.pillLabelStyle = YES;
     } else {
@@ -1156,31 +1193,49 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
         if (self.followMouse) {
             CGPoint mouseCg = [self currentMouseInCGCoords];
-            if (!self.initializedPos || wasHidden) {
-                self.curX = mouseCg.x + 28.0;
-                self.curY = mouseCg.y + 18.0;
-                self.velX = 0.0;
-                self.velY = 0.0;
-                self.initializedPos = YES;
-                [self updateWindowFrame];
-            }
-            self.targetX = mouseCg.x + 28.0;
-            self.targetY = mouseCg.y + 18.0;
+            self.curX = mouseCg.x + 18.0;
+            self.curY = mouseCg.y + 8.0;
+            self.targetX = self.curX;
+            self.targetY = self.curY;
+            self.velX = 0.0;
+            self.velY = 0.0;
+            self.initializedPos = YES;
             self.bezierActive = NO;
+            [self updateWindowFrame];
         } else if (nx && ny) {
             CGFloat x = nx.doubleValue;
             CGFloat y = ny.doubleValue;
-            if (!self.initializedPos || wasHidden) {
-                self.curX = x;
-                self.curY = y;
+            BOOL detachClone = (wasHidden || wasFollowingMouse || !self.initializedPos);
+            if (detachClone) {
+                // Spawn simulated cursor clone directly from the user's real mouse,
+                // then detach along a crisp curved trajectory with the status label riding along.
+                CGPoint mouseCg = [self currentMouseInCGCoords];
+                self.curX = mouseCg.x;
+                self.curY = mouseCg.y;
                 self.velX = 0.0;
                 self.velY = 0.0;
                 self.initializedPos = YES;
                 [self updateWindowFrame];
+                [self.cursorView triggerRippleAt:now];
+
+                CGFloat dist = hypot(x - mouseCg.x, y - mouseCg.y);
+                if (dist > 14.0) {
+                    CGFloat arcH = fmin(dist * 0.14, 48.0);
+                    self.bezierStart = mouseCg;
+                    self.bezierControl = CGPointMake((mouseCg.x + x) * 0.5, (mouseCg.y + y) * 0.5 - arcH);
+                    self.bezierEnd = CGPointMake(x, y);
+                    self.bezierStartTime = now;
+                    self.bezierDuration = fmin(fmax(dist / 1700.0, 0.16), 0.23);
+                    self.bezierRocketMode = NO;
+                    self.bezierActive = YES;
+                } else {
+                    self.bezierActive = NO;
+                }
+            } else {
+                self.bezierActive = NO;
             }
             self.targetX = x;
             self.targetY = y;
-            self.bezierActive = NO;
         }
     }
 
@@ -1189,10 +1244,10 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.curDarkMix = self.targetDarkMix;
         self.cursorView.darkMix = self.curDarkMix;
         self.circleView.darkMix = self.curDarkMix;
-        self.popScale = 0.25;
-        self.popVel = 4.2;
-        self.popOffsetY = 10.0;
-        self.popOffsetVel = -18.0;
+        self.popScale = self.followMouse ? 0.88 : 0.72;
+        self.popVel = 3.8;
+        self.popOffsetY = self.followMouse ? 0.0 : 4.0;
+        self.popOffsetVel = self.followMouse ? 0.0 : -12.0;
         self.curAlpha = 0.0;
         self.cursorView.popScale = self.popScale;
         self.cursorView.popOffsetY = self.popOffsetY;

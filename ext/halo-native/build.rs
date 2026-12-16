@@ -29,7 +29,7 @@ fn main() {
             .expect("Failed to invoke clang to compile halo-cursor helper");
         assert!(status.success(), "clang failed compiling helper/halo_cursor.m");
 
-        // 2. Native macOS AVFoundation microphone helper (WAV + live PCM16 streaming + metering)
+        // 2. Native macOS AVFoundation + CoreAudio microphone helper (WAV + live PCM16 streaming + built-in Mac mic priority)
         println!("cargo:rerun-if-changed=helper/halo_mic.m");
         let mic_bin = out_path.join("halo-mic");
         let status = std::process::Command::new("/usr/bin/clang")
@@ -40,6 +40,10 @@ fn main() {
                 "Foundation",
                 "-framework",
                 "AVFoundation",
+                "-framework",
+                "CoreAudio",
+                "-framework",
+                "AudioToolbox",
                 "helper/halo_mic.m",
                 "-o",
             ])
