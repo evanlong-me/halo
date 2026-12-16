@@ -1,18 +1,18 @@
 @import "tailwindcss";
 
 :root {
-  --halo-canvas: #f7f9fc;
+  --halo-canvas: #fafaf7;
   --halo-surface: #ffffff;
-  --halo-surface-elevated: #f1f5f9;
-  --halo-ink: #111318;
-  --halo-ink-secondary: #475061;
-  --halo-ink-muted: #727c8f;
-  --halo-meadow: #1f7a5c;
-  --halo-sky: #2b6cb0;
-  --halo-feather-rgb: 247, 249, 252;
+  --halo-surface-elevated: #f3f5f0;
+  --halo-ink: #161b18;
+  --halo-ink-secondary: #4b554f;
+  --halo-ink-muted: #78837c;
+  --halo-meadow: #236c4e;
+  --halo-sky: #2d6a9f;
+  --halo-feather-rgb: 250, 250, 247;
   --halo-bg: var(--halo-canvas);
   --halo-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --text-heading: clamp(1.85rem, 3.2vw, 2.5rem);
+  --text-heading: clamp(1.9rem, 3.2vw, 2.55rem);
   --text-body: 1rem;
   --text-sm: 0.875rem;
   color-scheme: light;
@@ -45,9 +45,9 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Crisp dark editorial display typography on airy daylight surfaces */
+/* Crisp deep-pine editorial display typography on sunlit cotton canvas */
 .halo-display-ink {
-  background: linear-gradient(180deg, #0d1117 0%, #1c2433 65%, #374357 100%);
+  background: linear-gradient(180deg, #121815 0%, #1e2823 68%, #3a4a41 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -93,14 +93,14 @@ body {
   -webkit-backdrop-filter: blur(24px) saturate(145%);
 }
 
-/* Botanical meadow feathering into daylight porcelain canvas */
+/* Botanical meadow feathering into sunlit cotton canvas */
 .halo-meadow-feather-bento {
   background: linear-gradient(
     180deg,
     rgb(var(--halo-feather-rgb)) 0%,
-    rgba(var(--halo-feather-rgb), 0.45) 18%,
-    rgba(var(--halo-feather-rgb), 0.12) 55%,
-    rgba(var(--halo-feather-rgb), 0.5) 86%,
+    rgba(var(--halo-feather-rgb), 0.78) 18%,
+    rgba(var(--halo-feather-rgb), 0.62) 54%,
+    rgba(var(--halo-feather-rgb), 0.76) 84%,
     rgb(var(--halo-feather-rgb)) 100%
   );
 }

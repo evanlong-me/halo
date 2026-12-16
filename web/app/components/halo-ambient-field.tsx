@@ -99,35 +99,35 @@ export function HaloAmbientField() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Soft airy sunlit porcelain sky base
+      // Warm sunlit cotton-paper & alpine meadow atmosphere
       const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-      baseGrad.addColorStop(0, "#f5f8fc");
-      baseGrad.addColorStop(0.5, "#f8fafc");
-      baseGrad.addColorStop(1, "#f2f6fb");
+      baseGrad.addColorStop(0, "#fbfaf6");
+      baseGrad.addColorStop(0.5, "#fafaf7");
+      baseGrad.addColorStop(1, "#f4f6f0");
       ctx.fillStyle = baseGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // Whisper-soft azure cloud tint drifting gently across light sections
+      // Whisper-soft sunlit alpine-sky breath drifting gently across open sections
       const cloudX = w * (0.28 + Math.sin(smoothProgress * Math.PI * 1.8 + t * 0.35) * 0.22);
       const cloudY = h * (0.24 + Math.cos(t * 0.28) * 0.08);
-      const g1 = ctx.createRadialGradient(cloudX, cloudY, 0, cloudX, cloudY, Math.max(w, h) * 0.55);
-      g1.addColorStop(0, "rgba(135, 189, 240, 0.14)");
-      g1.addColorStop(0.5, "rgba(186, 218, 248, 0.06)");
-      g1.addColorStop(1, "rgba(248, 250, 252, 0)");
+      const g1 = ctx.createRadialGradient(cloudX, cloudY, 0, cloudX, cloudY, Math.max(w, h) * 0.52);
+      g1.addColorStop(0, "rgba(170, 206, 232, 0.1)");
+      g1.addColorStop(0.5, "rgba(212, 228, 220, 0.05)");
+      g1.addColorStop(1, "rgba(250, 250, 247, 0)");
       ctx.fillStyle = g1;
       ctx.fillRect(0, 0, w, h);
 
-      // Warm meadow-sunlight hint on opposite diagonal
+      // Warm morning meadow-sunlight hint on opposite diagonal
       const sunX = w * (0.76 - Math.sin(smoothProgress * Math.PI * 1.6 + t * 0.3) * 0.2);
       const sunY = h * 0.78;
       const g2 = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.max(w, h) * 0.48);
-      g2.addColorStop(0, "rgba(242, 232, 198, 0.18)");
-      g2.addColorStop(0.55, "rgba(218, 232, 206, 0.07)");
-      g2.addColorStop(1, "rgba(248, 250, 252, 0)");
+      g2.addColorStop(0, "rgba(238, 228, 194, 0.16)");
+      g2.addColorStop(0.55, "rgba(214, 228, 204, 0.08)");
+      g2.addColorStop(1, "rgba(250, 250, 247, 0)");
       ctx.fillStyle = g2;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle floating sunlit breeze motes
+      // Subtle floating sunlit meadow motes
       for (const m of motes) {
         const px = ((m.rx * w + Math.sin(t * m.speed * 5 + m.phase) * 32) + w) % w;
         const py =
@@ -136,7 +136,7 @@ export function HaloAmbientField() {
         const boost = Math.max(0, 1 - dist / 200) * smoothActive;
         ctx.beginPath();
         ctx.arc(px, py, m.r + boost * 0.8, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(92, 142, 198, ${0.08 + boost * 0.14})`;
+        ctx.fillStyle = `rgba(62, 122, 92, ${0.07 + boost * 0.12})`;
         ctx.fill();
       }
 
@@ -154,7 +154,7 @@ export function HaloAmbientField() {
         ctx.save();
         ctx.beginPath();
         ctx.arc(echo.x, echo.y, 8 + 72 * ease, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(56, 114, 184, ${0.18 * fade})`;
+        ctx.strokeStyle = `rgba(35, 108, 78, ${0.15 * fade})`;
         ctx.lineWidth = Math.max(0.6, 1.3 - 0.7 * ease);
         ctx.stroke();
         ctx.restore();

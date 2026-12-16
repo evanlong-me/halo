@@ -97,24 +97,24 @@ export function ModelsSection() {
             }
           }}
           ariaLabel={dict.modelsSection.heading}
-          variant="pill"
+          variant="underline"
           className="flex-wrap self-start md:self-auto"
         />
       </div>
 
-      {/* Balanced 12-column Frosted BYOK Direct-Connect Studio */}
-      <div className="halo-studio-surface mt-12 grid grid-cols-1 overflow-hidden rounded-[24px] lg:grid-cols-12">
+      {/* Open 12-column Editorial Direct-Connect Layout — zero outer card, zero nested boxes */}
+      <div className="mt-12 grid grid-cols-1 border-y border-ink/[0.1] lg:grid-cols-12">
         {/* Left Provider List with Smooth Vertical Sliding Active Highlight */}
         <div
           ref={listRef}
           role="listbox"
           aria-label={dict.modelsSection.heading}
-          className="relative border-b border-ink/[0.08] p-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:p-4"
+          className="relative border-b border-ink/[0.08] py-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:py-4 lg:pr-5"
         >
-          {/* GPU-accelerated vertical sliding botanical mist pill */}
+          {/* GPU-accelerated vertical sliding subtle sage mist highlight */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute right-3 left-3 rounded-xl bg-gradient-to-r from-[#2b6cb0]/[0.08] via-[#1f7a5c]/[0.06] to-[#2b6cb0]/[0.04] ring-1 ring-[#2b6cb0]/[0.12] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-4 lg:left-4"
+            className="pointer-events-none absolute right-0 left-0 rounded-xl bg-[#236c4e]/[0.06] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-5"
             style={{
               transform: `translate3d(0, ${rowHighlight.top}px, 0)`,
               height: `${rowHighlight.height}px`,
@@ -170,14 +170,14 @@ export function ModelsSection() {
           </div>
         </div>
 
-        {/* Right Direct-Connect Architecture Inspector */}
+        {/* Right Open Direct-Connect Inspector — borderless over sunlit canvas */}
         <div
           key={selected.id}
-          className="halo-view-enter flex flex-col justify-between p-6 sm:p-9 lg:col-span-6"
+          className="halo-view-enter flex flex-col justify-between py-7 sm:py-9 lg:col-span-6 lg:pl-10"
         >
           <div>
-            {/* Animated Mac -> Direct Connection -> Provider Diagram */}
-            <div className="rounded-2xl bg-[#2b6cb0]/[0.045] ring-1 ring-[#2b6cb0]/[0.09] p-5">
+            {/* Open Animated Mac -> Direct Connection -> Provider Signal Line */}
+            <div className="border-b border-ink/[0.08] pb-6">
               <div className="flex items-center justify-between gap-3 font-mono text-[12.5px]">
                 <span className="inline-flex items-center gap-2 text-ink">
                   <HaloPointerMark className="h-4 w-4 text-ink" />
@@ -185,12 +185,12 @@ export function ModelsSection() {
                 </span>
 
                 {/* Animated signal stream */}
-                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-[#2b6cb0]/18">
-                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-[#1f7a5c]/85 to-transparent" />
+                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-[#236c4e]/18">
+                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-[#236c4e]/85 to-transparent" />
                 </div>
 
                 <span className="inline-flex items-center gap-1.5 text-ink">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]" />
                   <span>{selected.shortName}</span>
                 </span>
               </div>

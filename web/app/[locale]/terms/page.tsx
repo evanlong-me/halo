@@ -101,13 +101,13 @@ export default async function TermsPage({
 
   return (
     <div className="relative flex min-h-dvh flex-col overflow-x-clip text-ink">
-      {/* Compact top bar */}
-      <header className="relative z-20 mx-auto flex w-full max-w-[920px] items-center justify-between px-4 pt-6 sm:px-8">
+      {/* Clean open top bar */}
+      <header className="relative z-20 mx-auto flex w-full max-w-[780px] items-center justify-between px-4 pt-7 sm:px-8">
         <Link
           href={localePath(locale)}
-          className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3.5 py-1.5 text-[14px] font-semibold text-ink shadow-sm ring-1 ring-ink/[0.08] backdrop-blur-xl transition-opacity hover:opacity-85"
+          className="inline-flex items-center gap-2 text-[15px] font-semibold tracking-[-0.025em] text-ink transition-opacity hover:opacity-75"
         >
-          <HaloPointerMark className="h-4.5 w-4.5 text-ink" />
+          <HaloPointerMark className="h-5 w-5 text-ink" />
           <span>Halo</span>
         </Link>
 
@@ -137,7 +137,7 @@ export default async function TermsPage({
       </div>
 
       <main className="relative z-10 mx-auto w-full max-w-[780px] flex-1 px-4 pb-24 sm:px-8">
-        <p className="font-mono text-[12.5px] text-[#2b6cb0]">
+        <p className="font-mono text-[12.5px] text-[#236c4e]">
           {isEn ? "Updated · 2026-12-16" : "更新日期 · 2026-12-16"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
@@ -149,13 +149,13 @@ export default async function TermsPage({
             : "清晰、简洁的 Halo 内测候补、授权许可与使用约定。"}
         </p>
 
-        <div className="halo-studio-surface mt-10 divide-y divide-ink/[0.08] rounded-[24px] p-6 sm:p-10">
+        <div className="mt-10 divide-y divide-ink/[0.09] border-t border-ink/[0.09]">
           {sections.map((section) => (
-            <section key={section.title} className="py-6 first:pt-0 last:pb-0">
-              <h2 className="text-[16.5px] font-semibold tracking-[-0.015em] text-ink">
+            <section key={section.title} className="py-7">
+              <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-ink">
                 {section.title}
               </h2>
-              <p className="mt-2.5 text-[15px] leading-[1.78] text-ink-secondary">
+              <p className="mt-2.5 text-[15.5px] leading-[1.8] text-ink-secondary">
                 {section.body}
               </p>
             </section>

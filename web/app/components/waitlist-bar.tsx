@@ -142,7 +142,7 @@ export function WaitlistBar({
                   setSavingProfile(false);
                   if (ok) setSavedNotice(true);
                 }}
-                className="rounded-xl bg-[#111318] px-4 py-2 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#242a36] disabled:opacity-60"
+                className="rounded-full bg-[#1b2a23] px-5 py-2 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:opacity-60"
               >
                 {dict.waitlist.saveProfile}
               </button>
@@ -180,7 +180,7 @@ export function WaitlistBar({
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#111318] px-4.5 text-[14.5px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4.5 text-[14.5px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (

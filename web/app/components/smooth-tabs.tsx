@@ -84,26 +84,29 @@ export function SmoothTabs<T extends string>({
   const isUnderline = variant === "underline";
   const isSky = tone === "sky";
 
-  const padCls =
-    size === "sm"
+  const padCls = isUnderline
+    ? size === "sm"
+      ? "px-1 py-2 text-[13.5px]"
+      : "px-1 py-2.5 text-[14.5px]"
+    : size === "sm"
       ? "px-2.5 py-1 text-[13px]"
       : "px-4 py-2 text-[14px]";
 
   const trackCls = isUnderline
-    ? "gap-1 border-b border-ink/[0.1] pb-1"
+    ? "gap-x-6 gap-y-1 border-b border-ink/[0.1]"
     : isSky
       ? "rounded-full bg-white/18 p-1 ring-1 ring-white/25 backdrop-blur-md"
       : isGlass
-        ? "rounded-full bg-[#e8f1f8]/75 p-1 ring-1 ring-[#2b6cb0]/[0.12] backdrop-blur-md"
-        : "rounded-[20px] sm:rounded-full bg-gradient-to-b from-[#e8f2f9]/85 to-[#edf5f0]/85 p-1.5 ring-1 ring-[#2b6cb0]/[0.13] shadow-[inset_0_1px_2px_rgba(18,56,88,0.06)] backdrop-blur-xl";
+        ? "rounded-full bg-[#eef2ec]/85 p-1 ring-1 ring-[#236c4e]/[0.12] backdrop-blur-md"
+        : "rounded-[20px] sm:rounded-full bg-[#eef2ec]/85 p-1 ring-1 ring-[#236c4e]/[0.12] backdrop-blur-xl";
 
   const indicatorCls = isUnderline
-    ? "bottom-0 left-0 h-[2px] rounded-full bg-gradient-to-r from-[#2b6cb0] to-[#1f7a5c]"
+    ? "top-0 left-0 h-[1.5px] rounded-full bg-[#236c4e]"
     : isGlass
       ? isSky
         ? "top-0 left-0 rounded-full bg-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]"
-        : "top-0 left-0 rounded-full bg-white shadow-[0_3px_10px_rgba(24,74,116,0.12),0_0_0_0.5px_rgba(43,108,176,0.14)]"
-      : "top-0 left-0 rounded-full bg-gradient-to-b from-white via-[#fcfffe] to-[#eff8f3] ring-1 ring-[#1f7a5c]/[0.2] shadow-[0_6px_18px_-6px_rgba(31,122,92,0.24),0_2px_6px_-2px_rgba(26,74,118,0.12),inset_0_1px_0_rgba(255,255,255,1)]";
+        : "top-0 left-0 rounded-full bg-white shadow-[0_2px_10px_rgba(22,38,28,0.08)]"
+      : "top-0 left-0 rounded-full bg-white shadow-[0_4px_14px_-4px_rgba(22,38,28,0.14)]";
 
   return (
     <div
@@ -117,18 +120,18 @@ export function SmoothTabs<T extends string>({
         aria-hidden="true"
         className={`pointer-events-none absolute transition-[transform,width,height,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${indicatorCls}`}
         style={
-          isUnderline
-            ? {
-                transform: `translate3d(${indicator.left}px, 0, 0)`,
-                width: `${indicator.width}px`,
-                opacity: indicator.ready ? 1 : 0,
-              }
-            : {
-                transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
-                width: `${indicator.width}px`,
-                height: `${indicator.height}px`,
-                opacity: indicator.ready ? 1 : 0,
-              }
+            isUnderline
+              ? {
+                  transform: `translate3d(${indicator.left}px, ${indicator.top + indicator.height - 1}px, 0)`,
+                  width: `${indicator.width}px`,
+                  opacity: indicator.ready ? 1 : 0,
+                }
+              : {
+                  transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+                  width: `${indicator.width}px`,
+                  height: `${indicator.height}px`,
+                  opacity: indicator.ready ? 1 : 0,
+                }
         }
       />
 
@@ -154,7 +157,9 @@ export function SmoothTabs<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-full font-medium transition-colors duration-200 ${padCls} ${textCls}`}
+            className={`relative z-10 inline-flex items-center justify-center whitespace-nowrap font-medium transition-colors duration-200 ${
+              isUnderline ? "" : "rounded-full"
+            } ${padCls} ${textCls}`}
           >
             <span>{item.label}</span>
           </button>

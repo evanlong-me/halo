@@ -79,37 +79,34 @@ export function BentoSection({ locale }: { locale: Locale }) {
               {dict.bentoSection.body}
             </p>
 
-            {/* Quiet borderless frosted milk-glass shortcut hints */}
-            <div className="mt-8 flex flex-wrap items-center gap-2.5 text-[13px]">
-              <div className="halo-glass-light inline-flex items-center gap-2 rounded-full px-3.5 py-2">
+            {/* Open borderless typographic shortcut strip — zero boxed pills */}
+            <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2.5 border-t border-ink/[0.12] pt-5 text-[13.5px]">
+              <span className="inline-flex items-center gap-2">
                 <span className="font-mono font-medium text-ink">
                   {isEn ? "Right ⌥" : "右 Option"}
                 </span>
-                <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
-                  {isEn ? "Hold to speak" : "按住直接说话"}
+                  {isEn ? "Hold to speak" : "按住说话"}
                 </span>
-              </div>
-
-              <div className="halo-glass-light inline-flex items-center gap-2 rounded-full px-3.5 py-2">
+              </span>
+              <span className="h-3 w-px bg-ink/18" aria-hidden="true" />
+              <span className="inline-flex items-center gap-2">
                 <span className="font-mono font-medium text-ink">⌃ Space</span>
-                <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
                   {isEn ? "Summon" : "随时呼出"}
                 </span>
-              </div>
-
-              <div className="halo-glass-light inline-flex items-center gap-2 rounded-full px-3.5 py-2">
+              </span>
+              <span className="h-3 w-px bg-ink/18" aria-hidden="true" />
+              <span className="inline-flex items-center gap-2">
                 <span className="font-mono font-medium text-ink">Esc</span>
-                <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
                   {isEn ? "Stop" : "立刻停手"}
                 </span>
-              </div>
+              </span>
             </div>
 
             {/* Clean 4-segment minimal readiness indicator matching Halo's streamlined 4-permission flow */}
-            <div className="mt-9 max-w-[360px] border-t border-ink/[0.12] pt-6 text-[13.5px]">
+            <div className="mt-7 max-w-[360px] border-t border-ink/[0.12] pt-5 text-[13.5px]">
               <div className="flex items-center justify-between tabular-nums">
                 <span className="font-medium text-ink">
                   {isEn ? "Minimal macOS Permissions" : "精简 macOS 最小权限"}
@@ -120,11 +117,11 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 {[0, 1, 2, 3].map((i) => (
                   <span
                     key={i}
-                    className="h-[2.5px] flex-1 rounded-full bg-[#1f7a5c]/80"
+                    className="h-[2px] flex-1 rounded-full bg-[#236c4e]/85"
                   />
                 ))}
               </div>
-              <p className="mt-3 text-[13px] text-ink-secondary">
+              <p className="mt-2.5 text-[13px] text-ink-secondary">
                 {isEn
                   ? "Accessibility · Screen Recording · Microphone · Automation"
                   : "辅助功能 · 屏幕录制 · 麦克风 · 自动化"}
@@ -132,24 +129,26 @@ export function BentoSection({ locale }: { locale: Locale }) {
             </div>
           </div>
 
-          {/* Right Column: 4 Seamless Frosted Milk-Glass Cards */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
+          {/* Right Column: Open 2x2 Hairline Editorial Grid directly over sunlit meadow mist */}
+          <div className="grid grid-cols-1 gap-x-10 gap-y-9 sm:grid-cols-2 lg:col-span-7">
             {cards.map((card) => (
               <article
                 key={card.num}
-                className="halo-glass-light flex flex-col justify-between rounded-[22px] p-6 sm:p-7"
+                className="flex flex-col justify-between border-t border-ink/[0.14] pt-6"
               >
-                <div className="flex items-center justify-between text-[12.5px] text-ink-muted">
-                  <span className="font-mono tabular-nums">{card.num}</span>
-                  <span>{card.tag}</span>
-                </div>
-                <div className="mt-5">
-                  <h3 className="text-[16px] font-semibold text-ink">{card.title}</h3>
-                  <p className="mt-2.5 text-[15px] leading-[1.68] text-ink-secondary">
+                <div>
+                  <div className="flex items-center justify-between text-[12.5px] text-ink-muted">
+                    <span className="font-mono tabular-nums text-[#236c4e]">{card.num}</span>
+                    <span>{card.tag}</span>
+                  </div>
+                  <h3 className="mt-3.5 text-[17px] font-semibold tracking-[-0.02em] text-ink">
+                    {card.title}
+                  </h3>
+                  <p className="mt-2.5 text-[15px] leading-[1.7] text-ink/82">
                     {card.desc}
                   </p>
                 </div>
-                <p className="mt-6 border-t border-ink/[0.08] pt-3.5 text-[12.5px] text-ink-muted">
+                <p className="mt-5 font-mono text-[12px] text-ink-muted">
                   {card.foot}
                 </p>
               </article>

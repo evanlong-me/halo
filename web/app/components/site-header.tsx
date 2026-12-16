@@ -110,8 +110,8 @@ export function SiteHeader() {
             onClick={focusWaitlist}
             className={`inline-flex h-8.5 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-colors duration-150 ${
               onSky
-                ? "bg-white text-[#111318] hover:bg-white/90"
-                : "bg-[#111318] text-white hover:bg-[#232833]"
+                ? "bg-white text-[#161b18] hover:bg-white/90"
+                : "bg-[#1b2a23] text-[#fcfbf8] hover:bg-[#263a31]"
             }`}
           >
             {member ? (

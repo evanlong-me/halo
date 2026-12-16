@@ -10,7 +10,6 @@ import {
 } from "./halo-logo";
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
-import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
 
 type ScenarioCategoryId = "web" | "writing" | "research" | "voice" | "guide";
@@ -293,20 +292,21 @@ export function ScenariosSection() {
     <section
       id="scenarios"
       data-halo-waypoint="scenarios"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-24 sm:px-8 sm:py-32"
     >
-      <div className="flex flex-col gap-6">
-        <div className="max-w-[700px]">
-          <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
-            {isEn ? "Everyday tasks, handled in one line" : "日常高频场景，一句话直接办妥"}
-          </h2>
-          <p className="mt-3.5 text-[15.5px] leading-[1.68] text-ink-secondary">
-            {isEn
-              ? "From shopping comparisons and local drafting to recurring form replay and hands-free voice—tuned to real Mac workflows."
-              : "从多站比价、本地写作到周期填表复用与免窗口语音，细化到你每天真的会做的事。"}
-          </p>
-        </div>
+      <div className="max-w-[680px]">
+        <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+          {isEn ? "Everyday tasks, handled in one line" : "日常高频场景，一句话直接办妥"}
+        </h2>
+        <p className="mt-4 text-[16px] leading-[1.7] text-ink-secondary">
+          {isEn
+            ? "From shopping comparisons and local drafting to recurring form replay and hands-free voice—tuned to real Mac workflows."
+            : "从多站比价、本地写作到周期填表复用与免窗口语音，细化到你每天真的会做的事。"}
+        </p>
+      </div>
 
+      {/* Open borderless underline tabs */}
+      <div className="mt-10">
         <SmoothTabs
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
@@ -324,81 +324,63 @@ export function ScenariosSection() {
             }
           }}
           ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 细分使用场景"}
-          variant="pill"
-          className="flex-wrap self-start"
+          variant="underline"
+          className="w-full flex-wrap"
         />
       </div>
 
-      {/* Sunlit Sky Editorial Micro-Scenario Stage */}
-      <div className="relative mt-8 overflow-hidden rounded-[26px] shadow-[0_32px_88px_-28px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)]">
-        <SkyBackdrop
-          src="/visuals/macos-sky-clouds.webp"
-          objectPosition="bottom"
-          driftVariant="b"
-          parallax={14}
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              "linear-gradient(180deg, rgba(16,46,90,0.18) 0%, rgba(16,46,90,0.08) 45%, rgba(16,42,36,0.28) 100%)",
-          }}
-        />
+      {/* Open editorial 3-column canvas — zero boxed cards, pure sunlit breathing room */}
+      <div key={active.id} className="halo-view-enter mt-9">
+        <div className="flex flex-col justify-between gap-2.5 pb-8 sm:flex-row sm:items-baseline">
+          <div className="inline-flex items-center gap-2 text-[14px] font-medium text-[#236c4e]">
+            {renderIcon(active.id)}
+            <span>{isEn ? active.taglineEn : active.taglineZh}</span>
+          </div>
+          <p className="text-[14.5px] leading-[1.65] text-ink-secondary">
+            {isEn ? active.summaryEn : active.summaryZh}
+          </p>
+        </div>
 
-        <div className="relative z-10 px-5 py-7 sm:px-9 sm:py-10 lg:px-11 lg:py-11">
-          <div key={active.id} className="halo-view-enter">
-            {/* Compact Sky Header Row */}
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <div className="inline-flex w-fit items-center gap-2 rounded-full bg-white/88 px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm backdrop-blur-xl">
-                {renderIcon(active.id)}
-                <span>{isEn ? active.taglineEn : active.taglineZh}</span>
+        <div className="grid grid-cols-1 border-y border-ink/[0.1] divide-y divide-ink/[0.08] md:grid-cols-3 md:divide-x md:divide-y-0">
+          {active.cards.map((card, idx) => (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() =>
+                dispatchHaloCursorCue({
+                  label: isEn ? `${card.titleEn} · ${card.badgeEn}` : `${card.titleZh} · ${card.badgeZh}`,
+                  click: true,
+                })
+              }
+              className={`group flex flex-col justify-between py-7 text-left transition-colors duration-200 hover:bg-[#236c4e]/[0.025] md:py-9 ${
+                idx === 0
+                  ? "md:pr-8"
+                  : idx === 1
+                    ? "md:px-8"
+                    : "md:pl-8"
+              }`}
+            >
+              <div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink transition-colors duration-200 group-hover:text-[#236c4e]">
+                    {isEn ? card.titleEn : card.titleZh}
+                  </h3>
+                  <span className="shrink-0 text-[12.5px] font-medium text-[#236c4e]">
+                    {isEn ? card.badgeEn : card.badgeZh}
+                  </span>
+                </div>
+
+                <p className="mt-4 text-[14.5px] leading-[1.72] text-ink-secondary">
+                  {isEn ? card.promptEn : card.promptZh}
+                </p>
               </div>
 
-              <p className="text-[14.5px] leading-[1.6] text-white/95 drop-shadow-[0_1px_10px_rgba(12,34,68,0.32)]">
-                {isEn ? active.summaryEn : active.summaryZh}
+              <p className="mt-7 inline-flex items-center gap-2 font-mono text-[12px] text-ink-muted">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
+                <span>{isEn ? card.modeEn : card.modeZh}</span>
               </p>
-            </div>
-
-            {/* 3 Concrete Micro-Scenario Frosted Milk-Glass Cards */}
-            <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-              {active.cards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() =>
-                    dispatchHaloCursorCue({
-                      label: isEn ? `${card.titleEn} · ${card.badgeEn}` : `${card.titleZh} · ${card.badgeZh}`,
-                      click: true,
-                    })
-                  }
-                  className="halo-glass-light group flex flex-col justify-between rounded-[20px] p-5 text-left transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-white/88 sm:p-6"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
-                        {isEn ? card.titleEn : card.titleZh}
-                      </h3>
-                      <span className="shrink-0 rounded-full bg-[#1f7a5c]/[0.09] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1f7a5c]">
-                        {isEn ? card.badgeEn : card.badgeZh}
-                      </span>
-                    </div>
-
-                    <p className="mt-3.5 text-[14px] leading-[1.68] text-ink-secondary">
-                      {isEn ? card.promptEn : card.promptZh}
-                    </p>
-                  </div>
-
-                  <div className="mt-5 flex items-center justify-between border-t border-ink/[0.08] pt-3.5 text-[12px] text-ink-muted">
-                    <span className="inline-flex items-center gap-1.5 font-mono">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c]/80" />
-                      {isEn ? card.modeEn : card.modeZh}
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
+            </button>
+          ))}
         </div>
       </div>
     </section>

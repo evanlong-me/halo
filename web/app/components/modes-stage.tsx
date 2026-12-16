@@ -337,67 +337,61 @@ export function ModesStage() {
           value={mode}
           onChange={setMode}
           ariaLabel={dict.modesSection.heading}
-          variant="pill"
+          variant="underline"
           className="self-start md:self-auto"
         />
       </div>
 
-      {/* 3-Pillar User-Benefit Strip (plain, zero internal tech leaks) */}
-      <div className="mt-9 grid grid-cols-1 gap-3.5 md:grid-cols-3">
-        <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
-          <span className="mt-0.5 shrink-0 rounded-lg bg-[#1f7a5c]/[0.1] px-2.5 py-1 text-[12px] font-semibold text-[#1f7a5c]">
-            {isEn ? "Light" : "省 Token"}
-          </span>
-          <div className="min-w-0">
-            <p className="text-[14.5px] font-semibold text-ink">
-              {isEn ? "Screenshot-free speed" : "免截图也能精准操作"}
-            </p>
-            <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
-              {isEn
-                ? "Handles routine controls without sending heavy screenshots—fast and economical."
-                : "常规界面操作不用上传图片，响应极快，帮你大幅节省 Token 消耗。"}
-            </p>
-          </div>
+      {/* Open 3-Pillar User-Benefit Strip — hairline dividers only, zero boxed cards */}
+      <div className="mt-10 grid grid-cols-1 border-y border-ink/[0.1] divide-y divide-ink/[0.08] md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="py-6 md:py-7 md:pr-8">
+          <p className="font-mono text-[12px] font-medium text-[#236c4e]">
+            {isEn ? "01 · Token-light" : "01 · 省 Token"}
+          </p>
+          <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
+            {isEn ? "Screenshot-free speed" : "免截图也能精准操作"}
+          </p>
+          <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
+            {isEn
+              ? "Handles routine controls without sending heavy screenshots—fast and economical."
+              : "常规界面操作不用上传图片，响应极快，帮你大幅节省 Token 消耗。"}
+          </p>
         </div>
 
-        <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
-          <span className="mt-0.5 shrink-0 rounded-lg bg-[#2b6cb0]/[0.1] px-2.5 py-1 text-[12px] font-semibold text-[#2b6cb0]">
-            {isEn ? "Live" : "无感跟屏"}
-          </span>
-          <div className="min-w-0">
-            <p className="text-[14.5px] font-semibold text-ink">
-              {isEn ? "Fluid real-time view" : "流畅实时看屏，不卡顿"}
-            </p>
-            <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
-              {isEn
-                ? "Follows complex screens smoothly without slow snapshot-and-wait pauses."
-                : "需要看细节时实时跟进画面，彻底告别截一张图等几秒的顿挫感。"}
-            </p>
-          </div>
+        <div className="py-6 md:px-8 md:py-7">
+          <p className="font-mono text-[12px] font-medium text-[#2d6a9f]">
+            {isEn ? "02 · Live view" : "02 · 无感跟屏"}
+          </p>
+          <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
+            {isEn ? "Fluid real-time view" : "流畅实时看屏，不卡顿"}
+          </p>
+          <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
+            {isEn
+              ? "Follows complex screens smoothly without slow snapshot-and-wait pauses."
+              : "需要看细节时实时跟进画面，彻底告别截一张图等几秒的顿挫感。"}
+          </p>
         </div>
 
-        <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
-          <span className="mt-0.5 shrink-0 rounded-lg bg-[#1f7a5c]/[0.1] px-2.5 py-1 font-mono text-[12px] font-semibold text-[#1f7a5c]">
-            {isEn ? "Right ⌥" : "右 ⌥"}
-          </span>
-          <div className="min-w-0">
-            <p className="text-[14.5px] font-semibold text-ink">
-              {isEn ? "Hold to speak anytime" : "按住直接说话，随时插话"}
-            </p>
-            <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
-              {isEn
-                ? "Speak anywhere without opening a window, and interrupt naturally mid-task."
-                : "免呼出窗口直接开口发指令，支持自然语音对话与随时开口打断。"}
-            </p>
-          </div>
+        <div className="py-6 md:py-7 md:pl-8">
+          <p className="font-mono text-[12px] font-medium text-[#236c4e]">
+            {isEn ? "03 · Right ⌥" : "03 · 右 Option"}
+          </p>
+          <p className="mt-2 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
+            {isEn ? "Hold to speak anytime" : "按住直接说话，随时插话"}
+          </p>
+          <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
+            {isEn
+              ? "Speak anywhere without opening a window, and interrupt naturally mid-task."
+              : "免呼出窗口直接开口发指令，支持自然语音对话与随时开口打断。"}
+          </p>
         </div>
       </div>
 
-      {/* Balanced 12-column Frosted Studio with strictly aligned top & bottom baselines */}
-      <div className="halo-studio-surface mt-5 grid grid-cols-1 gap-10 rounded-[24px] p-6 sm:p-10 lg:grid-cols-12 lg:gap-0">
+      {/* Open 12-column Editorial Split — zero outer card container */}
+      <div className="mt-12 grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
         <div
           key={`copy-${mode}`}
-          className="halo-view-enter flex flex-col justify-between lg:col-span-5 lg:border-r lg:border-ink/[0.08] lg:pr-10"
+          className="halo-view-enter flex flex-col justify-between lg:col-span-5"
         >
           <div>
             <div className="flex items-center justify-between border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
@@ -445,8 +439,8 @@ export function ModesStage() {
           </div>
         </div>
 
-        {/* Interactive Live Virtual Cursor / Visual Guide / Realtime Stage */}
-        <div className="flex flex-col justify-between lg:col-span-7 lg:pl-10">
+        {/* Interactive Live Virtual Cursor / Visual Guide / Realtime Sky Viewport */}
+        <div className="flex flex-col justify-between lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isRealtime ? (

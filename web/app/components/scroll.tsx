@@ -48,7 +48,7 @@ const CHAPTERS = [
   { id: "top", zh: "首页", en: "Top" },
   { id: "scenarios", zh: "场景", en: "Scenarios" },
   { id: "modes", zh: "三模式", en: "Modes" },
-  { id: "architecture", zh: "架构", en: "Core" },
+  { id: "architecture", zh: "体验", en: "Core" },
   { id: "models", zh: "模型", en: "Models" },
   { id: "closing", zh: "加入", en: "Join" },
 ] as const;
@@ -113,6 +113,14 @@ export function PageScroll({ children }: { children: ReactNode }) {
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
+    const hash = window.location.hash.replace(/^#/, "");
+    if (hash) {
+      const target = document.getElementById(hash);
+      if (target) {
+        target.scrollIntoView({ behavior: "auto", block: "start" });
+        return;
+      }
+    }
     vp.scrollTop = 0;
   }, [pathname]);
 
