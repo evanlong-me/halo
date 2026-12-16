@@ -24,7 +24,7 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        source: "/wechat-group-qr.jpg",
+        source: "/wechat-group-qr.png",
         headers: [
           {
             key: "Cache-Control",

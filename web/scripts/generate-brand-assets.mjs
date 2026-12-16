@@ -1,5 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
 
@@ -17,90 +20,57 @@ const emailLogoDarkSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" hei
   <path d="${POINTER_PATH}" fill="#171C19"/>
 </svg>`;
 
-function buildOgSvg(locale) {
-  const isEn = locale === "en";
-  const fontStack = isEn
-    ? "Helvetica Neue, Inter, Arial, sans-serif"
-    : "PingFang SC, Hiragino Sans GB, Helvetica Neue, sans-serif";
-  const title = isEn ? "Your Mac, commanded in one line" : "你的 Mac，一句话接管";
-  const subtitle = isEn
-    ? "Fast, token-light screen assistance · Native macOS assistant."
-    : "极速响应，大幅省 Token · 原生 macOS 桌面智能助手";
-  const promptText = isEn ? "Type a command to launch a new agent…" : "输入指令，启动新 Agent…";
-  const footerLeft = isEn
-    ? "halo.evanlong.me · Priority beta · 50% universal voucher"
-    : "halo.evanlong.me · 优先内测资格 · 前 100 位赠 50% 通用折扣券";
+/**
+ * Generates the minimalist sunlit wildflower + white Halo pointer OG image (1200x630 JPEG).
+ * Uses the site's meadow photography with zero dark backdrop and zero text clutter.
+ */
+function buildMinimalistMeadowOgJpeg() {
+  const workDir = mkdtempSync(join(tmpdir(), "halo-og-"));
+  try {
+    const meadowSrc = resolve(rootDir, "public/visuals/meadow-horizon-closing.webp");
+    const bgJpgPath = join(workDir, "bg.jpg");
+    const compositePngPath = join(workDir, "og.png");
+    const compositeJpgPath = join(workDir, "og.jpg");
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+    // Resize 1536x1024 -> 1200x800 and anchor crop to bottom 630px so daisies & clear sky frame cleanly
+    execFileSync("python3", [
+      "-c",
+      `from PIL import Image; im = Image.open(${JSON.stringify(meadowSrc)}).convert("RGB").resize((1200, 800), Image.Resampling.LANCZOS).crop((0, 170, 1200, 800)); im.save(${JSON.stringify(bgJpgPath)}, format="JPEG", quality=92, subsampling=0)`,
+    ]);
+
+    const bgBase64 = readFileSync(bgJpgPath).toString("base64");
+    const scale = 9.0;
+    const tx = 600 - 12.4 * scale;
+    const ty = 230 - 12.6 * scale;
+
+    const ogSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
   <defs>
-    <radialGradient id="aurora" cx="50%" cy="18%" r="64%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
-      <stop offset="48%" stop-color="#D4D8E4" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#050507" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="hudGlow" cx="50%" cy="68%" r="45%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#050507" stop-opacity="0"/>
-    </radialGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#123462" flood-opacity="0.18"/>
+    </filter>
   </defs>
-
-  <rect width="1200" height="630" fill="#050507"/>
-  <rect width="1200" height="630" fill="url(#aurora)"/>
-  <rect width="1200" height="630" fill="url(#hudGlow)"/>
-
-  <!-- Borderless Pointer Brand Lockup -->
-  <g transform="translate(104, 42)">
-    <g transform="scale(1.15)">
-      <path d="${POINTER_PATH}" fill="#F5F5F7"/>
-    </g>
-    <text x="38" y="21" fill="#F5F5F7" font-family="${fontStack}" font-size="22" font-weight="600" letter-spacing="-0.5">Halo</text>
+  <image href="data:image/jpeg;base64,${bgBase64}" x="0" y="0" width="1200" height="630" preserveAspectRatio="xMidYMax slice"/>
+  <g transform="translate(${tx.toFixed(2)}, ${ty.toFixed(2)}) scale(${scale})" filter="url(#softGlow)">
+    <path d="${POINTER_PATH}" fill="#FFFFFF"/>
   </g>
-  <text x="1096" y="62" text-anchor="end" fill="#8A8A98" font-family="SF Mono, Menlo, monospace" font-size="14">Ctrl+Space · macOS 14+</text>
-
-  <!-- Hero Title -->
-  <text x="600" y="186" text-anchor="middle" fill="#F5F5F7" font-family="${fontStack}" font-size="${isEn ? "56" : "60"}" font-weight="700" letter-spacing="-1.6">${title}</text>
-  <text x="600" y="236" text-anchor="middle" fill="#9A9AA8" font-family="${fontStack}" font-size="21" font-weight="400">${subtitle}</text>
-
-  <!-- Faithful Containerless Halo macOS HUD Window -->
-  <g>
-    <rect x="260" y="286" width="680" height="252" rx="16" fill="#0F0F12" fill-opacity="0.92" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="1"/>
-    <!-- Flush Top Command Bar -->
-    <g transform="translate(284, 304) scale(0.85)">
-      <path d="${POINTER_PATH}" fill="#F5F5F7"/>
-    </g>
-    <text x="316" y="321" fill="#71717A" font-family="${fontStack}" font-size="16">${promptText}</text>
-    <rect x="854" y="301" width="66" height="28" rx="7" fill="#FFFFFF" fill-opacity="0.08"/>
-    <text x="887" y="320" text-anchor="middle" fill="#A1A1AA" font-family="${fontStack}" font-size="13">${isEn ? "Send" : "发送"}</text>
-    <line x1="260" y1="344" x2="940" y2="344" stroke="#FFFFFF" stroke-opacity="0.085" stroke-width="1"/>
-
-    <!-- Section: Quick Prompts -->
-    <text x="284" y="370" fill="#71717A" font-family="${fontStack}" font-size="12" font-weight="500">${isEn ? "Minimalist Mac Desktop Agent" : "极简 Mac 桌面操控助手"}</text>
-    <text x="916" y="370" text-anchor="end" fill="#4B4B55" font-family="SF Mono, Menlo, monospace" font-size="12">Ctrl+Space · Esc</text>
-
-    <rect x="272" y="382" width="656" height="36" rx="8" fill="#FFFFFF" fill-opacity="0.075"/>
-    <text x="292" y="405" fill="#F5F5F7" font-family="${fontStack}" font-size="14">${isEn ? "Inspect system resource usage and top power apps" : "查看当前系统资源占用与最耗电应用"}</text>
-    <text x="908" y="405" text-anchor="end" fill="#71717A" font-family="${fontStack}" font-size="12">${isEn ? "System" : "系统"}</text>
-
-    <text x="292" y="440" fill="#D4D4D8" font-family="${fontStack}" font-size="14">${isEn ? "Summarize what is currently open on my screen" : "总结我当前屏幕上打开的内容"}</text>
-    <text x="908" y="440" text-anchor="end" fill="#71717A" font-family="${fontStack}" font-size="12">${isEn ? "Vision" : "视觉"}</text>
-
-    <text x="292" y="474" fill="#D4D4D8" font-family="${fontStack}" font-size="14">${isEn ? "Organize desktop screenshots and temporary files" : "整理桌面上的截屏与临时文件"}</text>
-    <text x="908" y="474" text-anchor="end" fill="#71717A" font-family="${fontStack}" font-size="12">${isEn ? "Automation" : "自动化"}</text>
-
-    <!-- Flush Action Footer Bar -->
-    <line x1="260" y1="494" x2="940" y2="494" stroke="#FFFFFF" stroke-opacity="0.085" stroke-width="1"/>
-    <rect x="261" y="495" width="678" height="42" rx="15" fill="#FFFFFF" fill-opacity="0.03"/>
-    <circle cx="284" cy="516" r="3.5" fill="#34D399"/>
-    <text x="296" y="520" fill="#F5F5F7" font-family="SF Mono, Menlo, monospace" font-size="13" font-weight="600">Halo</text>
-    <line x1="342" y1="509" x2="342" y2="523" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1"/>
-    <circle cx="358" cy="516" r="3" fill="#F5F5F7"/>
-    <text x="369" y="520" fill="#F5F5F7" font-family="${fontStack}" font-size="13">${isEn ? "Control" : "操控"}</text>
-    <text x="916" y="520" text-anchor="end" fill="#A1A1AA" font-family="SF Mono, Menlo, monospace" font-size="13">${isEn ? "Permissions 4/4 · Settings" : "权限 4/4 · 设置"}</text>
-  </g>
-
-  <!-- Bottom Meta -->
-  <text x="600" y="586" text-anchor="middle" fill="#8A8A98" font-family="${fontStack}" font-size="14">${footerLeft}</text>
 </svg>`;
+
+    const renderedPng = new Resvg(ogSvg, {
+      fitTo: { mode: "width", value: 1200 },
+    })
+      .render()
+      .asPng();
+    writeFileSync(compositePngPath, renderedPng);
+
+    execFileSync("python3", [
+      "-c",
+      `from PIL import Image; Image.open(${JSON.stringify(compositePngPath)}).convert("RGB").save(${JSON.stringify(compositeJpgPath)}, format="JPEG", quality=88, subsampling=0, optimize=True)`,
+    ]);
+
+    return readFileSync(compositeJpgPath);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 }
 
 const emailPng = new Resvg(emailLogoSvg, {
@@ -115,37 +85,27 @@ const emailDarkPng = new Resvg(emailLogoDarkSvg, {
   .render()
   .asPng();
 
-const ogZhPng = new Resvg(buildOgSvg("zh"), {
-  fitTo: { mode: "width", value: 1200 },
-  font: { loadSystemFonts: true },
-})
-  .render()
-  .asPng();
-
-const ogEnPng = new Resvg(buildOgSvg("en"), {
-  fitTo: { mode: "width", value: 1200 },
-  font: { loadSystemFonts: true },
-})
-  .render()
-  .asPng();
+const ogJpg = buildMinimalistMeadowOgJpeg();
+const ogJpgBase64 = Buffer.from(ogJpg).toString("base64");
 
 const generatedModule = `// Auto-generated by scripts/generate-brand-assets.mjs — do not edit manually.
 import type { Locale } from "./i18n.ts";
 
+const SHARED_OG_JPEG_BASE64 = "${ogJpgBase64}";
+
 export const OG_IMAGE_BASE64: Record<Locale, string> = {
-  zh: "${Buffer.from(ogZhPng).toString("base64")}",
-  en: "${Buffer.from(ogEnPng).toString("base64")}",
+  zh: SHARED_OG_JPEG_BASE64,
+  en: SHARED_OG_JPEG_BASE64,
 };
 `;
 
 await Promise.all([
   writeFile(resolve(rootDir, "public/email-logo.png"), emailPng),
   writeFile(resolve(rootDir, "public/email-logo-dark.png"), emailDarkPng),
-  writeFile(resolve(rootDir, "public/og-zh.png"), ogZhPng),
-  writeFile(resolve(rootDir, "public/og-en.png"), ogEnPng),
+  writeFile(resolve(rootDir, "public/og-halo.jpg"), ogJpg),
   writeFile(resolve(rootDir, "lib/og-images.generated.ts"), generatedModule),
 ]);
 
 console.log(
-  "Generated public/email-logo.png, public/email-logo-dark.png, public/og-zh.png, public/og-en.png, and lib/og-images.generated.ts",
+  `Generated public/email-logo.png, public/email-logo-dark.png, public/og-halo.jpg (${ogJpg.length} bytes), and lib/og-images.generated.ts`,
 );
