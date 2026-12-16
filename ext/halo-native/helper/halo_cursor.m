@@ -1,10 +1,15 @@
 // Independent lightweight macOS virtual cursor daemon for Halo.
 // Runs with NSApplicationActivationPolicyProhibited (invisible to Dock/Cmd+Tab/other apps),
 // listens on stdin for newline-delimited JSON commands, and renders Halo's smooth-rounded
-// white pointer + containerless floating status text at up to 120fps with:
+// pointer + containerless floating status text at 120fps with:
 //   - Spring pop-in ("蹦出") and smooth shrink-pop disappear ("消失") animations
 //   - Critically-damped 2D spring glide + subtle velocity banking for silky motion
 //   - Tactile click press-rebound + expanding concentric ripple ring at the exact hotspot
+//   - Minimalist dynamic animated ellipsis for loading states
+//   - Zero drop-shadow flat aesthetic with automatic Light/Dark macOS appearance polarity
+//     and smooth 120Hz crossfade transitions (no flicker on Day/Night switch):
+//       Day  (Light): White pointer + crisp black border, black text, black click ripple
+//       Night (Dark): Pure white pointer (no black border), white text, white click ripple
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -27,6 +32,26 @@ typedef struct {
     NSTimeInterval startTime;
 } RippleEvent;
 
+static BOOL haloIsSystemDarkMode(void) {
+    NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
+    if (style && [style.lowercaseString isEqualToString:@"dark"]) {
+        return YES;
+    }
+    NSAppearance *appAppearance = [NSApp effectiveAppearance];
+    if (appAppearance) {
+        NSAppearanceName match = [appAppearance bestMatchFromAppearancesWithNames:@[
+            NSAppearanceNameAqua,
+            NSAppearanceNameDarkAqua,
+        ]];
+        return [match isEqualToString:NSAppearanceNameDarkAqua];
+    }
+    return NO;
+}
+
+static inline CGFloat lerpF(CGFloat a, CGFloat b, CGFloat t) {
+    return a + (b - a) * t;
+}
+
 @interface HaloCursorView : NSView {
     RippleEvent _ripples[MAX_RIPPLES];
 }
@@ -36,6 +61,7 @@ typedef struct {
 @property(nonatomic, assign) CGFloat clickScale;     // tactile press compress/rebound
 @property(nonatomic, assign) CGFloat tiltAngleDeg;   // subtle velocity-driven banking
 @property(nonatomic, assign) CGFloat labelAlpha;     // smooth containerless text fade
+@property(nonatomic, assign) CGFloat darkMix;        // 0.0 = Day (Light), 1.0 = Night (Dark), smoothly animated
 - (void)triggerRippleAt:(NSTimeInterval)now;
 - (BOOL)hasActiveRipplesAt:(NSTimeInterval)now;
 @end
@@ -54,6 +80,7 @@ typedef struct {
         _clickScale = 1.0;
         _tiltAngleDeg = 0.0;
         _labelAlpha = 0.0;
+        _darkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
         _statusLabel = @"";
     }
     return self;
@@ -152,18 +179,23 @@ typedef struct {
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
-    // 1. Expanding concentric monochrome click ripples centered on the exact hotspot tip
+    // Smoothly interpolated Day (0.0) <-> Night (1.0) monochrome polarity (ZERO black drop shadows)
+    CGFloat dm = fmax(0.0, fmin(1.0, self.darkMix));
+    // Ink color (text, animated ellipsis, click ripple): #121216 in Day -> #F7F7FA in Night
+    CGFloat inkR = lerpF(0.07, 0.97, dm);
+    CGFloat inkG = lerpF(0.07, 0.97, dm);
+    CGFloat inkB = lerpF(0.09, 0.98, dm);
+
+    // 1. Expanding concentric monochrome click ripples centered on the exact hotspot tip (no shadow)
     for (int i = 0; i < MAX_RIPPLES; i++) {
         if (!_ripples[i].active) continue;
         NSTimeInterval elapsed = now - _ripples[i].startTime;
         if (elapsed < 0.0 || elapsed >= kRippleDuration) continue;
 
         CGFloat t = (CGFloat)(elapsed / kRippleDuration);
-        // Ease-out cubic expansion
         CGFloat ease = 1.0 - pow(1.0 - t, 3.0);
         CGFloat fade = pow(1.0 - t, 1.45);
 
-        // Soft inner pulse glow
         CGFloat fillRadius = 3.0 + 13.0 * ease;
         CGRect fillRect = CGRectMake(
             kHotspotX - fillRadius,
@@ -172,11 +204,10 @@ typedef struct {
             fillRadius * 2.0
         );
         CGContextSaveGState(ctx);
-        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.26 * fade);
+        CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, 0.20 * fade);
         CGContextFillEllipseInRect(ctx, fillRect);
         CGContextRestoreGState(ctx);
 
-        // Crisp expanding outer white ring with subtle dark shadow for legibility on white backgrounds
         CGFloat ringRadius = 4.0 + 24.0 * ease;
         CGRect ringRect = CGRectMake(
             kHotspotX - ringRadius,
@@ -185,40 +216,40 @@ typedef struct {
             ringRadius * 2.0
         );
         CGContextSaveGState(ctx);
-        CGColorRef ringShadow = CGColorCreateGenericRGB(0.0, 0.0, 0.0, 0.42 * fade);
-        CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, 0.0), 3.0, ringShadow);
-        CGColorRelease(ringShadow);
-        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.90 * fade);
-        CGContextSetLineWidth(ctx, 2.0 - 1.25 * ease);
+        CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.85 * fade);
+        CGContextSetLineWidth(ctx, 1.85 - 1.15 * ease);
         CGContextStrokeEllipseInRect(ctx, ringRect);
         CGContextRestoreGState(ctx);
     }
 
-    // 2. Pure white smooth-rounded pointer with spring pop + click press scale
+    // 2. Flat smooth-rounded pointer (ZERO black drop shadow):
+    //    Day  (dm=0): White fill + crisp Black border (#121216, 1.35pt)
+    //    Night(dm=1): Pure White fill + clean border fade-out (0pt dark outline)
     CGFloat combinedScale = fmax(0.01, self.popScale * self.clickScale);
     CGFloat s = 11.5 * combinedScale;
     CGPoint hotspot = CGPointMake(kHotspotX, kHotspotY + self.popOffsetY);
     CGPathRef ptrPath = [self createPointerPathWithOrigin:hotspot scale:s extraAngleDeg:self.tiltAngleDeg];
 
     CGContextSaveGState(ctx);
-    CGColorRef shadowColor = CGColorCreateGenericRGB(0.0, 0.0, 0.0, 0.52);
-    CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, 2.0), 5.5, shadowColor);
-    CGColorRelease(shadowColor);
     CGContextAddPath(ctx, ptrPath);
     CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
     CGContextFillPath(ctx);
     CGContextRestoreGState(ctx);
 
-    CGContextSaveGState(ctx);
-    CGContextAddPath(ctx, ptrPath);
-    CGContextSetRGBStrokeColor(ctx, 0.05, 0.05, 0.07, 0.36);
-    CGContextSetLineWidth(ctx, 0.75);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
+    CGFloat borderAlpha = lerpF(0.90, 0.0, dm);
+    if (borderAlpha > 0.01) {
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, ptrPath);
+        CGContextSetRGBStrokeColor(ctx, 0.07, 0.07, 0.09, borderAlpha);
+        CGContextSetLineWidth(ctx, 1.35);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+    }
     CGPathRelease(ptrPath);
 
-    // 3. Containerless floating status text right beside the virtual pointer (ZERO box/background!)
-    // If label ends with "…" or "...", animate the ellipsis smoothly as a minimalist loading indicator
+    // 3. Containerless, shadowless floating status text + animated ellipsis right beside pointer
+    //    Day (Light): crisp Black text | Night (Dark): crisp White text
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {
         NSFont *font = [NSFont fontWithName:@"Maple Mono NF CN" size:12.0];
         if (!font) {
@@ -236,40 +267,22 @@ typedef struct {
         }
 
         CGFloat la = self.labelAlpha;
-
-        NSShadow *textShadow = [[NSShadow alloc] init];
-        textShadow.shadowOffset = NSMakeSize(0.0, -1.0);
-        textShadow.shadowBlurRadius = 4.0;
-        textShadow.shadowColor = [NSColor colorWithCalibratedWhite:0.0 alpha:0.88 * la];
-
+        NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
         NSDictionary *attrs = @{
             NSFontAttributeName: font,
-            NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.97 alpha:0.98 * la],
-            NSShadowAttributeName: textShadow,
+            NSForegroundColorAttributeName: inkColor,
         };
 
-        NSShadow *outerShadow = [[NSShadow alloc] init];
-        outerShadow.shadowOffset = NSMakeSize(0.0, 0.0);
-        outerShadow.shadowBlurRadius = 8.0;
-        outerShadow.shadowColor = [NSColor colorWithCalibratedWhite:0.0 alpha:0.75 * la];
-        NSDictionary *shadowAttrs = @{
-            NSFontAttributeName: font,
-            NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.0 alpha:0.35 * la],
-            NSShadowAttributeName: outerShadow,
-        };
-
-        // Subtle horizontal glide-in with popScale
         CGFloat textSlideX = (1.0 - fmin(1.0, self.popScale)) * -6.0;
         CGFloat textX = kHotspotX + 24.0 + textSlideX;
         CGFloat textY = kHotspotY + 4.0 + self.popOffsetY * 0.5;
         NSRect textRect = NSMakeRect(textX, textY, kWindowWidth - kHotspotX - 54.0, 24.0);
-        [baseText drawInRect:textRect withAttributes:shadowAttrs];
         [baseText drawInRect:textRect withAttributes:attrs];
 
         if (hasEllipsis) {
             NSSize baseSz = [baseText sizeWithAttributes:attrs];
             CGFloat dotStartX = textX + baseSz.width + 2.0;
-            // Minimalist sequential 3-dot wave (smooth fade-in, calm ~1.15s rhythm)
+            // Minimalist sequential 3-dot wave (~1.15s calm rhythm)
             CGFloat phase = (CGFloat)fmod(now * 2.8, 3.6);
             for (int d = 0; d < 3; d++) {
                 CGFloat dist = phase - (CGFloat)d;
@@ -287,15 +300,10 @@ typedef struct {
                 } else {
                     dotOp = 0.14;
                 }
-                CGFloat finalAlpha = dotOp * la;
-                NSShadow *dShadow = [[NSShadow alloc] init];
-                dShadow.shadowOffset = NSMakeSize(0.0, -1.0);
-                dShadow.shadowBlurRadius = 4.0;
-                dShadow.shadowColor = [NSColor colorWithCalibratedWhite:0.0 alpha:0.85 * finalAlpha];
+                NSColor *dotColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:dotOp * la];
                 NSDictionary *dAttrs = @{
                     NSFontAttributeName: font,
-                    NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.97 alpha:finalAlpha],
-                    NSShadowAttributeName: dShadow,
+                    NSForegroundColorAttributeName: dotColor,
                 };
                 NSRect dRect = NSMakeRect(dotStartX + d * 5.2, textY, 10.0, 24.0);
                 [@"." drawInRect:dRect withAttributes:dAttrs];
@@ -311,6 +319,7 @@ typedef struct {
 @property(nonatomic, strong) HaloCursorView *cursorView;
 @property(nonatomic, strong) NSTimer *animTimer;
 @property(nonatomic, assign) NSTimeInterval lastTickTime;
+@property(nonatomic, assign) NSTimeInterval lastThemeCheckTime;
 
 // Position & critically-damped spring velocity
 @property(nonatomic, assign) CGFloat curX;
@@ -319,6 +328,10 @@ typedef struct {
 @property(nonatomic, assign) CGFloat velY;
 @property(nonatomic, assign) CGFloat targetX;
 @property(nonatomic, assign) CGFloat targetY;
+
+// Smooth Day/Night color crossfade state (0.0 = Light, 1.0 = Dark)
+@property(nonatomic, assign) CGFloat curDarkMix;
+@property(nonatomic, assign) CGFloat targetDarkMix;
 
 // Visibility & spring pop-in / pop-out state
 @property(nonatomic, assign) BOOL desiredVisible;
@@ -355,7 +368,10 @@ typedef struct {
         _hideStartTime = 0.0;
         _clickStartTime = 0.0;
         _initializedPos = NO;
+        _curDarkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
+        _targetDarkMix = _curDarkMix;
         _lastTickTime = [NSDate timeIntervalSinceReferenceDate];
+        _lastThemeCheckTime = _lastTickTime;
 
         NSRect rect = NSMakeRect(0, 0, kWindowWidth, kWindowHeight);
         _window = [[NSWindow alloc] initWithContentRect:rect
@@ -374,9 +390,17 @@ typedef struct {
         _window.alphaValue = 0.0;
 
         _cursorView = [[HaloCursorView alloc] initWithFrame:rect];
+        _cursorView.darkMix = _curDarkMix;
         _window.contentView = _cursorView;
 
         [self updateWindowFrame];
+
+        // Observe macOS Light/Dark system theme switches immediately for smooth crossfade
+        [[NSDistributedNotificationCenter defaultCenter]
+            addObserver:self
+               selector:@selector(handleSystemThemeChanged:)
+                   name:@"AppleInterfaceThemeChangedNotification"
+                 object:nil];
 
         // 120Hz ProMotion-ready physics loop (delta-time driven)
         _animTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 120.0)
@@ -387,6 +411,17 @@ typedef struct {
         [[NSRunLoop mainRunLoop] addTimer:_animTimer forMode:NSRunLoopCommonModes];
     }
     return self;
+}
+
+- (void)dealloc {
+    [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)handleSystemThemeChanged:(NSNotification *)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.targetDarkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
+    });
 }
 
 - (void)updateWindowFrame {
@@ -407,17 +442,39 @@ typedef struct {
     if (dt < 0.001) dt = 0.001;
     if (dt > 0.033) dt = 0.033;
 
+    // Periodic fallback sync (~0.5s) in case Auto sunset/sunrise changed without distributed note
+    if (now - self.lastThemeCheckTime >= 0.5) {
+        self.lastThemeCheckTime = now;
+        self.targetDarkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
+    }
+
     if (!self.window.isVisible && !self.desiredVisible) {
+        // Snap theme quietly while completely hidden so next appear already matches current mode
+        self.curDarkMix = self.targetDarkMix;
+        self.cursorView.darkMix = self.curDarkMix;
         return;
     }
 
     BOOL needsRedraw = NO;
 
+    // 0. Smooth Day/Night crossfade transition (~420ms exponential ease, zero flicker!)
+    CGFloat dTheme = self.targetDarkMix - self.curDarkMix;
+    if (fabs(dTheme) > 0.003) {
+        CGFloat k = 1.0 - exp(-dt * 8.5);
+        self.curDarkMix += dTheme * k;
+        self.cursorView.darkMix = self.curDarkMix;
+        needsRedraw = YES;
+    } else if (self.curDarkMix != self.targetDarkMix) {
+        self.curDarkMix = self.targetDarkMix;
+        self.cursorView.darkMix = self.curDarkMix;
+        needsRedraw = YES;
+    }
+
     // 1. Silky critically-damped 2D spring glide for cursor movement
     CGFloat dx = self.targetX - self.curX;
     CGFloat dy = self.targetY - self.curY;
     if (fabs(dx) > 0.12 || fabs(dy) > 0.12 || fabs(self.velX) > 1.0 || fabs(self.velY) > 1.0) {
-        CGFloat omega = 16.5; // crisp, silky Apple-like response (~220ms glide)
+        CGFloat omega = 16.5;
         CGFloat ax = omega * omega * dx - 2.0 * omega * self.velX;
         CGFloat ay = omega * omega * dy - 2.0 * omega * self.velY;
         self.velX += ax * dt;
@@ -446,14 +503,12 @@ typedef struct {
         if (!self.window.isVisible) {
             [self.window orderFrontRegardless];
         }
-        // Underdamped spring: snappy playful overshoot (~1.13x) settling cleanly at 1.0x
         CGFloat kScale = 440.0;
         CGFloat cScale = 23.0;
         CGFloat aScale = kScale * (1.0 - self.popScale) - cScale * self.popVel;
         self.popVel += aScale * dt;
         self.popScale += self.popVel * dt;
 
-        // Vertical pop-up spring (10pt -> 0pt)
         CGFloat aOff = 380.0 * (0.0 - self.popOffsetY) - 24.0 * self.popOffsetVel;
         self.popOffsetVel += aOff * dt;
         self.popOffsetY += self.popOffsetVel * dt;
@@ -478,12 +533,10 @@ typedef struct {
             needsRedraw = YES;
         }
     } else {
-        // Disappear animation (~210ms): slight anticipation bump then crisp shrink + fade out
         NSTimeInterval elapsed = now - self.hideStartTime;
         CGFloat dur = 0.21;
         CGFloat t = (CGFloat)fmin(1.0, fmax(0.0, elapsed / dur));
         if (t < 1.0) {
-            // Subtle ease-in-back shrink (1.0 -> 1.05 -> 0.25)
             CGFloat s;
             if (t < 0.22) {
                 CGFloat u = t / 0.22;
@@ -518,11 +571,9 @@ typedef struct {
             CGFloat t = (CGFloat)(elapsed / kClickPressDuration);
             CGFloat cs;
             if (t < 0.32) {
-                // Fast crisp press down (1.0 -> 0.78)
                 CGFloat u = t / 0.32;
                 cs = 1.0 - 0.22 * sin(u * M_PI * 0.5);
             } else {
-                // Springy rebound (0.78 -> 1.05 -> 1.0)
                 CGFloat u = (t - 0.32) / 0.68;
                 cs = 0.78 + 0.22 * (1.0 - pow(1.0 - u, 2.0)) + 0.06 * sin(u * M_PI);
             }
@@ -584,7 +635,9 @@ typedef struct {
     }
 
     if (wasHidden) {
-        // Launch fresh spring pop-in ("蹦出") from compact scale with upward impulse
+        self.targetDarkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
+        self.curDarkMix = self.targetDarkMix;
+        self.cursorView.darkMix = self.curDarkMix;
         self.popScale = 0.25;
         self.popVel = 4.2;
         self.popOffsetY = 10.0;

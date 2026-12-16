@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """
 Persistent warm MLX daemon for Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit (Apple Silicon).
-Reads newline-delimited JSON requests on stdin:
-  {"text": "...", "voice": "Vivian", "out": "/tmp/halo_tts_xxx.wav", "instruct": "..."}
-Writes newline-delimited JSON responses on stdout:
-  {"ok": true, "wav": "/tmp/halo_tts_xxx.wav", "sampleRate": 24000}
-Outputs lossless highest-quality native 24 kHz PCM_16 WAV.
-Exits cleanly on stdin EOF.
+Isolates our JSON-lines protocol on the original stdout fd and redirects Python/library
+prints to stderr so third-party logs can never break IPC.
+Pre-warms Metal kernels on startup so user requests synthesize in ~1-2 seconds at
+highest native lossless 24 kHz PCM_16 WAV quality.
 """
 
 import json
@@ -14,8 +12,19 @@ import os
 import sys
 import traceback
 
+# Isolate protocol stdout BEFORE importing mlx_audio / transformers (which print to stdout!)
+_PROTO_FD = os.dup(1)
+_PROTO_OUT = os.fdopen(_PROTO_FD, "w", buffering=1, encoding="utf-8")
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+
 import numpy as np
 import soundfile as sf
+
+
+def emit(payload: dict):
+    _PROTO_OUT.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    _PROTO_OUT.flush()
 
 
 def load_tts_model(model_dir: str):
@@ -24,10 +33,11 @@ def load_tts_model(model_dir: str):
     return load_model(model_dir)
 
 
-def synthesize(model, text: str, voice: str, out_path: str, instruct: str | None = None):
+def synthesize(model, text: str, voice: str, out_path: str, instruct: str | None = None, max_tokens: int | None = None):
     speaker = (voice or "Vivian").strip() or "Vivian"
     chunks = []
     sample_rate = getattr(model, "sample_rate", 24000) or 24000
+    token_cap = max_tokens if max_tokens is not None else min(1536, max(256, len(text) * 20))
 
     if hasattr(model, "generate_custom_voice"):
         gen = model.generate_custom_voice(
@@ -35,6 +45,7 @@ def synthesize(model, text: str, voice: str, out_path: str, instruct: str | None
             speaker=speaker,
             language="auto",
             instruct=instruct if instruct else None,
+            max_tokens=token_cap,
             verbose=False,
         )
     else:
@@ -43,6 +54,7 @@ def synthesize(model, text: str, voice: str, out_path: str, instruct: str | None
             voice=speaker,
             lang_code="auto",
             instruct=instruct if instruct else None,
+            max_tokens=token_cap,
             verbose=False,
         )
 
@@ -67,9 +79,35 @@ def synthesize(model, text: str, voice: str, out_path: str, instruct: str | None
     return sample_rate
 
 
+def warmup_metal(model):
+    """Compiles Apple Silicon Metal kernels once on startup with a tiny 4-token pass."""
+    try:
+        gen = (
+            model.generate_custom_voice(
+                text="好",
+                speaker="Vivian",
+                language="auto",
+                max_tokens=4,
+                verbose=False,
+            )
+            if hasattr(model, "generate_custom_voice")
+            else model.generate(
+                text="好",
+                voice="Vivian",
+                lang_code="auto",
+                max_tokens=4,
+                verbose=False,
+            )
+        )
+        for _ in gen:
+            break
+    except Exception:
+        pass
+
+
 def main():
     if len(sys.argv) < 2:
-        print(json.dumps({"ok": False, "error": "Missing model_dir argument"}), flush=True)
+        emit({"ok": False, "error": "Missing model_dir argument"})
         sys.exit(2)
 
     model_dir = sys.argv[1]
@@ -78,11 +116,12 @@ def main():
 
     try:
         model = load_tts_model(model_dir)
+        warmup_metal(model)
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": f"Failed to load Qwen3-TTS: {exc}"}), flush=True)
+        emit({"ok": False, "error": f"Failed to load Qwen3-TTS: {exc}"})
         sys.exit(3)
 
-    print(json.dumps({"ready": True}), flush=True)
+    emit({"ready": True})
 
     for raw in sys.stdin:
         line = raw.strip()
@@ -97,15 +136,14 @@ def main():
             out_path = str(req.get("out", "")).strip()
             instruct = req.get("instruct")
             if not text or not out_path:
-                print(json.dumps({"ok": False, "error": "Missing text or out path"}), flush=True)
+                emit({"ok": False, "error": "Missing text or out path"})
                 continue
             sr = synthesize(model, text, voice, out_path, instruct=instruct)
-            print(json.dumps({"ok": True, "wav": out_path, "sampleRate": sr}), flush=True)
+            emit({"ok": True, "wav": out_path, "sampleRate": sr})
         except Exception as exc:
-            err_msg = f"{exc}"
             sys.stderr.write(traceback.format_exc() + "\n")
             sys.stderr.flush()
-            print(json.dumps({"ok": False, "error": err_msg}), flush=True)
+            emit({"ok": False, "error": str(exc)})
 
 
 if __name__ == "__main__":

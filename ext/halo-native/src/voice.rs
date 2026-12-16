@@ -261,6 +261,7 @@ static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::n
 static RECORDING: OnceLock<Mutex<Option<ActiveRecording>>> = OnceLock::new();
 static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
 static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
+static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn downloads_map() -> &'static Mutex<HashMap<String, ActiveDownload>> {
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -549,12 +550,33 @@ fn refresh_speaking_state() -> bool {
     false
 }
 
+pub fn prewarm_tts_async() {
+    if cfg!(test) || !is_model_ready("tts") {
+        return;
+    }
+    if TTS_PREWARM_STARTED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(mut slot) = tts_daemon_slot().lock() {
+            let _ = ensure_warm_tts_daemon(&mut slot);
+        }
+    });
+}
+
 pub fn get_status() -> VoiceStatusResult {
     let recording = recording_slot().lock().map(|g| g.is_some()).unwrap_or(false);
     let speaking = refresh_speaking_state();
+    let tts = model_state("tts");
+    if tts.status == "ready" {
+        prewarm_tts_async();
+    }
     VoiceStatusResult {
         asr: model_state("asr"),
-        tts: model_state("tts"),
+        tts,
         recording,
         speaking,
         voices: discover_installed_voices(),
@@ -1440,6 +1462,10 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
                 dl.downloaded_bytes = total;
             }
         }
+        if which_owned == "tts" && is_model_ready("tts") {
+            TTS_PREWARM_STARTED.store(false, Ordering::SeqCst);
+            prewarm_tts_async();
+        }
     });
 
     Ok(get_status())
@@ -1458,6 +1484,7 @@ pub fn cancel_download(which: &str) -> Result<VoiceStatusResult, String> {
 }
 
 fn shutdown_tts_daemon() {
+    TTS_PREWARM_STARTED.store(false, Ordering::SeqCst);
     if let Ok(mut slot) = tts_daemon_slot().lock()
         && let Some(mut d) = slot.take()
     {
@@ -1836,7 +1863,7 @@ pub fn speak(text: &str, voice: Option<&str>, instruct: Option<&str>) -> Result<
         "instruct": instruct,
     });
 
-    {
+    let synth_res: Result<(), String> = (|| {
         let mut slot = tts_daemon_slot()
             .lock()
             .map_err(|_| "tts daemon lock poisoned".to_string())?;
@@ -1860,10 +1887,15 @@ pub fn speak(text: &str, voice: Option<&str>, instruct: Option<&str>) -> Result<
                 .get("error")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Qwen3-TTS 合成失败");
-            let _ = fs::remove_file(&wav_path);
-            let _ = crate::cursor_daemon::send("hide", None, None, None);
             return Err(err.to_string());
         }
+        Ok(())
+    })();
+
+    if let Err(err) = synth_res {
+        let _ = fs::remove_file(&wav_path);
+        let _ = crate::cursor_daemon::send("hide", None, None, None);
+        return Err(err);
     }
 
     spawn_afplay_with_watcher(wav_path)
