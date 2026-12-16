@@ -21,7 +21,6 @@ import {
   TerminalIcon,
   TrashIcon,
 } from "./halo-logo";
-import { AmbientBackdrop } from "./ambient-backdrop";
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { HaloScrollArea } from "./scroll";
@@ -427,17 +426,16 @@ export function HeroCommandStage() {
       data-halo-waypoint="hud"
       className="relative mx-auto w-full scroll-mt-24"
     >
-      {/* Full-Width macOS Pro Display Stage with living wallpaper */}
-      <div className="relative overflow-hidden rounded-[26px] shadow-[0_40px_110px_-24px_rgba(0,0,0,0.85),0_0_0_0.5px_rgba(255,255,255,0.08)]">
-        <AmbientBackdrop
-          src="/visuals/macos-desktop-wallpaper.webp"
-          opacityClass="opacity-95"
-          driftVariant="b"
-          parallax={14}
+      {/* Full-Width Minimalist Monochrome macOS Studio Display */}
+      <div className="halo-desktop-studio relative overflow-hidden rounded-[26px] shadow-[0_40px_110px_-24px_rgba(0,0,0,0.85),0_0_0_0.5px_rgba(255,255,255,0.08)]">
+        {/* Subtle breathing monochrome optical studio light behind the frosted HUD */}
+        <div
+          aria-hidden="true"
+          className="halo-studio-aura pointer-events-none absolute top-1/2 left-1/2 h-[620px] w-[620px] -translate-x-1/2 -translate-y-1/2 rounded-full"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[#06080f]/34"
+          className="pointer-events-none absolute top-1/2 left-1/2 h-[480px] w-[480px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.045]"
         />
 
         {/* Translucent macOS Menu Bar */}

@@ -40,23 +40,23 @@ const TOUR_STOPS: readonly TourStop[] = [
   {
     id: "hud",
     waypoint: "hud",
-    xFrac: 0.78,
-    yFrac: 0.13,
+    xFrac: 0.54,
+    yFrac: 0.105,
     labelZh: "这是悬浮窗预览，直接点进去试试",
     labelEn: "Interactive preview, click inside to try",
   },
   {
     id: "modes",
     waypoint: "modes",
-    xFrac: 0.11,
-    yFrac: 0.13,
+    xFrac: 0.56,
+    yFrac: 0.11,
     labelZh: "让我直接代办，或只画圈指路",
     labelEn: "Let me handle it, or just point the way",
   },
   {
     id: "architecture",
     waypoint: "architecture",
-    xFrac: 0.78,
+    xFrac: 0.74,
     yFrac: 0.11,
     labelZh: "轻巧顺手，动一下鼠标立刻停手",
     labelEn: "Light and native, move mouse to pause",
@@ -64,16 +64,16 @@ const TOUR_STOPS: readonly TourStop[] = [
   {
     id: "models",
     waypoint: "models",
-    xFrac: 0.12,
-    yFrac: 0.13,
+    xFrac: 0.54,
+    yFrac: 0.11,
     labelZh: "接入你常用的海外、国内与本地模型",
     labelEn: "Connect your favorite cloud or local models",
   },
   {
     id: "closing",
     waypoint: "closing",
-    xFrac: 0.68,
-    yFrac: 0.16,
+    xFrac: 0.78,
+    yFrac: 0.22,
     labelZh: "前 100 位种子席位，享首次 50% 优惠",
     labelEn: "First 100 seed spots lock 50% off",
   },
@@ -107,10 +107,10 @@ function sampleSCurveFromDom(
   const rawT = Math.max(0, Math.min(1, (p - a.scrollP) / span));
   const t = rawT * rawT * (3 - 2 * rawT);
 
-  // Sweeping S-bend amplitude between opposite sides of the viewport
+  // Gentle S-bend sweep kept cleanly in upper breathing corridor (zero text overlap)
   const bendDir = idx % 2 === 0 ? 1 : -1;
-  const arcX = Math.sin(rawT * Math.PI) * 0.09 * bendDir;
-  const arcY = Math.sin(rawT * Math.PI) * 0.11;
+  const arcX = Math.sin(rawT * Math.PI) * 0.055 * bendDir;
+  const arcY = Math.sin(rawT * Math.PI) * 0.025;
 
   const xFrac = a.xFrac + (b.xFrac - a.xFrac) * t + arcX;
   const yFrac = a.yFrac + (b.yFrac - a.yFrac) * t + arcY;

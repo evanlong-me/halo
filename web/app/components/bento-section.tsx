@@ -1,11 +1,9 @@
 import { getDictionary } from "@/lib/dictionaries";
 import type { Locale } from "@/lib/i18n";
-import { AmbientBackdrop } from "./ambient-backdrop";
 
 /**
- * Full-bleed materiality showcase backed by `prism-glass-craft.webp` with subtle living motion:
- * - Seamless smoked-glass panels (zero hard bevel borders)
- * - Everyday consumer benefits & basic performance, zero internal technical jargon
+ * Minimalist Everyday Experience showcase floating seamlessly over the unified monochrome Halo backdrop.
+ * Left editorial column and right 2x2 smoked-glass grid are balanced and vertically centered.
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
@@ -48,43 +46,25 @@ export function BentoSection({ locale }: { locale: Locale }) {
       data-halo-waypoint="architecture"
       className="relative w-full scroll-mt-24 overflow-hidden border-y border-white/[0.05]"
     >
-      <AmbientBackdrop
-        src="/visuals/prism-glass-craft.webp"
-        objectPosition="right"
-        opacityClass="opacity-78"
-        driftVariant="a"
-        parallax={18}
-      />
+      {/* Subtle monochrome local studio aura behind the frosted cards */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            "linear-gradient(90deg, rgba(6,7,11,0.95) 0%, rgba(6,7,11,0.8) 44%, rgba(6,7,11,0.44) 78%, rgba(6,7,11,0.58) 100%)",
-        }}
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            "linear-gradient(180deg, #06070b 0%, rgba(6,7,11,0.12) 18%, rgba(6,7,11,0.12) 82%, #06070b 100%)",
-        }}
+        className="halo-studio-aura pointer-events-none absolute top-1/2 right-[8%] h-[540px] w-[540px] -translate-y-1/2 rounded-full"
       />
 
-      <div className="relative z-10 mx-auto max-w-[1220px] px-4 py-24 sm:px-8 sm:py-32">
-        <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12 lg:gap-12">
-          {/* Left Editorial Column in clean dark negative space */}
-          <div className="lg:col-span-5 lg:pt-2">
+      <div className="relative z-10 mx-auto max-w-[1160px] px-5 py-24 sm:px-8 sm:py-32">
+        <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-12">
+          {/* Left Editorial Column */}
+          <div className="lg:col-span-5">
             <h2 className="halo-display-gradient text-balance text-[clamp(1.9rem,3.15vw,2.55rem)] leading-[1.12] font-bold tracking-[-0.04em]">
               {dict.bentoSection.heading}
             </h2>
-            <p className="mt-5 max-w-[42ch] text-[16px] leading-[1.7] text-ink/82">
+            <p className="mt-5 max-w-[40ch] text-[16px] leading-[1.7] text-ink/82">
               {dict.bentoSection.body}
             </p>
 
-            {/* Quiet borderless shortcut hints (no heavy boxy keycap frames) */}
-            <div className="mt-9 flex flex-wrap items-center gap-3 text-[13.5px]">
+            {/* Quiet borderless shortcut hints */}
+            <div className="mt-8 flex flex-wrap items-center gap-3 text-[13.5px]">
               <div className="halo-glass-soft inline-flex items-center gap-2.5 rounded-full px-4 py-2">
                 <span className="font-mono text-ink">⌃ Space</span>
                 <span className="h-3 w-px bg-white/[0.12]" aria-hidden="true" />
@@ -103,7 +83,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
             </div>
 
             {/* Unified calm pearl-silver 5-segment readiness indicator */}
-            <div className="mt-10 max-w-[360px] border-t border-white/[0.08] pt-6 text-[13.5px]">
+            <div className="mt-9 max-w-[360px] border-t border-white/[0.08] pt-6 text-[13.5px]">
               <div className="flex items-center justify-between tabular-nums">
                 <span className="text-ink/88">
                   {isEn ? "macOS Readiness Check" : "macOS 基础授权状态"}

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { AmbientBackdrop } from "./ambient-backdrop";
 import { EyeIcon, HaloPointerMark, ShieldIcon, TerminalIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
@@ -303,10 +302,10 @@ export function ModesStage() {
     <section
       id="modes"
       data-halo-waypoint="modes"
-      className="mx-auto max-w-[1220px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-5 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-        <div className="max-w-[600px]">
+        <div className="max-w-[620px]">
           <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
             {dict.modesSection.heading}
           </h2>
@@ -328,21 +327,27 @@ export function ModesStage() {
         />
       </div>
 
-      {/* Balanced 12-column Frosted Luxury Studio */}
+      {/* Balanced 12-column Frosted Studio with strictly aligned top & bottom baselines */}
       <div className="halo-studio-surface mt-12 grid grid-cols-1 gap-10 rounded-[24px] p-6 sm:p-10 lg:grid-cols-12 lg:gap-0">
         <div
           key={`copy-${mode}`}
           className="halo-view-enter flex flex-col justify-between lg:col-span-5 lg:border-r lg:border-white/[0.06] lg:pr-10"
         >
           <div>
-            <h3 className="text-[16px] font-semibold text-ink">{title}</h3>
-            <p className="mt-3 text-[16px] leading-[1.68] text-ink-secondary">{desc}</p>
-            <ul className="mt-7 space-y-4 text-[16px] leading-[1.58] text-ink-secondary">
+            <div className="flex items-center justify-between border-b border-white/[0.06] pb-4 text-[13.5px] text-ink-muted">
+              <span>{isControl ? dict.modesSection.controlTab : dict.modesSection.guideTab}</span>
+              <span className="font-mono text-[12px]">
+                {isControl ? "01" : "02"}
+              </span>
+            </div>
+            <h3 className="mt-5 text-[17px] font-semibold text-ink">{title}</h3>
+            <p className="mt-2.5 text-[15.5px] leading-[1.68] text-ink-secondary">{desc}</p>
+            <ul className="mt-6 space-y-3.5 text-[15px] leading-[1.58] text-ink-secondary">
               {points.map((pt, idx) => (
                 <li key={idx} className="flex items-start gap-3">
                   <span
                     aria-hidden="true"
-                    className={`mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                    className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
                       isControl ? "bg-ink" : "bg-ink-secondary"
                     }`}
                   />
@@ -352,7 +357,7 @@ export function ModesStage() {
             </ul>
           </div>
 
-          <div className="mt-10 flex items-center gap-2.5 border-t border-white/[0.06] pt-5 text-[14px] text-ink-muted">
+          <div className="mt-6 flex items-center gap-2.5 border-t border-white/[0.06] pt-4 text-[14px] text-ink-muted">
             {isControl ? (
               <ShieldIcon className="h-3.5 w-3.5 text-ink/80" />
             ) : (
@@ -395,18 +400,12 @@ export function ModesStage() {
           <div
             ref={stageRef}
             onClick={handleStageClick}
-            className="relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_0_0_0.5px_rgba(255,255,255,0.08)] select-none"
+            className="halo-desktop-studio relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_0_0_0.5px_rgba(255,255,255,0.08)] select-none"
           >
-            <AmbientBackdrop
-              src="/visuals/macos-desktop-wallpaper.webp"
-              blurClass="blur-[6px]"
-              opacityClass="opacity-55"
-              driftVariant="a"
-              parallax={10}
-            />
+            {/* Subtle monochrome concentric optical guide ring inside sandbox */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[#070910]/60"
+              className="pointer-events-none absolute top-1/2 left-1/2 h-[320px] w-[320px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.04]"
             />
 
             {/* Interactive target controls inside the mini macOS surface */}
@@ -462,7 +461,7 @@ export function ModesStage() {
             ) : null}
           </div>
 
-          <div className="mt-5 flex items-center justify-between border-t border-white/[0.06] pt-4 text-[14px] text-ink-muted">
+          <div className="mt-6 flex items-center justify-between border-t border-white/[0.06] pt-4 text-[14px] text-ink-muted">
             <span className="inline-flex items-center gap-2 text-ink-secondary">
               <HaloPointerMark className="h-4 w-4 text-ink" />
               <span>

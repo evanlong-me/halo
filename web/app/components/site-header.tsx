@@ -27,12 +27,12 @@ export function SiteHeader() {
   };
 
   return (
-    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-4 pt-4 sm:px-6 sm:pt-5">
+    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-5 pt-4 sm:px-8 sm:pt-5">
       <div
-        className={`pointer-events-auto mx-auto flex h-13 max-w-[1220px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
+        className={`pointer-events-auto mx-auto flex h-13 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
           scrolled
-            ? "max-w-[800px] bg-[#090b12]/78 shadow-[0_20px_54px_rgba(0,0,0,0.62),0_0_0_0.5px_rgba(255,255,255,0.09)] backdrop-blur-2xl"
-            : "bg-[#090b12]/38 shadow-[0_0_0_0.5px_rgba(255,255,255,0.06)] backdrop-blur-xl"
+            ? "max-w-[780px] bg-[#090b10]/80 shadow-[0_20px_54px_rgba(0,0,0,0.62),0_0_0_0.5px_rgba(255,255,255,0.09)] backdrop-blur-2xl"
+            : "bg-[#090b10]/40 shadow-[0_0_0_0.5px_rgba(255,255,255,0.06)] backdrop-blur-xl"
         }`}
       >
         <button

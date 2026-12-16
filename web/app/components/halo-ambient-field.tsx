@@ -3,11 +3,21 @@
 import { useEffect, useRef } from "react";
 import { usePageScroll } from "./scroll";
 
+interface ClickEcho {
+  x: number;
+  y: number;
+  startTime: number;
+}
+
 /**
- * Living nocturnal atmospheric light field inspired by Scrolltide's dark luxury craft:
- * - Soft volumetric silver-pearl & deep glacial-slate light clouds that drift organically
- * - Reacts smoothly to BOTH real mouse movement (soft refractive spotlight) and scroll depth
- * - Sparse floating micro-motes that catch light gently near the visitor's cursor
+ * Unified Monochrome Optical Halo Atmosphere:
+ * Designed exclusively around Halo's pure-white pointer & concentric ripple DNA.
+ * - Pure obsidian canvas (#06070a) with zero distracting blue sci-fi CGI or gridlines
+ * - Living monochrome Halo eclipse ring in the Hero with liquid orbital rim-light sweep
+ *   and whisper-thin concentric echo rings matching halo_cursor.m
+ * - Smoothly morphs on scroll into subtle architectural silver arcs behind every section,
+ *   then reconverges into a calm closing Halo eclipse
+ * - Responds softly to real mouse movement (feathered lunar spotlight) and clicks (subtle ripple)
  */
 export function HaloAmbientField() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -22,12 +32,12 @@ export function HaloAmbientField() {
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
     let w = window.innerWidth;
     let h = window.innerHeight;
 
     const resize = () => {
-      dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = window.innerWidth;
       h = window.innerHeight;
       canvas.width = Math.round(w * dpr);
@@ -38,21 +48,15 @@ export function HaloAmbientField() {
     resize();
     window.addEventListener("resize", resize);
 
-    // Deterministic ambient optical motes (no Math.random SSR mismatch)
-    const motes = Array.from({ length: 34 }, (_, i) => {
-      const seed = (i + 1) * 9301 + 49297;
-      const rx = ((seed * 17) % 1000) / 1000;
-      const ry = ((seed * 31) % 1000) / 1000;
-      const size = 0.8 + ((i * 7) % 10) * 0.14;
-      const speed = 0.12 + ((i * 13) % 10) * 0.025;
-      return { rx, ry, size, speed, phase: i * 0.7 };
-    });
-
     let targetMouseX = w * 0.5;
-    let targetMouseY = h * 0.34;
+    let targetMouseY = h * 0.42;
     let mouseX = targetMouseX;
     let mouseY = targetMouseY;
     let mouseActive = 0;
+    let smoothActive = 0;
+    let smoothProgress = 0;
+
+    const echoes: ClickEcho[] = [];
 
     const onPointerMove = (e: PointerEvent) => {
       targetMouseX = e.clientX;
@@ -64,84 +68,209 @@ export function HaloAmbientField() {
       mouseActive = 0;
     };
 
+    const onPointerDown = (e: PointerEvent) => {
+      if (reducedMotion) return;
+      echoes.push({
+        x: e.clientX,
+        y: e.clientY,
+        startTime: performance.now() / 1000,
+      });
+      if (echoes.length > 4) echoes.shift();
+    };
+
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     document.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    window.addEventListener("pointerdown", onPointerDown, { passive: true });
 
     let rafId = 0;
-    let smoothProgress = 0;
-    let smoothActive = 0;
 
     const draw = (nowMs: number) => {
-      const t = reducedMotion ? 0 : nowMs * 0.00035;
-      const vp = viewportRef.current;
-      const maxScroll = vp ? Math.max(1, vp.scrollHeight - vp.clientHeight) : 1;
-      const rawProgress = vp ? Math.max(0, Math.min(1, vp.scrollTop / maxScroll)) : 0;
+      const nowSec = nowMs * 0.001;
+      const time = reducedMotion ? 0 : nowSec;
 
-      smoothProgress += (rawProgress - smoothProgress) * 0.09;
-      mouseX += (targetMouseX - mouseX) * 0.075;
-      mouseY += (targetMouseY - mouseY) * 0.075;
+      const vp = viewportRef.current;
+      const scrollTop = vp ? vp.scrollTop : window.scrollY;
+      const maxScroll = vp ? Math.max(1, vp.scrollHeight - vp.clientHeight) : 1;
+      const rawProgress = Math.max(0, Math.min(1, scrollTop / maxScroll));
+
+      smoothProgress += (rawProgress - smoothProgress) * (reducedMotion ? 1 : 0.08);
+      mouseX += (targetMouseX - mouseX) * (reducedMotion ? 1 : 0.06);
+      mouseY += (targetMouseY - mouseY) * (reducedMotion ? 1 : 0.06);
       smoothActive += (mouseActive - smoothActive) * 0.05;
+
+      const nx = mouseX / Math.max(1, w) - 0.5;
+      const ny = mouseY / Math.max(1, h) - 0.5;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // 1. Deep nocturnal slate-obsidian base wash (never dead flat #000)
+      // 1. Pure deep monochrome obsidian canvas (zero harsh color tint)
       const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-      baseGrad.addColorStop(0, "#07080d");
-      baseGrad.addColorStop(0.5, "#06070a");
-      baseGrad.addColorStop(1, "#08090f");
+      baseGrad.addColorStop(0, "#06070a");
+      baseGrad.addColorStop(0.5, "#050608");
+      baseGrad.addColorStop(1, "#06070a");
       ctx.fillStyle = baseGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // 2. Scroll-choreographed volumetric light clouds sweeping gently in opposition to the S-curve
-      const orb1X = w * (0.5 + Math.sin(smoothProgress * Math.PI * 2.2 + t * 0.7) * 0.28);
-      const orb1Y = h * (0.16 + smoothProgress * 0.48 + Math.cos(t * 0.5) * 0.04);
-      const orb1R = Math.max(w, h) * 0.56;
-      const g1 = ctx.createRadialGradient(orb1X, orb1Y, 0, orb1X, orb1Y, orb1R);
-      g1.addColorStop(0, "rgba(186, 206, 255, 0.115)");
-      g1.addColorStop(0.36, "rgba(128, 152, 214, 0.052)");
-      g1.addColorStop(0.7, "rgba(56, 68, 108, 0.018)");
-      g1.addColorStop(1, "rgba(6, 7, 10, 0)");
-      ctx.fillStyle = g1;
-      ctx.fillRect(0, 0, w, h);
+      // Presence weights across scroll narrative
+      const heroPresence = Math.max(0, 1 - smoothProgress * 4.5);
+      const closingPresence = Math.max(0, Math.min(1, (smoothProgress - 0.78) / 0.2));
+      const midPresence = Math.max(0, 1 - Math.max(heroPresence, closingPresence * 0.9));
 
-      // 3. Secondary pearl-silver counter-bloom for depth & dimensional balance
-      const orb2X = w * (0.5 - Math.sin(smoothProgress * Math.PI * 2.0 + 0.8 + t * 0.5) * 0.34);
-      const orb2Y = h * (0.76 - smoothProgress * 0.38);
-      const orb2R = Math.max(w, h) * 0.46;
-      const g2 = ctx.createRadialGradient(orb2X, orb2Y, 0, orb2X, orb2Y, orb2R);
-      g2.addColorStop(0, "rgba(235, 240, 255, 0.075)");
-      g2.addColorStop(0.45, "rgba(165, 178, 212, 0.028)");
-      g2.addColorStop(1, "rgba(6, 7, 10, 0)");
-      ctx.fillStyle = g2;
-      ctx.fillRect(0, 0, w, h);
+      const minDim = Math.min(w, h);
+      const baseR = Math.max(190, Math.min(390, minDim * 0.39));
+      const radius =
+        baseR * (1 + midPresence * 0.62 - closingPresence * 0.08) +
+        Math.sin(time * 0.52) * (reducedMotion ? 0 : 5);
 
-      // 4. Real mouse-following refractive silver spotlight
-      if (smoothActive > 0.01) {
-        const mr = Math.min(w, h) * 0.42;
-        const gm = ctx.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, mr);
-        gm.addColorStop(0, `rgba(255, 255, 255, ${0.07 * smoothActive})`);
-        gm.addColorStop(0.4, `rgba(188, 206, 248, ${0.03 * smoothActive})`);
-        gm.addColorStop(1, "rgba(6, 7, 10, 0)");
-        ctx.fillStyle = gm;
-        ctx.fillRect(0, 0, w, h);
+      // Center choreography:
+      // Hero -> poised right-of-center below headline for asymmetric editorial balance
+      // Mid-sections -> broad, calm drifting arc illuminating frosted glass softly
+      // Closing -> centered serene Halo eclipse behind final CTA
+      const heroCx = w * (w < 640 ? 0.52 : 0.58) - nx * 22;
+      const heroCy = h * (w < 640 ? 0.44 : 0.48) - ny * 16;
+
+      const midCx = w * (0.5 + Math.sin(smoothProgress * Math.PI * 2.0) * 0.2) - nx * 18;
+      const midCy = h * (0.48 + Math.cos(smoothProgress * Math.PI * 2.2) * 0.09) - ny * 14;
+
+      const closeCx = w * 0.5 - nx * 14;
+      const closeCy = h * 0.44 - ny * 10;
+
+      const midWeight = (1 - heroPresence) * (1 - closingPresence);
+      const cx = heroCx * heroPresence + midCx * midWeight + closeCx * closingPresence;
+      const cy = heroCy * heroPresence + midCy * midWeight + closeCy * closingPresence;
+
+      // 2. Soft monochrome volumetric corona bloom
+      const bloomAlpha = 0.095 * heroPresence + 0.042 * midPresence + 0.08 * closingPresence;
+      const corona = ctx.createRadialGradient(cx, cy, radius * 0.58, cx, cy, radius * 1.62);
+      corona.addColorStop(0, "rgba(255, 255, 255, 0)");
+      corona.addColorStop(0.56, `rgba(238, 240, 245, ${bloomAlpha * 0.65})`);
+      corona.addColorStop(0.68, `rgba(255, 255, 255, ${bloomAlpha})`);
+      corona.addColorStop(0.84, `rgba(220, 224, 232, ${bloomAlpha * 0.3})`);
+      corona.addColorStop(1, "rgba(255, 255, 255, 0)");
+
+      ctx.fillStyle = corona;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 1.62, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 3. Sculpted obsidian eclipse core (deepens contrast on the Halo rim)
+      const coreStrength = Math.max(heroPresence, closingPresence * 0.85);
+      if (coreStrength > 0.02) {
+        const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius * 0.995);
+        coreGrad.addColorStop(0, `rgba(5, 6, 8, ${0.9 * coreStrength})`);
+        coreGrad.addColorStop(0.85, `rgba(5, 6, 8, ${0.76 * coreStrength})`);
+        coreGrad.addColorStop(1, "rgba(5, 6, 8, 0)");
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius * 0.995, 0, Math.PI * 2);
+        ctx.fill();
       }
 
-      // 5. Delicate floating optical motes that brighten softly near the visitor's mouse
-      for (const m of motes) {
-        const px = ((m.rx * w + Math.sin(t * m.speed * 4 + m.phase) * 26) + w) % w;
-        const py =
-          ((m.ry * h - smoothProgress * h * 0.55 + Math.cos(t * m.speed * 3 + m.phase) * 18) %
-            h +
-            h) %
-          h;
-        const dist = Math.hypot(px - mouseX, py - mouseY);
-        const proximity = Math.max(0, 1 - dist / 240) * smoothActive;
-        const alpha = 0.09 + proximity * 0.34;
+      // 4. Precision concentric Halo optical rings (monochrome platinum-white)
+      const ringVis = 1.0 * heroPresence + 0.34 * midPresence + 0.82 * closingPresence;
+
+      // Subtle outer echo ring
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 1.24, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.042 * ringVis})`;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.restore();
+
+      // Orbital directional rim-light gradient
+      const sweepAngle = time * 0.24 - Math.PI * 0.26 + nx * 0.4;
+      const rimGrad = ctx.createLinearGradient(
+        cx + Math.cos(sweepAngle) * radius,
+        cy + Math.sin(sweepAngle) * radius,
+        cx - Math.cos(sweepAngle) * radius,
+        cy - Math.sin(sweepAngle) * radius,
+      );
+      rimGrad.addColorStop(0, `rgba(255, 255, 255, ${0.56 * ringVis})`);
+      rimGrad.addColorStop(0.3, `rgba(235, 237, 242, ${0.18 * ringVis})`);
+      rimGrad.addColorStop(0.66, `rgba(255, 255, 255, ${0.03 * ringVis})`);
+      rimGrad.addColorStop(1, `rgba(255, 255, 255, ${0.15 * ringVis})`);
+
+      // Diffused Halo rim aura
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = rimGrad;
+      ctx.lineWidth = 4.5;
+      ctx.shadowColor = `rgba(255, 255, 255, ${0.36 * ringVis})`;
+      ctx.shadowBlur = 22;
+      ctx.stroke();
+      ctx.restore();
+
+      // Razor-crisp optical hairline
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = rimGrad;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.restore();
+
+      // Gliding specular crescent arc along the Halo rim
+      const arcSpan = Math.PI * 0.38;
+      const gx = cx + Math.cos(sweepAngle) * radius;
+      const gy = cy + Math.sin(sweepAngle) * radius;
+      const glintGrad = ctx.createRadialGradient(gx, gy, 0, gx, gy, radius * 0.62);
+      glintGrad.addColorStop(0, `rgba(255, 255, 255, ${0.78 * ringVis})`);
+      glintGrad.addColorStop(0.35, `rgba(242, 244, 248, ${0.24 * ringVis})`);
+      glintGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, sweepAngle - arcSpan * 0.5, sweepAngle + arcSpan * 0.5);
+      ctx.strokeStyle = glintGrad;
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+
+      // Delicate inner echo ring
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 0.78, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.032 * ringVis})`;
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.restore();
+
+      // 5. Cursor-reactive feathered lunar spotlight
+      if (smoothActive > 0.01) {
+        const mr = Math.min(w, h) * 0.38;
+        const gm = ctx.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, mr);
+        gm.addColorStop(0, `rgba(255, 255, 255, ${0.052 * smoothActive})`);
+        gm.addColorStop(0.45, `rgba(235, 237, 242, ${0.018 * smoothActive})`);
+        gm.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.fillStyle = gm;
         ctx.beginPath();
-        ctx.arc(px, py, m.size + proximity * 0.7, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(236, 242, 255, ${alpha})`;
+        ctx.arc(mouseX, mouseY, mr, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // 6. Subtle concentric click ripple echoes matching halo_cursor.m
+      for (let i = echoes.length - 1; i >= 0; i -= 1) {
+        const echo = echoes[i]!;
+        const elapsed = nowSec - echo.startTime;
+        if (elapsed >= 0.68) {
+          echoes.splice(i, 1);
+          continue;
+        }
+        const p = Math.max(0, elapsed / 0.68);
+        const ease = 1 - Math.pow(1 - p, 3);
+        const fade = Math.pow(1 - p, 1.5);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(echo.x, echo.y, 8 + 84 * ease, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${0.18 * fade})`;
+        ctx.lineWidth = Math.max(0.6, 1.4 - 0.8 * ease);
+        ctx.stroke();
+        ctx.restore();
       }
 
       if (!reducedMotion) {
@@ -156,6 +285,7 @@ export function HaloAmbientField() {
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("pointerdown", onPointerDown);
     };
   }, [viewportRef]);
 
@@ -164,9 +294,8 @@ export function HaloAmbientField() {
       <canvas
         ref={canvasRef}
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-0"
+        className="pointer-events-none fixed inset-0 z-0 select-none"
       />
-      {/* Ultra-subtle optical film grain so deep gradients stay velvety smooth */}
       <div aria-hidden="true" className="halo-film-grain pointer-events-none fixed inset-0 z-[1]" />
     </>
   );

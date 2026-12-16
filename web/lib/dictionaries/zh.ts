@@ -129,7 +129,7 @@ export const zh: Dictionary = {
   },
   modesSection: {
     heading: "替你操作，或只指路",
-    body: "重复琐事交给 Halo 一步完成；重要设置只需在屏幕上高亮提示，鼠标始终由你掌控。",
+    body: "重复琐事交给 Halo 一步完成，重要设置只在屏幕上高亮指路。",
     controlTab: "接管模式",
     guideTab: "引导模式",
     controlTitle: "说清目标，直接帮你办好",

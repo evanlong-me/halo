@@ -27,8 +27,8 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden border-t border-white/[0.06] bg-[#05060a]/82 backdrop-blur-xl">
-      <div className="mx-auto max-w-[1220px] px-4 pt-16 sm:px-8 sm:pt-20">
+    <footer className="relative overflow-hidden border-t border-white/[0.06] bg-[#050608]/85 backdrop-blur-xl">
+      <div className="mx-auto max-w-[1160px] px-5 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
           <div className="md:col-span-5">

@@ -97,60 +97,35 @@ body {
   -webkit-backdrop-filter: blur(28px) saturate(140%);
 }
 
-/* Subtle slow organic Ken Burns micro-motion for editorial visuals */
-@keyframes halo-bg-drift-a {
-  0% {
-    transform: scale(1.04) translate3d(0%, 0%, 0);
-  }
-  50% {
-    transform: scale(1.095) translate3d(-1.2%, -0.8%, 0);
-  }
-  100% {
-    transform: scale(1.04) translate3d(0%, 0%, 0);
-  }
+/* Minimalist dark-graphite macOS studio wallpaper matching Halo's monochrome cursor aesthetic */
+.halo-desktop-studio {
+  background-color: #090a0e;
+  background-image:
+    radial-gradient(ellipse 68% 58% at 50% 42%, rgba(255, 255, 255, 0.068) 0%, rgba(215, 222, 236, 0.024) 44%, transparent 74%),
+    radial-gradient(ellipse 52% 44% at 18% 82%, rgba(255, 255, 255, 0.035) 0%, transparent 64%),
+    radial-gradient(ellipse 46% 38% at 84% 18%, rgba(255, 255, 255, 0.04) 0%, transparent 62%),
+    linear-gradient(180deg, #0d0f15 0%, #08090d 55%, #06070a 100%);
 }
 
-@keyframes halo-bg-drift-b {
-  0% {
-    transform: scale(1.05) translate3d(-0.6%, 0.4%, 0);
-  }
-  50% {
-    transform: scale(1.105) translate3d(1.1%, -0.9%, 0);
-  }
-  100% {
-    transform: scale(1.05) translate3d(-0.6%, 0.4%, 0);
-  }
-}
-
-.halo-bg-drift-a {
-  animation: halo-bg-drift-a 26s ease-in-out infinite;
-  will-change: transform;
-}
-
-.halo-bg-drift-b {
-  animation: halo-bg-drift-b 30s ease-in-out infinite;
-  will-change: transform;
-}
-
-@keyframes halo-light-sweep {
+@keyframes halo-studio-breathe {
   0%, 100% {
-    opacity: 0.14;
-    transform: translate3d(-6%, -2%, 0);
+    opacity: 0.65;
+    transform: scale(1) translate3d(0, 0, 0);
   }
   50% {
-    opacity: 0.28;
-    transform: translate3d(6%, 2%, 0);
+    opacity: 1;
+    transform: scale(1.04) translate3d(0, -1%, 0);
   }
 }
 
-.halo-light-sweep {
+.halo-studio-aura {
   background: radial-gradient(
-    ellipse 52% 42% at 52% 46%,
-    rgba(216, 232, 255, 0.14) 0%,
-    rgba(160, 186, 240, 0.04) 45%,
-    transparent 74%
+    circle at 50% 50%,
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(255, 255, 255, 0.02) 38%,
+    transparent 68%
   );
-  animation: halo-light-sweep 16s ease-in-out infinite;
+  animation: halo-studio-breathe 14s ease-in-out infinite;
 }
 
 /* Smooth crossfade + subtle blur/lift transitions for tabs & interactive panels */
@@ -239,9 +214,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .halo-bg-drift-a,
-  .halo-bg-drift-b,
-  .halo-light-sweep,
+  .halo-studio-aura,
   .halo-view-enter,
   .halo-dot-pulse,
   .halo-overlay-ring,
