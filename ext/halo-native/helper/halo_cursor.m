@@ -402,20 +402,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
 
     if (self.followingRealCursor) {
-        // Following user's real macOS pointer: ultra-minimalist — no duplicate arrow,
-        // no waveform pill, and no spinner ring; pure status text directly beside the cursor.
-        if (self.visualMode == HaloVisualModeLive) {
-            CGFloat pulse = 0.55 + 0.45 * (CGFloat)((sin(now * 4.2) + 1.0) * 0.5);
-            CGFloat dotR = 3.2 + self.audioLevel * 1.8;
-            CGRect dotRect = CGRectMake(hotspot.x + 5.0 - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0);
-            CGContextSaveGState(ctx);
-            CGContextSetRGBFillColor(ctx, 0.16, 0.78, 0.52, pulse);
-            CGContextFillEllipseInRect(ctx, dotRect);
-            CGContextRestoreGState(ctx);
-            textOffsetX = 14.0;
-        } else {
-            textOffsetX = 2.0;
-        }
+        // Following user's real macOS pointer: ultra-minimalist across ALL modes (normal & live) —
+        // no duplicate arrow, no green dot, no waveform pill; pure status text + calm 3-dot glow.
+        textOffsetX = 2.0;
     } else {
         // Autonomous simulated clone cursor (detached from real mouse; label moves with the clone)
         CGFloat s = 11.5 * combinedScale;
@@ -439,17 +428,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGContextRestoreGState(ctx);
         }
         CGPathRelease(ptrPath);
-
-        if (self.visualMode == HaloVisualModeLive) {
-            CGFloat pulse = 0.55 + 0.45 * (CGFloat)((sin(now * 4.2) + 1.0) * 0.5);
-            CGFloat dotR = 3.2 + self.audioLevel * 2.0;
-            CGRect dotRect = CGRectMake(hotspot.x + 19.0 - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0);
-            CGContextSaveGState(ctx);
-            CGContextSetRGBFillColor(ctx, 0.16, 0.78, 0.52, pulse);
-            CGContextFillEllipseInRect(ctx, dotRect);
-            CGContextRestoreGState(ctx);
-            textOffsetX = 28.0;
-        }
     }
 
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {

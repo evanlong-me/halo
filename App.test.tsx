@@ -12,8 +12,9 @@ import {
   isForbiddenGuiShellCommand,
   resolveReplaySpokenOutcome,
 } from "./src/agent/runner";
-import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
+import { buildReplayPrompt, TRAJECTORY_TOOLS, type AgentSession } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
+import { parseBingRssXml, stripHtmlToText } from "./src/agent/web";
 import {
   TTS_PREVIEW_INSTRUCT,
   TTS_PREVIEW_STORY,
@@ -173,6 +174,8 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
 
 test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scripting", () => {
   const controlTools = getToolsForMode("control", true);
+  expect(controlTools.some((t) => t.name === "web_search")).toBe(true);
+  expect(controlTools.some((t) => t.name === "web_fetch")).toBe(true);
   expect(controlTools.some((t) => t.name === "annotate_screen")).toBe(true);
   expect(controlTools.some((t) => t.name === "mouse_move")).toBe(true);
   expect(controlTools.some((t) => t.name === "mouse_click")).toBe(true);
@@ -180,12 +183,37 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
   expect(controlTools.some((t) => t.name === "run_applescript")).toBe(false);
 
   const rtTools = getToolsForMode("realtime", true);
-  expect(rtTools.some((t) => t.name === "capture_screen")).toBe(false);
+  expect(rtTools.some((t) => t.name === "web_search")).toBe(true);
+  expect(rtTools.some((t) => t.name === "web_fetch")).toBe(true);
+  expect(rtTools.some((t) => t.name === "capture_screen")).toBe(true);
   expect(rtTools.some((t) => t.name === "annotate_screen")).toBe(true);
   expect(rtTools.some((t) => t.name === "mouse_move")).toBe(true);
   expect(rtTools.some((t) => t.name === "mouse_click")).toBe(true);
   expect(rtTools.some((t) => t.name === "get_ui_tree")).toBe(true);
   expect(rtTools.some((t) => t.name === "run_applescript")).toBe(false);
+
+  // Research & observation tools are never recorded as replayable desktop trajectory steps
+  expect(TRAJECTORY_TOOLS.has("web_search")).toBe(false);
+  expect(TRAJECTORY_TOOLS.has("web_fetch")).toBe(false);
+  expect(TRAJECTORY_TOOLS.has("capture_screen")).toBe(false);
+  expect(TRAJECTORY_TOOLS.has("get_ui_tree")).toBe(false);
+  expect(TRAJECTORY_TOOLS.has("run_shell")).toBe(false);
+
+  const parsedRss = parseBingRssXml(
+    `<rss><channel><item><title>Halo &amp; Docs</title><link>https://example.com</link><description>Fast &lt;b&gt;macOS&lt;/b&gt; assistant</description></item></channel></rss>`,
+    5,
+  );
+  expect(parsedRss.length).toBe(1);
+  expect(parsedRss[0].title).toBe("Halo & Docs");
+  expect(parsedRss[0].snippet).toBe("Fast macOS assistant");
+
+  const parsedHtml = stripHtmlToText(
+    `<html><head><title>Test Page</title><style>body{}</style></head><body><h1>Hello</h1><script>alert(1)</script><p>World &amp; Halo</p></body></html>`,
+  );
+  expect(parsedHtml.title).toBe("Test Page");
+  expect(parsedHtml.text).toContain("Hello");
+  expect(parsedHtml.text).toContain("World & Halo");
+  expect(parsedHtml.text).not.toContain("alert");
 
   expect(isForbiddenGuiShellCommand('osascript -e \'tell application "System Events" to click\'')).toBe(true);
   expect(isForbiddenGuiShellCommand("cliclick m:100,200 c:100,200")).toBe(true);

@@ -49,6 +49,7 @@ import {
 import { getToolsForMode } from "./tools";
 import { playSfx } from "./sfx";
 import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll } from "./voice";
+import { webFetch, webSearch } from "./web";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
 export {
@@ -273,27 +274,37 @@ const PURE_MOUSE_KEYBOARD_RULE = [
   "- Reserve `run_shell` strictly for read-only system/file/CLI queries or terminal commands the user explicitly asks to run.",
 ].join("\n");
 
+const AGENT_RESEARCH_TOOLS_RULE = [
+  "Built-in Agent research & query tools (available in ALL modes — pure thinking/lookup tools, never saved as desktop trajectory steps):",
+  "- Use `web_search(query)` to look up live facts, news, weather, prices, documentation, or anything on the web.",
+  "- Use `web_fetch(url)` to read the full content of any webpage or API endpoint before answering or summarizing.",
+  "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and read-only `run_shell` whenever needed to inspect state accurately.",
+].join("\n");
+
 function buildLiveRealtimeSystemPrompt(): string {
   const visionRule = [
-    "You automatically receive BOTH live Accessibility UI tree snapshots (with exact logical coordinates of controls in the frontmost app) AND adaptive visual frames of the user's active screen — NEVER call `capture_screen`.",
-    "Use UI tree coordinates for fast, exact mouse/keyboard clicks and typing, and use visual frames for understanding images, charts, layouts, and visual-only apps.",
-    "Special visual-guide mode: when pointing to a specific button, menu, or UI element helps the user (without clicking it), append `[POINT:x,y:short label]` at the very end of your response (using the streamed image's pixel coordinates, origin top-left), and Halo's simulated mouse will glide over, hand-draw a circle around it, show the hint, and slowly fade out. Otherwise omit the tag or append `[POINT:none]`.",
+    "You automatically receive BOTH live Accessibility UI tree snapshots (with exact element CENTER coordinates in macOS logical points) AND crisp 1:1 logical-resolution visual frames of the user's active screen.",
+    "UNIFIED COORDINATE SYSTEM: Both the Accessibility UI tree and the streamed screen images use the EXACT SAME macOS logical coordinates (origin top-left 0,0, matching the reported logical screen width x height). Pass exact logical center coordinates to `mouse_click`, `mouse_move`, `annotate_screen`, and `[POINT:x,y:label]`.",
+    "Use UI tree center coordinates for pinpoint accuracy on native controls, and use the visual frames for Dock icons, images, charts, browsers, and visual-only apps. If you just switched apps or need a fresh check, you may also call `get_ui_tree` or `capture_screen`.",
+    "Special visual-guide mode: when showing/pointing out an element without clicking it, call `annotate_screen(x, y, width, height, label)` OR append `[POINT:x,y:short label]` at the very end of your response so Halo glides over and hand-draws a circle around it. Otherwise omit `[POINT:...]`.",
   ].join("\n");
 
   return [
     "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
     visionRule,
+    AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     SPOKEN_VOICE_STYLE_RULES,
-    "Execute requested Mac actions immediately using mouse/keyboard tools when asked, and reply naturally in the same language the user speaks (Chinese/English).",
+    "Execute requested Mac actions or web lookups immediately using your tools when asked, and reply naturally in the same language the user speaks (Chinese/English).",
   ].join("\n\n");
 }
 
 function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle = false): string {
   if (mode === "realtime") {
     return [
-      "You are Halo in REALTIME MODE (Skydive-fast zero-screenshot desktop assistant).",
-      "NEVER request or wait for screenshots. Inspect via Accessibility UI tree (`get_ui_tree`) and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
+      "You are Halo in REALTIME MODE (ultra-fast macOS desktop & research assistant).",
+      "Inspect fast via Accessibility UI tree (`get_ui_tree`) or `capture_screen` when visual inspection is needed, and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
+      AGENT_RESEARCH_TOOLS_RULE,
       PURE_MOUSE_KEYBOARD_RULE,
       "Batch independent mouse/keyboard tool calls together in a single turn whenever possible for maximum speed.",
       "When calling `mouse_click` or `mouse_move`, pass a short 2-6 char Chinese `label` (e.g. `点击提交`).",
@@ -316,6 +327,7 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
   return [
     "You are Halo, a minimalist, fast, reliable macOS desktop assistant.",
     modeDesc,
+    AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     obsHint,
     "When calling `mouse_click` or `mouse_move`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that moves alongside Halo's simulated cursor clone and gets saved into the cached mouse/keyboard replay trajectory.",
@@ -327,6 +339,10 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
 
 function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
   switch (name) {
+    case "web_search":
+      return "搜索网页中…";
+    case "web_fetch":
+      return "读取网页中…";
     case "capture_screen":
       return "观察屏幕…";
     case "get_ui_tree":
@@ -369,19 +385,9 @@ interface ToolExecOutcome {
 async function executeTool(
   name: string,
   args: Record<string, unknown>,
-  mode: AgentMode,
+  _mode: AgentMode,
 ): Promise<ToolExecOutcome> {
   const s = settings();
-
-  if (mode === "realtime" && name === "capture_screen") {
-    return {
-      ok: false,
-      summary: "实时模式跳过截屏",
-      content: JSON.stringify({
-        error: "capture_screen is disabled in realtime mode; use get_ui_tree or native commands.",
-      }),
-    };
-  }
 
   if (s.mouseTakeoverGuard && name.startsWith("mouse_")) {
     const takeover = await Native.checkHumanTakeover(65);
@@ -396,6 +402,34 @@ async function executeTool(
   }
 
   switch (name) {
+    case "web_search": {
+      const query = String(args.query ?? "").trim();
+      const maxResults = typeof args.max_results === "number" ? args.max_results : 6;
+      const res = await webSearch(query, maxResults);
+      const summary = res.ok
+        ? `搜索网页 "${query.slice(0, 22)}${query.length > 22 ? "…" : ""}" (${res.results.length} 条)`
+        : `搜索失败: ${res.error || query}`;
+      return {
+        ok: res.ok,
+        summary,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "web_fetch": {
+      const url = String(args.url ?? "").trim();
+      const maxChars = typeof args.max_chars === "number" ? args.max_chars : 8000;
+      const res = await webFetch(url, maxChars);
+      const summary = res.ok
+        ? `读取网页 ${res.title ? res.title.slice(0, 24) : url.slice(0, 28)}`
+        : `读取网页失败: ${res.error || url.slice(0, 28)}`;
+      return {
+        ok: res.ok,
+        summary,
+        content: JSON.stringify(res),
+      };
+    }
+
     case "capture_screen": {
       const { preset } = getActiveProvider();
       const cap: ScreenCaptureResult = await Native.captureScreen(1280, true, {
@@ -1214,6 +1248,17 @@ export async function startRealtimeLiveCall(): Promise<void> {
         onTurnStart: () => {
           lastSpokenPrompt = "";
           currentVoiceTrajectoryId = null;
+        },
+        onScreenFrame: (screen) => {
+          lastCaptureMeta = {
+            imageWidth: screen.imageWidth,
+            imageHeight: screen.imageHeight,
+            logicalOriginX: screen.logicalOriginX,
+            logicalOriginY: screen.logicalOriginY,
+            logicalWidth: screen.logicalWidth,
+            logicalHeight: screen.logicalHeight,
+          };
+          lastCaptureScreens = [screen];
         },
         onUserTranscript: (text) => {
           const cleanPrompt = text.trim();

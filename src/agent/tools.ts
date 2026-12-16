@@ -3,6 +3,32 @@ import type { AgentMode } from "../llm/providers";
 
 export const ALL_TOOLS: ToolSpec[] = [
   {
+    name: "web_search",
+    description:
+      "Search the public web for up-to-date information, news, documentation, weather, prices, or answers. Returns titles, URLs, and snippets. (Research/thinking tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query in Chinese or English" },
+        max_results: { type: "number", description: "Max results to return (1-10, default 6)" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "web_fetch",
+    description:
+      "Fetch and read the main text content of a public http(s) webpage or JSON/text endpoint. (Research/thinking tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Full http:// or https:// URL to read" },
+        max_chars: { type: "number", description: "Max characters to return (default 8000)" },
+      },
+      required: ["url"],
+    },
+  },
+  {
     name: "capture_screen",
     description:
       "Capture a fresh screenshot of the user's macOS screen. Returns image dimensions and logical screen dimensions.",
@@ -195,8 +221,9 @@ export const ALL_TOOLS: ToolSpec[] = [
 
 export function getToolsForMode(mode: AgentMode, visionEnabled: boolean): ToolSpec[] {
   if (mode === "realtime") {
-    // Realtime mode: ZERO explicit capture_screen tool (uses live 1 FPS frame stream or zero-pixel AX UI tree)
-    return ALL_TOOLS.filter((t) => t.name !== "capture_screen" && t.name !== "wait");
+    // Realtime mode has the full Agent toolset (web search/fetch, shell/clipboard, UI tree,
+    // on-demand crisp capture_screen, plus all mouse/keyboard/open/circle tools).
+    return ALL_TOOLS.filter((t) => t.name !== "wait");
   }
   if (!visionEnabled) {
     return ALL_TOOLS.filter((t) => t.name !== "capture_screen");

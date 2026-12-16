@@ -45,6 +45,7 @@ export interface RealtimeTurnResult {
 
 export interface LiveRealtimeCallbacks {
   onTurnStart?: () => void;
+  onScreenFrame?: (screen: CapturedScreen) => void;
   onUserTranscript?: (text: string) => void;
   onAssistantText?: (text: string, isFinal: boolean) => void;
   onToolCall: (
@@ -122,8 +123,13 @@ interface LiveSessionState {
   lastUiSignature: string;
   lastFrameScreen: CapturedScreen | null;
   lastFrameSentAt: number;
+  lastLogicalWidth: number;
+  lastCursorLabel: string;
   screenPermWarned: boolean;
-  requestVisualFrame: (reason: "init" | "speech" | "ui_change" | "sparse") => Promise<void>;
+  requestVisualFrame: (
+    reason: "init" | "speech" | "ui_change" | "sparse" | "periodic" | "tool_after",
+  ) => Promise<void>;
+  setLiveStatus: (label: string, forceCursor?: boolean) => void;
 }
 
 let liveSession: LiveSessionState | null = null;
@@ -191,14 +197,8 @@ export function supportsNativeRealtime(preset: ProviderPreset): boolean {
 export function toggleRealtimeMute(): boolean {
   const next = !realtimeLiveMuted();
   realtimeLiveMuted.set(next);
-  if (realtimeLiveActive()) {
-    realtimeLiveStatus.set(next ? "已静音" : "实时通话中");
-    void Native.virtualCursor({
-      cmd: "mode",
-      mode: "live",
-      label: next ? "已静音" : "实时通话中",
-      follow: true,
-    }).catch(() => undefined);
+  if (realtimeLiveActive() && liveSession && !liveSession.stopped) {
+    liveSession.setLiveStatus(next ? "已静音" : "聆听中…", true);
   }
   return next;
 }
@@ -465,18 +465,34 @@ export async function startLiveRealtimeSession(params: {
   }
 
   let frameBusy = false;
-  const pushVisualFrame = async (reason: "init" | "speech" | "ui_change" | "sparse") => {
+  const pushVisualFrame = async (
+    reason: "init" | "speech" | "ui_change" | "sparse" | "periodic" | "tool_after",
+  ) => {
     if (state.stopped || frameBusy || liveSession?.id !== sessionId) return;
     const now = Date.now();
     const minInterval =
-      reason === "init" ? 0 : reason === "speech" ? 1500 : reason === "sparse" ? 1600 : 2200;
+      reason === "init" || reason === "tool_after"
+        ? 0
+        : reason === "speech"
+          ? 850
+          : reason === "ui_change"
+            ? 1000
+            : reason === "sparse"
+              ? 1400
+              : 2400;
     if (now - state.lastFrameSentAt < minInterval) return;
 
     frameBusy = true;
     try {
-      const cap = await Native.captureScreen(768, false, {
+      // Capture at 1:1 macOS logical resolution (capped at 1600px) with crisp JPEG 0.80 so
+      // small Chinese UI text, Dock icons, and coordinates match macOS logical points 1:1!
+      const targetMaxWidth =
+        state.lastLogicalWidth > 0
+          ? Math.min(1600, Math.max(1280, Math.round(state.lastLogicalWidth)))
+          : 1440;
+      const cap = await Native.captureScreen(targetMaxWidth, false, {
         cursorOnly: true,
-        quality: 0.62,
+        quality: 0.8,
       }).catch(() => null);
       if (!cap || state.stopped) {
         if (!cap && !state.screenPermWarned) {
@@ -491,7 +507,10 @@ export async function startLiveRealtimeSession(params: {
       }
 
       state.lastFrameSentAt = Date.now();
-      state.lastFrameScreen = cap.screens[0] ?? {
+      if (cap.logicalWidth > 0) {
+        state.lastLogicalWidth = cap.logicalWidth;
+      }
+      const frameScreen: CapturedScreen = cap.screens[0] ?? {
         screenIndex: 1,
         label: `screen 1 (${cap.imageWidth}x${cap.imageHeight})`,
         isCursorScreen: true,
@@ -504,6 +523,8 @@ export async function startLiveRealtimeSession(params: {
         logicalWidth: cap.logicalWidth,
         logicalHeight: cap.logicalHeight,
       };
+      state.lastFrameScreen = frameScreen;
+      params.callbacks.onScreenFrame?.(frameScreen);
 
       if (protocol === "gemini-live") {
         await state.ws
@@ -551,6 +572,20 @@ export async function startLiveRealtimeSession(params: {
     }
   };
 
+  const setLiveStatus = (label: string, forceCursor = false) => {
+    if (state.stopped || liveSession?.id !== sessionId) return;
+    realtimeLiveStatus.set(label);
+    if (!forceCursor && state.lastCursorLabel === label) return;
+    state.lastCursorLabel = label;
+    const isAnimated = label.endsWith("…") || label.endsWith("...");
+    void Native.virtualCursor({
+      cmd: "mode",
+      mode: isAnimated ? "spinner" : "pointer",
+      label,
+      follow: true,
+    }).catch(() => undefined);
+  };
+
   const state: LiveSessionState = {
     id: sessionId,
     protocol,
@@ -562,8 +597,11 @@ export async function startLiveRealtimeSession(params: {
     lastUiSignature: "",
     lastFrameScreen: null,
     lastFrameSentAt: 0,
+    lastLogicalWidth: 0,
+    lastCursorLabel: "",
     screenPermWarned: false,
     requestVisualFrame: pushVisualFrame,
+    setLiveStatus,
   };
   liveSession = state;
   realtimeLiveConnecting.set(false);
@@ -571,13 +609,7 @@ export async function startLiveRealtimeSession(params: {
   realtimeLiveActive.set(true);
   realtimeLiveMuted.set(false);
   realtimeLiveTranscript.set("");
-  realtimeLiveStatus.set("实时通话中");
-  void Native.virtualCursor({
-    cmd: "mode",
-    mode: "live",
-    label: "实时通话中",
-    follow: true,
-  }).catch(() => undefined);
+  state.setLiveStatus("聆听中…", true);
 
   // 1. Live Mic PCM16 Pump (~65ms poll -> zero-copy forward over WebSocket)
   state.micTimer = setInterval(() => {
@@ -621,33 +653,40 @@ export async function startLiveRealtimeSession(params: {
   }, 65);
 
   // 2. Unified Adaptive Screen Perception Pump:
-  //    - Always tracks Accessibility UI tree (exact coordinates + active window on change)
-  //    - Automatically supplements lightweight visual frames on connect, UI change, speech, or visual-only apps
+  //    - Tracks Accessibility UI tree with EXACT element center coordinates in macOS logical points
+  //    - Streams crisp 1:1 logical-resolution visual frames on init, UI change, speech, tool action, and 2.5s heartbeat
   let isFirstTick = true;
   const pushVisionTick = async () => {
     if (state.stopped || state.visionBusy || liveSession?.id !== sessionId) return;
     state.visionBusy = true;
     try {
-      const tree = await Native.getUiTree(55).catch(() => null);
+      const tree = await Native.getUiTree(85).catch(() => null);
       if (state.stopped) return;
 
       let uiChanged = false;
       const sparseUi = !tree || tree.nodes.length <= 6;
 
       if (tree) {
+        if (tree.logicalWidth > 0) {
+          state.lastLogicalWidth = tree.logicalWidth;
+        }
         const compactNodes = tree.nodes
-          .slice(0, 35)
-          .map(
-            (n) =>
-              `${n.role}:${n.title || n.value || ""}@(${Math.round(n.x ?? 0)},${Math.round(n.y ?? 0)})`,
-          )
+          .slice(0, 55)
+          .map((n) => {
+            const w = Math.round(n.w ?? 0);
+            const h = Math.round(n.h ?? 0);
+            const cx = Math.round((n.x ?? 0) + (w > 0 ? w * 0.5 : 0));
+            const cy = Math.round((n.y ?? 0) + (h > 0 ? h * 0.5 : 0));
+            const text = (n.title || n.value || "").slice(0, 32);
+            return `${n.role}:${text}@(${cx},${cy})${w > 0 && h > 0 ? `[${w}x${h}]` : ""}`;
+          })
           .join(" | ");
-        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 240)}`;
+        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 300)}`;
         if (sig !== state.lastUiSignature) {
           state.lastUiSignature = sig;
           uiChanged = true;
 
-          const ctxText = `[Live Screen UI Context]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"} | Screen: ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)}\nVisible controls: ${compactNodes.slice(0, 1400)}`;
+          const ctxText = `[Live Screen UI Context — macOS logical coordinates (origin 0,0, size ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)})]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"}\nVisible controls (center x,y [wxh]): ${compactNodes.slice(0, 2200)}`;
 
           if (protocol === "gemini-live") {
             await state.ws
@@ -684,6 +723,8 @@ export async function startLiveRealtimeSession(params: {
         await state.requestVisualFrame("ui_change");
       } else if (sparseUi) {
         await state.requestVisualFrame("sparse");
+      } else {
+        await state.requestVisualFrame("periodic");
       }
     } finally {
       state.visionBusy = false;
@@ -727,8 +768,10 @@ export async function startLiveRealtimeSession(params: {
           const va = msg.voiceActivity as Record<string, unknown> | undefined;
           if (va?.voiceActivityType === "ACTIVITY_START") {
             params.callbacks.onTurnStart?.();
-            realtimeLiveStatus.set("正在听你说话…");
+            state.setLiveStatus("聆听中…");
             void state.requestVisualFrame("speech");
+          } else if (va?.voiceActivityType === "ACTIVITY_END") {
+            state.setLiveStatus("思考中…");
           }
 
           const sc = msg.serverContent as Record<string, unknown> | undefined;
@@ -737,7 +780,7 @@ export async function startLiveRealtimeSession(params: {
               // Instant Barge-in stop when user speaks over model
               void Native.voiceStreamStopAudio().catch(() => undefined);
               assistantBuf = "";
-              realtimeLiveStatus.set("正在听你说话…");
+              state.setLiveStatus("聆听中…", true);
             }
             const inTrans = sc.inputTranscription as Record<string, unknown> | undefined;
             if (typeof inTrans?.text === "string" && inTrans.text) {
@@ -761,7 +804,7 @@ export async function startLiveRealtimeSession(params: {
               const inline = part.inlineData as Record<string, unknown> | undefined;
               if (inline && typeof inline.data === "string" && inline.data) {
                 flushUserTranscript();
-                realtimeLiveStatus.set("实时回复中");
+                state.setLiveStatus("说话中…");
                 void Native.voiceStreamPlayPcm(inline.data, 24000).catch(() => undefined);
               }
             }
@@ -775,7 +818,7 @@ export async function startLiveRealtimeSession(params: {
                 }
               }
               assistantBuf = "";
-              realtimeLiveStatus.set(realtimeLiveMuted() ? "已静音" : "实时通话中");
+              state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
             }
           }
 
@@ -793,6 +836,30 @@ export async function startLiveRealtimeSession(params: {
               }),
             );
             if (!state.stopped) {
+              const calledCapture = calls.some((fc) => String(fc.name ?? "") === "capture_screen");
+              const touchedUi = calls.some((fc) => {
+                const n = String(fc.name ?? "");
+                return (
+                  n === "open_app" ||
+                  n === "open_url" ||
+                  n === "mouse_click" ||
+                  n === "mouse_drag" ||
+                  n === "mouse_scroll" ||
+                  n === "keyboard_type" ||
+                  n === "keyboard_hotkey"
+                );
+              });
+              const calledCircle = calls.some((fc) => String(fc.name ?? "") === "annotate_screen");
+              if (!calledCircle) {
+                state.setLiveStatus("思考中…", true);
+              }
+              if (calledCapture) {
+                await state.requestVisualFrame("tool_after");
+              } else if (touchedUi) {
+                setTimeout(() => {
+                  void state.requestVisualFrame("tool_after");
+                }, 420);
+              }
               await state.ws
                 .write(JSON.stringify({ toolResponse: { functionResponses: responses } }))
                 .catch(() => undefined);
@@ -809,8 +876,10 @@ export async function startLiveRealtimeSession(params: {
             // Instant Barge-in when user starts speaking + refresh live screen frame!
             params.callbacks.onTurnStart?.();
             void Native.voiceStreamStopAudio().catch(() => undefined);
-            realtimeLiveStatus.set("正在听你说话…");
+            state.setLiveStatus("聆听中…", true);
             void state.requestVisualFrame("speech");
+          } else if (kind === "input_audio_buffer.speech_stopped") {
+            state.setLiveStatus("思考中…");
           } else if (kind === "conversation.item.input_audio_transcription.completed") {
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
             if (tr) {
@@ -834,7 +903,7 @@ export async function startLiveRealtimeSession(params: {
                   ? msg.data
                   : "";
             if (delta) {
-              realtimeLiveStatus.set("实时回复中");
+              state.setLiveStatus("说话中…");
               void Native.voiceStreamPlayPcm(delta, 24000).catch(() => undefined);
             }
           } else if (kind === "response.function_call_arguments.done") {
@@ -852,7 +921,6 @@ export async function startLiveRealtimeSession(params: {
               }
             }
             assistantBuf = "";
-            realtimeLiveStatus.set(realtimeLiveMuted() ? "已静音" : "实时通话中");
 
             if (pendingTools.length > 0 && !state.stopped) {
               const batch = pendingTools;
@@ -863,6 +931,10 @@ export async function startLiveRealtimeSession(params: {
                   return { callId: tc.callId, content: res.content };
                 }),
               );
+              const calledCircle = batch.some((tc) => tc.name === "annotate_screen");
+              if (!calledCircle) {
+                state.setLiveStatus("思考中…", true);
+              }
               for (const r of results) {
                 await state.ws
                   .write(
@@ -878,6 +950,8 @@ export async function startLiveRealtimeSession(params: {
                   .catch(() => undefined);
               }
               await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
+            } else {
+              state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
             }
           }
         }
