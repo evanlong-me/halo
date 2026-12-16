@@ -100,12 +100,9 @@ export const en: Dictionary = {
     leaveWaitlist: "Leave waitlist",
     joinGroupButton: "Join User Group",
     joinGroupSublabel: "WeChat QR",
-    groupDialogTitle: "Join Halo Beta Group",
-    groupDialogDesc:
-      "Scan with WeChat to join the Halo beta group for early builds, updates, and direct feedback.",
+    groupDialogTitle: "Halo Beta Group",
+    groupDialogDesc: "Scan with WeChat for beta builds and updates.",
     groupQrAlt: "Halo beta users WeChat group QR code",
-    groupMobileHint: "Long-press on mobile, or save and scan in WeChat",
-    groupSaveQr: "Save QR",
     workflows: {
       general: "Everyday productivity & cleanup",
       dev: "Coding & daily batch tasks",

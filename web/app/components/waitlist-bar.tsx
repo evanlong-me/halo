@@ -7,13 +7,7 @@ import {
   type PreferredProvider,
   type WaitlistWorkflow,
 } from "@/lib/waitlist-db";
-import {
-  CheckIcon,
-  CopyIcon,
-  MailIcon,
-  MessageGroupIcon,
-  QrCodeIcon,
-} from "./halo-logo";
+import { CheckIcon, CopyIcon, MailIcon, QrCodeIcon } from "./halo-logo";
 import { HaloSelect } from "./halo-select";
 import { useI18n } from "./i18n-context";
 import { useWaitlist } from "./waitlist-context";
@@ -217,27 +211,30 @@ export function WaitlistBar({
           </div>
         ) : null}
 
-        {/* Beta user community entry — opens WeChat group QR modal */}
+        {/* Minimalist frosted daylight user-group entry */}
         <button
           type="button"
           onClick={() => setCommunityDialogOpen(true)}
-          className={`group mt-2.5 flex h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-full px-3.5 text-[14px] font-medium transition-[background-color,box-shadow,transform] duration-150 active:scale-[0.99] sm:px-4 ${
+          className={`group mt-2.5 flex h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-full px-3.5 text-[13.5px] outline-none select-none transition-[background-color,box-shadow,color] duration-150 ${
             isSky
-              ? "bg-[#1b2a23] text-[#fcfbf8] shadow-[0_14px_30px_-12px_rgba(12,32,26,0.45),0_0_0_0.5px_rgba(255,255,255,0.22)] hover:bg-[#263a31]"
-              : "bg-[#1b2a23] text-[#fcfbf8] shadow-[0_12px_26px_-12px_rgba(20,38,28,0.28)] hover:bg-[#263a31]"
+              ? "bg-white/88 text-[#161b18] shadow-[0_10px_28px_-12px_rgba(12,32,26,0.28),0_0_0_0.5px_rgba(255,255,255,0.92)] backdrop-blur-xl hover:bg-white"
+              : "bg-white/92 text-[#161b18] shadow-[0_8px_22px_-12px_rgba(20,38,28,0.14),0_0_0_0.5px_rgba(35,108,78,0.16)] backdrop-blur-xl hover:bg-white"
           }`}
         >
-          <span className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#6ee7b7]/16 text-[#6ee7b7]">
-              <MessageGroupIcon className="h-3.5 w-3.5" />
-            </span>
-            <span className="truncate font-semibold tracking-[-0.01em]">
+          <span className="flex min-w-0 items-center gap-2">
+            <QrCodeIcon className="h-3.5 w-3.5 shrink-0 text-[#236c4e]" />
+            <span className="truncate font-medium text-[#161b18]">
               {dict.waitlist.joinGroupButton}
             </span>
           </span>
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[12px] font-medium text-white/88 transition-colors duration-150 group-hover:bg-white/16 group-hover:text-white">
-            <QrCodeIcon className="h-3.5 w-3.5" />
+          <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-ink-muted transition-colors duration-150 group-hover:text-[#236c4e]">
             <span>{dict.waitlist.joinGroupSublabel}</span>
+            <span
+              aria-hidden="true"
+              className="transition-transform duration-150 group-hover:translate-x-0.5"
+            >
+              →
+            </span>
           </span>
         </button>
 

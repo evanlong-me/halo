@@ -247,15 +247,6 @@ export function SmartphoneIcon({ className = "h-4 w-4" }: { className?: string }
   );
 }
 
-export function MessageGroupIcon({ className = "h-4 w-4" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M9.5 17.5c-4.14 0-7.5-2.8-7.5-6.25S5.36 5 9.5 5s7.5 2.8 7.5 6.25c0 1.48-.62 2.84-1.66 3.92l.66 2.33-2.55-.85a8.6 8.6 0 0 1-3.95.85Z" />
-      <path d="M16.85 9.75c2.92.42 5.15 2.47 5.15 4.95 0 1.18-.5 2.26-1.33 3.12l.53 1.88-2.04-.68c-.68.28-1.44.48-2.26.58-1.85.22-3.63-.28-4.8-1.26" />
-    </svg>
-  );
-}
-
 export function QrCodeIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
@@ -266,16 +257,6 @@ export function QrCodeIcon({ className = "h-3.5 w-3.5" }: { className?: string }
       <path d="M18.5 14H21v2.5h-2.5z" fill="currentColor" stroke="none" />
       <path d="M14 18.5h2.5V21H14z" fill="currentColor" stroke="none" />
       <path d="M18.5 18.5H21V21h-2.5z" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
-export function DownloadIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      <path d="M12 4v11" />
-      <path d="m7.5 11.5 4.5 4.5 4.5-4.5" />
-      <path d="M4.5 19.5h15" />
     </svg>
   );
 }
