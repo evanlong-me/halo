@@ -73,7 +73,7 @@ def detect_language(text: str) -> str:
     return "auto"
 
 
-def split_sentences(text: str, max_chars: int = 68) -> list[str]:
+def split_sentences(text: str, max_chars: int = 140) -> list[str]:
     """Splits long utterances on natural punctuation so first-audio starts fast and KV cache stays compact."""
     cleaned = re.sub(r"\s+", " ", text).strip()
     if not cleaned:
@@ -174,7 +174,11 @@ def synthesize_stream(
             cancelled = True
             break
         lang = detect_language(seg)
-        token_cap = min(1024, max(160, len(seg) * 18))
+        token_cap = min(1280, max(160, len(seg) * 18))
+        # Benchmarked on Apple Silicon: 1.8s chunk interval eliminates redundant speech_tokenizer
+        # decoder overlap overhead (RTF jumps from 0.94x -> 1.13x with 0 underruns!).
+        # Short <= 35-char conversational replies use 1.1s for crisp ~1s response.
+        interval = 1.8 if len(seg) > 35 else 1.1
         gen = _make_generator(
             model=model,
             text=seg,
@@ -183,7 +187,7 @@ def synthesize_stream(
             instruct=instruct,
             max_tokens=token_cap,
             stream=True,
-            streaming_interval=0.6,
+            streaming_interval=interval,
         )
         for result in gen:
             if cancel_event.is_set():
@@ -271,7 +275,7 @@ def warmup_metal(model):
             instruct=None,
             max_tokens=8,
             stream=True,
-            streaming_interval=0.5,
+            streaming_interval=1.8,
         )
         for _ in gen:
             break

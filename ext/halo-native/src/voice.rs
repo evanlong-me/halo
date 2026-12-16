@@ -2031,6 +2031,38 @@ pub fn speak(text: &str, voice: Option<&str>, instruct: Option<&str>) -> Result<
 
             let mut daemon_broken = false;
             let mut resp_line = String::new();
+            // Adaptive jitter pre-buffer: hold initial audio until >= 1.4s cushion is ready
+            // on longer utterances so GPU spikes never cause AVAudioPlayerNode underruns.
+            let target_prebuf_secs = if cleaned_speech.chars().count() > 45 {
+                1.40_f64
+            } else {
+                0.0_f64
+            };
+            let mut prebuf: Vec<(String, u32, u64)> = Vec::new();
+            let mut prebuf_secs = 0.0_f64;
+            let mut playback_started = false;
+
+            let flush_chunk = |b64: &str,
+                               sr: u32,
+                               samples: u64,
+                               played_any: &mut bool,
+                               play_end: &mut Instant| {
+                if !*played_any {
+                    *played_any = true;
+                    let _ = crate::cursor_daemon::send("status", None, None, Some("说话中…"));
+                }
+                let _ = stream_audio_play(b64, sr);
+                if samples > 0 && sr > 0 {
+                    let dur = Duration::from_secs_f64(samples as f64 / sr as f64);
+                    let now = Instant::now();
+                    *play_end = if *play_end > now {
+                        *play_end + dur
+                    } else {
+                        now + dur
+                    };
+                }
+            };
+
             loop {
                 resp_line.clear();
                 let read_res = match slot.as_mut() {
@@ -2060,26 +2092,31 @@ pub fn speak(text: &str, voice: Option<&str>, instruct: Option<&str>) -> Result<
                                     .get("samples")
                                     .and_then(|v| v.as_u64())
                                     .unwrap_or(0);
-                                if !played_any {
-                                    played_any = true;
-                                    let _ = crate::cursor_daemon::send(
-                                        "status",
-                                        None,
-                                        None,
-                                        Some("说话中…"),
-                                    );
-                                }
-                                let _ = stream_audio_play(chunk_b64, sr);
-                                if samples > 0 && sr > 0 {
-                                    let dur = Duration::from_secs_f64(samples as f64 / sr as f64);
-                                    let now = Instant::now();
-                                    play_end = if play_end > now { play_end + dur } else { now + dur };
+                                if !playback_started && target_prebuf_secs > 0.0 {
+                                    prebuf.push((chunk_b64.to_string(), sr, samples));
+                                    if sr > 0 {
+                                        prebuf_secs += samples as f64 / sr as f64;
+                                    }
+                                    if prebuf_secs >= target_prebuf_secs {
+                                        playback_started = true;
+                                        for (b, r, n) in prebuf.drain(..) {
+                                            flush_chunk(&b, r, n, &mut played_any, &mut play_end);
+                                        }
+                                    }
+                                } else {
+                                    playback_started = true;
+                                    flush_chunk(chunk_b64, sr, samples, &mut played_any, &mut play_end);
                                 }
                             }
                             continue;
                         }
 
                         if parsed.get("done").and_then(|v| v.as_bool()) == Some(true) {
+                            if SPEAK_GEN.load(Ordering::SeqCst) == my_gen && !prebuf.is_empty() {
+                                for (b, r, n) in prebuf.drain(..) {
+                                    flush_chunk(&b, r, n, &mut played_any, &mut play_end);
+                                }
+                            }
                             break;
                         }
                         if parsed.get("ok").and_then(|v| v.as_bool()) == Some(false) {

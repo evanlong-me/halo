@@ -77,6 +77,14 @@
         dst[i] = (float)src[i] / 32768.0f;
     }
 
+    // 2ms click-free fade-in when starting playback from silence
+    if (_pendingBuffers == 0 && frameCount > 1) {
+        NSUInteger ramp = frameCount < 48 ? frameCount : 48;
+        for (NSUInteger i = 0; i < ramp; i++) {
+            dst[i] *= (float)i / (float)ramp;
+        }
+    }
+
     uint64_t gen = _generation;
     _pendingBuffers += 1;
 
