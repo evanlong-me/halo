@@ -29,7 +29,7 @@ export function SiteHeader() {
   const onSky = !scrolled;
 
   return (
-    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-5 pt-4 sm:px-8 sm:pt-5">
+    <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-4 pt-4 sm:px-8 sm:pt-5">
       <div
         className={`pointer-events-auto mx-auto flex h-13 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
           scrolled
@@ -69,12 +69,12 @@ export function SiteHeader() {
         >
           <button
             type="button"
-            onClick={() => scrollToElement("hud-stage")}
+            onClick={() => scrollToElement("scenarios")}
             className={`transition-colors duration-150 ${
               onSky ? "hover:text-white" : "hover:text-ink"
             }`}
           >
-            {isEn ? "Preview" : "浮窗预览"}
+            {isEn ? "Scenarios" : "使用场景"}
           </button>
           <button
             type="button"

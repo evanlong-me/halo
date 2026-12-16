@@ -66,7 +66,7 @@ export function ModelsSection() {
     <section
       id="models"
       data-halo-waypoint="models"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-5 py-20 sm:px-8 sm:py-28"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[700px]">

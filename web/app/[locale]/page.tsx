@@ -2,11 +2,11 @@ import { notFound } from "next/navigation";
 import { getDictionary } from "@/lib/dictionaries";
 import { hasLocale } from "@/lib/i18n";
 import { BentoSection } from "../components/bento-section";
-import { HeroCommandStage } from "../components/hero-command-stage";
 import { HeroCountLine } from "../components/hero-count";
 import { HaloJsonLd } from "../components/json-ld";
 import { ModesStage } from "../components/modes-stage";
 import { ModelsSection } from "../components/models-section";
+import { ScenariosSection } from "../components/scenarios-section";
 import { SiteFooter } from "../components/site-footer";
 import { SiteHeader } from "../components/site-header";
 import { SkyBackdrop } from "../components/sky-backdrop";
@@ -52,15 +52,15 @@ export default async function HomePage({
           />
 
           {/* Upper Asymmetric Editorial Headline floating in open azure sky */}
-          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-5 pt-28 sm:px-8 sm:pt-32 lg:pt-36">
+          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-28 sm:px-8 sm:pt-32 lg:pt-36">
             <h1 className="halo-sky-headline max-w-[15ch] text-balance text-[clamp(2.65rem,6.2vw,5.25rem)] leading-[1.04] font-bold tracking-[-0.045em]">
               {dict.hero.headline}
             </h1>
           </div>
 
           {/* Lower Horizon Bar over sunlit wildflowers */}
-          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-5 pt-12 pb-12 sm:px-8 sm:pb-16">
-            <div className="grid grid-cols-1 items-end gap-8 border-t border-white/30 pt-7 lg:grid-cols-12 lg:gap-10">
+          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-12 pb-12 sm:px-8 sm:pb-16">
+            <div className="grid grid-cols-1 items-end gap-7 border-t border-white/30 pt-7 lg:grid-cols-12 lg:gap-10">
               <div className="lg:col-span-6">
                 <p className="max-w-[44ch] text-[16px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)]">
                   {dict.hero.subheadline}
@@ -69,7 +69,7 @@ export default async function HomePage({
               </div>
 
               <div className="lg:col-span-6 lg:flex lg:flex-col lg:items-end">
-                <div className="w-full max-w-[520px]">
+                <div className="w-full sm:max-w-[520px]">
                   <WaitlistBar inputId="waitlist-email-hero" />
                   <p className="mt-2.5 text-left font-mono text-[13px] text-white/88 drop-shadow-[0_1px_10px_rgba(10,24,20,0.35)] lg:text-right">
                     {isEn ? "Ctrl+Space to summon · Esc to stop" : "Ctrl+Space 随时呼出 · Esc 立即停止"}
@@ -80,10 +80,8 @@ export default async function HomePage({
           </div>
         </section>
 
-        {/* ================= ACT II: MACOS SKY DESKTOP & AUTHENTIC HALO HUD ================= */}
-        <section className="mx-auto max-w-[1160px] px-5 py-20 sm:px-8 sm:py-28">
-          <HeroCommandStage />
-        </section>
+        {/* ================= ACT II: EVERYDAY SCENARIOS OVER SUNLIT SKY ================= */}
+        <ScenariosSection />
 
         {/* ================= ACT III: DUAL-MODE INTERACTIVE STUDIO ================= */}
         <ModesStage />
@@ -115,7 +113,7 @@ export default async function HomePage({
             }}
           />
 
-          <div className="relative z-10 mx-auto w-full max-w-[700px] px-5 py-24 text-center sm:px-8 sm:py-32">
+          <div className="relative z-10 mx-auto w-full max-w-[700px] px-4 py-24 text-center sm:px-8 sm:py-32">
             <h2 className="halo-display-ink text-[clamp(2rem,4vw,3rem)] leading-[1.1] font-bold tracking-[-0.04em]">
               {dict.closingSection.heading}
             </h2>

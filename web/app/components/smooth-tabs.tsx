@@ -32,9 +32,17 @@ export function SmoothTabs<T extends string>({
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const [indicator, setIndicator] = useState<{ left: number; width: number; ready: boolean }>({
+  const [indicator, setIndicator] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    ready: boolean;
+  }>({
     left: 0,
+    top: 0,
     width: 0,
+    height: 0,
     ready: false,
   });
 
@@ -44,7 +52,9 @@ export function SmoothTabs<T extends string>({
     if (!activeBtn || !container) return;
     setIndicator({
       left: activeBtn.offsetLeft,
+      top: activeBtn.offsetTop,
       width: activeBtn.offsetWidth,
+      height: activeBtn.offsetHeight,
       ready: true,
     });
   }, [value]);
@@ -88,9 +98,9 @@ export function SmoothTabs<T extends string>({
     ? "bottom-0 left-0 h-[2px] rounded-full bg-ink"
     : isGlass
       ? isSky
-        ? "top-1 bottom-1 left-0 rounded-lg bg-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]"
-        : "top-1 bottom-1 left-0 rounded-lg bg-white shadow-[0_2px_10px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.06)]"
-      : "top-1 bottom-1 left-0 rounded-lg bg-[#111318] shadow-[0_4px_14px_rgba(17,19,24,0.2)]";
+        ? "top-0 left-0 rounded-lg bg-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]"
+        : "top-0 left-0 rounded-lg bg-white shadow-[0_2px_10px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.06)]"
+      : "top-0 left-0 rounded-lg bg-[#111318] shadow-[0_4px_14px_rgba(17,19,24,0.2)]";
 
   return (
     <div
@@ -99,15 +109,24 @@ export function SmoothTabs<T extends string>({
       aria-label={ariaLabel}
       className={`relative inline-flex max-w-full items-center ${trackCls} ${className}`}
     >
-      {/* Spring-gliding measured active indicator */}
+      {/* Spring-gliding measured active indicator (2D-aware for wrapped mobile rows) */}
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute transition-[transform,width,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${indicatorCls}`}
-        style={{
-          transform: `translate3d(${indicator.left}px, 0, 0)`,
-          width: `${indicator.width}px`,
-          opacity: indicator.ready ? 1 : 0,
-        }}
+        className={`pointer-events-none absolute transition-[transform,width,height,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${indicatorCls}`}
+        style={
+          isUnderline
+            ? {
+                transform: `translate3d(${indicator.left}px, 0, 0)`,
+                width: `${indicator.width}px`,
+                opacity: indicator.ready ? 1 : 0,
+              }
+            : {
+                transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+                width: `${indicator.width}px`,
+                height: `${indicator.height}px`,
+                opacity: indicator.ready ? 1 : 0,
+              }
+        }
       />
 
       {items.map((item) => {

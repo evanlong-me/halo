@@ -38,12 +38,12 @@ interface TourStop {
 
 const TOUR_STOPS: readonly TourStop[] = [
   {
-    id: "hud",
-    waypoint: "hud",
-    xFrac: 0.54,
-    yFrac: 0.105,
-    labelZh: "这是悬浮窗预览，直接点进去试试",
-    labelEn: "Interactive preview, click inside to try",
+    id: "scenarios",
+    waypoint: "scenarios",
+    xFrac: 0.56,
+    yFrac: 0.11,
+    labelZh: "一句话说清目标，剩下交给 Halo",
+    labelEn: "Say what you need, Halo handles the rest",
   },
   {
     id: "modes",

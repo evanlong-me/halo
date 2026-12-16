@@ -28,7 +28,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
 
   return (
     <footer className="relative overflow-hidden border-t border-ink/[0.08] bg-white/76 backdrop-blur-2xl">
-      <div className="mx-auto max-w-[1160px] px-5 pt-16 sm:px-8 sm:pt-20">
+      <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
           <div className="md:col-span-5">
@@ -65,10 +65,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <button
                     type="button"
-                    onClick={() => scrollToElement("hud-stage")}
+                    onClick={() => scrollToElement("scenarios")}
                     className="transition-colors duration-150 hover:text-ink"
                   >
-                    {isEn ? "Live preview" : "浮窗预览"}
+                    {isEn ? "Scenarios" : "使用场景"}
                   </button>
                 </li>
                 <li>

@@ -9,7 +9,7 @@ export const en: Dictionary = {
   },
   nav: {
     modes: "Modes",
-    architecture: "Highlights",
+    architecture: "Experience",
     models: "Models",
     joinWaitlist: "Join waitlist",
     seedPass: "Seed pass active",
@@ -17,9 +17,9 @@ export const en: Dictionary = {
   hero: {
     headline: "Your Mac, in one line",
     subheadline: "Sees your screen. Acts for you, or simply points the way.",
-    emailPlaceholder: "Enter your email for early macOS access",
+    emailPlaceholder: "Enter your email to join",
     submitLabel: "Join waitlist",
-    submittingLabel: "Sending code…",
+    submittingLabel: "Sending…",
     earlyBirdTitle: "First 100 seed users get 50% off their first purchase at launch",
     earlyBirdRemaining: (filled, remaining) =>
       `${filled} / 100 claimed · ${remaining} spots left`,

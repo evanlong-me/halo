@@ -63,7 +63,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
         }}
       />
 
-      <div className="relative z-10 mx-auto max-w-[1160px] px-5 py-24 sm:px-8 sm:py-32">
+      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-24 sm:px-8 sm:py-32">
         <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-12">
           {/* Left Editorial Column */}
           <div className="lg:col-span-5">

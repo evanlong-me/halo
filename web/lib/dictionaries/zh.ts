@@ -109,7 +109,7 @@ export const zh: Dictionary = {
   },
   nav: {
     modes: "双模式",
-    architecture: "使用场景",
+    architecture: "核心体验",
     models: "模型接入",
     joinWaitlist: "加入候补",
     seedPass: "已锁定席位",
@@ -117,9 +117,9 @@ export const zh: Dictionary = {
   hero: {
     headline: "你的 Mac，一句话接管",
     subheadline: "看懂你的屏幕，替你完成繁琐操作，或只在界面上为你指路。",
-    emailPlaceholder: "输入邮箱，锁定首批内测席位",
+    emailPlaceholder: "输入邮箱，锁定内测席位",
     submitLabel: "加入候补",
-    submittingLabel: "发送验证码…",
+    submittingLabel: "发送中…",
     earlyBirdTitle: "前 100 位种子用户立享正式版首次 50% 优惠",
     earlyBirdRemaining: (filled, remaining) =>
       `已报名 ${filled} / 100 · 剩余 ${remaining} 席`,
