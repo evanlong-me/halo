@@ -52,19 +52,21 @@ test("renderAdminNewMemberEmail summarizes new signup", () => {
   assert.ok(mail.text.includes("dev / anthropic"));
 });
 
-test("email shell uses full-width always-daylight botanical layout with top product tagline", () => {
+test("email shell uses full-width adaptive light/dark botanical layout with concise header tagline", () => {
   const zhMail = renderWelcomeEmail({
     email: "meadow@example.com",
     position: 8,
     locale: "zh",
     unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=abc",
   });
-  assert.ok(zhMail.html.includes('content="light only"'));
-  assert.ok(!zhMail.html.includes("prefers-color-scheme: dark"));
-  assert.ok(!zhMail.html.includes("[data-ogsc]"));
+  assert.ok(zhMail.html.includes('content="light dark"'));
+  assert.ok(zhMail.html.includes("@media (prefers-color-scheme: dark)"));
+  assert.ok(zhMail.html.includes("[data-ogsc]"));
   assert.ok(!zhMail.html.includes("max-width:560px"));
   assert.ok(zhMail.html.includes("/email-logo-dark.png"));
+  assert.ok(zhMail.html.includes("/email-logo.png"));
   assert.ok(zhMail.html.includes("你的 Mac 桌面智能助手"));
+  assert.ok(!zhMail.html.includes(">halo.evanlong.me<"));
   assert.ok(zhMail.html.includes("/visuals/email-hero-meadow.jpg"));
   assert.ok(zhMail.html.includes("/visuals/email-footer-meadow.jpg"));
   assert.ok(zhMail.html.includes("Zesto, LLC"));
@@ -75,5 +77,5 @@ test("email shell uses full-width always-daylight botanical layout with top prod
   assert.ok(!zhMail.html.includes('BlinkMacSystemFont,"'));
 
   const enMail = renderOtpEmail({ email: "meadow@example.com", code: "482913", locale: "en" });
-  assert.ok(enMail.html.includes("Your native Mac desktop assistant"));
+  assert.ok(enMail.html.includes("Your native Mac assistant"));
 });
