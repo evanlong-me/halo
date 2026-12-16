@@ -53,12 +53,12 @@ export function WaitlistBar({
         : provider;
 
     return (
-      <div className="halo-view-enter halo-glass-soft mx-auto w-full max-w-[540px] rounded-2xl p-5 text-left">
+      <div className="halo-view-enter halo-glass-light mx-auto w-full max-w-[540px] rounded-2xl p-5 text-left text-ink">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="h-2 w-2 rounded-full bg-white"
+              className="h-2 w-2 rounded-full bg-[#111318]"
             />
             <p className="text-[16px] font-semibold tracking-[-0.015em] text-ink tabular-nums">
               {dict.waitlist.passTitle(queueLabel)}
@@ -74,7 +74,7 @@ export function WaitlistBar({
         </div>
 
         {isEarlyBird ? (
-          <p className="mt-1.5 text-[14px] font-medium text-ink/90">
+          <p className="mt-1.5 text-[14px] font-medium text-ink">
             {dict.waitlist.passEarlyBirdNote}
           </p>
         ) : null}
@@ -84,7 +84,7 @@ export function WaitlistBar({
         </p>
 
         {!compact ? (
-          <div className="mt-4 border-t border-white/[0.07] pt-4">
+          <div className="mt-4 border-t border-ink/[0.08] pt-4">
             <p className="text-[14px] text-ink-secondary">{dict.waitlist.profilePrompt}</p>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1.5">
@@ -95,10 +95,10 @@ export function WaitlistBar({
                     setWorkflow(e.target.value as WaitlistWorkflow);
                     setSavedNotice(false);
                   }}
-                  className="h-10 rounded-xl bg-white/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-white/[0.09]"
+                  className="h-10 rounded-xl bg-[#111318]/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-[#111318]/[0.08]"
                 >
                   {WORKFLOW_OPTIONS.map((key) => (
-                    <option key={key} value={key} className="bg-[#111116] text-ink">
+                    <option key={key} value={key} className="bg-white text-ink">
                       {dict.waitlist.workflows[key]}
                     </option>
                   ))}
@@ -113,13 +113,13 @@ export function WaitlistBar({
                     setProvider(e.target.value as PreferredProvider);
                     setSavedNotice(false);
                   }}
-                  className="h-10 rounded-xl bg-white/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-white/[0.09]"
+                  className="h-10 rounded-xl bg-[#111318]/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-[#111318]/[0.08]"
                 >
-                  <option value="any" className="bg-[#111116] text-ink">
+                  <option value="any" className="bg-white text-ink">
                     {dict.waitlist.providerAny}
                   </option>
                   {HALO_PROVIDERS.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-[#111116] text-ink">
+                    <option key={p.id} value={p.id} className="bg-white text-ink">
                       {p.name}
                     </option>
                   ))}
@@ -142,7 +142,7 @@ export function WaitlistBar({
                   setSavingProfile(false);
                   if (ok) setSavedNotice(true);
                 }}
-                className="rounded-xl bg-ink px-4 py-2 text-[14px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:opacity-60"
+                className="rounded-xl bg-[#111318] px-4 py-2 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#242a36] disabled:opacity-60"
               >
                 {dict.waitlist.saveProfile}
               </button>
@@ -158,7 +158,7 @@ export function WaitlistBar({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="halo-glass-soft flex flex-col gap-2 rounded-2xl p-1.5 transition-[background-color,box-shadow] duration-200 focus-within:bg-[#0d101a]/75 focus-within:shadow-[0_24px_64px_-20px_rgba(0,0,0,0.72),0_0_0_1px_rgba(255,255,255,0.22)] sm:flex-row sm:items-center"
+        className="flex flex-col gap-2 rounded-2xl bg-white/88 p-1.5 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.9)] backdrop-blur-2xl transition-[background-color,box-shadow] duration-200 focus-within:bg-white focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] sm:flex-row sm:items-center"
       >
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}
@@ -175,23 +175,23 @@ export function WaitlistBar({
             if (error) setError(null);
           }}
           placeholder={dict.hero.emailPlaceholder}
-          className="h-11 min-w-0 flex-1 bg-transparent px-3.5 text-[16px] text-ink placeholder:text-ink-muted outline-none"
+          className="h-11 min-w-0 flex-1 bg-transparent px-3.5 text-[16px] text-[#111318] placeholder:text-[#727c8f] outline-none"
         />
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-ink px-5 text-[15px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:cursor-not-allowed disabled:opacity-65"
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#111318] px-5 text-[15px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] disabled:cursor-not-allowed disabled:opacity-65"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (
-            <kbd className="hidden rounded bg-black/[0.07] px-1.5 py-0.5 font-mono text-[12px] font-medium text-black/60 sm:inline-block">
+            <kbd className="hidden rounded bg-white/14 px-1.5 py-0.5 font-mono text-[12px] font-medium text-white/80 sm:inline-block">
               ↵
             </kbd>
           ) : null}
         </button>
       </form>
       {error ? (
-        <p role="alert" className="mt-2.5 text-center text-[14px] text-[#ff7d7d]">
+        <p role="alert" className="mt-2.5 text-center text-[14px] text-[#dc2626]">
           {error}
         </p>
       ) : null}

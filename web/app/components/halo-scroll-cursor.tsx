@@ -425,25 +425,25 @@ export function HaloScrollCursor() {
       const isFlying = detached || distHome > 1.2 || ripples.length > 0;
 
       if (isFlying) {
-        // A. Gossamer fading lunar-white S-curve ribbon trail
+        // A. Gossamer fading S-curve ribbon trail (crisp sky-slate tint on daylight surfaces)
         if (trail.length > 2) {
           for (let i = 1; i < trail.length; i += 1) {
             const p0 = trail[i - 1]!;
             const p1 = trail[i]!;
             const age = (now - p1.time) / 0.38;
             const frac = i / trail.length;
-            const alpha = Math.max(0, (1 - age) * frac * 0.26);
+            const alpha = Math.max(0, (1 - age) * frac * 0.24);
             ctx.beginPath();
             ctx.moveTo(p0.x, p0.y);
             ctx.lineTo(p1.x, p1.y);
-            ctx.strokeStyle = `rgba(226, 236, 255, ${alpha})`;
-            ctx.lineWidth = Math.max(0.5, frac * 2.0);
+            ctx.strokeStyle = `rgba(42, 92, 158, ${alpha})`;
+            ctx.lineWidth = Math.max(0.6, frac * 2.0);
             ctx.lineCap = "round";
             ctx.stroke();
           }
         }
 
-        // B. Concentric monochrome click ripples (exact halo_cursor.m 0.44s curve)
+        // B. Concentric click ripples (crisp on both blue sky & daylight porcelain)
         for (let i = ripples.length - 1; i >= 0; i -= 1) {
           const r = ripples[i]!;
           const elapsed = now - r.startTime;
@@ -458,40 +458,27 @@ export function HaloScrollCursor() {
           ctx.save();
           ctx.beginPath();
           ctx.arc(r.x, r.y, 3.0 + 13.0 * ease, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(255, 255, 255, ${0.26 * fade})`;
+          ctx.fillStyle = `rgba(17, 19, 24, ${0.1 * fade})`;
           ctx.fill();
           ctx.restore();
 
           ctx.save();
           ctx.beginPath();
           ctx.arc(r.x, r.y, 4.0 + 25.0 * ease, 0, Math.PI * 2);
-          ctx.shadowColor = `rgba(0, 0, 0, ${0.42 * fade})`;
-          ctx.shadowBlur = 3;
-          ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * fade})`;
-          ctx.lineWidth = Math.max(0.75, 2.0 - 1.25 * ease);
+          ctx.strokeStyle = `rgba(17, 19, 24, ${0.32 * fade})`;
+          ctx.lineWidth = Math.max(0.75, 1.8 - 1.05 * ease);
           ctx.stroke();
           ctx.restore();
         }
 
-        // C. Soft subtle halo glow right under the live pointer
-        if (detached) {
-          const glow = ctx.createRadialGradient(curX, curY, 0, curX, curY, 34);
-          glow.addColorStop(0, "rgba(220, 234, 255, 0.16)");
-          glow.addColorStop(1, "rgba(220, 234, 255, 0)");
-          ctx.fillStyle = glow;
-          ctx.beginPath();
-          ctx.arc(curX, curY, 34, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // D. Pure white smooth-rounded pointer
+        // C. Pure white smooth-rounded pointer with authentic macOS shadow & hairline edge
         const baseScale = detached ? 11.5 : 10.0;
         const s = Math.max(0.5, baseScale * popScale * clickScale);
 
         ctx.save();
         drawHaloPointer(ctx, curX, curY, s, tiltDeg);
-        ctx.shadowColor = "rgba(0, 0, 0, 0.62)";
-        ctx.shadowBlur = 7;
+        ctx.shadowColor = "rgba(15, 32, 62, 0.32)";
+        ctx.shadowBlur = 8;
         ctx.shadowOffsetY = 2;
         ctx.fillStyle = "#FFFFFF";
         ctx.fill();
@@ -499,12 +486,12 @@ export function HaloScrollCursor() {
 
         ctx.save();
         drawHaloPointer(ctx, curX, curY, s, tiltDeg);
-        ctx.strokeStyle = "rgba(10, 12, 18, 0.38)";
-        ctx.lineWidth = 0.75;
+        ctx.strokeStyle = "rgba(17, 19, 24, 0.38)";
+        ctx.lineWidth = 0.85;
         ctx.stroke();
         ctx.restore();
 
-        // E. Containerless floating monospace docent whisper (auto-flips left if near right viewport edge!)
+        // D. Containerless floating monospace docent whisper (crisp dark ink with airy white halo)
         if (statusLabel && labelAlpha > 0.02) {
           ctx.save();
           ctx.font =
@@ -516,10 +503,10 @@ export function HaloScrollCursor() {
           const tx = placeLeft ? Math.max(16, curX - textW - 14) : curX + 24 + slideX;
           const ty = curY + 5;
 
-          ctx.shadowColor = `rgba(0, 0, 0, ${0.92 * labelAlpha})`;
-          ctx.shadowBlur = 7;
-          ctx.shadowOffsetY = 1;
-          ctx.fillStyle = `rgba(247, 248, 252, ${0.95 * labelAlpha})`;
+          ctx.shadowColor = `rgba(255, 255, 255, ${0.95 * labelAlpha})`;
+          ctx.shadowBlur = 8;
+          ctx.shadowOffsetY = 0;
+          ctx.fillStyle = `rgba(17, 19, 24, ${0.86 * labelAlpha})`;
           ctx.fillText(statusLabel, tx, ty);
           ctx.restore();
         }

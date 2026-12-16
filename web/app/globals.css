@@ -4,19 +4,19 @@
   --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --color-canvas: #06070b;
-  --color-surface: #0c0e15;
-  --color-surface-elevated: #121520;
-  --color-ink: #f4f6fb;
-  --color-ink-secondary: #a1a7b8;
-  --color-ink-muted: #6e7588;
-  --color-emerald: #34d399;
-  --color-amber: #fbbf24;
-  --color-rose: #f87171;
+  --color-canvas: #f7f9fc;
+  --color-surface: #ffffff;
+  --color-surface-elevated: #f1f5f9;
+  --color-ink: #111318;
+  --color-ink-secondary: #475061;
+  --color-ink-muted: #727c8f;
+  --color-emerald: #10b981;
+  --color-amber: #f59e0b;
+  --color-rose: #ef4444;
 }
 
 :root {
-  --halo-bg: #06070b;
+  --halo-bg: #f7f9fc;
   --halo-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --text-heading: clamp(1.85rem, 3.2vw, 2.5rem);
   --text-body: 1rem;
@@ -29,106 +29,128 @@ body {
   margin: 0;
   padding: 0;
   background-color: var(--halo-bg);
-  color: #f4f6fb;
+  color: #111318;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Subtle SVG fractal optical grain (zero banding on dark nocturnal gradients) */
-.halo-film-grain {
-  opacity: 0.028;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-}
-
-/* Metallic silver display headline */
-.halo-display-gradient {
-  background: linear-gradient(180deg, #ffffff 0%, #f7f9ff 54%, #9aa3ba 100%);
+/* Crisp dark editorial display typography on airy daylight surfaces */
+.halo-display-ink {
+  background: linear-gradient(180deg, #0d1117 0%, #1c2433 65%, #374357 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
-/* Monumental footer.design-grade edge-to-edge watermark wordmark */
+/* Crisp sunlit white display headline over clear blue sky */
+.halo-sky-headline {
+  color: #ffffff;
+  text-shadow: 0 2px 28px rgba(18, 52, 98, 0.22);
+}
+
+/* Monumental footer.design watermark wordmark in serene daylight mist */
 .halo-footer-wordmark {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.19) 0%,
-    rgba(190, 206, 240, 0.065) 68%,
-    rgba(255, 255, 255, 0.012) 100%
+    rgba(17, 24, 39, 0.11) 0%,
+    rgba(59, 108, 168, 0.055) 68%,
+    rgba(17, 24, 39, 0.015) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
-/* Faithful macOS AppKit hudWindow surface matching src/ui/theme.ts */
+/* Authentic Halo macOS smoked-glass HUD panel (refracts sunlit blue sky & clouds underneath!) */
 .halo-macos-window {
-  background-color: rgba(15, 16, 21, 0.72);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(15, 17, 23, 0.76);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    0 44px 110px -22px rgba(0, 0, 0, 0.85),
-    0 12px 32px -8px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(36px) saturate(155%);
-  -webkit-backdrop-filter: blur(36px) saturate(155%);
+    0 36px 90px -20px rgba(14, 36, 68, 0.42),
+    0 12px 32px -8px rgba(10, 20, 38, 0.28);
+  backdrop-filter: blur(36px) saturate(175%);
+  -webkit-backdrop-filter: blur(36px) saturate(175%);
 }
 
-/* Seamless soft frosted glass — ZERO hard/boxy 3D bevel borders */
-.halo-glass-soft {
-  background: rgba(11, 13, 20, 0.56);
+/* Seamless airy frosted milk-glass over daylight sky & meadow */
+.halo-glass-light {
+  background: rgba(255, 255, 255, 0.72);
   box-shadow:
-    0 24px 64px -20px rgba(0, 0, 0, 0.65),
-    0 0 0 0.5px rgba(255, 255, 255, 0.075);
-  backdrop-filter: blur(32px) saturate(150%);
-  -webkit-backdrop-filter: blur(32px) saturate(150%);
+    0 22px 54px -22px rgba(15, 35, 66, 0.14),
+    0 0 0 0.5px rgba(255, 255, 255, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
 }
 
-/* Quiet elevated frosted studio surface */
+/* Quiet elevated frosted porcelain studio surface on light sections */
 .halo-studio-surface {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.032) 0%,
-    rgba(255, 255, 255, 0.012) 100%
-  );
+  background: rgba(255, 255, 255, 0.8);
   box-shadow:
-    0 28px 80px -28px rgba(0, 0, 0, 0.7),
-    0 0 0 0.5px rgba(255, 255, 255, 0.065);
-  backdrop-filter: blur(28px) saturate(140%);
-  -webkit-backdrop-filter: blur(28px) saturate(140%);
+    0 24px 64px -26px rgba(15, 32, 62, 0.1),
+    0 0 0 0.5px rgba(17, 24, 39, 0.075);
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
 }
 
-/* Minimalist dark-graphite macOS studio wallpaper matching Halo's monochrome cursor aesthetic */
-.halo-desktop-studio {
-  background-color: #090a0e;
-  background-image:
-    radial-gradient(ellipse 68% 58% at 50% 42%, rgba(255, 255, 255, 0.068) 0%, rgba(215, 222, 236, 0.024) 44%, transparent 74%),
-    radial-gradient(ellipse 52% 44% at 18% 82%, rgba(255, 255, 255, 0.035) 0%, transparent 64%),
-    radial-gradient(ellipse 46% 38% at 84% 18%, rgba(255, 255, 255, 0.04) 0%, transparent 62%),
-    linear-gradient(180deg, #0d0f15 0%, #08090d 55%, #06070a 100%);
-}
-
-@keyframes halo-studio-breathe {
-  0%, 100% {
-    opacity: 0.65;
-    transform: scale(1) translate3d(0, 0, 0);
+/* Soft breeze & cloud micro-motion for sunlit sky & wildflower photographs */
+@keyframes halo-sky-drift-a {
+  0% {
+    transform: scale(1.04) translate3d(0%, 0%, 0);
   }
   50% {
-    opacity: 1;
-    transform: scale(1.04) translate3d(0, -1%, 0);
+    transform: scale(1.085) translate3d(-1.1%, -0.6%, 0);
+  }
+  100% {
+    transform: scale(1.04) translate3d(0%, 0%, 0);
   }
 }
 
-.halo-studio-aura {
-  background: radial-gradient(
-    circle at 50% 50%,
-    rgba(255, 255, 255, 0.065) 0%,
-    rgba(255, 255, 255, 0.02) 38%,
-    transparent 68%
-  );
-  animation: halo-studio-breathe 14s ease-in-out infinite;
+@keyframes halo-sky-drift-b {
+  0% {
+    transform: scale(1.045) translate3d(-0.6%, 0.3%, 0);
+  }
+  50% {
+    transform: scale(1.09) translate3d(1.0%, -0.6%, 0);
+  }
+  100% {
+    transform: scale(1.045) translate3d(-0.6%, 0.3%, 0);
+  }
 }
 
-/* Smooth crossfade + subtle blur/lift transitions for tabs & interactive panels */
+.halo-sky-drift-a {
+  animation: halo-sky-drift-a 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+.halo-sky-drift-b {
+  animation: halo-sky-drift-b 32s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes halo-sunlight-sweep {
+  0%, 100% {
+    opacity: 0.14;
+    transform: translate3d(-4%, -2%, 0);
+  }
+  50% {
+    opacity: 0.28;
+    transform: translate3d(4%, 2%, 0);
+  }
+}
+
+.halo-sunlight-sweep {
+  background: radial-gradient(
+    ellipse 55% 44% at 72% 24%,
+    rgba(255, 252, 240, 0.38) 0%,
+    rgba(255, 255, 255, 0.12) 45%,
+    transparent 74%
+  );
+  animation: halo-sunlight-sweep 16s ease-in-out infinite;
+}
+
+/* Smooth crossfade + subtle lift transitions for tabs & interactive panels */
 @keyframes halo-view-enter {
   from {
     opacity: 0;
@@ -163,10 +185,10 @@ body {
 
 @keyframes halo-ring-breathe {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.3), 0 0 24px rgba(206, 224, 255, 0.14);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.55), 0 8px 28px rgba(15, 38, 72, 0.2);
   }
   50% {
-    box-shadow: 0 0 0 7px rgba(255, 255, 255, 0), 0 0 34px rgba(206, 224, 255, 0.22);
+    box-shadow: 0 0 0 8px rgba(255, 255, 255, 0), 0 12px 34px rgba(15, 38, 72, 0.26);
   }
 }
 
@@ -188,7 +210,7 @@ body {
   position: absolute;
   inset: 0;
   width: 45%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.72), transparent);
   animation: halo-progress-sheen 2.8s var(--halo-ease) infinite;
 }
 
@@ -214,7 +236,9 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .halo-studio-aura,
+  .halo-sky-drift-a,
+  .halo-sky-drift-b,
+  .halo-sunlight-sweep,
   .halo-view-enter,
   .halo-dot-pulse,
   .halo-overlay-ring,

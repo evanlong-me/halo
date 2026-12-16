@@ -10,7 +10,7 @@ const LOCALE_ITEMS = [
   { id: "en", label: "EN" },
 ] as const;
 
-export function LocaleSwitcher() {
+export function LocaleSwitcher({ tone = "light" }: { tone?: "light" | "sky" }) {
   const { locale } = useI18n();
   const pathname = usePathname();
   const router = useRouter();
@@ -29,6 +29,7 @@ export function LocaleSwitcher() {
       onChange={switchTo}
       ariaLabel={locale === "en" ? "Language" : "切换语言"}
       variant="glass"
+      tone={tone}
       size="sm"
     />
   );

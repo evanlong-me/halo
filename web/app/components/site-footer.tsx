@@ -27,7 +27,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden border-t border-white/[0.06] bg-[#050608]/85 backdrop-blur-xl">
+    <footer className="relative overflow-hidden border-t border-ink/[0.08] bg-white/76 backdrop-blur-2xl">
       <div className="mx-auto max-w-[1160px] px-5 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
@@ -45,12 +45,12 @@ export function SiteFooter({ locale }: { locale: Locale }) {
               <button
                 type="button"
                 onClick={focusWaitlist}
-                className="inline-flex h-10 items-center rounded-xl bg-ink px-4 text-[14px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7]"
+                className="inline-flex h-10 items-center rounded-xl bg-[#111318] px-4 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936]"
               >
                 {dict.nav.joinWaitlist}
               </button>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
+                <span className="h-1.5 w-1.5 rounded-full bg-[#111318]/75" />
                 {isEn ? "First 100 · 50% off" : "前 100 席 · 首次 50% 优惠"}
               </span>
             </div>
@@ -152,7 +152,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         {/* Monumental Edge-to-Edge Watermark Wordmark (footer.design signature) */}
         <div
           aria-hidden="true"
-          className="relative overflow-hidden border-t border-white/[0.06] pt-6 select-none"
+          className="relative overflow-hidden border-t border-ink/[0.07] pt-6 select-none"
         >
           <p className="halo-footer-wordmark text-center font-sans text-[clamp(4.5rem,21vw,15.5rem)] leading-[0.82] font-bold tracking-[-0.065em]">
             HALO
@@ -160,7 +160,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         </div>
 
         {/* Micro-utility Bottom Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] py-6 text-[13px] text-ink-muted">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ink/[0.07] py-6 text-[13px] text-ink-muted">
           <p>© 2026 Halo · halo.evanlong.me</p>
           <button
             type="button"

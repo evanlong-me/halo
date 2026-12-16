@@ -24,6 +24,7 @@ import {
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { HaloScrollArea } from "./scroll";
+import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
 
 type HudView = "home" | "trajectory" | "permissions" | "settings";
@@ -426,64 +427,61 @@ export function HeroCommandStage() {
       data-halo-waypoint="hud"
       className="relative mx-auto w-full scroll-mt-24"
     >
-      {/* Full-Width Minimalist Monochrome macOS Studio Display */}
-      <div className="halo-desktop-studio relative overflow-hidden rounded-[26px] shadow-[0_40px_110px_-24px_rgba(0,0,0,0.85),0_0_0_0.5px_rgba(255,255,255,0.08)]">
-        {/* Subtle breathing monochrome optical studio light behind the frosted HUD */}
-        <div
-          aria-hidden="true"
-          className="halo-studio-aura pointer-events-none absolute top-1/2 left-1/2 h-[620px] w-[620px] -translate-x-1/2 -translate-y-1/2 rounded-full"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-1/2 h-[480px] w-[480px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.045]"
+      {/* Full-Width macOS Pro Display backed by sunlit blue sky & drifting clouds */}
+      <div className="relative overflow-hidden rounded-[26px] shadow-[0_36px_96px_-28px_rgba(15,44,88,0.28),0_0_0_0.5px_rgba(17,24,39,0.08)]">
+        <SkyBackdrop
+          src="/visuals/macos-sky-clouds.webp"
+          objectPosition="bottom"
+          driftVariant="b"
+          parallax={12}
         />
 
-        {/* Translucent macOS Menu Bar */}
-        <div className="relative z-10 flex h-9 items-center justify-between border-b border-white/[0.06] bg-black/38 px-4 font-sans text-[12px] text-white/85 backdrop-blur-xl">
+        {/* Authentic Translucent macOS Light Menu Bar */}
+        <div className="relative z-10 flex h-9 items-center justify-between border-b border-white/40 bg-white/42 px-4 font-sans text-[12px] text-[#111318] backdrop-blur-xl">
           <div className="flex items-center gap-4">
-            <span className="font-semibold text-white">Finder</span>
-            <span className="hidden text-white/65 sm:inline">{isEn ? "File" : "文件"}</span>
-            <span className="hidden text-white/65 sm:inline">{isEn ? "Edit" : "编辑"}</span>
-            <span className="hidden text-white/65 sm:inline">{isEn ? "View" : "显示"}</span>
-            <span className="hidden text-white/65 md:inline">{isEn ? "Window" : "窗口"}</span>
+            <span className="font-semibold">Finder</span>
+            <span className="hidden text-[#111318]/75 sm:inline">{isEn ? "File" : "文件"}</span>
+            <span className="hidden text-[#111318]/75 sm:inline">{isEn ? "Edit" : "编辑"}</span>
+            <span className="hidden text-[#111318]/75 sm:inline">{isEn ? "View" : "显示"}</span>
+            <span className="hidden text-[#111318]/75 md:inline">{isEn ? "Window" : "窗口"}</span>
           </div>
-          <div className="flex items-center gap-3.5 font-mono text-[11.5px] text-white/85">
-            <span className="inline-flex items-center gap-1.5 text-white">
+          <div className="flex items-center gap-3.5 font-mono text-[11.5px] text-[#111318]/85">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#111318]">
               <HaloPointerMark className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">⌃Space</span>
             </span>
-            <span className="h-2.5 w-px bg-white/15" />
-            <span className="text-white/70 tabular-nums">macOS</span>
+            <span className="h-2.5 w-px bg-[#111318]/20" />
+            <span className="text-[#111318]/70 tabular-nums">macOS</span>
           </div>
         </div>
 
-        {/* Desktop Workspace Canvas: flanking translucent macOS windows + centered real Halo hudWindow */}
+        {/* Desktop Workspace Canvas: flanking translucent macOS windows + centered smoked-glass Halo HUD */}
         <div className="relative z-10 px-3 py-8 sm:px-8 sm:py-12 lg:py-16">
-          {/* Left Background macOS Finder Window (everyday desktop organization scenario) */}
+          {/* Left Background macOS Finder Window (light frosted glass over blue sky) */}
           <div
             aria-hidden="true"
-            className="halo-glass-soft pointer-events-none absolute top-14 left-6 hidden w-[264px] rounded-2xl p-4 text-[12px] text-white/60 lg:block"
+            className="halo-glass-light pointer-events-none absolute top-14 left-6 hidden w-[258px] rounded-2xl p-4 text-[12px] text-[#475061] lg:block"
           >
             <div className="mb-3 flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-white/18" />
-              <span className="h-2.5 w-2.5 rounded-full bg-white/18" />
-              <span className="h-2.5 w-2.5 rounded-full bg-white/18" />
-              <span className="ml-2 text-[11px] text-white/45">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#111318]/18" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[#111318]/18" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[#111318]/18" />
+              <span className="ml-2 text-[11px] font-medium text-[#475061]">
                 {isEn ? "Desktop" : "桌面"}
               </span>
             </div>
             <div className="space-y-2 text-[11.5px]">
-              <p className="flex items-center justify-between text-white/82">
+              <p className="flex items-center justify-between font-medium text-[#111318]">
                 <span className="truncate">Screenshots / 2026-12</span>
-                <span className="font-mono text-[10.5px] text-white/45">14</span>
+                <span className="font-mono text-[10.5px] text-[#727c8f]">14</span>
               </p>
-              <p className="truncate text-white/55">
+              <p className="truncate text-[#475061]">
                 {isEn ? "Q4 Launch Plan.pdf" : "产品发布计划.pdf"}
               </p>
-              <p className="truncate text-white/55">
+              <p className="truncate text-[#475061]">
                 {isEn ? "Weekly Notes.md" : "本周会议纪要.md"}
               </p>
-              <p className="mt-2.5 border-t border-white/[0.06] pt-2 text-[11px] text-white/45">
+              <p className="mt-2.5 border-t border-[#111318]/[0.08] pt-2 text-[11px] text-[#727c8f]">
                 {isEn ? "Sorted automatically by Halo" : "已由 Halo 自动分类归档"}
               </p>
             </div>
@@ -492,24 +490,24 @@ export function HeroCommandStage() {
           {/* Right Background macOS System Settings Window */}
           <div
             aria-hidden="true"
-            className="halo-glass-soft pointer-events-none absolute right-6 bottom-20 hidden w-[256px] rounded-2xl p-4 text-[12px] text-white/65 lg:block"
+            className="halo-glass-light pointer-events-none absolute right-6 bottom-20 hidden w-[250px] rounded-2xl p-4 text-[12px] text-[#111318] lg:block"
           >
-            <div className="mb-3 flex items-center justify-between text-[11px] text-white/50">
-              <span>{isEn ? "Privacy & Security" : "隐私与安全性"}</span>
+            <div className="mb-3 flex items-center justify-between text-[11px] text-[#475061]">
+              <span className="font-medium">{isEn ? "Privacy & Security" : "隐私与安全性"}</span>
               <span>{isEn ? "Ready" : "已就绪"}</span>
             </div>
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Accessibility" : "辅助功能"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-white/75" />
+                <span className="h-3.5 w-6 rounded-full bg-[#111318]" />
               </div>
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Screen Recording" : "屏幕录制"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-white/75" />
+                <span className="h-3.5 w-6 rounded-full bg-[#111318]" />
               </div>
               <div className="flex items-center justify-between">
                 <span>{isEn ? "Automation" : "应用自动化"}</span>
-                <span className="h-3.5 w-6 rounded-full bg-white/75" />
+                <span className="h-3.5 w-6 rounded-full bg-[#111318]" />
               </div>
             </div>
           </div>
@@ -518,15 +516,15 @@ export function HeroCommandStage() {
           {showGuideOverlay ? (
             <div className="halo-view-enter pointer-events-none absolute top-28 right-6 z-20 hidden sm:block lg:right-8">
               <div className="relative">
-                <div className="mb-1.5 inline-block rounded-[7px] bg-[#0F0F12]/90 px-2.5 py-1 text-[11.5px] font-medium text-[#F5F5F7] shadow-lg">
+                <div className="mb-1.5 inline-block rounded-[7px] bg-[#111318]/90 px-2.5 py-1 text-[11.5px] font-medium text-white shadow-lg">
                   {isEn ? "Step 1 · Click Switch" : "第 1 步 · 点击此处开关"}
                 </div>
-                <div className="halo-overlay-ring flex h-12 w-44 items-center justify-between rounded-[10px] border-[1.5px] border-white bg-white/[0.08] px-3 backdrop-blur-xs">
-                  <span className="text-[12px] text-white/95">
+                <div className="halo-overlay-ring flex h-12 w-44 items-center justify-between rounded-[10px] border-[1.5px] border-white bg-[#111318]/48 px-3 backdrop-blur-md">
+                  <span className="text-[12px] font-medium text-white">
                     {isEn ? "Screen Recording" : "屏幕录制权限"}
                   </span>
-                  <span className="flex h-5 w-9 items-center justify-end rounded-full bg-white/85 p-0.5">
-                    <span className="h-4 w-4 rounded-full bg-[#09090b]" />
+                  <span className="flex h-5 w-9 items-center justify-end rounded-full bg-white p-0.5">
+                    <span className="h-4 w-4 rounded-full bg-[#111318]" />
                   </span>
                 </div>
               </div>
@@ -1297,8 +1295,9 @@ export function HeroCommandStage() {
               }}
               ariaLabel={isEn ? "Inspect Halo screens" : "切换体验 Halo 界面"}
               variant="glass"
+              tone="light"
               size="sm"
-              className="halo-glass-soft flex-wrap justify-center"
+              className="halo-glass-light flex-wrap justify-center"
             />
           </div>
         </div>

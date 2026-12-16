@@ -38,11 +38,11 @@ export function usePageScroll() {
 const TRACK_Y =
   "pointer-events-none z-40 flex w-2 select-none p-[2px] opacity-0 transition-opacity duration-200 data-[hovering]:pointer-events-auto data-[hovering]:opacity-100 data-[scrolling]:pointer-events-auto data-[scrolling]:opacity-100";
 const THUMB_Y =
-  "w-full rounded-full bg-white/22 transition-colors duration-150 hover:bg-white/45";
+  "w-full rounded-full bg-[#111318]/20 transition-colors duration-150 hover:bg-[#111318]/40";
 const TRACK_X =
   "pointer-events-none z-40 flex h-2 select-none p-[2px] opacity-0 transition-opacity duration-200 data-[hovering]:pointer-events-auto data-[hovering]:opacity-100 data-[scrolling]:pointer-events-auto data-[scrolling]:opacity-100";
 const THUMB_X =
-  "h-full rounded-full bg-white/20 transition-colors duration-150 hover:bg-white/40";
+  "h-full rounded-full bg-[#111318]/18 transition-colors duration-150 hover:bg-[#111318]/35";
 
 const CHAPTERS = [
   { id: "top", zh: "首页", en: "Top" },
@@ -179,13 +179,14 @@ export function PageScroll({ children }: { children: ReactNode }) {
           </ScrollArea.Content>
         </ScrollArea.Viewport>
 
-        {/* Precision Minimalist Horizontal Tick Index (Desktop xl+, flush-right geometric alignment) */}
+        {/* Precision Minimalist Horizontal Tick Index (adapts cleanly between blue sky Hero & daylight sections) */}
         <nav
           aria-label={isEn ? "Section index" : "页面章节导航"}
           className="group/rail fixed top-1/2 right-7 z-40 hidden -translate-y-1/2 flex-col items-end gap-1 xl:flex"
         >
           {CHAPTERS.map((ch, idx) => {
             const active = idx === activeIdx;
+            const onSky = activeIdx === 0 && !scrolled;
             return (
               <button
                 key={ch.id}
@@ -197,8 +198,12 @@ export function PageScroll({ children }: { children: ReactNode }) {
                 <span
                   className={`text-[11.5px] leading-none font-medium tracking-[-0.01em] transition-[opacity,transform,color] duration-200 ${
                     active
-                      ? "translate-x-0 text-ink/90 opacity-100"
-                      : "translate-x-1 text-ink-muted opacity-0 group-hover/rail:translate-x-0 group-hover/rail:opacity-60 group-hover:!text-ink group-hover:!opacity-100"
+                      ? onSky
+                        ? "translate-x-0 text-white opacity-100 drop-shadow-[0_1px_6px_rgba(14,42,82,0.35)]"
+                        : "translate-x-0 text-ink opacity-100"
+                      : onSky
+                        ? "translate-x-1 text-white/75 opacity-0 group-hover/rail:translate-x-0 group-hover/rail:opacity-75 group-hover:!text-white group-hover:!opacity-100"
+                        : "translate-x-1 text-ink-muted opacity-0 group-hover/rail:translate-x-0 group-hover/rail:opacity-65 group-hover:!text-ink group-hover:!opacity-100"
                   }`}
                 >
                   {isEn ? ch.en : ch.zh}
@@ -207,8 +212,12 @@ export function PageScroll({ children }: { children: ReactNode }) {
                   aria-hidden="true"
                   className={`block h-[1.5px] rounded-full transition-[width,background-color,box-shadow] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     active
-                      ? "w-5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.55)]"
-                      : "w-2 bg-white/22 group-hover:w-3.5 group-hover:bg-white/60"
+                      ? onSky
+                        ? "w-5 bg-white shadow-[0_1px_8px_rgba(14,42,82,0.35)]"
+                        : "w-5 bg-[#111318]"
+                      : onSky
+                        ? "w-2 bg-white/45 group-hover:w-3.5 group-hover:bg-white/85"
+                        : "w-2 bg-[#111318]/24 group-hover:w-3.5 group-hover:bg-[#111318]/60"
                   }`}
                 />
               </button>

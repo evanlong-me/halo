@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { EyeIcon, HaloPointerMark, ShieldIcon, TerminalIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
+import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
 
 interface SandboxTarget {
@@ -306,7 +307,7 @@ export function ModesStage() {
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[620px]">
-          <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+          <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
             {dict.modesSection.heading}
           </h2>
           <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
@@ -331,10 +332,10 @@ export function ModesStage() {
       <div className="halo-studio-surface mt-12 grid grid-cols-1 gap-10 rounded-[24px] p-6 sm:p-10 lg:grid-cols-12 lg:gap-0">
         <div
           key={`copy-${mode}`}
-          className="halo-view-enter flex flex-col justify-between lg:col-span-5 lg:border-r lg:border-white/[0.06] lg:pr-10"
+          className="halo-view-enter flex flex-col justify-between lg:col-span-5 lg:border-r lg:border-ink/[0.08] lg:pr-10"
         >
           <div>
-            <div className="flex items-center justify-between border-b border-white/[0.06] pb-4 text-[13.5px] text-ink-muted">
+            <div className="flex items-center justify-between border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
               <span>{isControl ? dict.modesSection.controlTab : dict.modesSection.guideTab}</span>
               <span className="font-mono text-[12px]">
                 {isControl ? "01" : "02"}
@@ -348,7 +349,7 @@ export function ModesStage() {
                   <span
                     aria-hidden="true"
                     className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
-                      isControl ? "bg-ink" : "bg-ink-secondary"
+                      isControl ? "bg-ink" : "bg-ink-muted"
                     }`}
                   />
                   <span>{pt}</span>
@@ -357,9 +358,9 @@ export function ModesStage() {
             </ul>
           </div>
 
-          <div className="mt-6 flex items-center gap-2.5 border-t border-white/[0.06] pt-4 text-[14px] text-ink-muted">
+          <div className="mt-6 flex items-center gap-2.5 border-t border-ink/[0.08] pt-4 text-[14px] text-ink-muted">
             {isControl ? (
-              <ShieldIcon className="h-3.5 w-3.5 text-ink/80" />
+              <ShieldIcon className="h-3.5 w-3.5 text-ink/75" />
             ) : (
               <EyeIcon className="h-3.5 w-3.5 text-ink-secondary" />
             )}
@@ -375,7 +376,7 @@ export function ModesStage() {
 
         {/* Interactive Live Virtual Cursor / Visual Guide Stage */}
         <div className="flex flex-col justify-between lg:col-span-7 lg:pl-10">
-          <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] pb-4 text-[13.5px] text-ink-muted">
+          <div className="flex items-center justify-between gap-3 border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isControl ? (
                 <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
@@ -400,15 +401,20 @@ export function ModesStage() {
           <div
             ref={stageRef}
             onClick={handleStageClick}
-            className="halo-desktop-studio relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_0_0_0.5px_rgba(255,255,255,0.08)] select-none"
+            className="relative mt-5 h-[300px] w-full cursor-crosshair overflow-hidden rounded-2xl shadow-[0_14px_38px_-14px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)] select-none"
           >
-            {/* Subtle monochrome concentric optical guide ring inside sandbox */}
+            <SkyBackdrop
+              src="/visuals/macos-sky-clouds.webp"
+              objectPosition="bottom"
+              driftVariant="a"
+              parallax={10}
+            />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-1/2 h-[320px] w-[320px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.04]"
+              className="pointer-events-none absolute inset-0 bg-[#0d2240]/16"
             />
 
-            {/* Interactive target controls inside the mini macOS surface */}
+            {/* Interactive target controls inside the sunlit macOS sky canvas */}
             {SANDBOX_TARGETS.map((target) => {
               const selected = target.id === activeTarget.id;
               return (
@@ -432,17 +438,17 @@ export function ModesStage() {
                     left: `${target.xPct}%`,
                     top: `${target.yPct}%`,
                   }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-[10px] px-4 py-2 font-mono text-[13px] transition-colors duration-200 ${
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-[10px] px-4 py-2 font-mono text-[13px] backdrop-blur-md transition-colors duration-200 ${
                     !isControl && selected
-                      ? "halo-overlay-ring border-[1.5px] border-white bg-white/[0.1] text-ink"
+                      ? "halo-overlay-ring border-[1.5px] border-white bg-[#111318]/68 text-white"
                       : selected
-                        ? "bg-white/[0.09] text-ink"
-                        : "bg-white/[0.04] text-ink-secondary hover:bg-white/[0.075] hover:text-ink"
+                        ? "bg-[#111318]/65 text-white shadow-lg"
+                        : "bg-[#111318]/44 text-white/90 hover:bg-[#111318]/62 hover:text-white"
                   }`}
                 >
-                  {/* Floating -26px guide step label in Guide Mode (exact App.tsx overlay geometry) */}
+                  {/* Floating guide step label in Guide Mode */}
                   {!isControl && selected ? (
-                    <span className="halo-view-enter pointer-events-none absolute -top-9 left-0 whitespace-nowrap rounded-[7px] bg-[#0F0F12]/92 px-2.5 py-1 text-[11.5px] font-medium text-[#F5F5F7]">
+                    <span className="halo-view-enter pointer-events-none absolute -top-9 left-0 whitespace-nowrap rounded-[7px] bg-[#111318]/92 px-2.5 py-1 text-[11.5px] font-medium text-white shadow-md">
                       {isEn ? target.guideStepEn : target.guideStepZh}
                     </span>
                   ) : null}
@@ -461,7 +467,7 @@ export function ModesStage() {
             ) : null}
           </div>
 
-          <div className="mt-6 flex items-center justify-between border-t border-white/[0.06] pt-4 text-[14px] text-ink-muted">
+          <div className="mt-6 flex items-center justify-between border-t border-ink/[0.08] pt-4 text-[14px] text-ink-muted">
             <span className="inline-flex items-center gap-2 text-ink-secondary">
               <HaloPointerMark className="h-4 w-4 text-ink" />
               <span>

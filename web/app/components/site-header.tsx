@@ -26,73 +26,95 @@ export function SiteHeader() {
     }, 240);
   };
 
+  const onSky = !scrolled;
+
   return (
     <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-5 pt-4 sm:px-8 sm:pt-5">
       <div
-        className={`pointer-events-auto mx-auto flex h-13 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
+        className={`pointer-events-auto mx-auto flex h-13 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
           scrolled
-            ? "max-w-[780px] bg-[#090b10]/80 shadow-[0_20px_54px_rgba(0,0,0,0.62),0_0_0_0.5px_rgba(255,255,255,0.09)] backdrop-blur-2xl"
-            : "bg-[#090b10]/40 shadow-[0_0_0_0.5px_rgba(255,255,255,0.06)] backdrop-blur-xl"
+            ? "max-w-[780px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
+            : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl"
         }`}
       >
         <button
           type="button"
           onClick={scrollToTop}
-          className="inline-flex items-center gap-2 pl-1 text-left text-ink outline-none transition-opacity duration-150 hover:opacity-90"
+          className="inline-flex items-center gap-2 pl-1 text-left outline-none transition-opacity duration-150 hover:opacity-85"
         >
           <span
             data-halo-logo-anchor
             className={`inline-flex items-center justify-center transition-opacity duration-300 ${
-              scrolled ? "opacity-20" : "opacity-100"
+              scrolled ? "opacity-25" : "opacity-100"
             }`}
           >
-            <HaloPointerMark className="h-[20px] w-[20px] text-ink" />
+            <HaloPointerMark
+              className={`h-[20px] w-[20px] ${onSky ? "text-white" : "text-ink"}`}
+            />
           </span>
-          <span className="text-[17px] font-semibold tracking-[-0.03em] text-ink">
+          <span
+            className={`text-[17px] font-semibold tracking-[-0.03em] ${
+              onSky ? "text-white" : "text-ink"
+            }`}
+          >
             Halo
           </span>
         </button>
 
         <nav
           aria-label="Primary"
-          className="hidden items-center gap-7 text-[14px] text-ink-secondary md:flex"
+          className={`hidden items-center gap-7 text-[14px] md:flex ${
+            onSky ? "text-white/85" : "text-ink-secondary"
+          }`}
         >
           <button
             type="button"
             onClick={() => scrollToElement("hud-stage")}
-            className="transition-colors duration-150 hover:text-ink"
+            className={`transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
           >
             {isEn ? "Preview" : "浮窗预览"}
           </button>
           <button
             type="button"
             onClick={() => scrollToElement("modes")}
-            className="transition-colors duration-150 hover:text-ink"
+            className={`transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
           >
             {dict.nav.modes}
           </button>
           <button
             type="button"
             onClick={() => scrollToElement("architecture")}
-            className="transition-colors duration-150 hover:text-ink"
+            className={`transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
           >
             {dict.nav.architecture}
           </button>
           <button
             type="button"
             onClick={() => scrollToElement("models")}
-            className="transition-colors duration-150 hover:text-ink"
+            className={`transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
           >
             {dict.nav.models}
           </button>
         </nav>
 
         <div className="flex items-center gap-2">
-          <LocaleSwitcher />
+          <LocaleSwitcher tone={onSky ? "sky" : "light"} />
           <button
             type="button"
             onClick={focusWaitlist}
-            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-ink px-4 text-[13.5px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7]"
+            className={`inline-flex h-8.5 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-colors duration-150 ${
+              onSky
+                ? "bg-white text-[#111318] hover:bg-white/90"
+                : "bg-[#111318] text-white hover:bg-[#232833]"
+            }`}
           >
             {member ? (
               <span className="font-mono tabular-nums">

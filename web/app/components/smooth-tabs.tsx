@@ -17,6 +17,7 @@ export function SmoothTabs<T extends string>({
   onChange,
   ariaLabel,
   variant = "pill",
+  tone = "light",
   size = "md",
   className = "",
 }: {
@@ -25,6 +26,7 @@ export function SmoothTabs<T extends string>({
   onChange: (next: T) => void;
   ariaLabel: string;
   variant?: "pill" | "glass" | "underline";
+  tone?: "light" | "sky";
   size?: "sm" | "md";
   className?: string;
 }) {
@@ -69,33 +71,38 @@ export function SmoothTabs<T extends string>({
   const isPill = variant === "pill";
   const isGlass = variant === "glass";
   const isUnderline = variant === "underline";
+  const isSky = tone === "sky";
 
   const padCls =
     size === "sm"
       ? "px-2.5 py-1 text-[13px]"
       : "px-4 py-2 text-[14px]";
 
+  const trackCls = isUnderline
+    ? "gap-1 border-b border-ink/[0.1] pb-1"
+    : isSky
+      ? "rounded-xl bg-white/18 p-1 backdrop-blur-md"
+      : "rounded-xl bg-[#111318]/[0.055] p-1 backdrop-blur-md";
+
+  const indicatorCls = isUnderline
+    ? "bottom-0 left-0 h-[2px] rounded-full bg-ink"
+    : isGlass
+      ? isSky
+        ? "top-1 bottom-1 left-0 rounded-lg bg-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]"
+        : "top-1 bottom-1 left-0 rounded-lg bg-white shadow-[0_2px_10px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.06)]"
+      : "top-1 bottom-1 left-0 rounded-lg bg-[#111318] shadow-[0_4px_14px_rgba(17,19,24,0.2)]";
+
   return (
     <div
       ref={containerRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`relative inline-flex max-w-full items-center ${
-        isUnderline
-          ? "gap-1 border-b border-white/[0.08] pb-1"
-          : "rounded-xl bg-white/[0.055] p-1 backdrop-blur-md"
-      } ${className}`}
+      className={`relative inline-flex max-w-full items-center ${trackCls} ${className}`}
     >
       {/* Spring-gliding measured active indicator */}
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute transition-[transform,width,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          isUnderline
-            ? "bottom-0 left-0 h-[2px] rounded-full bg-ink shadow-[0_0_12px_rgba(255,255,255,0.65)]"
-            : isGlass
-              ? "top-1 bottom-1 left-0 rounded-lg bg-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
-              : "top-1 bottom-1 left-0 rounded-lg bg-ink shadow-[0_2px_12px_rgba(255,255,255,0.18)]"
-        }`}
+        className={`pointer-events-none absolute transition-[transform,width,opacity] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] ${indicatorCls}`}
         style={{
           transform: `translate3d(${indicator.left}px, 0, 0)`,
           width: `${indicator.width}px`,
@@ -105,6 +112,15 @@ export function SmoothTabs<T extends string>({
 
       {items.map((item) => {
         const active = item.id === value;
+        const textCls = active
+          ? isPill
+            ? "text-white"
+            : isSky
+              ? "text-white"
+              : "text-ink"
+          : isSky
+            ? "text-white/78 hover:text-white"
+            : "text-ink-secondary hover:text-ink";
         return (
           <button
             key={item.id}
@@ -116,13 +132,7 @@ export function SmoothTabs<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`relative z-10 whitespace-nowrap rounded-lg font-medium transition-colors duration-200 ${padCls} ${
-              active
-                ? isPill
-                  ? "text-[#09090b]"
-                  : "text-ink"
-                : "text-ink-secondary hover:text-ink"
-            }`}
+            className={`relative z-10 whitespace-nowrap rounded-lg font-medium transition-colors duration-200 ${padCls} ${textCls}`}
           >
             {item.label}
           </button>

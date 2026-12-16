@@ -125,13 +125,13 @@ function WaitlistOtpForm({
               value={digit}
               onChange={(e) => handleDigitChange(idx, e.target.value)}
               onKeyDown={(e) => handleKeyDown(idx, e.key)}
-              className="h-13 w-full rounded-xl border border-white/[0.09] bg-white/[0.04] text-center font-mono text-[22px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-white/45 focus:bg-white/[0.08]"
+              className="h-13 w-full rounded-xl border border-ink/[0.12] bg-[#111318]/[0.03] text-center font-mono text-[22px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-ink/45 focus:bg-white"
             />
           ))}
         </div>
 
         {error ? (
-          <p role="alert" className="mt-3 text-[14px] text-[#ff7d7d]">
+          <p role="alert" className="mt-3 text-[14px] text-[#dc2626]">
             {error}
           </p>
         ) : null}
@@ -139,13 +139,13 @@ function WaitlistOtpForm({
         <button
           type="submit"
           disabled={submitting || code.length !== 6}
-          className="mt-5 h-11 w-full rounded-xl bg-ink text-[15px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:cursor-not-allowed disabled:opacity-50"
+          className="mt-5 h-11 w-full rounded-xl bg-[#111318] text-[15px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] disabled:cursor-not-allowed disabled:opacity-45"
         >
           {submitting ? dict.waitlist.verifyingButton : dict.waitlist.verifyButton}
         </button>
       </form>
 
-      <div className="mt-4 flex items-center justify-between border-t border-white/[0.08] pt-4 text-[14px]">
+      <div className="mt-4 flex items-center justify-between border-t border-ink/[0.08] pt-4 text-[14px]">
         <button
           type="button"
           onClick={onClose}
@@ -182,8 +182,8 @@ export function WaitlistVerifyDialog() {
   return (
     <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/72 backdrop-blur-md transition-opacity duration-200" />
-        <Dialog.Popup className="halo-macos-window fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-6 text-ink outline-none">
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-[#0d192b]/35 backdrop-blur-md transition-opacity duration-200" />
+        <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white/92 p-6 text-ink shadow-[0_32px_90px_-20px_rgba(15,35,68,0.28),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl outline-none">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <HaloPointerMark className="h-5 w-5 text-ink" />
@@ -193,7 +193,7 @@ export function WaitlistVerifyDialog() {
             </div>
             <Dialog.Close
               aria-label={dict.waitlist.closeLabel}
-              className="rounded-lg px-2 py-1 text-[14px] text-ink-muted transition-colors duration-150 hover:bg-white/[0.08] hover:text-ink"
+              className="rounded-lg px-2 py-1 text-[14px] text-ink-muted transition-colors duration-150 hover:bg-[#111318]/[0.06] hover:text-ink"
             >
               Esc
             </Dialog.Close>

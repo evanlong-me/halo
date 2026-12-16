@@ -1,9 +1,10 @@
 import { getDictionary } from "@/lib/dictionaries";
 import type { Locale } from "@/lib/i18n";
+import { SkyBackdrop } from "./sky-backdrop";
 
 /**
- * Minimalist Everyday Experience showcase floating seamlessly over the unified monochrome Halo backdrop.
- * Left editorial column and right 2x2 smoked-glass grid are balanced and vertically centered.
+ * Full-bleed Sunlit Wildflower Meadow & Pale Sky showcase:
+ * Seamless frosted milk-glass cards float gracefully over softly swaying daisies & sky.
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
@@ -44,58 +45,68 @@ export function BentoSection({ locale }: { locale: Locale }) {
     <section
       id="architecture"
       data-halo-waypoint="architecture"
-      className="relative w-full scroll-mt-24 overflow-hidden border-y border-white/[0.05]"
+      className="relative w-full scroll-mt-24 overflow-hidden"
     >
-      {/* Subtle monochrome local studio aura behind the frosted cards */}
+      <SkyBackdrop
+        src="/visuals/meadow-horizon-closing.webp"
+        objectPosition="bottom"
+        driftVariant="a"
+        parallax={16}
+      />
+      {/* Airy porcelain mist feathering top & bottom edges seamlessly into surrounding daylight sections */}
       <div
         aria-hidden="true"
-        className="halo-studio-aura pointer-events-none absolute top-1/2 right-[8%] h-[540px] w-[540px] -translate-y-1/2 rounded-full"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            "linear-gradient(180deg, #f7f9fc 0%, rgba(247,249,252,0.45) 18%, rgba(247,249,252,0.12) 55%, rgba(247,249,252,0.5) 86%, #f7f9fc 100%)",
+        }}
       />
 
       <div className="relative z-10 mx-auto max-w-[1160px] px-5 py-24 sm:px-8 sm:py-32">
         <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-12">
           {/* Left Editorial Column */}
           <div className="lg:col-span-5">
-            <h2 className="halo-display-gradient text-balance text-[clamp(1.9rem,3.15vw,2.55rem)] leading-[1.12] font-bold tracking-[-0.04em]">
+            <h2 className="halo-display-ink text-balance text-[clamp(1.9rem,3.15vw,2.55rem)] leading-[1.12] font-bold tracking-[-0.04em]">
               {dict.bentoSection.heading}
             </h2>
-            <p className="mt-5 max-w-[40ch] text-[16px] leading-[1.7] text-ink/82">
+            <p className="mt-5 max-w-[40ch] text-[16px] leading-[1.7] text-ink/85">
               {dict.bentoSection.body}
             </p>
 
-            {/* Quiet borderless shortcut hints */}
+            {/* Quiet borderless frosted milk-glass shortcut hints */}
             <div className="mt-8 flex flex-wrap items-center gap-3 text-[13.5px]">
-              <div className="halo-glass-soft inline-flex items-center gap-2.5 rounded-full px-4 py-2">
-                <span className="font-mono text-ink">⌃ Space</span>
-                <span className="h-3 w-px bg-white/[0.12]" aria-hidden="true" />
+              <div className="halo-glass-light inline-flex items-center gap-2.5 rounded-full px-4 py-2">
+                <span className="font-mono font-medium text-ink">⌃ Space</span>
+                <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
                   {isEn ? "Summon anytime" : "随时呼出"}
                 </span>
               </div>
 
-              <div className="halo-glass-soft inline-flex items-center gap-2.5 rounded-full px-4 py-2">
-                <span className="font-mono text-ink">Esc</span>
-                <span className="h-3 w-px bg-white/[0.12]" aria-hidden="true" />
+              <div className="halo-glass-light inline-flex items-center gap-2.5 rounded-full px-4 py-2">
+                <span className="font-mono font-medium text-ink">Esc</span>
+                <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
                   {isEn ? "Stop immediately" : "立刻停手"}
                 </span>
               </div>
             </div>
 
-            {/* Unified calm pearl-silver 5-segment readiness indicator */}
-            <div className="mt-9 max-w-[360px] border-t border-white/[0.08] pt-6 text-[13.5px]">
+            {/* Clean 5-segment readiness indicator */}
+            <div className="mt-9 max-w-[360px] border-t border-ink/[0.12] pt-6 text-[13.5px]">
               <div className="flex items-center justify-between tabular-nums">
-                <span className="text-ink/88">
+                <span className="font-medium text-ink">
                   {isEn ? "macOS Readiness Check" : "macOS 基础授权状态"}
                 </span>
-                <span className="font-mono text-ink">5 / 5</span>
+                <span className="font-mono font-medium text-ink">5 / 5</span>
               </div>
               <div className="mt-2.5 flex items-center gap-1.5" aria-hidden="true">
                 {[0, 1, 2, 3, 4].map((i) => (
-                  <span key={i} className="h-[2.5px] flex-1 rounded-full bg-white/75" />
+                  <span key={i} className="h-[2.5px] flex-1 rounded-full bg-[#111318]/80" />
                 ))}
               </div>
-              <p className="mt-3 text-[13px] text-ink-secondary/75">
+              <p className="mt-3 text-[13px] text-ink-secondary">
                 {isEn
                   ? "Accessibility · Screen · Automation · Files · Hotkeys"
                   : "辅助功能 · 屏幕查看 · 应用协同 · 文件目录 · 快捷键"}
@@ -103,12 +114,12 @@ export function BentoSection({ locale }: { locale: Locale }) {
             </div>
           </div>
 
-          {/* Right Column: 4 Seamless Smoked-Glass Cards */}
+          {/* Right Column: 4 Seamless Frosted Milk-Glass Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
             {cards.map((card) => (
               <article
                 key={card.num}
-                className="halo-glass-soft flex flex-col justify-between rounded-[22px] p-6 sm:p-7"
+                className="halo-glass-light flex flex-col justify-between rounded-[22px] p-6 sm:p-7"
               >
                 <div className="flex items-center justify-between text-[12.5px] text-ink-muted">
                   <span className="font-mono tabular-nums">{card.num}</span>
@@ -116,9 +127,9 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 </div>
                 <div className="mt-5">
                   <h3 className="text-[16px] font-semibold text-ink">{card.title}</h3>
-                  <p className="mt-2.5 text-[15px] leading-[1.68] text-ink/78">{card.desc}</p>
+                  <p className="mt-2.5 text-[15px] leading-[1.68] text-ink-secondary">{card.desc}</p>
                 </div>
-                <p className="mt-6 border-t border-white/[0.06] pt-3.5 text-[12.5px] text-ink-muted">
+                <p className="mt-6 border-t border-ink/[0.08] pt-3.5 text-[12.5px] text-ink-muted">
                   {card.foot}
                 </p>
               </article>

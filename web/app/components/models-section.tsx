@@ -70,7 +70,7 @@ export function ModelsSection() {
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[700px]">
-          <h2 className="halo-display-gradient text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
+          <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
             {dict.modelsSection.heading}
           </h2>
           <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
@@ -109,12 +109,12 @@ export function ModelsSection() {
           ref={listRef}
           role="listbox"
           aria-label={dict.modelsSection.heading}
-          className="relative border-b border-white/[0.06] p-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:p-4"
+          className="relative border-b border-ink/[0.08] p-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:p-4"
         >
           {/* GPU-accelerated vertical sliding pill */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute right-3 left-3 rounded-xl bg-white/[0.08] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-4 lg:left-4"
+            className="pointer-events-none absolute right-3 left-3 rounded-xl bg-[#111318]/[0.055] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-4 lg:left-4"
             style={{
               transform: `translate3d(0, ${rowHighlight.top}px, 0)`,
               height: `${rowHighlight.height}px`,
@@ -144,7 +144,7 @@ export function ModelsSection() {
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200 ${
-                        isSelected ? "bg-ink shadow-[0_0_8px_rgba(255,255,255,0.75)]" : "bg-white/20"
+                        isSelected ? "bg-[#111318]" : "bg-[#111318]/20"
                       }`}
                     />
                     <span className="truncate">{provider.name}</span>
@@ -165,20 +165,20 @@ export function ModelsSection() {
         >
           <div>
             {/* Animated Mac -> Direct Connection -> Provider Diagram */}
-            <div className="rounded-2xl bg-white/[0.025] p-5">
+            <div className="rounded-2xl bg-[#111318]/[0.035] p-5">
               <div className="flex items-center justify-between gap-3 font-mono text-[12.5px]">
                 <span className="inline-flex items-center gap-2 text-ink">
                   <HaloPointerMark className="h-4 w-4 text-ink" />
                   <span>{isEn ? "Your Mac" : "你的 Mac"}</span>
                 </span>
 
-                {/* Animated luminous signal stream */}
-                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-white/[0.1]">
-                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-white to-transparent" />
+                {/* Animated signal stream */}
+                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-[#111318]/12">
+                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-[#111318]/75 to-transparent" />
                 </div>
 
                 <span className="inline-flex items-center gap-1.5 text-ink">
-                  <span className="h-1.5 w-1.5 rounded-full bg-white/85" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#111318]" />
                   <span>{selected.shortName}</span>
                 </span>
               </div>
@@ -198,7 +198,7 @@ export function ModelsSection() {
               </span>
             </div>
 
-            <dl className="mt-5 divide-y divide-white/[0.06] border-t border-white/[0.06] text-[14px]">
+            <dl className="mt-5 divide-y divide-ink/[0.07] border-t border-ink/[0.07] text-[14px]">
               <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.protocolLabel}</dt>
                 <dd className="font-mono text-ink">{selected.protocol}</dd>
@@ -216,7 +216,7 @@ export function ModelsSection() {
             </dl>
           </div>
 
-          <p className="mt-8 border-t border-white/[0.06] pt-5 text-[14px] leading-relaxed text-ink-muted">
+          <p className="mt-8 border-t border-ink/[0.07] pt-5 text-[14px] leading-relaxed text-ink-muted">
             {dict.modelsSection.privacyNote}
           </p>
         </div>

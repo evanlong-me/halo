@@ -5,7 +5,13 @@ import { useWaitlist } from "./waitlist-context";
 
 const EARLY_BIRD_CAP = 100;
 
-export function HeroCountLine({ align = "center" }: { align?: "left" | "center" }) {
+export function HeroCountLine({
+  align = "center",
+  tone = "light",
+}: {
+  align?: "left" | "center";
+  tone?: "light" | "sky";
+}) {
   const { dict } = useI18n();
   const { totalCount } = useWaitlist();
 
@@ -13,6 +19,7 @@ export function HeroCountLine({ align = "center" }: { align?: "left" | "center" 
   const remaining = Math.max(0, EARLY_BIRD_CAP - filled);
   const pct = Math.min(100, Math.round((filled / EARLY_BIRD_CAP) * 100));
   const isFull = totalCount >= EARLY_BIRD_CAP;
+  const isSky = tone === "sky";
 
   return (
     <div
@@ -21,38 +28,62 @@ export function HeroCountLine({ align = "center" }: { align?: "left" | "center" 
       }`}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[14px]">
-        <span className="inline-flex items-center gap-2 font-medium text-ink">
+        <span
+          className={`inline-flex items-center gap-2 font-medium ${
+            isSky ? "text-white" : "text-ink"
+          }`}
+        >
           <span
             aria-hidden="true"
             className={`h-1.5 w-1.5 rounded-full ${
-              isFull ? "bg-ink-muted" : "bg-ink halo-dot-pulse"
+              isFull
+                ? isSky
+                  ? "bg-white/50"
+                  : "bg-ink-muted"
+                : isSky
+                  ? "bg-white halo-dot-pulse"
+                  : "bg-ink halo-dot-pulse"
             }`}
           />
           {dict.hero.earlyBirdTitle}
         </span>
-        <span className="font-mono text-[13px] text-ink-secondary tabular-nums">
+        <span
+          className={`font-mono text-[13px] tabular-nums ${
+            isSky ? "text-white/85" : "text-ink-secondary"
+          }`}
+        >
           {filled} / {EARLY_BIRD_CAP}
         </span>
       </div>
 
-      {/* Pure monochrome luminous hairline progress bar */}
+      {/* Luminous hairline progress bar */}
       <div
         role="progressbar"
         aria-valuenow={filled}
         aria-valuemin={0}
         aria-valuemax={EARLY_BIRD_CAP}
         aria-label={dict.hero.earlyBirdTitle}
-        className="relative mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.12]"
+        className={`relative mt-2.5 h-[3px] w-full overflow-hidden rounded-full ${
+          isSky ? "bg-white/28" : "bg-[#111318]/12"
+        }`}
       >
         <div
-          className="halo-progress-sheen relative h-full overflow-hidden rounded-full bg-gradient-to-r from-white/80 via-white to-white shadow-[0_0_12px_rgba(255,255,255,0.5)] transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          className={`halo-progress-sheen relative h-full overflow-hidden rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            isSky
+              ? "bg-white shadow-[0_0_12px_rgba(255,255,255,0.65)]"
+              : "bg-[#111318]"
+          }`}
           style={{
             width: filled > 0 ? `${Math.max(4, pct)}%` : "3%",
           }}
         />
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[13px] text-ink-secondary/80 tabular-nums">
+      <div
+        className={`mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[13px] tabular-nums ${
+          isSky ? "text-white/82" : "text-ink-secondary"
+        }`}
+      >
         <span>
           {isFull
             ? dict.hero.earlyBirdFull(totalCount)
