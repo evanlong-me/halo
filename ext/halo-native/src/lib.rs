@@ -357,4 +357,10 @@ mod tests {
         assert!(cleaned.contains("PR 已 review"));
         assert!(!cleaned.contains("echo hi"));
     }
+
+    #[test]
+    fn parses_content_range_total_for_chunked_acceleration() {
+        let headers = "HTTP/1.1 302 Found\r\nContent-Length: 374\r\n\r\nHTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-0/2393308931\r\n";
+        assert_eq!(voice::parse_content_range_total(headers), Some(2_393_308_931));
+    }
 }

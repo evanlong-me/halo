@@ -10,6 +10,8 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
     downloadedBytes: 0,
     totalBytes: 1_880_546_725,
     progress: 0,
+    speedBytesPerSec: 0,
+    sourceLabel: "",
     currentFile: "",
     error: null,
   },
@@ -20,6 +22,8 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
     downloadedBytes: 0,
     totalBytes: 3_080_141_659,
     progress: 0,
+    speedBytesPerSec: 0,
+    sourceLabel: "",
     currentFile: "",
     error: null,
   },
@@ -213,4 +217,12 @@ export function formatBytes(bytes: number): string {
   if (gb >= 1) return `${gb.toFixed(2)} GB`;
   const mb = bytes / (1024 * 1024);
   return `${mb.toFixed(1)} MB`;
+}
+
+export function formatSpeed(bytesPerSec: number): string {
+  if (bytesPerSec <= 0) return "";
+  const mb = bytesPerSec / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
+  const kb = bytesPerSec / 1024;
+  return `${Math.max(1, Math.round(kb))} KB/s`;
 }

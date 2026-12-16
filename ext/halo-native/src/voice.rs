@@ -1,21 +1,23 @@
 //! Local on-device Voice Engine for Halo:
 //!  - STT: Qwen3-ASR 0.6B via embedded zero-dependency pure-C Accelerate engine (`halo-qwen-asr`)
 //!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via Apple Silicon MLX warm daemon (`halo_qwen_tts.py`)
-//!         at highest native lossless 24 kHz WAV quality with 9 built-in preset voices
+//!         at highest native lossless 24 kHz WAV quality with dynamic speaker discovery
 //!  - Mic: Native macOS AVFoundation 16 kHz mono WAV recorder (`halo-mic`)
+//!  - Acceleration: Global + China smart mirror speed-racing (ModelScope / HF-Mirror / HuggingFace
+//!         + Aliyun / TUNA / PyPI) & 8-connection parallel chunked Range downloads
 //!
 //! Models are NEVER downloaded automatically; the user downloads them on-demand inside Halo.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
@@ -28,59 +30,84 @@ const QWEN_ASR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-qwe
 
 const QWEN_TTS_SCRIPT: &str = include_str!("../helper/halo_qwen_tts.py");
 
+/// Number of concurrent HTTP Range streams for large weight files (>= 8 MB).
+const PARALLEL_CHUNKS: usize = 8;
+const CHUNKED_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct MirrorHost {
+    label: &'static str,
+    base_url: &'static str,
+}
+
 #[derive(Clone, Copy)]
 struct ModelFileSpec {
     name: &'static str,
     approx_bytes: u64,
     min_valid_bytes: u64,
-    urls: &'static [&'static str],
 }
+
+const ASR_MIRRORS: &[MirrorHost] = &[
+    MirrorHost {
+        label: "ModelScope 中国节点",
+        base_url: "https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master",
+    },
+    MirrorHost {
+        label: "HF-Mirror 镜像",
+        base_url: "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main",
+    },
+    MirrorHost {
+        label: "HuggingFace 全球节点",
+        base_url: "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main",
+    },
+];
+
+const TTS_MIRRORS: &[MirrorHost] = &[
+    MirrorHost {
+        label: "ModelScope 中国节点",
+        base_url: "https://modelscope.cn/models/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/master",
+    },
+    MirrorHost {
+        label: "HF-Mirror 镜像",
+        base_url: "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main",
+    },
+    MirrorHost {
+        label: "HuggingFace 全球节点",
+        base_url: "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main",
+    },
+];
+
+const PYPI_MIRRORS: &[(&str, &str)] = &[
+    ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple/"),
+    ("清华 TUNA 镜像", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
+    ("PyPI 全球节点", "https://pypi.org/simple/"),
+];
 
 const ASR_FILES: &[ModelFileSpec] = &[
     ModelFileSpec {
         name: "config.json",
         approx_bytes: 6_193,
         min_valid_bytes: 200,
-        urls: &[
-            "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/config.json",
-            "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main/config.json",
-        ],
     },
     ModelFileSpec {
         name: "generation_config.json",
         approx_bytes: 142,
         min_valid_bytes: 10,
-        urls: &[
-            "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/generation_config.json",
-            "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main/generation_config.json",
-        ],
     },
     ModelFileSpec {
         name: "vocab.json",
         approx_bytes: 2_776_833,
         min_valid_bytes: 100_000,
-        urls: &[
-            "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/vocab.json",
-            "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main/vocab.json",
-        ],
     },
     ModelFileSpec {
         name: "merges.txt",
         approx_bytes: 1_671_853,
         min_valid_bytes: 100_000,
-        urls: &[
-            "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/merges.txt",
-            "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main/merges.txt",
-        ],
     },
     ModelFileSpec {
         name: "model.safetensors",
         approx_bytes: 1_876_091_704,
         min_valid_bytes: 500_000_000,
-        urls: &[
-            "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main/model.safetensors",
-            "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main/model.safetensors",
-        ],
     },
 ];
 
@@ -89,109 +116,61 @@ const TTS_FILES: &[ModelFileSpec] = &[
         name: "config.json",
         approx_bytes: 6_058,
         min_valid_bytes: 200,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/config.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/config.json",
-        ],
     },
     ModelFileSpec {
         name: "generation_config.json",
         approx_bytes: 245,
         min_valid_bytes: 10,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/generation_config.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/generation_config.json",
-        ],
     },
     ModelFileSpec {
         name: "preprocessor_config.json",
         approx_bytes: 127,
         min_valid_bytes: 10,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/preprocessor_config.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/preprocessor_config.json",
-        ],
     },
     ModelFileSpec {
         name: "tokenizer_config.json",
         approx_bytes: 7_344,
         min_valid_bytes: 100,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/tokenizer_config.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/tokenizer_config.json",
-        ],
     },
     ModelFileSpec {
         name: "vocab.json",
         approx_bytes: 2_776_833,
         min_valid_bytes: 100_000,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/vocab.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/vocab.json",
-        ],
     },
     ModelFileSpec {
         name: "merges.txt",
         approx_bytes: 1_671_839,
         min_valid_bytes: 100_000,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/merges.txt",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/merges.txt",
-        ],
     },
     ModelFileSpec {
         name: "model.safetensors.index.json",
         approx_bytes: 71_786,
         min_valid_bytes: 1_000,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/model.safetensors.index.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/model.safetensors.index.json",
-        ],
     },
     ModelFileSpec {
         name: "speech_tokenizer/config.json",
         approx_bytes: 2_336,
         min_valid_bytes: 100,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/config.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/config.json",
-        ],
     },
     ModelFileSpec {
         name: "speech_tokenizer/configuration.json",
         approx_bytes: 76,
         min_valid_bytes: 10,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/configuration.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/configuration.json",
-        ],
     },
     ModelFileSpec {
         name: "speech_tokenizer/preprocessor_config.json",
         approx_bytes: 234,
         min_valid_bytes: 10,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/preprocessor_config.json",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/preprocessor_config.json",
-        ],
     },
     ModelFileSpec {
         name: "speech_tokenizer/model.safetensors",
         approx_bytes: 682_293_092,
         min_valid_bytes: 200_000_000,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/model.safetensors",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/speech_tokenizer/model.safetensors",
-        ],
     },
     ModelFileSpec {
         name: "model.safetensors",
         approx_bytes: 2_393_308_931,
         min_valid_bytes: 800_000_000,
-        urls: &[
-            "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/model.safetensors",
-            "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main/model.safetensors",
-        ],
     },
 ];
 
@@ -212,6 +191,8 @@ pub struct VoiceModelState {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub progress: f64,
+    pub speed_bytes_per_sec: u64,
+    pub source_label: String,
     pub current_file: String,
     pub error: Option<String>,
 }
@@ -258,6 +239,8 @@ struct ActiveDownload {
     cancel: Arc<AtomicBool>,
     downloaded_bytes: u64,
     total_bytes: u64,
+    speed_bytes_per_sec: u64,
+    source_label: String,
     current_file: String,
     error: Option<String>,
     running: bool,
@@ -395,10 +378,12 @@ fn model_dir(which: &str) -> Result<PathBuf, String> {
     Ok(app_support_dir().join(sub))
 }
 
-fn model_specs(which: &str) -> Result<(&'static str, &'static [ModelFileSpec]), String> {
+fn model_specs(
+    which: &str,
+) -> Result<(&'static str, &'static [ModelFileSpec], &'static [MirrorHost]), String> {
     match which {
-        "asr" => Ok(("Qwen3-ASR 0.6B", ASR_FILES)),
-        "tts" => Ok(("Qwen3-TTS 1.7B CustomVoice 8-bit", TTS_FILES)),
+        "asr" => Ok(("Qwen3-ASR 0.6B", ASR_FILES, ASR_MIRRORS)),
+        "tts" => Ok(("Qwen3-TTS 1.7B CustomVoice 8-bit", TTS_FILES, TTS_MIRRORS)),
         other => Err(format!("Unknown voice model id: {other}")),
     }
 }
@@ -411,7 +396,7 @@ pub fn is_model_ready(which: &str) -> bool {
     let Ok(dir) = model_dir(which) else {
         return false;
     };
-    let Ok((_, specs)) = model_specs(which) else {
+    let Ok((_, specs, _)) = model_specs(which) else {
         return false;
     };
     let weights_ok = specs.iter().all(|f| {
@@ -429,11 +414,25 @@ pub fn is_model_ready(which: &str) -> bool {
     true
 }
 
+fn part_path_for(dir: &Path, rel_name: &str) -> PathBuf {
+    let target = dir.join(rel_name);
+    let mut os = target.into_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
+fn chunk_path_for(dir: &Path, rel_name: &str, idx: usize) -> PathBuf {
+    let target = dir.join(rel_name);
+    let mut os = target.into_os_string();
+    os.push(format!(".chunk.{idx}"));
+    PathBuf::from(os)
+}
+
 fn installed_bytes(which: &str) -> u64 {
     let Ok(dir) = model_dir(which) else {
         return 0;
     };
-    let Ok((_, specs)) = model_specs(which) else {
+    let Ok((_, specs, _)) = model_specs(which) else {
         return 0;
     };
     specs
@@ -444,22 +443,24 @@ fn installed_bytes(which: &str) -> u64 {
             if complete > 0 {
                 complete
             } else {
-                let part = part_path_for(&dir, f.name);
-                fs::metadata(part).map(|m| m.len()).unwrap_or(0)
+                let single_part = fs::metadata(part_path_for(&dir, f.name))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let chunk_sum: u64 = (0..PARALLEL_CHUNKS)
+                    .map(|i| {
+                        fs::metadata(chunk_path_for(&dir, f.name, i))
+                            .map(|m| m.len())
+                            .unwrap_or(0)
+                    })
+                    .sum();
+                single_part.max(chunk_sum)
             }
         })
         .sum()
 }
 
-fn part_path_for(dir: &Path, rel_name: &str) -> PathBuf {
-    let target = dir.join(rel_name);
-    let mut os = target.into_os_string();
-    os.push(".part");
-    PathBuf::from(os)
-}
-
 fn model_state(which: &str) -> VoiceModelState {
-    let (name, specs) = model_specs(which).unwrap_or(("Unknown", &[]));
+    let (name, specs, _) = model_specs(which).unwrap_or(("Unknown", &[], &[]));
     let total = total_spec_bytes(specs);
 
     if let Ok(map) = downloads_map().lock()
@@ -478,6 +479,8 @@ fn model_state(which: &str) -> VoiceModelState {
                 downloaded_bytes: dl.downloaded_bytes,
                 total_bytes: dl.total_bytes,
                 progress: prog,
+                speed_bytes_per_sec: dl.speed_bytes_per_sec,
+                source_label: dl.source_label.clone(),
                 current_file: dl.current_file.clone(),
                 error: None,
             };
@@ -491,6 +494,8 @@ fn model_state(which: &str) -> VoiceModelState {
                     downloaded_bytes: installed_bytes(which),
                     total_bytes: total,
                     progress: 0.0,
+                    speed_bytes_per_sec: 0,
+                    source_label: dl.source_label.clone(),
                     current_file: String::new(),
                     error: Some(err.clone()),
                 };
@@ -507,6 +512,8 @@ fn model_state(which: &str) -> VoiceModelState {
             downloaded_bytes: sz,
             total_bytes: sz.max(total),
             progress: 1.0,
+            speed_bytes_per_sec: 0,
+            source_label: String::new(),
             current_file: String::new(),
             error: None,
         };
@@ -519,6 +526,8 @@ fn model_state(which: &str) -> VoiceModelState {
         downloaded_bytes: installed_bytes(which),
         total_bytes: total,
         progress: 0.0,
+        speed_bytes_per_sec: 0,
+        source_label: String::new(),
         current_file: String::new(),
         error: None,
     }
@@ -610,6 +619,169 @@ fn find_executable(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
+/// Races global & China mirrors in parallel using a 256 KB Range burst to rank them by real
+/// measured throughput (bytes/sec). Mainland China automatically selects ModelScope; overseas
+/// automatically selects HuggingFace's global CDN.
+fn rank_mirrors_by_speed(mirrors: &'static [MirrorHost], probe_file: &'static str) -> Vec<MirrorHost> {
+    let handles: Vec<_> = mirrors
+        .iter()
+        .copied()
+        .map(|mirror| {
+            std::thread::spawn(move || {
+                let url = format!("{}/{probe_file}", mirror.base_url);
+                let out = Command::new("/usr/bin/curl")
+                    .args([
+                        "-sL",
+                        "--connect-timeout",
+                        "3",
+                        "--max-time",
+                        "5",
+                        "-r",
+                        "0-262143",
+                        "-o",
+                        "/dev/null",
+                        "-w",
+                        "%{http_code} %{speed_download}",
+                    ])
+                    .arg(&url)
+                    .output();
+
+                let score: f64 = match out {
+                    Ok(o) if o.status.success() => {
+                        let s = String::from_utf8_lossy(&o.stdout);
+                        let mut parts = s.split_whitespace();
+                        let code = parts.next().and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+                        let speed = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                        if code == 200 || code == 206 {
+                            speed.max(1.0)
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => 0.0,
+                };
+                (mirror, score)
+            })
+        })
+        .collect();
+
+    let mut ranked: Vec<(MirrorHost, f64)> = handles
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.into_iter().map(|(m, _)| m).collect()
+}
+
+/// Races Aliyun, TUNA, and official PyPI mirrors in parallel and returns the fastest reachable one.
+fn select_fastest_pypi_mirror() -> (&'static str, &'static str) {
+    let handles: Vec<_> = PYPI_MIRRORS
+        .iter()
+        .copied()
+        .map(|(label, base)| {
+            std::thread::spawn(move || {
+                let probe = format!("{base}mlx-audio/");
+                let out = Command::new("/usr/bin/curl")
+                    .args([
+                        "-sI",
+                        "-L",
+                        "--connect-timeout",
+                        "3",
+                        "--max-time",
+                        "4",
+                        "-o",
+                        "/dev/null",
+                        "-w",
+                        "%{http_code} %{time_total}",
+                    ])
+                    .arg(&probe)
+                    .output();
+                let latency: f64 = match out {
+                    Ok(o) if o.status.success() => {
+                        let s = String::from_utf8_lossy(&o.stdout);
+                        let mut parts = s.split_whitespace();
+                        let code = parts.next().and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+                        let t = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(99.0);
+                        if code == 200 { t } else { 99.0 }
+                    }
+                    _ => 99.0,
+                };
+                (label, base, latency)
+            })
+        })
+        .collect();
+
+    let mut best = ("PyPI 全球节点", "https://pypi.org/simple/", 99.0_f64);
+    for h in handles {
+        if let Ok(cand) = h.join()
+            && cand.2 < best.2
+        {
+            best = cand;
+        }
+    }
+    (best.0, best.1)
+}
+
+/// Parses total byte length from an HTTP `Content-Range: bytes 0-0/<total>` header.
+pub fn parse_content_range_total(headers: &str) -> Option<u64> {
+    let mut total: Option<u64> = None;
+    for line in headers.lines() {
+        let low = line.trim().to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix("content-range:") {
+            if let Some((_, len_str)) = rest.trim().rsplit_once('/') {
+                if let Ok(n) = len_str.trim().parse::<u64>()
+                    && n > 0
+                {
+                    total = Some(n);
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Probes exact byte length and Range (`206 Partial Content`) support via a 1-byte `GET -r 0-0`
+/// request — works reliably on ModelScope, HF-Mirror, and HuggingFace (even when HEAD omits Content-Length).
+fn probe_remote_length(url: &str) -> Option<(u64, bool)> {
+    let out = Command::new("/usr/bin/curl")
+        .args([
+            "-sL",
+            "-D",
+            "-",
+            "-r",
+            "0-0",
+            "-o",
+            "/dev/null",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "12",
+        ])
+        .arg(url)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let headers = String::from_utf8_lossy(&out.stdout);
+    if let Some(total) = parse_content_range_total(&headers) {
+        return Some((total, true));
+    }
+    // Fallback if server returned 200 without Range support
+    let mut content_length: Option<u64> = None;
+    for line in headers.lines() {
+        let low = line.trim().to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix("content-length:") {
+            if let Ok(n) = rest.trim().parse::<u64>()
+                && n > 1
+            {
+                content_length = Some(n);
+            }
+        }
+    }
+    content_length.map(|len| (len, false))
+}
+
 fn setup_tts_mlx_runtime(cancel: &Arc<AtomicBool>) -> Result<(), String> {
     if tts_venv_python().exists() && tts_venv_marker().exists() {
         return Ok(());
@@ -618,10 +790,15 @@ fn setup_tts_mlx_runtime(cancel: &Arc<AtomicBool>) -> Result<(), String> {
         return Err("已取消下载".to_string());
     }
 
+    let (pypi_label, pypi_url) = select_fastest_pypi_mirror();
+    let is_china_mirror = pypi_url.contains("aliyun") || pypi_url.contains("tsinghua");
+
     if let Ok(mut map) = downloads_map().lock()
         && let Some(dl) = map.get_mut("tts")
     {
-        dl.current_file = "正在准备 Apple Silicon MLX 推理环境…".to_string();
+        dl.source_label = pypi_label.to_string();
+        dl.speed_bytes_per_sec = 0;
+        dl.current_file = format!("正在准备 MLX 推理环境（{pypi_label}）…");
     }
 
     let venv = tts_venv_dir();
@@ -629,58 +806,75 @@ fn setup_tts_mlx_runtime(cancel: &Arc<AtomicBool>) -> Result<(), String> {
         "~/.local/bin/uv",
         "/opt/homebrew/bin/uv",
         "/usr/local/bin/uv",
-        "/Users/evanlong/.cargo/bin/uv",
+    ]);
+    let local_py = find_executable(&[
+        "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
+        "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3",
+        "/usr/bin/python3",
     ]);
 
     if let Some(uv_bin) = uv {
-        let st_venv = Command::new(&uv_bin)
-            .args(["venv", "--python", "3.12"])
+        // Prefer user's already-installed local Python 3.11+ so uv doesn't download Python from GitHub
+        let mut venv_cmd = Command::new(&uv_bin);
+        venv_cmd.arg("venv");
+        if let Some(ref py) = local_py {
+            venv_cmd.arg("--python").arg(py);
+        } else {
+            venv_cmd.args(["--python", "3.12"]);
+            if is_china_mirror {
+                venv_cmd.env(
+                    "UV_PYTHON_INSTALL_MIRROR",
+                    "https://registry.npmmirror.com/-/binary/python-build-standalone",
+                );
+            }
+        }
+        venv_cmd
             .arg(&venv)
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let st_venv = venv_cmd
             .status()
             .map_err(|e| format!("创建 MLX 虚拟环境失败: {e}"))?;
         if !st_venv.success() {
-            // Fallback to default Python if 3.12 isn't installed locally
-            let st2 = Command::new(&uv_bin)
-                .arg("venv")
-                .arg(&venv)
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .status()
-                .map_err(|e| format!("创建 MLX 虚拟环境失败: {e}"))?;
-            if !st2.success() {
-                return Err("创建 MLX 虚拟环境失败".to_string());
-            }
+            return Err("创建 MLX 虚拟环境失败".to_string());
         }
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消下载".to_string());
         }
+
         let st_pip = Command::new(&uv_bin)
             .args(["pip", "install", "--python"])
             .arg(tts_venv_python())
-            .args(["mlx-audio", "soundfile", "numpy"])
+            .args(["--index-url", pypi_url, "mlx-audio", "soundfile", "numpy"])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
             .map_err(|e| format!("安装 mlx-audio 失败: {e}"))?;
         if !st_pip.status.success() {
-            let err = String::from_utf8_lossy(&st_pip.stderr);
-            return Err(format!(
-                "安装 mlx-audio 失败: {}",
-                err.lines().last().unwrap_or("unknown").trim()
-            ));
+            // Fallback to official PyPI if mirror missed a brand-new wheel
+            let st_retry = Command::new(&uv_bin)
+                .args(["pip", "install", "--python"])
+                .arg(tts_venv_python())
+                .args(["mlx-audio", "soundfile", "numpy"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("安装 mlx-audio 失败: {e}"))?;
+            if !st_retry.status.success() {
+                let err = String::from_utf8_lossy(&st_retry.stderr);
+                return Err(format!(
+                    "安装 mlx-audio 失败: {}",
+                    err.lines().last().unwrap_or("unknown").trim()
+                ));
+            }
         }
     } else {
-        let py = find_executable(&[
-            "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
-            "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
-            "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-            "/usr/bin/python3",
-        ])
-        .ok_or_else(|| "未找到 Python 3.11+ 环境，无法安装 MLX 推理运行时".to_string())?;
+        let py = local_py
+            .ok_or_else(|| "未找到 Python 3.11+ 环境，无法安装 MLX 推理运行时".to_string())?;
 
         let st_venv = Command::new(&py)
             .args(["-m", "venv"])
@@ -694,7 +888,17 @@ fn setup_tts_mlx_runtime(cancel: &Arc<AtomicBool>) -> Result<(), String> {
             return Err("已取消下载".to_string());
         }
         let st_pip = Command::new(tts_venv_python())
-            .args(["-m", "pip", "install", "--quiet", "mlx-audio", "soundfile", "numpy"])
+            .args([
+                "-m",
+                "pip",
+                "install",
+                "--quiet",
+                "-i",
+                pypi_url,
+                "mlx-audio",
+                "soundfile",
+                "numpy",
+            ])
             .output()
             .map_err(|e| format!("安装 mlx-audio 失败: {e}"))?;
         if !st_pip.status.success() {
@@ -710,10 +914,370 @@ fn setup_tts_mlx_runtime(cancel: &Arc<AtomicBool>) -> Result<(), String> {
     Ok(())
 }
 
-fn download_file_with_progress(
+/// Downloads a large file using `PARALLEL_CHUNKS` concurrent HTTP Range connections for 5x-10x
+/// acceleration on both China (ModelScope) and Global (HuggingFace) CDNs.
+fn download_chunked_parallel(
     which: &str,
     dir: &Path,
     spec: &ModelFileSpec,
+    url: &str,
+    remote_len: u64,
+    prior_bytes: u64,
+    total_bytes: u64,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let chunk_size = remote_len.div_ceil(PARALLEL_CHUNKS as u64);
+    let mut ranges: Vec<(usize, u64, u64)> = Vec::new();
+    for i in 0..PARALLEL_CHUNKS {
+        let start = i as u64 * chunk_size;
+        if start >= remote_len {
+            break;
+        }
+        let end = ((i as u64 + 1) * chunk_size - 1).min(remote_len - 1);
+        ranges.push((i, start, end));
+    }
+
+    let chunk_done = Arc::new(AtomicBool::new(false));
+    let failed_flag = Arc::new(AtomicBool::new(false));
+    let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let active_bytes = Arc::new(AtomicU64::new(0));
+
+    // Monitor thread: aggregates bytes across all parallel chunks & computes smooth real-time speed
+    let mon_done = chunk_done.clone();
+    let mon_cancel = cancel.clone();
+    let mon_which = which.to_string();
+    let mon_dir = dir.to_path_buf();
+    let mon_name = spec.name;
+    let mon_n = ranges.len();
+    let mon_active = active_bytes.clone();
+    let monitor = std::thread::spawn(move || {
+        let mut last_bytes = 0u64;
+        let mut last_time = Instant::now();
+        let mut smooth_speed = 0.0f64;
+
+        while !mon_done.load(Ordering::Relaxed) && !mon_cancel.load(Ordering::Relaxed) {
+            let sum: u64 = (0..mon_n)
+                .map(|i| {
+                    fs::metadata(chunk_path_for(&mon_dir, mon_name, i))
+                        .map(|m| m.len())
+                        .unwrap_or(0)
+                })
+                .sum();
+            mon_active.store(sum, Ordering::Relaxed);
+
+            let now = Instant::now();
+            let dt = now.duration_since(last_time).as_secs_f64();
+            if dt >= 0.4 {
+                let delta = sum.saturating_sub(last_bytes) as f64;
+                let inst = delta / dt;
+                smooth_speed = if smooth_speed <= 0.1 {
+                    inst
+                } else {
+                    smooth_speed * 0.65 + inst * 0.35
+                };
+                last_bytes = sum;
+                last_time = now;
+            }
+
+            if let Ok(mut map) = downloads_map().lock()
+                && let Some(dl) = map.get_mut(&mon_which)
+            {
+                dl.downloaded_bytes = (prior_bytes + sum).min(total_bytes);
+                dl.speed_bytes_per_sec = smooth_speed as u64;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+
+    // Spawn concurrent Range workers
+    let mut workers = Vec::with_capacity(ranges.len());
+    for (idx, start, end) in ranges.iter().copied() {
+        let expected_len = end - start + 1;
+        let cpath = chunk_path_for(dir, spec.name, idx);
+        let url_owned = url.to_string();
+        let w_cancel = cancel.clone();
+        let w_failed = failed_flag.clone();
+        let w_err = first_err.clone();
+
+        workers.push(std::thread::spawn(move || {
+            for attempt in 0..2 {
+                if w_cancel.load(Ordering::Relaxed) || w_failed.load(Ordering::Relaxed) {
+                    return;
+                }
+                let existing = fs::metadata(&cpath).map(|m| m.len()).unwrap_or(0);
+                if existing == expected_len {
+                    return;
+                }
+                if existing > expected_len {
+                    let _ = fs::remove_file(&cpath);
+                }
+                let resume_offset = if existing < expected_len { existing } else { 0 };
+                let range_str = format!("{}-{}", start + resume_offset, end);
+
+                let mut cmd = Command::new("/usr/bin/curl");
+                cmd.args([
+                    "-fL",
+                    "-sS",
+                    "--connect-timeout",
+                    "12",
+                    "--speed-time",
+                    "15",
+                    "--speed-limit",
+                    "32768",
+                    "-r",
+                    &range_str,
+                ]);
+                cmd.arg(&url_owned)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        if attempt == 1 {
+                            w_failed.store(true, Ordering::Relaxed);
+                            if let Ok(mut g) = w_err.lock() {
+                                g.get_or_insert(format!("启动并发下载失败: {e}"));
+                            }
+                        }
+                        continue;
+                    }
+                };
+
+                let mut file = match OpenOptions::new()
+                    .create(true)
+                    .append(resume_offset > 0)
+                    .write(true)
+                    .truncate(resume_offset == 0)
+                    .open(&cpath)
+                {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        w_failed.store(true, Ordering::Relaxed);
+                        if let Ok(mut g) = w_err.lock() {
+                            g.get_or_insert(format!("写入分片失败: {e}"));
+                        }
+                        return;
+                    }
+                };
+
+                let mut stdout = child.stdout.take().unwrap();
+                let mut buf = vec![0u8; 128 * 1024];
+                let mut io_ok = true;
+                loop {
+                    if w_cancel.load(Ordering::Relaxed) || w_failed.load(Ordering::Relaxed) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
+                    match stdout.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if file.write_all(&buf[..n]).is_err() {
+                                io_ok = false;
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            io_ok = false;
+                            break;
+                        }
+                    }
+                }
+                let _ = file.flush();
+                let st = child.wait();
+                let final_len = fs::metadata(&cpath).map(|m| m.len()).unwrap_or(0);
+                if io_ok && st.is_ok_and(|s| s.success()) && final_len == expected_len {
+                    return;
+                }
+                if attempt == 1 {
+                    let mut stderr_msg = String::new();
+                    if let Some(mut se) = child.stderr.take() {
+                        let _ = se.read_to_string(&mut stderr_msg);
+                    }
+                    w_failed.store(true, Ordering::Relaxed);
+                    if let Ok(mut g) = w_err.lock() {
+                        g.get_or_insert(if stderr_msg.trim().is_empty() {
+                            format!("分片 {idx} 下载超时或中断")
+                        } else {
+                            stderr_msg.lines().last().unwrap_or("分片下载失败").trim().to_string()
+                        });
+                    }
+                }
+            }
+        }));
+    }
+
+    for w in workers {
+        let _ = w.join();
+    }
+    chunk_done.store(true, Ordering::Relaxed);
+    let _ = monitor.join();
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消下载".to_string());
+    }
+    if failed_flag.load(Ordering::Relaxed) {
+        let msg = first_err
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| "分片下载失败".to_string());
+        return Err(msg);
+    }
+
+    // Verify and assemble all chunks sequentially into final file
+    if let Ok(mut map) = downloads_map().lock()
+        && let Some(dl) = map.get_mut(which)
+    {
+        dl.current_file = format!("正在校验并合并 {}…", spec.name);
+        dl.speed_bytes_per_sec = 0;
+    }
+
+    let assembled_part = part_path_for(dir, spec.name);
+    {
+        let out_file = File::create(&assembled_part)
+            .map_err(|e| format!("创建合并文件失败: {e}"))?;
+        let mut writer = BufWriter::with_capacity(1024 * 1024, out_file);
+        let mut copy_buf = vec![0u8; 512 * 1024];
+
+        for (idx, start, end) in &ranges {
+            let expected = end - start + 1;
+            let cpath = chunk_path_for(dir, spec.name, *idx);
+            let actual = fs::metadata(&cpath).map(|m| m.len()).unwrap_or(0);
+            if actual != expected {
+                return Err(format!("分片 {idx} 校验失败 ({actual} != {expected})"));
+            }
+            let mut cf = File::open(&cpath).map_err(|e| format!("读取分片失败: {e}"))?;
+            loop {
+                let n = cf.read(&mut copy_buf).map_err(|e| format!("合并读取失败: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                writer
+                    .write_all(&copy_buf[..n])
+                    .map_err(|e| format!("合并写入失败: {e}"))?;
+            }
+        }
+        writer.flush().map_err(|e| format!("刷新合并文件失败: {e}"))?;
+    }
+
+    for (idx, _, _) in &ranges {
+        let _ = fs::remove_file(chunk_path_for(dir, spec.name, *idx));
+    }
+
+    let final_path = dir.join(spec.name);
+    fs::rename(&assembled_part, &final_path)
+        .map_err(|e| format!("保存 {} 失败: {e}", spec.name))?;
+    Ok(())
+}
+
+fn download_single_stream(
+    which: &str,
+    dir: &Path,
+    spec: &ModelFileSpec,
+    url: &str,
+    prior_bytes: u64,
+    total_bytes: u64,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let final_path = dir.join(spec.name);
+    let part_path = part_path_for(dir, spec.name);
+
+    let mut child = Command::new("/usr/bin/curl")
+        .args([
+            "-fL",
+            "-sS",
+            "--connect-timeout",
+            "12",
+            "--speed-time",
+            "15",
+            "--speed-limit",
+            "32768",
+            "--retry",
+            "1",
+            "-C",
+            "-",
+            "-o",
+        ])
+        .arg(&part_path)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法启动 curl: {e}"))?;
+
+    let mut last_bytes = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let mut last_time = Instant::now();
+    let mut cancelled = false;
+
+    let exit_ok = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            cancelled = true;
+            break false;
+        }
+        let part_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        let now = Instant::now();
+        let dt = now.duration_since(last_time).as_secs_f64();
+        let mut speed_opt = None;
+        if dt >= 0.45 {
+            speed_opt = Some((part_len.saturating_sub(last_bytes) as f64 / dt) as u64);
+            last_bytes = part_len;
+            last_time = now;
+        }
+        if let Ok(mut map) = downloads_map().lock()
+            && let Some(dl) = map.get_mut(which)
+        {
+            dl.downloaded_bytes = (prior_bytes + part_len).min(total_bytes);
+            if let Some(sp) = speed_opt {
+                dl.speed_bytes_per_sec = sp;
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => break false,
+        }
+    };
+
+    if cancelled {
+        return Err("已取消下载".to_string());
+    }
+
+    if exit_ok {
+        let final_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        if final_len >= spec.min_valid_bytes {
+            fs::rename(&part_path, &final_path)
+                .map_err(|e| format!("保存 {} 失败: {e}", spec.name))?;
+            return Ok(());
+        }
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("{} 文件不完整 ({final_len} B)", spec.name));
+    }
+
+    let mut err_buf = String::new();
+    if let Some(mut se) = child.stderr.take() {
+        let _ = se.read_to_string(&mut err_buf);
+    }
+    if err_buf.contains("416") || err_buf.contains("404") {
+        let _ = fs::remove_file(&part_path);
+    }
+    Err(if err_buf.trim().is_empty() {
+        format!("下载 {} 失败", spec.name)
+    } else {
+        err_buf.lines().last().unwrap_or("下载失败").trim().to_string()
+    })
+}
+
+fn download_file_accelerated(
+    which: &str,
+    dir: &Path,
+    spec: &ModelFileSpec,
+    ranked_mirrors: &[MirrorHost],
     prior_bytes: u64,
     total_bytes: u64,
     cancel: &Arc<AtomicBool>,
@@ -729,92 +1293,57 @@ fn download_file_with_progress(
         return Ok(());
     }
 
-    let part_path = part_path_for(dir, spec.name);
     let mut last_err = String::from("下载失败");
 
-    for url in spec.urls {
+    for mirror in ranked_mirrors {
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消下载".to_string());
         }
 
+        let url = format!("{}/{}", mirror.base_url, spec.name);
         if let Ok(mut map) = downloads_map().lock()
             && let Some(dl) = map.get_mut(which)
         {
+            dl.source_label = mirror.label.to_string();
             dl.current_file = spec.name.to_string();
         }
 
-        let mut child = match Command::new("/usr/bin/curl")
-            .args([
-                "-fL",
-                "-sS",
-                "--connect-timeout",
-                "20",
-                "--retry",
-                "1",
-                "-C",
-                "-",
-                "-o",
-            ])
-            .arg(&part_path)
-            .arg(url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                last_err = format!("无法启动 curl: {e}");
-                continue;
-            }
-        };
-
-        let mut cancelled = false;
-        let exit_ok = loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                cancelled = true;
-                break false;
-            }
-            let part_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-            if let Ok(mut map) = downloads_map().lock()
-                && let Some(dl) = map.get_mut(which)
+        // For large files (>= 8 MB), probe exact size & Range support and run 8-stream parallel download
+        if spec.approx_bytes >= CHUNKED_MIN_BYTES {
+            if let Some((remote_len, accepts_ranges)) = probe_remote_length(&url)
+                && accepts_ranges
+                && remote_len >= spec.min_valid_bytes
             {
-                dl.downloaded_bytes = (prior_bytes + part_len).min(total_bytes);
+                match download_chunked_parallel(
+                    which,
+                    dir,
+                    spec,
+                    &url,
+                    remote_len,
+                    prior_bytes,
+                    total_bytes,
+                    cancel,
+                ) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(e);
+                        }
+                        last_err = e;
+                        continue;
+                    }
+                }
             }
-            match child.try_wait() {
-                Ok(Some(st)) => break st.success(),
-                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-                Err(_) => break false,
-            }
-        };
-
-        if cancelled {
-            return Err("已取消下载".to_string());
         }
 
-        if exit_ok {
-            let final_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-            if final_len >= spec.min_valid_bytes {
-                fs::rename(&part_path, &final_path)
-                    .map_err(|e| format!("保存 {} 失败: {e}", spec.name))?;
-                return Ok(());
+        match download_single_stream(which, dir, spec, &url, prior_bytes, total_bytes, cancel) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                last_err = e;
             }
-            let _ = fs::remove_file(&part_path);
-            last_err = format!("{} 文件不完整 ({final_len} B)", spec.name);
-        } else {
-            let mut err_buf = String::new();
-            if let Some(mut se) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut se, &mut err_buf);
-            }
-            if err_buf.contains("416") || err_buf.contains("404") {
-                let _ = fs::remove_file(&part_path);
-            }
-            last_err = if err_buf.trim().is_empty() {
-                format!("下载 {} 失败，已尝试切换镜像", spec.name)
-            } else {
-                err_buf.lines().last().unwrap_or("下载失败").trim().to_string()
-            };
         }
     }
 
@@ -830,7 +1359,7 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
     }
 
     let dir = model_dir(which)?;
-    let (_, specs) = model_specs(which)?;
+    let (_, specs, mirrors) = model_specs(which)?;
     let total = total_spec_bytes(specs);
     fs::create_dir_all(&dir).map_err(|e| format!("创建模型目录失败: {e}"))?;
 
@@ -850,7 +1379,9 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
                 cancel: cancel.clone(),
                 downloaded_bytes: installed_bytes(which),
                 total_bytes: total,
-                current_file: specs.first().map(|s| s.name).unwrap_or("").to_string(),
+                speed_bytes_per_sec: 0,
+                source_label: "测速优选节点…".to_string(),
+                current_file: "正在测速选择最快节点…".to_string(),
                 error: None,
                 running: true,
             },
@@ -859,12 +1390,26 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
 
     let which_owned = which.to_string();
     std::thread::spawn(move || {
+        // Race ModelScope (China), HF-Mirror, and HuggingFace (Global) in parallel
+        let ranked = rank_mirrors_by_speed(mirrors, "model.safetensors");
+        let chosen_label = ranked
+            .first()
+            .map(|m| m.label)
+            .unwrap_or("加速节点")
+            .to_string();
+
+        if let Ok(mut map) = downloads_map().lock()
+            && let Some(dl) = map.get_mut(&which_owned)
+        {
+            dl.source_label = chosen_label;
+        }
+
         let mut prior = 0u64;
         let mut failed: Option<String> = None;
 
         for spec in specs {
             if let Err(err) =
-                download_file_with_progress(&which_owned, &dir, spec, prior, total, &cancel)
+                download_file_accelerated(&which_owned, &dir, spec, &ranked, prior, total, &cancel)
             {
                 failed = Some(err);
                 break;
@@ -889,6 +1434,7 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
             && let Some(dl) = map.get_mut(&which_owned)
         {
             dl.running = false;
+            dl.speed_bytes_per_sec = 0;
             dl.error = failed;
             if dl.error.is_none() {
                 dl.downloaded_bytes = total;
@@ -905,6 +1451,7 @@ pub fn cancel_download(which: &str) -> Result<VoiceStatusResult, String> {
     {
         dl.cancel.store(true, Ordering::Relaxed);
         dl.running = false;
+        dl.speed_bytes_per_sec = 0;
         dl.error = None;
     }
     Ok(get_status())

@@ -17,6 +17,7 @@ import {
   deleteVoiceModel,
   downloadVoiceModel,
   formatBytes,
+  formatSpeed,
   isTtsReady,
   refreshVoiceStatus,
   speakTextIfReady,
@@ -538,7 +539,15 @@ export function SettingsView(props: SettingsViewProps) {
                 </View>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
                   {voiceStatus().asr.status === "downloading"
-                    ? `下载中 ${Math.round(voiceStatus().asr.progress * 100)}% · ${formatBytes(voiceStatus().asr.downloadedBytes)} / ${formatBytes(voiceStatus().asr.totalBytes)}`
+                    ? voiceStatus().asr.currentFile.startsWith("正在")
+                      ? voiceStatus().asr.currentFile
+                      : [
+                          `下载中 ${Math.round(voiceStatus().asr.progress * 100)}%`,
+                          formatSpeed(voiceStatus().asr.speedBytesPerSec),
+                          voiceStatus().asr.sourceLabel,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
                     : voiceStatus().asr.status === "ready"
                       ? `语音听写已就绪 · ${formatBytes(voiceStatus().asr.downloadedBytes)}`
                       : voiceStatus().asr.status === "error"
@@ -676,9 +685,15 @@ export function SettingsView(props: SettingsViewProps) {
                 </View>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
                   {voiceStatus().tts.status === "downloading"
-                    ? voiceStatus().tts.currentFile.startsWith("正在准备")
+                    ? voiceStatus().tts.currentFile.startsWith("正在")
                       ? voiceStatus().tts.currentFile
-                      : `下载中 ${Math.round(voiceStatus().tts.progress * 100)}% · ${formatBytes(voiceStatus().tts.downloadedBytes)} / ${formatBytes(voiceStatus().tts.totalBytes)}`
+                      : [
+                          `下载中 ${Math.round(voiceStatus().tts.progress * 100)}%`,
+                          formatSpeed(voiceStatus().tts.speedBytesPerSec),
+                          voiceStatus().tts.sourceLabel,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
                     : voiceStatus().tts.status === "ready"
                       ? `语音朗读已就绪 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
                       : voiceStatus().tts.status === "error"

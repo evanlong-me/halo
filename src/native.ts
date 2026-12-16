@@ -84,6 +84,8 @@ export interface VoiceModelState {
   downloadedBytes: number;
   totalBytes: number;
   progress: number;
+  speedBytesPerSec: number;
+  sourceLabel: string;
   currentFile: string;
   error?: string | null;
 }
