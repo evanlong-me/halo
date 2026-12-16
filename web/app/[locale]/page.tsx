@@ -113,7 +113,7 @@ export default async function HomePage({
             <h2 className="halo-display-ink text-[clamp(2rem,4vw,3rem)] leading-[1.1] font-bold tracking-[-0.04em]">
               {dict.closingSection.heading}
             </h2>
-            <p className="mx-auto mt-4 max-w-[46ch] text-[16px] leading-[1.7] text-ink/85">
+            <p className="mx-auto mt-4 max-w-[34rem] text-balance text-[16px] leading-[1.7] text-ink/85">
               {dict.closingSection.body}
             </p>
             <div className="mt-8">

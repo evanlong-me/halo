@@ -127,7 +127,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   await invalidateWaitlistCountCache(kv);
 
   return renderPage(
-    isEn ? "Removed from Halo waitlist" : "已退出 Halo 种子用户候补",
+    isEn ? "Removed from Halo waitlist" : "已退出 Halo 内测候补",
     isEn
       ? `${removed.maskedEmail} has been removed from the Halo beta waitlist. You can rejoin anytime from the homepage.`
       : `邮箱 ${removed.maskedEmail} 已移出 Halo 内测候补名单。如需再次加入，随时在首页重新验证即可。`,

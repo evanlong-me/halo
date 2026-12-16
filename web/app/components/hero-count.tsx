@@ -27,15 +27,15 @@ export function HeroCountLine({
         align === "center" ? "mx-auto mt-6" : "mt-5"
       }`}
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[14px]">
+      <div className="flex items-center justify-between gap-x-3 gap-y-1 text-[13px] sm:text-[14px]">
         <span
-          className={`inline-flex items-center gap-2 font-medium ${
+          className={`inline-flex min-w-0 items-center gap-2 font-medium ${
             isSky ? "text-white" : "text-ink"
           }`}
         >
           <span
             aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
               isFull
                 ? isSky
                   ? "bg-white/50"
@@ -45,10 +45,10 @@ export function HeroCountLine({
                   : "bg-[#1f7a5c] dark:bg-[#34d399] halo-dot-pulse"
             }`}
           />
-          {dict.hero.earlyBirdTitle}
+          <span className="truncate">{dict.hero.earlyBirdTitle}</span>
         </span>
         <span
-          className={`font-mono text-[13px] tabular-nums ${
+          className={`shrink-0 whitespace-nowrap font-mono text-[12.5px] tabular-nums sm:text-[13px] ${
             isSky ? "text-white/85" : "text-ink-secondary"
           }`}
         >

@@ -265,7 +265,7 @@ export function renderOtpEmail(input: {
           ${isEn ? "WAITLIST VERIFICATION" : "候补邮箱验证"}
         </p>
         <h1 class="halo-h1 halo-ink" style="margin:0 0 12px;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-0.025em;color:${LIGHT.ink};">
-          ${isEn ? "Verify your spot on the Halo waitlist" : "验证邮箱，锁定 Halo 种子用户席位"}
+          ${isEn ? "Verify your spot on the Halo waitlist" : "验证邮箱，锁定 Halo 首批内测席位"}
         </h1>
         <p class="halo-secondary" style="margin:0 0 26px;font-size:15px;line-height:24px;color:${LIGHT.secondary};">
           ${
@@ -309,7 +309,7 @@ export function renderOtpEmail(input: {
         "If you did not request this, you can ignore this email.",
       ].join("\n")
     : [
-        "Halo 种子用户候补验证",
+        "Halo 内测候补验证",
         "",
         `验证码：${input.code}`,
         "该验证码 10 分钟内有效。",
@@ -332,14 +332,14 @@ export function renderWelcomeEmail(input: {
   const queueTag = `#${String(input.position).padStart(3, "0")}`;
 
   const subject = isEn
-    ? `You're ${queueTag} on the Halo seed waitlist`
-    : `你已加入 Halo 种子用户候补（第 ${queueTag} 位）`;
+    ? `You're ${queueTag} on the Halo early-access waitlist`
+    : `你已加入 Halo 首批内测候补（第 ${queueTag} 位）`;
 
   const isEarlyBird = input.position <= 100;
   const perkRow = isEarlyBird
     ? `<tr>
             <td class="halo-secondary halo-divider" style="padding:15px 20px;font-size:14px;color:${LIGHT.secondary};border-bottom:1px solid ${LIGHT.divider};">
-              ${isEn ? "Early-bird perk" : "种子专属权益"}
+              ${isEn ? "Early-bird perk" : "早鸟专属权益"}
             </td>
             <td align="right" class="halo-emerald halo-divider" style="padding:15px 20px;font-size:14px;font-weight:600;color:${LIGHT.emerald};border-bottom:1px solid ${LIGHT.divider};">
               ${isEn ? "50% off first purchase" : "正式版首次 50% 优惠"}
@@ -351,7 +351,7 @@ export function renderWelcomeEmail(input: {
     <tr>
       <td class="halo-body-cell halo-surface" style="padding:36px 40px 36px;background-color:${LIGHT.surfaceBg};">
         <p class="halo-eyebrow" style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;line-height:18px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${LIGHT.eyebrow};">
-          ${isEn ? `SEED PASS ${escapeHtml(queueTag)}` : `种子席位 ${escapeHtml(queueTag)}`}
+          ${isEn ? `EARLY ACCESS ${escapeHtml(queueTag)}` : `首批内测席位 ${escapeHtml(queueTag)}`}
         </p>
         <h1 class="halo-h1 halo-ink" style="margin:0 0 14px;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-0.025em;color:${LIGHT.ink};">
           ${isEn ? "You're on the Halo private beta list." : "已为你锁定 Halo 首批内测席位。"}
@@ -360,7 +360,7 @@ export function renderWelcomeEmail(input: {
           ${
             isEn
               ? "We are inviting early macOS users in small waves as we polish native control mode, visual screen guidance, and BYOK model routing. When your invite is ready, we will send the macOS build directly to this address."
-              : "我们正在分批邀请首批 macOS 种子用户，共同打磨原生接管模式、全屏视觉引导层与 BYOK 多模型路由。轮到你的批次时，我们会直接把签名好的 macOS 安装包发到这个邮箱。"
+              : "我们正在分批邀请首批 macOS 内测用户，共同打磨原生接管模式、全屏视觉引导层与 BYOK 多模型路由。轮到你的批次时，我们会直接把签名好的 macOS 安装包发到这个邮箱。"
           }
         </p>
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 28px;border-collapse:separate;background-color:${LIGHT.panelBg};border:1px solid ${LIGHT.panelBorder};border-radius:14px;">
@@ -391,26 +391,26 @@ export function renderWelcomeEmail(input: {
   const html = wrapHaloEmailShell({
     locale: input.locale,
     preheader: isEn
-      ? `Confirmed: you are ${queueTag} on the Halo seed waitlist.`
-      : `已确认：你是 Halo 第 ${queueTag} 位种子候补用户。`,
+      ? `Confirmed: you are ${queueTag} on the Halo early-access waitlist.`
+      : `已确认：你是 Halo 第 ${queueTag} 位首批内测候补用户。`,
     bodyHtml,
     unsubscribeUrl: input.unsubscribeUrl,
   });
 
   const text = isEn
     ? [
-        `Halo Seed Waitlist (${queueTag})`,
+        `Halo Early-Access Waitlist (${queueTag})`,
         "",
         "You're on the private beta list for Halo on macOS.",
-        "We invite seed users in small waves and will send your macOS build directly to this email.",
+        "We send early-access invites in small waves and will send your macOS build directly to this email.",
         "",
         `Visit Halo: ${siteHomeUrl}`,
         `Leave waitlist: ${input.unsubscribeUrl}`,
       ].join("\n")
     : [
-        `Halo 种子用户候补确认（${queueTag}）`,
+        `Halo 首批内测候补确认（${queueTag}）`,
         "",
-        "你已成功加入 Halo macOS 首批种子用户候补名单。",
+        "你已成功加入 Halo macOS 首批内测候补名单。",
         "我们将按批次发放内测安装包，轮到你时会直接发送至该邮箱。",
         "",
         `访问 Halo：${siteHomeUrl}`,
@@ -440,13 +440,13 @@ export function renderAdminNewMemberEmail(input: {
       timeZone: input.timeZone ?? "Asia/Shanghai",
     },
   );
-  const subject = `[Halo Waitlist] 新种子用户 ${queueTag}：${input.email}`;
+  const subject = `[Halo Waitlist] 新候补用户 ${queueTag}：${input.email}`;
 
   const bodyHtml = `
     <tr>
       <td class="halo-body-cell halo-surface" style="padding:32px 40px 32px;background-color:${LIGHT.surfaceBg};">
         <p class="halo-eyebrow" style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;line-height:18px;font-weight:600;letter-spacing:0.06em;color:${LIGHT.eyebrow};">
-          NEW SEED USER ${escapeHtml(queueTag)}
+          NEW WAITLIST USER ${escapeHtml(queueTag)}
         </p>
         <h1 class="halo-h1 halo-ink" style="margin:0 0 20px;font-size:21px;line-height:28px;font-weight:600;color:${LIGHT.ink};">
           ${escapeHtml(input.email)}
@@ -474,12 +474,12 @@ export function renderAdminNewMemberEmail(input: {
 
   const html = wrapHaloEmailShell({
     locale: "zh",
-    preheader: `Halo 新种子用户 ${queueTag}: ${input.email}`,
+    preheader: `Halo 新候补用户 ${queueTag}: ${input.email}`,
     bodyHtml,
   });
 
   const text = [
-    `Halo 新种子用户 ${queueTag}`,
+    `Halo 新候补用户 ${queueTag}`,
     `邮箱：${input.email}`,
     `当前总人数：${input.totalCount}`,
     `语言：${input.locale}`,

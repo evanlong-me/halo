@@ -77,8 +77,8 @@ const TOUR_STOPS: readonly TourStop[] = [
     waypoint: "closing",
     xFrac: 0.78,
     yFrac: 0.22,
-    labelZh: "前 100 位种子席位，享首次 50% 优惠",
-    labelEn: "First 100 seed spots lock 50% off",
+    labelZh: "前 100 位内测席位，享首次 50% 优惠",
+    labelEn: "First 100 early-bird spots lock 50% off",
   },
 ];
 
@@ -188,7 +188,9 @@ export function HaloScrollCursor() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion) return;
+    const isNarrowOrTouch =
+      window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768;
+    if (reducedMotion || isNarrowOrTouch) return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;

@@ -24,8 +24,8 @@ function buildOgSvg(locale) {
     : "原生 AppKit 悬浮指令栏与全屏视觉标注层 · 前 100 名享首次 50% 优惠";
   const promptText = isEn ? "Type a command to launch a new agent…" : "输入指令，启动新 Agent…";
   const footerLeft = isEn
-    ? "halo.evanlong.me · First 100 seed users get 50% off"
-    : "halo.evanlong.me · 前 100 位种子用户立享首次 50% 优惠";
+    ? "halo.evanlong.me · First 100 early-bird users get 50% off"
+    : "halo.evanlong.me · 前 100 位内测用户立享首次 50% 优惠";
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
   <defs>

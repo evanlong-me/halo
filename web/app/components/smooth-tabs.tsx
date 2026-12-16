@@ -95,7 +95,7 @@ export function SmoothTabs<T extends string>({
       ? "rounded-full bg-white/18 p-1 ring-1 ring-white/25 backdrop-blur-md dark:bg-[#0d1726]/40 dark:ring-[#bfe0ff]/20"
       : isGlass
         ? "rounded-full bg-[#e8f1f8]/75 p-1 ring-1 ring-[#2b6cb0]/[0.12] backdrop-blur-md dark:bg-[#152234]/80 dark:ring-[#7cc4fa]/[0.16]"
-        : "rounded-full bg-gradient-to-b from-[#e8f2f9]/85 to-[#edf5f0]/85 p-1.5 ring-1 ring-[#2b6cb0]/[0.13] shadow-[inset_0_1px_2px_rgba(18,56,88,0.06)] backdrop-blur-xl dark:from-[#121e2e]/85 dark:to-[#112126]/85 dark:ring-[#7cc4fa]/[0.16] dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]";
+        : "rounded-[20px] sm:rounded-full bg-gradient-to-b from-[#e8f2f9]/85 to-[#edf5f0]/85 p-1.5 ring-1 ring-[#2b6cb0]/[0.13] shadow-[inset_0_1px_2px_rgba(18,56,88,0.06)] backdrop-blur-xl dark:from-[#121e2e]/85 dark:to-[#112126]/85 dark:ring-[#7cc4fa]/[0.16] dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]";
 
   const indicatorCls = isUnderline
     ? "bottom-0 left-0 h-[2px] rounded-full bg-gradient-to-r from-[#2b6cb0] to-[#1f7a5c] dark:from-[#7cc4fa] dark:to-[#34d399]"

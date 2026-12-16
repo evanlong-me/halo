@@ -4,7 +4,7 @@ export const en: Dictionary = {
   meta: {
     defaultTitle: "Halo · Your Native Mac Desktop Assistant",
     defaultDescription:
-      "Sees your screen, acts for you, or simply points the way. Lightweight native macOS assistant with your own API keys. First 100 seed users get 50% off.",
+      "Sees your screen, acts for you, or simply points the way. Lightweight native macOS assistant with your own API keys. First 100 early-bird users get 50% off.",
     ogAlt: "Halo native Mac desktop assistant",
   },
   nav: {
@@ -12,7 +12,7 @@ export const en: Dictionary = {
     architecture: "Experience",
     models: "Models",
     joinWaitlist: "Join waitlist",
-    seedPass: "Seed pass active",
+    seedPass: "Early access active",
   },
   hero: {
     headline: "Your Mac, in one line",
@@ -20,7 +20,7 @@ export const en: Dictionary = {
     emailPlaceholder: "Enter your email to join",
     submitLabel: "Join waitlist",
     submittingLabel: "Sending…",
-    earlyBirdTitle: "First 100 seed users get 50% off their first purchase at launch",
+    earlyBirdTitle: "First 100 early-bird users get 50% off their first purchase at launch",
     earlyBirdRemaining: (filled, remaining) =>
       `${filled} / 100 claimed · ${remaining} spots left`,
     earlyBirdFull: (total) =>
@@ -73,8 +73,8 @@ export const en: Dictionary = {
     privacyNote: "Your keys stay locally on your Mac and connect straight to each provider.",
   },
   closingSection: {
-    heading: "Join the first seed wave",
-    body: "Invites roll out in small batches. Verify your email now so the first 100 seed users lock 50% off at launch.",
+    heading: "Join early access",
+    body: "Invites roll out in small batches. Verify your email now so the first 100 early-bird users lock 50% off at launch.",
   },
   waitlist: {
     dialogTitle: "Verify your email to lock your spot",
@@ -87,7 +87,7 @@ export const en: Dictionary = {
     resendCountdown: (sec) => `Resend in ${sec}s`,
     changeEmail: "Use another email",
     closeLabel: "Close",
-    passTitle: (pos) => `Seed pass ${pos} locked`,
+    passTitle: (pos) => `Early access ${pos} locked`,
     passEarlyBirdNote: "First 100 pioneer perk · 50% off your first purchase at launch",
     passSubtitle: (maskedEmail) =>
       `Verified as ${maskedEmail}. Your macOS build invite will arrive directly at this address.`,

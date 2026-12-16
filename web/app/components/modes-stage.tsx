@@ -110,8 +110,8 @@ export function ModesStage() {
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
     goalRef.current = {
-      x: (rect.width * activeTarget.xPct) / 100,
-      y: (rect.height * activeTarget.yPct) / 100,
+      x: (rect.width * activeTarget.xPct) / 100 + 20,
+      y: (rect.height * activeTarget.yPct) / 100 + 22,
       label: isEn ? activeTarget.whisperEn : activeTarget.whisperZh,
       clickAt: performance.now() / 1000,
     };
@@ -236,36 +236,27 @@ export function ModesStage() {
         ctx.restore();
       }
 
-      // Pure white pointer
+      // Pure white shadowless pointer with crisp dark hairline
       ctx.save();
       drawPointer(ctx, curX, curY, 11.5 * clickScale, tiltDeg);
-      ctx.shadowColor = "rgba(0,0,0,0.55)";
-      ctx.shadowBlur = 6;
-      ctx.shadowOffsetY = 2;
       ctx.fillStyle = "#FFFFFF";
       ctx.fill();
-      ctx.restore();
-
-      ctx.save();
-      drawPointer(ctx, curX, curY, 11.5 * clickScale, tiltDeg);
-      ctx.strokeStyle = "rgba(13,13,18,0.36)";
-      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = "rgba(18, 18, 22, 0.42)";
+      ctx.lineWidth = 1.05;
+      ctx.lineJoin = "round";
       ctx.stroke();
       ctx.restore();
 
-      // Containerless floating monospace text right beside pointer (+24px, +4px)
+      // Containerless floating monospace text right beside pointer (+22px, +6px), staying clear of edges
       if (g.label) {
         ctx.save();
         ctx.font =
           '500 12px "JetBrains Mono", "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textBaseline = "top";
         const labelW = ctx.measureText(g.label).width;
-        const tx = curX + 24 + labelW > w - 12 ? Math.max(12, curX - labelW - 16) : curX + 24;
-        const ty = Math.min(h - 22, curY + 4);
-        ctx.shadowColor = "rgba(0,0,0,0.9)";
-        ctx.shadowBlur = 6;
-        ctx.shadowOffsetY = 1;
-        ctx.fillStyle = "rgba(247,247,249,0.96)";
+        const tx = curX + 22 + labelW > w - 14 ? Math.max(14, curX - labelW - 14) : curX + 22;
+        const ty = Math.min(h - 24, curY + 8);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
         ctx.fillText(g.label, tx, ty);
         ctx.restore();
       }
@@ -429,8 +420,8 @@ export function ModesStage() {
                     if (stageRef.current) {
                       const rect = stageRef.current.getBoundingClientRect();
                       goalRef.current = {
-                        x: (rect.width * target.xPct) / 100,
-                        y: (rect.height * target.yPct) / 100,
+                        x: (rect.width * target.xPct) / 100 + 20,
+                        y: (rect.height * target.yPct) / 100 + 22,
                         label: isEn ? target.whisperEn : target.whisperZh,
                         clickAt: performance.now() / 1000,
                       };

@@ -15,14 +15,14 @@ export async function GET(request: Request): Promise<NextResponse> {
   const body = isEn
     ? `# Halo · Native Mac Desktop Assistant
 
-> Sees your screen, acts for you, or simply points the way. A lightweight native macOS floating assistant that works with your own model API keys. First 100 seed users receive 50% off their first purchase at launch.
+> Sees your screen, acts for you, or simply points the way. A lightweight native macOS floating assistant that works with your own model API keys. First 100 early-bird users receive 50% off their first purchase at launch.
 
 Built by [Evan Long](https://evanlong.me/en).
 
 ## Core Pages
 
-- [Halo Waitlist (English)](${SITE_URL}/en): Seed user waitlist and interactive product preview
-- [Halo Waitlist (Chinese)](${SITE_URL}/zh): 中文版 Halo 种子用户候补与交互演示
+- [Halo Waitlist (English)](${SITE_URL}/en): Early-access waitlist and interactive product preview
+- [Halo Waitlist (Chinese)](${SITE_URL}/zh): 中文版 Halo 首批内测候补与交互演示
 - [Terms of Service](${SITE_URL}/en/terms): Licensing, waitlist, and refund terms (Zesto, LLC)
 - [Privacy Policy](${SITE_URL}/en/privacy): Local-first desktop privacy and minimal waitlist data policy
 - [Sitemap](${SITE_URL}/sitemap.xml): Bilingual XML sitemap
@@ -41,13 +41,13 @@ ${providerLines}
 `
     : `# Halo · 你的 Mac 桌面智能助手
 
-> 看懂你的屏幕，替你完成繁琐操作，或只在界面上为你指路。轻量原生 macOS 悬浮助手，支持自带模型 API Key。前 100 位种子用户立享正式版首次 50% 优惠。
+> 看懂你的屏幕，替你完成繁琐操作，或只在界面上为你指路。轻量原生 macOS 悬浮助手，支持自带模型 API Key。前 100 位内测用户立享正式版首次 50% 优惠。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 
 ## 核心页面
 
-- [Halo 种子用户候补（中文）](${SITE_URL}/zh): 种子用户候补注册与交互预览
+- [Halo 首批内测候补（中文）](${SITE_URL}/zh): 首批内测候补注册与交互预览
 - [Halo Waitlist (English)](${SITE_URL}/en): English waitlist and product preview
 - [服务条款](${SITE_URL}/zh/terms): 候补权益、授权许可与退款约定（Zesto, LLC）
 - [隐私政策](${SITE_URL}/zh/privacy): 本机隐私优先与极简候补数据说明

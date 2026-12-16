@@ -104,7 +104,7 @@ export const zh: Dictionary = {
   meta: {
     defaultTitle: "Halo · 你的 Mac 桌面智能助手",
     defaultDescription:
-      "看懂你的屏幕，替你操作，或只为你指路。轻量原生 macOS 悬浮助手，自带模型密钥，前 100 位种子用户立享正式版首次 50% 优惠。",
+      "看懂你的屏幕，替你操作，或只为你指路。轻量原生 macOS 悬浮助手，自带模型密钥，前 100 位内测用户立享正式版首次 50% 优惠。",
     ogAlt: "Halo 你的 Mac 桌面智能助手",
   },
   nav: {
@@ -120,7 +120,7 @@ export const zh: Dictionary = {
     emailPlaceholder: "输入邮箱，锁定内测席位",
     submitLabel: "加入候补",
     submittingLabel: "发送中…",
-    earlyBirdTitle: "前 100 位种子用户立享正式版首次 50% 优惠",
+    earlyBirdTitle: "前 100 位内测用户立享正式版首次 50% 优惠",
     earlyBirdRemaining: (filled, remaining) =>
       `已报名 ${filled} / 100 · 剩余 ${remaining} 席`,
     earlyBirdFull: (total) => `前 100 席早鸟已满 · 当前共 ${total} 人候补`,
@@ -172,7 +172,7 @@ export const zh: Dictionary = {
     privacyNote: "你的 API Key 仅存于本机，请求直接发往所选服务商，不经过第三方服务器。",
   },
   closingSection: {
-    heading: "成为首批种子用户",
+    heading: "加入首批内测体验",
     body: "内测将按批次发放。现在验证邮箱加入候补，前 100 位可享正式版首次 50% 优惠。",
   },
   waitlist: {
@@ -185,7 +185,7 @@ export const zh: Dictionary = {
     resendCountdown: (sec) => `${sec} 秒后可重发`,
     changeEmail: "更换邮箱",
     closeLabel: "关闭",
-    passTitle: (pos) => `已锁定种子用户席位 ${pos}`,
+    passTitle: (pos) => `已锁定首批内测席位 ${pos}`,
     passEarlyBirdNote: "前 100 位专属 · 正式版首次 50% 优惠资格已生效",
     passSubtitle: (maskedEmail) => `已验证邮箱 ${maskedEmail}，轮到你的批次时会发送内测安装包。`,
     profilePrompt: "补充你的常用场景与模型（可选），帮助我们优先适配：",
