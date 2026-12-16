@@ -13,7 +13,43 @@ use crate::cursor_daemon;
 #[cfg(target_os = "macos")]
 use crate::ffi;
 
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+
+#[cfg(target_os = "macos")]
+const CAPTURE_HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-capture"));
+
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn ensure_capture_helper() -> Result<PathBuf, String> {
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Library/Application Support/me.evanlong.halo");
+    std::fs::create_dir_all(&base).map_err(|e| format!("create helper dir failed: {e}"))?;
+    let bin_path = base.join("halo-capture");
+    let needs_write = match std::fs::read(&bin_path) {
+        Ok(existing) => existing != CAPTURE_HELPER_BYTES,
+        Err(_) => true,
+    };
+    if needs_write {
+        let tmp_path = base.join(format!("halo-capture.tmp.{}", std::process::id()));
+        std::fs::write(&tmp_path, CAPTURE_HELPER_BYTES)
+            .map_err(|e| format!("write halo-capture failed: {e}"))?;
+        let mut perms = std::fs::metadata(&tmp_path)
+            .map_err(|e| format!("metadata failed: {e}"))?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&tmp_path, perms)
+            .map_err(|e| format!("chmod halo-capture failed: {e}"))?;
+        std::fs::rename(&tmp_path, &bin_path)
+            .map_err(|e| format!("rename halo-capture failed: {e}"))?;
+    }
+    Ok(bin_path)
+}
 
 /// Maps image pixel coordinates `(x, y)` from a screenshot of size `(img_w, img_h)`
 /// onto macOS logical screen points `(logical_w, logical_h)`.
@@ -134,6 +170,30 @@ end tell
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedScreen {
+    pub screen_index: usize,
+    pub label: String,
+    pub is_cursor_screen: bool,
+    pub base64: String,
+    pub mime_type: String,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub logical_origin_x: f64,
+    pub logical_origin_y: f64,
+    pub logical_width: f64,
+    pub logical_height: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperCaptureOutput {
+    screens: Vec<CapturedScreen>,
+    cursor_x: f64,
+    cursor_y: f64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenCaptureResult {
@@ -141,12 +201,89 @@ pub struct ScreenCaptureResult {
     pub mime_type: String,
     pub image_width: u32,
     pub image_height: u32,
+    pub logical_origin_x: f64,
+    pub logical_origin_y: f64,
     pub logical_width: f64,
     pub logical_height: f64,
     pub cursor_x: f64,
     pub cursor_y: f64,
     pub frontmost_app: String,
     pub frontmost_window: String,
+    pub screens: Vec<CapturedScreen>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenContentProbeResult {
+    pub ok: bool,
+    pub width: u32,
+    pub height: u32,
+    pub error: String,
+}
+
+pub fn probe_screen_content() -> ScreenContentProbeResult {
+    #[cfg(not(target_os = "macos"))]
+    {
+        ScreenContentProbeResult {
+            ok: false,
+            width: 0,
+            height: 0,
+            error: "Only supported on macOS".into(),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return ScreenContentProbeResult {
+                ok: true,
+                width: 320,
+                height: 240,
+                error: String::new(),
+            };
+        }
+        let Ok(bin) = ensure_capture_helper() else {
+            return ScreenContentProbeResult {
+                ok: false,
+                width: 0,
+                height: 0,
+                error: "Failed to prepare halo-capture helper".into(),
+            };
+        };
+        let pid_str = std::process::id().to_string();
+        match Command::new(bin)
+            .args(["--probe", "--exclude-pid", &pid_str])
+            .output()
+        {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+                    ScreenContentProbeResult {
+                        ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+                        width: v.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                        height: v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                        error: v
+                            .get("error")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    }
+                } else {
+                    ScreenContentProbeResult {
+                        ok: out.status.success(),
+                        width: 0,
+                        height: 0,
+                        error: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                    }
+                }
+            }
+            Err(e) => ScreenContentProbeResult {
+                ok: false,
+                width: 0,
+                height: 0,
+                error: format!("probe failed: {e}"),
+            },
+        }
+    }
 }
 
 fn parse_sips_dimension(sips_output: &str, key: &str) -> Option<u32> {
@@ -162,15 +299,68 @@ fn parse_sips_dimension(sips_output: &str, key: &str) -> Option<u32> {
     None
 }
 
-pub fn capture_screen(max_width: u32, show_cursor: bool) -> Result<ScreenCaptureResult, String> {
+pub fn capture_screen(
+    max_width: u32,
+    show_cursor: bool,
+    cursor_only: bool,
+    aspect_align: bool,
+    quality: Option<f64>,
+) -> Result<ScreenCaptureResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (max_width, show_cursor);
+        let _ = (max_width, show_cursor, cursor_only, aspect_align, quality);
         return Err("capture_screen is only supported on macOS".into());
     }
 
     #[cfg(target_os = "macos")]
     {
+        // Primary path: ScreenCaptureKit zero-disk-IO multi-monitor capture excluding Halo windows
+        if let Ok(bin) = ensure_capture_helper() {
+            let target_max = max_width.clamp(320, 2560).to_string();
+            let qual_str = format!("{:.2}", quality.unwrap_or(0.78).clamp(0.3, 0.95));
+            let pid_str = std::process::id().to_string();
+            let mut cmd = Command::new(bin);
+            cmd.args([
+                if cursor_only { "--cursor-only" } else { "--all-screens" },
+                "--max-width",
+                &target_max,
+                "--quality",
+                &qual_str,
+                "--exclude-pid",
+                &pid_str,
+            ]);
+            if show_cursor {
+                cmd.arg("--show-cursor");
+            }
+            if aspect_align {
+                cmd.arg("--aspect-align");
+            }
+
+            if let Ok(out) = cmd.output()
+                && out.status.success()
+                && let Ok(parsed) = serde_json::from_slice::<HelperCaptureOutput>(&out.stdout)
+                && let Some(primary) = parsed.screens.first()
+            {
+                let front = get_frontmost_info();
+                return Ok(ScreenCaptureResult {
+                    base64: primary.base64.clone(),
+                    mime_type: primary.mime_type.clone(),
+                    image_width: primary.image_width,
+                    image_height: primary.image_height,
+                    logical_origin_x: primary.logical_origin_x,
+                    logical_origin_y: primary.logical_origin_y,
+                    logical_width: primary.logical_width,
+                    logical_height: primary.logical_height,
+                    cursor_x: parsed.cursor_x,
+                    cursor_y: parsed.cursor_y,
+                    frontmost_app: front.app_name,
+                    frontmost_window: front.window_title,
+                    screens: parsed.screens,
+                });
+            }
+        }
+
+        // Fallback path: screencapture + sips (single display)
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -222,18 +412,37 @@ pub fn capture_screen(max_width: u32, show_cursor: bool) -> Result<ScreenCapture
         let (logical_width, logical_height) = ffi::main_display_bounds();
         let (cursor_x, cursor_y) = ffi::cursor_location();
         let front = get_frontmost_info();
-
-        Ok(ScreenCaptureResult {
-            base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let screen = CapturedScreen {
+            screen_index: 1,
+            label: format!(
+                "screen 1 of 1 — cursor is here (image dimensions: {image_width}x{image_height} pixels)"
+            ),
+            is_cursor_screen: true,
+            base64: b64.clone(),
             mime_type: "image/jpeg".into(),
             image_width,
             image_height,
+            logical_origin_x: 0.0,
+            logical_origin_y: 0.0,
+            logical_width,
+            logical_height,
+        };
+
+        Ok(ScreenCaptureResult {
+            base64: b64,
+            mime_type: "image/jpeg".into(),
+            image_width,
+            image_height,
+            logical_origin_x: 0.0,
+            logical_origin_y: 0.0,
             logical_width,
             logical_height,
             cursor_x,
             cursor_y,
             frontmost_app: front.app_name,
             frontmost_window: front.window_title,
+            screens: vec![screen],
         })
     }
 }
@@ -296,6 +505,10 @@ pub struct MouseActionPayload {
     pub y2: Option<f64>,
     pub image_width: Option<f64>,
     pub image_height: Option<f64>,
+    pub logical_origin_x: Option<f64>,
+    pub logical_origin_y: Option<f64>,
+    pub logical_width: Option<f64>,
+    pub logical_height: Option<f64>,
     pub dx: Option<i32>,
     pub dy: Option<i32>,
     pub label: Option<String>,
@@ -321,10 +534,15 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
-        let (lw, lh) = ffi::main_display_bounds();
+        let (main_lw, main_lh) = ffi::main_display_bounds();
+        let origin_x = p.logical_origin_x.unwrap_or(0.0);
+        let origin_y = p.logical_origin_y.unwrap_or(0.0);
+        let lw = p.logical_width.unwrap_or(main_lw);
+        let lh = p.logical_height.unwrap_or(main_lh);
         let iw = p.image_width.unwrap_or(lw);
         let ih = p.image_height.unwrap_or(lh);
-        let (lx, ly) = scale_point(p.x, p.y, iw, ih, lw, lh);
+        let (local_x, local_y) = scale_point(p.x, p.y, iw, ih, lw, lh);
+        let (lx, ly) = (origin_x + local_x, origin_y + local_y);
 
         match p.action.as_str() {
             "move" => {
@@ -368,8 +586,9 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 std::thread::sleep(Duration::from_millis(120));
             }
             "drag" => {
-                let (lx2, ly2) =
+                let (local_x2, local_y2) =
                     scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
+                let (lx2, ly2) = (origin_x + local_x2, origin_y + local_y2);
                 let lbl = p.label.as_deref().unwrap_or("拖拽中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(220));

@@ -18,17 +18,41 @@ export interface RuntimeIdentity {
   pid: number;
 }
 
+export interface CapturedScreen {
+  screenIndex: number;
+  label: string;
+  isCursorScreen: boolean;
+  base64: string;
+  mimeType: string;
+  imageWidth: number;
+  imageHeight: number;
+  logicalOriginX: number;
+  logicalOriginY: number;
+  logicalWidth: number;
+  logicalHeight: number;
+}
+
 export interface ScreenCaptureResult {
   base64: string;
   mimeType: string;
   imageWidth: number;
   imageHeight: number;
+  logicalOriginX: number;
+  logicalOriginY: number;
   logicalWidth: number;
   logicalHeight: number;
   cursorX: number;
   cursorY: number;
   frontmostApp: string;
   frontmostWindow: string;
+  screens: CapturedScreen[];
+}
+
+export interface ScreenContentProbeResult {
+  ok: boolean;
+  width: number;
+  height: number;
+  error: string;
 }
 
 export interface AxNode {
@@ -103,6 +127,32 @@ export interface TranscribeResult {
   text: string;
 }
 
+export interface StreamMicPollResult {
+  active: boolean;
+  level: number;
+  chunks: string[];
+}
+
+export interface PttHotkeyConfig {
+  mode: "single_modifier" | "modifier_combo" | "key_combo";
+  keyCode: number;
+  modifiers: number;
+  label: string;
+}
+
+export interface PttEvent {
+  event: "pressed" | "released" | "captured" | "capture_cancelled" | "ready";
+  timestampMs?: number;
+  durationMs?: number;
+  active?: boolean;
+  spec?: PttHotkeyConfig;
+}
+
+export interface PttPollResult {
+  active: boolean;
+  events: PttEvent[];
+}
+
 async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const raw = await MacBridge.call(action, JSON.stringify(payload));
   return JSON.parse(raw) as T;
@@ -114,8 +164,20 @@ export const Native = {
   requestPermission: (id: string) => callBridge<PermissionItem[]>("request_permission", { id }),
   requestAllCorePermissions: () => callBridge<PermissionItem[]>("request_all_core_permissions"),
   openSystemSettings: (url: string) => callBridge<{ ok: boolean }>("open_system_settings", { url }),
-  captureScreen: (maxWidth = 1280, showCursor = true) =>
-    callBridge<ScreenCaptureResult>("capture_screen", { maxWidth, showCursor }),
+  revealAppInFinder: () => callBridge<{ ok: boolean }>("reveal_app_in_finder"),
+  probeScreenContent: () => callBridge<ScreenContentProbeResult>("probe_screen_content"),
+  captureScreen: (
+    maxWidth = 1280,
+    showCursor = true,
+    opts?: { cursorOnly?: boolean; aspectAlign?: boolean; quality?: number },
+  ) =>
+    callBridge<ScreenCaptureResult>("capture_screen", {
+      maxWidth,
+      showCursor,
+      cursorOnly: opts?.cursorOnly ?? false,
+      aspectAlign: opts?.aspectAlign ?? false,
+      quality: opts?.quality,
+    }),
   getUiTree: (maxNodes = 100) => callBridge<UiTreeResult>("get_ui_tree", { maxNodes }),
   mouseAction: (args: {
     action: "click" | "double_click" | "triple_click" | "right_click" | "move" | "drag" | "scroll";
@@ -125,15 +187,23 @@ export const Native = {
     y2?: number;
     imageWidth?: number;
     imageHeight?: number;
+    logicalOriginX?: number;
+    logicalOriginY?: number;
+    logicalWidth?: number;
+    logicalHeight?: number;
     dx?: number;
     dy?: number;
     label?: string;
   }) => callBridge<MouseActionResult>("mouse_action", args),
   virtualCursor: (args: {
-    cmd: "move" | "click" | "status" | "hide";
+    cmd: "move" | "click" | "status" | "hide" | "point" | "mode";
     x?: number;
     y?: number;
     label?: string;
+    mode?: "pointer" | "waveform" | "spinner" | "live";
+    level?: number;
+    follow?: boolean;
+    holdSeconds?: number;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
   voiceDownload: (model: "asr" | "tts") =>
@@ -150,6 +220,18 @@ export const Native = {
   voicePlayPcm: (base64Pcm: string, sampleRate = 24000) =>
     callBridge<{ ok: boolean }>("voice_play_pcm", { base64Pcm, sampleRate }),
   voiceStopSpeak: () => callBridge<{ ok: boolean }>("voice_stop_speak"),
+  voiceStreamStart: (sampleRate = 16000) =>
+    callBridge<{ ok: boolean }>("voice_stream_start", { sampleRate }),
+  voiceStreamPoll: () => callBridge<StreamMicPollResult>("voice_stream_poll"),
+  voiceStreamStop: () => callBridge<{ ok: boolean }>("voice_stream_stop"),
+  voiceStreamPlayPcm: (base64Pcm: string, sampleRate = 24000) =>
+    callBridge<{ ok: boolean }>("voice_stream_play_pcm", { base64Pcm, sampleRate }),
+  voiceStreamStopAudio: () => callBridge<{ ok: boolean }>("voice_stream_stop_audio"),
+  pttStart: (config?: PttHotkeyConfig) =>
+    callBridge<PttPollResult>("ptt_start", config ? { config } : {}),
+  pttPoll: () => callBridge<PttPollResult>("ptt_poll"),
+  pttCaptureStart: () => callBridge<{ ok: boolean }>("ptt_capture_start"),
+  pttCaptureCancel: () => callBridge<{ ok: boolean }>("ptt_capture_cancel"),
   checkHumanTakeover: (thresholdPx = 65) =>
     callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),
   resetCursorTracking: () => callBridge<{ ok: boolean }>("reset_cursor_tracking"),

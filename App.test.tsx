@@ -9,7 +9,9 @@ import {
 } from "./src/agent/context";
 import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
-import type { ChatMessage } from "./src/llm/client";
+import { detectImageMimeType, type ChatMessage } from "./src/llm/client";
+import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
+import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders main Halo HUD exclusively and toggles control/guide mode", async () => {
@@ -24,6 +26,13 @@ test("renders main Halo HUD exclusively and toggles control/guide mode", async (
 
   await app.press("引导");
   expect(app.texts()).toContain("实时");
+  expect(app.texts()).toContain("实时通话");
+  expect(app.texts()).toContain("画面流 1 FPS");
+
+  await app.press("画面流 1 FPS");
+  expect(app.texts()).toContain("零像素 UI 树");
+  await app.press("零像素 UI 树");
+  expect(app.texts()).toContain("画面流 1 FPS");
 });
 
 test("opens BYOK settings exclusively and switches overseas/domestic providers", async () => {
@@ -34,6 +43,11 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   expect(app.texts()).toContain("Qwen3-ASR 0.6B");
   expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
   expect(app.texts()).toContain("gpt-realtime-2.1");
+  expect(app.texts()).toContain("全局按住说话 (Push-to-Talk)");
+  expect(app.texts()).toContain("右侧 Option");
+  expect(app.texts()).toContain("录制自定义按键");
+  expect(app.texts()).toContain("无感画面流 (1 FPS)");
+  expect(app.texts()).toContain("严格零像素 UI 树");
   expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");
@@ -71,10 +85,16 @@ test("opens macOS permissions center exclusively and shows core permissions", as
   await app.waitFor("辅助功能 (Accessibility)", { timeout: 5000 });
   expect(app.texts()).toContain("macOS 权限中心");
   expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");
-  expect(app.texts()).toContain("一键拉满核心权限");
+  expect(app.texts()).toContain("一键依次授权");
+  expect(app.texts()).toContain("在 Finder 中显示");
   expect(app.texts()).toContain("复制路径");
   expect(app.texts()).toContain("辅助功能 (Accessibility)");
   expect(app.texts()).toContain("屏幕录制 (Screen Recording)");
+  expect(app.texts()).toContain("麦克风 (Microphone)");
+  expect(app.texts()).toContain("自动化 (Automation / AppleEvents)");
+  expect(app.texts()).not.toContain("完全磁盘访问 (Full Disk Access)");
+  expect(app.texts()).not.toContain("输入监控 (Input Monitoring)");
+  expect(app.texts()).not.toContain("扩展权限");
 });
 
 test("creates a persistent Agent trajectory and returns to history list", async () => {
@@ -196,4 +216,33 @@ test("adapts frosted window theme reactively between Light and Dark appearance",
   expect(theme().borderWindow).toBe(DARK_THEME.borderWindow);
 
   setColorScheme("system");
+});
+
+test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defaults PTT to Right Option", () => {
+  const p1 = parsePointTag("点击右上角的发送按钮即可。 [POINT:1120,48:发送按钮]");
+  expect(p1.spokenText).toBe("点击右上角的发送按钮即可。");
+  expect(p1.x).toBe(1120);
+  expect(p1.y).toBe(48);
+  expect(p1.label).toBe("发送按钮");
+  expect(p1.screenNumber).toBeNull();
+
+  const p2 = parsePointTag("在副屏终端里执行命令 [POINT:420,310:终端窗口:screen2]");
+  expect(p2.spokenText).toBe("在副屏终端里执行命令");
+  expect(p2.x).toBe(420);
+  expect(p2.y).toBe(310);
+  expect(p2.label).toBe("终端窗口");
+  expect(p2.screenNumber).toBe(2);
+
+  const pNone = parsePointTag("这是一个概念性问题。 [POINT:none]");
+  expect(pNone.spokenText).toBe("这是一个概念性问题。");
+  expect(pNone.x).toBeNull();
+  expect(pNone.y).toBeNull();
+
+  expect(detectImageMimeType("iVBORw0KGgoAAAANSUhEUg==")).toBe("image/png");
+  expect(detectImageMimeType("/9j/4AAQSkZJRgABAQ==")).toBe("image/jpeg");
+
+  expect(DEFAULT_PTT_HOTKEY.mode).toBe("single_modifier");
+  expect(DEFAULT_PTT_HOTKEY.keyCode).toBe(61);
+  expect(DEFAULT_PTT_HOTKEY.label).toBe("右侧 Option");
+  expect(settings().pttHotkey.keyCode).toBe(61);
 });

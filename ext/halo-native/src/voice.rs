@@ -10,7 +10,7 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,9 @@ use std::os::unix::fs::PermissionsExt;
 
 #[cfg(target_os = "macos")]
 const MIC_HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-mic"));
+
+#[cfg(target_os = "macos")]
+const AUDIO_OUT_HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-audio-out"));
 
 #[cfg(target_os = "macos")]
 const QWEN_ASR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-qwen-asr"));
@@ -257,11 +260,58 @@ struct WarmTtsDaemon {
     stdout: BufReader<ChildStdout>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamMicPollResult {
+    pub active: bool,
+    pub level: f64,
+    pub chunks: Vec<String>,
+}
+
+struct StreamMicShared {
+    active: bool,
+    level: f64,
+    chunks: VecDeque<String>,
+}
+
+struct ActiveStreamMic {
+    child: Child,
+}
+
+#[cfg(target_os = "macos")]
+struct AudioOutDaemon {
+    child: Child,
+    stdin: ChildStdin,
+}
+
 static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::new();
 static RECORDING: OnceLock<Mutex<Option<ActiveRecording>>> = OnceLock::new();
 static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
 static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
 static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
+static STREAM_MIC_SHARED: OnceLock<Arc<Mutex<StreamMicShared>>> = OnceLock::new();
+static STREAM_MIC_CHILD: OnceLock<Mutex<Option<ActiveStreamMic>>> = OnceLock::new();
+#[cfg(target_os = "macos")]
+static AUDIO_OUT_DAEMON: OnceLock<Mutex<Option<AudioOutDaemon>>> = OnceLock::new();
+
+fn stream_mic_shared() -> &'static Arc<Mutex<StreamMicShared>> {
+    STREAM_MIC_SHARED.get_or_init(|| {
+        Arc::new(Mutex::new(StreamMicShared {
+            active: false,
+            level: 0.0,
+            chunks: VecDeque::new(),
+        }))
+    })
+}
+
+fn stream_mic_slot() -> &'static Mutex<Option<ActiveStreamMic>> {
+    STREAM_MIC_CHILD.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(target_os = "macos")]
+fn audio_out_slot() -> &'static Mutex<Option<AudioOutDaemon>> {
+    AUDIO_OUT_DAEMON.get_or_init(|| Mutex::new(None))
+}
 
 fn downloads_map() -> &'static Mutex<HashMap<String, ActiveDownload>> {
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1571,7 +1621,46 @@ pub fn record_start() -> Result<(), String> {
         }
 
         *slot = Some(ActiveRecording { child, wav_path });
-        let _ = crate::cursor_daemon::send("status", None, None, Some("聆听中…"));
+        let _ = crate::cursor_daemon::send_ex(
+            "mode",
+            None,
+            None,
+            Some("聆听中…"),
+            Some("waveform"),
+            Some(0.1),
+            Some(true),
+            None,
+        );
+
+        // Stream live audio metering levels directly to the 120Hz virtual cursor waveform
+        std::thread::spawn(move || {
+            let mut l = String::new();
+            loop {
+                l.clear();
+                match reader.read_line(&mut l) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let t = l.trim();
+                        if let Some(rest) = t.strip_prefix("LEVEL:")
+                            && let Ok(lvl) = rest.parse::<f64>()
+                        {
+                            let _ = crate::cursor_daemon::send_ex(
+                                "mode",
+                                None,
+                                None,
+                                None,
+                                Some("waveform"),
+                                Some(lvl),
+                                Some(true),
+                                None,
+                            );
+                        } else if t == "DONE" {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
         Ok(())
     }
 }
@@ -1625,7 +1714,16 @@ pub fn record_stop_and_transcribe() -> Result<TranscribeResult, String> {
             return Err("请先在设置中下载 Qwen3-ASR 0.6B 模型".to_string());
         }
 
-        let _ = crate::cursor_daemon::send("status", None, None, Some("识别中…"));
+        let _ = crate::cursor_daemon::send_ex(
+            "mode",
+            None,
+            None,
+            Some("识别中…"),
+            Some("spinner"),
+            None,
+            Some(true),
+            None,
+        );
 
         let wav_len = fs::metadata(&rec.wav_path).map(|m| m.len()).unwrap_or(0);
         if wav_len < 1024 {
@@ -1942,4 +2040,266 @@ pub fn play_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<(), String>
     }
 
     spawn_afplay_with_watcher(wav_path)
+}
+
+/// Starts continuous live PCM16 mono microphone streaming for Full-Duplex Realtime APIs.
+pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = sample_rate;
+        return Err("实时流式麦克风仅支持 macOS".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut slot = stream_mic_slot()
+            .lock()
+            .map_err(|_| "stream mic lock poisoned".to_string())?;
+        if let Some(existing) = slot.as_mut()
+            && matches!(existing.child.try_wait(), Ok(None))
+        {
+            return Ok(());
+        }
+        *slot = None;
+
+        let sr = sample_rate.clamp(8_000, 48_000).to_string();
+        let bin = ensure_embedded_binary("halo-mic", MIC_HELPER_BYTES)?;
+        let mut child = Command::new(bin)
+            .args(["--stream", "--rate", &sr])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动实时麦克风流失败: {e}"))?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法读取实时麦克风输出".to_string())?;
+        let mut reader = BufReader::new(stdout);
+        let mut ready = String::new();
+        reader
+            .read_line(&mut ready)
+            .map_err(|e| format!("等待实时麦克风就绪失败: {e}"))?;
+        let trimmed = ready.trim();
+        if trimmed != "READY" {
+            let _ = child.kill();
+            let _ = child.wait();
+            if trimmed.contains("MIC_DENIED") {
+                return Err(
+                    "麦克风权限未开启，请在系统设置 → 隐私与安全性 → 麦克风 中允许 Halo".into(),
+                );
+            }
+            return Err(format!("无法启动实时麦克风流 ({trimmed})"));
+        }
+
+        if let Ok(mut st) = stream_mic_shared().lock() {
+            st.active = true;
+            st.level = 0.0;
+            st.chunks.clear();
+        }
+
+        let shared_ref = Arc::clone(stream_mic_shared());
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let t = line.trim();
+                        if let Some(rest) = t.strip_prefix("LEVEL:") {
+                            if let Ok(lvl) = rest.parse::<f64>() {
+                                if let Ok(mut st) = shared_ref.lock() {
+                                    st.level = lvl;
+                                }
+                                let _ = crate::cursor_daemon::send_ex(
+                                    "mode",
+                                    None,
+                                    None,
+                                    None,
+                                    Some("live"),
+                                    Some(lvl),
+                                    Some(true),
+                                    None,
+                                );
+                            }
+                        } else if let Some(b64) = t.strip_prefix("PCM:") {
+                            if !b64.is_empty()
+                                && let Ok(mut st) = shared_ref.lock()
+                            {
+                                if st.chunks.len() > 60 {
+                                    st.chunks.pop_front();
+                                }
+                                st.chunks.push_back(b64.to_string());
+                            }
+                        } else if t == "DONE" {
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Ok(mut st) = shared_ref.lock() {
+                st.active = false;
+                st.level = 0.0;
+            }
+        });
+
+        *slot = Some(ActiveStreamMic { child });
+        let _ = crate::cursor_daemon::send_ex(
+            "mode",
+            None,
+            None,
+            Some("实时语音通话中"),
+            Some("live"),
+            Some(0.05),
+            Some(true),
+            None,
+        );
+        Ok(())
+    }
+}
+
+pub fn stream_mic_poll() -> StreamMicPollResult {
+    if let Ok(mut st) = stream_mic_shared().lock() {
+        let chunks: Vec<String> = st.chunks.drain(..).collect();
+        StreamMicPollResult {
+            active: st.active,
+            level: st.level,
+            chunks,
+        }
+    } else {
+        StreamMicPollResult {
+            active: false,
+            level: 0.0,
+            chunks: Vec::new(),
+        }
+    }
+}
+
+pub fn stream_mic_stop() -> Result<(), String> {
+    if let Ok(mut slot) = stream_mic_slot().lock()
+        && let Some(mut active) = slot.take()
+    {
+        if let Some(mut stdin) = active.child.stdin.take() {
+            let _ = stdin.write_all(b"stop\n");
+            let _ = stdin.flush();
+        }
+        let _ = active.child.wait();
+    }
+    if let Ok(mut st) = stream_mic_shared().lock() {
+        st.active = false;
+        st.level = 0.0;
+        st.chunks.clear();
+    }
+    Ok(())
+}
+
+/// Schedules a raw PCM16 LE mono base64 chunk into the gapless AVAudioEngine daemon (`halo-audio-out`).
+pub fn stream_audio_play(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {
+    if cfg!(test) || base64_pcm.trim().is_empty() {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = sample_rate;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut guard = audio_out_slot()
+            .lock()
+            .map_err(|_| "audio out lock poisoned".to_string())?;
+        let alive = guard
+            .as_mut()
+            .is_some_and(|d| matches!(d.child.try_wait(), Ok(None)));
+        if !alive {
+            *guard = None;
+            let bin = ensure_embedded_binary("halo-audio-out", AUDIO_OUT_HELPER_BYTES)?;
+            let mut child = Command::new(bin)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("spawn halo-audio-out failed: {e}"))?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "halo-audio-out missing stdin".to_string())?;
+            *guard = Some(AudioOutDaemon { child, stdin });
+        }
+        if let Some(d) = guard.as_mut() {
+            let line = format!(
+                "{}\n",
+                serde_json::json!({
+                    "cmd": "play",
+                    "base64": base64_pcm.trim(),
+                    "sampleRate": sample_rate.clamp(8_000, 48_000),
+                })
+            );
+            let _ = d.stdin.write_all(line.as_bytes());
+            let _ = d.stdin.flush();
+        }
+        Ok(())
+    }
+}
+
+/// Immediately flushes & stops gapless Realtime audio output (<10ms Barge-in).
+pub fn stream_audio_stop() {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return;
+        }
+        if let Ok(mut guard) = audio_out_slot().lock()
+            && let Some(d) = guard.as_mut()
+        {
+            let _ = d.stdin.write_all(b"{\"cmd\":\"stop\"}\n");
+            let _ = d.stdin.flush();
+        }
+    }
+}
+
+/// Probes real macOS Microphone TCC status ("granted" | "denied" | "unknown") via `halo-mic --check-auth`.
+pub fn check_microphone_auth() -> String {
+    if cfg!(test) {
+        return "unknown".to_string();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unknown".to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(bin) = ensure_embedded_binary("halo-mic", MIC_HELPER_BYTES) else {
+            return "unknown".to_string();
+        };
+        let Ok(out) = Command::new(bin).arg("--check-auth").output() else {
+            return "unknown".to_string();
+        };
+        match String::from_utf8_lossy(&out.stdout).trim() {
+            "granted" => "granted".to_string(),
+            "denied" => "denied".to_string(),
+            _ => "unknown".to_string(),
+        }
+    }
+}
+
+/// Triggers macOS's native Microphone permission dialog without opening System Settings.
+pub fn request_microphone_auth() {
+    if cfg!(test) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(bin) = ensure_embedded_binary("halo-mic", MIC_HELPER_BYTES) {
+            let _ = Command::new(bin)
+                .arg("--request-auth")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }

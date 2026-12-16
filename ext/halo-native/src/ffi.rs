@@ -127,8 +127,6 @@ mod mac {
     unsafe extern "C" {
         fn CGPreflightScreenCaptureAccess() -> u8;
         fn CGRequestScreenCaptureAccess() -> u8;
-        fn CGPreflightListenEventAccess() -> u8;
-        fn CGRequestListenEventAccess() -> u8;
 
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> CGRect;
@@ -245,14 +243,6 @@ mod mac {
 
     pub fn request_screen_capture() -> bool {
         unsafe { CGRequestScreenCaptureAccess() != 0 }
-    }
-
-    pub fn preflight_input_monitoring() -> bool {
-        unsafe { CGPreflightListenEventAccess() != 0 }
-    }
-
-    pub fn request_input_monitoring() -> bool {
-        unsafe { CGRequestListenEventAccess() != 0 }
     }
 
     pub fn main_display_bounds() -> (f64, f64) {

@@ -1,9 +1,31 @@
 import { Storage, signal } from "nsh";
+import type { PttHotkeyConfig } from "../native";
 
 export type ProtocolKind = "openai" | "anthropic" | "gemini";
 export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-realtime";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "guide" | "realtime";
+export type RealtimeVisionMode = "stream" | "ui_tree";
+
+export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
+  mode: "single_modifier",
+  keyCode: 61, // Right Option
+  modifiers: 0,
+  label: "右侧 Option",
+};
+
+// CGEventFlags constants for preset combos
+const CG_FLAG_CTRL = 0x0004_0000;
+const CG_FLAG_ALT = 0x0008_0000;
+
+export const PTT_HOTKEY_PRESETS: PttHotkeyConfig[] = [
+  DEFAULT_PTT_HOTKEY,
+  { mode: "single_modifier", keyCode: 58, modifiers: 0, label: "左侧 Option" },
+  { mode: "modifier_combo", keyCode: -1, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "Ctrl + Option" },
+  { mode: "single_modifier", keyCode: 63, modifiers: 0, label: "Fn" },
+  { mode: "single_modifier", keyCode: 54, modifiers: 0, label: "右侧 Command" },
+  { mode: "key_combo", keyCode: 49, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "Ctrl + Option + Space" },
+];
 
 export interface ProviderPreset {
   id: string;
@@ -186,6 +208,9 @@ export interface HaloSettings {
   activeProviderId: string;
   providers: Record<string, ProviderCredentials>;
   mode: AgentMode;
+  realtimeVisionMode: RealtimeVisionMode;
+  pttEnabled: boolean;
+  pttHotkey: PttHotkeyConfig;
   maxSteps: number;
   mouseTakeoverGuard: boolean;
   voiceAutoSpeak: boolean;
@@ -221,6 +246,9 @@ function buildDefaultSettings(): HaloSettings {
     activeProviderId: "openai",
     providers,
     mode: "control",
+    realtimeVisionMode: "stream",
+    pttEnabled: true,
+    pttHotkey: { ...DEFAULT_PTT_HOTKEY },
     maxSteps: 20,
     mouseTakeoverGuard: true,
     voiceAutoSpeak: true,
@@ -271,6 +299,26 @@ export async function loadSettings(): Promise<void> {
             : parsed.mode === "realtime"
               ? "realtime"
               : "control",
+        realtimeVisionMode:
+          parsed.realtimeVisionMode === "ui_tree" ? "ui_tree" : "stream",
+        pttEnabled:
+          typeof parsed.pttEnabled === "boolean" ? parsed.pttEnabled : defaults.pttEnabled,
+        pttHotkey:
+          parsed.pttHotkey &&
+          typeof parsed.pttHotkey.label === "string" &&
+          typeof parsed.pttHotkey.keyCode === "number"
+            ? {
+                mode:
+                  parsed.pttHotkey.mode === "modifier_combo"
+                    ? "modifier_combo"
+                    : parsed.pttHotkey.mode === "key_combo"
+                      ? "key_combo"
+                      : "single_modifier",
+                keyCode: parsed.pttHotkey.keyCode,
+                modifiers: Number(parsed.pttHotkey.modifiers ?? 0),
+                label: parsed.pttHotkey.label.trim() || DEFAULT_PTT_HOTKEY.label,
+              }
+            : { ...DEFAULT_PTT_HOTKEY },
         maxSteps:
           typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
             ? parsed.maxSteps
@@ -340,4 +388,19 @@ export function setActiveProviderId(id: string): void {
 export function setAgentMode(mode: AgentMode): void {
   const s = settings();
   void saveSettings({ ...s, mode });
+}
+
+export function setRealtimeVisionMode(realtimeVisionMode: RealtimeVisionMode): void {
+  const s = settings();
+  void saveSettings({ ...s, realtimeVisionMode });
+}
+
+export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {
+  const s = settings();
+  void saveSettings({ ...s, pttHotkey });
+}
+
+export function setPttEnabled(pttEnabled: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, pttEnabled });
 }

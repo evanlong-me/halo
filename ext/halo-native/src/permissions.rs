@@ -1,14 +1,33 @@
-//! macOS TCC permission probing, prompting, and System Settings deep-linking.
+//! Minimal macOS TCC permission probing, single-prompt authorization (no Settings conflict),
+//! and System Settings deep-linking.
+//!
+//! Halo requests ONLY the 4 genuinely required permissions:
+//!   1. Accessibility   — mouse/keyboard automation, AX UI tree, and global Push-to-Talk CGEventTap
+//!   2. Screen Recording — ScreenCaptureKit multi-screen capture & realtime 1 FPS stream
+//!   3. Microphone       — Push-to-Talk (Qwen3-ASR) & Full-Duplex Realtime voice calls
+//!   4. Automation       — AppleScript / System Events window & app automation
 
 use serde::Serialize;
-use std::path::PathBuf;
+use std::collections::HashSet;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use crate::ffi;
 
 const PRIVACY_BASE: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
+
+static PROMPTED_PERMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn mark_and_check_already_prompted(id: &str) -> bool {
+    let set = PROMPTED_PERMS.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut guard) = set.lock() {
+        !guard.insert(id.to_string())
+    } else {
+        true
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +68,25 @@ pub fn runtime_identity() -> RuntimeIdentity {
     }
 }
 
+/// Reveals Halo.app (or the running executable) directly in Finder so users can drag it
+/// into Accessibility / Screen Recording if macOS does not auto-list it.
+pub fn reveal_app_in_finder() -> Result<(), String> {
+    let identity = runtime_identity();
+    let target = identity.bundle_path.unwrap_or(identity.executable);
+    if target.is_empty() {
+        return Err("Unable to determine Halo bundle path".into());
+    }
+    let status = Command::new("/usr/bin/open")
+        .args(["-R", &target])
+        .status()
+        .map_err(|e| format!("Failed to reveal in Finder: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("open -R exited with status {status}"))
+    }
+}
+
 fn check_automation_system_events() -> String {
     let mut child = match Command::new("/usr/bin/osascript")
         .args(["-e", "tell application \"System Events\" to get name of first process"])
@@ -82,55 +120,6 @@ fn check_automation_system_events() -> String {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
-fn check_full_disk_access() -> String {
-    let mut probes = vec![PathBuf::from("/Library/Application Support/com.apple.TCC/TCC.db")];
-    if let Some(home) = home_dir() {
-        probes.push(home.join("Library/Safari/Bookmarks.plist"));
-        probes.push(home.join("Library/Mail"));
-    }
-    for p in probes {
-        let res = if p.is_dir() {
-            std::fs::read_dir(&p).map(|_| ())
-        } else {
-            std::fs::File::open(&p).map(|_| ())
-        };
-        match res {
-            Ok(()) => return "granted".to_string(),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                return "denied".to_string();
-            }
-            Err(_) => continue,
-        }
-    }
-    "unknown".to_string()
-}
-
-fn check_files_folders() -> String {
-    let Some(home) = home_dir() else {
-        return "unknown".to_string();
-    };
-    let dirs = ["Desktop", "Documents", "Downloads"];
-    let mut checked = 0;
-    for d in dirs {
-        let p = home.join(d);
-        if p.exists() {
-            checked += 1;
-            if std::fs::read_dir(&p).is_err() {
-                return "denied".to_string();
-            }
-        }
-    }
-    if checked > 0 {
-        "granted".to_string()
-    } else {
-        "unknown".to_string()
-    }
-}
-
 pub fn check_all_permissions() -> Vec<PermissionItem> {
     #[cfg(target_os = "macos")]
     {
@@ -144,14 +133,8 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
         } else {
             "denied"
         };
-        let input = if ffi::preflight_input_monitoring() {
-            "granted"
-        } else {
-            "denied"
-        };
+        let mic = crate::voice::check_microphone_auth();
         let automation = check_automation_system_events();
-        let fda = check_full_disk_access();
-        let files = check_files_folders();
 
         vec![
             PermissionItem {
@@ -162,7 +145,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 required: true,
                 can_prompt: true,
                 settings_url: format!("{PRIVACY_BASE}?Privacy_Accessibility"),
-                detail: "控制鼠标点击、键盘输入与读取窗口 UI 树".into(),
+                detail: "控制键鼠、读取界面 UI 树与全局按住说话热键".into(),
             },
             PermissionItem {
                 id: "screen_recording".into(),
@@ -172,17 +155,17 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 required: true,
                 can_prompt: true,
                 settings_url: format!("{PRIVACY_BASE}?Privacy_ScreenCapture"),
-                detail: "实时截取屏幕画面供多模态模型理解".into(),
+                detail: "多屏无痕观察与实时模式 1 FPS 画面流（零像素模式可不开启）".into(),
             },
             PermissionItem {
-                id: "input_monitoring".into(),
-                name: "输入监控 (Input Monitoring)".into(),
+                id: "microphone".into(),
+                name: "麦克风 (Microphone)".into(),
                 category: "core".into(),
-                status: input.into(),
+                status: mic,
                 required: true,
                 can_prompt: true,
-                settings_url: format!("{PRIVACY_BASE}?Privacy_ListenEvent"),
-                detail: "全局热键与人工鼠标接管检测".into(),
+                settings_url: format!("{PRIVACY_BASE}?Privacy_Microphone"),
+                detail: "全局按住说话（本地听写）与全双工实时语音通话".into(),
             },
             PermissionItem {
                 id: "automation".into(),
@@ -192,57 +175,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 required: true,
                 can_prompt: true,
                 settings_url: format!("{PRIVACY_BASE}?Privacy_Automation"),
-                detail: "通过 AppleScript / System Events 控制其他应用".into(),
-            },
-            PermissionItem {
-                id: "full_disk_access".into(),
-                name: "完全磁盘访问 (Full Disk Access)".into(),
-                category: "core".into(),
-                status: fda,
-                required: true,
-                can_prompt: false,
-                settings_url: format!("{PRIVACY_BASE}?Privacy_AllFiles"),
-                detail: "无限制读写系统目录、Safari、邮件等受保护文件".into(),
-            },
-            PermissionItem {
-                id: "files_folders".into(),
-                name: "文件与文件夹 (桌面/文稿/下载)".into(),
-                category: "extended".into(),
-                status: files,
-                required: false,
-                can_prompt: false,
-                settings_url: format!("{PRIVACY_BASE}?Privacy_FilesAndFolders"),
-                detail: "访问桌面、文稿、下载目录执行文件自动化".into(),
-            },
-            PermissionItem {
-                id: "microphone".into(),
-                name: "麦克风与语音识别".into(),
-                category: "extended".into(),
-                status: "unknown".into(),
-                required: false,
-                can_prompt: false,
-                settings_url: format!("{PRIVACY_BASE}?Privacy_Microphone"),
-                detail: "用于语音指令与听写".into(),
-            },
-            PermissionItem {
-                id: "camera".into(),
-                name: "相机 (Camera)".into(),
-                category: "extended".into(),
-                status: "unknown".into(),
-                required: false,
-                can_prompt: false,
-                settings_url: format!("{PRIVACY_BASE}?Privacy_Camera"),
-                detail: "工作流显式需要摄像头时使用".into(),
-            },
-            PermissionItem {
-                id: "personal_data".into(),
-                name: "日历 / 提醒事项 / 通讯录".into(),
-                category: "extended".into(),
-                status: "unknown".into(),
-                required: false,
-                can_prompt: false,
-                settings_url: format!("{PRIVACY_BASE}?Privacy_Calendars"),
-                detail: "日程与联系人自动化".into(),
+                detail: "获取前台窗口标题并通过 AppleScript 操控 macOS 应用".into(),
             },
         ]
     }
@@ -278,9 +211,6 @@ pub fn open_system_settings(url: &str) -> Result<(), String> {
         return Err(format!("open exited with status {status}"));
     }
 
-    // On macOS 14+, cold-launching System Settings with a deep-link often lands on the
-    // root pane on the first event; re-sending the exact URL once System Settings finishes
-    // booting navigates directly to the requested Privacy sub-pane without resetting it.
     if !was_running {
         let target = url.to_string();
         std::thread::spawn(move || {
@@ -292,33 +222,53 @@ pub fn open_system_settings(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Strictly single-path permission request:
+/// - 1st click: invokes ONLY macOS's native permission prompt (which already includes its own
+///   "Open System Settings" / "Allow" button — NEVER opens System Settings simultaneously!).
+/// - 2nd click (if still not granted): opens the matching System Settings pane directly so
+///   the user can toggle it manually when macOS suppresses repeat prompts.
 pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
     #[cfg(target_os = "macos")]
     {
         match id {
             "accessibility" => {
                 if !ffi::is_accessibility_trusted() {
-                    let _ = ffi::request_accessibility_prompt();
+                    if !mark_and_check_already_prompted("accessibility") {
+                        let _ = ffi::request_accessibility_prompt();
+                    } else {
+                        open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Accessibility"))?;
+                    }
                 }
-                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Accessibility"))?;
             }
             "screen_recording" => {
                 if !ffi::preflight_screen_capture() {
-                    let _ = ffi::request_screen_capture();
+                    if !mark_and_check_already_prompted("screen_recording") {
+                        let _ = ffi::request_screen_capture();
+                    } else {
+                        open_system_settings(&format!("{PRIVACY_BASE}?Privacy_ScreenCapture"))?;
+                    }
                 }
-                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_ScreenCapture"))?;
             }
-            "input_monitoring" => {
-                if !ffi::preflight_input_monitoring() {
-                    let _ = ffi::request_input_monitoring();
+            "microphone" => {
+                let status = crate::voice::check_microphone_auth();
+                if status != "granted" {
+                    if status == "unknown" && !mark_and_check_already_prompted("microphone") {
+                        std::thread::spawn(|| {
+                            crate::voice::request_microphone_auth();
+                        });
+                    } else {
+                        open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Microphone"))?;
+                    }
                 }
-                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_ListenEvent"))?;
             }
             "automation" => {
-                std::thread::spawn(|| {
-                    let _ = check_automation_system_events();
-                });
-                open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Automation"))?;
+                if !mark_and_check_already_prompted("automation") {
+                    std::thread::spawn(|| {
+                        let _ = check_automation_system_events();
+                    });
+                } else {
+                    open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Automation"))?;
+                }
             }
             other => {
                 let items = check_all_permissions();
@@ -332,44 +282,19 @@ pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
     Ok(check_all_permissions())
 }
 
+/// Triggers ONLY the first ungranted core permission's native prompt (one at a time,
+/// never opening System Settings at the same time to avoid dialog/window focus conflict).
 pub fn request_all_core_permissions() -> Result<Vec<PermissionItem>, String> {
     #[cfg(target_os = "macos")]
     {
-        // Trigger macOS official permission registration APIs so Halo is automatically
-        // imported into Accessibility, Screen Recording, Input Monitoring, and Automation lists
-        // (eliminating manual "+" file picking in System Settings).
-        if !ffi::is_accessibility_trusted() {
-            let _ = ffi::request_accessibility_prompt();
-            std::thread::sleep(Duration::from_millis(120));
-        }
-        if !ffi::preflight_screen_capture() {
-            let _ = ffi::request_screen_capture();
-            std::thread::sleep(Duration::from_millis(120));
-        }
-        if !ffi::preflight_input_monitoring() {
-            let _ = ffi::request_input_monitoring();
-            std::thread::sleep(Duration::from_millis(120));
-        }
-        std::thread::spawn(|| {
-            let _ = check_automation_system_events();
-        });
-
-        let refreshed = check_all_permissions();
-        if let Some(pending) = refreshed
+        let current = check_all_permissions();
+        if let Some(pending) = current
             .iter()
             .find(|p| p.category == "core" && p.status != "granted")
         {
-            // For Full Disk Access (which macOS does not auto-import via API),
-            // put Halo.app's path on the clipboard so Cmd+Shift+G works immediately.
-            if pending.id == "full_disk_access" {
-                let id = runtime_identity();
-                if let Some(path) = id.bundle_path.or(Some(id.executable)) {
-                    let _ = crate::mac_tools::clipboard_write(&path);
-                }
-            }
-            open_system_settings(&pending.settings_url)?;
+            return request_permission(&pending.id);
         }
-        return Ok(refreshed);
+        return Ok(current);
     }
     #[cfg(not(target_os = "macos"))]
     Ok(check_all_permissions())

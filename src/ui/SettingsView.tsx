@@ -13,6 +13,13 @@ import sparkIcon from "../../assets/icons/spark.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import {
+  cancelPttKeyCapture,
+  pttActive,
+  pttCapturing,
+  startPttKeyCapture,
+  syncPttConfig,
+} from "../agent/ptt";
+import {
   cancelVoiceDownload,
   deleteVoiceModel,
   downloadVoiceModel,
@@ -24,13 +31,17 @@ import {
   voiceNotice,
   voiceStatus,
 } from "../agent/voice";
-import { testConnection } from "../llm/client";
+import { testConnection, warmUpProviderTls } from "../llm/client";
 import {
   getActiveProvider,
   isVisionModel,
   PROVIDERS,
+  PTT_HOTKEY_PRESETS,
   saveSettings,
   setActiveProviderId,
+  setPttEnabled,
+  setPttHotkey,
+  setRealtimeVisionMode,
   settings,
   updateActiveCredentials,
   type ProviderPreset,
@@ -56,6 +67,8 @@ export function SettingsView(props: SettingsViewProps) {
 
   const selectProvider = (p: ProviderPreset) => {
     setActiveProviderId(p.id);
+    const { preset, creds } = getActiveProvider();
+    warmUpProviderTls(preset, creds);
     testResult.set(null);
   };
 
@@ -400,6 +413,78 @@ export function SettingsView(props: SettingsViewProps) {
                   </Each>
                 </View>
               </If>
+
+              {/* Realtime dual screen-perception channel switch */}
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingTop: 4,
+                }}
+              >
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                  实时看界面通道
+                </Text>
+                <View style={{ flexDirection: "row", gap: 4 }}>
+                  <Button
+                    onPress={() => setRealtimeVisionMode("stream")}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor:
+                        settings().realtimeVisionMode === "stream"
+                          ? theme().bgPillActive
+                          : "transparent",
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                  >
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        color:
+                          settings().realtimeVisionMode === "stream"
+                            ? theme().textPrimary
+                            : theme().textMuted,
+                      }}
+                    >
+                      无感画面流 (1 FPS)
+                    </Text>
+                  </Button>
+                  <Button
+                    onPress={() => setRealtimeVisionMode("ui_tree")}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor:
+                        settings().realtimeVisionMode === "ui_tree"
+                          ? theme().bgPillActive
+                          : "transparent",
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                  >
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        color:
+                          settings().realtimeVisionMode === "ui_tree"
+                            ? theme().textPrimary
+                            : theme().textMuted,
+                      }}
+                    >
+                      严格零像素 UI 树
+                    </Text>
+                  </Button>
+                </View>
+              </View>
             </View>
           </If>
 
@@ -927,6 +1012,149 @@ export function SettingsView(props: SettingsViewProps) {
                     : "已关闭"}
               </Text>
             </Button>
+          </View>
+
+          {/* Global Push-to-Talk Hotkey customization (Default: Right Option) */}
+          <View
+            style={{
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              gap: 8,
+              borderTopWidth: 1,
+              borderColor: theme().dividerSoft,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                <SvgIcon src={micIcon} size={12} color={theme().textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
+                  全局按住说话 (Push-to-Talk)
+                </Text>
+              </View>
+              <Button
+                onPress={() => {
+                  const next = !settings().pttEnabled;
+                  setPttEnabled(next);
+                  if (next) void syncPttConfig();
+                }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: "transparent",
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{ backgroundColor: theme().bgRowHover }}
+              >
+                <StatusDot
+                  color={
+                    settings().pttEnabled
+                      ? pttActive()
+                        ? theme().emerald
+                        : theme().amber
+                      : theme().textMuted
+                  }
+                  size={5}
+                />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11.5,
+                    color: settings().pttEnabled ? theme().textPrimary : theme().textMuted,
+                  }}
+                >
+                  {!settings().pttEnabled
+                    ? "已关闭"
+                    : pttActive()
+                      ? `已启用 · ${settings().pttHotkey.label}`
+                      : `${settings().pttHotkey.label}（需辅助功能）`}
+                </Text>
+              </Button>
+            </View>
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+              <Each of={PTT_HOTKEY_PRESETS} key={(p) => p.label}>
+                {(p) => {
+                  const isSel = () =>
+                    settings().pttHotkey.mode === p().mode &&
+                    settings().pttHotkey.keyCode === p().keyCode &&
+                    settings().pttHotkey.modifiers === p().modifiers;
+                  return (
+                    <Button
+                      onPress={() => {
+                        setPttHotkey(p());
+                        void syncPttConfig(p());
+                      }}
+                      style={{
+                        paddingHorizontal: 7,
+                        paddingVertical: 3,
+                        borderRadius: THEME.radiusControl,
+                        borderCurve: "continuous",
+                        backgroundColor: isSel() ? theme().bgPillActive : "transparent",
+                        ...TRANSITION_FAST,
+                      }}
+                      hoverStyle={{
+                        backgroundColor: isSel() ? theme().bgPillActive : theme().bgRowHover,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 10.5,
+                          color: isSel() ? theme().textPrimary : theme().textMuted,
+                        }}
+                      >
+                        {p().label}
+                      </Text>
+                    </Button>
+                  );
+                }}
+              </Each>
+
+              <Button
+                onPress={() => {
+                  if (pttCapturing()) {
+                    void cancelPttKeyCapture();
+                  } else {
+                    void startPttKeyCapture((spec) => {
+                      voiceNotice.set({ ok: true, text: `按住说话热键已设为：${spec.label}` });
+                    });
+                  }
+                }}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: pttCapturing() ? theme().roseBg : theme().bgPillSubtle,
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{
+                  backgroundColor: pttCapturing() ? theme().roseBgHover : theme().bgPillActive,
+                }}
+              >
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10.5,
+                    fontWeight: "500",
+                    color: pttCapturing() ? theme().rose : theme().textPrimary,
+                  }}
+                >
+                  {pttCapturing() ? "请按下任意按键（Esc 取消）…" : "录制自定义按键"}
+                </Text>
+              </Button>
+            </View>
           </View>
         </View>
         </View>

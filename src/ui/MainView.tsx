@@ -22,14 +22,21 @@ import {
   backToAgentsHome,
   openAgent,
   realtimeConnected,
+  realtimeLiveActive,
+  realtimeLiveMuted,
+  realtimeLiveStatus,
   removeAgent,
   replayAgentSteps,
   resumeTask,
   startTask,
+  stopRealtimeLiveCall,
   stopTask,
   timeline,
+  toggleRealtimeLiveCall,
+  toggleRealtimeMute,
   type TimelineItem,
 } from "../agent/runner";
+import { pttActive, pttPressed } from "../agent/ptt";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import {
   isAsrReady,
@@ -41,7 +48,13 @@ import {
   voiceStatus,
   voiceTranscribing,
 } from "../agent/voice";
-import { getActiveProvider, setAgentMode, settings, type AgentMode } from "../llm/providers";
+import {
+  getActiveProvider,
+  setAgentMode,
+  setRealtimeVisionMode,
+  settings,
+  type AgentMode,
+} from "../llm/providers";
 import { closeRealtimeSession } from "../llm/realtime";
 import type { PermissionItem } from "../native";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
@@ -120,7 +133,7 @@ export function MainView(props: MainViewProps) {
   const timelineBlocks = () => groupTimeline(timeline());
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
-  const coreTotal = () => corePerms().length || 5;
+  const coreTotal = () => corePerms().length || 4;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
   const allCoreOk = () => corePerms().length > 0 && coreGranted() === corePerms().length;
 
@@ -128,8 +141,14 @@ export function MainView(props: MainViewProps) {
     const next = nextAgentMode(mode());
     if (next !== "realtime") {
       void closeRealtimeSession();
+      void stopRealtimeLiveCall();
     }
     setAgentMode(next);
+  };
+
+  const toggleRealtimeVisionChannel = () => {
+    const cur = settings().realtimeVisionMode;
+    setRealtimeVisionMode(cur === "stream" ? "ui_tree" : "stream");
   };
 
   const toggleToolGroup = (groupId: string) => {
@@ -161,10 +180,11 @@ export function MainView(props: MainViewProps) {
   };
 
   const modeSummaryText = () => {
-    if (isGuide()) return "仅视觉观察与标注";
+    if (isGuide()) return "仅视觉观察与指针引导";
     if (isRealtime()) {
+      const ch = settings().realtimeVisionMode === "stream" ? "1 FPS 画面流" : "零像素 UI 树";
       const rtModel = active().creds.realtimeModel || active().preset.defaultRealtimeModel;
-      return rtModel ? `实时无截图 · ${rtModel}` : "实时极速对话（无截图）";
+      return rtModel ? `实时语音 · ${ch}` : `实时模式 · ${ch}`;
     }
     return "模拟鼠标与系统自动化";
   };
@@ -240,15 +260,19 @@ export function MainView(props: MainViewProps) {
           onSubmit={() => submitPrompt()}
           submitBehavior="submit"
           placeholder={
-            voiceRecording()
-              ? "正在聆听（中英混合），点击右侧麦克风结束…"
-              : voiceTranscribing()
-                ? "正在本地识别语音…"
-                : isRealtime()
-                  ? "实时对话（无截图极速响应）…"
-                  : currentSession() !== null
-                    ? "继续对话，回车发送…"
-                    : "输入或语音指令，启动新 Agent…"
+            realtimeLiveActive()
+              ? `${realtimeLiveStatus()}（直接说话即可，按 ${settings().pttHotkey.label} 可随时打断）…`
+              : voiceRecording()
+                ? pttPressed()
+                  ? `按住说话中（松开 ${settings().pttHotkey.label} 发送）…`
+                  : "正在聆听（中英混合），点击右侧麦克风结束…"
+                : voiceTranscribing()
+                  ? "正在本地识别语音…"
+                  : isRealtime()
+                    ? "点击右侧「实时通话」直接说话，或输入文字…"
+                    : currentSession() !== null
+                      ? "继续对话，回车发送…"
+                      : `输入指令，或全局按住 ${settings().pttHotkey.label} 说话…`
           }
           style={{
             ...TEXT_BASE,
@@ -263,8 +287,44 @@ export function MainView(props: MainViewProps) {
           }}
         />
 
+        <If when={isRealtime()}>
+          <Button
+            onPress={() => void toggleRealtimeLiveCall()}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 9,
+              paddingVertical: 5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: realtimeLiveActive() ? theme().roseBg : theme().bgPillSubtle,
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{
+              backgroundColor: realtimeLiveActive() ? theme().roseBgHover : theme().bgPillActive,
+            }}
+          >
+            <StatusDot
+              color={realtimeLiveActive() ? theme().rose : theme().emerald}
+              size={5}
+              pulse={realtimeLiveActive()}
+            />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                fontWeight: "500",
+                color: realtimeLiveActive() ? theme().rose : theme().textPrimary,
+              }}
+            >
+              {realtimeLiveActive() ? "结束通话" : "实时通话"}
+            </Text>
+          </Button>
+        </If>
+
         <Button
-          disabled={voiceTranscribing() || agentStatus() === "running"}
+          disabled={voiceTranscribing() || agentStatus() === "running" || realtimeLiveActive()}
           onPress={handleMicPress}
           style={{
             flexDirection: "row",
@@ -366,6 +426,94 @@ export function MainView(props: MainViewProps) {
           </Text>
         </Button>
       </View>
+
+      {/* Realtime Live Voice Control Strip (shown whenever in Realtime mode or live call active) */}
+      <If when={isRealtime() || realtimeLiveActive()}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            paddingVertical: 7,
+            borderBottomWidth: 1,
+            borderColor: theme().dividerSoft,
+            backgroundColor: theme().bgSubtleSurface,
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+            <StatusDot
+              color={realtimeLiveActive() ? theme().emerald : theme().textMuted}
+              size={5}
+              pulse={realtimeLiveActive()}
+            />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                numberOfLines: 1,
+                color: realtimeLiveActive() ? theme().textPrimary : theme().textSecondary,
+              }}
+            >
+              {realtimeLiveActive()
+                ? realtimeLiveStatus()
+                : `全双工实时说话 · ${active().creds.realtimeModel || active().preset.defaultRealtimeModel || active().preset.shortName}`}
+            </Text>
+          </View>
+
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <Button
+              onPress={toggleRealtimeVisionChannel}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+                backgroundColor: theme().bgPillSubtle,
+                ...TRANSITION_FAST,
+              }}
+              hoverStyle={{ backgroundColor: theme().bgPillActive }}
+            >
+              <SvgIcon
+                src={settings().realtimeVisionMode === "stream" ? eyeIcon : layersIcon}
+                size={10.5}
+                color={theme().textSecondary}
+              />
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textPrimary }}>
+                {settings().realtimeVisionMode === "stream" ? "画面流 1 FPS" : "零像素 UI 树"}
+              </Text>
+            </Button>
+
+            <If when={realtimeLiveActive()}>
+              <Button
+                onPress={() => toggleRealtimeMute()}
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: realtimeLiveMuted() ? theme().roseBg : theme().bgPillSubtle,
+                  ...TRANSITION_FAST,
+                }}
+              >
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10.5,
+                    color: realtimeLiveMuted() ? theme().rose : theme().textSecondary,
+                  }}
+                >
+                  {realtimeLiveMuted() ? "取消静音" : "静音"}
+                </Text>
+              </Button>
+            </If>
+          </View>
+        </View>
+      </If>
 
       {/* Main full-bleed content area */}
       <Scroll style={{ flex: 1 }}>
@@ -499,7 +647,11 @@ export function MainView(props: MainViewProps) {
 
             <SectionTitle
               text="极简 Mac 桌面操控助手"
-              right={`${props.shortcutLabel()} · Esc`}
+              right={
+                settings().pttEnabled
+                  ? `按住 ${settings().pttHotkey.label} 说话 · ${props.shortcutLabel()}`
+                  : `${props.shortcutLabel()} · Esc`
+              }
             />
 
             <View style={{ paddingHorizontal: 8, gap: 2 }}>
@@ -665,7 +817,9 @@ export function MainView(props: MainViewProps) {
                             : theme().textMuted,
                     }}
                   >
-                    {voiceSummaryText()}
+                    {settings().pttEnabled
+                      ? `${settings().pttHotkey.label}${pttActive() ? " 就绪" : ""} · ${voiceSummaryText()}`
+                      : voiceSummaryText()}
                   </Text>
                 </Button>
               </View>

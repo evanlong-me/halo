@@ -8,10 +8,21 @@ import {
   Window,
 } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
-import { agentStatus, annotations, backToAgentsHome, stopTask } from "./src/agent/runner";
+import {
+  agentStatus,
+  annotations,
+  backToAgentsHome,
+  realtimeLiveActive,
+  startTask,
+  stopRealtimeLiveCall,
+  stopTask,
+  toggleRealtimeLiveCall,
+} from "./src/agent/runner";
+import { initGlobalPtt, syncPttConfig } from "./src/agent/ptt";
 import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { refreshVoiceStatus, stopVoiceAll, voiceRecording } from "./src/agent/voice";
-import { loadSettings } from "./src/llm/providers";
+import { warmUpProviderTls } from "./src/llm/client";
+import { getActiveProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { MainView } from "./src/ui/MainView";
 import { PermissionsView } from "./src/ui/PermissionsView";
@@ -32,15 +43,43 @@ function HaloApp() {
       if (JSON.stringify(list) !== JSON.stringify(permissions())) {
         permissions.set(list);
       }
+      if (list.some((p) => p.id === "accessibility" && p.status === "granted")) {
+        void syncPttConfig();
+      }
     } catch (err) {
       console.warn("Permission probe failed:", err);
     }
   };
 
-  void loadSettings();
+  void loadSettings().then(() => {
+    const { preset, creds } = getActiveProvider();
+    warmUpProviderTls(preset, creds);
+    void syncPttConfig(settings().pttHotkey);
+  });
   void loadAgents();
   void refreshPermissions();
   void refreshVoiceStatus();
+
+  if (desktopAvailable) {
+    initGlobalPtt({
+      onTranscript: (transcript) => {
+        void startTask(transcript, { allowBargeIn: true });
+      },
+      onBargeIn: () => {
+        if (agentStatus() === "running") {
+          stopTask();
+        } else {
+          stopVoiceAll();
+        }
+      },
+      onNeedVoiceSetup: () => {
+        settingsFocus.set("voice");
+        activeTab.set("settings");
+        Window.get("main")?.show();
+        Window.get("main")?.focus();
+      },
+    });
+  }
 
   const toggleMainWindow = () => {
     const win = Window.get("main");
@@ -65,6 +104,12 @@ function HaloApp() {
         {
           label: "显示 / 隐藏 Halo",
           onSelect: () => toggleMainWindow(),
+        },
+        {
+          label: "开始 / 结束实时语音通话",
+          onSelect: () => {
+            void toggleRealtimeLiveCall();
+          },
         },
         {
           label: "停止当前任务",
@@ -113,6 +158,8 @@ function HaloApp() {
     () => {
       if (voiceRecording()) {
         stopVoiceAll();
+      } else if (realtimeLiveActive()) {
+        void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {
         stopTask();
       } else if (activeTab() !== "main") {

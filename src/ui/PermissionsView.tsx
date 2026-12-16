@@ -2,6 +2,7 @@ import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import copyIcon from "../../assets/icons/copy.svg";
+import folderIcon from "../../assets/icons/folder.svg";
 import refreshIcon from "../../assets/icons/refresh.svg";
 import terminalIcon from "../../assets/icons/terminal.svg";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../native";
@@ -31,6 +32,7 @@ export function PermissionsView(props: PermissionsViewProps) {
   const busy = signal(false);
   const autoGuide = signal(false);
   const lastGuidedId = signal<string | null>(null);
+  const promptedIds = signal<Record<string, boolean>>({});
   const identity = signal<RuntimeIdentity | null>(null);
   const feedback = signal<{ ok: boolean; text: string } | null>(null);
 
@@ -49,15 +51,10 @@ export function PermissionsView(props: PermissionsViewProps) {
     if (pending.id !== lastGuidedId()) {
       lastGuidedId.set(pending.id);
       const granted = core.filter((p) => p.status === "granted").length;
-      if (pending.id === "full_disk_access") {
-        const path = identity()?.bundlePath ?? identity()?.executable ?? "";
-        if (path) {
-          void Native.clipboardWrite(path).catch(() => undefined);
-        }
-      }
+      promptedIds.update((prev) => ({ ...prev, [pending.id]: true }));
       feedback.set({
         ok: true,
-        text: `已自动跳至「${pending.name}」（${granted}/${core.length}）`,
+        text: `已请求「${pending.name}」，请在系统弹窗中确认（${granted}/${core.length}）`,
       });
       await Native.requestPermission(pending.id).catch(() => undefined);
     }
@@ -72,30 +69,39 @@ export function PermissionsView(props: PermissionsViewProps) {
     if (autoGuide()) {
       autoGuide.set(false);
       lastGuidedId.set(null);
-      feedback.set({ ok: true, text: "已暂停自动连续引导" });
+      feedback.set({ ok: true, text: "已暂停依次授权引导" });
       return;
     }
     busy.set(true);
-    feedback.set({ ok: true, text: "正在自动导入 Halo 至各权限列表…" });
     try {
-      const list = await Native.requestAllCorePermissions();
+      const current = props.permissions().filter((p) => p.category === "core");
+      const firstPending = current.find((p) => p.status !== "granted");
+      if (!firstPending) {
+        feedback.set({
+          ok: true,
+          text: `全部核心权限已就绪（${current.length}/${current.length}）`,
+        });
+        return;
+      }
+      promptedIds.update((prev) => ({ ...prev, [firstPending.id]: true }));
+      await Native.requestAllCorePermissions();
       await props.onRefresh();
-      const core = list.filter((p) => p.category === "core");
-      const granted = core.filter((p) => p.status === "granted").length;
-      const pending = core.find((p) => p.status !== "granted");
+      const refreshed = props.permissions().filter((p) => p.category === "core");
+      const granted = refreshed.filter((p) => p.status === "granted").length;
+      const pending = refreshed.find((p) => p.status !== "granted");
       if (pending) {
         autoGuide.set(true);
         lastGuidedId.set(pending.id);
         feedback.set({
           ok: true,
-          text: `已导入并打开「${pending.name}」，开启后自动跳下一项（${granted}/${core.length}）`,
+          text: `已弹出「${pending.name}」请求，点击弹窗中的「打开系统设置」或「允许」即可（${granted}/${refreshed.length}）`,
         });
       } else {
         autoGuide.set(false);
         lastGuidedId.set(null);
         feedback.set({
           ok: true,
-          text: `核心权限已全部就绪（${granted}/${core.length}）`,
+          text: `全部核心权限已就绪（${granted}/${refreshed.length}）`,
         });
       }
     } catch (err) {
@@ -110,17 +116,26 @@ export function PermissionsView(props: PermissionsViewProps) {
 
   const requestOne = async (item: PermissionItem) => {
     busy.set(true);
+    const alreadyPrompted = Boolean(promptedIds()[item.id]);
     try {
+      if (item.status === "granted") {
+        await Native.openSystemSettings(item.settingsUrl);
+        feedback.set({ ok: true, text: `已打开「${item.name}」系统设置` });
+        return;
+      }
+      promptedIds.update((prev) => ({ ...prev, [item.id]: true }));
       await Native.requestPermission(item.id);
       await props.onRefresh();
       feedback.set({
         ok: true,
-        text: `已打开「${item.name}」`,
+        text: alreadyPrompted
+          ? `已打开「${item.name}」系统设置`
+          : `已弹出「${item.name}」请求，在弹窗点「打开系统设置」或「允许」即可`,
       });
     } catch (err) {
       feedback.set({
         ok: false,
-        text: `打开失败：${err instanceof Error ? err.message : String(err)}`,
+        text: `操作失败：${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
       busy.set(false);
@@ -141,9 +156,20 @@ export function PermissionsView(props: PermissionsViewProps) {
     }
   };
 
+  const revealInFinder = async () => {
+    try {
+      await Native.revealAppInFinder();
+      feedback.set({ ok: true, text: "已在 Finder 中定位 Halo（可直接拖入权限列表）" });
+    } catch (err) {
+      feedback.set({
+        ok: false,
+        text: `定位失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
   const coreItems = () => props.permissions().filter((p) => p.category === "core");
-  const extItems = () => props.permissions().filter((p) => p.category !== "core");
-  const coreTotal = () => coreItems().length || 5;
+  const coreTotal = () => coreItems().length || 4;
   const coreGranted = () => coreItems().filter((p) => p.status === "granted").length;
   const allCoreReady = () => coreItems().length > 0 && coreGranted() === coreItems().length;
 
@@ -268,26 +294,48 @@ export function PermissionsView(props: PermissionsViewProps) {
                   授权进程
                 </Text>
               </View>
-              <Button
-                onPress={() => void copyPath()}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingHorizontal: 7,
-                  paddingVertical: 3,
-                  borderRadius: THEME.radiusControl,
-                  borderCurve: "continuous",
-                  backgroundColor: "transparent",
-                  ...TRANSITION_FAST,
-                }}
-                hoverStyle={{ backgroundColor: theme().bgRowHover }}
-              >
-                <SvgIcon src={copyIcon} size={11} color={theme().textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
-                  复制路径
-                </Text>
-              </Button>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Button
+                  onPress={() => void revealInFinder()}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 7,
+                    paddingVertical: 3,
+                    borderRadius: THEME.radiusControl,
+                    borderCurve: "continuous",
+                    backgroundColor: "transparent",
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                >
+                  <SvgIcon src={folderIcon} size={11} color={theme().textSecondary} />
+                  <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
+                    在 Finder 中显示
+                  </Text>
+                </Button>
+                <Button
+                  onPress={() => void copyPath()}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 7,
+                    paddingVertical: 3,
+                    borderRadius: THEME.radiusControl,
+                    borderCurve: "continuous",
+                    backgroundColor: "transparent",
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                >
+                  <SvgIcon src={copyIcon} size={11} color={theme().textSecondary} />
+                  <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
+                    复制路径
+                  </Text>
+                </Button>
+              </View>
             </View>
             <Text
               style={{
@@ -367,74 +415,11 @@ export function PermissionsView(props: PermissionsViewProps) {
                         color: granted() ? theme().emerald : theme().textPrimary,
                       }}
                     >
-                      {granted() ? "已就绪" : item().canPrompt ? "授权" : "去开启"}
-                    </Text>
-                  </Button>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
-
-        {/* Extended permissions — full-bleed hairline list */}
-        <SectionTitle text="扩展权限" />
-        <View style={{ borderTopWidth: 1, borderColor: theme().dividerSoft }}>
-          <Each of={extItems()} key={(item) => item.id}>
-            {(item) => {
-              const meta = () => statusMeta(item().status);
-              const granted = () => item().status === "granted";
-              return (
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 16,
-                    paddingVertical: 9,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                    gap: 12,
-                  }}
-                >
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <StatusDot color={meta().dot} size={4.5} />
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        {item().name}
-                      </Text>
-                    </View>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 10.5,
-                        color: theme().textMuted,
-                        paddingLeft: 12.5,
-                      }}
-                    >
-                      {item().detail}
-                    </Text>
-                  </View>
-
-                  <Button
-                    onPress={() => void requestOne(item())}
-                    style={{
-                      paddingHorizontal: 9,
-                      paddingVertical: 4,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 11,
-                        color: granted() ? theme().emerald : theme().textSecondary,
-                      }}
-                    >
-                      {granted() ? "已就绪" : "设置"}
+                      {granted()
+                        ? "已就绪"
+                        : promptedIds()[item().id]
+                          ? "打开设置"
+                          : "请求权限"}
                     </Text>
                   </Button>
                 </View>
@@ -516,10 +501,10 @@ export function PermissionsView(props: PermissionsViewProps) {
             }}
           >
             {busy()
-              ? "导入中…"
+              ? "请求中…"
               : autoGuide()
-                ? "连续引导中 · 停止"
-                : "一键拉满核心权限"}
+                ? "依次引导中 · 停止"
+                : "一键依次授权"}
           </Text>
         </Button>
       </View>

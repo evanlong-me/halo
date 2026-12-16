@@ -21,13 +21,18 @@ const HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-curso
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualCursorPayload {
-    pub cmd: String, // "move" | "click" | "status" | "hide"
+    pub cmd: String, // "move" | "click" | "status" | "hide" | "point" | "mode"
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub label: Option<String>,
+    pub mode: Option<String>, // "pointer" | "waveform" | "spinner" | "live"
+    pub level: Option<f64>,
+    pub follow: Option<bool>,
+    pub hold_seconds: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WireCommand<'a> {
     cmd: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +41,14 @@ struct WireCommand<'a> {
     y: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_seconds: Option<f64>,
 }
 
 #[cfg(target_os = "macos")]
@@ -93,16 +106,25 @@ fn spawn_helper() -> Result<Child, String> {
         .map_err(|e| format!("spawn halo-cursor failed: {e}"))
 }
 
-pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub fn send_ex(
+    cmd: &str,
+    x: Option<f64>,
+    y: Option<f64>,
+    label: Option<&str>,
+    mode: Option<&str>,
+    level: Option<f64>,
+    follow: Option<bool>,
+    hold_seconds: Option<f64>,
+) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (cmd, x, y, label);
+        let _ = (cmd, x, y, label, mode, level, follow, hold_seconds);
         return Ok(());
     }
 
     #[cfg(target_os = "macos")]
     {
-        // In unit tests / headless environments without a window server, skip spawning UI helper
         if cfg!(test) {
             return Ok(());
         }
@@ -124,7 +146,6 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
             }
         });
 
-        // Restart child if not spawned or already exited
         let needs_spawn = match state.child.as_mut() {
             Some(c) => matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
             None => true,
@@ -141,11 +162,16 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
             state.last_y = ny;
         }
 
+        let send_coords = follow != Some(true);
         let wire = WireCommand {
             cmd,
-            x: x.or(Some(state.last_x)),
-            y: y.or(Some(state.last_y)),
+            x: if send_coords { x.or(Some(state.last_x)) } else { None },
+            y: if send_coords { y.or(Some(state.last_y)) } else { None },
             label,
+            mode,
+            level,
+            follow,
+            hold_seconds,
         };
         let mut line = serde_json::to_string(&wire)
             .map_err(|e| format!("serialize cursor command failed: {e}"))?;
@@ -155,7 +181,6 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
             && let Some(stdin) = child.stdin.as_mut()
             && stdin.write_all(line.as_bytes()).is_err()
         {
-            // One retry if helper died mid-write
             if cmd != "hide" {
                 state.child = Some(spawn_helper()?);
                 if let Some(c2) = state.child.as_mut()
@@ -175,6 +200,19 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
     }
 }
 
+pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> Result<(), String> {
+    send_ex(cmd, x, y, label, None, None, None, None)
+}
+
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
-    send(&p.cmd, p.x, p.y, p.label.as_deref())
+    send_ex(
+        &p.cmd,
+        p.x,
+        p.y,
+        p.label.as_deref(),
+        p.mode.as_deref(),
+        p.level,
+        p.follow,
+        p.hold_seconds,
+    )
 }

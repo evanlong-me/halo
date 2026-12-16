@@ -1,9 +1,15 @@
-// Minimal zero-dependency macOS AVFoundation 16 kHz mono PCM16 WAV recorder for Halo.
-// Usage: halo-mic <output.wav>
-// Prints "READY\n" once recording begins; stops cleanly and flushes WAV on stdin EOF or "stop\n".
+// Zero-dependency macOS AVFoundation microphone helper for Halo.
+// Supports TWO modes:
+//   1) File WAV mode (for local Qwen3-ASR):
+//        halo-mic <output.wav>
+//      Prints "READY\n", streams live "LEVEL:<0.000-1.000>\n" every ~45ms, stops on stdin "stop\n" / EOF.
+//   2) Live PCM16 streaming mode (for Full-Duplex Realtime APIs):
+//        halo-mic --stream [--rate 16000|24000]
+//      Prints "READY\n", streams "PCM:<base64>\n" (~100ms mono PCM16 LE chunks) and "LEVEL:<0.000-1.000>\n".
 
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
+#import <math.h>
 #import <signal.h>
 #import <stdio.h>
 
@@ -12,6 +18,121 @@ static volatile sig_atomic_t g_shouldStop = 0;
 static void handle_signal(int sig) {
     (void)sig;
     g_shouldStop = 1;
+}
+
+static BOOL ensureMicPermission(void) {
+    AVAuthorizationStatus auth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (auth == AVAuthorizationStatusNotDetermined) {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block BOOL granted = NO;
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) {
+            granted = ok;
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)));
+        return granted;
+    }
+    return auth == AVAuthorizationStatusAuthorized;
+}
+
+static int runStreamMode(double targetSampleRate) {
+    AVAudioEngine *engine = [[AVAudioEngine alloc] init];
+    AVAudioInputNode *inputNode = [engine inputNode];
+    AVAudioFormat *hwFormat = [inputNode inputFormatForBus:0];
+
+    if (!hwFormat || hwFormat.sampleRate <= 0 || hwFormat.channelCount == 0) {
+        fprintf(stdout, "ERR:NO_INPUT_DEVICE\n");
+        fflush(stdout);
+        return 4;
+    }
+
+    AVAudioFormat *outFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
+                                                                sampleRate:targetSampleRate
+                                                                  channels:1
+                                                               interleaved:YES];
+    AVAudioConverter *converter = [[AVAudioConverter alloc] initFromFormat:hwFormat toFormat:outFormat];
+    if (!converter) {
+        fprintf(stdout, "ERR:CONVERTER_FAILED\n");
+        fflush(stdout);
+        return 5;
+    }
+
+    NSMutableData *pcmAccum = [NSMutableData data];
+    // Flush ~100ms chunks: sampleRate * 2 bytes/sample * 0.1s
+    NSUInteger chunkBytes = (NSUInteger)(targetSampleRate * 2.0 * 0.10);
+    if (chunkBytes < 1600) chunkBytes = 1600;
+
+    [inputNode installTapOnBus:0 bufferSize:2048 format:hwFormat block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+        (void)when;
+        if (g_shouldStop) return;
+
+        double ratio = targetSampleRate / hwFormat.sampleRate;
+        AVAudioFrameCount outFrames = (AVAudioFrameCount)ceil((double)buffer.frameLength * ratio) + 64;
+        AVAudioPCMBuffer *outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:outFormat frameCapacity:outFrames];
+        if (!outBuf) return;
+
+        __block BOOL fed = NO;
+        NSError *convErr = nil;
+        [converter convertToBuffer:outBuf error:&convErr withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount inNumberOfPackets, AVAudioConverterInputStatus *outStatus) {
+            (void)inNumberOfPackets;
+            if (fed) {
+                *outStatus = AVAudioConverterInputStatus_NoDataNow;
+                return nil;
+            }
+            fed = YES;
+            *outStatus = AVAudioConverterInputStatus_HaveData;
+            return buffer;
+        }];
+
+        if (convErr || outBuf.frameLength == 0 || !outBuf.int16ChannelData) return;
+
+        int16_t *samples = outBuf.int16ChannelData[0];
+        NSUInteger n = outBuf.frameLength;
+        [pcmAccum appendBytes:samples length:(n * sizeof(int16_t))];
+
+        if (pcmAccum.length >= chunkBytes) {
+            // Compute RMS level over this chunk (0.0 .. 1.0)
+            const int16_t *sPtr = (const int16_t *)pcmAccum.bytes;
+            NSUInteger count = pcmAccum.length / sizeof(int16_t);
+            double sumSq = 0.0;
+            for (NSUInteger i = 0; i < count; i++) {
+                double v = (double)sPtr[i] / 32768.0;
+                sumSq += v * v;
+            }
+            double rms = count > 0 ? sqrt(sumSq / (double)count) : 0.0;
+            double level = fmin(1.0, fmax(0.0, rms * 3.8));
+
+            NSString *b64 = [pcmAccum base64EncodedStringWithOptions:0];
+            fprintf(stdout, "LEVEL:%.3f\nPCM:%s\n", level, b64.UTF8String);
+            fflush(stdout);
+            [pcmAccum setLength:0];
+        }
+    }];
+
+    NSError *startErr = nil;
+    [engine prepare];
+    if (![engine startAndReturnError:&startErr]) {
+        fprintf(stdout, "ERR:ENGINE_START:%s\n", startErr.localizedDescription.UTF8String ?: "unknown");
+        fflush(stdout);
+        return 6;
+    }
+
+    fprintf(stdout, "READY\n");
+    fflush(stdout);
+
+    char buf[128];
+    while (!g_shouldStop && fgets(buf, sizeof(buf), stdin) != NULL) {
+        if (strncmp(buf, "stop", 4) == 0) {
+            break;
+        }
+    }
+
+    g_shouldStop = 1;
+    [inputNode removeTapOnBus:0];
+    [engine stop];
+    fprintf(stdout, "DONE\n");
+    fflush(stdout);
+    return 0;
 }
 
 int main(int argc, const char *argv[]) {
@@ -24,24 +145,42 @@ int main(int argc, const char *argv[]) {
         signal(SIGTERM, handle_signal);
         signal(SIGINT, handle_signal);
 
-        AVAuthorizationStatus auth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-        if (auth == AVAuthorizationStatusNotDetermined) {
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            __block BOOL granted = NO;
-            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) {
-                granted = ok;
-                dispatch_semaphore_signal(sem);
-            }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)));
-            if (!granted) {
-                fprintf(stdout, "ERR:MIC_DENIED\n");
-                fflush(stdout);
-                return 3;
+        if (strcmp(argv[1], "--check-auth") == 0) {
+            AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            if (st == AVAuthorizationStatusAuthorized) {
+                fprintf(stdout, "granted\n");
+            } else if (st == AVAuthorizationStatusDenied || st == AVAuthorizationStatusRestricted) {
+                fprintf(stdout, "denied\n");
+            } else {
+                fprintf(stdout, "not_determined\n");
             }
-        } else if (auth != AVAuthorizationStatusAuthorized) {
+            fflush(stdout);
+            return 0;
+        }
+
+        if (strcmp(argv[1], "--request-auth") == 0) {
+            BOOL ok = ensureMicPermission();
+            fprintf(stdout, "%s\n", ok ? "granted" : "denied");
+            fflush(stdout);
+            return 0;
+        }
+
+        if (!ensureMicPermission()) {
             fprintf(stdout, "ERR:MIC_DENIED\n");
             fflush(stdout);
             return 3;
+        }
+
+        if (strcmp(argv[1], "--stream") == 0) {
+            double rate = 16000.0;
+            for (int i = 2; i < argc; i++) {
+                if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) {
+                    rate = atof(argv[++i]);
+                    if (rate < 8000.0) rate = 16000.0;
+                    if (rate > 48000.0) rate = 24000.0;
+                }
+            }
+            return runStreamMode(rate);
         }
 
         NSString *outPath = [NSString stringWithUTF8String:argv[1]];
@@ -64,6 +203,8 @@ int main(int argc, const char *argv[]) {
             return 4;
         }
 
+        recorder.meteringEnabled = YES;
+
         if (![recorder prepareToRecord] || ![recorder record]) {
             fprintf(stdout, "ERR:RECORD_FAILED\n");
             fflush(stdout);
@@ -73,6 +214,30 @@ int main(int argc, const char *argv[]) {
         fprintf(stdout, "READY\n");
         fflush(stdout);
 
+        // Emit normalized live audio metering levels every 45ms for reactive cursor waveform
+        dispatch_source_t meterTimer = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+            dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0)
+        );
+        dispatch_source_set_timer(
+            meterTimer,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_MSEC)),
+            (uint64_t)(45 * NSEC_PER_MSEC),
+            (uint64_t)(10 * NSEC_PER_MSEC)
+        );
+        dispatch_source_set_event_handler(meterTimer, ^{
+            if (g_shouldStop) return;
+            [recorder updateMeters];
+            float db = [recorder averagePowerForChannel:0]; // -160 .. 0 dB
+            // Map -55dB..0dB -> 0.0..1.0
+            double norm = ((double)db + 55.0) / 55.0;
+            if (norm < 0.0) norm = 0.0;
+            if (norm > 1.0) norm = 1.0;
+            fprintf(stdout, "LEVEL:%.3f\n", norm);
+            fflush(stdout);
+        });
+        dispatch_resume(meterTimer);
+
         char buf[128];
         while (!g_shouldStop && fgets(buf, sizeof(buf), stdin) != NULL) {
             if (strncmp(buf, "stop", 4) == 0) {
@@ -80,6 +245,8 @@ int main(int argc, const char *argv[]) {
             }
         }
 
+        g_shouldStop = 1;
+        dispatch_source_cancel(meterTimer);
         [recorder stop];
         fprintf(stdout, "DONE\n");
         fflush(stdout);

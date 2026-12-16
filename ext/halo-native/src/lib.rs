@@ -4,6 +4,7 @@ mod cursor_daemon;
 mod ffi;
 mod mac_tools;
 mod permissions;
+mod ptt_daemon;
 mod voice;
 
 use nsh_core::prelude::*;
@@ -33,6 +34,21 @@ impl MacBridge {
 struct CaptureArgs {
     max_width: Option<u32>,
     show_cursor: Option<bool>,
+    cursor_only: Option<bool>,
+    aspect_align: Option<bool>,
+    quality: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PttStartArgs {
+    config: Option<ptt_daemon::PttHotkeyConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct StreamMicArgs {
+    sample_rate: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -135,11 +151,19 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             permissions::open_system_settings(&args.url)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "reveal_app_in_finder" => {
+            permissions::reveal_app_in_finder()?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "probe_screen_content" => to_json(&mac_tools::probe_screen_content()),
         "capture_screen" => {
             let args: CaptureArgs = parse_or_default(payload)?;
             let res = mac_tools::capture_screen(
                 args.max_width.unwrap_or(1280),
                 args.show_cursor.unwrap_or(true),
+                args.cursor_only.unwrap_or(false),
+                args.aspect_align.unwrap_or(false),
+                args.quality,
             )?;
             to_json(&res)
         }
@@ -248,6 +272,40 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         }
         "voice_stop_speak" => {
             voice::stop_speaking();
+            voice::stream_audio_stop();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_stream_start" => {
+            let args: StreamMicArgs = parse_or_default(payload)?;
+            voice::stream_mic_start(args.sample_rate.unwrap_or(16_000))?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_stream_poll" => to_json(&voice::stream_mic_poll()),
+        "voice_stream_stop" => {
+            voice::stream_mic_stop()?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_stream_play_pcm" => {
+            let args: voice::PlayPcmArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            voice::stream_audio_play(&args.base64_pcm, args.sample_rate.unwrap_or(24_000))?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_stream_stop_audio" => {
+            voice::stream_audio_stop();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "ptt_start" => {
+            let args: PttStartArgs = parse_or_default(payload)?;
+            to_json(&ptt_daemon::start(args.config)?)
+        }
+        "ptt_poll" => to_json(&ptt_daemon::poll()),
+        "ptt_capture_start" => {
+            let ok = ptt_daemon::begin_capture()?;
+            to_json(&serde_json::json!({ "ok": ok }))
+        }
+        "ptt_capture_cancel" => {
+            ptt_daemon::cancel_capture()?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "clipboard_read" => {
@@ -300,9 +358,14 @@ mod tests {
     #[test]
     fn permissions_probe_does_not_panic() {
         let perms = permissions::check_all_permissions();
-        assert!(perms.len() >= 5);
+        assert_eq!(perms.len(), 4);
         assert!(perms.iter().any(|p| p.id == "accessibility"));
         assert!(perms.iter().any(|p| p.id == "screen_recording"));
+        assert!(perms.iter().any(|p| p.id == "microphone"));
+        assert!(perms.iter().any(|p| p.id == "automation"));
+        assert!(!perms.iter().any(|p| p.id == "full_disk_access"));
+        assert!(!perms.iter().any(|p| p.id == "input_monitoring"));
+        assert!(!perms.iter().any(|p| p.id == "camera"));
     }
 
     #[test]
@@ -362,5 +425,33 @@ mod tests {
     fn parses_content_range_total_for_chunked_acceleration() {
         let headers = "HTTP/1.1 302 Found\r\nContent-Length: 374\r\n\r\nHTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-0/2393308931\r\n";
         assert_eq!(voice::parse_content_range_total(headers), Some(2_393_308_931));
+    }
+
+    #[test]
+    fn new_ptt_and_stream_and_cursor_point_actions_dispatch_in_test_mode() {
+        let ptt = dispatch("ptt_start", "{}").unwrap();
+        assert!(ptt.contains("events"));
+        let poll = dispatch("ptt_poll", "{}").unwrap();
+        assert!(poll.contains("active"));
+        let probe = dispatch("probe_screen_content", "{}").unwrap();
+        assert!(probe.contains("\"ok\":true"));
+        let point = dispatch(
+            "virtual_cursor",
+            r#"{"cmd":"point","x":480,"y":320,"label":"提交按钮","holdSeconds":3.0}"#,
+        )
+        .unwrap();
+        assert!(point.contains("true"));
+        let wave = dispatch(
+            "virtual_cursor",
+            r#"{"cmd":"mode","mode":"waveform","level":0.6,"follow":true,"label":"聆听中…"}"#,
+        )
+        .unwrap();
+        assert!(wave.contains("true"));
+        let s_start = dispatch("voice_stream_start", r#"{"sampleRate":16000}"#).unwrap();
+        assert!(s_start.contains("true"));
+        let s_poll = dispatch("voice_stream_poll", "{}").unwrap();
+        assert!(s_poll.contains("chunks"));
+        let s_stop = dispatch("voice_stream_stop", "{}").unwrap();
+        assert!(s_stop.contains("true"));
     }
 }

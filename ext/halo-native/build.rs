@@ -29,7 +29,7 @@ fn main() {
             .expect("Failed to invoke clang to compile halo-cursor helper");
         assert!(status.success(), "clang failed compiling helper/halo_cursor.m");
 
-        // 2. Native macOS AVFoundation 16kHz PCM16 microphone recorder
+        // 2. Native macOS AVFoundation microphone helper (WAV + live PCM16 streaming + metering)
         println!("cargo:rerun-if-changed=helper/halo_mic.m");
         let mic_bin = out_path.join("halo-mic");
         let status = std::process::Command::new("/usr/bin/clang")
@@ -48,7 +48,76 @@ fn main() {
             .expect("Failed to invoke clang to compile halo-mic helper");
         assert!(status.success(), "clang failed compiling helper/halo_mic.m");
 
-        // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
+        // 3. ScreenCaptureKit zero-disk-IO multi-monitor capture helper (excludes Halo windows)
+        println!("cargo:rerun-if-changed=helper/halo_capture.m");
+        let capture_bin = out_path.join("halo-capture");
+        let status = std::process::Command::new("/usr/bin/clang")
+            .args([
+                "-fobjc-arc",
+                "-O2",
+                "-framework",
+                "AppKit",
+                "-framework",
+                "CoreGraphics",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "ImageIO",
+                "-framework",
+                "ScreenCaptureKit",
+                "-framework",
+                "UniformTypeIdentifiers",
+                "helper/halo_capture.m",
+                "-o",
+            ])
+            .arg(&capture_bin)
+            .status()
+            .expect("Failed to invoke clang to compile halo-capture helper");
+        assert!(status.success(), "clang failed compiling helper/halo_capture.m");
+
+        // 4. Listen-only CGEventTap global Push-to-Talk & custom hotkey monitor daemon
+        println!("cargo:rerun-if-changed=helper/halo_ptt.m");
+        let ptt_bin = out_path.join("halo-ptt");
+        let status = std::process::Command::new("/usr/bin/clang")
+            .args([
+                "-fobjc-arc",
+                "-O2",
+                "-framework",
+                "AppKit",
+                "-framework",
+                "ApplicationServices",
+                "-framework",
+                "CoreGraphics",
+                "-framework",
+                "Foundation",
+                "helper/halo_ptt.m",
+                "-o",
+            ])
+            .arg(&ptt_bin)
+            .status()
+            .expect("Failed to invoke clang to compile halo-ptt helper");
+        assert!(status.success(), "clang failed compiling helper/halo_ptt.m");
+
+        // 5. Low-latency streaming PCM16 audio output daemon (AVAudioEngine + instant barge-in stop)
+        println!("cargo:rerun-if-changed=helper/halo_audio_out.m");
+        let audio_out_bin = out_path.join("halo-audio-out");
+        let status = std::process::Command::new("/usr/bin/clang")
+            .args([
+                "-fobjc-arc",
+                "-O2",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "AVFoundation",
+                "helper/halo_audio_out.m",
+                "-o",
+            ])
+            .arg(&audio_out_bin)
+            .status()
+            .expect("Failed to invoke clang to compile halo-audio-out helper");
+        assert!(status.success(), "clang failed compiling helper/halo_audio_out.m");
+
+        // 6. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
         let qwen_dir = std::path::Path::new("vendor/qwen-asr");
         let qwen_srcs = [
             "main.c",

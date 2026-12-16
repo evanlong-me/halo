@@ -20,6 +20,37 @@ export interface ToolCall {
 export interface ImageAttachment {
   base64: string;
   mimeType: string;
+  label?: string;
+}
+
+/** Detects actual image MIME from base64 magic prefix so APIs never reject mismatched headers. */
+export function detectImageMimeType(base64: string, fallback = "image/jpeg"): string {
+  const head = base64.trim().slice(0, 12);
+  if (head.startsWith("iVBORw0KGgo")) return "image/png";
+  if (head.startsWith("/9j/")) return "image/jpeg";
+  if (head.startsWith("R0lGOD")) return "image/gif";
+  if (head.startsWith("UklGR")) return "image/webp";
+  return fallback || "image/jpeg";
+}
+
+const warmedOrigins = new Set<string>();
+
+/** Pre-warms TLS session ticket for the active provider host via a harmless HEAD / request. */
+export function warmUpProviderTls(preset: ProviderPreset, creds: ProviderCredentials): void {
+  const base = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
+  try {
+    const u = new URL(base);
+    const origin = u.origin;
+    if (warmedOrigins.has(origin)) return;
+    warmedOrigins.add(origin);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    void fetch(`${origin}/`, { method: "HEAD", signal: ctrl.signal })
+      .catch(() => undefined)
+      .finally(() => clearTimeout(timer));
+  } catch {
+    // Ignore invalid URL during typing
+  }
 }
 
 export type ChatMessage =
@@ -86,9 +117,13 @@ async function callOpenAI(params: {
       if (m.images && m.images.length > 0) {
         const parts: Record<string, unknown>[] = [{ type: "text", text: m.text }];
         for (const img of m.images) {
+          const mime = detectImageMimeType(img.base64, img.mimeType);
+          if (img.label) {
+            parts.push({ type: "text", text: img.label });
+          }
           parts.push({
             type: "image_url",
-            image_url: { url: `data:${img.mimeType};base64,${img.base64}`, detail: "high" },
+            image_url: { url: `data:${mime};base64,${img.base64}`, detail: "high" },
           });
         }
         apiMessages.push({ role: "user", content: parts });
@@ -201,14 +236,18 @@ async function callAnthropic(params: {
     if (m.role === "user") {
       const content: Record<string, unknown>[] = [];
       for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
         content.push({
           type: "image",
           source: {
             type: "base64",
-            media_type: img.mimeType,
+            media_type: mime,
             data: img.base64,
           },
         });
+        if (img.label) {
+          content.push({ type: "text", text: img.label });
+        }
       }
       content.push({ type: "text", text: m.text });
       apiMessages.push({ role: "user", content });
@@ -231,14 +270,18 @@ async function callAnthropic(params: {
     } else if (m.role === "tool") {
       const resultContent: Record<string, unknown>[] = [{ type: "text", text: m.content }];
       for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
         resultContent.push({
           type: "image",
           source: {
             type: "base64",
-            media_type: img.mimeType,
+            media_type: mime,
             data: img.base64,
           },
         });
+        if (img.label) {
+          resultContent.push({ type: "text", text: img.label });
+        }
       }
       apiMessages.push({
         role: "user",
@@ -319,12 +362,16 @@ async function callGemini(params: {
     if (m.role === "user") {
       const parts: Record<string, unknown>[] = [{ text: m.text }];
       for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
         parts.push({
           inlineData: {
-            mimeType: img.mimeType,
+            mimeType: mime,
             data: img.base64,
           },
         });
+        if (img.label) {
+          parts.push({ text: img.label });
+        }
       }
       contents.push({ role: "user", parts });
     } else if (m.role === "assistant") {
@@ -357,12 +404,16 @@ async function callGemini(params: {
         },
       ];
       for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
         parts.push({
           inlineData: {
-            mimeType: img.mimeType,
+            mimeType: mime,
             data: img.base64,
           },
         });
+        if (img.label) {
+          parts.push({ text: img.label });
+        }
       }
       contents.push({ role: "user", parts });
     }
