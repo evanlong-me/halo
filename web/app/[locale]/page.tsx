@@ -58,9 +58,9 @@ export default async function HomePage({
             </h1>
           </div>
 
-          {/* Lower Horizon Bar over sunlit wildflowers */}
-          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-12 pb-12 sm:px-8 sm:pb-16">
-            <div className="grid grid-cols-1 items-end gap-7 border-t border-white/30 pt-7 lg:grid-cols-12 lg:gap-10">
+          {/* Lower Horizon Bar over sunlit wildflowers — no hard top divider line */}
+          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-12 pb-20 sm:px-8 sm:pb-24">
+            <div className="grid grid-cols-1 items-end gap-7 lg:grid-cols-12 lg:gap-10">
               <div className="lg:col-span-6">
                 <p className="max-w-[44ch] text-[16px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)]">
                   {dict.hero.subheadline}
@@ -80,6 +80,15 @@ export default async function HomePage({
               </div>
             </div>
           </div>
+          {/* Soft sunlit meadow-to-cotton dissolve at the very bottom edge */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 h-16"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(250,250,247,0) 0%, rgba(250,250,247,0.72) 72%, rgb(250,250,247) 100%)",
+            }}
+          />
         </section>
 
         {/* ================= ACT II: EVERYDAY SCENARIOS OVER SUNLIT SKY ================= */}
@@ -123,6 +132,15 @@ export default async function HomePage({
               <HeroCountLine align="center" tone="light" />
             </div>
           </div>
+          {/* Soft sunlit meadow-to-cotton dissolve at the very bottom edge */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 h-16"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(250,250,247,0) 0%, rgba(250,250,247,0.72) 72%, rgb(250,250,247) 100%)",
+            }}
+          />
         </section>
       </main>
 

@@ -102,19 +102,19 @@ export function ModelsSection() {
         />
       </div>
 
-      {/* Open 12-column Editorial Direct-Connect Layout — zero outer card, zero nested boxes */}
-      <div className="mt-12 grid grid-cols-1 border-y border-ink/[0.1] lg:grid-cols-12">
+      {/* Seamless 12-column Direct-Connect Layout — open whitespace, zero framing lines */}
+      <div className="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-16">
         {/* Left Provider List with Smooth Vertical Sliding Active Highlight */}
         <div
           ref={listRef}
           role="listbox"
           aria-label={dict.modelsSection.heading}
-          className="relative border-b border-ink/[0.08] py-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:py-4 lg:pr-5"
+          className="relative py-1 lg:col-span-6"
         >
           {/* GPU-accelerated vertical sliding subtle sage mist highlight */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute right-0 left-0 rounded-xl bg-[#236c4e]/[0.06] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-5"
+            className="pointer-events-none absolute right-0 left-0 rounded-xl bg-[#236c4e]/[0.06] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{
               transform: `translate3d(0, ${rowHighlight.top}px, 0)`,
               height: `${rowHighlight.height}px`,
@@ -173,11 +173,11 @@ export function ModelsSection() {
         {/* Right Open Direct-Connect Inspector — borderless over sunlit canvas */}
         <div
           key={selected.id}
-          className="halo-view-enter flex flex-col justify-between py-7 sm:py-9 lg:col-span-6 lg:pl-10"
+          className="halo-view-enter flex flex-col justify-between py-2 lg:col-span-6"
         >
           <div>
             {/* Open Animated Mac -> Direct Connection -> Provider Signal Line */}
-            <div className="border-b border-ink/[0.08] pb-6">
+            <div className="pb-4">
               <div className="flex items-center justify-between gap-3 font-mono text-[12.5px]">
                 <span className="inline-flex items-center gap-2 text-ink">
                   <HaloPointerMark className="h-4 w-4 text-ink" />
@@ -194,62 +194,62 @@ export function ModelsSection() {
                   <span>{selected.shortName}</span>
                 </span>
               </div>
-              <p className="mt-3 text-center text-[12.5px] text-ink-muted">
+              <p className="mt-2.5 text-center text-[12.5px] text-ink-muted">
                 {isEn
-                  ? "Direct connection · No proxy servers · Keys stay on Mac"
-                  : "直连官方服务 · 无需中转 · 密钥仅存本机"}
+                  ? "Direct connection · Keys stay on Mac"
+                  : "直连官方服务 · 密钥仅存本机"}
               </p>
             </div>
 
-            <div className="mt-7 flex items-baseline justify-between gap-4">
-              <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
+            <div className="mt-6 flex items-baseline justify-between gap-4">
+              <h3 className="text-[19px] font-semibold tracking-[-0.02em] text-ink">
                 {selected.name}
               </h3>
-              <span className="text-[13px] text-[#1f7a5c]">
+              <span className="text-[13px] text-[#236c4e]">
                 {selected.supportsRealtime
                   ? isEn
                     ? "Screen view + Live voice"
-                    : "支持看屏 + 实时语音"
+                    : "看屏 + 实时语音"
                   : selected.region === "local"
                     ? isEn
-                      ? "Local & custom endpoints"
-                      : "支持本地与自定义服务"
+                      ? "Local & custom"
+                      : "本地与自定义"
                     : isEn
-                      ? "Multimodal screen view"
-                      : "支持多模态看屏"}
+                      ? "Multimodal view"
+                      : "多模态看屏"}
               </span>
             </div>
 
-            <dl className="mt-5 divide-y divide-ink/[0.07] border-t border-ink/[0.07] text-[14px]">
-              <div className="flex items-center justify-between gap-4 py-3.5">
+            <dl className="mt-5 space-y-3.5 text-[14.5px]">
+              <div className="flex items-center justify-between gap-4">
                 <dt className="text-ink-muted">{dict.modelsSection.capabilitiesLabel}</dt>
-                <dd className={selected.supportsRealtime ? "text-[#1f7a5c]" : "text-ink"}>
+                <dd className={selected.supportsRealtime ? "text-[#236c4e]" : "text-ink"}>
                   {selected.supportsRealtime
                     ? isEn
-                      ? "Screen actions & live voice calls"
-                      : "看屏操作 + 实时语音对话"
+                      ? "Screen actions & live voice"
+                      : "看屏操作 + 实时语音"
                     : isEn
-                      ? "Screen actions & everyday Q&A"
-                      : "看屏操作与日常问答"}
+                      ? "Screen actions & Q&A"
+                      : "看屏操作与问答"}
                 </dd>
               </div>
-              <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
                 <dt className="text-ink-muted">{dict.modelsSection.modelChoiceLabel}</dt>
                 <dd className="text-ink">
                   {selected.region === "local"
                     ? isEn
-                      ? "Ollama & any compatible server"
-                      : "支持本地模型与自定义服务"
+                      ? "Ollama & compatible servers"
+                      : "本地模型与自定义服务"
                     : isEn
-                      ? "Any model available on your key"
-                      : "自由切换该平台任意可用模型"}
+                      ? "Any model on your key"
+                      : "自由切换该平台任意模型"}
                 </dd>
               </div>
-              <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
                 <dt className="text-ink-muted">{dict.modelsSection.protocolLabel}</dt>
                 <dd className="font-mono text-ink">{selected.protocol}</dd>
               </div>
-              <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="flex items-center justify-between gap-4">
                 <dt className="text-ink-muted">{dict.modelsSection.endpointLabel}</dt>
                 <dd className="truncate font-mono text-ink-secondary">
                   {selected.endpointHost}
@@ -258,7 +258,7 @@ export function ModelsSection() {
             </dl>
           </div>
 
-          <p className="mt-8 border-t border-ink/[0.07] pt-5 text-[14px] leading-relaxed text-ink-muted">
+          <p className="mt-8 text-[13.5px] leading-relaxed text-ink-muted">
             {dict.modelsSection.privacyNote}
           </p>
         </div>

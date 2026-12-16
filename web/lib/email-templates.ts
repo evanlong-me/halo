@@ -154,7 +154,7 @@ function wrapHaloEmailShell(opts: {
       </td>
     </tr>
     <tr>
-      <td class="halo-pad-x" style="padding:20px 44px 24px;background-color:${DAY.footerBg};border-top:1px solid ${DAY.divider};font-size:12px;line-height:19px;color:${DAY.muted};">
+      <td class="halo-pad-x" style="padding:20px 44px 24px;background-color:${DAY.footerBg};font-size:12px;line-height:19px;color:${DAY.muted};">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;">
           <tr>
             <td align="left" valign="middle" style="font-size:12px;line-height:19px;color:${DAY.muted};">
@@ -287,11 +287,11 @@ export function renderWelcomeEmail(input: {
         <h1 class="halo-h1" style="margin:0 0 14px;font-size:26px;line-height:34px;font-weight:600;letter-spacing:-0.03em;color:${DAY.ink};">
           ${isEn ? "You're on the Halo private beta list." : "已为你锁定 Halo 首批内测席位。"}
         </h1>
-        <p style="margin:0 0 30px;font-size:15px;line-height:25px;color:${DAY.secondary};">
+        <p style="margin:0 0 28px;font-size:15px;line-height:25px;color:${DAY.secondary};">
           ${
             isEn
-              ? "We are inviting early macOS users in small waves as we polish fast, token-light screen actions, fluid live viewing, natural voice control, and direct model connections. When your wave opens, we will send the macOS build straight to this inbox."
-              : "我们正在分批邀请首批 macOS 内测用户，共同打磨极速免截图响应、流畅实时看屏、自然语音交互与自带密钥直连体验。轮到你的批次时，我们会直接把签名好的 macOS 安装包发到这个邮箱。"
+              ? "We are rolling out macOS beta invites in small waves. When your wave opens, we will send the signed build straight to this inbox."
+              : "我们正按批次发放 macOS 内测邀请，轮到你时会直接把签名好的安装包发到这个邮箱。"
           }
         </p>
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;margin:0 0 32px;border-collapse:collapse;border-top:1px solid ${DAY.divider};">

@@ -1,13 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import {
-  ActivityIcon,
-  EyeIcon,
-  LayersIcon,
-  ShieldIcon,
-  SparkIcon,
-} from "./halo-logo";
 import { dispatchHaloCursorCue } from "./halo-scroll-cursor";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
@@ -57,10 +50,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Multi-site price check",
         badgeZh: "付款前停手",
         badgeEn: "Pauses at pay",
-        promptZh: "“对比这三家店的同款价格和发货时间，把最划算的加入购物车，结账前停下来。”",
-        promptEn: "“Compare prices and delivery across these three stores, add the best deal to cart, and pause before checkout.”",
-        modeZh: "流畅看屏 · 键鼠协同",
-        modeEn: "Live view · Mouse & keyboard",
+        promptZh: "“对比这三家同款价格，最划算的加购物车，结账前停下。”",
+        promptEn: "“Compare prices across these three stores, add the best deal, and pause at checkout.”",
+        modeZh: "流畅看屏",
+        modeEn: "Live view",
       },
       {
         id: "booking",
@@ -68,10 +61,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Dining & travel booking",
         badgeZh: "自动填表",
         badgeEn: "Auto-fill",
-        promptZh: "“查下周五晚两人靠窗餐厅，填好我的姓名和手机号，提交前让我确认一眼。”",
-        promptEn: "“Find a window table for two next Friday, fill in my contact details, and wait for my confirmation.”",
-        modeZh: "免截图直达 · 极速响应",
-        modeEn: "Screenshot-free · Instant",
+        promptZh: "“找下周五晚靠窗双人座，填好信息，提交前让我确认。”",
+        promptEn: "“Find a window table for two next Friday, fill my details, and wait to confirm.”",
+        modeZh: "免截图直达",
+        modeEn: "Screenshot-free",
       },
       {
         id: "admin",
@@ -79,10 +72,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Batch dashboard checks",
         badgeZh: "跨页翻阅",
         badgeEn: "Multi-page",
-        promptZh: "“进后台把今天待审核的 20 条工单逐条核对状态，导出汇总表放桌面。”",
-        promptEn: "“Review today's 20 pending tickets in the admin portal and export a summary sheet to Desktop.”",
-        modeZh: "步骤自动留存 · 可一键复用",
-        modeEn: "Saved steps · 1-click replay",
+        promptZh: "“把今天 20 条待审工单核对完，导出汇总放桌面。”",
+        promptEn: "“Review today's 20 pending tickets and export a summary to Desktop.”",
+        modeZh: "步骤可复用",
+        modeEn: "1-click replay",
       },
     ],
   },
@@ -99,36 +92,36 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
     cards: [
       {
         id: "weekly",
-        titleZh: "会议纪要成周报",
+        titleZh: "纪要整理成周报",
         titleEn: "Notes to weekly update",
         badgeZh: "本地直输",
         badgeEn: "Direct type",
-        promptZh: "“把备忘录里零散的会议记录整理成清晰周报，直接输进 Notion 排好版。”",
-        promptEn: "“Turn these rough meeting notes into a crisp weekly update and type it straight into Notion.”",
-        modeZh: "免截图操作 · 大幅省 Token",
-        modeEn: "Screenshot-free · Token-light",
+        promptZh: "“把零散会议记录整理成周报，直接排进 Notion。”",
+        promptEn: "“Turn these rough meeting notes into a crisp update inside Notion.”",
+        modeZh: "省 Token",
+        modeEn: "Token-light",
       },
       {
         id: "mail",
-        titleZh: "看屏草拟邮件回复",
+        titleZh: "看屏草拟邮件",
         titleEn: "Screen-aware email reply",
         badgeZh: "附上附件",
         badgeEn: "With file",
-        promptZh: "“看完当前这封客户邮件，起草一封礼貌回复，把桌面的报价单附进去等我发。”",
-        promptEn: "“Read the client email on screen, draft a polite reply, attach the quote from Desktop, and hold to send.”",
-        modeZh: "看懂当前窗 · 发送前确认",
-        modeEn: "Active window · Hold to send",
+        promptZh: "“看完这封客户邮件草拟回复，附上桌面报价单等我发。”",
+        promptEn: "“Read this client thread, draft a reply, attach the quote, and hold to send.”",
+        modeZh: "发送前确认",
+        modeEn: "Hold to send",
       },
       {
         id: "schedule",
-        titleZh: "方案提炼进日程",
+        titleZh: "节点提炼进日历",
         titleEn: "Proposal to calendar",
         badgeZh: "跨应用",
         badgeEn: "Cross-app",
-        promptZh: "“提炼屏幕上这份长方案里的三个截止节点，直接帮我建进系统日历。”",
-        promptEn: "“Pull the three milestones from the proposal on screen and add them straight to Calendar.”",
-        modeZh: "不占桌面 · 一步到位",
-        modeEn: "Clean & direct · 1 step",
+        promptZh: "“提炼屏幕上方案的三个截止时间，直接建进日历。”",
+        promptEn: "“Pull the three milestones from this doc and add them to Calendar.”",
+        modeZh: "一步到位",
+        modeEn: "1 step",
       },
     ],
   },
@@ -149,32 +142,32 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Competitor sheet fill",
         badgeZh: "多标签",
         badgeEn: "Multi-tab",
-        promptZh: "“逛一遍这 5 个竞品官网，整理套餐价格和核心差异，逐行填进我的表格。”",
-        promptEn: "“Visit these five competitor pricing pages and fill a structured comparison into my spreadsheet.”",
-        modeZh: "跨窗口协同 · 结构化录入",
-        modeEn: "Cross-window · Structured entry",
+        promptZh: "“看完这 5 家官网定价，逐行整理进我的表格。”",
+        promptEn: "“Check these five pricing pages and fill a clean comparison table.”",
+        modeZh: "跨窗协同",
+        modeEn: "Cross-window",
       },
       {
         id: "tax",
-        titleZh: "周期报税 / 填表复用",
+        titleZh: "周期报税一键复用",
         titleEn: "Recurring form replay",
         badgeZh: "一键复用",
         badgeEn: "1-click replay",
-        promptZh: "“复用上个月跑通的税务申报步骤，换上本月新数据再走一遍，提交前停下。”",
-        promptEn: "“Replay last month's filing workflow with this month's figures and pause right before submit.”",
-        modeZh: "操作轨迹留存 · 教一次用十次",
-        modeEn: "Recorded playbook · Teach once",
+        promptZh: "“复用上月申报步骤，换上本月数据再走一遍，提交前停下。”",
+        promptEn: "“Replay last month's filing flow with new figures and pause before submit.”",
+        modeZh: "教一次用十次",
+        modeEn: "Teach once",
       },
       {
         id: "longtask",
-        titleZh: "长任务不断线续跑",
+        titleZh: "长任务随时续跑",
         titleEn: "Resumable long sessions",
-        badgeZh: "无限步数",
-        badgeEn: "Unlimited",
-        promptZh: "“先整理前 30 条素材，我下午回来打开历史会话从第 31 条接着跑。”",
-        promptEn: "“Finish the first 30 entries now; I'll reopen the session later and resume from item 31.”",
-        modeZh: "长任务稳稳记住 · 随时续跑",
-        modeEn: "Long memory · Resume anytime",
+        badgeZh: "不丢失",
+        badgeEn: "Resumable",
+        promptZh: "“先处理前 30 条素材，下午回来接着跑第 31 条。”",
+        promptEn: "“Handle the first 30 items now; I'll resume from #31 later.”",
+        modeZh: "随时续跑",
+        modeEn: "Resume anytime",
       },
     ],
   },
@@ -195,10 +188,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Hands-free file tidy",
         badgeZh: "免开窗口",
         badgeEn: "No popup",
-        promptZh: "“按住右 Option 随口说：把下载目录里的截屏和 PDF 按项目名归档到文件夹。”",
-        promptEn: "“Hold Right Option: sort all screenshots and PDFs in Downloads into project folders.”",
-        modeZh: "免截图直达 · 极速省 Token",
-        modeEn: "Screenshot-free · Ultra-fast",
+        promptZh: "“按住右 Option 说：把下载里的截屏和 PDF 按项目归档。”",
+        promptEn: "“Hold Right Option: sort screenshots and PDFs in Downloads into folders.”",
+        modeZh: "免截图极速",
+        modeEn: "Screenshot-free",
       },
       {
         id: "livecall",
@@ -206,21 +199,21 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Live voice co-editing",
         badgeZh: "随时插话",
         badgeEn: "Interrupt anytime",
-        promptZh: "“开着实时通话一边看 PPT 一边口述：把这页标题改短一点，图表字号放大。”",
-        promptEn: "“Talk live while looking at slides: shorten this title, enlarge the chart labels—interrupt anytime.”",
-        modeZh: "流畅实时看屏 · 随时打断",
-        modeEn: "Fluid live view · Instant steer",
+        promptZh: "“边看 PPT 边口述：标题改短，图表字号放大。”",
+        promptEn: "“Talk live over slides: shorten this title and enlarge the chart labels.”",
+        modeZh: "实时看屏",
+        modeEn: "Fluid live view",
       },
       {
         id: "health",
-        titleZh: "排查卡顿与耗电",
+        titleZh: "秒查卡顿与耗电",
         titleEn: "Instant system check",
         badgeZh: "直给结论",
         badgeEn: "Direct answer",
-        promptZh: "“看看现在后台是谁在狂吃内存和电量，顺手帮我关掉没用的闲置进程。”",
-        promptEn: "“Check which background apps are draining memory and battery, and quit idle ones.”",
-        modeZh: "秒级排查 · 极省 Token",
-        modeEn: "Instant check · Minimal tokens",
+        promptZh: "“看看谁在吃内存和电量，关掉闲置后台进程。”",
+        promptEn: "“See what's draining memory and battery, and quit idle apps.”",
+        modeZh: "极省 Token",
+        modeEn: "Minimal tokens",
       },
     ],
   },
@@ -241,10 +234,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Learn unfamiliar apps",
         badgeZh: "零干扰",
         badgeEn: "Non-blocking",
-        promptZh: "“教我在这个剪辑软件里导出 4K 透明通道视频，只圈按钮别替我点。”",
-        promptEn: "“Show me how to export a 4K alpha-channel video in this editor—highlight steps without clicking.”",
-        modeZh: "柔和光环指路 · 步步跟进",
-        modeEn: "Visual rings · Step by step",
+        promptZh: "“教我导出透明通道视频，只圈按钮别替我点。”",
+        promptEn: "“Show me how to export alpha video—highlight steps without clicking.”",
+        modeZh: "柔和光环",
+        modeEn: "Visual rings",
       },
       {
         id: "settings",
@@ -252,10 +245,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "System & DNS setup",
         badgeZh: "穿透点击",
         badgeEn: "Click-through",
-        promptZh: "“带我一步步配好域名解析和 macOS 隐私开关，我点完一步你再标下一步。”",
-        promptEn: "“Walk me through DNS records and macOS settings—update the ring as I click each step.”",
-        modeZh: "100% 只读观察 · 零误操作",
-        modeEn: "Read-only · Zero misclicks",
+        promptZh: "“带我配好域名解析和权限开关，我点完再标下一步。”",
+        promptEn: "“Walk me through DNS and macOS settings one ring at a time.”",
+        modeZh: "零误操作",
+        modeEn: "Read-only",
       },
       {
         id: "finance",
@@ -263,10 +256,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Sensitive review",
         badgeZh: "亲手提交",
         badgeEn: "Manual submit",
-        promptZh: "“把报销单里和发票金额不一致的栏位圈出来，核对完我自己点确认。”",
-        promptEn: "“Highlight any reimbursement field that disagrees with the invoice so I can verify and submit.”",
-        modeZh: "高危场景首选 · 绝对可控",
-        modeEn: "Safe review · Full control",
+        promptZh: "“把和发票不一致的金额圈出来，我自己点确认。”",
+        promptEn: "“Highlight any field that disagrees with the invoice so I can verify.”",
+        modeZh: "绝对可控",
+        modeEn: "Full control",
       },
     ],
   },
@@ -280,33 +273,25 @@ export function ScenariosSection() {
   const active =
     SCENARIO_CATEGORIES.find((c) => c.id === activeId) ?? SCENARIO_CATEGORIES[0]!;
 
-  const renderIcon = (id: ScenarioCategoryId) => {
-    if (id === "web") return <SparkIcon className="h-4 w-4 text-[#1f7a5c]" />;
-    if (id === "writing") return <LayersIcon className="h-4 w-4 text-[#2b6cb0]" />;
-    if (id === "research") return <EyeIcon className="h-4 w-4 text-[#1f7a5c]" />;
-    if (id === "voice") return <ActivityIcon className="h-4 w-4 text-[#1f7a5c]" />;
-    return <ShieldIcon className="h-4 w-4 text-[#2b6cb0]" />;
-  };
-
   return (
     <section
       id="scenarios"
       data-halo-waypoint="scenarios"
       className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-24 sm:px-8 sm:py-32"
     >
-      <div className="max-w-[680px]">
+      <div className="max-w-[620px]">
         <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
-          {isEn ? "Everyday tasks, handled in one line" : "日常高频场景，一句话直接办妥"}
+          {isEn ? "Everyday tasks, done in one line" : "日常高频事，一句话办妥"}
         </h2>
-        <p className="mt-4 text-[16px] leading-[1.7] text-ink-secondary">
+        <p className="mt-3.5 text-[16px] leading-[1.7] text-ink-secondary">
           {isEn
-            ? "From shopping comparisons and local drafting to recurring form replay and hands-free voice—tuned to real Mac workflows."
-            : "从多站比价、本地写作到周期填表复用与免窗口语音，细化到你每天真的会做的事。"}
+            ? "Across browser, docs, and native Mac apps."
+            : "跨网页、文档与系统应用，直接帮做到位。"}
         </p>
       </div>
 
       {/* Open borderless underline tabs */}
-      <div className="mt-10">
+      <div className="mt-9">
         <SmoothTabs
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
@@ -325,63 +310,48 @@ export function ScenariosSection() {
           }}
           ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 细分使用场景"}
           variant="underline"
-          className="w-full flex-wrap"
+          className="flex-wrap"
         />
       </div>
 
-      {/* Open editorial 3-column canvas — zero boxed cards, pure sunlit breathing room */}
-      <div key={active.id} className="halo-view-enter mt-9">
-        <div className="flex flex-col justify-between gap-2.5 pb-8 sm:flex-row sm:items-baseline">
-          <div className="inline-flex items-center gap-2 text-[14px] font-medium text-[#236c4e]">
-            {renderIcon(active.id)}
-            <span>{isEn ? active.taglineEn : active.taglineZh}</span>
-          </div>
-          <p className="text-[14.5px] leading-[1.65] text-ink-secondary">
-            {isEn ? active.summaryEn : active.summaryZh}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 border-y border-ink/[0.1] divide-y divide-ink/[0.08] md:grid-cols-3 md:divide-x md:divide-y-0">
-          {active.cards.map((card, idx) => (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() =>
-                dispatchHaloCursorCue({
-                  label: isEn ? `${card.titleEn} · ${card.badgeEn}` : `${card.titleZh} · ${card.badgeZh}`,
-                  click: true,
-                })
-              }
-              className={`group flex flex-col justify-between py-7 text-left transition-colors duration-200 hover:bg-[#236c4e]/[0.025] md:py-9 ${
-                idx === 0
-                  ? "md:pr-8"
-                  : idx === 1
-                    ? "md:px-8"
-                    : "md:pl-8"
-              }`}
-            >
-              <div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink transition-colors duration-200 group-hover:text-[#236c4e]">
-                    {isEn ? card.titleEn : card.titleZh}
-                  </h3>
-                  <span className="shrink-0 text-[12.5px] font-medium text-[#236c4e]">
-                    {isEn ? card.badgeEn : card.badgeZh}
-                  </span>
-                </div>
-
-                <p className="mt-4 text-[14.5px] leading-[1.72] text-ink-secondary">
-                  {isEn ? card.promptEn : card.promptZh}
-                </p>
+      {/* Seamless open 3-column canvas — no divider lines, pure sunlit whitespace */}
+      <div
+        key={active.id}
+        className="halo-view-enter mt-10 grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12"
+      >
+        {active.cards.map((card) => (
+          <button
+            key={card.id}
+            type="button"
+            onClick={() =>
+              dispatchHaloCursorCue({
+                label: isEn ? `${card.titleEn} · ${card.badgeEn}` : `${card.titleZh} · ${card.badgeZh}`,
+                click: true,
+              })
+            }
+            className="group flex flex-col justify-between text-left transition-opacity duration-200 hover:opacity-80"
+          >
+            <div>
+              <div className="flex items-baseline justify-between gap-3">
+                <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink transition-colors duration-200 group-hover:text-[#236c4e]">
+                  {isEn ? card.titleEn : card.titleZh}
+                </h3>
+                <span className="shrink-0 text-[12.5px] font-medium text-[#236c4e]">
+                  {isEn ? card.badgeEn : card.badgeZh}
+                </span>
               </div>
 
-              <p className="mt-7 inline-flex items-center gap-2 font-mono text-[12px] text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
-                <span>{isEn ? card.modeEn : card.modeZh}</span>
+              <p className="mt-3 text-[15px] leading-[1.7] text-ink-secondary">
+                {isEn ? card.promptEn : card.promptZh}
               </p>
-            </button>
-          ))}
-        </div>
+            </div>
+
+            <p className="mt-5 inline-flex items-center gap-2 font-mono text-[12px] text-ink-muted">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
+              <span>{isEn ? card.modeEn : card.modeZh}</span>
+            </p>
+          </button>
+        ))}
       </div>
     </section>
   );

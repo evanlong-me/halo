@@ -149,13 +149,13 @@ export default async function TermsPage({
             : "清晰、简洁的 Halo 内测候补、授权许可与使用约定。"}
         </p>
 
-        <div className="mt-10 divide-y divide-ink/[0.09] border-t border-ink/[0.09]">
+        <div className="mt-12 space-y-9">
           {sections.map((section) => (
-            <section key={section.title} className="py-7">
+            <section key={section.title}>
               <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-ink">
                 {section.title}
               </h2>
-              <p className="mt-2.5 text-[15.5px] leading-[1.8] text-ink-secondary">
+              <p className="mt-2 text-[15.5px] leading-[1.8] text-ink-secondary">
                 {section.body}
               </p>
             </section>

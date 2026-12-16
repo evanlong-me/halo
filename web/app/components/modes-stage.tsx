@@ -342,9 +342,9 @@ export function ModesStage() {
         />
       </div>
 
-      {/* Open 3-Pillar User-Benefit Strip — hairline dividers only, zero boxed cards */}
-      <div className="mt-10 grid grid-cols-1 border-y border-ink/[0.1] divide-y divide-ink/[0.08] md:grid-cols-3 md:divide-x md:divide-y-0">
-        <div className="py-6 md:py-7 md:pr-8">
+      {/* Seamless 3-pillar highlights — pure whitespace, zero divider clutter */}
+      <div className="mt-11 grid grid-cols-1 gap-8 md:grid-cols-3 md:gap-12">
+        <div>
           <p className="font-mono text-[12px] font-medium text-[#236c4e]">
             {isEn ? "01 · Token-light" : "01 · 省 Token"}
           </p>
@@ -353,12 +353,12 @@ export function ModesStage() {
           </p>
           <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
             {isEn
-              ? "Handles routine controls without sending heavy screenshots—fast and economical."
-              : "常规界面操作不用上传图片，响应极快，帮你大幅节省 Token 消耗。"}
+              ? "Routine controls skip images—fast and economical."
+              : "常规操作不传图片，响应极快更省 Token。"}
           </p>
         </div>
 
-        <div className="py-6 md:px-8 md:py-7">
+        <div>
           <p className="font-mono text-[12px] font-medium text-[#2d6a9f]">
             {isEn ? "02 · Live view" : "02 · 无感跟屏"}
           </p>
@@ -367,12 +367,12 @@ export function ModesStage() {
           </p>
           <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
             {isEn
-              ? "Follows complex screens smoothly without slow snapshot-and-wait pauses."
-              : "需要看细节时实时跟进画面，彻底告别截一张图等几秒的顿挫感。"}
+              ? "Follows complex screens smoothly without snapshot pauses."
+              : "实时跟进复杂画面，告别截图等待。"}
           </p>
         </div>
 
-        <div className="py-6 md:py-7 md:pl-8">
+        <div>
           <p className="font-mono text-[12px] font-medium text-[#236c4e]">
             {isEn ? "03 · Right ⌥" : "03 · 右 Option"}
           </p>
@@ -381,34 +381,34 @@ export function ModesStage() {
           </p>
           <p className="mt-1.5 text-[14px] leading-[1.65] text-ink-secondary">
             {isEn
-              ? "Speak anywhere without opening a window, and interrupt naturally mid-task."
-              : "免呼出窗口直接开口发指令，支持自然语音对话与随时开口打断。"}
+              ? "Speak without opening a window, interrupt mid-task."
+              : "免呼出窗口直接开口，随时插话打断。"}
           </p>
         </div>
       </div>
 
-      {/* Open 12-column Editorial Split — zero outer card container */}
-      <div className="mt-12 grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
+      {/* Seamless 12-column editorial split — zero internal horizontal rules */}
+      <div className="mt-14 grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
         <div
           key={`copy-${mode}`}
           className="halo-view-enter flex flex-col justify-between lg:col-span-5"
         >
           <div>
-            <div className="flex items-center justify-between border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
+            <div className="flex items-center justify-between text-[13px] text-ink-muted">
               <span>{activeTabLabel}</span>
               <span className="font-mono text-[12px]">{modeIndex}</span>
             </div>
-            <h3 className="mt-5 text-[17px] font-semibold text-ink">{title}</h3>
-            <p className="mt-2.5 text-[15.5px] leading-[1.68] text-ink-secondary">{desc}</p>
-            <ul className="mt-6 space-y-3.5 text-[15px] leading-[1.58] text-ink-secondary">
+            <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">{title}</h3>
+            <p className="mt-2.5 text-[15.5px] leading-[1.7] text-ink-secondary">{desc}</p>
+            <ul className="mt-6 space-y-3 text-[15px] leading-[1.6] text-ink-secondary">
               {points.map((pt, idx) => (
                 <li key={idx} className="flex items-start gap-3">
                   <span
                     aria-hidden="true"
                     className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
                       isGuide
-                        ? "bg-[#2b6cb0]"
-                        : "bg-[#1f7a5c]"
+                        ? "bg-[#2d6a9f]"
+                        : "bg-[#236c4e]"
                     }`}
                   />
                   <span>{pt}</span>
@@ -417,9 +417,9 @@ export function ModesStage() {
             </ul>
           </div>
 
-          <div className="mt-6 flex items-center gap-2.5 border-t border-ink/[0.08] pt-4 text-[14px] text-ink-muted">
+          <div className="mt-8 flex items-center gap-2.5 text-[13.5px] text-ink-muted">
             {isRealtime ? (
-              <ActivityIcon className="h-3.5 w-3.5 text-[#1f7a5c]" />
+              <ActivityIcon className="h-3.5 w-3.5 text-[#236c4e]" />
             ) : isControl ? (
               <ShieldIcon className="h-3.5 w-3.5 text-ink/75" />
             ) : (
@@ -428,20 +428,20 @@ export function ModesStage() {
             <span>
               {isRealtime
                 ? isEn
-                  ? "Hold Right Option to speak · Switch view mode anytime"
-                  : "按住右 Option 随时说话 · 两种模式一键切换"
+                  ? "Hold Right Option to speak · Switch anytime"
+                  : "按住右 Option 说话 · 两种模式一键切换"
                 : isControl
                   ? dict.modesSection.guardCaption
                   : isEn
-                    ? "Click straight through guides · Zero simulated input"
-                    : "提示框不挡点击 · 零模拟鼠标操作"}
+                    ? "Click through guides · Zero simulated input"
+                    : "光环不挡点击 · 零模拟操作"}
             </span>
           </div>
         </div>
 
         {/* Interactive Live Virtual Cursor / Visual Guide / Realtime Sky Viewport */}
         <div className="flex flex-col justify-between lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isRealtime ? (
                 <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[#1f7a5c]" />
@@ -583,21 +583,21 @@ export function ModesStage() {
             ) : null}
           </div>
 
-          <div className="mt-6 flex items-center justify-between border-t border-ink/[0.08] pt-4 text-[14px] text-ink-muted">
+          <div className="mt-4 flex items-center justify-between text-[13.5px] text-ink-muted">
             <span className="inline-flex items-center gap-2 text-ink-secondary">
               <HaloPointerMark className="h-4 w-4 text-ink" />
               <span>
                 {isRealtime
                   ? isEn
-                    ? "No sluggish screenshot waits · Faster response & lower token cost"
-                    : "告别「截图→等待→点击」循环 · 更快响应也更省 Token"
+                    ? "Faster response · Lower token cost"
+                    : "更快响应 · 更省 Token"
                   : isControl
                     ? isEn
-                      ? "Smooth cursor glide · Move your mouse anytime to pause"
-                      : "流畅跟随与点击反馈 · 动一下鼠标随时暂停"
+                      ? "Smooth cursor glide · Move mouse to pause"
+                      : "流畅跟随 · 动鼠标随时暂停"
                     : isEn
-                      ? "Guides float cleanly above apps · Never blocks your clicks"
-                      : "柔和光环轻浮在界面上方 · 点击直接作用到原窗口"}
+                      ? "Floats cleanly above apps · Never blocks clicks"
+                      : "柔和光环轻浮上方 · 不挡原窗口点击"}
               </span>
             </span>
             <span className="font-mono">Esc</span>

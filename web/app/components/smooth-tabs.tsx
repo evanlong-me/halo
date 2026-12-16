@@ -93,7 +93,7 @@ export function SmoothTabs<T extends string>({
       : "px-4 py-2 text-[14px]";
 
   const trackCls = isUnderline
-    ? "gap-x-6 gap-y-1 border-b border-ink/[0.1]"
+    ? "gap-x-7 gap-y-1"
     : isSky
       ? "rounded-full bg-white/18 p-1 ring-1 ring-white/25 backdrop-blur-md"
       : isGlass

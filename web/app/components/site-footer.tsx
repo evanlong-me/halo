@@ -46,7 +46,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden border-t border-ink/[0.09] bg-[#fafaf7]/90 transition-colors duration-250">
+    <footer className="relative overflow-hidden bg-[#fafaf7] transition-colors duration-250">
       <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
@@ -179,7 +179,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         {/* Monumental Edge-to-Edge Watermark Wordmark */}
         <div
           aria-hidden="true"
-          className="relative overflow-hidden border-t border-ink/[0.07] pt-6 select-none"
+          className="relative overflow-hidden pt-4 select-none"
         >
           <p className="halo-footer-wordmark text-center font-sans text-[clamp(4.5rem,21vw,15.5rem)] leading-[0.82] font-bold tracking-[-0.065em]">
             HALO
@@ -187,7 +187,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         </div>
 
         {/* Prism-aligned Micro-utility Legal Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-ink/[0.07] py-6 text-[13px] text-ink-muted">
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-7 text-[13px] text-ink-muted">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <span>© 2026 Zesto, LLC</span>
             <Link
