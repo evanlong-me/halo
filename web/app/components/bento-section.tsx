@@ -4,7 +4,8 @@ import { SkyBackdrop } from "./sky-backdrop";
 
 /**
  * Full-bleed Sunlit Wildflower Meadow & Pale Sky showcase:
- * Seamless frosted milk-glass cards float gracefully over softly swaying daisies & sky.
+ * Highlights Halo's core native architecture (1 FPS ScreenCaptureKit stream & strictly zero-pixel UI tree,
+ * Right-Option global push-to-talk, minimal 4-permission model, and reusable action playbooks).
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
@@ -13,31 +14,39 @@ export function BentoSection({ locale }: { locale: Locale }) {
   const cards = [
     {
       num: "01",
-      tag: isEn ? "Instant summon" : "随呼随到",
+      tag: isEn ? "Fast & token-light" : "极速 · 省 Token",
       title: dict.bentoSection.nativeTitle,
       desc: dict.bentoSection.nativeDesc,
-      foot: isEn ? "Menu-bar resident · Light footprint" : "常驻菜单栏 · 轻盈无感",
+      foot: isEn
+        ? "1 FPS ScreenCaptureKit · 0-pixel AX UI tree"
+        : "ScreenCaptureKit 帧流 · 严格零像素",
     },
     {
       num: "02",
-      tag: isEn ? "Always in control" : "随时停手",
+      tag: isEn ? "Voice & safety" : "语音 · 随时停手",
       title: dict.bentoSection.safetyTitle,
       desc: dict.bentoSection.safetyDesc,
-      foot: isEn ? "Move mouse or press Esc to pause" : "动鼠标或按 Esc 立即暂停",
+      foot: isEn
+        ? "Right Option PTT · Mouse or Esc to pause"
+        : "右 Option 按住说话 · 动鼠标或 Esc 暂停",
     },
     {
       num: "03",
-      tag: isEn ? "Every app" : "全场景兼容",
+      tag: isEn ? "Minimal 4 perms" : "仅 4 项最小权限",
       title: dict.bentoSection.permissionsTitle,
       desc: dict.bentoSection.permissionsDesc,
-      foot: isEn ? "Browser, Docs, Sheets & system apps" : "网页、文档、表格与系统应用全覆盖",
+      foot: isEn
+        ? "Browser, Docs, Sheets & system apps"
+        : "网页、文档、表格与本地应用全覆盖",
     },
     {
       num: "04",
-      tag: isEn ? "Resumable" : "随时续跑",
+      tag: isEn ? "Replayable" : "不断线 · 可复用",
       title: dict.bentoSection.trajectoriesTitle,
       desc: dict.bentoSection.trajectoriesDesc,
-      foot: isEn ? "History saved locally on your Mac" : "任务记录自动留存本机",
+      foot: isEn
+        ? "Rolling memory compaction · One-click replay"
+        : "自动滚动上下文压缩 · 操作轨迹一键复用",
     },
   ] as const;
 
@@ -71,41 +80,54 @@ export function BentoSection({ locale }: { locale: Locale }) {
             </p>
 
             {/* Quiet borderless frosted milk-glass shortcut hints */}
-            <div className="mt-8 flex flex-wrap items-center gap-3 text-[13.5px]">
-              <div className="halo-glass-light inline-flex items-center gap-2.5 rounded-full px-4 py-2">
-                <span className="font-mono font-medium text-ink">⌃ Space</span>
+            <div className="mt-8 flex flex-wrap items-center gap-2.5 text-[13px]">
+              <div className="halo-glass-light inline-flex items-center gap-2 rounded-full px-3.5 py-2">
+                <span className="font-mono font-medium text-ink">
+                  {isEn ? "Right ⌥" : "右 Option"}
+                </span>
                 <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
-                  {isEn ? "Summon anytime" : "随时呼出"}
+                  {isEn ? "Hold to speak" : "按住直接说话"}
                 </span>
               </div>
 
-              <div className="halo-glass-light inline-flex items-center gap-2.5 rounded-full px-4 py-2">
+              <div className="halo-glass-light inline-flex items-center gap-2 rounded-full px-3.5 py-2">
+                <span className="font-mono font-medium text-ink">⌃ Space</span>
+                <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
+                <span className="text-ink-secondary">
+                  {isEn ? "Summon" : "随时呼出"}
+                </span>
+              </div>
+
+              <div className="halo-glass-light inline-flex items-center gap-2 rounded-full px-3.5 py-2">
                 <span className="font-mono font-medium text-ink">Esc</span>
                 <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
                 <span className="text-ink-secondary">
-                  {isEn ? "Stop immediately" : "立刻停手"}
+                  {isEn ? "Stop" : "立刻停手"}
                 </span>
               </div>
             </div>
 
-            {/* Clean 5-segment readiness indicator */}
+            {/* Clean 4-segment minimal readiness indicator matching Halo's streamlined 4-permission flow */}
             <div className="mt-9 max-w-[360px] border-t border-ink/[0.12] pt-6 text-[13.5px]">
               <div className="flex items-center justify-between tabular-nums">
                 <span className="font-medium text-ink">
-                  {isEn ? "macOS Readiness Check" : "macOS 基础授权状态"}
+                  {isEn ? "Minimal macOS Permissions" : "精简 macOS 最小权限"}
                 </span>
-                <span className="font-mono font-medium text-ink">5 / 5</span>
+                <span className="font-mono font-medium text-ink">4 / 4</span>
               </div>
               <div className="mt-2.5 flex items-center gap-1.5" aria-hidden="true">
-                {[0, 1, 2, 3, 4].map((i) => (
-                  <span key={i} className="h-[2.5px] flex-1 rounded-full bg-[#1f7a5c]/80 dark:bg-[#34d399]/80" />
+                {[0, 1, 2, 3].map((i) => (
+                  <span
+                    key={i}
+                    className="h-[2.5px] flex-1 rounded-full bg-[#1f7a5c]/80 dark:bg-[#34d399]/80"
+                  />
                 ))}
               </div>
               <p className="mt-3 text-[13px] text-ink-secondary">
                 {isEn
-                  ? "Accessibility · Screen · Automation · Files · Hotkeys"
-                  : "辅助功能 · 屏幕查看 · 应用协同 · 文件目录 · 快捷键"}
+                  ? "Accessibility · Screen Recording · Microphone · Automation"
+                  : "辅助功能 · 屏幕录制 · 麦克风 · 自动化"}
               </p>
             </div>
           </div>
@@ -123,7 +145,9 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 </div>
                 <div className="mt-5">
                   <h3 className="text-[16px] font-semibold text-ink">{card.title}</h3>
-                  <p className="mt-2.5 text-[15px] leading-[1.68] text-ink-secondary">{card.desc}</p>
+                  <p className="mt-2.5 text-[15px] leading-[1.68] text-ink-secondary">
+                    {card.desc}
+                  </p>
                 </div>
                 <p className="mt-6 border-t border-ink/[0.08] pt-3.5 text-[12.5px] text-ink-muted">
                   {card.foot}

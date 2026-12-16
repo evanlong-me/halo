@@ -20,8 +20,8 @@ function buildOgSvg(locale) {
     : "PingFang SC, Hiragino Sans GB, Helvetica Neue, sans-serif";
   const title = isEn ? "Your Mac, commanded in one line" : "你的 Mac，一句话接管";
   const subtitle = isEn
-    ? "Native AppKit floating command bar &amp; visual guide overlay for macOS."
-    : "原生 AppKit 悬浮指令栏与全屏视觉标注层 · 前 100 名享首次 50% 优惠";
+    ? "1 FPS frame stream &amp; strictly zero-pixel UI speed · Native macOS assistant."
+    : "无感视频帧流 &amp; 严格零像素省 Token · 极速原生 macOS 智能助手";
   const promptText = isEn ? "Type a command to launch a new agent…" : "输入指令，启动新 Agent…";
   const footerLeft = isEn
     ? "halo.evanlong.me · First 100 early-bird users get 50% off"

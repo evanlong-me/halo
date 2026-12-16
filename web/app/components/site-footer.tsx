@@ -125,10 +125,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 {isEn ? "Highlights" : "产品特性"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
-                <li>{isEn ? "Built for macOS 14+" : "专为 macOS 14+ 打造"}</li>
-                <li>{isEn ? "Control & Guide modes" : "接管与引导双模式"}</li>
-                <li>{isEn ? "Bring your own key" : "自带模型密钥直连"}</li>
-                <li>{isEn ? "Move mouse to pause" : "动鼠标随时停手"}</li>
+                <li>{isEn ? "1 FPS stream & 0-pixel mode" : "无感帧流 & 严格零像素"}</li>
+                <li>{isEn ? "Control, Guide & Realtime" : "接管 · 引导 · 实时三模式"}</li>
+                <li>{isEn ? "Right-Option push-to-talk" : "右 Option 全局按住说话"}</li>
+                <li>{isEn ? "BYOK direct · Token-light" : "自带密钥 · 极速省 Token"}</li>
               </ul>
             </div>
 

@@ -12,7 +12,7 @@ export function ModelsSection() {
   const { dict, locale } = useI18n();
   const isEn = locale === "en";
   const [region, setRegion] = useState<RegionFilter>("all");
-  const [selectedId, setSelectedId] = useState<string>("anthropic");
+  const [selectedId, setSelectedId] = useState<string>("openai");
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -195,8 +195,14 @@ export function ModelsSection() {
               <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {selected.name}
               </h3>
-              <span className="text-[13px] text-ink-secondary">
-                {isEn ? "Screen vision ready" : "支持看图理解"}
+              <span className="text-[13px] text-[#1f7a5c] dark:text-[#34d399]">
+                {selected.realtimeModel
+                  ? isEn
+                    ? "Vision + Realtime voice"
+                    : "视觉 + 全双工实时语音"
+                  : isEn
+                    ? "Screen vision & UI tree"
+                    : "支持视觉与零像素直读"}
               </span>
             </div>
 
@@ -209,6 +215,14 @@ export function ModelsSection() {
                 <dt className="text-ink-muted">{dict.modelsSection.defaultModelLabel}</dt>
                 <dd className="font-mono text-ink">{selected.defaultModel}</dd>
               </div>
+              {selected.realtimeModel ? (
+                <div className="flex items-center justify-between gap-4 py-3.5">
+                  <dt className="text-ink-muted">{dict.modelsSection.realtimeModelLabel}</dt>
+                  <dd className="font-mono text-[#1f7a5c] dark:text-[#34d399]">
+                    {selected.realtimeModel}
+                  </dd>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.endpointLabel}</dt>
                 <dd className="truncate font-mono text-ink-secondary">

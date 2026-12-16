@@ -15,7 +15,7 @@ import { useI18n } from "./i18n-context";
 import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
 
-type ScenarioId = "browser" | "writing" | "research" | "desktop" | "summary" | "guide";
+type ScenarioId = "realtime" | "browser" | "writing" | "research" | "desktop" | "guide";
 
 interface ScenarioItem {
   id: ScenarioId;
@@ -34,6 +34,31 @@ interface ScenarioItem {
 }
 
 const SCENARIOS: readonly ScenarioItem[] = [
+  {
+    id: "realtime",
+    tabZh: "零像素 · 极速省 Token",
+    tabEn: "Zero-pixel & live",
+    tagZh: "无感帧流 · 严格零像素直读",
+    tagEn: "1 FPS stream · Zero-pixel UI tree",
+    promptZh: "“按住右 Option 直接跟它说：帮我切到邮件把这份附件转发给财务，顺便把日程改到明天下午三点”",
+    promptEn: "“Hold Right Option and say: forward this attachment to finance in Mail and move tomorrow's meeting to 3 PM”",
+    outcomeZh:
+      "常规操作走严格零像素 UI 树直读、真不采图，复杂视觉走 ScreenCaptureKit 1 FPS 无感内存帧流——告别反复截图等待，极速响应且大幅省 Token。",
+    outcomeEn:
+      "Reads native macOS Accessibility UI trees with strictly zero pixels captured, or switches to zero-disk 1 FPS ScreenCaptureKit streaming—blazing fast and radically token-light.",
+    highlightsZh: [
+      "严格零像素 / 真不采图：0 像素上传，极速定位按钮并大幅省 Token",
+      "无感视频帧流（1 FPS）：零磁盘读写内存画面流，拒绝卡顿截图循环",
+      "按住右 Option 全局直接说话，支持全双工实时语音随时插话打断",
+    ],
+    highlightsEn: [
+      "Strictly zero-pixel UI tree reading: zero images sent, slashing vision token cost",
+      "Zero-disk 1 FPS ScreenCaptureKit frame stream for instant live screen awareness",
+      "Hold Right Option anywhere to speak, or jump into full-duplex realtime voice",
+    ],
+    cueZh: "严格零像素真不采图，极速响应又省 Token",
+    cueEn: "Zero-pixel speed & 1 FPS frame stream, radically token-light",
+  },
   {
     id: "browser",
     tabZh: "浏览器操作",
@@ -99,12 +124,12 @@ const SCENARIOS: readonly ScenarioItem[] = [
     highlightsZh: [
       "自动翻阅网页、论文、论坛与商品评价并提炼要点",
       "跨窗口把零散信息批量录入表格、数据库或后台",
-      "多步长任务自动留存进度，随时暂停、隔天续跑",
+      "多步操作轨迹自动留存，周期性填表与申报下次一键复用",
     ],
     highlightsEn: [
       "Reads across websites, docs, and reviews automatically",
       "Enters structured data into spreadsheets and dashboards",
-      "Saves long multi-step progress so you can resume later",
+      "Saves recorded steps so recurring forms replay in one click",
     ],
     cueZh: "跨网页调研汇总并自动填入表格",
     cueEn: "Research across tabs and fill spreadsheets automatically",
@@ -133,31 +158,6 @@ const SCENARIOS: readonly ScenarioItem[] = [
     ],
     cueZh: "丝滑鼠标操控桌面与文件整理",
     cueEn: "Smooth pointer control for everyday desktop tasks",
-  },
-  {
-    id: "summary",
-    tabZh: "看屏总结",
-    tabEn: "Screen reading",
-    tagZh: "视觉理解 · 跨窗协作",
-    tagEn: "Visual context · Summary",
-    promptZh: "“总结我当前屏幕上打开的长方案和网页，把待办清单整理出来直接写进日程”",
-    promptEn: "“Summarize the long proposal open on my screen and add the action items to my schedule”",
-    outcomeZh:
-      "不用来回截图或复制粘贴，直接理解你眼前打开的文档、PPT、网页或聊天记录，提炼结论并写入目标应用。",
-    outcomeEn:
-      "No screenshots or copy-paste needed—Halo reads open docs, slides, web pages, or threads right on screen and turns them into action items.",
-    highlightsZh: [
-      "跨窗口直接看懂正在阅读的文档、网页与表格画面",
-      "秒级提炼核心结论、待办清单与邮件回复草稿",
-      "一句话把整理好的内容直接输入到指定本地应用",
-    ],
-    highlightsEn: [
-      "Understands open documents, slides, and web pages live",
-      "Distills takeaways, to-dos, and draft replies in seconds",
-      "Types results directly into whichever app you choose",
-    ],
-    cueZh: "不用复制粘贴，直接看懂当前屏幕",
-    cueEn: "Understand your active screen without copy-paste",
   },
   {
     id: "guide",
@@ -189,16 +189,16 @@ const SCENARIOS: readonly ScenarioItem[] = [
 export function ScenariosSection() {
   const { locale } = useI18n();
   const isEn = locale === "en";
-  const [activeId, setActiveId] = useState<ScenarioId>("browser");
+  const [activeId, setActiveId] = useState<ScenarioId>("realtime");
 
   const active = SCENARIOS.find((s) => s.id === activeId) ?? SCENARIOS[0]!;
 
   const renderIcon = (id: ScenarioId) => {
+    if (id === "realtime") return <ActivityIcon className="h-4 w-4 text-[#1f7a5c] dark:text-[#34d399]" />;
     if (id === "browser") return <SparkIcon className="h-4 w-4 text-ink" />;
     if (id === "writing") return <LayersIcon className="h-4 w-4 text-ink" />;
-    if (id === "research") return <ActivityIcon className="h-4 w-4 text-ink" />;
+    if (id === "research") return <EyeIcon className="h-4 w-4 text-ink" />;
     if (id === "desktop") return <FolderIcon className="h-4 w-4 text-ink" />;
-    if (id === "summary") return <EyeIcon className="h-4 w-4 text-ink" />;
     return <ShieldIcon className="h-4 w-4 text-ink" />;
   };
 
@@ -212,13 +212,13 @@ export function ScenariosSection() {
         <div className="max-w-[680px]">
           <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
             {isEn
-              ? "Keyboard and mouse, working as one"
-              : "键鼠一套，帮你搞定电脑上的各种事"}
+              ? "Zero-pixel speed, or live frame vision"
+              : "极速省 Token，键鼠一套帮你搞定"}
           </h2>
           <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
             {isEn
-              ? "From clicking through any browser page to typing drafts into local Mac apps, Halo handles multi-step work right on your screen."
-              : "无论是浏览器里的全流程操作，还是在本地应用里代打字、整理文案、调研填表，一句话就能顺手搞定。"}
+              ? "From strictly zero-pixel UI tree actions and 1 FPS live screen streaming to browser automation and one-click workflow replay."
+              : "支持严格零像素真不采图与无感视频帧流，响应极快更省 Token；无论是浏览器操作、本地代写还是步骤复用，一句话就能办好。"}
           </p>
         </div>
 

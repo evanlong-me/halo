@@ -5,6 +5,7 @@ export interface HaloProviderInfo {
   region: "global" | "china" | "local";
   protocol: "OpenAI" | "Anthropic" | "Gemini";
   defaultModel: string;
+  realtimeModel?: string;
   endpointHost: string;
 }
 
@@ -16,6 +17,7 @@ export const HALO_PROVIDERS: readonly HaloProviderInfo[] = [
     region: "global",
     protocol: "OpenAI",
     defaultModel: "gpt-6.2-sol",
+    realtimeModel: "gpt-realtime-2.1",
     endpointHost: "api.openai.com/v1",
   },
   {
@@ -34,6 +36,7 @@ export const HALO_PROVIDERS: readonly HaloProviderInfo[] = [
     region: "global",
     protocol: "Gemini",
     defaultModel: "gemini-4-hydrogen",
+    realtimeModel: "gemini-4-live",
     endpointHost: "generativelanguage.googleapis.com",
   },
   {
@@ -43,6 +46,7 @@ export const HALO_PROVIDERS: readonly HaloProviderInfo[] = [
     region: "china",
     protocol: "OpenAI",
     defaultModel: "qwen3.6-plus",
+    realtimeModel: "qwen3.8-omni-flash-realtime",
     endpointHost: "dashscope.aliyuncs.com",
   },
   {

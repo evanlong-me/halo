@@ -30,12 +30,16 @@ export interface Dictionary {
     body: string;
     controlTab: string;
     guideTab: string;
+    realtimeTab: string;
     controlTitle: string;
     controlDesc: string;
     controlPoints: string[];
     guideTitle: string;
     guideDesc: string;
     guidePoints: string[];
+    realtimeTitle: string;
+    realtimeDesc: string;
+    realtimePoints: string[];
     guardCaption: string;
   };
   bentoSection: {
@@ -58,6 +62,7 @@ export interface Dictionary {
     localGroup: string;
     protocolLabel: string;
     defaultModelLabel: string;
+    realtimeModelLabel: string;
     endpointLabel: string;
     privacyNote: string;
   };
@@ -104,19 +109,20 @@ export const zh: Dictionary = {
   meta: {
     defaultTitle: "Halo · 你的 Mac 桌面智能助手",
     defaultDescription:
-      "看懂你的屏幕，替你操作，或只为你指路。轻量原生 macOS 悬浮助手，自带模型密钥，前 100 位内测用户立享正式版首次 50% 优惠。",
+      "支持无感视频帧流与严格零像素真不采图——极速响应、大幅省 Token。原生 macOS 桌面助手，三模式自由切换，全局按住右 Option 直接说话，前 100 位内测用户立享正式版首次 50% 优惠。",
     ogAlt: "Halo 你的 Mac 桌面智能助手",
   },
   nav: {
-    modes: "双模式",
-    architecture: "核心体验",
+    modes: "三模式",
+    architecture: "核心架构",
     models: "模型接入",
     joinWaitlist: "加入候补",
     seedPass: "已锁定席位",
   },
   hero: {
     headline: "你的 Mac，一句话接管",
-    subheadline: "看懂你的屏幕，用键盘和鼠标替你操作浏览器与本地应用，或只在界面上为你指路。",
+    subheadline:
+      "无感视频帧流与严格零像素双通道看屏——速度极快、大幅省 Token。替你操控键鼠、实时语音对话，或只画圈指路。",
     emailPlaceholder: "输入邮箱，锁定内测席位",
     submitLabel: "加入候补",
     submittingLabel: "发送中…",
@@ -124,52 +130,61 @@ export const zh: Dictionary = {
     earlyBirdRemaining: (filled, remaining) =>
       `已报名 ${filled} / 100 · 剩余 ${remaining} 席`,
     earlyBirdFull: (total) => `前 100 席早鸟已满 · 当前共 ${total} 人候补`,
-    platformNote: "macOS 14+ · 轻量原生 · 自带模型密钥",
-    shortcutHint: "快捷键随时呼出",
+    platformNote: "macOS 14+ · 无感帧流 & 零像素省 Token · 自带密钥",
+    shortcutHint: "按住右 Option 说话 · Ctrl+Space 呼出",
   },
   modesSection: {
-    heading: "替你操作，或只指路",
-    body: "重复琐事交给 Halo 一步完成，重要设置只在屏幕上高亮指路。",
+    heading: "接管、指路，或实时极速对话",
+    body: "独创无感视频帧流与严格零像素双通道，告别「截一张图等几秒」的慢循环——速度极快，更大幅省下 Token。",
     controlTab: "接管模式",
     guideTab: "引导模式",
+    realtimeTab: "实时极速",
     controlTitle: "说清目标，键鼠协同直接办好",
-    controlDesc: "跨浏览器比价填表、在本地应用代输入与整理文案、归档桌面文件，每一步流畅可见。",
+    controlDesc: "跨浏览器比价填表、在本地应用代输入与整理文案、归档桌面文件，每一步流畅可见并可一键复用。",
     controlPoints: [
       "自然模拟鼠标点击、滚动拖拽与键盘逐段输入",
-      "移动一下鼠标立刻暂停，或按 Esc 随时立即停止",
-      "遇到支付与敏感确认自动停手，控制权始终在你手里",
+      "自动记录操作步骤，周期性申报或填表下次一键复用",
+      "动鼠标或按 Esc 立刻暂停，支付与敏感操作自动停手",
     ],
     guideTitle: "不碰鼠标，只在屏幕上画圈指路",
-    guideDesc: "面对陌生软件或敏感设置时，直接在对应按钮上浮现柔和光环与步骤提示。",
+    guideDesc: "面对陌生软件或敏感设置时，直接在对应按钮上浮现柔和光环与步骤提示，键鼠完全交给你。",
     guidePoints: [
-      "只看画面不模拟任何点击，安全零干扰",
-      "提示框完全不挡操作，直接点击下方按钮",
-      "跟着你的节奏实时更新下一步指引",
+      "只看界面不模拟任何点击，安全零干扰",
+      "柔和光环不挡操作，直接穿透点击下方真实按钮",
+      "跟着你的操作节奏实时更新下一步指引",
+    ],
+    realtimeTitle: "无感视频帧流 × 严格零像素，极速省 Token",
+    realtimeDesc: "直连实时全双工语音模型，随时按住右 Option 或开启通话边说边做；双通道看屏可一键切换。",
+    realtimePoints: [
+      "无感视频帧流（1 FPS ScreenCaptureKit）：零磁盘 I/O 内存画面流，像真人实时看屏",
+      "严格零像素 / 真不采图（UI 树直读）：0 像素上传，响应极快并省下海量视觉 Token",
+      "全双工实时语音与随时打断插话，边听边执行系统与键鼠动作",
     ],
     guardCaption: "动一下鼠标立刻暂停 · 按 Esc 随时停止",
   },
   bentoSection: {
-    heading: "轻盈顺手，恰如系统原生",
-    body: "常驻菜单栏，需要时瞬间出现，用完即隐，把注意力留给正在做的事。",
-    nativeTitle: "随呼随到，不占空间",
-    nativeDesc: "按下快捷键即刻浮现，切回工作自动隐藏，轻巧流畅不卡顿。",
-    safetyTitle: "随时停手，掌控在你",
-    safetyDesc: "只要你移动鼠标或轻按 Esc，Halo 立刻停下并将桌面交还给你。",
-    permissionsTitle: "浏览器与本地应用通吃",
-    permissionsDesc: "不依赖特定插件或接口，只要屏幕上看得到，网页、表格、笔记与系统软件都能操作。",
-    trajectoriesTitle: "长任务不断线，随时续跑",
-    trajectoriesDesc: "每次对话与操作轨迹自动留存，隔天回来也能接着上一步继续。",
+    heading: "极速、省 Token，恰如系统原生",
+    body: "常驻菜单栏，只需 4 项最小系统权限；无需反复截图落盘，让每一次响应都轻快得像本机快捷键。",
+    nativeTitle: "无感视频帧流，也可严格零像素",
+    nativeDesc: "需要视觉细节时走 ScreenCaptureKit 内存帧流；常规操作直读系统 UI 树、真不采图，速度极快并大幅省 Token。",
+    safetyTitle: "按住右 Option 说话，动鼠标即停",
+    safetyDesc: "全局按住右侧 Option 免弹窗发语音，支持全双工实时通话与本地离线中英双语语音；轻动鼠标或按 Esc 立刻停手。",
+    permissionsTitle: "精简 4 项最小权限，全应用通吃",
+    permissionsDesc: "不依赖特定浏览器插件，仅需辅助功能、屏幕录制、麦克风与自动化 4 项权限，即可跨网页与本地应用协同。",
+    trajectoriesTitle: "无限步数不丢记忆，步骤一键复用",
+    trajectoriesDesc: "自动滚动上下文压缩让长任务不断线；已跑通的操作轨迹留存本机，下次一键复用重放。",
   },
   modelsSection: {
-    heading: "接入你常用的模型",
-    body: "不绑订阅，无需中转。填入你自己的 API Key，即可在主流海外、国内与本地模型间自由切换。",
+    heading: "直连主流多模态与实时语音模型",
+    body: "不绑订阅，无需中转。填入你自己的 API Key，自由搭配视觉模型与全双工实时模型，叠加零像素模式进一步省 Token。",
     globalGroup: "海外模型",
     chinaGroup: "国内模型",
     localGroup: "本地运行",
     protocolLabel: "接口类型",
-    defaultModelLabel: "默认模型",
+    defaultModelLabel: "主力模型",
+    realtimeModelLabel: "实时全双工",
     endpointLabel: "服务地址",
-    privacyNote: "你的 API Key 仅存于本机，请求直接发往所选服务商，不经过第三方服务器。",
+    privacyNote: "你的 API Key 仅存于本机，请求直接发往所选服务商，不经过任何第三方中转服务器。",
   },
   closingSection: {
     heading: "加入首批内测体验",
@@ -212,6 +227,6 @@ export const zh: Dictionary = {
     },
   },
   footer: {
-    note: "Halo · 看懂屏幕、替你操作或指路的 Mac 智能助手",
+    note: "Halo · 支持无感视频帧流与严格零像素直读的极速 Mac 智能助手",
   },
 };
