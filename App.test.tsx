@@ -110,8 +110,8 @@ test("creates a persistent Agent trajectory and returns to history list", async 
   expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
 
   await app.press("列表");
-  await app.waitFor("Agent 轨迹", { timeout: 3000 });
-  expect(app.texts()).toContain("Agent 轨迹");
+  await app.waitFor("任务轨迹", { timeout: 3000 });
+  expect(app.texts()).toContain("任务轨迹");
   expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
 });
 
@@ -187,6 +187,7 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
   const mockSession: AgentSession = {
     id: "agent_tax_1",
     title: "电子税务局季度申报",
+    prompt: "帮我完成电子税务局季度申报",
     mode: "control",
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -211,10 +212,7 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
         timestamp: Date.now(),
       },
     ],
-    timeline: [],
-    messages: [],
-    memorySummary: "",
-    compactedCount: 0,
+    lastOutcome: "已提交申报",
   };
 
   const playbook = buildReplayPrompt(mockSession);
@@ -282,24 +280,6 @@ test("supports story TTS preview, context-aware voice tone, and cache-first traj
 
   const cached = getReplayableCachedSteps([
     {
-      id: "p1",
-      kind: "preview",
-      label: "预览 Chrome",
-      tool: "capture_screen",
-      args: {},
-      timestamp: 1,
-    },
-    {
-      id: "a1",
-      kind: "preview",
-      label: '画圈 "微信"',
-      tool: "annotate_screen",
-      args: { label: "微信" },
-      logicalX: 716,
-      logicalY: 390,
-      timestamp: 1,
-    },
-    {
       id: "o1",
       kind: "open",
       label: "打开应用 Safari",
@@ -317,7 +297,17 @@ test("supports story TTS preview, context-aware voice tone, and cache-first traj
       logicalY: 400,
       timestamp: 3,
     },
+    {
+      id: "a1",
+      kind: "annotate",
+      label: '画圈引导 "微信"',
+      tool: "annotate_screen",
+      args: { label: "微信" },
+      logicalX: 716,
+      logicalY: 390,
+      timestamp: 4,
+    },
   ]);
-  expect(cached.length).toBe(2);
-  expect(cached.map((s) => s.tool)).toEqual(["open_app", "mouse_click"]);
+  expect(cached.length).toBe(3);
+  expect(cached.map((s) => s.tool)).toEqual(["open_app", "mouse_click", "annotate_screen"]);
 });

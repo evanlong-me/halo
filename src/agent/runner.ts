@@ -41,6 +41,7 @@ import {
   createAgent,
   deleteAgent,
   selectAgent,
+  TRAJECTORY_TOOLS,
   updateAgent,
   type RecordedStep,
   type TimelineItem,
@@ -63,10 +64,13 @@ export type AgentStatus = "idle" | "running" | "paused" | "error";
 
 export const agentStatus = signal<AgentStatus>("idle");
 export const agentStatusText = signal<string>("就绪");
+/** In-memory live execution feedback for the active run only (never persisted as chat history). */
+export const liveTimeline = signal<TimelineItem[]>([]);
+/** Index of the trajectory step currently executing during replay (-1 when idle). */
+export const activeReplayStepIndex = signal<number>(-1);
 
-/** Reactive trajectory items of the currently open Agent session. */
 export function timeline(): TimelineItem[] {
-  return activeAgent()?.timeline ?? [];
+  return liveTimeline();
 }
 
 let currentAbort: AbortController | null = null;
@@ -154,6 +158,7 @@ function scaleScreenPointToGlobal(
 function triggerCursorPointFromTag(
   parsed: ParsedPointTag,
   explicitScreen?: CapturedScreen | null,
+  sessionId?: string | null,
 ): boolean {
   if (parsed.x === null || parsed.y === null) return false;
   const globalPt = scaleScreenPointToGlobal(
@@ -162,7 +167,18 @@ function triggerCursorPointFromTag(
     parsed.screenNumber,
     explicitScreen,
   );
-  circleVirtualCursorAt(globalPt.x, globalPt.y, parsed.label || "这里", 76, 44, 4.4);
+  const label = parsed.label || "这里";
+  circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 4.4);
+  if (sessionId) {
+    appendRecordedStep(sessionId, {
+      kind: "annotate",
+      label: `画圈引导 "${label}"`,
+      tool: "annotate_screen",
+      args: { x: globalPt.x, y: globalPt.y, width: 76, height: 44, label },
+      logicalX: globalPt.x,
+      logicalY: globalPt.y,
+    });
+  }
   return true;
 }
 
@@ -174,33 +190,28 @@ function clearVirtualCursorAll(): void {
   void Native.virtualCursor({ cmd: "clear_all" }).catch(() => undefined);
 }
 
-function appendTimeline(sessionId: string, item: Omit<TimelineItem, "id" | "timestamp">): string {
+function appendTimeline(_sessionId: string | null, item: Omit<TimelineItem, "id" | "timestamp">): string {
   const id = nextId("item");
   const entry: TimelineItem = {
     ...item,
     id,
     timestamp: Date.now(),
   };
-  updateAgent(sessionId, (s) => ({
-    ...s,
-    updatedAt: Date.now(),
-    timeline: [...s.timeline, entry],
-  }));
+  liveTimeline.update((prev) => [...prev.slice(-40), entry]);
   return id;
 }
 
-function updateTimelineTitle(sessionId: string, itemId: string, title: string): void {
-  updateAgent(sessionId, (s) => ({
-    ...s,
-    updatedAt: Date.now(),
-    timeline: s.timeline.map((item) => (item.id === itemId ? { ...item, title } : item)),
-  }));
+function updateTimelineTitle(_sessionId: string | null, itemId: string, title: string): void {
+  liveTimeline.update((prev) =>
+    prev.map((item) => (item.id === itemId ? { ...item, title } : item)),
+  );
 }
 
 function appendRecordedStep(
   sessionId: string,
   step: Omit<RecordedStep, "id" | "timestamp">,
 ): void {
+  if (!TRAJECTORY_TOOLS.has(step.tool)) return;
   const entry: RecordedStep = {
     ...step,
     id: nextId("step"),
@@ -213,20 +224,13 @@ function appendRecordedStep(
   }));
 }
 
-function syncSessionState(
-  sessionId: string,
-  patch: {
-    messages?: ChatMessage[];
-    memorySummary?: string;
-    compactedCount?: number;
-  },
-): void {
+function saveSessionOutcome(sessionId: string, outcome: string): void {
+  const clean = outcome.trim();
+  if (!clean) return;
   updateAgent(sessionId, (s) => ({
     ...s,
     updatedAt: Date.now(),
-    messages: patch.messages ?? s.messages,
-    memorySummary: patch.memorySummary ?? s.memorySummary,
-    compactedCount: patch.compactedCount ?? s.compactedCount,
+    lastOutcome: clean,
   }));
 }
 
@@ -426,14 +430,6 @@ async function executeTool(
           frontmostWindow: cap.frontmostWindow,
         }),
         images: multiImages,
-        recordedStep: {
-          kind: "preview",
-          label,
-          tool: "capture_screen",
-          args: {},
-          app: cap.frontmostApp || undefined,
-          windowTitle: cap.frontmostWindow || undefined,
-        },
       };
     }
 
@@ -445,14 +441,6 @@ async function executeTool(
         ok: true,
         summary: label,
         content: JSON.stringify(tree),
-        recordedStep: {
-          kind: "preview",
-          label,
-          tool: "get_ui_tree",
-          args: { max_nodes: maxNodes },
-          app: tree.frontmostApp || undefined,
-          windowTitle: tree.windowTitle || undefined,
-        },
       };
     }
 
@@ -672,12 +660,6 @@ async function executeTool(
         ok: res.exitCode === 0 && !res.timedOut,
         summary,
         content: JSON.stringify(res),
-        recordedStep: {
-          kind: "shell",
-          label: summary,
-          tool: "run_shell",
-          args: { command, cwd },
-        },
       };
     }
 
@@ -749,12 +731,19 @@ async function executeTool(
       const boxW = Math.max(40, scaled.w);
       const boxH = Math.max(28, scaled.h);
       // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle.
-      // Intentionally NOT added to recordedSteps so one-off visual guide hints never hijack cached replays.
       circleVirtualCursorAt(scaled.x, scaled.y, label, boxW, boxH, 4.2);
       return {
         ok: true,
         summary: `画圈引导 "${label}"`,
         content: JSON.stringify({ ok: true, x: scaled.x, y: scaled.y, width: boxW, height: boxH }),
+        recordedStep: {
+          kind: "annotate",
+          label: `画圈引导 "${label}"`,
+          tool: "annotate_screen",
+          args: { x: scaled.x, y: scaled.y, width: boxW, height: boxH, label },
+          logicalX: scaled.x,
+          logicalY: scaled.y,
+        },
       };
     }
 
@@ -793,9 +782,7 @@ async function runRealtimeSessionTurn(
   }
 
   const tools = getToolsForMode("realtime", false);
-  const currentSession = activeAgent();
-  const basePrompt = buildSystemPrompt("realtime", false, true);
-  const systemPrompt = buildEffectiveSystemPrompt(basePrompt, currentSession?.memorySummary ?? "");
+  const systemPrompt = buildSystemPrompt("realtime", false, true);
 
   currentAbort = new AbortController();
   runningSessionId = sessionId;
@@ -874,8 +861,10 @@ async function runRealtimeSessionTurn(
       }
     }
 
+    if (cleanRtText) {
+      saveSessionOutcome(sessionId, cleanRtText);
+    }
     liveMessages.push({ role: "assistant", text: cleanRtText || res.text });
-    syncSessionState(sessionId, { messages: liveMessages });
 
     agentStatus.set("idle");
     agentStatusText.set("实时就绪");
@@ -932,6 +921,9 @@ async function runLoop(sessionId: string): Promise<void> {
   let handoffToSpeech = false;
   let pointedToTarget = false;
 
+  let memorySummary = "";
+  let compactedCount = 0;
+
   try {
     while (true) {
       if (signalRef.aborted) {
@@ -939,10 +931,6 @@ async function runLoop(sessionId: string): Promise<void> {
         agentStatusText.set("已停止");
         return;
       }
-
-      const currentSession = activeAgent();
-      let memorySummary = currentSession?.memorySummary ?? "";
-      let compactedCount = currentSession?.compactedCount ?? 0;
 
       const compacted = await compactConversationIfNeeded({
         preset,
@@ -958,19 +946,15 @@ async function runLoop(sessionId: string): Promise<void> {
       if (compacted.compacted) {
         memorySummary = compacted.memorySummary;
         compactedCount = compacted.compactedCount;
-        syncSessionState(sessionId, {
-          messages: liveMessages,
-          memorySummary,
-          compactedCount,
-        });
       }
 
+      const currentSession = activeAgent();
       const recorded = currentSession?.recordedSteps.length ?? 0;
       agentStatusText.set(
         isRealtime
-          ? "实时极速响应中…"
+          ? "实时响应中…"
           : recorded > 0
-            ? `思考中 · 已记录 ${recorded} 步操作`
+            ? `执行中 · 已记录 ${recorded} 步轨迹`
             : "思考中…",
       );
       setCursorStatus(isRealtime ? "实时响应中…" : "思考中…", undefined, "spinner", true);
@@ -989,7 +973,7 @@ async function runLoop(sessionId: string): Promise<void> {
         });
       } catch (callErr) {
         if (!signalRef.aborted && isContextOverflowError(callErr)) {
-          agentStatusText.set("压缩上下文记忆中…");
+          agentStatusText.set("整理步骤上下文…");
           setCursorStatus("整理上下文…");
           const forced = await compactConversationIfNeeded({
             preset,
@@ -1004,11 +988,6 @@ async function runLoop(sessionId: string): Promise<void> {
           liveMessages = forced.messages;
           memorySummary = forced.memorySummary;
           compactedCount = forced.compactedCount;
-          syncSessionState(sessionId, {
-            messages: liveMessages,
-            memorySummary,
-            compactedCount,
-          });
           setCursorStatus("思考中…");
           response = await callModel({
             preset,
@@ -1040,17 +1019,14 @@ async function runLoop(sessionId: string): Promise<void> {
         toolCalls: response.toolCalls,
       });
 
-      syncSessionState(sessionId, {
-        messages: liveMessages,
-        memorySummary,
-        compactedCount,
-      });
-
       if (parsedPoint.x !== null && parsedPoint.y !== null) {
-        pointedToTarget = triggerCursorPointFromTag(parsedPoint);
+        pointedToTarget = triggerCursorPointFromTag(parsedPoint, undefined, sessionId);
       }
 
       if (response.toolCalls.length === 0) {
+        if (displayText) {
+          saveSessionOutcome(sessionId, displayText);
+        }
         agentStatus.set("idle");
         agentStatusText.set("已完成");
         playSfx("done");
@@ -1116,7 +1092,6 @@ async function runLoop(sessionId: string): Promise<void> {
             content: finalContent,
             images: result.images,
           });
-          syncSessionState(sessionId, { messages: liveMessages });
         } catch (err) {
           if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
             agentStatus.set("paused");
@@ -1142,7 +1117,6 @@ async function runLoop(sessionId: string): Promise<void> {
             toolName: tc.name,
             content: JSON.stringify({ error: errMsg }),
           });
-          syncSessionState(sessionId, { messages: liveMessages });
         }
       }
     }
@@ -1181,16 +1155,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
 
   const { preset, creds } = getActiveProvider();
   warmUpProviderTls(preset, creds);
-
-  let session = activeAgent();
-  if (!session) {
-    session = createAgent("实时语音对话", "realtime");
-    liveMessages = [];
-  }
-  const sessionId = session.id;
+  liveTimeline.set([]);
 
   if (!supportsNativeRealtime(preset)) {
-    appendTimeline(sessionId, {
+    appendTimeline(null, {
       kind: "system",
       title: `${preset.shortName} 暂不支持原生实时语音`,
       detail: "请在设置中切换为 OpenAI、Google Gemini 或通义千问（Qwen）以开启全双工实时说话。",
@@ -1200,7 +1168,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   }
 
   if (!creds.apiKey.trim() && preset.id !== "custom") {
-    appendTimeline(sessionId, {
+    appendTimeline(null, {
       kind: "system",
       title: `请先在设置中配置 ${preset.shortName} 的 API Key`,
       ok: false,
@@ -1213,9 +1181,17 @@ export async function startRealtimeLiveCall(): Promise<void> {
   }
 
   const tools = getToolsForMode("realtime", false);
-  const currentSession = activeAgent();
-  const basePrompt = buildLiveRealtimeSystemPrompt();
-  const systemPrompt = buildEffectiveSystemPrompt(basePrompt, currentSession?.memorySummary ?? "");
+  const systemPrompt = buildLiveRealtimeSystemPrompt();
+
+  // Lazily create a trajectory entry ONLY when a spoken command actually produces a desktop action
+  let lastSpokenPrompt = "";
+  let currentVoiceTrajectoryId: string | null = null;
+  const ensureVoiceTrajectory = (): string => {
+    if (currentVoiceTrajectoryId) return currentVoiceTrajectoryId;
+    const s = createAgent(lastSpokenPrompt || "实时语音任务", "realtime");
+    currentVoiceTrajectoryId = s.id;
+    return s.id;
+  };
 
   let streamingAssistantId: string | null = null;
   playSfx("ptt_start");
@@ -1228,42 +1204,44 @@ export async function startRealtimeLiveCall(): Promise<void> {
       tools,
       callbacks: {
         onUserTranscript: (text) => {
-          appendTimeline(sessionId, { kind: "user", title: text });
-          liveMessages.push({ role: "user", text });
-          syncSessionState(sessionId, { messages: liveMessages });
+          lastSpokenPrompt = text;
+          currentVoiceTrajectoryId = null;
+          appendTimeline(null, { kind: "user", title: text });
         },
         onAssistantText: (text, isFinal) => {
           const clean = parseVoiceToneTag(text).cleanText;
           if (!clean) return;
           if (!streamingAssistantId) {
-            streamingAssistantId = appendTimeline(sessionId, {
+            streamingAssistantId = appendTimeline(null, {
               kind: "assistant",
               title: clean,
             });
           } else {
-            updateTimelineTitle(sessionId, streamingAssistantId, clean);
+            updateTimelineTitle(null, streamingAssistantId, clean);
           }
           if (isFinal) {
-            liveMessages.push({ role: "assistant", text: clean });
-            syncSessionState(sessionId, { messages: liveMessages });
+            if (currentVoiceTrajectoryId) {
+              saveSessionOutcome(currentVoiceTrajectoryId, clean);
+            }
             streamingAssistantId = null;
           }
         },
         onToolCall: async (name, args) => {
           try {
             const outcome = await executeTool(name, args, "realtime");
-            appendTimeline(sessionId, {
+            appendTimeline(null, {
               kind: "tool",
               title: outcome.summary,
               ok: outcome.ok,
             });
-            if (outcome.ok && outcome.recordedStep) {
-              appendRecordedStep(sessionId, outcome.recordedStep);
+            if (outcome.ok && outcome.recordedStep && TRAJECTORY_TOOLS.has(outcome.recordedStep.tool)) {
+              const sid = ensureVoiceTrajectory();
+              appendRecordedStep(sid, outcome.recordedStep);
             }
             return { content: outcome.content, ok: outcome.ok };
           } catch (err) {
             const errMsg = err instanceof Error ? err.message : String(err);
-            appendTimeline(sessionId, {
+            appendTimeline(null, {
               kind: "tool",
               title: `${name} 失败`,
               detail: errMsg,
@@ -1273,10 +1251,11 @@ export async function startRealtimeLiveCall(): Promise<void> {
           }
         },
         onPointTag: (point, screen) => {
-          triggerCursorPointFromTag(point, screen);
+          const sid = ensureVoiceTrajectory();
+          triggerCursorPointFromTag(point, screen, sid);
         },
         onSystemNote: (title, detail, ok) => {
-          appendTimeline(sessionId, { kind: "system", title, detail, ok });
+          appendTimeline(null, { kind: "system", title, detail, ok });
         },
       },
     });
@@ -1284,7 +1263,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     playSfx("error");
-    appendTimeline(sessionId, {
+    appendTimeline(null, {
       kind: "system",
       title: "启动实时语音通话失败",
       detail: msg,
@@ -1311,7 +1290,7 @@ export async function toggleRealtimeLiveCall(): Promise<void> {
 
 export async function startTask(
   prompt: string,
-  opts?: { allowBargeIn?: boolean },
+  opts?: { allowBargeIn?: boolean; replaceSessionId?: string; executionPrompt?: string },
 ): Promise<void> {
   const trimmed = prompt.trim();
   if (!trimmed) return;
@@ -1328,16 +1307,26 @@ export async function startTask(
   const { preset, creds } = getActiveProvider();
   warmUpProviderTls(preset, creds);
 
-  let session = activeAgent();
-  const isNewSession = !session;
-  if (!session) {
+  // Every task starts with a clean in-memory execution context (no stale chat history carried over)
+  liveMessages = [];
+  liveTimeline.set([]);
+  activeReplayStepIndex.set(-1);
+
+  let session = opts?.replaceSessionId
+    ? selectAgent(opts.replaceSessionId)
+    : null;
+  if (session) {
+    updateAgent(session.id, (prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      recordedSteps: [],
+    }));
+  } else {
     session = createAgent(trimmed, s.mode);
-    liveMessages = [];
-  } else if (liveMessages.length === 0 && session.messages.length > 0) {
-    liveMessages = [...session.messages];
   }
 
   const sessionId = session.id;
+  const effectivePromptText = (opts?.executionPrompt ?? trimmed).trim();
 
   if (!creds.apiKey.trim() && preset.id !== "custom") {
     playSfx("error");
@@ -1352,17 +1341,11 @@ export async function startTask(
   playSfx("send");
   await Native.resetCursorTracking().catch(() => undefined);
 
-  appendTimeline(sessionId, {
-    kind: "user",
-    title: trimmed,
-  });
-
-  // REALTIME MODE: ZERO screenshots — connect directly to vendor realtime model!
+  // REALTIME MODE: connect directly to vendor realtime model!
   if (s.mode === "realtime") {
-    liveMessages.push({ role: "user", text: trimmed });
-    syncSessionState(sessionId, { messages: liveMessages });
+    liveMessages.push({ role: "user", text: effectivePromptText });
 
-    const handled = await runRealtimeSessionTurn(sessionId, trimmed);
+    const handled = await runRealtimeSessionTurn(sessionId, effectivePromptText);
     if (!handled) {
       void runLoop(sessionId);
     }
@@ -1373,7 +1356,7 @@ export async function startTask(
   agentStatusText.set("观察屏幕…");
   setCursorStatus("观察屏幕…", undefined, "spinner", true);
 
-  let turnContext = isNewSession ? `User request: ${trimmed}` : `User follow-up: ${trimmed}`;
+  let turnContext = `User request: ${effectivePromptText}`;
   const images: ImageAttachment[] = [];
 
   if (creds.visionEnabled) {
@@ -1402,14 +1385,6 @@ export async function startTask(
           ? `, ${lastCaptureScreens.length} displays captured (screen 1 is cursor primary focus)`
           : "";
       turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}.`;
-      appendRecordedStep(sessionId, {
-        kind: "preview",
-        label: `预览 ${cap.frontmostApp || "桌面"}${lastCaptureScreens.length > 1 ? ` · ${lastCaptureScreens.length} 屏` : ""}`,
-        tool: "capture_screen",
-        args: {},
-        app: cap.frontmostApp || undefined,
-        windowTitle: cap.frontmostWindow || undefined,
-      });
     } catch {
       const tree = await Native.getUiTree(80).catch(() => null);
       if (tree) {
@@ -1428,16 +1403,22 @@ export async function startTask(
     text: turnContext,
     images: images.length > 0 ? images : undefined,
   });
-  syncSessionState(sessionId, { messages: liveMessages });
 
   void runLoop(sessionId);
 }
 
-const NON_REPLAYABLE_TOOLS = new Set([
-  "capture_screen",
-  "get_ui_tree",
-  "run_applescript",
+const REPLAYABLE_DESKTOP_TOOLS = new Set([
+  "open_app",
+  "open_url",
+  "mouse_move",
+  "mouse_click",
+  "mouse_drag",
+  "mouse_scroll",
+  "keyboard_type",
+  "keyboard_hotkey",
+  "clipboard_write",
   "annotate_screen",
+  "wait",
 ]);
 
 const FORBIDDEN_GUI_SHELL_RE =
@@ -1452,11 +1433,12 @@ export function isForbiddenGuiShellCommand(command: string): boolean {
 }
 
 /**
- * Returns the executable cached steps from a recorded Agent trajectory
- * (excluding pure screen/UI observation snapshots and disabled GUI scripts).
+ * Returns the executable desktop & mouse trajectory steps from a recorded Agent run
+ * (open/mouse/keyboard/circle-guide actions), excluding observation probes (`capture_screen`,
+ * `get_ui_tree`) and read-only diagnostic shell commands (`run_shell`) that have no standalone effect.
  */
 export function getReplayableCachedSteps(steps: RecordedStep[]): RecordedStep[] {
-  return steps.filter((step) => Boolean(step.tool) && !NON_REPLAYABLE_TOOLS.has(step.tool));
+  return steps.filter((step) => Boolean(step.tool) && REPLAYABLE_DESKTOP_TOOLS.has(step.tool));
 }
 
 async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; summary: string }> {
@@ -1597,21 +1579,28 @@ async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; sum
 }
 
 /**
- * Replays a previously learned Agent's cached desktop steps deterministically (zero LLM tokens,
- * zero re-thinking). Falls back to LLM playbook only if no actionable cached steps exist.
+ * Replays a learned Agent workflow end-to-end (from the original user intent through the final
+ * mouse/keyboard/circle-guide trajectory). When actionable desktop trajectory steps exist, replays
+ * them directly without LLM latency; if no desktop trajectory exists (e.g., query-only or legacy
+ * probe-only runs) or a step fails because UI changed, falls back to re-running the original intent.
  */
 export async function replayAgentSteps(sessionId: string): Promise<void> {
   if (agentStatus() === "running") return;
   const source = agents().find((a) => a.id === sessionId);
-  if (!source || source.recordedSteps.length === 0) return;
+  if (!source) return;
 
   selectAgent(source.id);
-  liveMessages = [...source.messages];
+  liveMessages = [];
+  liveTimeline.set([]);
+  activeReplayStepIndex.set(-1);
 
+  const originalIntent = source.prompt || source.title;
   const cachedSteps = getReplayableCachedSteps(source.recordedSteps);
+
+  // If no desktop/mouse trajectory steps exist yet, execute the original request from scratch
+  // and save the freshly learned trajectory into this entry.
   if (cachedSteps.length === 0) {
-    const replayPrompt = buildReplayPrompt(source);
-    await startTask(replayPrompt);
+    await startTask(originalIntent, { replaceSessionId: source.id });
     return;
   }
 
@@ -1620,17 +1609,14 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
   const signalRef = currentAbort.signal;
 
   agentStatus.set("running");
-  agentStatusText.set(`缓存回放 · 共 ${cachedSteps.length} 步`);
+  agentStatusText.set(`复用轨迹 · 共 ${cachedSteps.length} 步`);
   playSfx("send");
-  appendTimeline(source.id, {
-    kind: "system",
-    title: `直接读取缓存回放（共 ${cachedSteps.length} 步，免重新思考）`,
-  });
 
   await Native.resetCursorTracking().catch(() => undefined);
 
   let lastWasCircle = false;
   let handoffToSpeech = false;
+  let fallbackToAgent = false;
 
   try {
     for (let i = 0; i < cachedSteps.length; i++) {
@@ -1645,10 +1631,10 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
           const takeover = await Native.checkHumanTakeover(65);
           if (takeover.moved) {
             agentStatus.set("paused");
-            agentStatusText.set("检测到鼠标接管 · 缓存回放已暂停");
+            agentStatusText.set("检测到鼠标接管 · 已暂停");
             appendTimeline(source.id, {
               kind: "system",
-              title: "检测到你移动了鼠标，缓存回放已暂停",
+              title: "检测到你移动了鼠标，轨迹复用已暂停",
             });
             return;
           }
@@ -1658,34 +1644,19 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
       }
 
       const step = cachedSteps[i];
-      agentStatusText.set(`缓存回放 ${i + 1}/${cachedSteps.length} · ${step.label}`);
+      activeReplayStepIndex.set(i);
+      agentStatusText.set(`复用步骤 ${i + 1}/${cachedSteps.length} · ${step.label}`);
       lastWasCircle = step.tool === "annotate_screen";
 
       try {
         const res = await executeCachedStep(step);
-        appendTimeline(source.id, {
-          kind: "tool",
-          title: `缓存 · ${res.summary}`,
-          ok: res.ok,
-        });
         if (!res.ok) {
-          agentStatus.set("error");
-          agentStatusText.set(`缓存步骤失败：${step.label}`);
-          playSfx("error");
-          return;
+          fallbackToAgent = true;
+          break;
         }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        appendTimeline(source.id, {
-          kind: "tool",
-          title: `缓存步骤失败 · ${step.label}`,
-          detail: errMsg,
-          ok: false,
-        });
-        agentStatus.set("error");
-        agentStatusText.set("缓存回放中断");
-        playSfx("error");
-        return;
+      } catch {
+        fallbackToAgent = true;
+        break;
       }
 
       if (i + 1 < cachedSteps.length && step.tool !== "open_app" && step.tool !== "open_url") {
@@ -1693,24 +1664,46 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
       }
     }
 
+    if (fallbackToAgent) {
+      activeReplayStepIndex.set(-1);
+      agentStatus.set("idle");
+      currentAbort = null;
+      runningSessionId = null;
+      await startTask(originalIntent, {
+        replaceSessionId: source.id,
+        executionPrompt: buildReplayPrompt(source),
+      });
+      return;
+    }
+
+    activeReplayStepIndex.set(-1);
     agentStatus.set("idle");
-    agentStatusText.set(`缓存回放完成（${cachedSteps.length} 步）`);
+    agentStatusText.set("已完成");
     playSfx("done");
+    updateAgent(source.id, (prev) => ({ ...prev, updatedAt: Date.now() }));
+
+    const replyText =
+      lastWasCircle && source.lastOutcome
+        ? source.lastOutcome
+        : `已完成「${source.title}」（${cachedSteps.length} 步轨迹）。`;
     appendTimeline(source.id, {
       kind: "assistant",
-      title: `按缓存跑完这 ${cachedSteps.length} 步了。`,
+      title: replyText,
     });
     handoffToSpeech = await speakTextIfReady(
-      `按缓存跑完这 ${cachedSteps.length} 步了。`,
+      replyText,
       false,
       undefined,
       "轻松明快，自然口语化",
     );
   } finally {
-    currentAbort = null;
-    runningSessionId = null;
-    if (!handoffToSpeech && !lastWasCircle) {
-      hideVirtualCursor();
+    activeReplayStepIndex.set(-1);
+    if (!fallbackToAgent) {
+      currentAbort = null;
+      runningSessionId = null;
+      if (!handoffToSpeech && !lastWasCircle) {
+        hideVirtualCursor();
+      }
     }
   }
 }
@@ -1748,10 +1741,12 @@ export function openAgent(id: string): void {
   void closeRealtimeSession();
   if (agentStatus() !== "running") {
     clearVirtualCursorAll();
+    liveTimeline.set([]);
+    activeReplayStepIndex.set(-1);
   }
   const found = selectAgent(id);
   if (found) {
-    liveMessages = [...found.messages];
+    liveMessages = [];
     if (agentStatus() !== "running") {
       agentStatus.set("idle");
       agentStatusText.set("就绪");
@@ -1768,6 +1763,8 @@ export function backToAgentsHome(): void {
   void closeRealtimeSession();
   closeActiveAgent();
   liveMessages = [];
+  liveTimeline.set([]);
+  activeReplayStepIndex.set(-1);
   agentStatus.set("idle");
   agentStatusText.set("就绪");
 }
@@ -1780,6 +1777,8 @@ export function removeAgent(id: string): void {
   deleteAgent(id);
   if (wasActive) {
     liveMessages = [];
+    liveTimeline.set([]);
+    activeReplayStepIndex.set(-1);
     agentStatus.set("idle");
     agentStatusText.set("就绪");
   }

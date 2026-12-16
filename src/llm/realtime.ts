@@ -509,12 +509,10 @@ export async function startLiveRealtimeSession(params: {
           .write(
             JSON.stringify({
               realtimeInput: {
-                mediaChunks: [
-                  {
-                    mimeType: "image/jpeg",
-                    data: cap.base64,
-                  },
-                ],
+                video: {
+                  mimeType: "image/jpeg",
+                  data: cap.base64,
+                },
               },
             }),
           )
@@ -599,12 +597,10 @@ export async function startLiveRealtimeSession(params: {
             .write(
               JSON.stringify({
                 realtimeInput: {
-                  mediaChunks: [
-                    {
-                      mimeType: `audio/pcm;rate=${inputSampleRate}`,
-                      data: b64,
-                    },
-                  ],
+                  audio: {
+                    mimeType: `audio/pcm;rate=${inputSampleRate}`,
+                    data: b64,
+                  },
                 },
               }),
             )
@@ -700,8 +696,18 @@ export async function startLiveRealtimeSession(params: {
 
   // 3. Background WebSocket receive loop (native PCM24 streaming audio + transcripts + tools + barge-in)
   void (async () => {
+    let userTranscriptBuf = "";
     let assistantBuf = "";
     let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
+
+    const flushUserTranscript = () => {
+      const merged = userTranscriptBuf.trim();
+      userTranscriptBuf = "";
+      if (merged) {
+        realtimeLiveTranscript.set(merged);
+        params.callbacks.onUserTranscript?.(merged);
+      }
+    };
 
     try {
       while (!state.stopped && liveSession?.id === sessionId) {
@@ -717,20 +723,28 @@ export async function startLiveRealtimeSession(params: {
         }
 
         if (protocol === "gemini-live") {
+          const va = msg.voiceActivity as Record<string, unknown> | undefined;
+          if (va?.voiceActivityType === "ACTIVITY_START") {
+            realtimeLiveStatus.set("正在听你说话…");
+            void state.requestVisualFrame("speech");
+          }
+
           const sc = msg.serverContent as Record<string, unknown> | undefined;
           if (sc) {
             if (sc.interrupted === true) {
               // Instant Barge-in stop when user speaks over model
               void Native.voiceStreamStopAudio().catch(() => undefined);
               assistantBuf = "";
+              realtimeLiveStatus.set("正在听你说话…");
             }
             const inTrans = sc.inputTranscription as Record<string, unknown> | undefined;
-            if (typeof inTrans?.text === "string" && inTrans.text.trim()) {
-              realtimeLiveTranscript.set(inTrans.text.trim());
-              params.callbacks.onUserTranscript?.(inTrans.text.trim());
+            if (typeof inTrans?.text === "string" && inTrans.text) {
+              userTranscriptBuf += inTrans.text;
+              realtimeLiveTranscript.set(userTranscriptBuf.trim());
             }
             const outTrans = sc.outputTranscription as Record<string, unknown> | undefined;
             if (typeof outTrans?.text === "string" && outTrans.text) {
+              flushUserTranscript();
               assistantBuf += outTrans.text;
               params.callbacks.onAssistantText?.(assistantBuf, false);
             }
@@ -738,15 +752,19 @@ export async function startLiveRealtimeSession(params: {
             const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
             for (const part of parts) {
               if (typeof part.text === "string" && part.text) {
+                flushUserTranscript();
                 assistantBuf += part.text;
                 params.callbacks.onAssistantText?.(assistantBuf, false);
               }
               const inline = part.inlineData as Record<string, unknown> | undefined;
               if (inline && typeof inline.data === "string" && inline.data) {
+                flushUserTranscript();
+                realtimeLiveStatus.set("实时回复中");
                 void Native.voiceStreamPlayPcm(inline.data, 24000).catch(() => undefined);
               }
             }
             if (sc.turnComplete === true) {
+              flushUserTranscript();
               if (assistantBuf.trim()) {
                 const parsed = parsePointTag(assistantBuf);
                 params.callbacks.onAssistantText?.(parsed.spokenText, true);
@@ -755,6 +773,7 @@ export async function startLiveRealtimeSession(params: {
                 }
               }
               assistantBuf = "";
+              realtimeLiveStatus.set(realtimeLiveMuted() ? "已静音" : "实时通话中");
             }
           }
 
@@ -937,8 +956,9 @@ async function ensureRealtimeSocket(params: {
         setup: {
           model: modelPath,
           generationConfig: {
-            responseModalities: ["TEXT"],
+            responseModalities: ["AUDIO"],
           },
+          outputAudioTranscription: {},
           systemInstruction: {
             parts: [{ text: params.systemPrompt }],
           },
@@ -1043,6 +1063,11 @@ export async function runRealtimeTurn(params: {
 
         const serverContent = msg.serverContent as Record<string, unknown> | undefined;
         if (serverContent) {
+          const outTrans = serverContent.outputTranscription as Record<string, unknown> | undefined;
+          if (typeof outTrans?.text === "string" && outTrans.text) {
+            fullText += outTrans.text;
+            params.callbacks.onTextDelta?.(outTrans.text, fullText);
+          }
           const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
           const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
           for (const part of parts) {

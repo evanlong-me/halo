@@ -1,7 +1,5 @@
 import { Storage, signal } from "nsh";
-import type { ChatMessage } from "../llm/client";
 import type { AgentMode } from "../llm/providers";
-import { stripImagesForStorage } from "./context";
 
 export interface TimelineItem {
   id: string;
@@ -13,10 +11,8 @@ export interface TimelineItem {
 }
 
 /**
- * A meaningful, reusable desktop action or visual preview step learned during an Agent run
- * (mouse clicks/drags/scrolls, typing/hotkeys, app/URL navigation, and screen/UI previews).
- * Stored in order so the user can inspect and one-click replay the learned workflow later
- * (e.g., repeating a tax-filing or multi-form submission sequence).
+ * A single executable desktop/mouse/keyboard/visual-guide trajectory step learned during a run.
+ * Stored in order so Halo can replay the workflow end-to-end (from original intent to final mouse action).
  */
 export interface RecordedStep {
   id: string;
@@ -28,10 +24,8 @@ export interface RecordedStep {
     | "type"
     | "hotkey"
     | "open"
-    | "preview"
-    | "shell"
-    | "script"
     | "clipboard"
+    | "annotate"
     | "wait";
   label: string;
   tool: string;
@@ -45,26 +39,43 @@ export interface RecordedStep {
   timestamp: number;
 }
 
+/**
+ * A persisted reusable task trajectory (NOT a chat transcript).
+ * Captures only the original user intent (`prompt`), the ordered desktop/mouse trajectory (`recordedSteps`),
+ * and a concise summary of the latest outcome (`lastOutcome`).
+ */
 export interface AgentSession {
   id: string;
   title: string;
+  prompt: string;
   mode: AgentMode;
   createdAt: number;
   updatedAt: number;
-  /** Comprehensive count of reusable mouse/input/navigation & preview steps (NOT internal LLM iterations). */
+  /** Number of executable desktop/mouse/keyboard/circle trajectory steps. */
   stepCount: number;
   recordedSteps: RecordedStep[];
-  timeline: TimelineItem[];
-  messages: ChatMessage[];
-  memorySummary: string;
-  compactedCount: number;
+  /** Concise summary of the most recent run result (not a multi-turn chat log). */
+  lastOutcome: string;
 }
+
+export const TRAJECTORY_TOOLS = new Set([
+  "open_app",
+  "open_url",
+  "mouse_move",
+  "mouse_click",
+  "mouse_drag",
+  "mouse_scroll",
+  "keyboard_type",
+  "keyboard_hotkey",
+  "clipboard_write",
+  "annotate_screen",
+  "wait",
+]);
 
 const STORAGE_KEY = "halo.agents.v1";
 const MAX_SAVED_AGENTS = 60;
-const MAX_TIMELINE_PER_AGENT = 200;
 const MAX_RECORDED_STEPS_PER_AGENT = 120;
-const MAX_STORAGE_BYTES = 3_500_000;
+const MAX_STORAGE_BYTES = 1_500_000;
 
 export const agents = signal<AgentSession[]>([]);
 export const activeAgentId = signal<string | null>(null);
@@ -82,16 +93,33 @@ function nextAgentId(): string {
 
 function makeTitle(prompt: string): string {
   const firstLine = prompt.trim().split(/\r?\n/)[0] ?? "";
-  return firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine || "新对话";
+  return firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine || "新任务";
+}
+
+function filterTrajectorySteps(raw: unknown): RecordedStep[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (s): s is RecordedStep =>
+      Boolean(s && typeof s === "object" && typeof (s as RecordedStep).tool === "string") &&
+      TRAJECTORY_TOOLS.has((s as RecordedStep).tool),
+  );
 }
 
 function prepareForDisk(list: AgentSession[]): AgentSession[] {
-  const trimmed = list.slice(0, MAX_SAVED_AGENTS).map((a) => ({
-    ...a,
-    timeline: a.timeline.slice(-MAX_TIMELINE_PER_AGENT),
-    recordedSteps: a.recordedSteps.slice(-MAX_RECORDED_STEPS_PER_AGENT),
-    messages: stripImagesForStorage(a.messages),
-  }));
+  const trimmed = list.slice(0, MAX_SAVED_AGENTS).map((a) => {
+    const steps = a.recordedSteps.slice(-MAX_RECORDED_STEPS_PER_AGENT);
+    return {
+      id: a.id,
+      title: a.title,
+      prompt: a.prompt,
+      mode: a.mode,
+      createdAt: a.createdAt,
+      updatedAt: a.updatedAt,
+      stepCount: steps.length,
+      recordedSteps: steps,
+      lastOutcome: a.lastOutcome.slice(0, 600),
+    };
+  });
 
   let candidate = trimmed;
   while (candidate.length > 1) {
@@ -125,29 +153,43 @@ export async function loadAgents(): Promise<void> {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         const valid: AgentSession[] = parsed
-          .filter((item): item is AgentSession => Boolean(item && typeof item.id === "string"))
+          .filter((item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string"),
+          )
           .map((item) => {
-            const steps: RecordedStep[] = Array.isArray(item.recordedSteps)
-              ? item.recordedSteps
-              : [];
+            const steps = filterTrajectorySteps(item.recordedSteps);
+            const title = typeof item.title === "string" ? item.title : "未命名任务";
+            // Migrate legacy chat-based storage gracefully: recover original user prompt & last outcome
+            let prompt = typeof item.prompt === "string" && item.prompt.trim() ? item.prompt : "";
+            let lastOutcome = typeof item.lastOutcome === "string" ? item.lastOutcome : "";
+            if ((!prompt || !lastOutcome) && Array.isArray(item.timeline)) {
+              const tl = item.timeline as TimelineItem[];
+              if (!prompt) {
+                prompt = tl.find((t) => t?.kind === "user")?.title?.trim() ?? "";
+              }
+              if (!lastOutcome) {
+                lastOutcome =
+                  [...tl]
+                    .reverse()
+                    .find((t) => t?.kind === "assistant" && !t.title?.startsWith("按缓存跑完"))
+                    ?.title?.trim() ?? "";
+              }
+            }
+            if (!prompt) prompt = title;
             return {
-              id: item.id,
-              title: typeof item.title === "string" ? item.title : "未命名 Agent",
-              mode: (
-                item.mode === "realtime"
-                  ? "realtime"
-                  : "control"
-              ) as AgentMode,
+              id: String(item.id),
+              title,
+              prompt,
+              mode: (item.mode === "realtime" ? "realtime" : "control") as AgentMode,
               createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
               updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
               recordedSteps: steps,
               stepCount: steps.length,
-              timeline: Array.isArray(item.timeline) ? item.timeline : [],
-              messages: Array.isArray(item.messages) ? item.messages : [],
-              memorySummary: typeof item.memorySummary === "string" ? item.memorySummary : "",
-              compactedCount: typeof item.compactedCount === "number" ? item.compactedCount : 0,
+              lastOutcome,
             };
           })
+          // Drop legacy empty placeholder "实时语音对话" sessions that recorded zero steps
+          .filter((s) => !(s.title === "实时语音对话" && s.recordedSteps.length === 0))
           .sort((a, b) => b.updatedAt - a.updatedAt);
         agents.set(valid);
       }
@@ -161,18 +203,17 @@ export async function loadAgents(): Promise<void> {
 
 export function createAgent(prompt: string, mode: AgentMode): AgentSession {
   const now = Date.now();
+  const cleanPrompt = prompt.trim();
   const session: AgentSession = {
     id: nextAgentId(),
-    title: makeTitle(prompt),
+    title: makeTitle(cleanPrompt),
+    prompt: cleanPrompt,
     mode,
     createdAt: now,
     updatedAt: now,
     stepCount: 0,
     recordedSteps: [],
-    timeline: [],
-    messages: [],
-    memorySummary: "",
-    compactedCount: 0,
+    lastOutcome: "",
   };
   const next = [session, ...agents()].slice(0, MAX_SAVED_AGENTS);
   agents.set(next);
@@ -190,9 +231,11 @@ export function updateAgent(
     .map((s) => {
       if (s.id !== id) return s;
       const res = updater(s);
+      const filtered = filterTrajectorySteps(res.recordedSteps);
       updated = {
         ...res,
-        stepCount: res.recordedSteps.length,
+        recordedSteps: filtered,
+        stepCount: filtered.length,
       };
       return updated;
     })
@@ -227,10 +270,13 @@ export function deleteAgent(id: string): void {
 }
 
 /**
- * Formats an Agent's learned mouse/input/preview steps into a structured reusable SOP prompt
- * so Halo can replay the exact workflow (e.g. recurring tax filing / form submissions) cleanly.
+ * Formats a trajectory's learned desktop/mouse steps into a concise SOP fallback prompt
+ * when replaying via the Agent after a layout shift or missing coordinates.
  */
 export function buildReplayPrompt(session: AgentSession): string {
+  if (session.recordedSteps.length === 0) {
+    return session.prompt || session.title;
+  }
   const lines = session.recordedSteps.map((step, i) => {
     const loc =
       typeof step.logicalX === "number" && typeof step.logicalY === "number"
@@ -242,7 +288,7 @@ export function buildReplayPrompt(session: AgentSession): string {
   });
 
   return [
-    `请复用我之前教你的操作流程「${session.title}」，按以下已记录的操作与预览步骤依次执行；如果页面坐标有轻微偏移请结合界面智能微调，关键表单确认无误后再提交：`,
+    `请重新执行任务「${session.prompt || session.title}」，参考之前记录的桌面操作轨迹依次完成；若元素坐标有偏移请结合当前界面自动微调：`,
     ...lines,
   ].join("\n");
 }

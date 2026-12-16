@@ -1269,7 +1269,8 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
             return Ok(());
         };
 
-        let need_start = {
+        let mut need_start = false;
+        {
             let mut st = unsafe { &*eng.shared }
                 .lock()
                 .map_err(|_| "audio out shared lock poisoned".to_string())?;
@@ -1277,14 +1278,20 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
                 st.samples.push_back(i16::from_le_bytes([chunk[0], chunk[1]]));
             }
             st.silent_buffers = 0;
-            let was_running = st.running;
-            st.running = true;
-            !was_running
-        };
+            if !st.running {
+                need_start = true;
+            }
+        }
 
         if need_start {
+            // Stop synchronously while running==false so flushed callbacks do not re-enqueue
             unsafe {
-                ca::AudioQueueReset(eng.aq);
+                ca::AudioQueueStop(eng.aq, 1);
+            }
+            if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
+                st.running = true;
+            }
+            unsafe {
                 for &buf in &eng.buffers {
                     stream_out_callback(eng.shared as *mut c_void, eng.aq, buf);
                 }
@@ -1692,7 +1699,8 @@ pub fn sfx_play(sound: &str) -> Result<(), String> {
             return Ok(());
         };
 
-        let need_start = {
+        let mut need_start = false;
+        {
             let mut st = unsafe { &*eng.shared }
                 .lock()
                 .map_err(|_| "sfx mixer lock poisoned".to_string())?;
@@ -1701,14 +1709,20 @@ pub fn sfx_play(sound: &str) -> Result<(), String> {
             }
             st.voices.push(ActiveSfxVoice { buf, offset: 0 });
             st.silent_buffers = 0;
-            let was_running = st.running;
-            st.running = true;
-            !was_running
-        };
+            if !st.running {
+                need_start = true;
+            }
+        }
 
         if need_start {
+            // Stop synchronously while running==false so flushed callbacks do not re-enqueue
             unsafe {
-                ca::AudioQueueReset(eng.aq);
+                ca::AudioQueueStop(eng.aq, 1);
+            }
+            if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
+                st.running = true;
+            }
+            unsafe {
                 for &b in &eng.buffers {
                     sfx_out_callback(eng.shared as *mut c_void, eng.aq, b);
                 }
