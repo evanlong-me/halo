@@ -84,7 +84,7 @@ export async function generateMetadata({
       alternateLocale: [alternateOgLocale],
       images: [
         {
-          url: `/${locale}/opengraph-image`,
+          url: `${SITE_URL}/og-halo-v2.jpg`,
           width: 1200,
           height: 630,
           type: "image/jpeg",
@@ -100,7 +100,7 @@ export async function generateMetadata({
       description: dict.meta.defaultDescription,
       images: [
         {
-          url: `/${locale}/twitter-image`,
+          url: `${SITE_URL}/og-halo-v2.jpg`,
           width: 1200,
           height: 630,
           alt: dict.meta.ogAlt,
