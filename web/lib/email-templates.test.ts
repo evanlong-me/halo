@@ -51,3 +51,21 @@ test("renderAdminNewMemberEmail summarizes new signup", () => {
   assert.ok(mail.html.includes("builder@mac.dev"));
   assert.ok(mail.text.includes("dev / anthropic"));
 });
+
+test("email shell uses full-width layout, light/dark color-scheme, and botanical visuals", () => {
+  const mail = renderWelcomeEmail({
+    email: "meadow@example.com",
+    position: 8,
+    locale: "zh",
+    unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=abc",
+  });
+  assert.ok(mail.html.includes('content="light dark"'));
+  assert.ok(mail.html.includes("@media (prefers-color-scheme: dark)"));
+  assert.ok(mail.html.includes("[data-ogsc]"));
+  assert.ok(!mail.html.includes("max-width:560px"));
+  assert.ok(mail.html.includes("/visuals/email-hero-meadow.jpg"));
+  assert.ok(mail.html.includes("/visuals/email-footer-meadow.jpg"));
+  // Guard against double-quoted font names breaking inline style="..." attributes
+  assert.ok(!mail.html.includes('font-family:"'));
+  assert.ok(!mail.html.includes('BlinkMacSystemFont,"'));
+});

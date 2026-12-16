@@ -2,11 +2,48 @@ import { formatLocaleDateTime, localePath, SITE_URL, type Locale } from "./i18n.
 import type { PreferredProvider, WaitlistWorkflow } from "./waitlist-db.ts";
 
 const LOGO_URL = `${SITE_URL}/email-logo.png`;
+const HERO_MEADOW_URL = `${SITE_URL}/visuals/email-hero-meadow.jpg`;
+const FOOTER_MEADOW_URL = `${SITE_URL}/visuals/email-footer-meadow.jpg`;
+
 const SANS_STACK =
-  '-apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",system-ui,sans-serif';
-const MONO_STACK = '"JetBrains Mono","SF Mono",ui-monospace,Menlo,Monaco,Consolas,monospace';
-const ACCENT_SILVER = "#F5F5F7";
-const ACCENT_EMERALD = "#34D399";
+  "-apple-system,BlinkMacSystemFont,'Inter','PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,sans-serif";
+const MONO_STACK = "'JetBrains Mono','SF Mono',ui-monospace,Menlo,Monaco,Consolas,monospace";
+
+// Daylight palette — aligned with halo.evanlong.me sunlit sky & wildflower meadow
+const LIGHT = {
+  pageBg: "#F7F9FC",
+  surfaceBg: "#FFFFFF",
+  panelBg: "#F3F7FB",
+  panelBorder: "#DCE6F0",
+  divider: "#E6EDF4",
+  footerBg: "#F2F6FA",
+  ink: "#111318",
+  secondary: "#475061",
+  muted: "#6B7588",
+  eyebrow: "#2563A8",
+  emerald: "#047857",
+  ctaBg: "#111318",
+  ctaText: "#FFFFFF",
+  link: "#374151",
+} as const;
+
+// Nocturnal palette — alpine twilight slate harmonized for Dark Mode mail clients
+const DARK = {
+  pageBg: "#0B0E14",
+  surfaceBg: "#10151E",
+  panelBg: "#161D2A",
+  panelBorder: "#263245",
+  divider: "#202A3A",
+  footerBg: "#0D1119",
+  ink: "#F3F6FA",
+  secondary: "#A8B3C5",
+  muted: "#7F8CA3",
+  eyebrow: "#7CC4FA",
+  emerald: "#34D399",
+  ctaBg: "#F3F6FA",
+  ctaText: "#0B0E14",
+  link: "#C5D0E0",
+} as const;
 
 export function escapeHtml(value: string): string {
   return value
@@ -15,6 +52,113 @@ export function escapeHtml(value: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function buildEmailStyles(): string {
+  return `<style>
+    :root {
+      color-scheme: light dark;
+      supported-color-schemes: light dark;
+    }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 100% !important;
+      min-width: 100% !important;
+    }
+    img {
+      border: 0;
+      outline: none;
+      text-decoration: none;
+      -ms-interpolation-mode: bicubic;
+    }
+    @media only screen and (max-width: 600px) {
+      .halo-pad-x {
+        padding-left: 20px !important;
+        padding-right: 20px !important;
+      }
+      .halo-body-cell {
+        padding: 28px 20px 28px !important;
+      }
+      .halo-h1 {
+        font-size: 21px !important;
+        line-height: 29px !important;
+      }
+      .halo-otp-code {
+        font-size: 30px !important;
+        letter-spacing: 0.2em !important;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      html, body, .halo-page {
+        background-color: ${DARK.pageBg} !important;
+        color: ${DARK.ink} !important;
+      }
+      .halo-surface {
+        background-color: ${DARK.surfaceBg} !important;
+      }
+      .halo-header {
+        background-color: ${DARK.surfaceBg} !important;
+        border-bottom-color: ${DARK.divider} !important;
+      }
+      .halo-panel {
+        background-color: ${DARK.panelBg} !important;
+        border-color: ${DARK.panelBorder} !important;
+      }
+      .halo-divider {
+        border-color: ${DARK.divider} !important;
+      }
+      .halo-ink {
+        color: ${DARK.ink} !important;
+      }
+      .halo-secondary {
+        color: ${DARK.secondary} !important;
+      }
+      .halo-muted {
+        color: ${DARK.muted} !important;
+      }
+      .halo-eyebrow {
+        color: ${DARK.eyebrow} !important;
+      }
+      .halo-emerald {
+        color: ${DARK.emerald} !important;
+      }
+      .halo-cta {
+        background-color: ${DARK.ctaBg} !important;
+        color: ${DARK.ctaText} !important;
+      }
+      .halo-footer {
+        background-color: ${DARK.footerBg} !important;
+        border-top-color: ${DARK.divider} !important;
+        color: ${DARK.muted} !important;
+      }
+      .halo-link {
+        color: ${DARK.link} !important;
+      }
+      .halo-logo-badge {
+        background-color: #18202D !important;
+        border-color: rgba(255, 255, 255, 0.18) !important;
+      }
+      .halo-botanical-img {
+        filter: brightness(0.84) saturate(0.92) !important;
+      }
+    }
+    /* Outlook.com / Office 365 Dark Mode overrides */
+    [data-ogsb] .halo-page { background-color: ${DARK.pageBg} !important; }
+    [data-ogsb] .halo-surface,
+    [data-ogsb] .halo-header { background-color: ${DARK.surfaceBg} !important; }
+    [data-ogsb] .halo-panel { background-color: ${DARK.panelBg} !important; border-color: ${DARK.panelBorder} !important; }
+    [data-ogsb] .halo-footer { background-color: ${DARK.footerBg} !important; }
+    [data-ogsc] .halo-ink { color: ${DARK.ink} !important; }
+    [data-ogsc] .halo-secondary { color: ${DARK.secondary} !important; }
+    [data-ogsc] .halo-muted { color: ${DARK.muted} !important; }
+    [data-ogsc] .halo-eyebrow { color: ${DARK.eyebrow} !important; }
+    [data-ogsc] .halo-emerald { color: ${DARK.emerald} !important; }
+    [data-ogsb] .halo-cta { background-color: ${DARK.ctaBg} !important; }
+    [data-ogsc] .halo-cta { color: ${DARK.ctaText} !important; }
+    [data-ogsb] .halo-logo-badge { background-color: #18202D !important; border-color: rgba(255, 255, 255, 0.18) !important; }
+    [data-ogsc] .halo-link { color: ${DARK.link} !important; }
+  </style>`;
 }
 
 function wrapHaloEmailShell(opts: {
@@ -27,7 +171,7 @@ function wrapHaloEmailShell(opts: {
   const siteHomeUrl = `${SITE_URL}${localePath(opts.locale)}`;
   const safePreheader = escapeHtml(opts.preheader);
   const unsubHtml = opts.unsubscribeUrl
-    ? ` &middot; <a href="${escapeHtml(opts.unsubscribeUrl)}" style="color:#9A9AA6;text-decoration:underline;">${isEn ? "Leave waitlist" : "退出候补"}</a>`
+    ? ` &middot; <a href="${escapeHtml(opts.unsubscribeUrl)}" class="halo-link" style="color:${LIGHT.link};text-decoration:underline;">${isEn ? "Leave waitlist" : "退出候补"}</a>`
     : "";
 
   return `<!doctype html>
@@ -35,41 +179,64 @@ function wrapHaloEmailShell(opts: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
   <title>Halo</title>
+  ${buildEmailStyles()}
 </head>
-<body style="margin:0;padding:28px 14px;background-color:#070709;color:#F5F5F7;font-family:${SANS_STACK};-webkit-font-smoothing:antialiased;">
+<body class="halo-page" style="margin:0;padding:0;width:100%;background-color:${LIGHT.pageBg};color:${LIGHT.ink};font-family:${SANS_STACK};-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">${safePreheader}</div>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;margin:0 auto;background-color:#0E0E12;border:1px solid #24242C;border-radius:16px;overflow:hidden;border-collapse:separate;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-surface" style="width:100%;margin:0;padding:0;background-color:${LIGHT.surfaceBg};border-collapse:collapse;">
     <tr>
-      <td style="padding:18px 24px;border-bottom:1px solid #1E1E26;background-color:#111116;">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+      <td class="halo-header halo-pad-x" style="padding:18px 40px;background-color:${LIGHT.surfaceBg};border-bottom:1px solid ${LIGHT.divider};">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;">
           <tr>
             <td align="left" valign="middle">
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
                 <tr>
                   <td valign="middle" style="padding-right:10px;">
-                    <a href="${siteHomeUrl}" target="_blank" style="display:block;text-decoration:none;">
-                      <img src="${LOGO_URL}" width="24" height="24" alt="Halo" style="display:block;width:24px;height:24px;border-radius:6px;" />
+                    <a href="${siteHomeUrl}" target="_blank" class="halo-logo-badge" style="display:inline-block;padding:3px;border-radius:7px;background-color:#111318;border:1px solid rgba(17,19,24,0.12);text-decoration:none;line-height:0;">
+                      <img src="${LOGO_URL}" width="20" height="20" alt="Halo" style="display:block;width:20px;height:20px;border:0;" />
                     </a>
                   </td>
-                  <td valign="middle" style="font-size:15px;line-height:20px;color:#F5F5F7;font-weight:600;letter-spacing:-0.02em;">
-                    <a href="${siteHomeUrl}" target="_blank" style="color:#F5F5F7;text-decoration:none;">Halo</a>
+                  <td valign="middle" class="halo-ink" style="font-size:15px;line-height:20px;color:${LIGHT.ink};font-weight:600;letter-spacing:-0.02em;">
+                    <a href="${siteHomeUrl}" target="_blank" class="halo-ink" style="color:${LIGHT.ink};text-decoration:none;">Halo</a>
                   </td>
                 </tr>
               </table>
             </td>
-            <td align="right" valign="middle" style="font-family:${MONO_STACK};font-size:11px;color:#9A9AA6;">
+            <td align="right" valign="middle" class="halo-muted" style="font-family:${MONO_STACK};font-size:12px;color:${LIGHT.muted};">
               halo.evanlong.me
             </td>
           </tr>
         </table>
       </td>
     </tr>
+    <tr>
+      <td style="padding:0;line-height:0;font-size:0;background-color:#7EB2DE;">
+        <a href="${siteHomeUrl}" target="_blank" style="display:block;text-decoration:none;">
+          <img src="${HERO_MEADOW_URL}" alt="${isEn ? "Halo sunlit sky and wildflower meadow" : "Halo 晴空与野花草地"}" class="halo-botanical-img" style="display:block;width:100%;height:auto;max-height:240px;object-fit:cover;object-position:center bottom;border:0;" />
+        </a>
+      </td>
+    </tr>
     ${opts.bodyHtml}
     <tr>
-      <td style="padding:16px 24px;border-top:1px solid #1E1E26;background-color:#0B0B0F;font-size:12px;line-height:18px;color:#6E6E7A;">
-        ${isEn ? "Halo for macOS" : "Halo for macOS"} &middot; <a href="${siteHomeUrl}" style="color:#9A9AA6;text-decoration:none;">halo.evanlong.me</a>${unsubHtml}
+      <td style="padding:0;line-height:0;font-size:0;background-color:#CBE2F3;">
+        <img src="${FOOTER_MEADOW_URL}" alt="" class="halo-botanical-img" style="display:block;width:100%;height:auto;max-height:112px;object-fit:cover;object-position:center;border:0;" />
+      </td>
+    </tr>
+    <tr>
+      <td class="halo-footer halo-pad-x" style="padding:18px 40px;border-top:1px solid ${LIGHT.divider};background-color:${LIGHT.footerBg};font-size:12px;line-height:18px;color:${LIGHT.muted};">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;">
+          <tr>
+            <td align="left" valign="middle" class="halo-muted" style="font-size:12px;line-height:18px;color:${LIGHT.muted};">
+              Halo for macOS &middot; <a href="${siteHomeUrl}" class="halo-link" style="color:${LIGHT.link};text-decoration:none;">halo.evanlong.me</a>${unsubHtml}
+            </td>
+            <td align="right" valign="middle" class="halo-muted" style="font-family:${MONO_STACK};font-size:11px;line-height:18px;color:${LIGHT.muted};">
+              ${isEn ? "macOS 14+" : "专为 macOS 14+ 打造"}
+            </td>
+          </tr>
+        </table>
       </td>
     </tr>
   </table>
@@ -91,21 +258,28 @@ export function renderOtpEmail(input: {
   const safeCode = escapeHtml(input.code);
   const bodyHtml = `
     <tr>
-      <td style="padding:28px 24px 24px;">
-        <h1 style="margin:0 0 10px;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-0.02em;color:#F5F5F7;">
+      <td class="halo-body-cell halo-surface" style="padding:36px 40px 36px;background-color:${LIGHT.surfaceBg};">
+        <p class="halo-eyebrow" style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;line-height:18px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${LIGHT.eyebrow};">
+          ${isEn ? "WAITLIST VERIFICATION" : "候补邮箱验证"}
+        </p>
+        <h1 class="halo-h1 halo-ink" style="margin:0 0 12px;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-0.025em;color:${LIGHT.ink};">
           ${isEn ? "Verify your spot on the Halo waitlist" : "验证邮箱，锁定 Halo 种子用户席位"}
         </h1>
-        <p style="margin:0 0 22px;font-size:14px;line-height:22px;color:#9A9AA6;">
+        <p class="halo-secondary" style="margin:0 0 26px;font-size:15px;line-height:24px;color:${LIGHT.secondary};">
           ${
             isEn
               ? "Enter this 6-digit code in your browser to confirm your email. It expires in 10 minutes."
               : "请在页面中输入以下 6 位验证码完成候补确认，验证码 10 分钟内有效。"
           }
         </p>
-        <div style="margin:0 0 22px;padding:18px 20px;border-radius:12px;background-color:#15151B;border:1px solid #2A2A34;text-align:center;font-family:${MONO_STACK};font-size:32px;line-height:38px;font-weight:600;letter-spacing:0.22em;color:#FFFFFF;">
-          ${safeCode}
-        </div>
-        <p style="margin:0;font-size:12px;line-height:19px;color:#6E6E7A;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 26px;border-collapse:separate;background-color:${LIGHT.panelBg};border:1px solid ${LIGHT.panelBorder};border-radius:14px;">
+          <tr>
+            <td align="center" class="halo-otp-code halo-ink" style="padding:24px 20px;font-family:${MONO_STACK};font-size:36px;line-height:42px;font-weight:600;letter-spacing:0.24em;color:${LIGHT.ink};">
+              ${safeCode}
+            </td>
+          </tr>
+        </table>
+        <p class="halo-muted" style="margin:0;font-size:13px;line-height:20px;color:${LIGHT.muted};">
           ${
             isEn
               ? "If you did not request this code, you can safely ignore this message."
@@ -162,10 +336,10 @@ export function renderWelcomeEmail(input: {
   const isEarlyBird = input.position <= 100;
   const perkRow = isEarlyBird
     ? `<tr>
-            <td style="padding:14px 16px;font-size:13px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">
+            <td class="halo-secondary halo-divider" style="padding:15px 20px;font-size:14px;color:${LIGHT.secondary};border-bottom:1px solid ${LIGHT.divider};">
               ${isEn ? "Early-bird perk" : "种子专属权益"}
             </td>
-            <td align="right" style="padding:14px 16px;font-size:13px;font-weight:600;color:${ACCENT_EMERALD};border-bottom:1px solid #1E1E26;">
+            <td align="right" class="halo-emerald halo-divider" style="padding:15px 20px;font-size:14px;font-weight:600;color:${LIGHT.emerald};border-bottom:1px solid ${LIGHT.divider};">
               ${isEn ? "50% off first purchase" : "正式版首次 50% 优惠"}
             </td>
           </tr>`
@@ -173,40 +347,40 @@ export function renderWelcomeEmail(input: {
 
   const bodyHtml = `
     <tr>
-      <td style="padding:28px 24px 24px;">
-        <p style="margin:0 0 8px;font-family:${MONO_STACK};font-size:13px;font-weight:600;color:${ACCENT_SILVER};">
-          ${isEn ? `Seed pass ${queueTag}` : `种子席位 ${queueTag}`}
+      <td class="halo-body-cell halo-surface" style="padding:36px 40px 36px;background-color:${LIGHT.surfaceBg};">
+        <p class="halo-eyebrow" style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;line-height:18px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${LIGHT.eyebrow};">
+          ${isEn ? `SEED PASS ${escapeHtml(queueTag)}` : `种子席位 ${escapeHtml(queueTag)}`}
         </p>
-        <h1 style="margin:0 0 12px;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-0.025em;color:#F5F5F7;">
+        <h1 class="halo-h1 halo-ink" style="margin:0 0 14px;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-0.025em;color:${LIGHT.ink};">
           ${isEn ? "You're on the Halo private beta list." : "已为你锁定 Halo 首批内测席位。"}
         </h1>
-        <p style="margin:0 0 20px;font-size:14px;line-height:22px;color:#9A9AA6;">
+        <p class="halo-secondary" style="margin:0 0 24px;font-size:15px;line-height:24px;color:${LIGHT.secondary};">
           ${
             isEn
               ? "We are inviting early macOS users in small waves as we polish native control mode, visual screen guidance, and BYOK model routing. When your invite is ready, we will send the macOS build directly to this address."
               : "我们正在分批邀请首批 macOS 种子用户，共同打磨原生接管模式、全屏视觉引导层与 BYOK 多模型路由。轮到你的批次时，我们会直接把签名好的 macOS 安装包发到这个邮箱。"
           }
         </p>
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;border-collapse:collapse;background-color:#15151B;border:1px solid #24242E;border-radius:12px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 28px;border-collapse:separate;background-color:${LIGHT.panelBg};border:1px solid ${LIGHT.panelBorder};border-radius:14px;">
           <tr>
-            <td style="padding:14px 16px;font-size:13px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">
+            <td class="halo-secondary halo-divider" style="padding:15px 20px;font-size:14px;color:${LIGHT.secondary};border-bottom:1px solid ${LIGHT.divider};">
               ${isEn ? "Queue position" : "当前排位"}
             </td>
-            <td align="right" style="padding:14px 16px;font-family:${MONO_STACK};font-size:14px;font-weight:600;color:#F5F5F7;border-bottom:1px solid #1E1E26;">
+            <td align="right" class="halo-ink halo-divider" style="padding:15px 20px;font-family:${MONO_STACK};font-size:15px;font-weight:600;color:${LIGHT.ink};border-bottom:1px solid ${LIGHT.divider};">
               ${escapeHtml(queueTag)}
             </td>
           </tr>
           ${perkRow}
           <tr>
-            <td style="padding:14px 16px;font-size:13px;color:#9A9AA6;">
+            <td class="halo-secondary" style="padding:15px 20px;font-size:14px;color:${LIGHT.secondary};">
               ${isEn ? "Requirement" : "运行环境"}
             </td>
-            <td align="right" style="padding:14px 16px;font-size:13px;color:#F5F5F7;">
+            <td align="right" class="halo-ink" style="padding:15px 20px;font-size:14px;color:${LIGHT.ink};">
               macOS 14+ (Apple Silicon / Intel)
             </td>
           </tr>
         </table>
-        <a href="${siteHomeUrl}" target="_blank" style="display:inline-block;padding:11px 18px;border-radius:10px;background-color:#F5F5F7;color:#09090B;font-size:14px;font-weight:600;text-decoration:none;">
+        <a href="${siteHomeUrl}" target="_blank" class="halo-cta" style="display:inline-block;padding:12px 22px;border-radius:11px;background-color:${LIGHT.ctaBg};color:${LIGHT.ctaText};font-size:14px;font-weight:600;text-decoration:none;">
           ${isEn ? "Return to Halo" : "返回 Halo 页面"}
         </a>
       </td>
@@ -268,29 +442,29 @@ export function renderAdminNewMemberEmail(input: {
 
   const bodyHtml = `
     <tr>
-      <td style="padding:24px;">
-        <p style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;color:${ACCENT_SILVER};">
+      <td class="halo-body-cell halo-surface" style="padding:32px 40px 32px;background-color:${LIGHT.surfaceBg};">
+        <p class="halo-eyebrow" style="margin:0 0 8px;font-family:${MONO_STACK};font-size:12px;line-height:18px;font-weight:600;letter-spacing:0.06em;color:${LIGHT.eyebrow};">
           NEW SEED USER ${escapeHtml(queueTag)}
         </p>
-        <h1 style="margin:0 0 16px;font-size:18px;font-weight:600;color:#F5F5F7;">
+        <h1 class="halo-h1 halo-ink" style="margin:0 0 20px;font-size:21px;line-height:28px;font-weight:600;color:${LIGHT.ink};">
           ${escapeHtml(input.email)}
         </h1>
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;background-color:#15151B;border:1px solid #24242E;border-radius:10px;font-size:13px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;border-collapse:separate;background-color:${LIGHT.panelBg};border:1px solid ${LIGHT.panelBorder};border-radius:14px;font-size:14px;">
           <tr>
-            <td style="padding:10px 14px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">当前总人数</td>
-            <td align="right" style="padding:10px 14px;color:#F5F5F7;font-family:${MONO_STACK};border-bottom:1px solid #1E1E26;">${input.totalCount}</td>
+            <td class="halo-secondary halo-divider" style="padding:13px 18px;color:${LIGHT.secondary};border-bottom:1px solid ${LIGHT.divider};">当前总人数</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:13px 18px;color:${LIGHT.ink};font-family:${MONO_STACK};font-weight:600;border-bottom:1px solid ${LIGHT.divider};">${input.totalCount}</td>
           </tr>
           <tr>
-            <td style="padding:10px 14px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">语言偏好</td>
-            <td align="right" style="padding:10px 14px;color:#F5F5F7;border-bottom:1px solid #1E1E26;">${input.locale}</td>
+            <td class="halo-secondary halo-divider" style="padding:13px 18px;color:${LIGHT.secondary};border-bottom:1px solid ${LIGHT.divider};">语言偏好</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:13px 18px;color:${LIGHT.ink};border-bottom:1px solid ${LIGHT.divider};">${input.locale}</td>
           </tr>
           <tr>
-            <td style="padding:10px 14px;color:#9A9AA6;border-bottom:1px solid #1E1E26;">场景 / 模型</td>
-            <td align="right" style="padding:10px 14px;color:#F5F5F7;border-bottom:1px solid #1E1E26;">${escapeHtml(input.workflow)} / ${escapeHtml(input.preferredProvider)}</td>
+            <td class="halo-secondary halo-divider" style="padding:13px 18px;color:${LIGHT.secondary};border-bottom:1px solid ${LIGHT.divider};">场景 / 模型</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:13px 18px;color:${LIGHT.ink};border-bottom:1px solid ${LIGHT.divider};">${escapeHtml(input.workflow)} / ${escapeHtml(input.preferredProvider)}</td>
           </tr>
           <tr>
-            <td style="padding:10px 14px;color:#9A9AA6;">验证时间</td>
-            <td align="right" style="padding:10px 14px;color:#F5F5F7;">${escapeHtml(timeText)}</td>
+            <td class="halo-secondary" style="padding:13px 18px;color:${LIGHT.secondary};">验证时间</td>
+            <td align="right" class="halo-ink" style="padding:13px 18px;color:${LIGHT.ink};">${escapeHtml(timeText)}</td>
           </tr>
         </table>
       </td>

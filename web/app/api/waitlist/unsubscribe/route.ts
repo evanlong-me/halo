@@ -35,19 +35,54 @@ function resolveUnsubscribeLocale(request: Request, url: URL): Locale {
 function renderPage(title: string, description: string, locale: Locale): NextResponse {
   const isEn = locale === "en";
   const backUrl = `${SITE_URL}${localePath(locale)}`;
+  const heroUrl = `${SITE_URL}/visuals/email-hero-meadow.jpg`;
   const html = `<!doctype html>
 <html lang="${isEn ? "en" : "zh-CN"}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <title>${escapeHtml(title)} · Halo</title>
+  <style>
+    :root { color-scheme: light dark; }
+    html, body { margin: 0; padding: 0; min-height: 100%; }
+    body {
+      background: #F7F9FC;
+      color: #111318;
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { width: 100%; min-height: 100vh; display: flex; flex-direction: column; background: #FFFFFF; }
+    .banner { width: 100%; height: 200px; object-fit: cover; object-position: center bottom; display: block; }
+    .body { padding: 40px 40px; flex: 1; }
+    .eyebrow { margin: 0 0 10px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: #2563A8; }
+    h1 { margin: 0 0 12px; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; color: #111318; }
+    p.desc { margin: 0 0 26px; font-size: 15px; line-height: 1.7; color: #475061; }
+    a.btn {
+      display: inline-block; padding: 12px 22px; border-radius: 11px;
+      background: #111318; color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none;
+    }
+    @media (max-width: 600px) { .body { padding: 28px 20px; } .banner { height: 150px; } }
+    @media (prefers-color-scheme: dark) {
+      body { background: #0B0E14; color: #F3F6FA; }
+      .wrap { background: #10151E; }
+      .banner { filter: brightness(0.84) saturate(0.92); }
+      .eyebrow { color: #7CC4FA; }
+      h1 { color: #F3F6FA; }
+      p.desc { color: #A8B3C5; }
+      a.btn { background: #F3F6FA; color: #0B0E14; }
+    }
+  </style>
 </head>
-<body style="margin:0;padding:40px 16px;background:#070709;color:#F5F5F7;font-family:-apple-system,BlinkMacSystemFont,'Inter','PingFang SC',sans-serif;">
-  <main style="max-width:460px;margin:48px auto;padding:28px;border:1px solid rgba(255,255,255,0.12);border-radius:16px;background:#0E0E12;box-shadow:0 24px 64px rgba(0,0,0,0.6);">
-    <p style="margin:0 0 10px;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#9A9AA6;">halo.evanlong.me</p>
-    <h1 style="margin:0 0 12px;font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#F5F5F7;">${escapeHtml(title)}</h1>
-    <p style="margin:0 0 24px;font-size:14px;line-height:1.65;color:#9A9AA6;">${escapeHtml(description)}</p>
-    <a href="${backUrl}" style="display:inline-block;padding:10px 16px;border-radius:10px;background:#F5F5F7;color:#09090B;font-size:14px;font-weight:600;text-decoration:none;">${isEn ? "Return to Halo" : "返回 Halo 页面"}</a>
+<body>
+  <main class="wrap">
+    <img class="banner" src="${heroUrl}" alt="" />
+    <section class="body">
+      <p class="eyebrow">halo.evanlong.me</p>
+      <h1>${escapeHtml(title)}</h1>
+      <p class="desc">${escapeHtml(description)}</p>
+      <a class="btn" href="${backUrl}">${isEn ? "Return to Halo" : "返回 Halo 页面"}</a>
+    </section>
   </main>
 </body>
 </html>`;
