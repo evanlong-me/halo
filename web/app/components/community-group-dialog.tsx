@@ -39,14 +39,14 @@ export function CommunityGroupDialog() {
             </Dialog.Description>
 
             {/* Keep the native <img> interactive (no select-none / pointer-events-none) so mobile WeChat long-press recognition works directly */}
-            <div className="mt-4 flex justify-center overflow-hidden rounded-2xl bg-[#191919] p-2.5 ring-1 ring-ink/[0.1] shadow-[0_16px_36px_-14px_rgba(14,34,26,0.26)]">
+            <div className="mt-4 flex justify-center overflow-hidden rounded-2xl bg-[#1e1e20] ring-1 ring-ink/[0.1] shadow-[0_16px_36px_-14px_rgba(14,34,26,0.26)]">
               <img
                 src={COMMUNITY_QR_SRC}
                 alt={dict.waitlist.groupQrAlt}
-                width={673}
-                height={1024}
+                width={566}
+                height={608}
                 decoding="async"
-                className="max-h-[min(410px,54dvh)] w-auto rounded-xl object-contain"
+                className="max-h-[min(370px,54dvh)] w-full object-contain"
               />
             </div>
 
