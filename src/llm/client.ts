@@ -35,12 +35,10 @@ export function detectImageMimeType(base64: string, fallback = "image/jpeg"): st
 
 const warmedOrigins = new Set<string>();
 
-/** Pre-warms TLS session ticket for the active provider host via a harmless HEAD / request. */
-export function warmUpProviderTls(preset: ProviderPreset, creds: ProviderCredentials): void {
-  const base = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
+function warmUpOrigin(rawUrl: string): void {
   try {
-    const u = new URL(base);
-    const origin = u.origin;
+    const httpUrl = rawUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
+    const origin = new URL(httpUrl).origin;
     if (warmedOrigins.has(origin)) return;
     warmedOrigins.add(origin);
     const ctrl = new AbortController();
@@ -50,6 +48,14 @@ export function warmUpProviderTls(preset: ProviderPreset, creds: ProviderCredent
       .finally(() => clearTimeout(timer));
   } catch {
     // Ignore invalid URL during typing
+  }
+}
+
+/** Pre-warms TLS session tickets for both HTTP and Realtime WebSocket hosts. */
+export function warmUpProviderTls(preset: ProviderPreset, creds: ProviderCredentials): void {
+  warmUpOrigin(normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl));
+  if (preset.realtimeWsUrl) {
+    warmUpOrigin(preset.realtimeWsUrl);
   }
 }
 

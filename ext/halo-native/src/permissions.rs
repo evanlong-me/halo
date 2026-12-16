@@ -155,7 +155,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
                 required: true,
                 can_prompt: true,
                 settings_url: format!("{PRIVACY_BASE}?Privacy_ScreenCapture"),
-                detail: "多屏无痕观察与实时模式 1 FPS 画面流（零像素模式可不开启）".into(),
+                detail: "无痕观察屏幕内容，支撑实时语音与桌面操控".into(),
             },
             PermissionItem {
                 id: "microphone".into(),

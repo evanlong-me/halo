@@ -102,10 +102,20 @@ fi
 CERT_SHA1=$(ensure_local_signing_identity)
 echo "Signing Halo.app with stable identity: $CERT_NAME ($CERT_SHA1)"
 
-codesign --force --deep --sign "$CERT_SHA1" \
-  -r="designated => identifier \"$APP_ID\" and certificate leaf = H\"$CERT_SHA1\"" \
-  "$ROOT_DIR/.nsh/out/Halo.app"
+ENTITLEMENTS_FILE="$ROOT_DIR/.nsh/out/Halo.entitlements"
+CODESIGN_ARGS=(
+  --force
+  --deep
+  --sign "$CERT_SHA1"
+  -r="designated => identifier \"$APP_ID\" and certificate leaf = H\"$CERT_SHA1\""
+)
+if [[ -f "$ENTITLEMENTS_FILE" ]]; then
+  CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
+else
+  CODESIGN_ARGS+=(--preserve-metadata=entitlements)
+fi
 
+codesign "${CODESIGN_ARGS[@]}" "$ROOT_DIR/.nsh/out/Halo.app"
 codesign --verify --deep --strict "$ROOT_DIR/.nsh/out/Halo.app"
 
 pkill -x Halo 2>/dev/null || true
@@ -114,6 +124,7 @@ pkill -x halo-ptt 2>/dev/null || true
 pkill -x halo-audio-out 2>/dev/null || true
 pkill -x halo-mic 2>/dev/null || true
 pkill -x halo-sfx 2>/dev/null || true
+pkill -x halo-capture 2>/dev/null || true
 pkill -f halo_qwen_tts.py 2>/dev/null || true
 sleep 0.3
 

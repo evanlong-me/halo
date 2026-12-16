@@ -556,25 +556,11 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             [baseText drawInRect:textRect withAttributes:attrs];
 
             if (hasEllipsis) {
-                CGFloat dotStartX = textX + baseSz.width + 2.5;
-                // Fluid 3-dot wave: staggered bounce + opacity pulse serves as the sole loading indicator
-                CGFloat cycle = (CGFloat)fmod(now * 3.2, 3.6);
-                for (int d = 0; d < 3; d++) {
-                    CGFloat dist = cycle - (CGFloat)d * 0.42;
-                    CGFloat wave = 0.0;
-                    if (dist >= 0.0 && dist < 1.15) {
-                        wave = sin((dist / 1.15) * M_PI);
-                    }
-                    CGFloat dotOp = 0.22 + 0.78 * wave;
-                    CGFloat liftY = -2.2 * wave;
-                    NSColor *dotColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:dotOp * la];
-                    NSDictionary *dAttrs = @{
-                        NSFontAttributeName: font,
-                        NSForegroundColorAttributeName: dotColor,
-                    };
-                    NSRect dRect = NSMakeRect(dotStartX + d * 5.2, textY + liftY, 10.0, baseSz.height + 4.0);
-                    [@"." drawInRect:dRect withAttributes:dAttrs];
-                }
+                // Clean baseline text + ellipsis only (".", "..", "...") — no bouncing dots or extra icons
+                int dotCount = ((int)floor(now * 2.6) % 3) + 1;
+                NSString *dots = dotCount == 1 ? @"." : (dotCount == 2 ? @".." : @"...");
+                NSRect dRect = NSMakeRect(textX + baseSz.width + 1.0, textY, 28.0, baseSz.height + 4.0);
+                [dots drawInRect:dRect withAttributes:attrs];
             }
         }
     }

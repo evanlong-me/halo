@@ -291,11 +291,15 @@ static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
 static TTS_CANCEL_STDIN: OnceLock<Mutex<Option<Arc<Mutex<ChildStdin>>>>> = OnceLock::new();
 static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 static SPEAK_GEN: AtomicU64 = AtomicU64::new(0);
+static RECORDING_GEN: AtomicU64 = AtomicU64::new(0);
+static STREAM_MIC_GEN: AtomicU64 = AtomicU64::new(0);
 static SPEAKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static STREAM_MIC_SHARED: OnceLock<Arc<Mutex<StreamMicShared>>> = OnceLock::new();
 static STREAM_MIC_CHILD: OnceLock<Mutex<Option<ActiveStreamMic>>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static AUDIO_OUT_DAEMON: OnceLock<Mutex<Option<AudioOutDaemon>>> = OnceLock::new();
+#[cfg(target_os = "macos")]
+static EXTRACTED_BINARIES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 fn stream_mic_shared() -> &'static Arc<Mutex<StreamMicShared>> {
     STREAM_MIC_SHARED.get_or_init(|| {
@@ -642,6 +646,14 @@ pub fn get_status() -> VoiceStatusResult {
 
 #[cfg(target_os = "macos")]
 fn ensure_embedded_binary(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let cache = EXTRACTED_BINARIES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(name)
+        && cached.exists()
+    {
+        return Ok(cached.clone());
+    }
+
     let base = app_support_dir();
     fs::create_dir_all(&base).map_err(|e| format!("create helper dir failed: {e}"))?;
     let bin_path = base.join(name);
@@ -660,6 +672,10 @@ fn ensure_embedded_binary(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         perms.set_mode(0o755);
         fs::set_permissions(&tmp_path, perms).map_err(|e| format!("chmod failed: {e}"))?;
         fs::rename(&tmp_path, &bin_path).map_err(|e| format!("rename failed: {e}"))?;
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(name.to_string(), bin_path.clone());
     }
 
     Ok(bin_path)
@@ -1632,6 +1648,7 @@ pub fn record_start() -> Result<(), String> {
             return Err(format!("无法启动麦克风录音 ({trimmed})"));
         }
 
+        let my_gen = RECORDING_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         *slot = Some(ActiveRecording { child, wav_path });
         let _ = crate::cursor_daemon::send_ex(
             "mode",
@@ -1652,10 +1669,16 @@ pub fn record_start() -> Result<(), String> {
                 match reader.read_line(&mut l) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
+                        if RECORDING_GEN.load(Ordering::SeqCst) != my_gen {
+                            break;
+                        }
                         let t = l.trim();
                         if let Some(rest) = t.strip_prefix("LEVEL:")
                             && let Ok(lvl) = rest.parse::<f64>()
                         {
+                            if RECORDING_GEN.load(Ordering::SeqCst) != my_gen {
+                                break;
+                            }
                             let _ = crate::cursor_daemon::send_ex(
                                 "mode",
                                 None,
@@ -1678,6 +1701,7 @@ pub fn record_start() -> Result<(), String> {
 }
 
 pub fn record_cancel() -> Result<(), String> {
+    RECORDING_GEN.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut slot) = recording_slot().lock()
         && let Some(mut rec) = slot.take()
     {
@@ -1700,6 +1724,7 @@ pub fn record_stop_and_transcribe() -> Result<TranscribeResult, String> {
 
     #[cfg(target_os = "macos")]
     {
+        RECORDING_GEN.fetch_add(1, Ordering::SeqCst);
         let rec = {
             let mut slot = recording_slot()
                 .lock()
@@ -2262,6 +2287,7 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
             st.chunks.clear();
         }
 
+        let my_stream_gen = STREAM_MIC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let shared_ref = Arc::clone(stream_mic_shared());
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -2270,6 +2296,9 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
+                        if STREAM_MIC_GEN.load(Ordering::SeqCst) != my_stream_gen {
+                            break;
+                        }
                         let t = line.trim();
                         if let Some(rest) = t.strip_prefix("LEVEL:") {
                             if let Ok(lvl) = rest.parse::<f64>() {
@@ -2302,13 +2331,22 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
                     }
                 }
             }
-            if let Ok(mut st) = shared_ref.lock() {
+            if STREAM_MIC_GEN.load(Ordering::SeqCst) == my_stream_gen
+                && let Ok(mut st) = shared_ref.lock()
+            {
                 st.active = false;
                 st.level = 0.0;
             }
         });
 
         *slot = Some(ActiveStreamMic { child });
+
+        // Pre-warm gapless AVAudioEngine playback daemon in the background so the first
+        // realtime voice response chunk plays with <10ms latency instead of cold-spawning.
+        std::thread::spawn(|| {
+            prewarm_audio_out_daemon();
+        });
+
         let _ = crate::cursor_daemon::send_ex(
             "mode",
             None,
@@ -2341,6 +2379,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
 }
 
 pub fn stream_mic_stop() -> Result<(), String> {
+    STREAM_MIC_GEN.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut slot) = stream_mic_slot().lock()
         && let Some(mut active) = slot.take()
     {
@@ -2356,6 +2395,35 @@ pub fn stream_mic_stop() -> Result<(), String> {
         st.chunks.clear();
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn prewarm_audio_out_daemon() {
+    if cfg!(test) {
+        return;
+    }
+    let Ok(mut guard) = audio_out_slot().lock() else {
+        return;
+    };
+    let alive = guard
+        .as_mut()
+        .is_some_and(|d| matches!(d.child.try_wait(), Ok(None)));
+    if alive {
+        return;
+    }
+    *guard = None;
+    let Ok(bin) = ensure_embedded_binary("halo-audio-out", AUDIO_OUT_HELPER_BYTES) else {
+        return;
+    };
+    if let Ok(mut child) = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        && let Some(stdin) = child.stdin.take()
+    {
+        *guard = Some(AudioOutDaemon { child, stdin });
+    }
 }
 
 /// Schedules a raw PCM16 LE mono base64 chunk into the gapless AVAudioEngine daemon (`halo-audio-out`).

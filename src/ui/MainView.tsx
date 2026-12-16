@@ -12,7 +12,6 @@ import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
 import stopIcon from "../../assets/icons/stop.svg";
-import terminalIcon from "../../assets/icons/terminal.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import pointerIcon from "../../assets/tray.svg";
@@ -23,6 +22,7 @@ import {
   openAgent,
   realtimeConnected,
   realtimeLiveActive,
+  realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
   removeAgent,
@@ -36,7 +36,7 @@ import {
   toggleRealtimeMute,
   type TimelineItem,
 } from "../agent/runner";
-import { pttActive, pttPressed } from "../agent/ptt";
+import { pttPressed } from "../agent/ptt";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
 import {
@@ -46,13 +46,11 @@ import {
   toggleVoiceInput,
   voiceNotice,
   voiceRecording,
-  voiceStatus,
   voiceTranscribing,
 } from "../agent/voice";
 import {
   getActiveProvider,
   setAgentMode,
-  setRealtimeVisionMode,
   settings,
   type AgentMode,
 } from "../llm/providers";
@@ -143,12 +141,6 @@ export function MainView(props: MainViewProps) {
     playSfx("confirm");
   };
 
-  const toggleRealtimeVisionChannel = () => {
-    const cur = settings().realtimeVisionMode;
-    setRealtimeVisionMode(cur === "stream" ? "ui_tree" : "stream");
-    playSfx("confirm");
-  };
-
   const toggleToolGroup = (groupId: string) => {
     expandedGroups.update((prev) => ({
       ...prev,
@@ -162,28 +154,6 @@ export function MainView(props: MainViewProps) {
     if (!text) promptText.set("");
     voiceNotice.set(null);
     void startTask(val);
-  };
-
-  const voiceSummaryText = () => {
-    const st = voiceStatus();
-    const asrOk = st.asr.status === "ready";
-    const ttsOk = st.tts.status === "ready";
-    if (asrOk && ttsOk) return `Qwen3-ASR · ${settings().ttsVoice || "Vivian"}`;
-    if (st.asr.status === "downloading" || st.tts.status === "downloading") {
-      return "语音模型下载中…";
-    }
-    if (asrOk) return "仅语音听写已就绪";
-    if (ttsOk) return `仅朗读就绪 · ${settings().ttsVoice || "Vivian"}`;
-    return "未下载（按需下载）";
-  };
-
-  const modeSummaryText = () => {
-    if (isRealtime()) {
-      const ch = settings().realtimeVisionMode === "stream" ? "1 FPS 画面流" : "零像素 UI 树";
-      const rtModel = active().creds.realtimeModel || active().preset.defaultRealtimeModel;
-      return rtModel ? `实时语音 · ${ch}` : `实时模式 · ${ch}`;
-    }
-    return "桌面操控 · 动态画圈引导";
   };
 
   const handleMicPress = () => {
@@ -258,19 +228,21 @@ export function MainView(props: MainViewProps) {
           onSubmit={() => submitPrompt()}
           submitBehavior="submit"
           placeholder={
-            realtimeLiveActive()
-              ? `${realtimeLiveStatus()}（直接说话即可，按 ${settings().pttHotkey.label} 可随时打断）…`
-              : voiceRecording()
-                ? pttPressed()
-                  ? `按住说话中（松开 ${settings().pttHotkey.label} 发送）…`
-                  : "正在聆听（中英混合），点击右侧麦克风结束…"
-                : voiceTranscribing()
-                  ? "正在本地识别语音…"
-                  : isRealtime()
-                    ? "点击右侧「实时通话」直接说话，或输入文字…"
-                    : currentSession() !== null
-                      ? "继续对话，回车发送…"
-                      : `输入指令，或全局按住 ${settings().pttHotkey.label} 说话…`
+            realtimeLiveConnecting()
+              ? "连接中…"
+              : realtimeLiveActive()
+                ? `直接说话即可，按 ${settings().pttHotkey.label} 可随时打断…`
+                : voiceRecording()
+                  ? pttPressed()
+                    ? `松开 ${settings().pttHotkey.label} 发送…`
+                    : "聆听中…"
+                  : voiceTranscribing()
+                    ? "识别中…"
+                    : isRealtime()
+                      ? "点击「实时通话」直接说话，或输入文字…"
+                      : currentSession() !== null
+                        ? "继续对话…"
+                        : `输入指令，或按住 ${settings().pttHotkey.label} 说话…`
           }
           style={{
             ...TEXT_BASE,
@@ -285,7 +257,7 @@ export function MainView(props: MainViewProps) {
           }}
         />
 
-        <If when={isRealtime()}>
+        <If when={isRealtime() || realtimeLiveActive() || realtimeLiveConnecting()}>
           <Button
             onPress={() => void toggleRealtimeLiveCall()}
             style={{
@@ -296,72 +268,91 @@ export function MainView(props: MainViewProps) {
               paddingVertical: 5,
               borderRadius: THEME.radiusControl,
               borderCurve: "continuous",
-              backgroundColor: realtimeLiveActive() ? theme().roseBg : theme().bgPillSubtle,
+              backgroundColor:
+                realtimeLiveActive() || realtimeLiveConnecting()
+                  ? theme().roseBg
+                  : theme().bgPillSubtle,
               ...TRANSITION_FAST,
             }}
             hoverStyle={{
-              backgroundColor: realtimeLiveActive() ? theme().roseBgHover : theme().bgPillActive,
+              backgroundColor:
+                realtimeLiveActive() || realtimeLiveConnecting()
+                  ? theme().roseBgHover
+                  : theme().bgPillActive,
             }}
           >
             <StatusDot
-              color={realtimeLiveActive() ? theme().rose : theme().emerald}
+              color={
+                realtimeLiveActive() || realtimeLiveConnecting()
+                  ? theme().rose
+                  : theme().emerald
+              }
               size={5}
-              pulse={realtimeLiveActive()}
+              pulse={realtimeLiveActive() || realtimeLiveConnecting()}
             />
             <Text
               style={{
                 ...TEXT_BASE,
                 fontSize: 11,
                 fontWeight: "500",
-                color: realtimeLiveActive() ? theme().rose : theme().textPrimary,
+                color:
+                  realtimeLiveActive() || realtimeLiveConnecting()
+                    ? theme().rose
+                    : theme().textPrimary,
               }}
             >
-              {realtimeLiveActive() ? "结束通话" : "实时通话"}
+              {realtimeLiveConnecting()
+                ? "连接中…"
+                : realtimeLiveActive()
+                  ? "结束通话"
+                  : "实时通话"}
             </Text>
           </Button>
         </If>
 
-        <Button
-          disabled={voiceTranscribing() || agentStatus() === "running" || realtimeLiveActive()}
-          onPress={handleMicPress}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            paddingHorizontal: voiceRecording() ? 9 : 7,
-            paddingVertical: 5,
-            borderRadius: THEME.radiusControl,
-            borderCurve: "continuous",
-            backgroundColor: voiceRecording() ? theme().roseBg : "transparent",
-            opacity: voiceTranscribing() || agentStatus() === "running" ? 0.45 : 1,
-            ...TRANSITION_FAST,
-          }}
-          hoverStyle={{
-            backgroundColor: voiceRecording()
-              ? theme().roseBgHover
-              : theme().bgRowHover,
-          }}
-        >
-          <If when={voiceRecording()}>
-            <StatusDot color={theme().rose} size={5} pulse />
-          </If>
-          <SvgIcon
-            src={micIcon}
-            size={13}
-            color={
-              voiceRecording()
-                ? theme().rose
-                : isAsrReady()
-                  ? theme().textPrimary
-                  : theme().textMuted
-            }
-          />
-          <If when={voiceRecording()}>
-            <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
-              完成
-            </Text>
-          </If>
-        </Button>
+        <If when={!realtimeLiveActive() && !realtimeLiveConnecting()}>
+          <Button
+            disabled={voiceTranscribing() || agentStatus() === "running"}
+            onPress={handleMicPress}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: voiceRecording() ? 9 : 7,
+              paddingVertical: 5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: voiceRecording() ? theme().roseBg : "transparent",
+              opacity: voiceTranscribing() || agentStatus() === "running" ? 0.45 : 1,
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{
+              backgroundColor: voiceRecording()
+                ? theme().roseBgHover
+                : theme().bgRowHover,
+            }}
+          >
+            <If when={voiceRecording()}>
+              <StatusDot color={theme().rose} size={5} pulse />
+            </If>
+            <SvgIcon
+              src={micIcon}
+              size={13}
+              color={
+                voiceRecording()
+                  ? theme().rose
+                  : isAsrReady()
+                    ? theme().textPrimary
+                    : theme().textMuted
+              }
+            />
+            <If when={voiceRecording()}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
+                完成
+              </Text>
+            </If>
+          </Button>
+        </If>
 
         <Button
           onPress={() => {
@@ -425,15 +416,15 @@ export function MainView(props: MainViewProps) {
         </Button>
       </View>
 
-      {/* Realtime Live Voice Control Strip (shown whenever in Realtime mode or live call active) */}
-      <If when={isRealtime() || realtimeLiveActive()}>
+      {/* Active Realtime Call Strip (only visible while connecting or live) */}
+      <If when={realtimeLiveActive() || realtimeLiveConnecting()}>
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 16,
-            paddingVertical: 9,
+            paddingVertical: 8,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
             backgroundColor: theme().bgSubtleSurface,
@@ -442,77 +433,48 @@ export function MainView(props: MainViewProps) {
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
             <StatusDot
-              color={realtimeLiveActive() ? theme().emerald : theme().textMuted}
+              color={realtimeLiveActive() ? theme().emerald : theme().amber}
               size={5}
-              pulse={realtimeLiveActive()}
+              pulse
             />
             <Text
               style={{
                 ...TEXT_BASE,
                 fontSize: 11,
                 numberOfLines: 1,
-                color: realtimeLiveActive() ? theme().textPrimary : theme().textSecondary,
+                color: theme().textPrimary,
               }}
             >
-              {realtimeLiveActive()
-                ? realtimeLiveStatus()
-                : `全双工实时说话 · ${active().creds.realtimeModel || active().preset.defaultRealtimeModel || active().preset.shortName}`}
+              {realtimeLiveStatus()}
             </Text>
           </View>
 
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+          <If when={realtimeLiveActive()}>
             <Button
-              onPress={toggleRealtimeVisionChannel}
+              onPress={() => {
+                toggleRealtimeMute();
+                playSfx("confirm");
+              }}
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                paddingHorizontal: 7,
+                paddingHorizontal: 8,
                 paddingVertical: 3,
                 borderRadius: THEME.radiusControl,
                 borderCurve: "continuous",
-                backgroundColor: theme().bgPillSubtle,
+                backgroundColor: realtimeLiveMuted() ? theme().roseBg : theme().bgPillSubtle,
                 ...TRANSITION_FAST,
               }}
-              hoverStyle={{ backgroundColor: theme().bgPillActive }}
             >
-              <SvgIcon
-                src={settings().realtimeVisionMode === "stream" ? eyeIcon : layersIcon}
-                size={10.5}
-                color={theme().textSecondary}
-              />
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textPrimary }}>
-                {settings().realtimeVisionMode === "stream" ? "画面流 1 FPS" : "零像素 UI 树"}
-              </Text>
-            </Button>
-
-            <If when={realtimeLiveActive()}>
-              <Button
-                onPress={() => {
-                  toggleRealtimeMute();
-                  playSfx("confirm");
-                }}
+              <Text
                 style={{
-                  paddingHorizontal: 7,
-                  paddingVertical: 3,
-                  borderRadius: THEME.radiusControl,
-                  borderCurve: "continuous",
-                  backgroundColor: realtimeLiveMuted() ? theme().roseBg : theme().bgPillSubtle,
-                  ...TRANSITION_FAST,
+                  ...TEXT_BASE,
+                  fontSize: 10.5,
+                  color: realtimeLiveMuted() ? theme().rose : theme().textSecondary,
                 }}
               >
-                <Text
-                  style={{
-                    ...TEXT_BASE,
-                    fontSize: 10.5,
-                    color: realtimeLiveMuted() ? theme().rose : theme().textSecondary,
-                  }}
-                >
-                  {realtimeLiveMuted() ? "取消静音" : "静音"}
-                </Text>
-              </Button>
-            </If>
-          </View>
+                {realtimeLiveMuted() ? "取消静音" : "静音"}
+              </Text>
+            </Button>
+          </If>
         </View>
       </If>
 
@@ -651,11 +613,11 @@ export function MainView(props: MainViewProps) {
             </If>
 
             <SectionTitle
-              text="极简 Mac 桌面操控助手"
+              text="快捷指令"
               right={
                 settings().pttEnabled
-                  ? `按住 ${settings().pttHotkey.label} 说话 · ${props.shortcutLabel()}`
-                  : `${props.shortcutLabel()} · Esc`
+                  ? `按住 ${settings().pttHotkey.label} 说话`
+                  : props.shortcutLabel()
               }
             />
 
@@ -669,7 +631,7 @@ export function MainView(props: MainViewProps) {
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 12,
-                      paddingVertical: 11,
+                      paddingVertical: 10,
                       borderRadius: THEME.radiusRow,
                       borderCurve: "continuous",
                       gap: 12,
@@ -705,130 +667,74 @@ export function MainView(props: MainViewProps) {
               </Each>
             </View>
 
-            {/* Full-bleed hairline divider + concise configuration rows */}
-            <View
-              style={{
-                marginTop: 12,
-                borderTopWidth: 1,
-                borderColor: theme().dividerSoft,
-              }}
-            >
-              <SectionTitle text="配置" />
-              <View style={{ paddingHorizontal: 10, gap: 3 }}>
-                <Button
-                  onPress={() => props.onOpenSettings("model")}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 10,
-                    paddingVertical: 9,
-                    borderRadius: THEME.radiusRow,
-                    borderCurve: "continuous",
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <SvgIcon src={sparkIcon} size={13.5} color={theme().textMuted} />
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                      模型
-                    </Text>
-                  </View>
-                  <Text
+            {/* Concise setup / permission reminders (only shown when action is needed) */}
+            <If when={!hasKey() || (corePerms().length > 0 && !allCoreOk())}>
+              <View
+                style={{
+                  marginTop: 10,
+                  paddingTop: 8,
+                  paddingHorizontal: 10,
+                  gap: 3,
+                  borderTopWidth: 1,
+                  borderColor: theme().dividerSoft,
+                }}
+              >
+                <If when={corePerms().length > 0 && !allCoreOk()}>
+                  <Button
+                    onPress={props.onOpenPermissions}
                     style={{
-                      ...TEXT_BASE,
-                      fontSize: 11.5,
-                      color: hasKey() ? theme().textPrimary : theme().amber,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: THEME.radiusRow,
+                      borderCurve: "continuous",
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
                     }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
                   >
-                    {hasKey()
-                      ? `${active().preset.shortName} · ${active().creds.model}`
-                      : "未配置 API Key"}
-                  </Text>
-                </Button>
-
-                <Button
-                  onPress={cycleMode}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 10,
-                    paddingVertical: 9,
-                    borderRadius: THEME.radiusRow,
-                    borderCurve: "continuous",
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <SvgIcon
-                      src={isRealtime() ? activityIcon : terminalIcon}
-                      size={13.5}
-                      color={isRealtime() ? theme().emerald : theme().textMuted}
-                    />
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                      模式
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <SvgIcon src={shieldIcon} size={13} color={theme().amber} />
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().amber }}>
+                        {`请开启 Mac 权限（${coreGranted()}/${coreTotal()}）`}
+                      </Text>
+                    </View>
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                      去开启
                     </Text>
-                  </View>
-                  <Text
+                  </Button>
+                </If>
+                <If when={!hasKey()}>
+                  <Button
+                    onPress={() => props.onOpenSettings("model")}
                     style={{
-                      ...TEXT_BASE,
-                      fontSize: 11.5,
-                      color: isRealtime() ? theme().emerald : theme().textPrimary,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: THEME.radiusRow,
+                      borderCurve: "continuous",
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
                     }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
                   >
-                    {modeSummaryText()}
-                  </Text>
-                </Button>
-
-                <Button
-                  onPress={() => props.onOpenSettings("voice")}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 10,
-                    paddingVertical: 9,
-                    borderRadius: THEME.radiusRow,
-                    borderCurve: "continuous",
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <SvgIcon
-                      src={micIcon}
-                      size={13.5}
-                      color={isAsrReady() || isTtsReady() ? theme().emerald : theme().textMuted}
-                    />
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                      语音
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <SvgIcon src={sparkIcon} size={13} color={theme().amber} />
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().amber }}>
+                        尚未配置模型 API Key
+                      </Text>
+                    </View>
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                      去设置
                     </Text>
-                  </View>
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 11.5,
-                      color:
-                        isAsrReady() && isTtsReady()
-                          ? theme().emerald
-                          : isAsrReady() || isTtsReady()
-                            ? theme().textPrimary
-                            : theme().textMuted,
-                    }}
-                  >
-                    {settings().pttEnabled
-                      ? `${settings().pttHotkey.label}${pttActive() ? " 就绪" : ""} · ${voiceSummaryText()}`
-                      : voiceSummaryText()}
-                  </Text>
-                </Button>
+                  </Button>
+                </If>
               </View>
-            </View>
+            </If>
           </View>
         </If>
 

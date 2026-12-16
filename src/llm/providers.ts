@@ -5,7 +5,6 @@ export type ProtocolKind = "openai" | "anthropic" | "gemini";
 export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-realtime";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
-export type RealtimeVisionMode = "stream" | "ui_tree";
 
 export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
   mode: "single_modifier",
@@ -208,7 +207,6 @@ export interface HaloSettings {
   activeProviderId: string;
   providers: Record<string, ProviderCredentials>;
   mode: AgentMode;
-  realtimeVisionMode: RealtimeVisionMode;
   pttEnabled: boolean;
   pttHotkey: PttHotkeyConfig;
   maxSteps: number;
@@ -247,7 +245,6 @@ function buildDefaultSettings(): HaloSettings {
     activeProviderId: "openai",
     providers,
     mode: "control",
-    realtimeVisionMode: "stream",
     pttEnabled: true,
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
     maxSteps: 20,
@@ -296,8 +293,6 @@ export async function loadSettings(): Promise<void> {
             : defaults.activeProviderId,
         providers: mergedProviders,
         mode: parsed.mode === "realtime" ? "realtime" : "control",
-        realtimeVisionMode:
-          parsed.realtimeVisionMode === "ui_tree" ? "ui_tree" : "stream",
         pttEnabled:
           typeof parsed.pttEnabled === "boolean" ? parsed.pttEnabled : defaults.pttEnabled,
         pttHotkey:
@@ -389,11 +384,6 @@ export function setActiveProviderId(id: string): void {
 export function setAgentMode(mode: AgentMode): void {
   const s = settings();
   void saveSettings({ ...s, mode });
-}
-
-export function setRealtimeVisionMode(realtimeVisionMode: RealtimeVisionMode): void {
-  const s = settings();
-  void saveSettings({ ...s, realtimeVisionMode });
 }
 
 export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {

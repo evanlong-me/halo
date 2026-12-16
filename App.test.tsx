@@ -21,32 +21,29 @@ import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
-test("renders main Halo HUD exclusively and toggles control/realtime mode", async () => {
+test("renders simplified Halo HUD exclusively and toggles control/realtime mode", async () => {
   const app = await open("./App.tsx");
   expect(app.texts()).toContain("Halo");
   expect(app.texts()).toContain("操控");
+  expect(app.texts()).toContain("快捷指令");
   expect(app.texts()).not.toContain("引导");
   expect(app.texts()).not.toContain("macOS 权限中心");
-  expect(app.texts()).not.toContain("模型与 BYOK 设置");
+  expect(app.texts()).not.toContain("画面流 1 FPS");
+  expect(app.texts()).not.toContain("零像素 UI 树");
 
   await app.press("操控");
   expect(app.texts()).toContain("实时");
   expect(app.texts()).toContain("实时通话");
-  expect(app.texts()).toContain("画面流 1 FPS");
-
-  await app.press("画面流 1 FPS");
-  expect(app.texts()).toContain("零像素 UI 树");
-  await app.press("零像素 UI 树");
-  expect(app.texts()).toContain("画面流 1 FPS");
+  expect(app.texts()).not.toContain("画面流 1 FPS");
+  expect(app.texts()).not.toContain("零像素 UI 树");
 
   await app.press("实时");
   expect(app.texts()).toContain("操控");
 });
 
-test("opens BYOK settings exclusively and switches overseas/domestic providers", async () => {
+test("opens settings exclusively and switches overseas/domestic providers", async () => {
   const app = await open("./App.tsx");
   await app.press("设置");
-  expect(app.texts()).toContain("模型与 BYOK 设置");
   expect(app.texts()).toContain("本地语音模型（中英混合）");
   expect(app.texts()).toContain("Qwen3-ASR 0.6B");
   expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
@@ -54,12 +51,11 @@ test("opens BYOK settings exclusively and switches overseas/domestic providers",
   expect(app.texts()).toContain("全局按住说话 (Push-to-Talk)");
   expect(app.texts()).toContain("右侧 Option");
   expect(app.texts()).toContain("录制自定义按键");
-  expect(app.texts()).toContain("无感画面流 (1 FPS)");
-  expect(app.texts()).toContain("严格零像素 UI 树");
+  expect(app.texts()).not.toContain("无感画面流 (1 FPS)");
+  expect(app.texts()).not.toContain("严格零像素 UI 树");
   expect(app.texts()).toContain("交互与操作音效");
-  expect(app.texts()).toContain("无限步数 · 自动滚动压缩");
   expect(app.texts()).not.toContain("最大步数");
-  expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");
+  expect(app.texts()).not.toContain("快捷指令");
   expect(app.texts()).toContain("海外主流厂家");
   expect(app.texts()).toContain("OpenAI");
   expect(app.texts()).toContain("Claude");
@@ -93,7 +89,7 @@ test("opens macOS permissions center exclusively and shows core permissions", as
   await app.press(permLabel!);
   await app.waitFor("辅助功能 (Accessibility)", { timeout: 5000 });
   expect(app.texts()).toContain("macOS 权限中心");
-  expect(app.texts()).not.toContain("极简 Mac 桌面操控助手");
+  expect(app.texts()).not.toContain("快捷指令");
   expect(app.texts()).toContain("一键依次授权");
   expect(app.texts()).toContain("在 Finder 中显示");
   expect(app.texts()).toContain("复制路径");

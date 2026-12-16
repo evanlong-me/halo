@@ -12,6 +12,7 @@ import {
   agentStatus,
   backToAgentsHome,
   realtimeLiveActive,
+  realtimeLiveConnecting,
   startTask,
   stopRealtimeLiveCall,
   stopTask,
@@ -141,7 +142,7 @@ function HaloApp() {
           },
         },
         {
-          label: "模型与 BYOK 设置",
+          label: "设置",
           onSelect: () => {
             activeTab.set("settings");
             showMainWindow();
@@ -174,7 +175,7 @@ function HaloApp() {
       if (voiceRecording()) {
         playSfx("stop");
         stopVoiceAll();
-      } else if (realtimeLiveActive()) {
+      } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
         void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {
         stopTask();
@@ -203,8 +204,8 @@ function HaloApp() {
       level="floating"
       workspaces="all"
       backdrop="none"
-      defaultSize={{ width: 580, height: 500 }}
-      minSize={{ width: 480, height: 400 }}
+      defaultSize={{ width: 540, height: 440 }}
+      minSize={{ width: 460, height: 360 }}
       defaultPosition="center"
       resizable
       movable

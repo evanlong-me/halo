@@ -83,20 +83,23 @@ async function handlePttPressed(): Promise<void> {
   // Instant Barge-in: stop running agent turn & TTS immediately
   handlers?.onBargeIn();
 
-  const st = await refreshVoiceStatus();
-  if (pressSeq !== seq || !pttPressed()) {
-    // User already released while probing status
-    return;
-  }
+  // Fast-path: skip IPC status probe when ASR is already known ready in memory
+  if (!isAsrReady()) {
+    const st = await refreshVoiceStatus();
+    if (pressSeq !== seq || !pttPressed()) {
+      // User already released while probing status
+      return;
+    }
 
-  if (st.asr.status !== "ready" && !isAsrReady()) {
-    pttPressed.set(false);
-    voiceNotice.set({
-      ok: false,
-      text: "请先在设置中下载 Qwen3-ASR 0.6B 后使用全局按住说话（或切到实时语音通话）",
-    });
-    handlers?.onNeedVoiceSetup();
-    return;
+    if (st.asr.status !== "ready" && !isAsrReady()) {
+      pttPressed.set(false);
+      voiceNotice.set({
+        ok: false,
+        text: "请先在设置中下载 Qwen3-ASR 0.6B 后使用全局按住说话（或切到实时语音通话）",
+      });
+      handlers?.onNeedVoiceSetup();
+      return;
+    }
   }
 
   try {

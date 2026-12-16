@@ -6,18 +6,16 @@ import type {
   ProviderCredentials,
   ProviderPreset,
   RealtimeProtocolKind,
-  RealtimeVisionMode,
 } from "./providers";
 
 /**
  * Native WebSocket Realtime Engine (OpenAI Realtime / Gemini Live / Qwen-Omni Realtime).
  * Supports TWO capabilities:
  *   1. Full-Duplex Live Voice Session (`startLiveRealtimeSession`):
- *      - Live streaming PCM16 microphone input (16kHz / 24kHz) -> WebSocket
- *      - Dual screen-perception channel (switchable live!):
- *        * "stream": Zero-disk-IO ~1 FPS ScreenCaptureKit cursor-screen frame push
- *          (Gemini `realtimeInput.mediaChunks`, Qwen `input_image_buffer.append`, OpenAI `input_image`)
- *        * "ui_tree": Strictly zero-pixel Accessibility UI tree + frontmost app live sync
+ *      - Live streaming PCM16 microphone input (16kHz / 24kHz) -> WebSocket (started in parallel with WS handshake)
+ *      - Unified adaptive screen perception:
+ *        * Always syncs compact Accessibility UI tree on change (exact logical coordinates & active window)
+ *        * Smartly pushes lightweight cursor-screen JPEG frames on connect, speech start, UI change, or visual-only apps
  *      - Live gapless PCM24 native audio playback via `halo-audio-out` with <10ms Server-VAD barge-in
  *      - Inline `[POINT:x,y:label]` visual cursor flight pointing + real-time function calling
  *   2. Single-Turn Text Realtime (`runRealtimeTurn`):
@@ -25,6 +23,7 @@ import type {
  */
 
 export const realtimeConnected = signal(false);
+export const realtimeLiveConnecting = signal(false);
 export const realtimeLiveActive = signal(false);
 export const realtimeLiveStatus = signal<string>("未连接");
 export const realtimeLiveMuted = signal(false);
@@ -121,9 +120,9 @@ interface LiveSessionState {
   visionBusy: boolean;
   lastUiSignature: string;
   lastFrameScreen: CapturedScreen | null;
-  lastOpenAiFrameSentAt: number;
-  latestOpenAiFrame: string | null;
-  visionModeGetter: () => RealtimeVisionMode;
+  lastFrameSentAt: number;
+  screenPermWarned: boolean;
+  requestVisualFrame: (reason: "init" | "speech" | "ui_change" | "sparse") => Promise<void>;
 }
 
 let liveSession: LiveSessionState | null = null;
@@ -192,11 +191,11 @@ export function toggleRealtimeMute(): boolean {
   const next = !realtimeLiveMuted();
   realtimeLiveMuted.set(next);
   if (realtimeLiveActive()) {
-    realtimeLiveStatus.set(next ? "实时通话 · 已静音" : "实时语音通话中");
+    realtimeLiveStatus.set(next ? "已静音" : "实时通话中");
     void Native.virtualCursor({
       cmd: "mode",
       mode: "live",
-      label: next ? "已静音" : "实时语音通话中",
+      label: next ? "已静音" : "实时通话中",
       follow: true,
     }).catch(() => undefined);
   }
@@ -211,8 +210,11 @@ export function interruptRealtimeSpeech(): void {
 }
 
 export async function stopLiveRealtimeSession(): Promise<void> {
+  const wasConnecting = realtimeLiveConnecting();
   const cur = liveSession;
   liveSession = null;
+  liveSessionSeq += 1;
+  realtimeLiveConnecting.set(false);
   realtimeLiveActive.set(false);
   realtimeConnected.set(false);
   realtimeLiveMuted.set(false);
@@ -234,22 +236,46 @@ export async function stopLiveRealtimeSession(): Promise<void> {
     }
   }
 
-  await Native.voiceStreamStop().catch(() => undefined);
-  await Native.voiceStreamStopAudio().catch(() => undefined);
-  await Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+  if (cur || wasConnecting) {
+    await Promise.all([
+      Native.voiceStreamStop().catch(() => undefined),
+      Native.voiceStreamStopAudio().catch(() => undefined),
+      Native.virtualCursor({ cmd: "hide" }).catch(() => undefined),
+    ]);
+  }
+}
+
+async function connectWebSocketWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 12000,
+): Promise<WebSocketConnection> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("连接实时语音服务超时，请检查网络或代理设置"));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      wsConnect(url, Object.keys(headers).length > 0 ? { headers } : undefined),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
- * Starts a TRUE Full-Duplex Realtime Voice Call with live dual-channel screen perception:
- *  - "stream": ~1 FPS ScreenCaptureKit zero-disk-IO memory frame stream (excludes Halo windows)
- *  - "ui_tree": Strictly zero-pixel Accessibility UI tree & frontmost window live sync
+ * Starts a TRUE Full-Duplex Realtime Voice Call with unified adaptive screen perception
+ * (live Accessibility UI tree + smart on-demand lightweight visual frames) and parallel
+ * mic + WebSocket startup for minimal wake latency.
  */
 export async function startLiveRealtimeSession(params: {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   systemPrompt: string;
   tools: ToolSpec[];
-  visionMode: () => RealtimeVisionMode;
   callbacks: LiveRealtimeCallbacks;
 }): Promise<void> {
   const protocol = params.preset.realtimeProtocol;
@@ -269,115 +295,262 @@ export async function startLiveRealtimeSession(params: {
     throw new Error(`请先在设置中配置 ${params.preset.shortName} 的 API Key`);
   }
 
-  await closeRealtimeSession();
-  await stopLiveRealtimeSession();
+  if (activeSocket) {
+    await closeRealtimeSession();
+  }
+  if (liveSession || realtimeLiveConnecting()) {
+    await stopLiveRealtimeSession();
+  }
 
   const sessionId = ++liveSessionSeq;
-  realtimeLiveStatus.set("连接实时语音通道…");
+  realtimeLiveConnecting.set(true);
+  realtimeLiveStatus.set("连接中…");
+  void Native.virtualCursor({
+    cmd: "mode",
+    mode: "spinner",
+    label: "连接中…",
+    follow: true,
+  }).catch(() => undefined);
 
   const url = resolveRealtimeUrl(params.preset, params.creds, model);
   const headers = buildRealtimeHeaders(protocol, params.preset, params.creds);
-  const ws = await wsConnect(url, Object.keys(headers).length > 0 ? { headers } : undefined);
-
-  // Configure Full-Duplex native Audio + Function Calling per vendor protocol
-  if (protocol === "gemini-live") {
-    const modelPath = model.startsWith("models/") ? model : `models/${model}`;
-    await ws.write(
-      JSON.stringify({
-        setup: {
-          model: modelPath,
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          systemInstruction: {
-            parts: [{ text: params.systemPrompt }],
-          },
-          tools:
-            params.tools.length > 0
-              ? [
-                  {
-                    functionDeclarations: params.tools.map((t) => ({
-                      name: t.name,
-                      description: t.description,
-                      parameters: t.parameters,
-                    })),
-                  },
-                ]
-              : undefined,
-        },
-      }),
-    );
-
-    const setupFrame = await ws.read();
-    if (setupFrame === null) {
-      throw new Error("Gemini Live 握手被服务端关闭，请检查模型名称与 API Key");
-    }
-  } else if (protocol === "qwen-realtime") {
-    await ws.write(
-      JSON.stringify({
-        type: "session.update",
-        session: {
-          modalities: ["text", "audio"],
-          instructions: params.systemPrompt,
-          input_audio_format: "pcm16",
-          output_audio_format: "pcm16",
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.5,
-            silence_duration_ms: 700,
-          },
-          tools: params.tools.map((t) => ({
-            type: "function",
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          })),
-          tool_choice: "auto",
-        },
-      }),
-    );
-  } else {
-    // OpenAI Realtime API
-    await ws.write(
-      JSON.stringify({
-        type: "session.update",
-        session: {
-          modalities: ["text", "audio"],
-          instructions: params.systemPrompt,
-          input_audio_format: "pcm16",
-          output_audio_format: "pcm16",
-          input_audio_transcription: { model: "whisper-1" },
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.5,
-            prefix_padding_ms: 300,
-            silence_duration_ms: 650,
-          },
-          tools: params.tools.map((t) => ({
-            type: "function",
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          })),
-          tool_choice: "auto",
-        },
-      }),
-    );
-  }
-
   const inputSampleRate = protocol === "openai-realtime" ? 24000 : 16000;
-  try {
-    await Native.voiceStreamStart(inputSampleRate);
-  } catch (err) {
+
+  const connectAndSetupWs = async (): Promise<WebSocketConnection> => {
+    const ws = await connectWebSocketWithTimeout(url, headers);
     try {
-      await ws.close(1000, "mic failed");
-    } catch {
-      // Ignore
+      // Configure Full-Duplex native Audio + Function Calling per vendor protocol
+      if (protocol === "gemini-live") {
+        const modelPath = model.startsWith("models/") ? model : `models/${model}`;
+        await ws.write(
+          JSON.stringify({
+            setup: {
+              model: modelPath,
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              systemInstruction: {
+                parts: [{ text: params.systemPrompt }],
+              },
+              tools:
+                params.tools.length > 0
+                  ? [
+                      {
+                        functionDeclarations: params.tools.map((t) => ({
+                          name: t.name,
+                          description: t.description,
+                          parameters: t.parameters,
+                        })),
+                      },
+                    ]
+                  : undefined,
+            },
+          }),
+        );
+
+        const setupFrame = await ws.read();
+        if (setupFrame === null) {
+          throw new Error("Gemini Live 握手被服务端关闭，请检查模型名称与 API Key");
+        }
+      } else if (protocol === "qwen-realtime") {
+        await ws.write(
+          JSON.stringify({
+            type: "session.update",
+            session: {
+              modalities: ["text", "audio"],
+              instructions: params.systemPrompt,
+              input_audio_format: "pcm16",
+              output_audio_format: "pcm16",
+              turn_detection: {
+                type: "server_vad",
+                threshold: 0.5,
+                silence_duration_ms: 700,
+              },
+              tools: params.tools.map((t) => ({
+                type: "function",
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              })),
+              tool_choice: "auto",
+            },
+          }),
+        );
+      } else {
+        // OpenAI Realtime API
+        await ws.write(
+          JSON.stringify({
+            type: "session.update",
+            session: {
+              modalities: ["text", "audio"],
+              instructions: params.systemPrompt,
+              input_audio_format: "pcm16",
+              output_audio_format: "pcm16",
+              input_audio_transcription: { model: "whisper-1" },
+              turn_detection: {
+                type: "server_vad",
+                threshold: 0.5,
+                prefix_padding_ms: 300,
+                silence_duration_ms: 650,
+              },
+              tools: params.tools.map((t) => ({
+                type: "function",
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              })),
+              tool_choice: "auto",
+            },
+          }),
+        );
+      }
+      return ws;
+    } catch (err) {
+      try {
+        await ws.close(1000, "setup failed");
+        ws.dispose();
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+  };
+
+  // Start WebSocket handshake AND CoreAudio mic stream IN PARALLEL to slash wake-up latency!
+  let ws: WebSocketConnection | null = null;
+  let micStarted = false;
+  try {
+    const [wsRes, micRes] = await Promise.allSettled([
+      connectAndSetupWs(),
+      Native.voiceStreamStart(inputSampleRate),
+    ]);
+
+    if (wsRes.status === "fulfilled") {
+      ws = wsRes.value;
+    }
+    if (micRes.status === "fulfilled") {
+      micStarted = true;
+    }
+
+    if (wsRes.status === "rejected") {
+      throw wsRes.reason;
+    }
+    if (micRes.status === "rejected") {
+      throw micRes.reason;
+    }
+    if (!ws || liveSessionSeq !== sessionId) {
+      throw new Error("实时连接已取消");
+    }
+  } catch (err) {
+    if (ws) {
+      try {
+        await ws.close(1000, "start aborted");
+        ws.dispose();
+      } catch {
+        // Ignore
+      }
+    }
+    if (micStarted) {
+      await Native.voiceStreamStop().catch(() => undefined);
+    }
+    if (liveSessionSeq === sessionId) {
+      realtimeLiveConnecting.set(false);
+      realtimeLiveStatus.set("未连接");
+      void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
     }
     throw err;
   }
+
+  let frameBusy = false;
+  const pushVisualFrame = async (reason: "init" | "speech" | "ui_change" | "sparse") => {
+    if (state.stopped || frameBusy || liveSession?.id !== sessionId) return;
+    const now = Date.now();
+    const minInterval =
+      reason === "init" ? 0 : reason === "speech" ? 1500 : reason === "sparse" ? 1600 : 2200;
+    if (now - state.lastFrameSentAt < minInterval) return;
+
+    frameBusy = true;
+    try {
+      const cap = await Native.captureScreen(768, false, {
+        cursorOnly: true,
+        quality: 0.62,
+      }).catch(() => null);
+      if (!cap || state.stopped) {
+        if (!cap && !state.screenPermWarned) {
+          state.screenPermWarned = true;
+          params.callbacks.onSystemNote?.(
+            "未获取到屏幕画面，当前仅使用界面结构感知",
+            "如需让 Halo 看懂图片、图表或复杂页面，请在权限中心开启「屏幕录制」。",
+            true,
+          );
+        }
+        return;
+      }
+
+      state.lastFrameSentAt = Date.now();
+      state.lastFrameScreen = cap.screens[0] ?? {
+        screenIndex: 1,
+        label: `screen 1 (${cap.imageWidth}x${cap.imageHeight})`,
+        isCursorScreen: true,
+        base64: cap.base64,
+        mimeType: cap.mimeType,
+        imageWidth: cap.imageWidth,
+        imageHeight: cap.imageHeight,
+        logicalOriginX: cap.logicalOriginX,
+        logicalOriginY: cap.logicalOriginY,
+        logicalWidth: cap.logicalWidth,
+        logicalHeight: cap.logicalHeight,
+      };
+
+      if (protocol === "gemini-live") {
+        await state.ws
+          .write(
+            JSON.stringify({
+              realtimeInput: {
+                mediaChunks: [
+                  {
+                    mimeType: "image/jpeg",
+                    data: cap.base64,
+                  },
+                ],
+              },
+            }),
+          )
+          .catch(() => undefined);
+      } else if (protocol === "qwen-realtime") {
+        await state.ws
+          .write(
+            JSON.stringify({
+              type: "input_image_buffer.append",
+              image: cap.base64,
+            }),
+          )
+          .catch(() => undefined);
+      } else {
+        await state.ws
+          .write(
+            JSON.stringify({
+              type: "conversation.item.create",
+              item: {
+                type: "message",
+                role: "user",
+                content: [
+                  {
+                    type: "input_image",
+                    image_url: `data:image/jpeg;base64,${cap.base64}`,
+                  },
+                ],
+              },
+            }),
+          )
+          .catch(() => undefined);
+      }
+    } finally {
+      frameBusy = false;
+    }
+  };
 
   const state: LiveSessionState = {
     id: sessionId,
@@ -389,28 +562,35 @@ export async function startLiveRealtimeSession(params: {
     visionBusy: false,
     lastUiSignature: "",
     lastFrameScreen: null,
-    lastOpenAiFrameSentAt: 0,
-    latestOpenAiFrame: null,
-    visionModeGetter: params.visionMode,
+    lastFrameSentAt: 0,
+    screenPermWarned: false,
+    requestVisualFrame: pushVisualFrame,
   };
   liveSession = state;
+  realtimeLiveConnecting.set(false);
   realtimeConnected.set(true);
   realtimeLiveActive.set(true);
   realtimeLiveMuted.set(false);
   realtimeLiveTranscript.set("");
-  realtimeLiveStatus.set(
-    params.visionMode() === "stream"
-      ? "实时语音通话 · 画面流"
-      : "实时语音通话 · 零像素 UI 树",
-  );
+  realtimeLiveStatus.set("实时通话中");
+  void Native.virtualCursor({
+    cmd: "mode",
+    mode: "live",
+    label: "实时通话中",
+    follow: true,
+  }).catch(() => undefined);
 
-  // 1. Live Mic PCM16 Pump (~75ms poll -> zero-copy forward over WebSocket)
+  // 1. Live Mic PCM16 Pump (~65ms poll -> zero-copy forward over WebSocket)
   state.micTimer = setInterval(() => {
     if (state.stopped || liveSession?.id !== sessionId) return;
     void (async () => {
       const polled = await Native.voiceStreamPoll().catch(() => null);
       if (!polled || state.stopped || realtimeLiveMuted() || polled.chunks.length === 0) {
         return;
+      }
+      // For Gemini Live (no separate speech_started event), refresh visual context when user speaks
+      if (protocol === "gemini-live" && polled.level > 0.14) {
+        void state.requestVisualFrame("speech");
       }
       for (const b64 of polled.chunks) {
         if (state.stopped) break;
@@ -441,66 +621,49 @@ export async function startLiveRealtimeSession(params: {
         }
       }
     })();
-  }, 75);
+  }, 65);
 
-  // 2. Dual Screen-Perception Pump (~1.1s interval: ScreenCaptureKit memory frame OR zero-pixel AX UI tree)
+  // 2. Unified Adaptive Screen Perception Pump:
+  //    - Always tracks Accessibility UI tree (exact coordinates + active window on change)
+  //    - Automatically supplements lightweight visual frames on connect, UI change, speech, or visual-only apps
+  let isFirstTick = true;
   const pushVisionTick = async () => {
     if (state.stopped || state.visionBusy || liveSession?.id !== sessionId) return;
     state.visionBusy = true;
     try {
-      const vMode = state.visionModeGetter();
-      if (vMode === "stream") {
-        // Lightweight cursor-screen memory frame (<=180KB JPEG, excludes Halo windows)
-        const cap = await Native.captureScreen(768, false, {
-          cursorOnly: true,
-          quality: 0.62,
-        }).catch(() => null);
-        if (!cap || state.stopped) return;
+      const tree = await Native.getUiTree(55).catch(() => null);
+      if (state.stopped) return;
 
-        state.lastFrameScreen = cap.screens[0] ?? {
-          screenIndex: 1,
-          label: `screen 1 (${cap.imageWidth}x${cap.imageHeight})`,
-          isCursorScreen: true,
-          base64: cap.base64,
-          mimeType: cap.mimeType,
-          imageWidth: cap.imageWidth,
-          imageHeight: cap.imageHeight,
-          logicalOriginX: cap.logicalOriginX,
-          logicalOriginY: cap.logicalOriginY,
-          logicalWidth: cap.logicalWidth,
-          logicalHeight: cap.logicalHeight,
-        };
+      let uiChanged = false;
+      const sparseUi = !tree || tree.nodes.length <= 6;
 
-        if (protocol === "gemini-live") {
-          await state.ws
-            .write(
-              JSON.stringify({
-                realtimeInput: {
-                  mediaChunks: [
-                    {
-                      mimeType: "image/jpeg",
-                      data: cap.base64,
-                    },
-                  ],
-                },
-              }),
-            )
-            .catch(() => undefined);
-        } else if (protocol === "qwen-realtime") {
-          await state.ws
-            .write(
-              JSON.stringify({
-                type: "input_image_buffer.append",
-                image: cap.base64,
-              }),
-            )
-            .catch(() => undefined);
-        } else {
-          // OpenAI Realtime: cache latest lightweight frame and inject on speech start or every ~6s
-          state.latestOpenAiFrame = cap.base64;
-          const now = Date.now();
-          if (now - state.lastOpenAiFrameSentAt > 6000) {
-            state.lastOpenAiFrameSentAt = now;
+      if (tree) {
+        const compactNodes = tree.nodes
+          .slice(0, 35)
+          .map(
+            (n) =>
+              `${n.role}:${n.title || n.value || ""}@(${Math.round(n.x ?? 0)},${Math.round(n.y ?? 0)})`,
+          )
+          .join(" | ");
+        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 240)}`;
+        if (sig !== state.lastUiSignature) {
+          state.lastUiSignature = sig;
+          uiChanged = true;
+
+          const ctxText = `[Live Screen UI Context]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"} | Screen: ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)}\nVisible controls: ${compactNodes.slice(0, 1400)}`;
+
+          if (protocol === "gemini-live") {
+            await state.ws
+              .write(
+                JSON.stringify({
+                  clientContent: {
+                    turns: [{ role: "user", parts: [{ text: ctxText }] }],
+                    turnComplete: false,
+                  },
+                }),
+              )
+              .catch(() => undefined);
+          } else {
             await state.ws
               .write(
                 JSON.stringify({
@@ -508,57 +671,22 @@ export async function startLiveRealtimeSession(params: {
                   item: {
                     type: "message",
                     role: "user",
-                    content: [
-                      {
-                        type: "input_image",
-                        image_url: `data:image/jpeg;base64,${cap.base64}`,
-                      },
-                    ],
+                    content: [{ type: "input_text", text: ctxText }],
                   },
                 }),
               )
               .catch(() => undefined);
           }
         }
-      } else {
-        // Strictly ZERO-PIXEL UI tree channel: sync frontmost app + Accessibility elements on change
-        const tree = await Native.getUiTree(55).catch(() => null);
-        if (!tree || state.stopped) return;
-        const compactNodes = tree.nodes
-          .slice(0, 35)
-          .map((n) => `${n.role}:${n.title || n.value || ""}@(${Math.round(n.x ?? 0)},${Math.round(n.y ?? 0)})`)
-          .join(" | ");
-        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 240)}`;
-        if (sig === state.lastUiSignature) return;
-        state.lastUiSignature = sig;
+      }
 
-        const ctxText = `[Live Screen UI Context — zero-pixel AX tree]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"} | Screen: ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)}\nVisible controls: ${compactNodes.slice(0, 1400)}`;
-
-        if (protocol === "gemini-live") {
-          await state.ws
-            .write(
-              JSON.stringify({
-                clientContent: {
-                  turns: [{ role: "user", parts: [{ text: ctxText }] }],
-                  turnComplete: false,
-                },
-              }),
-            )
-            .catch(() => undefined);
-        } else {
-          await state.ws
-            .write(
-              JSON.stringify({
-                type: "conversation.item.create",
-                item: {
-                  type: "message",
-                  role: "user",
-                  content: [{ type: "input_text", text: ctxText }],
-                },
-              }),
-            )
-            .catch(() => undefined);
-        }
+      if (isFirstTick) {
+        isFirstTick = false;
+        await state.requestVisualFrame("init");
+      } else if (uiChanged) {
+        await state.requestVisualFrame("ui_change");
+      } else if (sparseUi) {
+        await state.requestVisualFrame("sparse");
       }
     } finally {
       state.visionBusy = false;
@@ -568,7 +696,7 @@ export async function startLiveRealtimeSession(params: {
   void pushVisionTick();
   state.visionTimer = setInterval(() => {
     void pushVisionTick();
-  }, 1100);
+  }, 1200);
 
   // 3. Background WebSocket receive loop (native PCM24 streaming audio + transcripts + tools + barge-in)
   void (async () => {
@@ -656,34 +784,10 @@ export async function startLiveRealtimeSession(params: {
             const errText = String(errObj?.message || "实时语音通道返回错误");
             params.callbacks.onSystemNote?.("实时通道提示", errText, false);
           } else if (kind === "input_audio_buffer.speech_started") {
-            // Instant Barge-in when user starts speaking!
+            // Instant Barge-in when user starts speaking + refresh live screen frame!
             void Native.voiceStreamStopAudio().catch(() => undefined);
             realtimeLiveStatus.set("正在听你说话…");
-            if (
-              protocol === "openai-realtime" &&
-              state.visionModeGetter() === "stream" &&
-              state.latestOpenAiFrame &&
-              Date.now() - state.lastOpenAiFrameSentAt > 1500
-            ) {
-              state.lastOpenAiFrameSentAt = Date.now();
-              void state.ws
-                .write(
-                  JSON.stringify({
-                    type: "conversation.item.create",
-                    item: {
-                      type: "message",
-                      role: "user",
-                      content: [
-                        {
-                          type: "input_image",
-                          image_url: `data:image/jpeg;base64,${state.latestOpenAiFrame}`,
-                        },
-                      ],
-                    },
-                  }),
-                )
-                .catch(() => undefined);
-            }
+            void state.requestVisualFrame("speech");
           } else if (kind === "conversation.item.input_audio_transcription.completed") {
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
             if (tr) {
@@ -707,7 +811,7 @@ export async function startLiveRealtimeSession(params: {
                   ? msg.data
                   : "";
             if (delta) {
-              realtimeLiveStatus.set("实时语音回复中");
+              realtimeLiveStatus.set("实时回复中");
               void Native.voiceStreamPlayPcm(delta, 24000).catch(() => undefined);
             }
           } else if (kind === "response.function_call_arguments.done") {
@@ -725,11 +829,7 @@ export async function startLiveRealtimeSession(params: {
               }
             }
             assistantBuf = "";
-            realtimeLiveStatus.set(
-              state.visionModeGetter() === "stream"
-                ? "实时语音通话 · 画面流"
-                : "实时语音通话 · 零像素 UI 树",
-            );
+            realtimeLiveStatus.set(realtimeLiveMuted() ? "已静音" : "实时通话中");
 
             if (pendingTools.length > 0 && !state.stopped) {
               const batch = pendingTools;

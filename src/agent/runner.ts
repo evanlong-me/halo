@@ -9,7 +9,6 @@ import {
   getActiveProvider,
   settings,
   type AgentMode,
-  type RealtimeVisionMode,
 } from "../llm/providers";
 import {
   closeRealtimeSession,
@@ -17,6 +16,7 @@ import {
   parsePointTag,
   realtimeConnected,
   realtimeLiveActive,
+  realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
   runRealtimeTurn,
@@ -54,6 +54,7 @@ export {
   interruptRealtimeSpeech,
   realtimeConnected,
   realtimeLiveActive,
+  realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
   toggleRealtimeMute,
@@ -263,14 +264,12 @@ const PURE_MOUSE_KEYBOARD_RULE = [
   "- Reserve `run_shell` strictly for read-only system/file/CLI queries or terminal commands the user explicitly asks to run.",
 ].join("\n");
 
-function buildLiveRealtimeSystemPrompt(visionMode: RealtimeVisionMode): string {
-  const visionRule =
-    visionMode === "stream"
-      ? [
-          "You are receiving a live ~1 FPS visual stream of the user's active screen automatically — NEVER call `capture_screen`.",
-          "Special visual-guide mode: when pointing to a specific button, menu, or UI element helps the user (without clicking it), append `[POINT:x,y:short label]` at the very end of your response (using the streamed image's pixel coordinates, origin top-left), and Halo's simulated mouse will glide over, hand-draw a circle around it, show the hint, and slowly fade out. Otherwise omit the tag or append `[POINT:none]`.",
-        ].join("\n")
-      : "You are in STRICT ZERO-PIXEL mode: you receive live Accessibility UI tree snapshots of the frontmost app automatically and operate via `get_ui_tree`, `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, and `open_url`. NEVER ask for screenshots.";
+function buildLiveRealtimeSystemPrompt(): string {
+  const visionRule = [
+    "You automatically receive BOTH live Accessibility UI tree snapshots (with exact logical coordinates of controls in the frontmost app) AND adaptive visual frames of the user's active screen — NEVER call `capture_screen`.",
+    "Use UI tree coordinates for fast, exact mouse/keyboard clicks and typing, and use visual frames for understanding images, charts, layouts, and visual-only apps.",
+    "Special visual-guide mode: when pointing to a specific button, menu, or UI element helps the user (without clicking it), append `[POINT:x,y:short label]` at the very end of your response (using the streamed image's pixel coordinates, origin top-left), and Halo's simulated mouse will glide over, hand-draw a circle around it, show the hint, and slowly fade out. Otherwise omit the tag or append `[POINT:none]`.",
+  ].join("\n");
 
   return [
     "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
@@ -1174,14 +1173,12 @@ async function runLoop(sessionId: string): Promise<void> {
 
 /**
  * Starts a Full-Duplex Live Realtime Voice Call using the active Realtime provider
- * (Gemini Live / Qwen-Omni-Realtime / OpenAI Realtime) with live dual-channel screen perception:
- *   - "stream": ~1 FPS ScreenCaptureKit zero-disk-IO memory frame stream (excludes Halo windows)
- *   - "ui_tree": Strictly zero-pixel Accessibility UI tree live sync
+ * (Gemini Live / Qwen-Omni-Realtime / OpenAI Realtime) with unified adaptive screen perception
+ * (Accessibility UI tree + smart on-demand visual frames).
  */
 export async function startRealtimeLiveCall(): Promise<void> {
-  if (realtimeLiveActive()) return;
+  if (realtimeLiveActive() || realtimeLiveConnecting()) return;
 
-  const s = settings();
   const { preset, creds } = getActiveProvider();
   warmUpProviderTls(preset, creds);
 
@@ -1217,10 +1214,11 @@ export async function startRealtimeLiveCall(): Promise<void> {
 
   const tools = getToolsForMode("realtime", false);
   const currentSession = activeAgent();
-  const basePrompt = buildLiveRealtimeSystemPrompt(s.realtimeVisionMode);
+  const basePrompt = buildLiveRealtimeSystemPrompt();
   const systemPrompt = buildEffectiveSystemPrompt(basePrompt, currentSession?.memorySummary ?? "");
 
   let streamingAssistantId: string | null = null;
+  playSfx("ptt_start");
 
   try {
     await startLiveRealtimeSession({
@@ -1228,7 +1226,6 @@ export async function startRealtimeLiveCall(): Promise<void> {
       creds,
       systemPrompt,
       tools,
-      visionMode: () => settings().realtimeVisionMode,
       callbacks: {
         onUserTranscript: (text) => {
           appendTimeline(sessionId, { kind: "user", title: text });
@@ -1297,7 +1294,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
 }
 
 export async function stopRealtimeLiveCall(): Promise<void> {
-  const wasActive = realtimeLiveActive();
+  const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
   await stopLiveRealtimeSession();
   if (wasActive) {
     playSfx("call_end");
@@ -1305,7 +1302,7 @@ export async function stopRealtimeLiveCall(): Promise<void> {
 }
 
 export async function toggleRealtimeLiveCall(): Promise<void> {
-  if (realtimeLiveActive()) {
+  if (realtimeLiveActive() || realtimeLiveConnecting()) {
     await stopRealtimeLiveCall();
   } else {
     await startRealtimeLiveCall();

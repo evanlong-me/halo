@@ -5,7 +5,6 @@ import activityIcon from "../../assets/icons/activity.svg";
 import downloadIcon from "../../assets/icons/download.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import keyIcon from "../../assets/icons/key.svg";
-import layersIcon from "../../assets/icons/layers.svg";
 import linkIcon from "../../assets/icons/link.svg";
 import micIcon from "../../assets/icons/mic.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
@@ -44,7 +43,6 @@ import {
   setActiveProviderId,
   setPttEnabled,
   setPttHotkey,
-  setRealtimeVisionMode,
   setSoundEffectsEnabled,
   settings,
   updateActiveCredentials,
@@ -178,7 +176,7 @@ export function SettingsView(props: SettingsViewProps) {
               color: theme().textPrimary,
             }}
           >
-            模型与 BYOK 设置
+            设置
           </Text>
         </View>
         <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted, paddingRight: 6 }}>
@@ -423,84 +421,6 @@ export function SettingsView(props: SettingsViewProps) {
                   </Each>
                 </View>
               </If>
-
-              {/* Realtime dual screen-perception channel switch */}
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingTop: 4,
-                }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                  实时看界面通道
-                </Text>
-                <View style={{ flexDirection: "row", gap: 4 }}>
-                  <Button
-                    onPress={() => {
-                      setRealtimeVisionMode("stream");
-                      playSfx("confirm");
-                    }}
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor:
-                        settings().realtimeVisionMode === "stream"
-                          ? theme().bgPillActive
-                          : "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 10.5,
-                        color:
-                          settings().realtimeVisionMode === "stream"
-                            ? theme().textPrimary
-                            : theme().textMuted,
-                      }}
-                    >
-                      无感画面流 (1 FPS)
-                    </Text>
-                  </Button>
-                  <Button
-                    onPress={() => {
-                      setRealtimeVisionMode("ui_tree");
-                      playSfx("confirm");
-                    }}
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor:
-                        settings().realtimeVisionMode === "ui_tree"
-                          ? theme().bgPillActive
-                          : "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 10.5,
-                        color:
-                          settings().realtimeVisionMode === "ui_tree"
-                            ? theme().textPrimary
-                            : theme().textMuted,
-                      }}
-                    >
-                      严格零像素 UI 树
-                    </Text>
-                  </Button>
-                </View>
-              </View>
             </View>
           </If>
 
@@ -1304,8 +1224,6 @@ export function SettingsView(props: SettingsViewProps) {
               justifyContent: "space-between",
               paddingHorizontal: 18,
               paddingVertical: 11,
-              borderBottomWidth: 1,
-              borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
@@ -1349,29 +1267,6 @@ export function SettingsView(props: SettingsViewProps) {
                 {settings().mouseTakeoverGuard ? "开启" : "关闭"}
               </Text>
             </Button>
-          </View>
-
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingHorizontal: 18,
-              paddingVertical: 11,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={layersIcon} size={12} color={theme().textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                上下文与步数
-              </Text>
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 8 }}>
-              <StatusDot color={theme().emerald} size={5} />
-              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textPrimary }}>
-                无限步数 · 自动滚动压缩
-              </Text>
-            </View>
           </View>
         </View>
       </Scroll>
