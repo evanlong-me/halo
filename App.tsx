@@ -16,7 +16,7 @@ import { Native, type PermissionItem } from "./src/native";
 import { MainView } from "./src/ui/MainView";
 import { PermissionsView } from "./src/ui/PermissionsView";
 import { SettingsView } from "./src/ui/SettingsView";
-import { TEXT_BASE, THEME } from "./src/ui/theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
 
 type ActiveTab = "main" | "permissions" | "settings";
 
@@ -175,9 +175,10 @@ function HaloApp() {
             borderRadius: THEME.radiusWindow,
             borderCurve: "continuous",
             overflow: "hidden",
-            backgroundColor: THEME.bgWindow,
+            backgroundColor: theme().bgWindow,
             borderWidth: 0.5,
-            borderColor: THEME.borderWindow,
+            borderColor: theme().borderWindow,
+            ...TRANSITION_APPEARANCE,
           }}
         >
           <If when={activeTab() === "main"}>
@@ -236,8 +237,8 @@ function HaloApp() {
                     borderRadius: a().kind === "ring" ? a().width / 2 : 10,
                     borderCurve: "continuous",
                     borderWidth: 1.5,
-                    borderColor: "#FFFFFF",
-                    backgroundColor: "rgba(255, 255, 255, 0.08)",
+                    borderColor: theme().overlayBorder,
+                    backgroundColor: theme().overlayFill,
                   }}
                 >
                   <View
@@ -249,7 +250,9 @@ function HaloApp() {
                       paddingVertical: 3,
                       borderRadius: 7,
                       borderCurve: "continuous",
-                      backgroundColor: "rgba(15, 15, 18, 0.90)",
+                      borderWidth: 0.5,
+                      borderColor: theme().overlayBadgeBorder,
+                      backgroundColor: theme().overlayBadgeBg,
                     }}
                   >
                     <Text
@@ -257,7 +260,7 @@ function HaloApp() {
                         ...TEXT_BASE,
                         fontSize: 11,
                         fontWeight: "500",
-                        color: THEME.textPrimary,
+                        color: theme().textPrimary,
                       }}
                     >
                       {a().label}

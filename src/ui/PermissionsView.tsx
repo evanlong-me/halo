@@ -6,7 +6,7 @@ import refreshIcon from "../../assets/icons/refresh.svg";
 import terminalIcon from "../../assets/icons/terminal.svg";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../native";
 import { HairlineProgress, SectionTitle, StatusDot, SvgIcon } from "./primitives";
-import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 export interface PermissionsViewProps {
   permissions: () => PermissionItem[];
@@ -19,12 +19,12 @@ function statusMeta(status: PermissionItem["status"]): {
   text: string;
 } {
   if (status === "granted") {
-    return { dot: THEME.emerald, text: THEME.emerald };
+    return { dot: theme().emerald, text: theme().emerald };
   }
   if (status === "denied") {
-    return { dot: THEME.amber, text: THEME.amber };
+    return { dot: theme().amber, text: theme().amber };
   }
-  return { dot: THEME.textMuted, text: THEME.textSecondary };
+  return { dot: theme().textMuted, text: theme().textSecondary };
 }
 
 export function PermissionsView(props: PermissionsViewProps) {
@@ -159,7 +159,7 @@ export function PermissionsView(props: PermissionsViewProps) {
           paddingHorizontal: 10,
           paddingVertical: 9,
           borderBottomWidth: 1,
-          borderColor: THEME.divider,
+          borderColor: theme().divider,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -176,18 +176,18 @@ export function PermissionsView(props: PermissionsViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={chevronLeftIcon} size={13} color={THEME.textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>返回</Text>
+            <SvgIcon src={chevronLeftIcon} size={13} color={theme().textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>返回</Text>
           </Button>
-          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textFaint }}>/</Text>
+          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textFaint }}>/</Text>
           <Text
             style={{
               ...TEXT_BASE,
               fontSize: 12.5,
               fontWeight: "600",
-              color: THEME.textPrimary,
+              color: theme().textPrimary,
             }}
           >
             macOS 权限中心
@@ -199,7 +199,7 @@ export function PermissionsView(props: PermissionsViewProps) {
             fontSize: 11,
             fontVariant: ["tabular-nums"],
             paddingRight: 6,
-            color: allCoreReady() ? THEME.emerald : THEME.amber,
+            color: allCoreReady() ? theme().emerald : theme().amber,
           }}
         >
           {`${coreGranted()}/${coreTotal()}`}
@@ -215,7 +215,7 @@ export function PermissionsView(props: PermissionsViewProps) {
             paddingVertical: 11,
             gap: 8,
             borderBottomWidth: 1,
-            borderColor: THEME.divider,
+            borderColor: theme().divider,
           }}
         >
           <View
@@ -231,17 +231,17 @@ export function PermissionsView(props: PermissionsViewProps) {
                 fontSize: 12,
                 fontWeight: "500",
                 fontVariant: ["tabular-nums"],
-                color: THEME.textPrimary,
+                color: theme().textPrimary,
               }}
             >
               {`核心权限 ${coreGranted()}/${coreTotal()}`}
             </Text>
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>自动同步</Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>自动同步</Text>
           </View>
           <HairlineProgress
             total={coreTotal()}
             filled={coreGranted()}
-            color={allCoreReady() ? THEME.emerald : THEME.textPrimary}
+            color={allCoreReady() ? theme().emerald : theme().textPrimary}
           />
         </View>
 
@@ -252,7 +252,7 @@ export function PermissionsView(props: PermissionsViewProps) {
               paddingVertical: 10,
               gap: 4,
               borderBottomWidth: 1,
-              borderColor: THEME.divider,
+              borderColor: theme().divider,
             }}
           >
             <View
@@ -263,8 +263,8 @@ export function PermissionsView(props: PermissionsViewProps) {
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <SvgIcon src={terminalIcon} size={11.5} color={THEME.textMuted} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>
+                <SvgIcon src={terminalIcon} size={11.5} color={theme().textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
                   授权进程
                 </Text>
               </View>
@@ -281,10 +281,10 @@ export function PermissionsView(props: PermissionsViewProps) {
                   backgroundColor: "transparent",
                   ...TRANSITION_FAST,
                 }}
-                hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                hoverStyle={{ backgroundColor: theme().bgRowHover }}
               >
-                <SvgIcon src={copyIcon} size={11} color={THEME.textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textSecondary }}>
+                <SvgIcon src={copyIcon} size={11} color={theme().textSecondary} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
                   复制路径
                 </Text>
               </Button>
@@ -293,7 +293,7 @@ export function PermissionsView(props: PermissionsViewProps) {
               style={{
                 ...TEXT_BASE,
                 fontSize: 10.5,
-                color: THEME.textSecondary,
+                color: theme().textSecondary,
               }}
             >
               {identity()?.bundlePath ?? identity()?.executable ?? ""}
@@ -303,7 +303,7 @@ export function PermissionsView(props: PermissionsViewProps) {
 
         {/* Core permissions — full-bleed hairline list */}
         <SectionTitle text="核心权限" />
-        <View style={{ borderTopWidth: 1, borderColor: THEME.dividerSoft }}>
+        <View style={{ borderTopWidth: 1, borderColor: theme().dividerSoft }}>
           <Each of={coreItems()} key={(item) => item.id}>
             {(item) => {
               const meta = () => statusMeta(item().status);
@@ -317,7 +317,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                     paddingHorizontal: 16,
                     paddingVertical: 10,
                     borderBottomWidth: 1,
-                    borderColor: THEME.dividerSoft,
+                    borderColor: theme().dividerSoft,
                     gap: 12,
                   }}
                 >
@@ -329,7 +329,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                           ...TEXT_BASE,
                           fontSize: 12,
                           fontWeight: "500",
-                          color: THEME.textPrimary,
+                          color: theme().textPrimary,
                         }}
                       >
                         {item().name}
@@ -339,7 +339,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                       style={{
                         ...TEXT_BASE,
                         fontSize: 10.5,
-                        color: THEME.textMuted,
+                        color: theme().textMuted,
                         paddingLeft: 13,
                       }}
                     >
@@ -354,17 +354,17 @@ export function PermissionsView(props: PermissionsViewProps) {
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
-                      backgroundColor: granted() ? "transparent" : THEME.bgPillSubtle,
+                      backgroundColor: granted() ? "transparent" : theme().bgPillSubtle,
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
                   >
                     <Text
                       style={{
                         ...TEXT_BASE,
                         fontSize: 11,
                         fontWeight: "500",
-                        color: granted() ? THEME.emerald : THEME.textPrimary,
+                        color: granted() ? theme().emerald : theme().textPrimary,
                       }}
                     >
                       {granted() ? "已就绪" : item().canPrompt ? "授权" : "去开启"}
@@ -378,7 +378,7 @@ export function PermissionsView(props: PermissionsViewProps) {
 
         {/* Extended permissions — full-bleed hairline list */}
         <SectionTitle text="扩展权限" />
-        <View style={{ borderTopWidth: 1, borderColor: THEME.dividerSoft }}>
+        <View style={{ borderTopWidth: 1, borderColor: theme().dividerSoft }}>
           <Each of={extItems()} key={(item) => item.id}>
             {(item) => {
               const meta = () => statusMeta(item().status);
@@ -392,14 +392,14 @@ export function PermissionsView(props: PermissionsViewProps) {
                     paddingHorizontal: 16,
                     paddingVertical: 9,
                     borderBottomWidth: 1,
-                    borderColor: THEME.dividerSoft,
+                    borderColor: theme().dividerSoft,
                     gap: 12,
                   }}
                 >
                   <View style={{ flex: 1, gap: 2 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                       <StatusDot color={meta().dot} size={4.5} />
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textPrimary }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
                         {item().name}
                       </Text>
                     </View>
@@ -407,7 +407,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                       style={{
                         ...TEXT_BASE,
                         fontSize: 10.5,
-                        color: THEME.textMuted,
+                        color: theme().textMuted,
                         paddingLeft: 12.5,
                       }}
                     >
@@ -425,13 +425,13 @@ export function PermissionsView(props: PermissionsViewProps) {
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
                   >
                     <Text
                       style={{
                         ...TEXT_BASE,
                         fontSize: 11,
-                        color: granted() ? THEME.emerald : THEME.textSecondary,
+                        color: granted() ? theme().emerald : theme().textSecondary,
                       }}
                     >
                       {granted() ? "已就绪" : "设置"}
@@ -452,9 +452,9 @@ export function PermissionsView(props: PermissionsViewProps) {
           justifyContent: "space-between",
           paddingHorizontal: 10,
           paddingVertical: 8,
-          backgroundColor: THEME.bgFooter,
+          backgroundColor: theme().bgFooter,
           borderTopWidth: 1,
-          borderColor: THEME.divider,
+          borderColor: theme().divider,
           gap: 10,
         }}
       >
@@ -473,10 +473,10 @@ export function PermissionsView(props: PermissionsViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={refreshIcon} size={11.5} color={THEME.textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>刷新</Text>
+            <SvgIcon src={refreshIcon} size={11.5} color={theme().textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>刷新</Text>
           </Button>
           <If when={feedback() !== null}>
             <Text
@@ -485,7 +485,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                 flex: 1,
                 fontSize: 10.5,
                 numberOfLines: 1,
-                color: feedback()?.ok ? THEME.textSecondary : THEME.rose,
+                color: feedback()?.ok ? theme().textSecondary : theme().rose,
               }}
             >
               {feedback()?.text ?? ""}
@@ -501,18 +501,18 @@ export function PermissionsView(props: PermissionsViewProps) {
             paddingVertical: 5,
             borderRadius: THEME.radiusRow,
             borderCurve: "continuous",
-            backgroundColor: autoGuide() ? THEME.bgPillActive : THEME.ctaBg,
+            backgroundColor: autoGuide() ? theme().bgPillActive : theme().ctaBg,
             opacity: busy() ? 0.6 : 1,
             ...TRANSITION_FAST,
           }}
-          hoverStyle={{ backgroundColor: autoGuide() ? THEME.bgRowHover : THEME.ctaBgHover }}
+          hoverStyle={{ backgroundColor: autoGuide() ? theme().bgRowHover : theme().ctaBgHover }}
         >
           <Text
             style={{
               ...TEXT_BASE,
               fontSize: 11.5,
               fontWeight: "600",
-              color: autoGuide() ? THEME.textPrimary : THEME.ctaText,
+              color: autoGuide() ? theme().textPrimary : theme().ctaText,
             }}
           >
             {busy()

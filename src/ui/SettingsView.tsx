@@ -36,7 +36,7 @@ import {
   type ProviderPreset,
 } from "../llm/providers";
 import { HairlineProgress, SectionTitle, StatusDot, SvgIcon } from "./primitives";
-import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 export interface SettingsViewProps {
   focusSection?: () => "model" | "voice";
@@ -85,25 +85,25 @@ export function SettingsView(props: SettingsViewProps) {
           paddingVertical: 5,
           borderRadius: THEME.radiusControl,
           borderCurve: "continuous",
-          backgroundColor: isSelected() ? THEME.bgPillActive : "transparent",
+          backgroundColor: isSelected() ? theme().bgPillActive : "transparent",
           flexDirection: "row",
           alignItems: "center",
           gap: 5,
           ...TRANSITION_FAST,
         }}
         hoverStyle={{
-          backgroundColor: isSelected() ? THEME.bgPillActive : THEME.bgRowHover,
+          backgroundColor: isSelected() ? theme().bgPillActive : theme().bgRowHover,
         }}
       >
         <If when={hasKey()}>
-          <StatusDot color={THEME.emerald} size={4.5} />
+          <StatusDot color={theme().emerald} size={4.5} />
         </If>
         <Text
           style={{
             ...TEXT_BASE,
             fontSize: 11.5,
             fontWeight: isSelected() ? "500" : "400",
-            color: isSelected() ? THEME.textPrimary : THEME.textSecondary,
+            color: isSelected() ? theme().textPrimary : theme().textSecondary,
           }}
         >
           {p().shortName}
@@ -124,7 +124,7 @@ export function SettingsView(props: SettingsViewProps) {
           paddingHorizontal: 10,
           paddingVertical: 9,
           borderBottomWidth: 1,
-          borderColor: THEME.divider,
+          borderColor: theme().divider,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -141,24 +141,24 @@ export function SettingsView(props: SettingsViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={chevronLeftIcon} size={13} color={THEME.textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>返回</Text>
+            <SvgIcon src={chevronLeftIcon} size={13} color={theme().textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>返回</Text>
           </Button>
-          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textFaint }}>/</Text>
+          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textFaint }}>/</Text>
           <Text
             style={{
               ...TEXT_BASE,
               fontSize: 12.5,
               fontWeight: "600",
-              color: THEME.textPrimary,
+              color: theme().textPrimary,
             }}
           >
             模型与 BYOK 设置
           </Text>
         </View>
-        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted, paddingRight: 6 }}>
+        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted, paddingRight: 6 }}>
           本地存储
         </Text>
       </View>
@@ -176,7 +176,7 @@ export function SettingsView(props: SettingsViewProps) {
           style={{
             paddingBottom: 11,
             borderBottomWidth: 1,
-            borderColor: THEME.divider,
+            borderColor: theme().divider,
           }}
         >
           <SectionTitle text="海外主流厂家" />
@@ -195,7 +195,7 @@ export function SettingsView(props: SettingsViewProps) {
         </View>
 
         {/* Active provider inline key-value rows */}
-        <View style={{ borderBottomWidth: 1, borderColor: THEME.divider }}>
+        <View style={{ borderBottomWidth: 1, borderColor: theme().divider }}>
           <View
             style={{
               flexDirection: "row",
@@ -204,7 +204,7 @@ export function SettingsView(props: SettingsViewProps) {
               paddingHorizontal: 16,
               paddingVertical: 10,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <Text
@@ -212,12 +212,12 @@ export function SettingsView(props: SettingsViewProps) {
                 ...TEXT_BASE,
                 fontSize: 13,
                 fontWeight: "600",
-                color: THEME.textPrimary,
+                color: theme().textPrimary,
               }}
             >
               {active().preset.name}
             </Text>
-            <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
               {active().preset.protocol}
             </Text>
           </View>
@@ -231,12 +231,12 @@ export function SettingsView(props: SettingsViewProps) {
               paddingVertical: 10,
               gap: 10,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={keyIcon} size={12} color={THEME.textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>API Key</Text>
+              <SvgIcon src={keyIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>API Key</Text>
             </View>
             <Input
               masked
@@ -247,9 +247,9 @@ export function SettingsView(props: SettingsViewProps) {
                 ...TEXT_BASE,
                 flex: 1,
                 fontSize: 12,
-                color: THEME.textPrimary,
-                placeholderColor: THEME.textFaint,
-                caretColor: THEME.textPrimary,
+                color: theme().textPrimary,
+                placeholderColor: theme().textFaint,
+                caretColor: theme().textPrimary,
                 paddingVertical: 2,
                 backgroundColor: "transparent",
               }}
@@ -263,13 +263,13 @@ export function SettingsView(props: SettingsViewProps) {
               paddingVertical: 10,
               gap: 8,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
-                <SvgIcon src={sparkIcon} size={12} color={THEME.textMuted} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>模型</Text>
+                <SvgIcon src={sparkIcon} size={12} color={theme().textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>模型</Text>
               </View>
               <Input
                 value={active().creds.model}
@@ -279,9 +279,9 @@ export function SettingsView(props: SettingsViewProps) {
                   ...TEXT_BASE,
                   flex: 1,
                   fontSize: 12,
-                  color: THEME.textPrimary,
-                  placeholderColor: THEME.textFaint,
-                  caretColor: THEME.textPrimary,
+                  color: theme().textPrimary,
+                  placeholderColor: theme().textFaint,
+                  caretColor: theme().textPrimary,
                   paddingVertical: 2,
                   backgroundColor: "transparent",
                 }}
@@ -306,18 +306,18 @@ export function SettingsView(props: SettingsViewProps) {
                           paddingVertical: 3,
                           borderRadius: THEME.radiusControl,
                           borderCurve: "continuous",
-                          backgroundColor: selected() ? THEME.bgPillActive : "transparent",
+                          backgroundColor: selected() ? theme().bgPillActive : "transparent",
                           ...TRANSITION_FAST,
                         }}
                         hoverStyle={{
-                          backgroundColor: selected() ? THEME.bgPillActive : THEME.bgRowHover,
+                          backgroundColor: selected() ? theme().bgPillActive : theme().bgRowHover,
                         }}
                       >
                         <Text
                           style={{
                             ...TEXT_BASE,
                             fontSize: 11,
-                            color: selected() ? THEME.textPrimary : THEME.textMuted,
+                            color: selected() ? theme().textPrimary : theme().textMuted,
                           }}
                         >
                           {m()}
@@ -338,13 +338,13 @@ export function SettingsView(props: SettingsViewProps) {
                 paddingVertical: 10,
                 gap: 8,
                 borderBottomWidth: 1,
-                borderColor: THEME.dividerSoft,
+                borderColor: theme().dividerSoft,
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                 <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <SvgIcon src={activityIcon} size={12} color={THEME.emerald} />
-                  <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>
+                  <SvgIcon src={activityIcon} size={12} color={theme().emerald} />
+                  <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
                     实时模型
                   </Text>
                 </View>
@@ -356,9 +356,9 @@ export function SettingsView(props: SettingsViewProps) {
                     ...TEXT_BASE,
                     flex: 1,
                     fontSize: 12,
-                    color: THEME.textPrimary,
-                    placeholderColor: THEME.textFaint,
-                    caretColor: THEME.textPrimary,
+                    color: theme().textPrimary,
+                    placeholderColor: theme().textFaint,
+                    caretColor: theme().textPrimary,
                     paddingVertical: 2,
                     backgroundColor: "transparent",
                   }}
@@ -378,18 +378,18 @@ export function SettingsView(props: SettingsViewProps) {
                             paddingVertical: 3,
                             borderRadius: THEME.radiusControl,
                             borderCurve: "continuous",
-                            backgroundColor: selected() ? THEME.bgPillActive : "transparent",
+                            backgroundColor: selected() ? theme().bgPillActive : "transparent",
                             ...TRANSITION_FAST,
                           }}
                           hoverStyle={{
-                            backgroundColor: selected() ? THEME.bgPillActive : THEME.bgRowHover,
+                            backgroundColor: selected() ? theme().bgPillActive : theme().bgRowHover,
                           }}
                         >
                           <Text
                             style={{
                               ...TEXT_BASE,
                               fontSize: 11,
-                              color: selected() ? THEME.textPrimary : THEME.textMuted,
+                              color: selected() ? theme().textPrimary : theme().textMuted,
                             }}
                           >
                             {m()}
@@ -412,12 +412,12 @@ export function SettingsView(props: SettingsViewProps) {
               paddingVertical: 10,
               gap: 10,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={linkIcon} size={12} color={THEME.textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textMuted }}>Base URL</Text>
+              <SvgIcon src={linkIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>Base URL</Text>
             </View>
             <Input
               value={active().creds.baseUrl}
@@ -427,9 +427,9 @@ export function SettingsView(props: SettingsViewProps) {
                 ...TEXT_BASE,
                 flex: 1,
                 fontSize: 11.5,
-                color: THEME.textSecondary,
-                placeholderColor: THEME.textFaint,
-                caretColor: THEME.textPrimary,
+                color: theme().textSecondary,
+                placeholderColor: theme().textFaint,
+                caretColor: theme().textPrimary,
                 paddingVertical: 2,
                 backgroundColor: "transparent",
               }}
@@ -447,8 +447,8 @@ export function SettingsView(props: SettingsViewProps) {
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={eyeIcon} size={12} color={THEME.textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+              <SvgIcon src={eyeIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                 视觉识图
               </Text>
             </View>
@@ -467,17 +467,17 @@ export function SettingsView(props: SettingsViewProps) {
                 backgroundColor: "transparent",
                 ...TRANSITION_FAST,
               }}
-              hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+              hoverStyle={{ backgroundColor: theme().bgRowHover }}
             >
               <StatusDot
-                color={active().creds.visionEnabled ? THEME.emerald : THEME.textMuted}
+                color={active().creds.visionEnabled ? theme().emerald : theme().textMuted}
                 size={5}
               />
               <Text
                 style={{
                   ...TEXT_BASE,
                   fontSize: 11.5,
-                  color: active().creds.visionEnabled ? THEME.textPrimary : THEME.textMuted,
+                  color: active().creds.visionEnabled ? theme().textPrimary : theme().textMuted,
                 }}
               >
                 {active().creds.visionEnabled ? "已开启" : "仅文本"}
@@ -488,7 +488,7 @@ export function SettingsView(props: SettingsViewProps) {
         </View>
 
         {/* Local bilingual voice models (on-demand download, never auto-downloaded) */}
-        <View style={{ borderBottomWidth: 1, borderColor: THEME.divider }}>
+        <View style={{ borderBottomWidth: 1, borderColor: theme().divider }}>
           <SectionTitle text="本地语音模型（中英混合）" right="默认不自动下载" />
 
           {/* Qwen3-ASR 0.6B (STT) */}
@@ -499,7 +499,7 @@ export function SettingsView(props: SettingsViewProps) {
               gap: 6,
               borderTopWidth: 1,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <View
@@ -512,13 +512,13 @@ export function SettingsView(props: SettingsViewProps) {
             >
               <View style={{ flex: 1, gap: 2 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <SvgIcon src={micIcon} size={12} color={THEME.textMuted} />
+                  <SvgIcon src={micIcon} size={12} color={theme().textMuted} />
                   <Text
                     style={{
                       ...TEXT_BASE,
                       fontSize: 12,
                       fontWeight: "500",
-                      color: THEME.textPrimary,
+                      color: theme().textPrimary,
                     }}
                   >
                     Qwen3-ASR 0.6B
@@ -526,18 +526,18 @@ export function SettingsView(props: SettingsViewProps) {
                   <StatusDot
                     color={
                       voiceStatus().asr.status === "ready"
-                        ? THEME.emerald
+                        ? theme().emerald
                         : voiceStatus().asr.status === "downloading"
-                          ? THEME.textPrimary
+                          ? theme().textPrimary
                           : voiceStatus().asr.status === "error"
-                            ? THEME.rose
-                            : THEME.textMuted
+                            ? theme().rose
+                            : theme().textMuted
                     }
                     size={4.5}
                     pulse={voiceStatus().asr.status === "downloading"}
                   />
                 </View>
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
                   {voiceStatus().asr.status === "downloading"
                     ? voiceStatus().asr.currentFile.startsWith("正在")
                       ? voiceStatus().asr.currentFile
@@ -573,18 +573,18 @@ export function SettingsView(props: SettingsViewProps) {
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
-                      backgroundColor: THEME.bgPillSubtle,
+                      backgroundColor: theme().bgPillSubtle,
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                    hoverStyle={{ backgroundColor: theme().bgPillActive }}
                   >
-                    <SvgIcon src={downloadIcon} size={11} color={THEME.textPrimary} />
+                    <SvgIcon src={downloadIcon} size={11} color={theme().textPrimary} />
                     <Text
                       style={{
                         ...TEXT_BASE,
                         fontSize: 11,
                         fontWeight: "500",
-                        color: THEME.textPrimary,
+                        color: theme().textPrimary,
                       }}
                     >
                       下载
@@ -599,11 +599,11 @@ export function SettingsView(props: SettingsViewProps) {
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
-                      backgroundColor: THEME.roseBg,
+                      backgroundColor: theme().roseBg,
                       ...TRANSITION_FAST,
                     }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.rose }}>取消</Text>
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().rose }}>取消</Text>
                   </Button>
                 </If>
                 <If when={voiceStatus().asr.status === "ready"}>
@@ -620,10 +620,10 @@ export function SettingsView(props: SettingsViewProps) {
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.roseBg }}
+                    hoverStyle={{ backgroundColor: theme().roseBg }}
                   >
-                    <SvgIcon src={trashIcon} size={11} color={THEME.textMuted} />
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textMuted }}>删除</Text>
+                    <SvgIcon src={trashIcon} size={11} color={theme().textMuted} />
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>删除</Text>
                   </Button>
                 </If>
               </View>
@@ -633,7 +633,7 @@ export function SettingsView(props: SettingsViewProps) {
               <HairlineProgress
                 total={100}
                 filled={Math.max(2, Math.round(voiceStatus().asr.progress * 100))}
-                color={THEME.textPrimary}
+                color={theme().textPrimary}
               />
             </If>
           </View>
@@ -645,7 +645,7 @@ export function SettingsView(props: SettingsViewProps) {
               paddingVertical: 10,
               gap: 6,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <View
@@ -658,13 +658,13 @@ export function SettingsView(props: SettingsViewProps) {
             >
               <View style={{ flex: 1, gap: 2 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
+                  <SvgIcon src={volumeIcon} size={12} color={theme().textMuted} />
                   <Text
                     style={{
                       ...TEXT_BASE,
                       fontSize: 12,
                       fontWeight: "500",
-                      color: THEME.textPrimary,
+                      color: theme().textPrimary,
                     }}
                   >
                     Qwen3-TTS 1.7B CustomVoice 8-bit
@@ -672,18 +672,18 @@ export function SettingsView(props: SettingsViewProps) {
                   <StatusDot
                     color={
                       voiceStatus().tts.status === "ready"
-                        ? THEME.emerald
+                        ? theme().emerald
                         : voiceStatus().tts.status === "downloading"
-                          ? THEME.textPrimary
+                          ? theme().textPrimary
                           : voiceStatus().tts.status === "error"
-                            ? THEME.rose
-                            : THEME.textMuted
+                            ? theme().rose
+                            : theme().textMuted
                     }
                     size={4.5}
                     pulse={voiceStatus().tts.status === "downloading"}
                   />
                 </View>
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
                   {voiceStatus().tts.status === "downloading"
                     ? voiceStatus().tts.currentFile.startsWith("正在")
                       ? voiceStatus().tts.currentFile
@@ -719,18 +719,18 @@ export function SettingsView(props: SettingsViewProps) {
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
-                      backgroundColor: THEME.bgPillSubtle,
+                      backgroundColor: theme().bgPillSubtle,
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                    hoverStyle={{ backgroundColor: theme().bgPillActive }}
                   >
-                    <SvgIcon src={downloadIcon} size={11} color={THEME.textPrimary} />
+                    <SvgIcon src={downloadIcon} size={11} color={theme().textPrimary} />
                     <Text
                       style={{
                         ...TEXT_BASE,
                         fontSize: 11,
                         fontWeight: "500",
-                        color: THEME.textPrimary,
+                        color: theme().textPrimary,
                       }}
                     >
                       下载
@@ -745,11 +745,11 @@ export function SettingsView(props: SettingsViewProps) {
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
-                      backgroundColor: THEME.roseBg,
+                      backgroundColor: theme().roseBg,
                       ...TRANSITION_FAST,
                     }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.rose }}>取消</Text>
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().rose }}>取消</Text>
                   </Button>
                 </If>
                 <If when={voiceStatus().tts.status === "ready"}>
@@ -768,18 +768,18 @@ export function SettingsView(props: SettingsViewProps) {
                       align="end"
                       offset={6}
                       popupStyle={{
-                        backgroundColor: "rgba(22, 22, 26, 0.96)",
+                        backgroundColor: theme().bgPopup,
                         borderRadius: THEME.radiusRow,
                         borderCurve: "continuous",
                         borderWidth: 0.5,
-                        borderColor: THEME.borderWindow,
+                        borderColor: theme().borderWindow,
                         padding: 4,
                         minWidth: 168,
                       }}
                       itemStyle={{
                         ...TEXT_BASE,
                         fontSize: 11.5,
-                        color: THEME.textPrimary,
+                        color: theme().textPrimary,
                         paddingHorizontal: 8,
                         paddingVertical: 6,
                         borderRadius: THEME.radiusControl,
@@ -795,20 +795,20 @@ export function SettingsView(props: SettingsViewProps) {
                             paddingVertical: 4,
                             borderRadius: THEME.radiusControl,
                             borderCurve: "continuous",
-                            backgroundColor: THEME.bgPillSubtle,
+                            backgroundColor: theme().bgPillSubtle,
                           }}
                         >
                           <Text
                             style={{
                               ...TEXT_BASE,
                               fontSize: 11,
-                              color: THEME.textPrimary,
+                              color: theme().textPrimary,
                             }}
                           >
                             {voiceStatus().voices.find((v) => v.id === settings().ttsVoice)
                               ?.label ?? settings().ttsVoice}
                           </Text>
-                          <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: THEME.textMuted }}>
+                          <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>
                             ▾
                           </Text>
                         </View>
@@ -827,12 +827,12 @@ export function SettingsView(props: SettingsViewProps) {
                       paddingVertical: 4,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
-                      backgroundColor: THEME.bgPillSubtle,
+                      backgroundColor: theme().bgPillSubtle,
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                    hoverStyle={{ backgroundColor: theme().bgPillActive }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: THEME.textPrimary }}>
+                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textPrimary }}>
                       试听
                     </Text>
                   </Button>
@@ -849,9 +849,9 @@ export function SettingsView(props: SettingsViewProps) {
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.roseBg }}
+                    hoverStyle={{ backgroundColor: theme().roseBg }}
                   >
-                    <SvgIcon src={trashIcon} size={11} color={THEME.textMuted} />
+                    <SvgIcon src={trashIcon} size={11} color={theme().textMuted} />
                   </Button>
                 </If>
               </View>
@@ -861,7 +861,7 @@ export function SettingsView(props: SettingsViewProps) {
               <HairlineProgress
                 total={100}
                 filled={Math.max(2, Math.round(voiceStatus().tts.progress * 100))}
-                color={THEME.textPrimary}
+                color={theme().textPrimary}
               />
             </If>
           </View>
@@ -877,8 +877,8 @@ export function SettingsView(props: SettingsViewProps) {
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+              <SvgIcon src={volumeIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                 自动语音回复
               </Text>
             </View>
@@ -902,11 +902,11 @@ export function SettingsView(props: SettingsViewProps) {
                 opacity: isTtsReady() ? 1 : 0.6,
                 ...TRANSITION_FAST,
               }}
-              hoverStyle={{ backgroundColor: isTtsReady() ? THEME.bgRowHover : "transparent" }}
+              hoverStyle={{ backgroundColor: isTtsReady() ? theme().bgRowHover : "transparent" }}
             >
               <StatusDot
                 color={
-                  isTtsReady() && settings().voiceAutoSpeak ? THEME.emerald : THEME.textMuted
+                  isTtsReady() && settings().voiceAutoSpeak ? theme().emerald : theme().textMuted
                 }
                 size={5}
               />
@@ -916,8 +916,8 @@ export function SettingsView(props: SettingsViewProps) {
                   fontSize: 11.5,
                   color:
                     isTtsReady() && settings().voiceAutoSpeak
-                      ? THEME.textPrimary
-                      : THEME.textMuted,
+                      ? theme().textPrimary
+                      : theme().textMuted,
                 }}
               >
                 {!isTtsReady()
@@ -941,12 +941,12 @@ export function SettingsView(props: SettingsViewProps) {
               paddingHorizontal: 16,
               paddingVertical: 9,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={shieldIcon} size={12} color={THEME.textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+              <SvgIcon src={shieldIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                 鼠标接管保护
               </Text>
             </View>
@@ -968,17 +968,17 @@ export function SettingsView(props: SettingsViewProps) {
                 backgroundColor: "transparent",
                 ...TRANSITION_FAST,
               }}
-              hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+              hoverStyle={{ backgroundColor: theme().bgRowHover }}
             >
               <StatusDot
-                color={settings().mouseTakeoverGuard ? THEME.emerald : THEME.textMuted}
+                color={settings().mouseTakeoverGuard ? theme().emerald : theme().textMuted}
                 size={5}
               />
               <Text
                 style={{
                   ...TEXT_BASE,
                   fontSize: 11.5,
-                  color: settings().mouseTakeoverGuard ? THEME.textPrimary : THEME.textMuted,
+                  color: settings().mouseTakeoverGuard ? theme().textPrimary : theme().textMuted,
                 }}
               >
                 {settings().mouseTakeoverGuard ? "开启" : "关闭"}
@@ -996,14 +996,14 @@ export function SettingsView(props: SettingsViewProps) {
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <SvgIcon src={layersIcon} size={12} color={THEME.textMuted} />
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+              <SvgIcon src={layersIcon} size={12} color={theme().textMuted} />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                 上下文与步数
               </Text>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 8 }}>
-              <StatusDot color={THEME.emerald} size={5} />
-              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textPrimary }}>
+              <StatusDot color={theme().emerald} size={5} />
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textPrimary }}>
                 无限步数 · 自动滚动压缩
               </Text>
             </View>
@@ -1019,9 +1019,9 @@ export function SettingsView(props: SettingsViewProps) {
           justifyContent: "space-between",
           paddingHorizontal: 10,
           paddingVertical: 8,
-          backgroundColor: THEME.bgFooter,
+          backgroundColor: theme().bgFooter,
           borderTopWidth: 1,
-          borderColor: THEME.divider,
+          borderColor: theme().divider,
           gap: 12,
         }}
       >
@@ -1034,13 +1034,13 @@ export function SettingsView(props: SettingsViewProps) {
             numberOfLines: 1,
             color: testResult()
               ? testResult()?.ok
-                ? THEME.emerald
-                : THEME.rose
+                ? theme().emerald
+                : theme().rose
               : voiceNotice()
                 ? voiceNotice()?.ok
-                  ? THEME.emerald
-                  : THEME.amber
-                : THEME.textMuted,
+                  ? theme().emerald
+                  : theme().amber
+                : theme().textMuted,
           }}
         >
           {testResult()?.text ?? voiceNotice()?.text ?? "自动保存"}
@@ -1054,13 +1054,13 @@ export function SettingsView(props: SettingsViewProps) {
             paddingVertical: 5,
             borderRadius: THEME.radiusRow,
             borderCurve: "continuous",
-            backgroundColor: THEME.ctaBg,
+            backgroundColor: theme().ctaBg,
             opacity: testing() ? 0.6 : 1,
             ...TRANSITION_FAST,
           }}
-          hoverStyle={{ backgroundColor: THEME.ctaBgHover }}
+          hoverStyle={{ backgroundColor: theme().ctaBgHover }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "600", color: THEME.ctaText }}>
+          <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "600", color: theme().ctaText }}>
             {testing() ? "测试中…" : "测试连接"}
           </Text>
         </Button>

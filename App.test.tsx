@@ -1,3 +1,4 @@
+import { setColorScheme } from "nsh";
 import { expect, open, test } from "nsh/test";
 import {
   buildEffectiveSystemPrompt,
@@ -9,6 +10,7 @@ import {
 import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
 import type { ChatMessage } from "./src/llm/client";
+import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders main Halo HUD exclusively and toggles control/guide mode", async () => {
   const app = await open("./App.tsx");
@@ -180,4 +182,18 @@ test("realtime mode excludes screenshots and replay playbook formats recorded st
   expect(playbook).toContain("电子税务局季度申报");
   expect(playbook).toContain("点击 提交申报");
   expect(playbook).toContain("920, 640");
+});
+
+test("adapts frosted window theme reactively between Light and Dark appearance", () => {
+  setColorScheme("light");
+  expect(theme().bgWindow).toBe(LIGHT_THEME.bgWindow);
+  expect(theme().textPrimary).toBe(LIGHT_THEME.textPrimary);
+  expect(theme().borderWindow).toBe(LIGHT_THEME.borderWindow);
+
+  setColorScheme("dark");
+  expect(theme().bgWindow).toBe(DARK_THEME.bgWindow);
+  expect(theme().textPrimary).toBe(DARK_THEME.textPrimary);
+  expect(theme().borderWindow).toBe(DARK_THEME.borderWindow);
+
+  setColorScheme("system");
 });

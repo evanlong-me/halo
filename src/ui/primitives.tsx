@@ -1,5 +1,5 @@
 import { Image, Text, View, type ImageAsset } from "nsh";
-import { TEXT_BASE, THEME } from "./theme";
+import { TEXT_BASE, theme } from "./theme";
 
 export function SectionTitle(props: { text: string; right?: string }) {
   return (
@@ -18,7 +18,7 @@ export function SectionTitle(props: { text: string; right?: string }) {
           ...TEXT_BASE,
           fontSize: 11,
           fontWeight: "500",
-          color: THEME.textMuted,
+          color: theme().textMuted,
         }}
       >
         {props.text}
@@ -28,7 +28,7 @@ export function SectionTitle(props: { text: string; right?: string }) {
           style={{
             ...TEXT_BASE,
             fontSize: 10.5,
-            color: THEME.textFaint,
+            color: theme().textFaint,
           }}
         >
           {props.right ?? ""}
@@ -61,7 +61,7 @@ export function VerticalDivider(props: { height?: number }) {
       style={{
         width: 1,
         height: props.height ?? 12,
-        backgroundColor: THEME.divider,
+        backgroundColor: theme().divider,
       }}
     />
   );
@@ -75,7 +75,7 @@ export function SvgIcon(props: { src: ImageAsset; size?: number; color?: string 
       style={{
         width: sz,
         height: sz,
-        tintColor: props.color ?? THEME.textSecondary,
+        tintColor: props.color ?? theme().textSecondary,
         objectFit: "contain",
       }}
     />
@@ -95,7 +95,7 @@ export function HairlineProgress(props: { total: number; filled: number; color: 
               height: 2,
               borderRadius: 1,
               backgroundColor:
-                idx() < props.filled ? props.color : "rgba(255, 255, 255, 0.10)",
+                idx() < props.filled ? props.color : theme().progressTrack,
             }}
           />
         )}

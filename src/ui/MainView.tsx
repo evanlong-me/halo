@@ -45,7 +45,7 @@ import { getActiveProvider, setAgentMode, settings, type AgentMode } from "../ll
 import { closeRealtimeSession } from "../llm/realtime";
 import type { PermissionItem } from "../native";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
-import { TEXT_BASE, THEME, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 export interface MainViewProps {
   permissions: () => PermissionItem[];
@@ -182,10 +182,10 @@ export function MainView(props: MainViewProps) {
 
   const statusColor = () => {
     const st = agentStatus();
-    if (st === "running") return THEME.textPrimary;
-    if (st === "paused") return THEME.amber;
-    if (st === "error") return THEME.rose;
-    return THEME.emerald;
+    if (st === "running") return theme().textPrimary;
+    if (st === "paused") return theme().amber;
+    if (st === "error") return theme().rose;
+    return theme().emerald;
   };
 
   return (
@@ -200,7 +200,7 @@ export function MainView(props: MainViewProps) {
           paddingVertical: 12,
           gap: 10,
           borderBottomWidth: 1,
-          borderColor: THEME.divider,
+          borderColor: theme().divider,
         }}
       >
         <If when={currentSession() !== null}>
@@ -220,16 +220,16 @@ export function MainView(props: MainViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={chevronLeftIcon} size={13} color={THEME.textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>列表</Text>
+            <SvgIcon src={chevronLeftIcon} size={13} color={theme().textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>列表</Text>
           </Button>
         </If>
 
         <If when={currentSession() === null}>
           <View style={{ paddingLeft: 2 }}>
-            <SvgIcon src={pointerIcon} size={17} color={THEME.textPrimary} />
+            <SvgIcon src={pointerIcon} size={17} color={theme().textPrimary} />
           </View>
         </If>
 
@@ -255,9 +255,9 @@ export function MainView(props: MainViewProps) {
             flex: 1,
             fontSize: 14,
             fontWeight: "400",
-            color: THEME.textPrimary,
-            placeholderColor: voiceRecording() ? THEME.rose : THEME.textMuted,
-            caretColor: THEME.textPrimary,
+            color: theme().textPrimary,
+            placeholderColor: voiceRecording() ? theme().rose : theme().textMuted,
+            caretColor: theme().textPrimary,
             paddingVertical: 2,
             backgroundColor: "transparent",
           }}
@@ -274,32 +274,32 @@ export function MainView(props: MainViewProps) {
             paddingVertical: 5,
             borderRadius: THEME.radiusControl,
             borderCurve: "continuous",
-            backgroundColor: voiceRecording() ? THEME.roseBg : "transparent",
+            backgroundColor: voiceRecording() ? theme().roseBg : "transparent",
             opacity: voiceTranscribing() || agentStatus() === "running" ? 0.45 : 1,
             ...TRANSITION_FAST,
           }}
           hoverStyle={{
             backgroundColor: voiceRecording()
-              ? "rgba(248, 113, 113, 0.24)"
-              : THEME.bgRowHover,
+              ? theme().roseBgHover
+              : theme().bgRowHover,
           }}
         >
           <If when={voiceRecording()}>
-            <StatusDot color={THEME.rose} size={5} pulse />
+            <StatusDot color={theme().rose} size={5} pulse />
           </If>
           <SvgIcon
             src={micIcon}
             size={13}
             color={
               voiceRecording()
-                ? THEME.rose
+                ? theme().rose
                 : isAsrReady()
-                  ? THEME.textPrimary
-                  : THEME.textMuted
+                  ? theme().textPrimary
+                  : theme().textMuted
             }
           />
           <If when={voiceRecording()}>
-            <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: THEME.rose }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
               完成
             </Text>
           </If>
@@ -323,19 +323,19 @@ export function MainView(props: MainViewProps) {
             borderCurve: "continuous",
             backgroundColor:
               agentStatus() === "running"
-                ? THEME.roseBg
+                ? theme().roseBg
                 : promptText().trim()
-                  ? THEME.ctaBg
-                  : THEME.bgPillSubtle,
+                  ? theme().ctaBg
+                  : theme().bgPillSubtle,
             ...TRANSITION_FAST,
           }}
           hoverStyle={{
             backgroundColor:
               agentStatus() === "running"
-                ? "rgba(248, 113, 113, 0.24)"
+                ? theme().roseBgHover
                 : promptText().trim()
-                  ? THEME.ctaBgHover
-                  : THEME.bgPillActive,
+                  ? theme().ctaBgHover
+                  : theme().bgPillActive,
           }}
         >
           <SvgIcon
@@ -343,10 +343,10 @@ export function MainView(props: MainViewProps) {
             size={11}
             color={
               agentStatus() === "running"
-                ? THEME.rose
+                ? theme().rose
                 : promptText().trim()
-                  ? THEME.ctaText
-                  : THEME.textSecondary
+                  ? theme().ctaText
+                  : theme().textSecondary
             }
           />
           <Text
@@ -356,10 +356,10 @@ export function MainView(props: MainViewProps) {
               fontWeight: "500",
               color:
                 agentStatus() === "running"
-                  ? THEME.rose
+                  ? theme().rose
                   : promptText().trim()
-                    ? THEME.ctaText
-                    : THEME.textSecondary,
+                    ? theme().ctaText
+                    : theme().textSecondary,
             }}
           >
             {agentStatus() === "running" ? "停止" : "发送"}
@@ -377,7 +377,7 @@ export function MainView(props: MainViewProps) {
                 style={{
                   paddingBottom: 8,
                   borderBottomWidth: 1,
-                  borderColor: THEME.dividerSoft,
+                  borderColor: theme().dividerSoft,
                 }}
               >
                 <SectionTitle
@@ -412,7 +412,7 @@ export function MainView(props: MainViewProps) {
                             backgroundColor: "transparent",
                             ...TRANSITION_FAST,
                           }}
-                          hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                          hoverStyle={{ backgroundColor: theme().bgRowHover }}
                         >
                           <View
                             style={{
@@ -422,14 +422,14 @@ export function MainView(props: MainViewProps) {
                               flex: 1,
                             }}
                           >
-                            <SvgIcon src={layersIcon} size={13} color={THEME.textMuted} />
+                            <SvgIcon src={layersIcon} size={13} color={theme().textMuted} />
                             <Text
                               style={{
                                 ...TEXT_BASE,
                                 flex: 1,
                                 fontSize: 12.5,
                                 numberOfLines: 1,
-                                color: THEME.textPrimary,
+                                color: theme().textPrimary,
                               }}
                             >
                               {a().title}
@@ -440,7 +440,7 @@ export function MainView(props: MainViewProps) {
                               ...TEXT_BASE,
                               fontSize: 10.5,
                               fontVariant: ["tabular-nums"],
-                              color: THEME.textMuted,
+                              color: theme().textMuted,
                             }}
                           >
                             {`${a().stepCount} 步 · ${formatRelativeTime(a().updatedAt)}`}
@@ -461,14 +461,14 @@ export function MainView(props: MainViewProps) {
                               backgroundColor: "transparent",
                               ...TRANSITION_FAST,
                             }}
-                            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                            hoverStyle={{ backgroundColor: theme().bgRowHover }}
                           >
-                            <SvgIcon src={refreshIcon} size={11} color={THEME.textSecondary} />
+                            <SvgIcon src={refreshIcon} size={11} color={theme().textSecondary} />
                             <Text
                               style={{
                                 ...TEXT_BASE,
                                 fontSize: 10.5,
-                                color: THEME.textSecondary,
+                                color: theme().textSecondary,
                               }}
                             >
                               复用
@@ -486,9 +486,9 @@ export function MainView(props: MainViewProps) {
                             backgroundColor: "transparent",
                             ...TRANSITION_FAST,
                           }}
-                          hoverStyle={{ backgroundColor: THEME.roseBg }}
+                          hoverStyle={{ backgroundColor: theme().roseBg }}
                         >
-                          <SvgIcon src={trashIcon} size={11.5} color={THEME.textFaint} />
+                          <SvgIcon src={trashIcon} size={11.5} color={theme().textFaint} />
                         </Button>
                       </View>
                     )}
@@ -519,16 +519,16 @@ export function MainView(props: MainViewProps) {
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
-                    hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
                   >
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-                      <SvgIcon src={p().icon} size={13.5} color={THEME.textMuted} />
+                      <SvgIcon src={p().icon} size={13.5} color={theme().textMuted} />
                       <Text
                         style={{
                           ...TEXT_BASE,
                           flex: 1,
                           fontSize: 12.5,
-                          color: THEME.textPrimary,
+                          color: theme().textPrimary,
                         }}
                       >
                         {p().label}
@@ -538,7 +538,7 @@ export function MainView(props: MainViewProps) {
                       style={{
                         ...TEXT_BASE,
                         fontSize: 11,
-                        color: THEME.textMuted,
+                        color: theme().textMuted,
                       }}
                     >
                       {p().hint}
@@ -553,7 +553,7 @@ export function MainView(props: MainViewProps) {
               style={{
                 marginTop: 8,
                 borderTopWidth: 1,
-                borderColor: THEME.dividerSoft,
+                borderColor: theme().dividerSoft,
               }}
             >
               <SectionTitle text="配置" />
@@ -571,11 +571,11 @@ export function MainView(props: MainViewProps) {
                     backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
-                  hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <SvgIcon src={sparkIcon} size={13.5} color={THEME.textMuted} />
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                    <SvgIcon src={sparkIcon} size={13.5} color={theme().textMuted} />
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                       模型
                     </Text>
                   </View>
@@ -583,7 +583,7 @@ export function MainView(props: MainViewProps) {
                     style={{
                       ...TEXT_BASE,
                       fontSize: 11.5,
-                      color: hasKey() ? THEME.textPrimary : THEME.amber,
+                      color: hasKey() ? theme().textPrimary : theme().amber,
                     }}
                   >
                     {hasKey()
@@ -605,15 +605,15 @@ export function MainView(props: MainViewProps) {
                     backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
-                  hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <SvgIcon
                       src={isGuide() ? eyeIcon : isRealtime() ? activityIcon : terminalIcon}
                       size={13.5}
-                      color={isRealtime() ? THEME.emerald : THEME.textMuted}
+                      color={isRealtime() ? theme().emerald : theme().textMuted}
                     />
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                       模式
                     </Text>
                   </View>
@@ -621,7 +621,7 @@ export function MainView(props: MainViewProps) {
                     style={{
                       ...TEXT_BASE,
                       fontSize: 11.5,
-                      color: isRealtime() ? THEME.emerald : THEME.textPrimary,
+                      color: isRealtime() ? theme().emerald : theme().textPrimary,
                     }}
                   >
                     {modeSummaryText()}
@@ -641,15 +641,15 @@ export function MainView(props: MainViewProps) {
                     backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
-                  hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                     <SvgIcon
                       src={micIcon}
                       size={13.5}
-                      color={isAsrReady() || isTtsReady() ? THEME.emerald : THEME.textMuted}
+                      color={isAsrReady() || isTtsReady() ? theme().emerald : theme().textMuted}
                     />
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: THEME.textSecondary }}>
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                       语音
                     </Text>
                   </View>
@@ -659,10 +659,10 @@ export function MainView(props: MainViewProps) {
                       fontSize: 11.5,
                       color:
                         isAsrReady() && isTtsReady()
-                          ? THEME.emerald
+                          ? theme().emerald
                           : isAsrReady() || isTtsReady()
-                            ? THEME.textPrimary
-                            : THEME.textMuted,
+                            ? theme().textPrimary
+                            : theme().textMuted,
                     }}
                   >
                     {voiceSummaryText()}
@@ -683,19 +683,19 @@ export function MainView(props: MainViewProps) {
               paddingHorizontal: 14,
               paddingVertical: 7,
               borderBottomWidth: 1,
-              borderColor: THEME.dividerSoft,
+              borderColor: theme().dividerSoft,
               gap: 8,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
-              <SvgIcon src={layersIcon} size={12} color={THEME.textMuted} />
+              <SvgIcon src={layersIcon} size={12} color={theme().textMuted} />
               <Text
                 style={{
                   ...TEXT_BASE,
                   flex: 1,
                   fontSize: 11.5,
                   numberOfLines: 1,
-                  color: THEME.textSecondary,
+                  color: theme().textSecondary,
                 }}
               >
                 {currentSession()?.title ?? ""}
@@ -713,17 +713,17 @@ export function MainView(props: MainViewProps) {
                   paddingVertical: 3,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
-                  backgroundColor: showPlaybook() ? THEME.bgPillActive : "transparent",
+                  backgroundColor: showPlaybook() ? theme().bgPillActive : "transparent",
                   ...TRANSITION_FAST,
                 }}
-                hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                hoverStyle={{ backgroundColor: theme().bgRowHover }}
               >
                 <Text
                   style={{
                     ...TEXT_BASE,
                     fontSize: 10.5,
                     fontVariant: ["tabular-nums"],
-                    color: showPlaybook() ? THEME.textPrimary : THEME.textMuted,
+                    color: showPlaybook() ? theme().textPrimary : theme().textMuted,
                   }}
                 >
                   {(currentSession()?.compactedCount ?? 0) > 0
@@ -751,18 +751,18 @@ export function MainView(props: MainViewProps) {
                     paddingVertical: 3,
                     borderRadius: THEME.radiusControl,
                     borderCurve: "continuous",
-                    backgroundColor: THEME.bgPillSubtle,
+                    backgroundColor: theme().bgPillSubtle,
                     ...TRANSITION_FAST,
                   }}
-                  hoverStyle={{ backgroundColor: THEME.bgPillActive }}
+                  hoverStyle={{ backgroundColor: theme().bgPillActive }}
                 >
-                  <SvgIcon src={refreshIcon} size={10.5} color={THEME.textPrimary} />
+                  <SvgIcon src={refreshIcon} size={10.5} color={theme().textPrimary} />
                   <Text
                     style={{
                       ...TEXT_BASE,
                       fontSize: 10.5,
                       fontWeight: "500",
-                      color: THEME.textPrimary,
+                      color: theme().textPrimary,
                     }}
                   >
                     复用步骤
@@ -780,11 +780,11 @@ export function MainView(props: MainViewProps) {
                 paddingVertical: 9,
                 gap: 5,
                 borderBottomWidth: 1,
-                borderColor: THEME.divider,
-                backgroundColor: "rgba(255, 255, 255, 0.025)",
+                borderColor: theme().divider,
+                backgroundColor: theme().bgSubtleSurface,
               }}
             >
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: THEME.textMuted }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
                 {(currentSession()?.recordedSteps.length ?? 0) > 0
                   ? "已记录的鼠标操作与预览步骤（可点击「复用步骤」一键重放）："
                   : "当前会话尚未记录鼠标操作或预览步骤"}
@@ -797,7 +797,7 @@ export function MainView(props: MainViewProps) {
                         ...TEXT_BASE,
                         fontSize: 10.5,
                         fontVariant: ["tabular-nums"],
-                        color: THEME.textFaint,
+                        color: theme().textFaint,
                         width: 18,
                       }}
                     >
@@ -809,7 +809,7 @@ export function MainView(props: MainViewProps) {
                         flex: 1,
                         fontSize: 11.5,
                         numberOfLines: 1,
-                        color: THEME.textSecondary,
+                        color: theme().textSecondary,
                       }}
                     >
                       {step().label}
@@ -820,7 +820,7 @@ export function MainView(props: MainViewProps) {
                           ...TEXT_BASE,
                           fontSize: 10,
                           fontVariant: ["tabular-nums"],
-                          color: THEME.textFaint,
+                          color: theme().textFaint,
                         }}
                       >
                         {`${Math.round(step().logicalX ?? 0)},${Math.round(step().logicalY ?? 0)}`}
@@ -856,7 +856,7 @@ export function MainView(props: MainViewProps) {
                         paddingHorizontal: 14,
                         paddingVertical: 5,
                         borderBottomWidth: 1,
-                        borderColor: THEME.dividerSoft,
+                        borderColor: theme().dividerSoft,
                       }}
                     >
                       <Button
@@ -872,20 +872,20 @@ export function MainView(props: MainViewProps) {
                           backgroundColor: "transparent",
                           ...TRANSITION_FAST,
                         }}
-                        hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                        hoverStyle={{ backgroundColor: theme().bgRowHover }}
                       >
                         <Text
                           style={{
                             ...TEXT_BASE,
                             fontSize: 10.5,
-                            color: THEME.textFaint,
+                            color: theme().textFaint,
                             width: 10,
                           }}
                         >
                           {isExpanded() ? "▾" : "▸"}
                         </Text>
                         <StatusDot
-                          color={hasFailure() ? THEME.rose : THEME.emerald}
+                          color={hasFailure() ? theme().rose : theme().emerald}
                           size={4.5}
                         />
                         <Text
@@ -894,7 +894,7 @@ export function MainView(props: MainViewProps) {
                             flex: 1,
                             fontSize: 11,
                             numberOfLines: 1,
-                            color: THEME.textMuted,
+                            color: theme().textMuted,
                           }}
                         >
                           {`执行过程 · ${groupItems().length} 项 · ${groupItems()[groupItems().length - 1]?.title ?? ""}`}
@@ -903,7 +903,7 @@ export function MainView(props: MainViewProps) {
                           style={{
                             ...TEXT_BASE,
                             fontSize: 10,
-                            color: THEME.textFaint,
+                            color: theme().textFaint,
                           }}
                         >
                           {isExpanded() ? "收起" : "展开"}
@@ -919,7 +919,7 @@ export function MainView(props: MainViewProps) {
                             paddingLeft: 12,
                             gap: 5,
                             borderLeftWidth: 1,
-                            borderColor: THEME.divider,
+                            borderColor: theme().divider,
                           }}
                         >
                           <Each of={groupItems()} key={(t) => t.id}>
@@ -933,7 +933,7 @@ export function MainView(props: MainViewProps) {
                                   }}
                                 >
                                   <StatusDot
-                                    color={t().ok === false ? THEME.rose : THEME.emerald}
+                                    color={t().ok === false ? theme().rose : theme().emerald}
                                     size={4.5}
                                   />
                                   <Text
@@ -942,7 +942,7 @@ export function MainView(props: MainViewProps) {
                                       flex: 1,
                                       fontSize: 11,
                                       color:
-                                        t().ok === false ? THEME.rose : THEME.textSecondary,
+                                        t().ok === false ? theme().rose : theme().textSecondary,
                                     }}
                                   >
                                     {t().title}
@@ -955,7 +955,7 @@ export function MainView(props: MainViewProps) {
                                       fontSize: 10.5,
                                       lineHeight: 15,
                                       paddingLeft: 12,
-                                      color: THEME.textMuted,
+                                      color: theme().textMuted,
                                     }}
                                   >
                                     {t().detail ?? ""}
@@ -976,10 +976,10 @@ export function MainView(props: MainViewProps) {
                         paddingHorizontal: 16,
                         paddingVertical: 11,
                         borderBottomWidth: 1,
-                        borderColor: THEME.dividerSoft,
+                        borderColor: theme().dividerSoft,
                         backgroundColor:
                           singleItem()?.kind === "system" && singleItem()?.ok === false
-                            ? "rgba(248, 113, 113, 0.08)"
+                            ? theme().roseSurface
                             : "transparent",
                       }}
                     >
@@ -989,7 +989,7 @@ export function MainView(props: MainViewProps) {
                             style={{
                               ...TEXT_BASE,
                               fontSize: 12,
-                              color: THEME.textMuted,
+                              color: theme().textMuted,
                               paddingTop: 1,
                             }}
                           >
@@ -1002,7 +1002,7 @@ export function MainView(props: MainViewProps) {
                               fontSize: 13,
                               lineHeight: 20,
                               fontWeight: "500",
-                              color: THEME.textPrimary,
+                              color: theme().textPrimary,
                             }}
                           >
                             {singleItem()?.title ?? ""}
@@ -1018,7 +1018,7 @@ export function MainView(props: MainViewProps) {
                               flex: 1,
                               fontSize: 12.5,
                               lineHeight: 20,
-                              color: "#D4D4D8",
+                              color: theme().textBody,
                             }}
                           >
                             {singleItem()?.title ?? ""}
@@ -1036,9 +1036,9 @@ export function MainView(props: MainViewProps) {
                                 backgroundColor: "transparent",
                                 ...TRANSITION_FAST,
                               }}
-                              hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+                              hoverStyle={{ backgroundColor: theme().bgRowHover }}
                             >
-                              <SvgIcon src={volumeIcon} size={12} color={THEME.textMuted} />
+                              <SvgIcon src={volumeIcon} size={12} color={theme().textMuted} />
                             </Button>
                           </If>
                         </View>
@@ -1051,7 +1051,7 @@ export function MainView(props: MainViewProps) {
                               ...TEXT_BASE,
                               fontSize: 12,
                               fontWeight: "500",
-                              color: singleItem()?.ok === false ? THEME.rose : THEME.amber,
+                              color: singleItem()?.ok === false ? theme().rose : theme().amber,
                             }}
                           >
                             {singleItem()?.title ?? ""}
@@ -1062,7 +1062,7 @@ export function MainView(props: MainViewProps) {
                                 ...TEXT_BASE,
                                 fontSize: 11,
                                 lineHeight: 16,
-                                color: THEME.textSecondary,
+                                color: theme().textSecondary,
                               }}
                             >
                               {singleItem()?.detail ?? ""}
@@ -1089,12 +1089,12 @@ export function MainView(props: MainViewProps) {
             paddingHorizontal: 16,
             paddingVertical: 8,
             borderTopWidth: 1,
-            borderColor: THEME.divider,
+            borderColor: theme().divider,
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
             <StatusDot
-              color={agentStatus() === "paused" ? THEME.amber : THEME.textPrimary}
+              color={agentStatus() === "paused" ? theme().amber : theme().textPrimary}
               size={5}
               pulse
             />
@@ -1104,7 +1104,7 @@ export function MainView(props: MainViewProps) {
                 flex: 1,
                 fontSize: 11.5,
                 numberOfLines: 1,
-                color: THEME.textSecondary,
+                color: theme().textSecondary,
               }}
             >
               {agentStatusText()}
@@ -1120,11 +1120,11 @@ export function MainView(props: MainViewProps) {
                   paddingVertical: 4,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
-                  backgroundColor: THEME.ctaBg,
+                  backgroundColor: theme().ctaBg,
                 }}
               >
                 <Text
-                  style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: THEME.ctaText }}
+                  style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: theme().ctaText }}
                 >
                   继续
                 </Text>
@@ -1137,10 +1137,10 @@ export function MainView(props: MainViewProps) {
                 paddingVertical: 4,
                 borderRadius: THEME.radiusControl,
                 borderCurve: "continuous",
-                backgroundColor: THEME.roseBg,
+                backgroundColor: theme().roseBg,
               }}
             >
-              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: THEME.rose }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
                 停止
               </Text>
             </Button>
@@ -1157,9 +1157,9 @@ export function MainView(props: MainViewProps) {
           justifyContent: "space-between",
           paddingHorizontal: 10,
           paddingVertical: 8,
-          backgroundColor: THEME.bgFooter,
+          backgroundColor: theme().bgFooter,
           borderTopWidth: 1,
-          borderColor: THEME.divider,
+          borderColor: theme().divider,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 6 }}>
@@ -1174,7 +1174,7 @@ export function MainView(props: MainViewProps) {
                 ...TEXT_BASE,
                 fontSize: 12,
                 fontWeight: "600",
-                color: THEME.textPrimary,
+                color: theme().textPrimary,
               }}
             >
               Halo
@@ -1196,15 +1196,15 @@ export function MainView(props: MainViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
             <StatusDot
               color={
                 isRealtime()
-                  ? THEME.emerald
+                  ? theme().emerald
                   : isGuide()
-                    ? THEME.dotGuide
-                    : THEME.dotActive
+                    ? theme().dotGuide
+                    : theme().dotActive
               }
               size={5}
               pulse={isRealtime() && realtimeConnected()}
@@ -1214,7 +1214,7 @@ export function MainView(props: MainViewProps) {
                 ...TEXT_BASE,
                 fontSize: 11.5,
                 fontWeight: "500",
-                color: isRealtime() ? THEME.emerald : THEME.textPrimary,
+                color: isRealtime() ? theme().emerald : theme().textPrimary,
               }}
             >
               {modeLabel(mode())}
@@ -1236,19 +1236,19 @@ export function MainView(props: MainViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
             <SvgIcon
               src={shieldIcon}
               size={11.5}
-              color={allCoreOk() ? THEME.emerald : THEME.amber}
+              color={allCoreOk() ? theme().emerald : theme().amber}
             />
             <Text
               style={{
                 ...TEXT_BASE,
                 fontSize: 11.5,
                 fontVariant: ["tabular-nums"],
-                color: allCoreOk() ? THEME.textSecondary : THEME.amber,
+                color: allCoreOk() ? theme().textSecondary : theme().amber,
               }}
             >
               {`权限 ${coreGranted()}/${coreTotal()}`}
@@ -1270,10 +1270,10 @@ export function MainView(props: MainViewProps) {
               backgroundColor: "transparent",
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: THEME.bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={slidersIcon} size={11.5} color={THEME.textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: THEME.textSecondary }}>设置</Text>
+            <SvgIcon src={slidersIcon} size={11.5} color={theme().textSecondary} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>设置</Text>
           </Button>
         </View>
       </View>
