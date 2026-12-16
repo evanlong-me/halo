@@ -106,11 +106,7 @@ export default async function HomePage({
           />
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
-            style={{
-              background:
-                "linear-gradient(180deg, #f7f9fc 0%, rgba(247,249,252,0.52) 22%, rgba(247,249,252,0.18) 64%, rgba(247,249,252,0.88) 96%, #f7f9fc 100%)",
-            }}
+            className="halo-meadow-feather-closing pointer-events-none absolute inset-0"
           />
 
           <div className="relative z-10 mx-auto w-full max-w-[700px] px-4 py-24 text-center sm:px-8 sm:py-32">

@@ -13,7 +13,7 @@ export default function NotFound() {
       </p>
       <Link
         href="/zh"
-        className="mt-6 inline-flex h-10 items-center rounded-xl bg-ink px-5 text-[14px] font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7]"
+        className="mt-6 inline-flex h-10 items-center rounded-xl bg-ink px-5 text-[14px] font-semibold text-canvas transition-opacity duration-150 hover:opacity-90"
       >
         Return home
       </Link>

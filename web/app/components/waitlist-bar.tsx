@@ -58,7 +58,7 @@ export function WaitlistBar({
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="h-2 w-2 rounded-full bg-[#111318]"
+              className="h-2 w-2 rounded-full bg-[#1f7a5c] dark:bg-[#34d399]"
             />
             <p className="text-[16px] font-semibold tracking-[-0.015em] text-ink tabular-nums">
               {dict.waitlist.passTitle(queueLabel)}
@@ -95,10 +95,10 @@ export function WaitlistBar({
                     setWorkflow(e.target.value as WaitlistWorkflow);
                     setSavedNotice(false);
                   }}
-                  className="h-10 rounded-xl bg-[#111318]/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-[#111318]/[0.08]"
+                  className="h-10 rounded-xl bg-ink/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-ink/[0.08]"
                 >
                   {WORKFLOW_OPTIONS.map((key) => (
-                    <option key={key} value={key} className="bg-white text-ink">
+                    <option key={key} value={key} className="bg-surface text-ink">
                       {dict.waitlist.workflows[key]}
                     </option>
                   ))}
@@ -113,13 +113,13 @@ export function WaitlistBar({
                     setProvider(e.target.value as PreferredProvider);
                     setSavedNotice(false);
                   }}
-                  className="h-10 rounded-xl bg-[#111318]/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-[#111318]/[0.08]"
+                  className="h-10 rounded-xl bg-ink/[0.05] px-3 text-[14px] text-ink outline-none transition-colors duration-150 focus:bg-ink/[0.08]"
                 >
-                  <option value="any" className="bg-white text-ink">
+                  <option value="any" className="bg-surface text-ink">
                     {dict.waitlist.providerAny}
                   </option>
                   {HALO_PROVIDERS.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-white text-ink">
+                    <option key={p.id} value={p.id} className="bg-surface text-ink">
                       {p.name}
                     </option>
                   ))}
@@ -142,7 +142,7 @@ export function WaitlistBar({
                   setSavingProfile(false);
                   if (ok) setSavedNotice(true);
                 }}
-                className="rounded-xl bg-[#111318] px-4 py-2 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#242a36] disabled:opacity-60"
+                className="rounded-xl bg-[#111318] px-4 py-2 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#242a36] disabled:opacity-60 dark:bg-[#f1f5fa] dark:text-[#0b111b] dark:hover:bg-white"
               >
                 {dict.waitlist.saveProfile}
               </button>
@@ -158,7 +158,7 @@ export function WaitlistBar({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex flex-row items-center gap-1.5 rounded-full bg-white/92 p-1.5 pl-4 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.95)] backdrop-blur-2xl transition-[background-color,box-shadow] duration-200 focus-within:bg-white focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] sm:pl-5"
+        className="flex flex-row items-center gap-1.5 rounded-full bg-white/92 p-1.5 pl-4 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.95)] backdrop-blur-2xl transition-[background-color,box-shadow] duration-200 focus-within:bg-white focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] dark:bg-[#111926]/88 dark:shadow-[0_22px_54px_-18px_rgba(2,6,14,0.6),0_0_0_0.5px_rgba(168,206,248,0.2)] dark:focus-within:bg-[#141f2f] dark:focus-within:shadow-[0_24px_60px_-18px_rgba(2,6,14,0.7),0_0_0_1px_rgba(124,196,250,0.4)] sm:pl-5"
       >
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}
@@ -175,23 +175,23 @@ export function WaitlistBar({
             if (error) setError(null);
           }}
           placeholder={dict.hero.emailPlaceholder}
-          className="h-11 min-w-0 flex-1 bg-transparent pr-1 text-[15px] text-[#111318] placeholder:text-[#727c8f] outline-none sm:text-[16px]"
+          className="h-11 min-w-0 flex-1 bg-transparent pr-1 text-[15px] text-ink placeholder:text-ink-muted outline-none sm:text-[16px]"
         />
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#111318] px-4.5 text-[14.5px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#111318] px-4.5 text-[14.5px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] disabled:cursor-not-allowed disabled:opacity-65 dark:bg-[#f1f5fa] dark:text-[#0b111b] dark:hover:bg-white sm:px-5 sm:text-[15px]"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (
-            <kbd className="hidden rounded-full bg-white/14 px-1.5 py-0.5 font-mono text-[11.5px] font-medium text-white/80 sm:inline-block">
+            <kbd className="hidden rounded-full bg-white/14 px-1.5 py-0.5 font-mono text-[11.5px] font-medium text-white/80 dark:bg-[#0b111b]/12 dark:text-[#0b111b]/75 sm:inline-block">
               ↵
             </kbd>
           ) : null}
         </button>
       </form>
       {error ? (
-        <p role="alert" className="mt-2.5 text-center text-[14px] text-[#dc2626]">
+        <p role="alert" className="mt-2.5 text-center text-[14px] text-[#dc2626] dark:text-[#f87171]">
           {error}
         </p>
       ) : null}

@@ -121,8 +121,11 @@ export async function generateMetadata({
 }
 
 export const viewport: Viewport = {
-  themeColor: "#f7f9fc",
-  colorScheme: "light",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f7f9fc" },
+    { media: "(prefers-color-scheme: dark)", color: "#0b111b" },
+  ],
+  colorScheme: "light dark",
   width: "device-width",
   initialScale: 1,
 };
@@ -147,7 +150,7 @@ export default async function LocaleLayout({
       lang={locale === "en" ? "en" : "zh-CN"}
       className={`${inter.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="bg-canvas font-sans text-ink antialiased selection:bg-[#111318]/12 selection:text-[#111318]">
+      <body className="bg-canvas font-sans text-ink antialiased selection:bg-[#2563a8]/16 selection:text-ink dark:selection:bg-[#7cc4fa]/25">
         <I18nProvider locale={locale}>
           <WaitlistProvider initialCount={initialCount}>
             <PageScroll>

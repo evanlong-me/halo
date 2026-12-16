@@ -111,10 +111,10 @@ export function ModelsSection() {
           aria-label={dict.modelsSection.heading}
           className="relative border-b border-ink/[0.08] p-3 lg:col-span-6 lg:border-r lg:border-b-0 lg:p-4"
         >
-          {/* GPU-accelerated vertical sliding pill */}
+          {/* GPU-accelerated vertical sliding botanical mist pill */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute right-3 left-3 rounded-xl bg-[#111318]/[0.055] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:right-4 lg:left-4"
+            className="pointer-events-none absolute right-3 left-3 rounded-xl bg-gradient-to-r from-[#2b6cb0]/[0.08] via-[#1f7a5c]/[0.06] to-[#2b6cb0]/[0.04] ring-1 ring-[#2b6cb0]/[0.12] transition-[transform,height,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] dark:from-[#7cc4fa]/[0.14] dark:via-[#34d399]/[0.1] dark:to-[#7cc4fa]/[0.06] dark:ring-[#7cc4fa]/[0.18] lg:right-4 lg:left-4"
             style={{
               transform: `translate3d(0, ${rowHighlight.top}px, 0)`,
               height: `${rowHighlight.height}px`,
@@ -144,7 +144,9 @@ export function ModelsSection() {
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200 ${
-                        isSelected ? "bg-[#111318]" : "bg-[#111318]/20"
+                        isSelected
+                          ? "bg-[#1f7a5c] shadow-[0_0_8px_rgba(31,122,92,0.45)] dark:bg-[#34d399] dark:shadow-[0_0_8px_rgba(52,211,153,0.5)]"
+                          : "bg-ink/20"
                       }`}
                     />
                     <span className="truncate">{provider.name}</span>
@@ -165,7 +167,7 @@ export function ModelsSection() {
         >
           <div>
             {/* Animated Mac -> Direct Connection -> Provider Diagram */}
-            <div className="rounded-2xl bg-[#111318]/[0.035] p-5">
+            <div className="rounded-2xl bg-[#2b6cb0]/[0.045] ring-1 ring-[#2b6cb0]/[0.09] p-5 dark:bg-[#7cc4fa]/[0.06] dark:ring-[#7cc4fa]/[0.12]">
               <div className="flex items-center justify-between gap-3 font-mono text-[12.5px]">
                 <span className="inline-flex items-center gap-2 text-ink">
                   <HaloPointerMark className="h-4 w-4 text-ink" />
@@ -173,12 +175,12 @@ export function ModelsSection() {
                 </span>
 
                 {/* Animated signal stream */}
-                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-[#111318]/12">
-                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-[#111318]/75 to-transparent" />
+                <div className="relative mx-2 h-[1.5px] flex-1 overflow-hidden rounded-full bg-[#2b6cb0]/18 dark:bg-[#7cc4fa]/18">
+                  <span className="halo-signal-pulse absolute inset-y-0 left-0 w-1/3 rounded-full bg-gradient-to-r from-transparent via-[#1f7a5c]/85 to-transparent dark:via-[#34d399]/85" />
                 </div>
 
                 <span className="inline-flex items-center gap-1.5 text-ink">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#111318]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c] dark:bg-[#34d399]" />
                   <span>{selected.shortName}</span>
                 </span>
               </div>

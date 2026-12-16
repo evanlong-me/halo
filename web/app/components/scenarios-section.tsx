@@ -265,7 +265,7 @@ export function ScenariosSection() {
           >
             {/* Left: Natural-language prompt floating over clear sky */}
             <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 rounded-full bg-white/85 px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm backdrop-blur-xl">
+              <div className="inline-flex items-center gap-2 rounded-full bg-white/85 px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm backdrop-blur-xl dark:bg-[#111926]/82 dark:ring-1 dark:ring-white/15">
                 {renderIcon(active.id)}
                 <span>{isEn ? active.tagEn : active.tagZh}</span>
               </div>
@@ -294,7 +294,7 @@ export function ScenariosSection() {
                   <li key={idx} className="flex items-start gap-3">
                     <span
                       aria-hidden="true"
-                      className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-ink"
+                      className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1f7a5c] dark:bg-[#34d399]"
                     />
                     <span>{item}</span>
                   </li>

@@ -65,6 +65,9 @@ test("email shell uses full-width layout, light/dark color-scheme, and botanical
   assert.ok(!mail.html.includes("max-width:560px"));
   assert.ok(mail.html.includes("/visuals/email-hero-meadow.jpg"));
   assert.ok(mail.html.includes("/visuals/email-footer-meadow.jpg"));
+  assert.ok(mail.html.includes("Zesto, LLC"));
+  assert.ok(mail.html.includes("/zh/terms"));
+  assert.ok(mail.html.includes("/zh/privacy"));
   // Guard against double-quoted font names breaking inline style="..." attributes
   assert.ok(!mail.html.includes('font-family:"'));
   assert.ok(!mail.html.includes('BlinkMacSystemFont,"'));

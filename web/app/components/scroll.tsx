@@ -38,11 +38,11 @@ export function usePageScroll() {
 const TRACK_Y =
   "pointer-events-none z-40 flex w-2 select-none p-[2px] opacity-0 transition-opacity duration-200 data-[hovering]:pointer-events-auto data-[hovering]:opacity-100 data-[scrolling]:pointer-events-auto data-[scrolling]:opacity-100";
 const THUMB_Y =
-  "w-full rounded-full bg-[#111318]/20 transition-colors duration-150 hover:bg-[#111318]/40";
+  "w-full rounded-full bg-ink/20 transition-colors duration-150 hover:bg-ink/40";
 const TRACK_X =
   "pointer-events-none z-40 flex h-2 select-none p-[2px] opacity-0 transition-opacity duration-200 data-[hovering]:pointer-events-auto data-[hovering]:opacity-100 data-[scrolling]:pointer-events-auto data-[scrolling]:opacity-100";
 const THUMB_X =
-  "h-full rounded-full bg-[#111318]/18 transition-colors duration-150 hover:bg-[#111318]/35";
+  "h-full rounded-full bg-ink/18 transition-colors duration-150 hover:bg-ink/35";
 
 const CHAPTERS = [
   { id: "top", zh: "首页", en: "Top" },
@@ -107,6 +107,8 @@ export function PageScroll({ children }: { children: ReactNode }) {
   const [activeIdx, setActiveIdx] = useState(0);
   const pathname = usePathname();
   const isEn = locale === "en";
+  const showChapterRail =
+    pathname === "/zh" || pathname === "/en" || pathname === "/zh/" || pathname === "/en/";
 
   useEffect(() => {
     const vp = viewportRef.current;
@@ -179,7 +181,8 @@ export function PageScroll({ children }: { children: ReactNode }) {
           </ScrollArea.Content>
         </ScrollArea.Viewport>
 
-        {/* Precision Minimalist Horizontal Tick Index (adapts cleanly between blue sky Hero & daylight sections) */}
+        {/* Precision Minimalist Horizontal Tick Index (home page only; adapts cleanly between Hero & Light/Dark sections) */}
+        {showChapterRail ? (
         <nav
           aria-label={isEn ? "Section index" : "页面章节导航"}
           className="group/rail fixed top-1/2 right-7 z-40 hidden -translate-y-1/2 flex-col items-end gap-1 xl:flex"
@@ -214,16 +217,17 @@ export function PageScroll({ children }: { children: ReactNode }) {
                     active
                       ? onSky
                         ? "w-5 bg-white shadow-[0_1px_8px_rgba(14,42,82,0.35)]"
-                        : "w-5 bg-[#111318]"
+                        : "w-5 bg-[#1f7a5c] dark:bg-[#34d399]"
                       : onSky
                         ? "w-2 bg-white/45 group-hover:w-3.5 group-hover:bg-white/85"
-                        : "w-2 bg-[#111318]/24 group-hover:w-3.5 group-hover:bg-[#111318]/60"
+                        : "w-2 bg-ink/24 group-hover:w-3.5 group-hover:bg-ink/60"
                   }`}
                 />
               </button>
             );
           })}
         </nav>
+        ) : null}
 
         <ScrollArea.Scrollbar orientation="vertical" className={TRACK_Y}>
           <ScrollArea.Thumb className={THUMB_Y} />

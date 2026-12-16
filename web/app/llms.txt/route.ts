@@ -23,6 +23,8 @@ Built by [Evan Long](https://evanlong.me/en).
 
 - [Halo Waitlist (English)](${SITE_URL}/en): Seed user waitlist and interactive product preview
 - [Halo Waitlist (Chinese)](${SITE_URL}/zh): 中文版 Halo 种子用户候补与交互演示
+- [Terms of Service](${SITE_URL}/en/terms): Licensing, waitlist, and refund terms (Zesto, LLC)
+- [Privacy Policy](${SITE_URL}/en/privacy): Local-first desktop privacy and minimal waitlist data policy
 - [Sitemap](${SITE_URL}/sitemap.xml): Bilingual XML sitemap
 
 ## Everyday Use Cases
@@ -47,6 +49,8 @@ ${providerLines}
 
 - [Halo 种子用户候补（中文）](${SITE_URL}/zh): 种子用户候补注册与交互预览
 - [Halo Waitlist (English)](${SITE_URL}/en): English waitlist and product preview
+- [服务条款](${SITE_URL}/zh/terms): 候补权益、授权许可与退款约定（Zesto, LLC）
+- [隐私政策](${SITE_URL}/zh/privacy): 本机隐私优先与极简候补数据说明
 - [站点地图](${SITE_URL}/sitemap.xml): 中英双语 XML 站点地图
 
 ## 核心使用场景

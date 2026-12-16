@@ -169,6 +169,8 @@ function wrapHaloEmailShell(opts: {
 }): string {
   const isEn = opts.locale === "en";
   const siteHomeUrl = `${SITE_URL}${localePath(opts.locale)}`;
+  const termsUrl = `${SITE_URL}${localePath(opts.locale, "terms")}`;
+  const privacyUrl = `${SITE_URL}${localePath(opts.locale, "privacy")}`;
   const safePreheader = escapeHtml(opts.preheader);
   const unsubHtml = opts.unsubscribeUrl
     ? ` &middot; <a href="${escapeHtml(opts.unsubscribeUrl)}" class="halo-link" style="color:${LIGHT.link};text-decoration:underline;">${isEn ? "Leave waitlist" : "退出候补"}</a>`
@@ -230,7 +232,7 @@ function wrapHaloEmailShell(opts: {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;">
           <tr>
             <td align="left" valign="middle" class="halo-muted" style="font-size:12px;line-height:18px;color:${LIGHT.muted};">
-              Halo for macOS &middot; <a href="${siteHomeUrl}" class="halo-link" style="color:${LIGHT.link};text-decoration:none;">halo.evanlong.me</a>${unsubHtml}
+              &copy; 2026 Zesto, LLC &middot; <a href="${termsUrl}" class="halo-link" style="color:${LIGHT.link};text-decoration:none;">${isEn ? "Terms" : "服务条款"}</a> &middot; <a href="${privacyUrl}" class="halo-link" style="color:${LIGHT.link};text-decoration:none;">${isEn ? "Privacy" : "隐私政策"}</a>${unsubHtml}
             </td>
             <td align="right" valign="middle" class="halo-muted" style="font-family:${MONO_STACK};font-size:11px;line-height:18px;color:${LIGHT.muted};">
               ${isEn ? "macOS 14+" : "专为 macOS 14+ 打造"}

@@ -1,24 +1,43 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { getDictionary } from "@/lib/dictionaries";
-import type { Locale } from "@/lib/i18n";
+import { localePath, type Locale } from "@/lib/i18n";
 import { HaloPointerMark } from "./halo-logo";
 import { usePageScroll } from "./scroll";
 
 /**
- * Monumental dark-luxury footer inspired by footer.design (Nothin', Aperios, Baseten):
+ * Monumental adaptive Light/Dark footer aligned with prism.evanlong.me & Zesto, LLC legal links:
  * - Structured upper asymmetric column grid with hairline divisions
- * - Edge-to-edge oversized metallic-fade HALO display wordmark anchored at the bottom horizon
- * - Crisp bottom micro-utility bar
+ * - Edge-to-edge oversized watermark HALO wordmark anchored at the bottom horizon
+ * - Prism-matched micro-utility legal bar (© 2026 Zesto, LLC · Terms · Privacy · Evan Long · llms.txt · sitemap.xml)
  */
 export function SiteFooter({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
+  const pathname = usePathname();
+  const router = useRouter();
   const { scrollToElement, scrollToTop } = usePageScroll();
   const isEn = locale === "en";
   const authorUrl = isEn ? "https://evanlong.me/en" : "https://evanlong.me/zh";
   const llmsHref = isEn ? "/llms.txt?lang=en" : "/llms.txt?lang=zh";
+  const termsHref = localePath(locale, "terms");
+  const privacyHref = localePath(locale, "privacy");
+  const isHome = pathname === localePath(locale) || pathname === `${localePath(locale)}/`;
+
+  const jumpToSection = (id: string) => {
+    if (isHome) {
+      scrollToElement(id);
+    } else {
+      router.push(`${localePath(locale)}#${id}`);
+    }
+  };
 
   const focusWaitlist = () => {
+    if (!isHome) {
+      router.push(localePath(locale));
+      return;
+    }
     scrollToTop();
     window.setTimeout(() => {
       const input = document.getElementById("waitlist-email-hero");
@@ -27,7 +46,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden border-t border-ink/[0.08] bg-white/76 backdrop-blur-2xl">
+    <footer className="relative overflow-hidden border-t border-ink/[0.08] bg-white/76 backdrop-blur-2xl transition-colors duration-250 dark:bg-[#0d1420]/84">
       <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
@@ -45,12 +64,12 @@ export function SiteFooter({ locale }: { locale: Locale }) {
               <button
                 type="button"
                 onClick={focusWaitlist}
-                className="inline-flex h-10 items-center rounded-xl bg-[#111318] px-4 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936]"
+                className="inline-flex h-10 items-center rounded-xl bg-[#111318] px-4 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] dark:bg-[#f1f5fa] dark:text-[#0b111b] dark:hover:bg-white"
               >
                 {dict.nav.joinWaitlist}
               </button>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#111318]/75" />
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c] dark:bg-[#34d399]" />
                 {isEn ? "First 100 · 50% off" : "前 100 席 · 首次 50% 优惠"}
               </span>
             </div>
@@ -59,13 +78,13 @@ export function SiteFooter({ locale }: { locale: Locale }) {
           <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 md:col-span-7">
             <div>
               <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Explore" : "探索"}
+                {isEn ? "Product" : "产品"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
                 <li>
                   <button
                     type="button"
-                    onClick={() => scrollToElement("scenarios")}
+                    onClick={() => jumpToSection("scenarios")}
                     className="transition-colors duration-150 hover:text-ink"
                   >
                     {isEn ? "Scenarios" : "使用场景"}
@@ -74,7 +93,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <button
                     type="button"
-                    onClick={() => scrollToElement("modes")}
+                    onClick={() => jumpToSection("modes")}
                     className="transition-colors duration-150 hover:text-ink"
                   >
                     {dict.nav.modes}
@@ -83,7 +102,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <button
                     type="button"
-                    onClick={() => scrollToElement("architecture")}
+                    onClick={() => jumpToSection("architecture")}
                     className="transition-colors duration-150 hover:text-ink"
                   >
                     {dict.nav.architecture}
@@ -92,7 +111,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <button
                     type="button"
-                    onClick={() => scrollToElement("models")}
+                    onClick={() => jumpToSection("models")}
                     className="transition-colors duration-150 hover:text-ink"
                   >
                     {dict.nav.models}
@@ -115,9 +134,33 @@ export function SiteFooter({ locale }: { locale: Locale }) {
 
             <div>
               <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Links" : "相关链接"}
+                {isEn ? "Support" : "支持与条款"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
+                <li>
+                  <a
+                    href="mailto:mail@evanlong.me"
+                    className="transition-colors duration-150 hover:text-ink"
+                  >
+                    {isEn ? "Contact" : "联系作者"}
+                  </a>
+                </li>
+                <li>
+                  <Link
+                    href={termsHref}
+                    className="transition-colors duration-150 hover:text-ink"
+                  >
+                    {isEn ? "Terms" : "服务条款"}
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    href={privacyHref}
+                    className="transition-colors duration-150 hover:text-ink"
+                  >
+                    {isEn ? "Privacy" : "隐私政策"}
+                  </Link>
+                </li>
                 <li>
                   <a
                     href={authorUrl}
@@ -128,28 +171,12 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                     Evan Long
                   </a>
                 </li>
-                <li>
-                  <a
-                    href={llmsHref}
-                    className="font-mono text-[13px] transition-colors duration-150 hover:text-ink"
-                  >
-                    llms.txt
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="/sitemap.xml"
-                    className="font-mono text-[13px] transition-colors duration-150 hover:text-ink"
-                  >
-                    sitemap.xml
-                  </a>
-                </li>
               </ul>
             </div>
           </div>
         </div>
 
-        {/* Monumental Edge-to-Edge Watermark Wordmark (footer.design signature) */}
+        {/* Monumental Edge-to-Edge Watermark Wordmark */}
         <div
           aria-hidden="true"
           className="relative overflow-hidden border-t border-ink/[0.07] pt-6 select-none"
@@ -159,16 +186,56 @@ export function SiteFooter({ locale }: { locale: Locale }) {
           </p>
         </div>
 
-        {/* Micro-utility Bottom Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ink/[0.07] py-6 text-[13px] text-ink-muted">
-          <p>© 2026 Halo · halo.evanlong.me</p>
-          <button
-            type="button"
-            onClick={scrollToTop}
-            className="font-mono text-[12.5px] text-ink-secondary transition-colors duration-150 hover:text-ink"
-          >
-            {isEn ? "Back to top ↑" : "回到顶部 ↑"}
-          </button>
+        {/* Prism-aligned Micro-utility Legal Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-ink/[0.07] py-6 text-[13px] text-ink-muted">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <span>© 2026 Zesto, LLC</span>
+            <Link
+              href={termsHref}
+              className="transition-colors duration-150 hover:text-ink"
+            >
+              {isEn ? "Terms" : "服务条款"}
+            </Link>
+            <Link
+              href={privacyHref}
+              className="transition-colors duration-150 hover:text-ink"
+            >
+              {isEn ? "Privacy" : "隐私政策"}
+            </Link>
+            <a
+              href={authorUrl}
+              target="_blank"
+              rel="noopener"
+              className="transition-colors duration-150 hover:text-ink"
+            >
+              Evan Long
+            </a>
+            <a
+              href={llmsHref}
+              className="font-mono text-[12.5px] transition-colors duration-150 hover:text-ink"
+            >
+              llms.txt
+            </a>
+            <a
+              href="/sitemap.xml"
+              className="font-mono text-[12.5px] transition-colors duration-150 hover:text-ink"
+            >
+              sitemap.xml
+            </a>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <span className="hidden font-mono text-[12px] text-ink-muted sm:inline">
+              macOS 14+ · Apple Silicon &amp; Intel
+            </span>
+            <button
+              type="button"
+              onClick={scrollToTop}
+              className="font-mono text-[12.5px] text-ink-secondary transition-colors duration-150 hover:text-ink"
+            >
+              {isEn ? "Back to top ↑" : "回到顶部 ↑"}
+            </button>
+          </div>
         </div>
       </div>
     </footer>

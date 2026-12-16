@@ -349,7 +349,9 @@ export function ModesStage() {
                   <span
                     aria-hidden="true"
                     className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
-                      isControl ? "bg-ink" : "bg-ink-muted"
+                      isControl
+                        ? "bg-[#1f7a5c] dark:bg-[#34d399]"
+                        : "bg-[#2b6cb0] dark:bg-[#7cc4fa]"
                     }`}
                   />
                   <span>{pt}</span>

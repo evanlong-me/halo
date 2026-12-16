@@ -94,7 +94,7 @@ export function SkyBackdrop({
         <img
           src={src}
           alt=""
-          className={`h-full w-full object-cover ${posCls} ${opacityClass} ${blurClass} ${
+          className={`halo-sky-photo h-full w-full object-cover ${posCls} ${opacityClass} ${blurClass} ${
             driftVariant === "a" ? "halo-sky-drift-a" : "halo-sky-drift-b"
           }`}
         />

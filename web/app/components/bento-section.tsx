@@ -53,14 +53,10 @@ export function BentoSection({ locale }: { locale: Locale }) {
         driftVariant="a"
         parallax={16}
       />
-      {/* Airy porcelain mist feathering top & bottom edges seamlessly into surrounding daylight sections */}
+      {/* Airy porcelain / alpine twilight mist feathering seamlessly into surrounding sections */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            "linear-gradient(180deg, #f7f9fc 0%, rgba(247,249,252,0.45) 18%, rgba(247,249,252,0.12) 55%, rgba(247,249,252,0.5) 86%, #f7f9fc 100%)",
-        }}
+        className="halo-meadow-feather-bento pointer-events-none absolute inset-0"
       />
 
       <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-24 sm:px-8 sm:py-32">
@@ -103,7 +99,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </div>
               <div className="mt-2.5 flex items-center gap-1.5" aria-hidden="true">
                 {[0, 1, 2, 3, 4].map((i) => (
-                  <span key={i} className="h-[2.5px] flex-1 rounded-full bg-[#111318]/80" />
+                  <span key={i} className="h-[2.5px] flex-1 rounded-full bg-[#1f7a5c]/80 dark:bg-[#34d399]/80" />
                 ))}
               </div>
               <p className="mt-3 text-[13px] text-ink-secondary">

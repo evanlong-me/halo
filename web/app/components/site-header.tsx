@@ -33,8 +33,8 @@ export function SiteHeader() {
       <div
         className={`pointer-events-auto mx-auto flex h-13 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3.5 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-5 ${
           scrolled
-            ? "max-w-[780px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
-            : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl"
+            ? "max-w-[780px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl dark:bg-[#111926]/84 dark:shadow-[0_16px_44px_rgba(2,6,14,0.55),0_0_0_0.5px_rgba(160,204,250,0.16)]"
+            : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl dark:bg-[#0d1726]/36 dark:shadow-[0_12px_32px_rgba(2,8,18,0.38),0_0_0_0.5px_rgba(196,226,255,0.2)]"
         }`}
       >
         <button
@@ -111,7 +111,7 @@ export function SiteHeader() {
             className={`inline-flex h-8.5 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-colors duration-150 ${
               onSky
                 ? "bg-white text-[#111318] hover:bg-white/90"
-                : "bg-[#111318] text-white hover:bg-[#232833]"
+                : "bg-[#111318] text-white hover:bg-[#232833] dark:bg-[#f1f5fa] dark:text-[#0b111b] dark:hover:bg-white"
             }`}
           >
             {member ? (
