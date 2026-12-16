@@ -833,6 +833,8 @@ async function runRealtimeSessionTurn(
 
   let streamingItemId: string | null = null;
   let handoffToSpeech = false;
+  let pointedToTarget = false;
+  let handledTurn = false;
 
   try {
     const res = await runRealtimeTurn({
@@ -843,7 +845,24 @@ async function runRealtimeSessionTurn(
       tools,
       signal: signalRef,
       callbacks: {
+        onScreenFrame: (screen) => {
+          lastCaptureMeta = {
+            imageWidth: screen.imageWidth,
+            imageHeight: screen.imageHeight,
+            logicalOriginX: screen.logicalOriginX,
+            logicalOriginY: screen.logicalOriginY,
+            logicalWidth: screen.logicalWidth,
+            logicalHeight: screen.logicalHeight,
+          };
+          lastCaptureScreens = [screen];
+        },
+        onPointTag: (point, screen) => {
+          if (triggerCursorPointFromTag(point, screen, sessionId)) {
+            pointedToTarget = true;
+          }
+        },
         onTextDelta: (_delta, accumulated) => {
+          if (!accumulated) return;
           if (!streamingItemId) {
             streamingItemId = appendTimeline(sessionId, {
               kind: "assistant",
@@ -852,12 +871,18 @@ async function runRealtimeSessionTurn(
           } else {
             updateTimelineTitle(sessionId, streamingItemId, accumulated);
           }
-          setCursorStatus("实时响应中…");
+          setCursorStatus("说话中…");
         },
         onToolCall: async (name, args) => {
+          if (replayStage() === "intent") {
+            replayStage.set("steps");
+          }
           agentStatusText.set(`实时执行 ${name}…`);
           try {
             const outcome = await executeTool(name, args, "realtime");
+            if (name === "annotate_screen" && outcome.ok) {
+              pointedToTarget = true;
+            }
             appendTimeline(sessionId, {
               kind: "tool",
               title: outcome.summary,
@@ -878,9 +903,14 @@ async function runRealtimeSessionTurn(
             return { content: JSON.stringify({ error: errMsg }), ok: false };
           }
         },
-        onNativeAudioBase64: async (pcm24Base64) => {
-          await Native.voicePlayPcm(pcm24Base64, 24000);
+        onNativeAudioChunk: (pcm24Base64) => {
           handoffToSpeech = true;
+          if (forceSpeakOutcome || replayStage() !== "idle") {
+            replayStage.set("speak");
+            agentStatusText.set("语音播报中…");
+          }
+          setCursorStatus("说话中…");
+          void Native.voiceStreamPlayPcm(pcm24Base64, 24000).catch(() => undefined);
         },
       },
     });
@@ -889,8 +919,8 @@ async function runRealtimeSessionTurn(
     const parsedRtTone = parseVoiceToneTag(parsedRtPoint.spokenText);
     const cleanRtText = parsedRtTone.cleanText;
 
-    if (parsedRtPoint.x !== null && parsedRtPoint.y !== null) {
-      triggerCursorPointFromTag(parsedRtPoint, undefined, sessionId);
+    if (!pointedToTarget && parsedRtPoint.x !== null && parsedRtPoint.y !== null) {
+      pointedToTarget = triggerCursorPointFromTag(parsedRtPoint, undefined, sessionId);
     }
 
     if (cleanRtText) {
@@ -907,7 +937,7 @@ async function runRealtimeSessionTurn(
     liveMessages.push({ role: "assistant", text: cleanRtText || res.text });
 
     if (!res.usedNativeAudio && cleanRtText) {
-      if (forceSpeakOutcome) {
+      if (forceSpeakOutcome || replayStage() !== "idle") {
         replayStage.set("speak");
         agentStatusText.set("语音播报中…");
       }
@@ -919,11 +949,12 @@ async function runRealtimeSessionTurn(
         userPrompt,
         forceSpeakOutcome,
       );
-      if (handoffToSpeech && forceSpeakOutcome) {
+      if (handoffToSpeech && (forceSpeakOutcome || replayStage() === "speak")) {
         await waitForSpeechPlaybackFinish(signalRef);
       }
     }
 
+    handledTurn = true;
     replayStage.set("idle");
     agentStatus.set("idle");
     agentStatusText.set("实时就绪");
@@ -931,6 +962,7 @@ async function runRealtimeSessionTurn(
     return true;
   } catch (err) {
     if (signalRef.aborted) {
+      handledTurn = true;
       agentStatus.set("idle");
       agentStatusText.set("已停止");
       return true;
@@ -939,14 +971,18 @@ async function runRealtimeSessionTurn(
     const msg = err instanceof Error ? err.message : String(err);
     appendTimeline(sessionId, {
       kind: "system",
-      title: `实时通道回退至极速无截图模式`,
+      title: `实时通道已切换至标准执行模式`,
       detail: msg,
     });
     return false;
   } finally {
     currentAbort = null;
     runningSessionId = null;
-    if (!handoffToSpeech) {
+    if (handledTurn) {
+      pendingReplaceStepsSessionId = null;
+      replayStage.set("idle");
+    }
+    if (!handoffToSpeech && !pointedToTarget) {
       hideVirtualCursor();
     }
   }
@@ -956,7 +992,7 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
   const s = settings();
   const { preset, creds } = getActiveProvider();
   const isRealtime = s.mode === "realtime";
-  const effectiveVision = isRealtime ? false : creds.visionEnabled;
+  const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode(s.mode, effectiveVision);
   const baseSystemPrompt = buildSystemPrompt(s.mode, effectiveVision, isRealtime || s.voiceAutoSpeak);
 

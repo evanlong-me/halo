@@ -35,7 +35,9 @@ export interface RealtimeTurnCallbacks {
     name: string,
     args: Record<string, unknown>,
   ) => Promise<{ content: string; ok: boolean }>;
-  onNativeAudioBase64?: (pcm24Base64: string) => Promise<void>;
+  onScreenFrame?: (screen: CapturedScreen) => void;
+  onPointTag?: (point: ParsedPointTag, screen: CapturedScreen | null) => void;
+  onNativeAudioChunk?: (pcm24Base64: string) => void;
 }
 
 export interface RealtimeTurnResult {
@@ -66,22 +68,26 @@ export interface ParsedPointTag {
 
 /**
  * Parses Clicky-style `[POINT:x,y:label]` / `[POINT:x,y:label:screen2]` / `[POINT:none]`
- * tag at the end of a model response so text can be spoken cleanly while coordinates fly the cursor.
+ * tag anywhere in a model response (even if followed by trailing punctuation like `。` or `!`)
+ * so text can be spoken cleanly while coordinates fly the cursor.
  */
 export function parsePointTag(rawText: string): ParsedPointTag {
   const re =
-    /\[POINT:(?:none|(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]\s*$/i;
+    /\[POINT:(?:none|(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]/i;
   const match = re.exec(rawText);
   if (!match) {
     return {
-      spokenText: rawText.trim(),
+      spokenText: rawText.replace(/\[POINT:[^\]]*$/i, "").trim(),
       x: null,
       y: null,
       label: null,
       screenNumber: null,
     };
   }
-  const spokenText = rawText.slice(0, match.index).trim();
+  const spokenText = `${rawText.slice(0, match.index)}${rawText.slice(match.index + match[0].length)}`
+    .replace(/\[POINT:[^\]]*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
   if (!match[1] || !match[2]) {
     return {
       spokenText,
@@ -1125,9 +1131,127 @@ export async function runRealtimeTurn(params: {
   params.signal?.addEventListener("abort", onAbort, { once: true });
 
   let fullText = "";
-  const audioChunks: string[] = [];
+  let usedNativeAudio = false;
+  let pointFiredThisTurn = false;
+  let lastTurnScreen: CapturedScreen | null = null;
+
+  const pushTurnScreenContext = async () => {
+    const [tree, cap] = await Promise.all([
+      Native.getUiTree(85).catch(() => null),
+      Native.captureScreen(1440, false, { cursorOnly: true, quality: 0.8 }).catch(() => null),
+    ]);
+
+    if (cap) {
+      const frameScreen: CapturedScreen = cap.screens[0] ?? {
+        screenIndex: 1,
+        label: `screen 1 (${cap.imageWidth}x${cap.imageHeight})`,
+        isCursorScreen: true,
+        base64: cap.base64,
+        mimeType: cap.mimeType,
+        imageWidth: cap.imageWidth,
+        imageHeight: cap.imageHeight,
+        logicalOriginX: cap.logicalOriginX,
+        logicalOriginY: cap.logicalOriginY,
+        logicalWidth: cap.logicalWidth,
+        logicalHeight: cap.logicalHeight,
+      };
+      lastTurnScreen = frameScreen;
+      params.callbacks.onScreenFrame?.(frameScreen);
+
+      if (sock.protocol === "gemini-live") {
+        await sock.ws
+          .write(
+            JSON.stringify({
+              realtimeInput: {
+                video: { mimeType: "image/jpeg", data: cap.base64 },
+              },
+            }),
+          )
+          .catch(() => undefined);
+      } else if (sock.protocol === "qwen-realtime") {
+        await sock.ws
+          .write(
+            JSON.stringify({
+              type: "input_image_buffer.append",
+              image: cap.base64,
+            }),
+          )
+          .catch(() => undefined);
+      } else {
+        await sock.ws
+          .write(
+            JSON.stringify({
+              type: "conversation.item.create",
+              item: {
+                type: "message",
+                role: "user",
+                content: [
+                  {
+                    type: "input_image",
+                    image_url: `data:image/jpeg;base64,${cap.base64}`,
+                  },
+                ],
+              },
+            }),
+          )
+          .catch(() => undefined);
+      }
+    }
+
+    if (tree) {
+      const compactNodes = tree.nodes
+        .slice(0, 55)
+        .map((n) => {
+          const w = Math.round(n.w ?? 0);
+          const h = Math.round(n.h ?? 0);
+          const cx = Math.round((n.x ?? 0) + (w > 0 ? w * 0.5 : 0));
+          const cy = Math.round((n.y ?? 0) + (h > 0 ? h * 0.5 : 0));
+          const text = (n.title || n.value || "").slice(0, 32);
+          return `${n.role}:${text}@(${cx},${cy})${w > 0 && h > 0 ? `[${w}x${h}]` : ""}`;
+        })
+        .join(" | ");
+      const ctxText = `[Live Screen UI Context — macOS logical coordinates (origin 0,0, size ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)})]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"}\nVisible controls (center x,y [wxh]): ${compactNodes.slice(0, 2200)}`;
+      if (sock.protocol === "gemini-live") {
+        await sock.ws
+          .write(
+            JSON.stringify({
+              clientContent: {
+                turns: [{ role: "user", parts: [{ text: ctxText }] }],
+                turnComplete: false,
+              },
+            }),
+          )
+          .catch(() => undefined);
+      } else {
+        await sock.ws
+          .write(
+            JSON.stringify({
+              type: "conversation.item.create",
+              item: {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: ctxText }],
+              },
+            }),
+          )
+          .catch(() => undefined);
+      }
+    }
+  };
+
+  const maybeTriggerTurnPoint = () => {
+    if (pointFiredThisTurn) return;
+    const parsed = parsePointTag(fullText);
+    if (parsed.x !== null && parsed.y !== null) {
+      pointFiredThisTurn = true;
+      params.callbacks.onPointTag?.(parsed, lastTurnScreen);
+    }
+  };
 
   try {
+    // Push crisp live screen frame + UI tree BEFORE userPrompt so single-turn realtime & replay can see!
+    await pushTurnScreenContext();
+
     if (sock.protocol === "gemini-live") {
       await sock.ws.write(
         JSON.stringify({
@@ -1160,18 +1284,21 @@ export async function runRealtimeTurn(params: {
           const outTrans = serverContent.outputTranscription as Record<string, unknown> | undefined;
           if (typeof outTrans?.text === "string" && outTrans.text) {
             fullText += outTrans.text;
-            params.callbacks.onTextDelta?.(outTrans.text, fullText);
+            maybeTriggerTurnPoint();
+            params.callbacks.onTextDelta?.(outTrans.text, parsePointTag(fullText).spokenText);
           }
           const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
           const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
           for (const part of parts) {
             if (typeof part.text === "string" && part.text) {
               fullText += part.text;
-              params.callbacks.onTextDelta?.(part.text, fullText);
+              maybeTriggerTurnPoint();
+              params.callbacks.onTextDelta?.(part.text, parsePointTag(fullText).spokenText);
             }
             const inline = part.inlineData as Record<string, unknown> | undefined;
-            if (inline && typeof inline.data === "string") {
-              audioChunks.push(inline.data);
+            if (inline && typeof inline.data === "string" && inline.data) {
+              usedNativeAudio = true;
+              params.callbacks.onNativeAudioChunk?.(inline.data);
             }
           }
           if (serverContent.turnComplete === true) {
@@ -1195,6 +1322,22 @@ export async function runRealtimeTurn(params: {
               };
             }),
           );
+          const needsFreshScreen = calls.some((fc) => {
+            const n = String(fc.name ?? "");
+            return (
+              n === "capture_screen" ||
+              n === "open_app" ||
+              n === "open_url" ||
+              n === "mouse_click" ||
+              n === "mouse_drag" ||
+              n === "mouse_scroll" ||
+              n === "keyboard_type" ||
+              n === "keyboard_hotkey"
+            );
+          });
+          if (needsFreshScreen && !params.signal?.aborted) {
+            await pushTurnScreenContext();
+          }
           await sock.ws.write(
             JSON.stringify({
               toolResponse: { functionResponses: responses },
@@ -1244,12 +1387,14 @@ export async function runRealtimeTurn(params: {
           const delta = typeof ev.delta === "string" ? ev.delta : "";
           if (delta) {
             fullText += delta;
-            params.callbacks.onTextDelta?.(delta, fullText);
+            maybeTriggerTurnPoint();
+            params.callbacks.onTextDelta?.(delta, parsePointTag(fullText).spokenText);
           }
         } else if (kind === "response.audio.delta" || kind === "response.output_audio.delta") {
           const d = typeof ev.delta === "string" ? ev.delta : typeof ev.data === "string" ? ev.data : "";
           if (d) {
-            audioChunks.push(d);
+            usedNativeAudio = true;
+            params.callbacks.onNativeAudioChunk?.(d);
           }
         } else if (kind === "response.function_call_arguments.done") {
           pendingTools.push({
@@ -1279,18 +1424,15 @@ export async function runRealtimeTurn(params: {
                 }),
               );
             }
+            if (!params.signal?.aborted) {
+              await pushTurnScreenContext();
+            }
             await sock.ws.write(JSON.stringify({ type: "response.create" }));
             continue;
           }
           break;
         }
       }
-    }
-
-    let usedNativeAudio = false;
-    if (audioChunks.length > 0 && params.callbacks.onNativeAudioBase64) {
-      await params.callbacks.onNativeAudioBase64(audioChunks.join(""));
-      usedNativeAudio = true;
     }
 
     return { text: fullText.trim(), usedNativeAudio };

@@ -958,54 +958,72 @@ export function MainView(props: MainViewProps) {
                   </View>
                 </If>
                 <View style={{ flex: 1 }}>
-                  <TextView
-                    markdown={
+                  <If
+                    when={Boolean(
                       latestLiveOutcome() ||
-                      (currentSession()
-                        ? resolveReplaySpokenOutcome(
-                            currentSession()!,
-                            currentSession()!.recordedSteps.length,
-                          )
-                        : "")
-                    }
-                    selectable
-                    links="open"
-                    options={{ streaming: true }}
-                    codeBlockActions={[{ id: "copy" }]}
-                    onCodeBlockAction={() => playSfx("confirm")}
-                    styles={{
-                      root: {
+                        (agentStatus() !== "running" && currentSession()),
+                    )}
+                  >
+                    <TextView
+                      markdown={
+                        latestLiveOutcome() ||
+                        (currentSession()
+                          ? resolveReplaySpokenOutcome(
+                              currentSession()!,
+                              currentSession()!.recordedSteps.length,
+                            )
+                          : "")
+                      }
+                      selectable
+                      links="open"
+                      options={{ streaming: true }}
+                      codeBlockActions={[{ id: "copy" }]}
+                      onCodeBlockAction={() => playSfx("confirm")}
+                      styles={{
+                        root: {
+                          ...TEXT_BASE,
+                          fontSize: 12.5,
+                          lineHeight: 19,
+                          color: replayStage() === "speak" ? theme().emerald : theme().textBody,
+                        },
+                        paragraph: {
+                          ...TEXT_BASE,
+                          fontSize: 12.5,
+                          lineHeight: 19,
+                          color: replayStage() === "speak" ? theme().emerald : theme().textBody,
+                        },
+                        heading1: {
+                          ...TEXT_BASE,
+                          fontSize: 14,
+                          fontWeight: "600",
+                          color: theme().textPrimary,
+                        },
+                        heading2: {
+                          ...TEXT_BASE,
+                          fontSize: 13,
+                          fontWeight: "600",
+                          color: theme().textPrimary,
+                        },
+                        heading3: {
+                          ...TEXT_BASE,
+                          fontSize: 12.5,
+                          fontWeight: "600",
+                          color: theme().textPrimary,
+                        },
+                      }}
+                    />
+                  </If>
+                  <If when={!latestLiveOutcome() && agentStatus() === "running"}>
+                    <Text
+                      style={{
                         ...TEXT_BASE,
-                        fontSize: 12.5,
-                        lineHeight: 19,
-                        color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                      },
-                      paragraph: {
-                        ...TEXT_BASE,
-                        fontSize: 12.5,
-                        lineHeight: 19,
-                        color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                      },
-                      heading1: {
-                        ...TEXT_BASE,
-                        fontSize: 14,
-                        fontWeight: "600",
-                        color: theme().textPrimary,
-                      },
-                      heading2: {
-                        ...TEXT_BASE,
-                        fontSize: 13,
-                        fontWeight: "600",
-                        color: theme().textPrimary,
-                      },
-                      heading3: {
-                        ...TEXT_BASE,
-                        fontSize: 12.5,
-                        fontWeight: "600",
-                        color: theme().textPrimary,
-                      },
-                    }}
-                  />
+                        fontSize: 11.5,
+                        color: theme().textMuted,
+                      }}
+                    >
+                      等待执行完成并语音播报…
+                    </Text>
+                  </If>
                 </View>
                 <Button
                   onPress={() => {

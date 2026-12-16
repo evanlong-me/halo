@@ -301,6 +301,17 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
   expect(pNone.x).toBeNull();
   expect(pNone.y).toBeNull();
 
+  // Handles trailing punctuation after [POINT:...] and strips incomplete streaming tag cleanly
+  const pPunct = parsePointTag("微信就在底部程序坞 [POINT:748,982:微信]。");
+  expect(pPunct.x).toBe(748);
+  expect(pPunct.y).toBe(982);
+  expect(pPunct.label).toBe("微信");
+  expect(pPunct.spokenText).toBe("微信就在底部程序坞 。");
+
+  const pPartial = parsePointTag("微信就在底部程序坞 [POINT:748,");
+  expect(pPartial.x).toBeNull();
+  expect(pPartial.spokenText).toBe("微信就在底部程序坞");
+
   expect(detectImageMimeType("iVBORw0KGgoAAAANSUhEUg==")).toBe("image/png");
   expect(detectImageMimeType("/9j/4AAQSkZJRgABAQ==")).toBe("image/jpeg");
 
