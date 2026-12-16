@@ -5,6 +5,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -49,6 +50,13 @@ fn take_bridge_string(ptr: *mut std::ffi::c_char) -> Option<String> {
 }
 
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+static INPUT_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Immediately cancels any in-progress multi-step typing, drag, or smooth scroll loop
+/// (invoked when the user clicks Stop or interrupts a task).
+pub fn cancel_active_input() {
+    INPUT_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
+}
 
 /// Maps image pixel coordinates `(x, y)` from a screenshot of size `(img_w, img_h)`
 /// onto macOS logical screen points `(logical_w, logical_h)`.
@@ -715,18 +723,27 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let lbl = p.label.as_deref().unwrap_or("拖拽中…");
                 let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl));
                 std::thread::sleep(Duration::from_millis(glide_ms + 25));
+                let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
                 let _ = cursor_daemon::send("drag_start", Some(lx), Some(ly), Some(lbl));
                 let _ = crate::sfx_daemon::play("click");
                 std::thread::sleep(Duration::from_millis(85));
-                ffi::mouse_drag(lx, ly, lx2, ly2, |sx, sy| {
-                    let _ = cursor_daemon::send("drag_move", Some(sx), Some(sy), Some(lbl));
-                });
+                ffi::mouse_drag(
+                    lx,
+                    ly,
+                    lx2,
+                    ly2,
+                    |sx, sy| {
+                        let _ = cursor_daemon::send("drag_move", Some(sx), Some(sy), Some(lbl));
+                    },
+                    || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
+                );
                 let _ = cursor_daemon::send("drag_end", Some(lx2), Some(ly2), Some(lbl));
                 std::thread::sleep(Duration::from_millis(150));
             }
             "scroll" => {
                 let dx = p.dx.unwrap_or(0);
                 let dy = p.dy.unwrap_or(-240);
+                let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
                 let default_lbl = if dy.abs() >= dx.abs() {
                     if dy <= 0 { "向下滚动…" } else { "向上滚动…" }
                 } else if dx >= 0 {
@@ -738,7 +755,9 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl));
                 std::thread::sleep(Duration::from_millis(glide_ms + 20));
                 let _ = cursor_daemon::send_scroll(lx, ly, dx as f64, dy as f64, Some(lbl));
-                ffi::mouse_scroll(lx, ly, dx, dy);
+                ffi::mouse_scroll(lx, ly, dx, dy, || {
+                    INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen
+                });
                 std::thread::sleep(Duration::from_millis(110));
             }
             other => return Err(format!("Unknown mouse action: {other}")),
@@ -921,12 +940,21 @@ pub fn keyboard_type(text: &str, press_enter: bool) -> Result<(), String> {
 
         let chars: Vec<char> = text.chars().filter(|&c| c != '\r').collect();
         let total = chars.len();
+        if total == 0 && !press_enter {
+            return Ok(());
+        }
+        let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
         let mut typed_so_far = String::with_capacity(text.len());
         let mut last_sfx = Instant::now() - Duration::from_millis(100);
 
-        let _ = cursor_daemon::send_typing(Some("输入中"));
+        if total > 0 {
+            let _ = cursor_daemon::send_typing(Some("输入中"));
+        }
 
         for (idx, ch) in chars.into_iter().enumerate() {
+            if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                return Ok(());
+            }
             ffi::keyboard_type_char(ch);
             typed_so_far.push(ch);
 
@@ -944,6 +972,10 @@ pub fn keyboard_type(text: &str, press_enter: bool) -> Result<(), String> {
 
             let delay_ms = compute_typing_delay_ms(total, ch, idx);
             std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+
+        if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+            return Ok(());
         }
 
         if press_enter {

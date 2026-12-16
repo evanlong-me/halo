@@ -717,15 +717,10 @@ pub fn wav_record_start(wav_path: PathBuf) -> Result<(), String> {
             wav_path,
             cb_state,
         });
-        let _ = crate::cursor_daemon::send_ex(
-            "mode",
-            None,
-            None,
+        let _ = crate::cursor_daemon::send_force_follow_mode(
             Some("聆听中…"),
             Some("waveform"),
             Some(0.1),
-            Some(true),
-            None,
         );
         Ok(())
     }
@@ -1236,6 +1231,29 @@ fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngine, String>
         buffers,
         shared,
     })
+}
+
+pub fn stream_audio_is_active() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(guard) = stream_out_slot().lock() else {
+            return false;
+        };
+        let Some(eng) = guard.as_ref() else {
+            return false;
+        };
+        let Ok(st) = unsafe { &*eng.shared }.lock() else {
+            return false;
+        };
+        st.running && (!st.samples.is_empty() || st.silent_buffers < 12)
+    }
 }
 
 pub fn stream_audio_play_base64(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {

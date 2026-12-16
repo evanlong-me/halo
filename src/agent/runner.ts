@@ -1297,7 +1297,6 @@ async function runRealtimeSessionTurn(
           }
         },
         onNativeAudioChunk: (pcm24Base64) => {
-          handoffToSpeech = true;
           if (forceSpeakOutcome || replayStage() !== "idle") {
             replayStage.set("speak");
             agentStatusText.set("语音播报中…");
@@ -1331,7 +1330,10 @@ async function runRealtimeSessionTurn(
     }
     liveMessages.push({ role: "assistant", text: cleanRtText || res.text });
 
-    if (!res.usedNativeAudio && cleanRtText) {
+    if (res.usedNativeAudio) {
+      // Wait for buffered native Realtime PCM stream to finish playing before returning the cursor home
+      await waitForSpeechPlaybackFinish(signalRef, 15_000);
+    } else if (cleanRtText) {
       if (forceSpeakOutcome || replayStage() !== "idle") {
         replayStage.set("speak");
         agentStatusText.set("语音播报中…");
@@ -1395,7 +1397,7 @@ async function runRealtimeSessionTurn(
         pendingReplaceStepsSessionId = null;
         replayStage.set("idle");
       }
-      if (!handoffToSpeech && !pointedToTarget) {
+      if (handledTurn && !handoffToSpeech && !pointedToTarget) {
         hideVirtualCursor();
       }
     }

@@ -389,11 +389,33 @@ pub fn send_typing(label: Option<&str>) -> Result<(), String> {
     send("typing", None, None, label)
 }
 
+pub fn send_force_follow_mode(label: Option<&str>, mode: Option<&str>, level: Option<f64>) -> Result<(), String> {
+    send_full(
+        "mode",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        label,
+        mode,
+        level,
+        Some(true),
+        Some(true),
+        None,
+    )
+}
+
 pub fn send_hotkey(label: Option<&str>) -> Result<(), String> {
     send("hotkey", None, None, label)
 }
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
+    if p.cmd == "clear_all" {
+        crate::mac_tools::cancel_active_input();
+    }
     if p.cmd == "point" || p.cmd == "circle" {
         let _ = crate::sfx_daemon::play("point");
     }

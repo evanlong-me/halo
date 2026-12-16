@@ -326,13 +326,20 @@ mod mac {
         warp_cursor(orig_x, orig_y);
     }
 
-    pub fn mouse_drag<F>(from_x: f64, from_y: f64, to_x: f64, to_y: f64, mut on_step: F)
-    where
+    pub fn mouse_drag<F, C>(
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        mut on_step: F,
+        mut is_cancelled: C,
+    ) where
         F: FnMut(f64, f64),
+        C: FnMut() -> bool,
     {
         let (orig_x, orig_y) = cursor_location();
         let start = CGPoint { x: from_x, y: from_y };
-        let end = CGPoint { x: to_x, y: to_y };
+        let mut last_pt = start;
         let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
         let steps = (dist / 16.0).clamp(18.0, 36.0).round() as usize;
         unsafe {
@@ -356,6 +363,9 @@ mod mac {
             // Brief tactile press hold before moving so apps reliably enter drag/selection mode
             thread::sleep(Duration::from_millis(45));
             for i in 1..=steps {
+                if is_cancelled() {
+                    break;
+                }
                 let lin = i as f64 / steps as f64;
                 // Smooth cubic ease-in-out drag motion so user can clearly follow the drag
                 let t = if lin < 0.5 {
@@ -366,6 +376,7 @@ mod mac {
                 let px = from_x + (to_x - from_x) * t;
                 let py = from_y + (to_y - from_y) * t;
                 let pt = CGPoint { x: px, y: py };
+                last_pt = pt;
                 on_step(px, py);
                 if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(
                     ptr::null(),
@@ -378,10 +389,11 @@ mod mac {
                 thread::sleep(Duration::from_millis(16));
             }
             thread::sleep(Duration::from_millis(24));
+            // Always release mouse button cleanly even if cancelled mid-drag!
             if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(
                 ptr::null(),
                 kCGEventLeftMouseUp,
-                end,
+                last_pt,
                 kCGMouseButtonLeft,
             )) {
                 CGEventPost(kCGHIDEventTap, up.0);
@@ -391,13 +403,19 @@ mod mac {
         warp_cursor(orig_x, orig_y);
     }
 
-    pub fn mouse_scroll(x: f64, y: f64, dx: i32, dy: i32) {
+    pub fn mouse_scroll<C>(x: f64, y: f64, dx: i32, dy: i32, mut is_cancelled: C)
+    where
+        C: FnMut() -> bool,
+    {
         let (orig_x, orig_y) = cursor_location();
         // Smooth eased trackpad-like multi-step scroll preserving exact integer total (dx, dy)
         const WEIGHTS: [f64; 7] = [0.08, 0.14, 0.20, 0.22, 0.18, 0.12, 0.06];
         let mut rem_x = dx;
         let mut rem_y = dy;
         for (idx, &w) in WEIGHTS.iter().enumerate() {
+            if is_cancelled() {
+                break;
+            }
             let is_last = idx + 1 == WEIGHTS.len();
             let step_x = if is_last {
                 rem_x

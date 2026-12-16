@@ -546,7 +546,9 @@ fn refresh_speaking_state() -> bool {
             }
         }
     }
-    afplay_active || SPEAKING_ACTIVE.load(Ordering::Relaxed)
+    afplay_active
+        || SPEAKING_ACTIVE.load(Ordering::Relaxed)
+        || crate::audio_native::stream_audio_is_active()
 }
 
 pub fn prewarm_tts_async() {
@@ -1581,14 +1583,9 @@ pub fn record_stop_and_transcribe() -> Result<TranscribeResult, String> {
             return Err("请先在设置中下载 Qwen3-ASR 0.6B 模型".to_string());
         }
 
-        let _ = crate::cursor_daemon::send_ex(
-            "mode",
-            None,
-            None,
+        let _ = crate::cursor_daemon::send_force_follow_mode(
             Some("识别中…"),
             Some("spinner"),
-            None,
-            Some(true),
             None,
         );
 

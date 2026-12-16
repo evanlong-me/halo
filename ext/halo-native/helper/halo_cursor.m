@@ -1247,6 +1247,18 @@ static CGEventRef haloCursorMouseTapCallback(
 }
 
 - (void)startReturnHomeAt:(NSTimeInterval)now fast:(BOOL)fast {
+    if (self.returningHome) {
+        // Already gliding home — never restart mid-flight (prevents stutter on duplicate hide calls).
+        // If upgraded from slow to fast (e.g. Stop clicked mid-return), gently speed up remaining leg.
+        if (fast) {
+            NSTimeInterval elapsed = now - self.returnStartTime;
+            NSTimeInterval remaining = fmax(0.0, self.returnDuration - elapsed);
+            if (remaining > 0.24) {
+                self.returnDuration = elapsed + 0.22;
+            }
+        }
+        return;
+    }
     self.bezierActive = NO;
     self.isDragging = NO;
     self.cursorView.isDragging = NO;
@@ -1268,7 +1280,7 @@ static CGEventRef haloCursorMouseTapCallback(
         self.returnArcH = fmin(dist * 0.13, 44.0);
         self.cursorView.followingRealCursor = NO;
         self.cursorView.pillLabelStyle = NO;
-        [self ensureOverlayVisibleAtCGPoint:self.returnStart];
+        [self ensureOverlayVisibleAtCGPoint:mouseCg];
     } else {
         // Not detached (was only following real cursor with status text): smooth calm opacity fade
         self.returningHome = NO;
@@ -1739,7 +1751,7 @@ static CGEventRef haloCursorMouseTapCallback(
             : fmin(fmax(dist / 1250.0, 0.24), 0.52);
         self.bezierRocketMode = NO;
         self.bezierActive = YES;
-        [self ensureOverlayVisibleAtCGPoint:startPt];
+        [self ensureOverlayVisibleAtCGPoint:endPt];
         [self.circleView appendTrailPointCG:startPt atTime:now];
     } else {
         self.bezierActive = NO;
@@ -1777,6 +1789,24 @@ static CGEventRef haloCursorMouseTapCallback(
         // let any active hand-drawn circle + hint finish its slow fade!
         if (self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
             [self startReturnHomeAt:now fast:NO];
+        }
+        return;
+    }
+
+    // Passive mic-level ticks (sent at ~25Hz during PTT/Live calls): never resurrect a hidden or
+    // returning cursor and never clobber active typing/hotkey/drag visuals!
+    BOOL isPassiveAudioTick = [cmd isEqualToString:@"mode"] && label == nil && !nx && !ny && lvl != nil && !(forceFollowNum && forceFollowNum.boolValue);
+    if (isPassiveAudioTick) {
+        self.targetAudioLevel = fmax(0.0, fmin(1.0, lvl.doubleValue));
+        if (!self.desiredVisible || self.returningHome) {
+            return;
+        }
+        if (self.isDragging || self.cursorView.typingActive || [self.cursorView hasActiveHotkeyBadgeAt:now]
+            || self.bezierActive || self.circlePhase == HaloCirclePhaseSwoop || self.circlePhase == HaloCirclePhaseDraw) {
+            return;
+        }
+        if (modeStr && !self.detachedForTask) {
+            [self applyVisualModeString:modeStr];
         }
         return;
     }
@@ -1931,12 +1961,10 @@ static CGEventRef haloCursorMouseTapCallback(
             }
 
             if ([cmd isEqualToString:@"drag_move"]) {
-                // Smooth lockstep tracking during active drag
+                // Smooth lockstep tracking during active drag (`tick:` updates `dragEndCG` at 120Hz with zero jitter)
                 self.bezierActive = NO;
                 self.targetX = x;
                 self.targetY = y;
-                self.circleView.dragEndCG = CGPointMake(x, y);
-                [self.circleView setNeedsDisplay:YES];
             } else if ([cmd isEqualToString:@"move"]) {
                 // Smooth curved Bezier glide on EVERY move (synchronized with mac_tools.rs!)
                 NSTimeInterval reqDur = durNum ? durNum.doubleValue : 0.0;

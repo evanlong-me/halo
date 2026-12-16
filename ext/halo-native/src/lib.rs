@@ -450,6 +450,9 @@ mod tests {
         assert!(sc.contains("true"));
         let hide = dispatch("virtual_cursor", r#"{"cmd":"hide"}"#).unwrap();
         assert!(hide.contains("true"));
+        let clear = dispatch("virtual_cursor", r#"{"cmd":"clear_all"}"#).unwrap();
+        assert!(clear.contains("true"));
+        assert!(!audio_native::stream_audio_is_active());
     }
 
     #[test]

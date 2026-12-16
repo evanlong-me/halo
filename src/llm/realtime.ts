@@ -1123,7 +1123,7 @@ async function ensureRealtimeSocket(params: {
   creds: ProviderCredentials;
   systemPrompt: string;
   tools: ToolSpec[];
-}): Promise<ActiveSocket> {
+}): Promise<{ sock: ActiveSocket; reused: boolean }> {
   const protocol = params.preset.realtimeProtocol;
   if (!protocol) {
     throw new Error(`${params.preset.shortName} 未配置 WebSocket 实时协议`);
@@ -1150,7 +1150,7 @@ async function ensureRealtimeSocket(params: {
     fingerprintText(params.systemPrompt),
   ].join("|");
   if (activeSocket && activeSocket.key === key && activeSocket.ws.closeCode === null) {
-    return activeSocket;
+    return { sock: activeSocket, reused: true };
   }
 
   await closeRealtimeSession();
@@ -1210,22 +1210,26 @@ async function ensureRealtimeSocket(params: {
 
   activeSocket = { key, protocol, ws, lastImageItemId: null, lastUiItemId: null, itemSeq: 0 };
   realtimeConnected.set(true);
-  return activeSocket;
+  return { sock: activeSocket, reused: false };
 }
 
 /**
  * Executes a single ultra-fast turn over the persistent Realtime WebSocket (for typed prompts).
+ * Automatically reconnects once if a previously idle socket closed server-side before responding.
  */
-export async function runRealtimeTurn(params: {
-  preset: ProviderPreset;
-  creds: ProviderCredentials;
-  systemPrompt: string;
-  userText: string;
-  tools: ToolSpec[];
-  signal?: AbortSignal;
-  callbacks: RealtimeTurnCallbacks;
-}): Promise<RealtimeTurnResult> {
-  const sock = await ensureRealtimeSocket({
+export async function runRealtimeTurn(
+  params: {
+    preset: ProviderPreset;
+    creds: ProviderCredentials;
+    systemPrompt: string;
+    userText: string;
+    tools: ToolSpec[];
+    signal?: AbortSignal;
+    callbacks: RealtimeTurnCallbacks;
+  },
+  allowReconnect = true,
+): Promise<RealtimeTurnResult> {
+  const { sock, reused } = await ensureRealtimeSocket({
     preset: params.preset,
     creds: params.creds,
     systemPrompt: params.systemPrompt,
@@ -1387,6 +1391,13 @@ export async function runRealtimeTurn(params: {
         if (raw === null) {
           realtimeConnected.set(false);
           activeSocket = null;
+          if (!params.signal?.aborted && !fullText.trim() && !usedNativeAudio && toolRounds === 0) {
+            if (reused && allowReconnect) {
+              params.signal?.removeEventListener("abort", onAbort);
+              return await runRealtimeTurn(params, false);
+            }
+            throw new Error("实时连接在回复前被服务端断开");
+          }
           break;
         }
         const textFrame =
@@ -1470,6 +1481,7 @@ export async function runRealtimeTurn(params: {
               } as { result: string };
             }
           }
+          if (params.signal?.aborted) break;
           await sock.ws.write(
             JSON.stringify({
               toolResponse: { functionResponses: responses },
@@ -1498,6 +1510,13 @@ export async function runRealtimeTurn(params: {
         if (raw === null) {
           realtimeConnected.set(false);
           activeSocket = null;
+          if (!params.signal?.aborted && !fullText.trim() && !usedNativeAudio && toolRounds === 0) {
+            if (reused && allowReconnect) {
+              params.signal?.removeEventListener("abort", onAbort);
+              return await runRealtimeTurn(params, false);
+            }
+            throw new Error("实时连接在回复前被服务端断开");
+          }
           break;
         }
         const textFrame =
