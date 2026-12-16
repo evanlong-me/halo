@@ -96,6 +96,22 @@ function makeTitle(prompt: string): string {
   return firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine || "新任务";
 }
 
+/**
+ * Merges a follow-up spoken/typed demand within the SAME session into a single concise
+ * end-to-end prompt chain (e.g. "打开微信 → 搜索 OpenAI") without duplicating identical text.
+ */
+export function appendSessionPrompt(existing: string, next: string): string {
+  const cleanNext = next.trim();
+  if (!cleanNext) return existing;
+  const cleanExisting = existing.trim();
+  if (!cleanExisting || cleanExisting === "实时语音任务") return cleanNext;
+  const parts = cleanExisting.split(/\s*→\s*/);
+  if (parts[parts.length - 1] === cleanNext || cleanExisting === cleanNext) {
+    return cleanExisting;
+  }
+  return `${cleanExisting} → ${cleanNext}`;
+}
+
 function filterTrajectorySteps(raw: unknown): RecordedStep[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(

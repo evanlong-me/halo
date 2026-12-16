@@ -36,6 +36,7 @@ import {
   activeAgent,
   activeAgentId,
   agents,
+  appendSessionPrompt,
   buildReplayPrompt,
   closeActiveAgent,
   createAgent,
@@ -1225,14 +1226,47 @@ export async function startRealtimeLiveCall(): Promise<void> {
   const tools = getToolsForMode("realtime", false);
   const systemPrompt = buildLiveRealtimeSystemPrompt();
 
-  // Lazily create a trajectory entry ONLY when a spoken command actually produces a desktop action
+  // Keep ONE single long trajectory session for the ENTIRE realtime live call (until call ends).
+  // Lazily created on the first desktop action so casual Q&A / web-search-only calls don't pollute history.
   let lastSpokenPrompt = "";
-  let currentVoiceTrajectoryId: string | null = null;
+  let callSessionId: string | null = null;
+  let turnActionExecuted = false;
+  let turnIntentMerged = false;
+
+  const mergeTurnPromptIntoCallSession = (sid: string, spoken: string) => {
+    const clean = spoken.trim();
+    if (!clean) return;
+    updateAgent(sid, (prev) => {
+      const isPlaceholder = prev.prompt === "实时语音任务" || prev.title === "实时语音任务";
+      const nextPrompt = isPlaceholder ? clean : appendSessionPrompt(prev.prompt, clean);
+      const firstLine = clean.split(/\r?\n/)[0] ?? clean;
+      const nextTitle = isPlaceholder
+        ? firstLine.length > 36
+          ? `${firstLine.slice(0, 36)}…`
+          : firstLine
+        : prev.title;
+      return {
+        ...prev,
+        title: nextTitle,
+        prompt: nextPrompt,
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
   const ensureVoiceTrajectory = (): string => {
-    if (currentVoiceTrajectoryId) return currentVoiceTrajectoryId;
-    const s = createAgent(lastSpokenPrompt || "实时语音任务", "realtime");
-    currentVoiceTrajectoryId = s.id;
-    return s.id;
+    turnActionExecuted = true;
+    if (!callSessionId) {
+      const s = createAgent(lastSpokenPrompt || "实时语音任务", "realtime");
+      callSessionId = s.id;
+      turnIntentMerged = Boolean(lastSpokenPrompt.trim());
+      return s.id;
+    }
+    if (!turnIntentMerged && lastSpokenPrompt.trim()) {
+      mergeTurnPromptIntoCallSession(callSessionId, lastSpokenPrompt);
+      turnIntentMerged = true;
+    }
+    return callSessionId;
   };
 
   let streamingAssistantId: string | null = null;
@@ -1246,8 +1280,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
       tools,
       callbacks: {
         onTurnStart: () => {
+          // New spoken turn inside the SAME live call: reset per-turn markers only, NEVER split callSessionId!
           lastSpokenPrompt = "";
-          currentVoiceTrajectoryId = null;
+          turnActionExecuted = false;
+          turnIntentMerged = false;
         },
         onScreenFrame: (screen) => {
           lastCaptureMeta = {
@@ -1264,14 +1300,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
           const cleanPrompt = text.trim();
           if (!cleanPrompt) return;
           lastSpokenPrompt = cleanPrompt;
-          // If a tool fired slightly before final ASR flushed, backfill the demand onto the active turn's trajectory
-          if (currentVoiceTrajectoryId) {
-            updateAgent(currentVoiceTrajectoryId, (prev) => {
-              if (prev.prompt !== "实时语音任务" && prev.title !== "实时语音任务") return prev;
-              const firstLine = cleanPrompt.split(/\r?\n/)[0] ?? cleanPrompt;
-              const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
-              return { ...prev, prompt: cleanPrompt, title, updatedAt: Date.now() };
-            });
+          // If a tool already ran in this turn before final ASR flushed, merge the spoken demand now
+          if (callSessionId && turnActionExecuted && !turnIntentMerged) {
+            mergeTurnPromptIntoCallSession(callSessionId, cleanPrompt);
+            turnIntentMerged = true;
           }
           appendTimeline(null, { kind: "user", title: cleanPrompt });
         },
@@ -1287,9 +1319,8 @@ export async function startRealtimeLiveCall(): Promise<void> {
             updateTimelineTitle(null, streamingAssistantId, clean);
           }
           if (isFinal) {
-            if (currentVoiceTrajectoryId) {
-              saveSessionOutcome(currentVoiceTrajectoryId, clean);
-              currentVoiceTrajectoryId = null;
+            if (callSessionId) {
+              saveSessionOutcome(callSessionId, clean);
             }
             streamingAssistantId = null;
           }
@@ -1380,23 +1411,33 @@ export async function startTask(
   const { preset, creds } = getActiveProvider();
   warmUpProviderTls(preset, creds);
 
-  // Every task starts with a clean in-memory execution context (no stale chat history carried over)
-  liveMessages = [];
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
   replayStage.set("idle");
 
-  let session = opts?.replaceSessionId
-    ? selectAgent(opts.replaceSessionId)
-    : null;
-  if (session) {
+  let session = null;
+  if (opts?.replaceSessionId) {
+    // One-click replay fallback: strictly reuse the existing session in-place (NEVER create a duplicate)
+    session = selectAgent(opts.replaceSessionId);
+    if (!session) return;
+    liveMessages = [];
     updateAgent(session.id, (prev) => ({
       ...prev,
       updatedAt: Date.now(),
       recordedSteps: [],
     }));
+  } else if (activeAgent()) {
+    // Continuing inside the currently open session: keep appending steps into ONE long trajectory
+    session = activeAgent()!;
+    updateAgent(session.id, (prev) => ({
+      ...prev,
+      prompt: appendSessionPrompt(prev.prompt, trimmed),
+      updatedAt: Date.now(),
+    }));
   } else {
+    // Starting fresh from Home list: create ONE new session
+    liveMessages = [];
     session = createAgent(trimmed, s.mode);
   }
 

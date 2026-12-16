@@ -12,7 +12,12 @@ import {
   isForbiddenGuiShellCommand,
   resolveReplaySpokenOutcome,
 } from "./src/agent/runner";
-import { buildReplayPrompt, TRAJECTORY_TOOLS, type AgentSession } from "./src/agent/sessions";
+import {
+  appendSessionPrompt,
+  buildReplayPrompt,
+  TRAJECTORY_TOOLS,
+  type AgentSession,
+} from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
 import { parseBingRssXml, stripHtmlToText } from "./src/agent/web";
 import {
@@ -367,4 +372,9 @@ test("supports story TTS preview, context-aware voice tone, and cache-first traj
       1,
     ),
   ).toContain("你打开我的微信吧");
+
+  // Single-session long trajectory prompt chaining (deduplicates & replaces placeholder)
+  expect(appendSessionPrompt("实时语音任务", "打开微信")).toBe("打开微信");
+  expect(appendSessionPrompt("打开微信", "搜索 OpenAI")).toBe("打开微信 → 搜索 OpenAI");
+  expect(appendSessionPrompt("打开微信 → 搜索 OpenAI", "搜索 OpenAI")).toBe("打开微信 → 搜索 OpenAI");
 });
