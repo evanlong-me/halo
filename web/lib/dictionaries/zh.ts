@@ -61,8 +61,8 @@ export interface Dictionary {
     chinaGroup: string;
     localGroup: string;
     protocolLabel: string;
-    defaultModelLabel: string;
-    realtimeModelLabel: string;
+    capabilitiesLabel: string;
+    modelChoiceLabel: string;
     endpointLabel: string;
     privacyNote: string;
   };
@@ -181,8 +181,8 @@ export const zh: Dictionary = {
     chinaGroup: "国内模型",
     localGroup: "本地运行",
     protocolLabel: "兼容方式",
-    defaultModelLabel: "主力模型",
-    realtimeModelLabel: "实时语音",
+    capabilitiesLabel: "支持能力",
+    modelChoiceLabel: "模型选择",
     endpointLabel: "官方地址",
     privacyNote: "你的密钥仅存于本机，请求直接发往所选服务商，不经过任何第三方中转。",
   },

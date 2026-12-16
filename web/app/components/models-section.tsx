@@ -151,8 +151,18 @@ export function ModelsSection() {
                     />
                     <span className="truncate">{provider.name}</span>
                   </span>
-                  <span className="max-w-[46%] shrink-0 truncate font-mono text-[13.5px] text-ink-muted">
-                    {provider.defaultModel}
+                  <span className="max-w-[46%] shrink-0 truncate text-[13px] text-ink-muted">
+                    {provider.supportsRealtime
+                      ? isEn
+                        ? "Vision · Live voice"
+                        : "看屏 · 实时语音"
+                      : provider.region === "local"
+                        ? isEn
+                          ? "Local · Custom"
+                          : "本地 · 自定义"
+                        : isEn
+                          ? "Multimodal"
+                          : "多模态看屏"}
                   </span>
                 </button>
               );
@@ -196,33 +206,49 @@ export function ModelsSection() {
                 {selected.name}
               </h3>
               <span className="text-[13px] text-[#1f7a5c]">
-                {selected.realtimeModel
+                {selected.supportsRealtime
                   ? isEn
                     ? "Screen view + Live voice"
                     : "支持看屏 + 实时语音"
-                  : isEn
-                    ? "Smart screen view"
-                    : "支持多模态看屏"}
+                  : selected.region === "local"
+                    ? isEn
+                      ? "Local & custom endpoints"
+                      : "支持本地与自定义服务"
+                    : isEn
+                      ? "Multimodal screen view"
+                      : "支持多模态看屏"}
               </span>
             </div>
 
             <dl className="mt-5 divide-y divide-ink/[0.07] border-t border-ink/[0.07] text-[14px]">
               <div className="flex items-center justify-between gap-4 py-3.5">
+                <dt className="text-ink-muted">{dict.modelsSection.capabilitiesLabel}</dt>
+                <dd className={selected.supportsRealtime ? "text-[#1f7a5c]" : "text-ink"}>
+                  {selected.supportsRealtime
+                    ? isEn
+                      ? "Screen actions & live voice calls"
+                      : "看屏操作 + 实时语音对话"
+                    : isEn
+                      ? "Screen actions & everyday Q&A"
+                      : "看屏操作与日常问答"}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 py-3.5">
+                <dt className="text-ink-muted">{dict.modelsSection.modelChoiceLabel}</dt>
+                <dd className="text-ink">
+                  {selected.region === "local"
+                    ? isEn
+                      ? "Ollama & any compatible server"
+                      : "支持本地模型与自定义服务"
+                    : isEn
+                      ? "Any model available on your key"
+                      : "自由切换该平台任意可用模型"}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.protocolLabel}</dt>
                 <dd className="font-mono text-ink">{selected.protocol}</dd>
               </div>
-              <div className="flex items-center justify-between gap-4 py-3.5">
-                <dt className="text-ink-muted">{dict.modelsSection.defaultModelLabel}</dt>
-                <dd className="font-mono text-ink">{selected.defaultModel}</dd>
-              </div>
-              {selected.realtimeModel ? (
-                <div className="flex items-center justify-between gap-4 py-3.5">
-                  <dt className="text-ink-muted">{dict.modelsSection.realtimeModelLabel}</dt>
-                  <dd className="font-mono text-[#1f7a5c]">
-                    {selected.realtimeModel}
-                  </dd>
-                </div>
-              ) : null}
               <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-ink-muted">{dict.modelsSection.endpointLabel}</dt>
                 <dd className="truncate font-mono text-ink-secondary">

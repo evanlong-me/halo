@@ -10,7 +10,20 @@ export async function GET(request: Request): Promise<NextResponse> {
   const locale: Locale = hasLocale(langParam) ? langParam : "en";
   const isEn = locale === "en";
 
-  const providerLines = HALO_PROVIDERS.map((p) => `- **${p.name}** (${p.defaultModel})`).join("\n");
+  const providerLines = HALO_PROVIDERS.map((p) => {
+    const cap = p.supportsRealtime
+      ? isEn
+        ? "multimodal & live voice"
+        : "多模态与实时语音"
+      : p.region === "local"
+        ? isEn
+          ? "local & custom endpoints"
+          : "本地与自定义服务"
+        : isEn
+          ? "multimodal"
+          : "多模态";
+    return `- **${p.name}** (${cap})`;
+  }).join("\n");
 
   const body = isEn
     ? `# Halo · Native Mac Desktop Assistant
@@ -30,7 +43,7 @@ Built by [Evan Long](https://evanlong.me/en).
 ## Everyday Use Cases & Highlights
 
 - **Fast & Token-Light Screen Understanding**: Routine clicks and form fills happen instantly without taking screenshots, saving substantial token costs; complex visual screens stay fluid and continuously followed.
-- **Hold Right Option to Speak & Live Voice**: Hold Right Option anywhere on macOS to give a voice command without opening a window, or start a live voice call (OpenAI Realtime, Gemini Live, Qwen-Omni Realtime) where you can interrupt naturally at any time.
+- **Hold Right Option to Speak & Live Voice**: Hold Right Option anywhere on macOS to give a voice command without opening a window, or start a live voice call via supported providers where you can interrupt naturally at any time.
 - **Browser & Local App Automation + One-Click Replay**: Click, scroll, filter, draft, and replay multi-step workflows in one click—pausing automatically before checkout or sensitive steps.
 - **Guide Mode & Minimal 4 Permissions**: Highlight buttons directly on screen without touching your mouse or keyboard, requiring only 4 macOS permissions (Accessibility, Screen Recording, Microphone, Automation).
 
@@ -55,7 +68,7 @@ ${providerLines}
 ## 核心体验与使用场景
 
 - **极速响应，大幅省 Token**：日常点选与填表免截图直接完成，响应飞快并大幅降低 Token 消耗；遇到图表、设计稿或复杂页面时流畅实时跟进画面，告别反复截图等待。
-- **按住右 Option 直接说话 & 实时语音**：无需呼出窗口即可按住右侧 Option 说出指令，也支持直连 OpenAI Realtime / Gemini Live / Qwen-Omni 边看屏边自然对话、随时插话打断，或选用可选本地离线中英语音。
+- **按住右 Option 直接说话 & 实时语音**：无需呼出窗口即可按住右侧 Option 说出指令，也支持直连主流实时语音服务边看屏边自然对话、随时插话打断，或选用可选本地离线中英语音。
 - **跨浏览器与本地应用自动化 + 步骤一键复用**：自然协助完成比价填表、整理文案、桌面归档，已跑通的步骤留存本机并支持下次一键复用；动鼠标或按 Esc 立刻停手。
 - **引导模式 & 仅 4 项基础权限**：面对陌生软件或敏感设置只画圈指路不碰键鼠，全站仅申请辅助功能、屏幕录制、麦克风与自动化 4 项必要权限。
 
