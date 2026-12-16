@@ -4,6 +4,7 @@
 //   2. ScreenCaptureKit zero-disk-IO multi-monitor capture (thread-safe CoreGraphics bounds,
 //      no AppKit main-thread dependency, automatically excludes Halo's own windows)
 
+#import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
@@ -331,4 +332,25 @@ char *halo_capture_screens_json(
 
 void halo_bridge_free_str(char *ptr) {
     if (ptr) free(ptr);
+}
+
+// ============================================================================
+// 3. In-Process Frontmost App Query (NSWorkspace — Zero Automation TCC Required)
+// ============================================================================
+
+char *halo_frontmost_app_json(void) {
+    @autoreleasepool {
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        if (!front) {
+            return NULL;
+        }
+        NSString *appName = front.localizedName ?: @"";
+        NSString *bundleId = front.bundleIdentifier ?: @"";
+        pid_t pid = front.processIdentifier;
+        return copyJsonCString(@{
+            @"appName": appName,
+            @"bundleId": bundleId,
+            @"pid": @(pid),
+        });
+    }
 }

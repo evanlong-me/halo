@@ -1,7 +1,7 @@
 import { signal } from "nsh";
 import { connect as wsConnect, type WebSocketConnection } from "websocket";
-import { Native, type CapturedScreen } from "../native";
-import type { ToolSpec } from "./client";
+import { Native, type CapturedScreen, type UiTreeResult } from "../native";
+import { formatGeminiFunctionDeclarations, type ToolSpec } from "./client";
 import type {
   ProviderCredentials,
   ProviderPreset,
@@ -114,9 +114,67 @@ interface ActiveSocket {
   key: string;
   protocol: RealtimeProtocolKind;
   ws: WebSocketConnection;
+  lastImageItemId: string | null;
+  lastUiItemId: string | null;
+  itemSeq: number;
 }
 
 let activeSocket: ActiveSocket | null = null;
+let audioPlaySeq = 0;
+let audioPlayChain: Promise<void> = Promise.resolve();
+
+function enqueueStreamAudioPcm(base64Pcm: string, sampleRate = 24000): void {
+  const mySeq = audioPlaySeq;
+  audioPlayChain = audioPlayChain
+    .then(async () => {
+      if (mySeq !== audioPlaySeq) return;
+      await Native.voiceStreamPlayPcm(base64Pcm, sampleRate).catch(() => undefined);
+    })
+    .catch(() => undefined);
+}
+
+function flushStreamAudioQueue(): void {
+  audioPlaySeq += 1;
+  void Native.voiceStreamStopAudio().catch(() => undefined);
+}
+
+function fingerprintText(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function formatCompactUiNodes(tree: UiTreeResult, maxItems = 75): string {
+  return tree.nodes
+    .slice(0, maxItems)
+    .map((n) => {
+      const w = Math.round(n.w ?? 0);
+      const h = Math.round(n.h ?? 0);
+      const cx =
+        typeof n.cx === "number"
+          ? Math.round(n.cx)
+          : Math.round((n.x ?? 0) + (w > 0 ? w * 0.5 : 0));
+      const cy =
+        typeof n.cy === "number"
+          ? Math.round(n.cy)
+          : Math.round((n.y ?? 0) + (h > 0 ? h * 0.5 : 0));
+      const text = (n.title || n.value || "").replace(/\s+/g, " ").trim().slice(0, 32);
+      return `${n.role}:${text}@(${cx},${cy})${w > 0 && h > 0 ? `[${w}x${h}]` : ""}`;
+    })
+    .join(" | ");
+}
+
+function buildCompactUiContextText(tree: UiTreeResult, compactNodes: string): string {
+  return [
+    `[Live Screen UI Context — logical display ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)}]`,
+    `Frontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"}`,
+    `Coordinate rules: (1) For any control listed below, pass its EXACT @(cx,cy) with coordinate_space="logical" (0px error). (2) For visual-only targets seen in the video frame, pass 0..1000 normalized coordinates (0=left/top, 1000=right/bottom) with coordinate_space="normalized".`,
+    `Controls @(cx,cy)[wxh]: ${compactNodes.slice(0, 2800)}`,
+  ].join("\n");
+}
 
 interface LiveSessionState {
   id: number;
@@ -124,6 +182,7 @@ interface LiveSessionState {
   ws: WebSocketConnection;
   stopped: boolean;
   micTimer: ReturnType<typeof setInterval> | null;
+  micBusy: boolean;
   visionTimer: ReturnType<typeof setInterval> | null;
   visionBusy: boolean;
   lastUiSignature: string;
@@ -132,6 +191,9 @@ interface LiveSessionState {
   lastLogicalWidth: number;
   lastCursorLabel: string;
   screenPermWarned: boolean;
+  lastOpenAiImageItemId: string | null;
+  lastOpenAiUiItemId: string | null;
+  openAiItemSeq: number;
   requestVisualFrame: (
     reason: "init" | "speech" | "ui_change" | "sparse" | "periodic" | "tool_after",
   ) => Promise<void>;
@@ -210,7 +272,7 @@ export function toggleRealtimeMute(): boolean {
 }
 
 export function interruptRealtimeSpeech(): void {
-  void Native.voiceStreamStopAudio().catch(() => undefined);
+  flushStreamAudioQueue();
   if (liveSession && !liveSession.stopped && liveSession.protocol !== "gemini-live") {
     void liveSession.ws.write(JSON.stringify({ type: "response.cancel" })).catch(() => undefined);
   }
@@ -244,6 +306,7 @@ export async function stopLiveRealtimeSession(): Promise<void> {
   }
 
   if (cur || wasConnecting) {
+    flushStreamAudioQueue();
     await Promise.all([
       Native.voiceStreamStop().catch(() => undefined),
       Native.voiceStreamStopAudio().catch(() => undefined),
@@ -345,11 +408,7 @@ export async function startLiveRealtimeSession(params: {
                 params.tools.length > 0
                   ? [
                       {
-                        functionDeclarations: params.tools.map((t) => ({
-                          name: t.name,
-                          description: t.description,
-                          parameters: t.parameters,
-                        })),
+                        functionDeclarations: formatGeminiFunctionDeclarations(params.tools),
                       },
                     ]
                   : undefined,
@@ -555,11 +614,25 @@ export async function startLiveRealtimeSession(params: {
           )
           .catch(() => undefined);
       } else {
+        const prevImgId = state.lastOpenAiImageItemId;
+        const nextImgId = `halo_img_${++state.openAiItemSeq}`;
+        if (prevImgId) {
+          await state.ws
+            .write(
+              JSON.stringify({
+                type: "conversation.item.delete",
+                item_id: prevImgId,
+              }),
+            )
+            .catch(() => undefined);
+        }
+        state.lastOpenAiImageItemId = nextImgId;
         await state.ws
           .write(
             JSON.stringify({
               type: "conversation.item.create",
               item: {
+                id: nextImgId,
                 type: "message",
                 role: "user",
                 content: [
@@ -598,6 +671,7 @@ export async function startLiveRealtimeSession(params: {
     ws,
     stopped: false,
     micTimer: null,
+    micBusy: false,
     visionTimer: null,
     visionBusy: false,
     lastUiSignature: "",
@@ -606,6 +680,9 @@ export async function startLiveRealtimeSession(params: {
     lastLogicalWidth: 0,
     lastCursorLabel: "",
     screenPermWarned: false,
+    lastOpenAiImageItemId: null,
+    lastOpenAiUiItemId: null,
+    openAiItemSeq: 0,
     requestVisualFrame: pushVisualFrame,
     setLiveStatus,
   };
@@ -617,43 +694,48 @@ export async function startLiveRealtimeSession(params: {
   realtimeLiveTranscript.set("");
   state.setLiveStatus("聆听中…", true);
 
-  // 1. Live Mic PCM16 Pump (~65ms poll -> zero-copy forward over WebSocket)
+  // 1. Live Mic PCM16 Pump (~65ms poll -> ordered forward over WebSocket with reentrancy guard)
   state.micTimer = setInterval(() => {
-    if (state.stopped || liveSession?.id !== sessionId) return;
+    if (state.stopped || state.micBusy || liveSession?.id !== sessionId) return;
+    state.micBusy = true;
     void (async () => {
-      const polled = await Native.voiceStreamPoll().catch(() => null);
-      if (!polled || state.stopped || realtimeLiveMuted() || polled.chunks.length === 0) {
-        return;
-      }
-      // For Gemini Live (no separate speech_started event), refresh visual context when user speaks
-      if (protocol === "gemini-live" && polled.level > 0.14) {
-        void state.requestVisualFrame("speech");
-      }
-      for (const b64 of polled.chunks) {
-        if (state.stopped) break;
-        if (protocol === "gemini-live") {
-          await state.ws
-            .write(
-              JSON.stringify({
-                realtimeInput: {
-                  audio: {
-                    mimeType: `audio/pcm;rate=${inputSampleRate}`,
-                    data: b64,
-                  },
-                },
-              }),
-            )
-            .catch(() => undefined);
-        } else {
-          await state.ws
-            .write(
-              JSON.stringify({
-                type: "input_audio_buffer.append",
-                audio: b64,
-              }),
-            )
-            .catch(() => undefined);
+      try {
+        const polled = await Native.voiceStreamPoll().catch(() => null);
+        if (!polled || state.stopped || realtimeLiveMuted() || polled.chunks.length === 0) {
+          return;
         }
+        // For Gemini Live (no separate speech_started event), refresh visual context when user speaks
+        if (protocol === "gemini-live" && polled.level > 0.14) {
+          void state.requestVisualFrame("speech");
+        }
+        for (const b64 of polled.chunks) {
+          if (state.stopped) break;
+          if (protocol === "gemini-live") {
+            await state.ws
+              .write(
+                JSON.stringify({
+                  realtimeInput: {
+                    audio: {
+                      mimeType: `audio/pcm;rate=${inputSampleRate}`,
+                      data: b64,
+                    },
+                  },
+                }),
+              )
+              .catch(() => undefined);
+          } else {
+            await state.ws
+              .write(
+                JSON.stringify({
+                  type: "input_audio_buffer.append",
+                  audio: b64,
+                }),
+              )
+              .catch(() => undefined);
+          }
+        }
+      } finally {
+        state.micBusy = false;
       }
     })();
   }, 65);
@@ -666,7 +748,7 @@ export async function startLiveRealtimeSession(params: {
     if (state.stopped || state.visionBusy || liveSession?.id !== sessionId) return;
     state.visionBusy = true;
     try {
-      const tree = await Native.getUiTree(85).catch(() => null);
+      const tree = await Native.getUiTree(100).catch(() => null);
       if (state.stopped) return;
 
       let uiChanged = false;
@@ -676,23 +758,13 @@ export async function startLiveRealtimeSession(params: {
         if (tree.logicalWidth > 0) {
           state.lastLogicalWidth = tree.logicalWidth;
         }
-        const compactNodes = tree.nodes
-          .slice(0, 55)
-          .map((n) => {
-            const w = Math.round(n.w ?? 0);
-            const h = Math.round(n.h ?? 0);
-            const cx = Math.round((n.x ?? 0) + (w > 0 ? w * 0.5 : 0));
-            const cy = Math.round((n.y ?? 0) + (h > 0 ? h * 0.5 : 0));
-            const text = (n.title || n.value || "").slice(0, 32);
-            return `${n.role}:${text}@(${cx},${cy})${w > 0 && h > 0 ? `[${w}x${h}]` : ""}`;
-          })
-          .join(" | ");
+        const compactNodes = formatCompactUiNodes(tree, 75);
         const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 300)}`;
         if (sig !== state.lastUiSignature) {
           state.lastUiSignature = sig;
           uiChanged = true;
 
-          const ctxText = `[Live Screen UI Context — macOS logical coordinates (origin 0,0, size ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)})]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"}\nVisible controls (center x,y [wxh]): ${compactNodes.slice(0, 2200)}`;
+          const ctxText = buildCompactUiContextText(tree, compactNodes);
 
           if (protocol === "gemini-live") {
             await state.ws
@@ -706,11 +778,25 @@ export async function startLiveRealtimeSession(params: {
               )
               .catch(() => undefined);
           } else {
+            const prevUiId = state.lastOpenAiUiItemId;
+            const nextUiId = `halo_ui_${++state.openAiItemSeq}`;
+            if (prevUiId && protocol === "openai-realtime") {
+              await state.ws
+                .write(
+                  JSON.stringify({
+                    type: "conversation.item.delete",
+                    item_id: prevUiId,
+                  }),
+                )
+                .catch(() => undefined);
+            }
+            state.lastOpenAiUiItemId = nextUiId;
             await state.ws
               .write(
                 JSON.stringify({
                   type: "conversation.item.create",
                   item: {
+                    ...(protocol === "openai-realtime" ? { id: nextUiId } : {}),
                     type: "message",
                     role: "user",
                     content: [{ type: "input_text", text: ctxText }],
@@ -794,7 +880,7 @@ export async function startLiveRealtimeSession(params: {
           if (sc) {
             if (sc.interrupted === true) {
               // Instant Barge-in stop when user speaks over model
-              void Native.voiceStreamStopAudio().catch(() => undefined);
+              flushStreamAudioQueue();
               assistantBuf = "";
               pointFiredThisTurn = false;
               state.setLiveStatus("聆听中…", true);
@@ -824,7 +910,7 @@ export async function startLiveRealtimeSession(params: {
               if (inline && typeof inline.data === "string" && inline.data) {
                 flushUserTranscript();
                 state.setLiveStatus("说话中…");
-                void Native.voiceStreamPlayPcm(inline.data, 24000).catch(() => undefined);
+                enqueueStreamAudioPcm(inline.data, 24000);
               }
             }
             if (sc.turnComplete === true) {
@@ -846,15 +932,15 @@ export async function startLiveRealtimeSession(params: {
           if (toolCall && Array.isArray(toolCall.functionCalls)) {
             flushUserTranscript();
             const calls = toolCall.functionCalls as Array<Record<string, unknown>>;
-            const responses = await Promise.all(
-              calls.map(async (fc) => {
-                const name = String(fc.name ?? "");
-                const id = String(fc.id ?? `gem_${Date.now()}`);
-                const args = parseArgsSafe(fc.args);
-                const res = await params.callbacks.onToolCall(name, args);
-                return { id, name, response: { result: res.content } };
-              }),
-            );
+            const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
+            for (const fc of calls) {
+              if (state.stopped) break;
+              const name = String(fc.name ?? "");
+              const id = String(fc.id ?? `gem_${Date.now()}`);
+              const args = parseArgsSafe(fc.args);
+              const res = await params.callbacks.onToolCall(name, args);
+              responses.push({ id, name, response: { result: res.content } });
+            }
             if (!state.stopped) {
               const calledCapture = calls.some((fc) => String(fc.name ?? "") === "capture_screen");
               const touchedUi = calls.some((fc) => {
@@ -895,7 +981,7 @@ export async function startLiveRealtimeSession(params: {
           } else if (kind === "input_audio_buffer.speech_started") {
             // Instant Barge-in when user starts speaking + refresh live screen frame!
             params.callbacks.onTurnStart?.();
-            void Native.voiceStreamStopAudio().catch(() => undefined);
+            flushStreamAudioQueue();
             state.setLiveStatus("聆听中…", true);
             void state.requestVisualFrame("speech");
           } else if (kind === "input_audio_buffer.speech_stopped") {
@@ -925,7 +1011,7 @@ export async function startLiveRealtimeSession(params: {
                   : "";
             if (delta) {
               state.setLiveStatus("说话中…");
-              void Native.voiceStreamPlayPcm(delta, 24000).catch(() => undefined);
+              enqueueStreamAudioPcm(delta, 24000);
             }
           } else if (kind === "response.function_call_arguments.done") {
             pendingTools.push({
@@ -947,15 +1033,33 @@ export async function startLiveRealtimeSession(params: {
             if (pendingTools.length > 0 && !state.stopped) {
               const batch = pendingTools;
               pendingTools = [];
-              const results = await Promise.all(
-                batch.map(async (tc) => {
-                  const res = await params.callbacks.onToolCall(tc.name, tc.args);
-                  return { callId: tc.callId, content: res.content };
-                }),
-              );
+              const results: Array<{ callId: string; content: string }> = [];
+              for (const tc of batch) {
+                if (state.stopped) break;
+                const res = await params.callbacks.onToolCall(tc.name, tc.args);
+                results.push({ callId: tc.callId, content: res.content });
+              }
               const calledCircle = batch.some((tc) => tc.name === "annotate_screen");
+              const calledCapture = batch.some((tc) => tc.name === "capture_screen");
+              const touchedUi = batch.some((tc) =>
+                [
+                  "open_app",
+                  "open_url",
+                  "mouse_click",
+                  "mouse_drag",
+                  "mouse_scroll",
+                  "keyboard_type",
+                  "keyboard_hotkey",
+                ].includes(tc.name),
+              );
               if (!calledCircle) {
                 state.setLiveStatus("思考中…", true);
+              }
+              if (calledCapture) {
+                await state.requestVisualFrame("tool_after");
+              } else if (touchedUi) {
+                await new Promise((r) => setTimeout(r, 320));
+                await state.requestVisualFrame("tool_after");
               }
               for (const r of results) {
                 await state.ws
@@ -1037,7 +1141,14 @@ async function ensureRealtimeSocket(params: {
     throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
   }
 
-  const key = `${params.preset.id}|${protocol}|${model}|${params.creds.baseUrl}`;
+  const key = [
+    params.preset.id,
+    protocol,
+    model,
+    params.creds.baseUrl,
+    fingerprintText(params.creds.apiKey.trim()),
+    fingerprintText(params.systemPrompt),
+  ].join("|");
   if (activeSocket && activeSocket.key === key && activeSocket.ws.closeCode === null) {
     return activeSocket;
   }
@@ -1047,7 +1158,7 @@ async function ensureRealtimeSocket(params: {
   const url = resolveRealtimeUrl(params.preset, params.creds, model);
   const headers = buildRealtimeHeaders(protocol, params.preset, params.creds);
 
-  const ws = await wsConnect(url, Object.keys(headers).length > 0 ? { headers } : undefined);
+  const ws = await connectWebSocketWithTimeout(url, headers, 12000);
 
   if (protocol === "gemini-live") {
     const modelPath = model.startsWith("models/") ? model : `models/${model}`;
@@ -1066,11 +1177,7 @@ async function ensureRealtimeSocket(params: {
             params.tools.length > 0
               ? [
                   {
-                    functionDeclarations: params.tools.map((t) => ({
-                      name: t.name,
-                      description: t.description,
-                      parameters: t.parameters,
-                    })),
+                    functionDeclarations: formatGeminiFunctionDeclarations(params.tools),
                   },
                 ]
               : undefined,
@@ -1101,7 +1208,7 @@ async function ensureRealtimeSocket(params: {
     );
   }
 
-  activeSocket = { key, protocol, ws };
+  activeSocket = { key, protocol, ws, lastImageItemId: null, lastUiItemId: null, itemSeq: 0 };
   realtimeConnected.set(true);
   return activeSocket;
 }
@@ -1134,11 +1241,13 @@ export async function runRealtimeTurn(params: {
   let usedNativeAudio = false;
   let pointFiredThisTurn = false;
   let lastTurnScreen: CapturedScreen | null = null;
+  let toolRounds = 0;
+  const MAX_REALTIME_TOOL_ROUNDS = 40;
 
-  const pushTurnScreenContext = async () => {
+  const pushTurnScreenContext = async (opts?: { videoOnly?: boolean }): Promise<string> => {
     const [tree, cap] = await Promise.all([
-      Native.getUiTree(85).catch(() => null),
-      Native.captureScreen(1440, false, { cursorOnly: true, quality: 0.8 }).catch(() => null),
+      Native.getUiTree(100).catch(() => null),
+      Native.captureScreen(1440, true, { cursorOnly: true, quality: 0.82 }).catch(() => null),
     ]);
 
     if (cap) {
@@ -1178,11 +1287,19 @@ export async function runRealtimeTurn(params: {
           )
           .catch(() => undefined);
       } else {
+        if (sock.lastImageItemId && sock.protocol === "openai-realtime") {
+          await sock.ws
+            .write(JSON.stringify({ type: "conversation.item.delete", item_id: sock.lastImageItemId }))
+            .catch(() => undefined);
+        }
+        const nextImgId = `halo_turn_img_${++sock.itemSeq}`;
+        sock.lastImageItemId = nextImgId;
         await sock.ws
           .write(
             JSON.stringify({
               type: "conversation.item.create",
               item: {
+                ...(sock.protocol === "openai-realtime" ? { id: nextImgId } : {}),
                 type: "message",
                 role: "user",
                 content: [
@@ -1198,45 +1315,47 @@ export async function runRealtimeTurn(params: {
       }
     }
 
+    let uiContextText = "";
     if (tree) {
-      const compactNodes = tree.nodes
-        .slice(0, 55)
-        .map((n) => {
-          const w = Math.round(n.w ?? 0);
-          const h = Math.round(n.h ?? 0);
-          const cx = Math.round((n.x ?? 0) + (w > 0 ? w * 0.5 : 0));
-          const cy = Math.round((n.y ?? 0) + (h > 0 ? h * 0.5 : 0));
-          const text = (n.title || n.value || "").slice(0, 32);
-          return `${n.role}:${text}@(${cx},${cy})${w > 0 && h > 0 ? `[${w}x${h}]` : ""}`;
-        })
-        .join(" | ");
-      const ctxText = `[Live Screen UI Context — macOS logical coordinates (origin 0,0, size ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)})]\nFrontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"}\nVisible controls (center x,y [wxh]): ${compactNodes.slice(0, 2200)}`;
-      if (sock.protocol === "gemini-live") {
-        await sock.ws
-          .write(
-            JSON.stringify({
-              clientContent: {
-                turns: [{ role: "user", parts: [{ text: ctxText }] }],
-                turnComplete: false,
-              },
-            }),
-          )
-          .catch(() => undefined);
-      } else {
-        await sock.ws
-          .write(
-            JSON.stringify({
-              type: "conversation.item.create",
-              item: {
-                type: "message",
-                role: "user",
-                content: [{ type: "input_text", text: ctxText }],
-              },
-            }),
-          )
-          .catch(() => undefined);
+      const compactNodes = formatCompactUiNodes(tree, 75);
+      uiContextText = buildCompactUiContextText(tree, compactNodes);
+      if (!opts?.videoOnly) {
+        if (sock.protocol === "gemini-live") {
+          await sock.ws
+            .write(
+              JSON.stringify({
+                clientContent: {
+                  turns: [{ role: "user", parts: [{ text: uiContextText }] }],
+                  turnComplete: false,
+                },
+              }),
+            )
+            .catch(() => undefined);
+        } else {
+          if (sock.lastUiItemId && sock.protocol === "openai-realtime") {
+            await sock.ws
+              .write(JSON.stringify({ type: "conversation.item.delete", item_id: sock.lastUiItemId }))
+              .catch(() => undefined);
+          }
+          const nextUiId = `halo_turn_ui_${++sock.itemSeq}`;
+          sock.lastUiItemId = nextUiId;
+          await sock.ws
+            .write(
+              JSON.stringify({
+                type: "conversation.item.create",
+                item: {
+                  ...(sock.protocol === "openai-realtime" ? { id: nextUiId } : {}),
+                  type: "message",
+                  role: "user",
+                  content: [{ type: "input_text", text: uiContextText }],
+                },
+              }),
+            )
+            .catch(() => undefined);
+        }
       }
     }
+    return uiContextText;
   };
 
   const maybeTriggerTurnPoint = () => {
@@ -1308,20 +1427,24 @@ export async function runRealtimeTurn(params: {
 
         const toolCall = msg.toolCall as Record<string, unknown> | undefined;
         if (toolCall && Array.isArray(toolCall.functionCalls)) {
+          toolRounds += 1;
+          if (toolRounds > MAX_REALTIME_TOOL_ROUNDS) {
+            break;
+          }
           const calls = toolCall.functionCalls as Array<Record<string, unknown>>;
-          const responses = await Promise.all(
-            calls.map(async (fc) => {
-              const name = String(fc.name ?? "");
-              const id = String(fc.id ?? `gem_${Date.now()}`);
-              const args = parseArgsSafe(fc.args);
-              const res = await params.callbacks.onToolCall(name, args);
-              return {
-                id,
-                name,
-                response: { result: res.content },
-              };
-            }),
-          );
+          const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
+          for (const fc of calls) {
+            if (params.signal?.aborted) break;
+            const name = String(fc.name ?? "");
+            const id = String(fc.id ?? `gem_${Date.now()}`);
+            const args = parseArgsSafe(fc.args);
+            const res = await params.callbacks.onToolCall(name, args);
+            responses.push({
+              id,
+              name,
+              response: { result: res.content },
+            });
+          }
           const needsFreshScreen = calls.some((fc) => {
             const n = String(fc.name ?? "");
             return (
@@ -1336,7 +1459,16 @@ export async function runRealtimeTurn(params: {
             );
           });
           if (needsFreshScreen && !params.signal?.aborted) {
-            await pushTurnScreenContext();
+            // In Gemini Live, NEVER inject `clientContent` before `toolResponse` (breaks turn state!).
+            // Send only the video frame via `realtimeInput.video` and embed fresh UI context inside `toolResponse`.
+            const freshUiCtx = await pushTurnScreenContext({ videoOnly: true });
+            if (freshUiCtx && responses.length > 0) {
+              const last = responses[responses.length - 1];
+              last.response = {
+                result: last.response.result,
+                updatedScreenContext: freshUiCtx,
+              } as { result: string };
+            }
           }
           await sock.ws.write(
             JSON.stringify({
@@ -1404,14 +1536,18 @@ export async function runRealtimeTurn(params: {
           });
         } else if (kind === "response.done") {
           if (pendingTools.length > 0) {
+            toolRounds += 1;
+            if (toolRounds > MAX_REALTIME_TOOL_ROUNDS) {
+              break;
+            }
             const batch = pendingTools;
             pendingTools = [];
-            const results = await Promise.all(
-              batch.map(async (tc) => {
-                const res = await params.callbacks.onToolCall(tc.name, tc.args);
-                return { callId: tc.callId, content: res.content };
-              }),
-            );
+            const results: Array<{ callId: string; content: string }> = [];
+            for (const tc of batch) {
+              if (params.signal?.aborted) break;
+              const res = await params.callbacks.onToolCall(tc.name, tc.args);
+              results.push({ callId: tc.callId, content: res.content });
+            }
             for (const r of results) {
               await sock.ws.write(
                 JSON.stringify({

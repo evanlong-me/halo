@@ -4,6 +4,7 @@ import {
   warmUpProviderTls,
   type ChatMessage,
   type ImageAttachment,
+  type ToolCall,
 } from "../llm/client";
 import {
   getActiveProvider,
@@ -31,6 +32,9 @@ import {
   buildEffectiveSystemPrompt,
   compactConversationIfNeeded,
   isContextOverflowError,
+  sanitizeMessageHistory,
+  type PlanStepStatus,
+  type TaskPlanStep,
 } from "./context";
 import {
   activeAgent,
@@ -53,6 +57,7 @@ import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll } from "./voice";
 import { webFetch, webSearch } from "./web";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
+export type { PlanStepStatus, TaskPlanStep } from "./context";
 export {
   interruptRealtimeSpeech,
   realtimeConnected,
@@ -69,6 +74,10 @@ export const agentStatus = signal<AgentStatus>("idle");
 export const agentStatusText = signal<string>("就绪");
 /** In-memory live execution feedback for the active run only (never persisted as chat history). */
 export const liveTimeline = signal<TimelineItem[]>([]);
+/** Live step-by-step plan maintained by the agent during multi-step / long tasks. */
+export const liveTaskPlan = signal<TaskPlanStep[]>([]);
+/** Number of mid-flight user steering messages queued for the next turn. */
+export const pendingSteerCount = signal<number>(0);
 /** Index of the trajectory step currently executing during replay (-1 when idle). */
 export const activeReplayStepIndex = signal<number>(-1);
 /** Current stage of an end-to-end one-click replay: intent -> steps -> speak. */
@@ -80,28 +89,59 @@ export function timeline(): TimelineItem[] {
   return liveTimeline();
 }
 
-let currentAbort: AbortController | null = null;
-let runningSessionId: string | null = null;
-let pendingReplaceStepsSessionId: string | null = null;
-let lastCaptureMeta: {
+export interface CaptureMeta {
   imageWidth: number;
   imageHeight: number;
   logicalOriginX: number;
   logicalOriginY: number;
   logicalWidth: number;
   logicalHeight: number;
-} | null = null;
+}
+
+const DEFAULT_LONG_TASK_TURN_CAP = 60;
+
+let activeRunId = 0;
+let currentAbort: AbortController | null = null;
+let runningSessionId: string | null = null;
+let pendingReplaceStepsSessionId: string | null = null;
+let lastCaptureMeta: CaptureMeta | null = null;
 let lastCaptureScreens: CapturedScreen[] = [];
 
-/** Live in-memory messages for the active run (keeps latest 2 raw screenshots in RAM). */
+/** Session-scoped live conversation & rolling memory state (preserved across pause/resume & follow-ups). */
 let liveMessages: ChatMessage[] = [];
+let liveMemorySummary = "";
+let liveCompactedCount = 0;
+let liveOriginalGoal = "";
+let livePendingSteers: string[] = [];
+let lastFailedTaskPrompt = "";
+
+function resetLiveSessionMemory(): void {
+  liveMessages = [];
+  liveMemorySummary = "";
+  liveCompactedCount = 0;
+  liveOriginalGoal = "";
+  livePendingSteers = [];
+  pendingSteerCount.set(0);
+  liveTaskPlan.set([]);
+}
 
 function nextId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleepAbortable(ms: number, signalRef?: AbortSignal): Promise<void> {
+  if (signalRef?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signalRef?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signalRef?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function setCursorStatus(
@@ -139,34 +179,129 @@ function circleVirtualCursorAt(
   }).catch(() => undefined);
 }
 
+export interface ResolvedCoordTarget {
+  coordinateSpace: "image" | "logical" | "normalized";
+  logicalX: number;
+  logicalY: number;
+  logicalX2?: number;
+  logicalY2?: number;
+  logicalW?: number;
+  logicalH?: number;
+  screenMeta?: CaptureMeta;
+}
+
+/**
+ * Resolves tool coordinates consistently across:
+ *  - `coordinate_space === "logical"`: direct macOS global logical points (e.g. from `get_ui_tree`,
+ *    supporting secondary monitors with negative or >main logical coordinates without clamping)
+ *  - `coordinate_space === "normalized"`: resolution-independent `0..1000` grid (0 = left/top,
+ *    1000 = right/bottom of the target screen — 100% immune to Retina & Gemini Live video resizing!)
+ *  - `coordinate_space === "image"`: raw screenshot pixel coordinates on 1-based `screen`,
+ *    mapped to that display's macOS logical origin & dimensions.
+ */
+export function resolveTargetCoords(
+  args: {
+    x: number;
+    y: number;
+    x2?: number;
+    y2?: number;
+    w?: number;
+    h?: number;
+    coordinateSpace?: unknown;
+    screen?: unknown;
+  },
+  screens: CapturedScreen[] = lastCaptureScreens,
+  fallbackMeta: CaptureMeta | null = lastCaptureMeta,
+): ResolvedCoordTarget {
+  const requestedSpace =
+    typeof args.coordinateSpace === "string" ? args.coordinateSpace.trim().toLowerCase() : "";
+
+  const screenNum =
+    typeof args.screen === "number" && Number.isFinite(args.screen)
+      ? Math.round(args.screen)
+      : null;
+
+  const pickedScreen: CaptureMeta | null =
+    screenNum && screenNum >= 1 && screenNum <= screens.length
+      ? screens[screenNum - 1]
+      : screens[0] ?? fallbackMeta;
+
+  if (requestedSpace === "normalized" && pickedScreen && pickedScreen.logicalWidth > 0 && pickedScreen.logicalHeight > 0) {
+    const clampNorm = (v: number) => Math.max(0, Math.min(v, 1000));
+    return {
+      coordinateSpace: "normalized",
+      logicalX: Math.round(pickedScreen.logicalOriginX + (clampNorm(args.x) / 1000) * pickedScreen.logicalWidth),
+      logicalY: Math.round(pickedScreen.logicalOriginY + (clampNorm(args.y) / 1000) * pickedScreen.logicalHeight),
+      logicalX2:
+        typeof args.x2 === "number"
+          ? Math.round(pickedScreen.logicalOriginX + (clampNorm(args.x2) / 1000) * pickedScreen.logicalWidth)
+          : undefined,
+      logicalY2:
+        typeof args.y2 === "number"
+          ? Math.round(pickedScreen.logicalOriginY + (clampNorm(args.y2) / 1000) * pickedScreen.logicalHeight)
+          : undefined,
+      logicalW: typeof args.w === "number" ? Math.round((args.w / 1000) * pickedScreen.logicalWidth) : undefined,
+      logicalH: typeof args.h === "number" ? Math.round((args.h / 1000) * pickedScreen.logicalHeight) : undefined,
+      screenMeta: pickedScreen,
+    };
+  }
+
+  if (requestedSpace === "logical" || !pickedScreen || pickedScreen.imageWidth <= 0 || pickedScreen.imageHeight <= 0) {
+    return {
+      coordinateSpace: "logical",
+      logicalX: Math.round(args.x),
+      logicalY: Math.round(args.y),
+      logicalX2: typeof args.x2 === "number" ? Math.round(args.x2) : undefined,
+      logicalY2: typeof args.y2 === "number" ? Math.round(args.y2) : undefined,
+      logicalW: typeof args.w === "number" ? Math.round(args.w) : undefined,
+      logicalH: typeof args.h === "number" ? Math.round(args.h) : undefined,
+    };
+  }
+
+  const rx = pickedScreen.logicalWidth / pickedScreen.imageWidth;
+  const ry = pickedScreen.logicalHeight / pickedScreen.imageHeight;
+  const clampX = (v: number) => Math.max(0, Math.min(v, pickedScreen.imageWidth));
+  const clampY = (v: number) => Math.max(0, Math.min(v, pickedScreen.imageHeight));
+
+  return {
+    coordinateSpace: "image",
+    logicalX: Math.round(pickedScreen.logicalOriginX + clampX(args.x) * rx),
+    logicalY: Math.round(pickedScreen.logicalOriginY + clampY(args.y) * ry),
+    logicalX2:
+      typeof args.x2 === "number"
+        ? Math.round(pickedScreen.logicalOriginX + clampX(args.x2) * rx)
+        : undefined,
+    logicalY2:
+      typeof args.y2 === "number"
+        ? Math.round(pickedScreen.logicalOriginY + clampY(args.y2) * ry)
+        : undefined,
+    logicalW: typeof args.w === "number" ? Math.round(args.w * rx) : undefined,
+    logicalH: typeof args.h === "number" ? Math.round(args.h * ry) : undefined,
+    screenMeta: pickedScreen,
+  };
+}
+
 function scaleScreenPointToGlobal(
   x: number,
   y: number,
   screenNumber?: number | null,
   explicitScreen?: CapturedScreen | null,
+  coordMode: "image" | "normalized" = "image",
 ): { x: number; y: number } {
-  const screen =
-    explicitScreen ??
-    (screenNumber && screenNumber >= 1 && screenNumber <= lastCaptureScreens.length
-      ? lastCaptureScreens[screenNumber - 1]
-      : lastCaptureScreens[0]);
-
-  if (screen && screen.imageWidth > 0 && screen.imageHeight > 0) {
-    const cx = Math.max(0, Math.min(x, screen.imageWidth));
-    const cy = Math.max(0, Math.min(y, screen.imageHeight));
-    return {
-      x: Math.round(screen.logicalOriginX + (cx / screen.imageWidth) * screen.logicalWidth),
-      y: Math.round(screen.logicalOriginY + (cy / screen.imageHeight) * screen.logicalHeight),
-    };
-  }
-  const scaled = scaleToLogical(x, y);
-  return { x: scaled.x, y: scaled.y };
+  const screens = explicitScreen ? [explicitScreen] : lastCaptureScreens;
+  const resolved = resolveTargetCoords(
+    { x, y, screen: explicitScreen ? 1 : screenNumber ?? 1, coordinateSpace: coordMode },
+    screens,
+    explicitScreen ?? lastCaptureMeta,
+  );
+  return { x: resolved.logicalX, y: resolved.logicalY };
 }
 
 function triggerCursorPointFromTag(
   parsed: ParsedPointTag,
   explicitScreen?: CapturedScreen | null,
   sessionId?: string | null,
+  coordMode: "image" | "normalized" = "image",
 ): boolean {
   if (parsed.x === null || parsed.y === null) return false;
   const globalPt = scaleScreenPointToGlobal(
@@ -174,6 +309,7 @@ function triggerCursorPointFromTag(
     parsed.y,
     parsed.screenNumber,
     explicitScreen,
+    coordMode,
   );
   const label = parsed.label || "这里";
   circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.6);
@@ -196,14 +332,17 @@ function clearVirtualCursorAll(): void {
   void Native.virtualCursor({ cmd: "clear_all" }).catch(() => undefined);
 }
 
-function appendTimeline(_sessionId: string | null, item: Omit<TimelineItem, "id" | "timestamp">): string {
+function appendTimeline(
+  _sessionId: string | null,
+  item: Omit<TimelineItem, "id" | "timestamp">,
+): string {
   const id = nextId("item");
   const entry: TimelineItem = {
     ...item,
     id,
     timestamp: Date.now(),
   };
-  liveTimeline.update((prev) => [...prev.slice(-40), entry]);
+  liveTimeline.update((prev) => [...prev.slice(-60), entry]);
   return id;
 }
 
@@ -232,6 +371,12 @@ function appendRecordedStep(
     updatedAt: Date.now(),
     recordedSteps: shouldReplace ? [entry] : [...s.recordedSteps, entry],
   }));
+
+  if (replayStage() !== "idle") {
+    const nextCompleted = completedReplaySteps() + 1;
+    completedReplaySteps.set(nextCompleted);
+    activeReplayStepIndex.set(Math.max(0, nextCompleted - 1));
+  }
 }
 
 function saveSessionOutcome(sessionId: string, outcome: string): void {
@@ -244,27 +389,61 @@ function saveSessionOutcome(sessionId: string, outcome: string): void {
   }));
 }
 
-function scaleToLogical(x: number, y: number, w = 0, h = 0) {
-  if (!lastCaptureMeta) {
-    return { x, y, w, h };
+function buildPlanProgressLabel(fallback: string): string {
+  const plan = liveTaskPlan();
+  if (plan.length === 0) return fallback;
+  const activeIdx = plan.findIndex((s) => s.status === "in_progress");
+  if (activeIdx >= 0) {
+    const title = plan[activeIdx].title.slice(0, 14);
+    return `${activeIdx + 1}/${plan.length} ${title}…`;
   }
-  const { imageWidth, imageHeight, logicalOriginX, logicalOriginY, logicalWidth, logicalHeight } =
-    lastCaptureMeta;
-  const rx = imageWidth > 0 ? logicalWidth / imageWidth : 1;
-  const ry = imageHeight > 0 ? logicalHeight / imageHeight : 1;
-  return {
-    x: Math.round(logicalOriginX + x * rx),
-    y: Math.round(logicalOriginY + y * ry),
-    w: Math.round(w * rx),
-    h: Math.round(h * ry),
-  };
+  const doneCount = plan.filter((s) => s.status === "done" || s.status === "skipped").length;
+  if (doneCount < plan.length) {
+    const next = plan[doneCount];
+    return `${doneCount + 1}/${plan.length} ${next.title.slice(0, 14)}…`;
+  }
+  return fallback;
+}
+
+/**
+ * Extracts a crisp, natural spoken summary for TTS when a long-task final response contains
+ * structured details or multiple lines, so the HUD keeps the rich summary while TTS stays
+ * effortless and conversational.
+ */
+export function extractSpokenSummary(raw: string): string {
+  const clean = raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (clean.length <= 140) return clean;
+  // Speak the opening 1-2 natural sentences and invite reading details on screen
+  const sentences = clean.split(/(?<=[。！？!?\.])\s*/).filter(Boolean);
+  let acc = "";
+  for (const s of sentences) {
+    if (!acc) {
+      acc = s;
+    } else if (acc.length + s.length <= 130) {
+      acc += s;
+    } else {
+      break;
+    }
+  }
+  if (acc.length > 140) {
+    acc = `${acc.slice(0, 130)}。`;
+  }
+  return acc;
 }
 
 const SPOKEN_VOICE_STYLE_RULES = [
-  "Voice output style (sound like a sharp, natural friend right next to the user — NEVER like a formal customer-service AI):",
-  "- Keep replies ultra-short: default to 1 brief spoken sentence (~10-35 Chinese chars or <=18 English words) unless the user explicitly asks for a story or deep explanation.",
+  "Voice & response style (sound like a sharp, natural friend right next to the user — NEVER like a formal customer-service AI):",
   "- STRICTLY AVOID robotic/official AI clichés such as '好的，我已经为您…', '根据当前屏幕显示…', '如果您还有其他需要随时告诉我', '让我来为您解答…'. Jump straight to the answer or result.",
-  "- Plain spoken prose only: NO markdown, NO bullet lists, NO headings, NO emojis, NO reading raw code syntax verbatim.",
+  "- For simple actions, confirmations, or casual Q&A: keep replies ultra-short (1 brief natural sentence, ~10-35 Chinese chars or <=18 English words), plain spoken prose without markdown or emojis.",
+  "- For complex multi-step / research / analysis / file-organization long tasks: lead with ONE crisp spoken conclusion sentence, followed by a concise structured summary of key deliverables/results if helpful.",
   "- Adapt emotional tone naturally to context (light & upbeat when something works, calm & reassuring on errors, crisp & direct when guiding steps, warm & vivid when telling a story).",
 ].join("\n");
 
@@ -272,25 +451,37 @@ const LOCAL_TTS_TONE_HINT =
   "Optional prosody hint: you may append a short `[TONE:语气描述]` tag (e.g. `[TONE:轻松带笑意]`, `[TONE:沉稳安抚]`, `[TONE:干脆利落]`) before any `[POINT:...]` tag; Halo strips it before showing text and uses it to guide local voice emotion.";
 
 const PURE_MOUSE_KEYBOARD_RULE = [
-  "Strict pure mouse & keyboard execution rule:",
+  "Tool division & strict GUI execution rule:",
   "- EVERY GUI interaction — moving/hovering, clicking, double-clicking, right-clicking, dragging, drawing selection boxes, moving/resizing/zooming windows, scrolling, typing, and pressing shortcuts — MUST be executed exclusively via simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`) and keyboard (`keyboard_type`, `keyboard_hotkey`).",
-  "- NEVER use AppleScript, JXA, `osascript`, `cliclick`, or shell scripts to simulate mouse movement/clicks/drags/box-selection/window-resizing/zooming or manipulate UI elements.",
-  "- Reserve `run_shell` strictly for read-only system/file/CLI queries or terminal commands the user explicitly asks to run.",
+  "- NEVER use AppleScript, JXA, `osascript`, `cliclick`, or shell scripts to simulate mouse clicks/drags/window-resizing or manipulate app UI elements.",
+  "- For file system organization, batch renaming/moving, reading/writing local files, system/process/disk diagnostics, git, coding, or CLI builds/tests, USE `run_shell` directly for speed and accuracy!",
+].join("\n");
+
+const LONG_TASK_DISCIPLINE_RULE = [
+  "Multi-step & One-Sentence Long Task Excellence:",
+  "- When a user's single sentence contains multiple sub-goals or requires 3+ steps (e.g. '先…再…顺便…最后…'), FIRST call `update_plan` to decompose it into 3-8 crisp ordered steps (marking step 1 `in_progress`), and update `update_plan` as you complete each milestone.",
+  "- Follow a reliable **Observe → Act → Verify** loop: after `open_app`, `open_url`, or clicking UI that changes windows/pages, verify the new screen (`capture_screen` or `get_ui_tree`) before acting on the next screen.",
+  "- Coordinate accuracy: (1) When clicking any control returned by `get_ui_tree`, ALWAYS use its exact `(cx, cy)` with `coordinate_space: 'logical'` (0px error). (2) When clicking visual-only targets from screenshots/video frames, prefer `coordinate_space: 'normalized'` (0..1000 where 0=left/top and 1000=right/bottom, immune to resizing) OR `coordinate_space: 'image'` with exact screenshot pixels (and `screen: 2` for secondary monitors).",
+  "- STRICT EXECUTION INTEGRITY: NEVER claim you clicked, typed, opened, moved, or completed an action unless you ACTUALLY called the corresponding tool and received `ok: true`. Always call tools first, verify results, then reply.",
+  "- NEVER stop halfway or skip a sub-requirement from the user's request! Verify that ALL requested outcomes are genuinely completed before giving your final response. If a UI path is blocked or fails twice, proactively adapt (e.g. keyboard shortcut, Spotlight, direct URL, or CLI for file tasks) instead of repeating the same failing click.",
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE = [
-  "Built-in Agent research & query tools (available in ALL modes — pure thinking/lookup tools, never saved as desktop trajectory steps):",
+  "Built-in Agent planning & research tools (available in ALL modes — pure thinking/lookup tools, never saved as desktop trajectory steps):",
+  "- Use `update_plan(steps)` to plan and track multi-step long tasks cleanly.",
   "- Use `web_search(query)` to look up live facts, news, weather, prices, documentation, or anything on the web.",
   "- Use `web_fetch(url)` to read the full content of any webpage or API endpoint before answering or summarizing.",
-  "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and read-only `run_shell` whenever needed to inspect state accurately.",
+  "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and `run_shell` whenever needed to inspect or manipulate non-GUI state accurately.",
 ].join("\n");
 
 function buildLiveRealtimeSystemPrompt(): string {
   const visionRule = [
-    "You automatically receive BOTH live Accessibility UI tree snapshots (with exact element CENTER coordinates in macOS logical points) AND crisp 1:1 logical-resolution visual frames of the user's active screen.",
-    "UNIFIED COORDINATE SYSTEM: Both the Accessibility UI tree and the streamed screen images use the EXACT SAME macOS logical coordinates (origin top-left 0,0, matching the reported logical screen width x height). Pass exact logical center coordinates to `mouse_click`, `mouse_move`, `annotate_screen`, and `[POINT:x,y:label]`.",
-    "Use UI tree center coordinates for pinpoint accuracy on native controls, and use the visual frames for Dock icons, images, charts, browsers, and visual-only apps. If you just switched apps or need a fresh check, you may also call `get_ui_tree` or `capture_screen`.",
-    "Special visual-guide mode: when showing/pointing out an element without clicking it, call `annotate_screen(x, y, width, height, label)` OR append `[POINT:x,y:short label]` at the very end of your response so Halo glides over and hand-draws a circle around it. Otherwise omit `[POINT:...]`.",
+    "You automatically receive BOTH live Accessibility UI tree snapshots (`[Live Screen UI Context]` with exact element CENTER `@(cx,cy)` in macOS logical points) AND visual screen frames.",
+    "PRECISION GROUNDING RULES (CRITICAL — FOLLOW STRICTLY):",
+    "1. Whenever a target button/input/tab/link appears in `[Live Screen UI Context]` or `get_ui_tree`, ALWAYS pass its EXACT `@(cx,cy)` with `coordinate_space: 'logical'` (0px error!).",
+    "2. Whenever a target is visual-only (Dock icon, web image, canvas, unexposed control) seen in the video frame, ALWAYS pass resolution-independent `0..1000` normalized coordinates (0=left/top edge, 1000=right/bottom edge) with `coordinate_space: 'normalized'`! NEVER guess raw pixel widths from compressed video frames.",
+    "3. STRICT EXECUTION INTEGRITY: NEVER claim you clicked, typed, opened, or finished an action unless you ACTUALLY called the tool (e.g. `keyboard_type`, `mouse_click`, `open_app`) and received `ok: true`! Call the tool FIRST, wait for the tool response, THEN speak.",
+    "4. Special visual-guide mode: when pointing out an element without clicking it, prefer calling `annotate_screen(x, y, width, height, label, coordinate_space)` with exact `logical` or `normalized` coords; or append `[POINT:x,y:short label]` (using `0..1000` normalized coords) at the very end.",
   ].join("\n");
 
   return [
@@ -298,6 +489,7 @@ function buildLiveRealtimeSystemPrompt(): string {
     visionRule,
     AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
+    LONG_TASK_DISCIPLINE_RULE,
     SPOKEN_VOICE_STYLE_RULES,
     "Execute requested Mac actions or web lookups immediately using your tools when asked, and reply naturally in the same language the user speaks (Chinese/English).",
   ].join("\n\n");
@@ -310,7 +502,7 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
       "Inspect fast via Accessibility UI tree (`get_ui_tree`) or `capture_screen` when visual inspection is needed, and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
       AGENT_RESEARCH_TOOLS_RULE,
       PURE_MOUSE_KEYBOARD_RULE,
-      "Batch independent mouse/keyboard tool calls together in a single turn whenever possible for maximum speed.",
+      LONG_TASK_DISCIPLINE_RULE,
       "When calling `mouse_click` or `mouse_move`, pass a short 2-6 char Chinese `label` (e.g. `点击提交`).",
       spokenStyle
         ? SPOKEN_VOICE_STYLE_RULES
@@ -325,14 +517,15 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
   ].join("\n");
 
   const obsHint = visionEnabled
-    ? "Use `capture_screen` when you need a fresh visual observation; screenshots exclude Halo's own windows and include all connected monitors (cursor screen is screen 1). Coordinates are automatically scaled from image pixels to macOS logical points."
-    : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical coordinates) and operate them via `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, and `keyboard_hotkey`.";
+    ? "Use `capture_screen` when you need a fresh visual observation; screenshots exclude Halo's own windows and include all connected monitors (cursor screen is screen 1). Specify `coordinate_space: 'image'` (and `screen: N` for secondary monitors) for screenshot coordinates, or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)` coordinates."
+    : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical `(cx, cy)` center coordinates) and operate them via `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll` (with `coordinate_space: 'logical'`), `keyboard_type`, and `keyboard_hotkey`.";
 
   return [
-    "You are Halo, a minimalist, fast, reliable macOS desktop assistant.",
+    "You are Halo, a minimalist, fast, reliable macOS desktop assistant capable of effortlessly completing both instant actions and complex multi-step one-sentence long tasks.",
     modeDesc,
     AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
+    LONG_TASK_DISCIPLINE_RULE,
     obsHint,
     "When calling `mouse_click` or `mouse_move`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that moves alongside Halo's simulated cursor clone and gets saved into the cached mouse/keyboard replay trajectory.",
     spokenStyle
@@ -343,6 +536,8 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
 
 function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
   switch (name) {
+    case "update_plan":
+      return buildPlanProgressLabel("规划步骤…");
     case "web_search":
       return "搜索网页中…";
     case "web_fetch":
@@ -378,6 +573,23 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
   }
 }
 
+function normalizePlanSteps(raw: unknown): TaskPlanStep[] {
+  if (!Array.isArray(raw)) return [];
+  const validStatuses = new Set<PlanStepStatus>(["pending", "in_progress", "done", "skipped"]);
+  const out: TaskPlanStep[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const title = String(obj.title ?? "").trim().slice(0, 60);
+    if (!title) continue;
+    const rawStatus = String(obj.status ?? "pending").trim() as PlanStepStatus;
+    const status: PlanStepStatus = validStatuses.has(rawStatus) ? rawStatus : "pending";
+    out.push({ title, status });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 interface ToolExecOutcome {
   content: string;
   images?: ImageAttachment[];
@@ -392,6 +604,7 @@ async function executeTool(
   name: string,
   args: Record<string, unknown>,
   _mode: AgentMode,
+  signalRef?: AbortSignal,
 ): Promise<ToolExecOutcome> {
   const s = settings();
 
@@ -408,10 +621,33 @@ async function executeTool(
   }
 
   switch (name) {
+    case "update_plan": {
+      const steps = normalizePlanSteps(args.steps);
+      if (steps.length === 0) {
+        return {
+          ok: false,
+          summary: "计划步骤为空",
+          content: JSON.stringify({ error: "steps array must contain at least 1 step with title and status" }),
+        };
+      }
+      liveTaskPlan.set(steps);
+      const doneCount = steps.filter((st) => st.status === "done" || st.status === "skipped").length;
+      const activeStep = steps.find((st) => st.status === "in_progress");
+      const progressText = activeStep
+        ? `规划 (${doneCount}/${steps.length}) · ${activeStep.title}`
+        : `规划完成 (${doneCount}/${steps.length})`;
+      setCursorStatus(buildPlanProgressLabel(progressText));
+      return {
+        ok: true,
+        summary: progressText,
+        content: JSON.stringify({ ok: true, stepCount: steps.length, completed: doneCount }),
+      };
+    }
+
     case "web_search": {
       const query = String(args.query ?? "").trim();
       const maxResults = typeof args.max_results === "number" ? args.max_results : 6;
-      const res = await webSearch(query, maxResults);
+      const res = await webSearch(query, maxResults, signalRef);
       const summary = res.ok
         ? `搜索网页 "${query.slice(0, 22)}${query.length > 22 ? "…" : ""}" (${res.results.length} 条)`
         : `搜索失败: ${res.error || query}`;
@@ -425,7 +661,7 @@ async function executeTool(
     case "web_fetch": {
       const url = String(args.url ?? "").trim();
       const maxChars = typeof args.max_chars === "number" ? args.max_chars : 8000;
-      const res = await webFetch(url, maxChars);
+      const res = await webFetch(url, maxChars, signalRef);
       const summary = res.ok
         ? `读取网页 ${res.title ? res.title.slice(0, 24) : url.slice(0, 28)}`
         : `读取网页失败: ${res.error || url.slice(0, 28)}`;
@@ -464,11 +700,20 @@ async function executeTool(
         ok: true,
         summary: label,
         content: JSON.stringify({
+          coordinateSpace: "image",
           imageWidth: cap.imageWidth,
           imageHeight: cap.imageHeight,
           logicalWidth: cap.logicalWidth,
           logicalHeight: cap.logicalHeight,
           screenCount: Math.max(1, lastCaptureScreens.length),
+          screens: lastCaptureScreens.map((sc) => ({
+            screen: sc.screenIndex,
+            isCursorScreen: sc.isCursorScreen,
+            imageWidth: sc.imageWidth,
+            imageHeight: sc.imageHeight,
+            logicalWidth: Math.round(sc.logicalWidth),
+            logicalHeight: Math.round(sc.logicalHeight),
+          })),
           cursorX: Math.round(cap.cursorX),
           cursorY: Math.round(cap.cursorY),
           frontmostApp: cap.frontmostApp,
@@ -479,31 +724,42 @@ async function executeTool(
     }
 
     case "get_ui_tree": {
-      const maxNodes = typeof args.max_nodes === "number" ? args.max_nodes : 100;
+      const maxNodes = typeof args.max_nodes === "number" ? args.max_nodes : 120;
       const tree = await Native.getUiTree(maxNodes);
       const label = `预览界面 (${tree.frontmostApp || "Desktop"}, ${tree.nodes.length} 控件)`;
       return {
         ok: true,
         summary: label,
-        content: JSON.stringify(tree),
+        content: JSON.stringify({
+          coordinateSpace: "logical",
+          usageHint: "Use node (cx, cy) with coordinate_space='logical' in mouse_click / mouse_move / annotate_screen.",
+          ...tree,
+        }),
       };
     }
 
     case "mouse_move": {
       const x = Number(args.x ?? 0);
       const y = Number(args.y ?? 0);
+      const target = resolveTargetCoords({
+        x,
+        y,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
       const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
       const cursorLabel = rawLabel || "移动中…";
       const res = await Native.mouseAction({
         action: "move",
-        x,
-        y,
-        imageWidth: lastCaptureMeta?.imageWidth,
-        imageHeight: lastCaptureMeta?.imageHeight,
-        logicalOriginX: lastCaptureMeta?.logicalOriginX,
-        logicalOriginY: lastCaptureMeta?.logicalOriginY,
-        logicalWidth: lastCaptureMeta?.logicalWidth,
-        logicalHeight: lastCaptureMeta?.logicalHeight,
+        x: target.coordinateSpace === "image" ? x : target.logicalX,
+        y: target.coordinateSpace === "image" ? y : target.logicalY,
+        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
+        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
+        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
+        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
+        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
+        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
+        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
         label: cursorLabel,
       });
       const stepLabel = rawLabel
@@ -525,6 +781,12 @@ async function executeTool(
     case "mouse_click": {
       const x = Number(args.x ?? 0);
       const y = Number(args.y ?? 0);
+      const target = resolveTargetCoords({
+        x,
+        y,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
       const button = args.button === "right" ? "right" : "left";
       const clicks = Number(args.clicks ?? 1);
       const action =
@@ -540,14 +802,15 @@ async function executeTool(
         rawLabel || (button === "right" ? "右键中…" : clicks === 2 ? "双击中…" : "点击中…");
       const res = await Native.mouseAction({
         action,
-        x,
-        y,
-        imageWidth: lastCaptureMeta?.imageWidth,
-        imageHeight: lastCaptureMeta?.imageHeight,
-        logicalOriginX: lastCaptureMeta?.logicalOriginX,
-        logicalOriginY: lastCaptureMeta?.logicalOriginY,
-        logicalWidth: lastCaptureMeta?.logicalWidth,
-        logicalHeight: lastCaptureMeta?.logicalHeight,
+        x: target.coordinateSpace === "image" ? x : target.logicalX,
+        y: target.coordinateSpace === "image" ? y : target.logicalY,
+        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
+        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
+        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
+        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
+        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
+        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
+        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
         label: cursorLabel,
       });
       const stepLabel = rawLabel
@@ -567,25 +830,36 @@ async function executeTool(
     }
 
     case "mouse_drag": {
-      const fromScaled = scaleToLogical(Number(args.from_x ?? 0), Number(args.from_y ?? 0));
-      const toScaled = scaleToLogical(Number(args.to_x ?? 0), Number(args.to_y ?? 0));
+      const fx = Number(args.from_x ?? 0);
+      const fy = Number(args.from_y ?? 0);
+      const tx = Number(args.to_x ?? 0);
+      const ty = Number(args.to_y ?? 0);
+      const target = resolveTargetCoords({
+        x: fx,
+        y: fy,
+        x2: tx,
+        y2: ty,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
       const res = await Native.mouseAction({
         action: "drag",
-        x: Number(args.from_x ?? 0),
-        y: Number(args.from_y ?? 0),
-        x2: Number(args.to_x ?? 0),
-        y2: Number(args.to_y ?? 0),
-        imageWidth: lastCaptureMeta?.imageWidth,
-        imageHeight: lastCaptureMeta?.imageHeight,
-        logicalOriginX: lastCaptureMeta?.logicalOriginX,
-        logicalOriginY: lastCaptureMeta?.logicalOriginY,
-        logicalWidth: lastCaptureMeta?.logicalWidth,
-        logicalHeight: lastCaptureMeta?.logicalHeight,
+        x: target.coordinateSpace === "image" ? fx : target.logicalX,
+        y: target.coordinateSpace === "image" ? fy : target.logicalY,
+        x2: target.coordinateSpace === "image" ? tx : (target.logicalX2 ?? tx),
+        y2: target.coordinateSpace === "image" ? ty : (target.logicalY2 ?? ty),
+        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
+        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
+        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
+        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
+        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
+        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
+        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
         label: "拖拽中…",
       });
       return {
         ok: true,
-        summary: `拖拽至 (${Math.round(toScaled.x)}, ${Math.round(toScaled.y)})`,
+        summary: `拖拽至 (${Math.round(target.logicalX2 ?? tx)}, ${Math.round(target.logicalY2 ?? ty)})`,
         content: JSON.stringify(res),
         recordedStep: {
           kind: "drag",
@@ -597,19 +871,29 @@ async function executeTool(
     }
 
     case "mouse_scroll": {
+      const x = Number(args.x ?? 400);
+      const y = Number(args.y ?? 400);
       const dy = Number(args.dy ?? -240);
+      const dx = Number(args.dx ?? 0);
+      const target = resolveTargetCoords({
+        x,
+        y,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
       const res = await Native.mouseAction({
         action: "scroll",
-        x: Number(args.x ?? 400),
-        y: Number(args.y ?? 400),
-        dx: Number(args.dx ?? 0),
+        x: target.coordinateSpace === "image" ? x : target.logicalX,
+        y: target.coordinateSpace === "image" ? y : target.logicalY,
+        dx,
         dy,
-        imageWidth: lastCaptureMeta?.imageWidth,
-        imageHeight: lastCaptureMeta?.imageHeight,
-        logicalOriginX: lastCaptureMeta?.logicalOriginX,
-        logicalOriginY: lastCaptureMeta?.logicalOriginY,
-        logicalWidth: lastCaptureMeta?.logicalWidth,
-        logicalHeight: lastCaptureMeta?.logicalHeight,
+        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
+        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
+        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
+        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
+        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
+        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
+        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
         label: "滚动中…",
       });
       return {
@@ -620,7 +904,7 @@ async function executeTool(
           kind: "scroll",
           label: dy < 0 ? "向下滚动" : "向上滚动",
           tool: "mouse_scroll",
-          args: { dx: Number(args.dx ?? 0), dy },
+          args: { dx, dy },
         },
       };
     }
@@ -694,12 +978,37 @@ async function executeTool(
     }
 
     case "open_app": {
-      const appName = String(args.name ?? "");
+      const appName = String(args.name ?? "").trim();
       await Native.openTarget({ app: appName });
+      // Wait briefly for the target app to come to the front so the next step doesn't click prematurely
+      let frontmostApp = "";
+      let frontmostWindow = "";
+      const targetLower = appName.toLowerCase();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await sleepAbortable(130, signalRef);
+        if (signalRef?.aborted) break;
+        const info = await Native.getFrontmostInfo().catch(() => null);
+        if (info) {
+          frontmostApp = info.appName;
+          frontmostWindow = info.windowTitle;
+          if (
+            frontmostApp &&
+            (frontmostApp.toLowerCase().includes(targetLower) ||
+              targetLower.includes(frontmostApp.toLowerCase()))
+          ) {
+            break;
+          }
+        }
+      }
       return {
         ok: true,
         summary: `打开应用 ${appName}`,
-        content: JSON.stringify({ ok: true, app: appName }),
+        content: JSON.stringify({
+          ok: true,
+          app: appName,
+          frontmostApp: frontmostApp || undefined,
+          frontmostWindow: frontmostWindow || undefined,
+        }),
         recordedStep: {
           kind: "open",
           label: `打开应用 ${appName}`,
@@ -711,12 +1020,19 @@ async function executeTool(
     }
 
     case "open_url": {
-      const url = String(args.url ?? "");
+      const url = String(args.url ?? "").trim();
       await Native.openTarget({ url });
+      await sleepAbortable(320, signalRef);
+      const info = await Native.getFrontmostInfo().catch(() => null);
       return {
         ok: true,
         summary: `打开链接 ${url.slice(0, 32)}`,
-        content: JSON.stringify({ ok: true, url }),
+        content: JSON.stringify({
+          ok: true,
+          url,
+          frontmostApp: info?.appName || undefined,
+          frontmostWindow: info?.windowTitle || undefined,
+        }),
         recordedStep: {
           kind: "open",
           label: `打开链接 ${url.slice(0, 36)}`,
@@ -756,25 +1072,32 @@ async function executeTool(
       const rawY = Number(args.y ?? 100);
       const rawW = Number(args.width ?? 88);
       const rawH = Number(args.height ?? 44);
-      const scaled = scaleToLogical(rawX, rawY, rawW, rawH);
+      const target = resolveTargetCoords({
+        x: rawX,
+        y: rawY,
+        w: rawW,
+        h: rawH,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
       const label = String(args.label ?? "这里").trim() || "这里";
       const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
-      const boxW = Math.max(40, scaled.w);
-      const boxH = Math.max(28, scaled.h);
+      const boxW = Math.max(40, target.logicalW ?? rawW);
+      const boxH = Math.max(28, target.logicalH ?? rawH);
       // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle.
-      circleVirtualCursorAt(scaled.x, scaled.y, label, boxW, boxH, 5.6);
+      circleVirtualCursorAt(target.logicalX, target.logicalY, label, boxW, boxH, 5.6);
       return {
         ok: true,
         summary: `画圈引导 "${label}"`,
         content: JSON.stringify({
           ok: true,
-          x: scaled.x,
-          y: scaled.y,
+          x: target.logicalX,
+          y: target.logicalY,
           width: boxW,
           height: boxH,
           spokeSimultaneously: Boolean(spokenText),
         }),
-        annotatedTarget: { x: scaled.x, y: scaled.y, width: boxW, height: boxH, label },
+        annotatedTarget: { x: target.logicalX, y: target.logicalY, width: boxW, height: boxH, label },
         spokenText: spokenText || undefined,
         recordedStep: {
           kind: "annotate",
@@ -787,7 +1110,7 @@ async function executeTool(
 
     case "wait": {
       const ms = Math.min(Math.max(Number(args.ms ?? 600), 100), 5000);
-      await sleep(ms);
+      await sleepAbortable(ms, signalRef);
       return {
         ok: true,
         summary: `等待 ${ms}ms`,
@@ -810,7 +1133,73 @@ async function executeTool(
   }
 }
 
+function appendMissingToolPlaceholders(
+  remainingCalls: ToolCall[],
+  reason: string,
+): void {
+  for (const tc of remainingCalls) {
+    liveMessages.push({
+      role: "tool",
+      toolCallId: tc.id,
+      toolName: tc.name,
+      content: JSON.stringify({ interrupted: true, reason }),
+    });
+  }
+}
+
+async function captureObservationMessage(promptPrefix: string): Promise<ChatMessage> {
+  const { preset, creds } = getActiveProvider();
+  let turnContext = promptPrefix;
+  const images: ImageAttachment[] = [];
+
+  if (creds.visionEnabled) {
+    try {
+      const cap = await Native.captureScreen(1280, true, {
+        aspectAlign: preset.protocol === "anthropic",
+      });
+      lastCaptureMeta = {
+        imageWidth: cap.imageWidth,
+        imageHeight: cap.imageHeight,
+        logicalOriginX: cap.logicalOriginX ?? 0,
+        logicalOriginY: cap.logicalOriginY ?? 0,
+        logicalWidth: cap.logicalWidth,
+        logicalHeight: cap.logicalHeight,
+      };
+      lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
+      if (lastCaptureScreens.length > 0) {
+        for (const sc of lastCaptureScreens) {
+          images.push({ base64: sc.base64, mimeType: sc.mimeType, label: sc.label });
+        }
+      } else {
+        images.push({ base64: cap.base64, mimeType: cap.mimeType });
+      }
+      const multiNote =
+        lastCaptureScreens.length > 1
+          ? `, ${lastCaptureScreens.length} displays captured (screen 1 is cursor primary focus)`
+          : "";
+      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}.`;
+    } catch {
+      const tree = await Native.getUiTree(80).catch(() => null);
+      if (tree) {
+        turnContext += `\nScreen capture unavailable; UI tree (coordinateSpace=logical): ${JSON.stringify(tree).slice(0, 4000)}`;
+      }
+    }
+  } else {
+    const tree = await Native.getUiTree(80).catch(() => null);
+    if (tree) {
+      turnContext += `\nFrontmost UI tree (coordinateSpace=logical): ${JSON.stringify(tree).slice(0, 4000)}`;
+    }
+  }
+
+  return {
+    role: "user",
+    text: turnContext,
+    images: images.length > 0 ? images : undefined,
+  };
+}
+
 async function runRealtimeSessionTurn(
+  runId: number,
   sessionId: string,
   userPrompt: string,
   forceSpeakOutcome = false,
@@ -821,11 +1210,12 @@ async function runRealtimeSessionTurn(
   }
 
   const tools = getToolsForMode("realtime", false);
-  const systemPrompt = buildSystemPrompt("realtime", false, true);
+  const systemPrompt = buildLiveRealtimeSystemPrompt();
 
-  currentAbort = new AbortController();
+  const abortCtrl = new AbortController();
+  currentAbort = abortCtrl;
   runningSessionId = sessionId;
-  const signalRef = currentAbort.signal;
+  const signalRef = abortCtrl.signal;
 
   agentStatus.set("running");
   agentStatusText.set(`实时对话 · ${creds.realtimeModel || preset.defaultRealtimeModel || ""}`);
@@ -835,6 +1225,7 @@ async function runRealtimeSessionTurn(
   let handoffToSpeech = false;
   let pointedToTarget = false;
   let handledTurn = false;
+  let pausedByTakeover = false;
 
   try {
     const res = await runRealtimeTurn({
@@ -857,12 +1248,12 @@ async function runRealtimeSessionTurn(
           lastCaptureScreens = [screen];
         },
         onPointTag: (point, screen) => {
-          if (triggerCursorPointFromTag(point, screen, sessionId)) {
+          if (triggerCursorPointFromTag(point, screen, sessionId, "normalized")) {
             pointedToTarget = true;
           }
         },
         onTextDelta: (_delta, accumulated) => {
-          if (!accumulated) return;
+          if (!accumulated || runId !== activeRunId) return;
           if (!streamingItemId) {
             streamingItemId = appendTimeline(sessionId, {
               kind: "assistant",
@@ -879,7 +1270,7 @@ async function runRealtimeSessionTurn(
           }
           agentStatusText.set(`实时执行 ${name}…`);
           try {
-            const outcome = await executeTool(name, args, "realtime");
+            const outcome = await executeTool(name, args, "realtime", signalRef);
             if (name === "annotate_screen" && outcome.ok) {
               pointedToTarget = true;
             }
@@ -893,6 +1284,10 @@ async function runRealtimeSessionTurn(
             }
             return { content: outcome.content, ok: outcome.ok };
           } catch (err) {
+            if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
+              pausedByTakeover = true;
+              throw err;
+            }
             const errMsg = err instanceof Error ? err.message : String(err);
             appendTimeline(sessionId, {
               kind: "tool",
@@ -915,12 +1310,14 @@ async function runRealtimeSessionTurn(
       },
     });
 
+    if (runId !== activeRunId) return true;
+
     const parsedRtPoint = parsePointTag(res.text);
     const parsedRtTone = parseVoiceToneTag(parsedRtPoint.spokenText);
     const cleanRtText = parsedRtTone.cleanText;
 
     if (!pointedToTarget && parsedRtPoint.x !== null && parsedRtPoint.y !== null) {
-      pointedToTarget = triggerCursorPointFromTag(parsedRtPoint, undefined, sessionId);
+      pointedToTarget = triggerCursorPointFromTag(parsedRtPoint, undefined, sessionId, "normalized");
     }
 
     if (cleanRtText) {
@@ -942,7 +1339,7 @@ async function runRealtimeSessionTurn(
         agentStatusText.set("语音播报中…");
       }
       handoffToSpeech = await speakTextIfReady(
-        cleanRtText,
+        extractSpokenSummary(cleanRtText),
         forceSpeakOutcome,
         undefined,
         parsedRtTone.toneInstruct ?? undefined,
@@ -955,12 +1352,27 @@ async function runRealtimeSessionTurn(
     }
 
     handledTurn = true;
-    replayStage.set("idle");
-    agentStatus.set("idle");
-    agentStatusText.set("实时就绪");
+    if (runId === activeRunId) {
+      replayStage.set("idle");
+      agentStatus.set("idle");
+      agentStatusText.set("实时就绪");
+    }
 
     return true;
   } catch (err) {
+    if (runId !== activeRunId) return true;
+    if (pausedByTakeover || (err instanceof Error && err.message === "__HUMAN_TAKEOVER__")) {
+      handledTurn = true;
+      agentStatus.set("paused");
+      agentStatusText.set("检测到人工移动鼠标，已暂停");
+      playSfx("stop");
+      appendTimeline(sessionId, {
+        kind: "system",
+        title: "已自动暂停：检测到人工移动鼠标",
+        detail: "点击「继续」恢复执行，或「停止」结束任务。",
+      });
+      return true;
+    }
     if (signalRef.aborted) {
       handledTurn = true;
       agentStatus.set("idle");
@@ -976,33 +1388,47 @@ async function runRealtimeSessionTurn(
     });
     return false;
   } finally {
-    currentAbort = null;
-    runningSessionId = null;
-    if (handledTurn) {
-      pendingReplaceStepsSessionId = null;
-      replayStage.set("idle");
-    }
-    if (!handoffToSpeech && !pointedToTarget) {
-      hideVirtualCursor();
+    if (runId === activeRunId) {
+      if (currentAbort === abortCtrl) {
+        currentAbort = null;
+      }
+      runningSessionId = null;
+      if (handledTurn) {
+        pendingReplaceStepsSessionId = null;
+        replayStage.set("idle");
+      }
+      if (!handoffToSpeech && !pointedToTarget) {
+        hideVirtualCursor();
+      }
     }
   }
 }
 
-async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<void> {
+async function runLoop(
+  runId: number,
+  sessionId: string,
+  forceSpeakOutcome = false,
+): Promise<void> {
+  if (runId !== activeRunId) return;
+
   const s = settings();
   const { preset, creds } = getActiveProvider();
   const isRealtime = s.mode === "realtime";
   const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode(s.mode, effectiveVision);
   const baseSystemPrompt = buildSystemPrompt(s.mode, effectiveVision, isRealtime || s.voiceAutoSpeak);
+  const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
 
-  currentAbort = new AbortController();
+  const abortCtrl = new AbortController();
+  currentAbort = abortCtrl;
   runningSessionId = sessionId;
-  const signalRef = currentAbort.signal;
+  const signalRef = abortCtrl.signal;
 
   agentStatus.set("running");
   let lastFailedSig = "";
   let repeatFailCount = 0;
+  let lastActionSig = "";
+  let repeatSameActionCount = 0;
   let handoffToSpeech = false;
   let pointedToTarget = false;
   let lastAnnotatedTarget: {
@@ -1012,47 +1438,93 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
     height: number;
     label: string;
   } | null = null;
-  let alreadySpokeSimultaneously = false;
-
-  let memorySummary = "";
-  let compactedCount = 0;
+  let spokeInPreviousToolTurn = false;
+  let turnCount = 0;
 
   try {
     while (true) {
-      if (signalRef.aborted) {
-        agentStatus.set("idle");
-        agentStatusText.set("已停止");
+      if (signalRef.aborted || runId !== activeRunId) {
+        if (runId === activeRunId) {
+          agentStatus.set("idle");
+          agentStatusText.set("已停止");
+        }
         return;
       }
+
+      // Inject any mid-flight user steering messages queued while Halo was executing tools
+      if (livePendingSteers.length > 0) {
+        const steers = livePendingSteers.splice(0, livePendingSteers.length);
+        pendingSteerCount.set(0);
+        const mergedSteer = steers.join("\n");
+        const steerMsg = await captureObservationMessage(
+          `[用户运行中补充/纠偏指令]: ${mergedSteer}`,
+        );
+        if (signalRef.aborted || runId !== activeRunId) return;
+        liveMessages.push(steerMsg);
+      }
+
+      turnCount += 1;
+      if (turnCount > maxTurns) {
+        const capSummary =
+          "任务已达到单次连续执行步数上限，为避免无限循环已自动暂停。可输入「继续」接着推进未完成步骤。";
+        agentStatus.set("paused");
+        agentStatusText.set("已达安全轮次上限，可继续");
+        playSfx("stop");
+        appendTimeline(sessionId, {
+          kind: "system",
+          title: "已达单次长任务安全轮次上限",
+          detail: capSummary,
+        });
+        return;
+      }
+
+      // Always heal history before compaction/model call to guarantee valid tool_calls pairing
+      liveMessages = sanitizeMessageHistory(liveMessages);
 
       const compacted = await compactConversationIfNeeded({
         preset,
         creds,
         baseSystemPrompt,
         messages: liveMessages,
-        existingSummary: memorySummary,
-        compactedCount,
+        existingSummary: liveMemorySummary,
+        compactedCount: liveCompactedCount,
+        originalGoal: liveOriginalGoal,
+        plan: liveTaskPlan(),
         signal: signalRef,
       });
 
+      if (signalRef.aborted || runId !== activeRunId) return;
+
       liveMessages = compacted.messages;
       if (compacted.compacted) {
-        memorySummary = compacted.memorySummary;
-        compactedCount = compacted.compactedCount;
+        liveMemorySummary = compacted.memorySummary;
+        liveCompactedCount = compacted.compactedCount;
       }
 
       const currentSession = activeAgent();
       const recorded = currentSession?.recordedSteps.length ?? 0;
+      const activeModelName = (creds.model || preset.defaultModel || "").trim();
+      const planCursorLabel = buildPlanProgressLabel(isRealtime ? "实时响应中…" : "思考中…");
       agentStatusText.set(
-        isRealtime
-          ? "实时响应中…"
-          : recorded > 0
-            ? `执行中 · 已记录 ${recorded} 步轨迹`
-            : "思考中…",
+        liveTaskPlan().length > 0
+          ? planCursorLabel
+          : isRealtime
+            ? `实时回退 · ${activeModelName}`
+            : recorded > 0
+              ? `操控 · ${activeModelName} · 已记录 ${recorded} 步`
+              : `操控 · ${activeModelName}`,
       );
-      setCursorStatus(isRealtime ? "实时响应中…" : "思考中…", undefined, "spinner", true);
+      setCursorStatus(planCursorLabel, undefined, "spinner", true);
 
-      const effectivePrompt = buildEffectiveSystemPrompt(baseSystemPrompt, memorySummary);
+      const wrapUpNote =
+        turnCount >= maxTurns - 2
+          ? "\n\n[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
+          : "";
+      const effectivePrompt =
+        buildEffectiveSystemPrompt(baseSystemPrompt, liveMemorySummary, {
+          originalGoal: liveOriginalGoal,
+          plan: liveTaskPlan(),
+        }) + wrapUpNote;
 
       let response;
       try {
@@ -1065,7 +1537,7 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
           signal: signalRef,
         });
       } catch (callErr) {
-        if (!signalRef.aborted && isContextOverflowError(callErr)) {
+        if (!signalRef.aborted && runId === activeRunId && isContextOverflowError(callErr)) {
           agentStatusText.set("整理步骤上下文…");
           setCursorStatus("整理上下文…");
           const forced = await compactConversationIfNeeded({
@@ -1073,19 +1545,25 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
             creds,
             baseSystemPrompt,
             messages: liveMessages,
-            existingSummary: memorySummary,
-            compactedCount,
+            existingSummary: liveMemorySummary,
+            compactedCount: liveCompactedCount,
+            originalGoal: liveOriginalGoal,
+            plan: liveTaskPlan(),
             signal: signalRef,
             force: true,
           });
+          if (signalRef.aborted || runId !== activeRunId) return;
           liveMessages = forced.messages;
-          memorySummary = forced.memorySummary;
-          compactedCount = forced.compactedCount;
-          setCursorStatus("思考中…");
+          liveMemorySummary = forced.memorySummary;
+          liveCompactedCount = forced.compactedCount;
+          setCursorStatus(buildPlanProgressLabel("思考中…"));
           response = await callModel({
             preset,
             creds,
-            systemPrompt: buildEffectiveSystemPrompt(baseSystemPrompt, memorySummary),
+            systemPrompt: buildEffectiveSystemPrompt(baseSystemPrompt, liveMemorySummary, {
+              originalGoal: liveOriginalGoal,
+              plan: liveTaskPlan(),
+            }),
             messages: liveMessages,
             tools,
             signal: signalRef,
@@ -1094,6 +1572,8 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
           throw callErr;
         }
       }
+
+      if (signalRef.aborted || runId !== activeRunId) return;
 
       const parsedPoint = parsePointTag(response.text);
       const parsedTone = parseVoiceToneTag(parsedPoint.spokenText);
@@ -1109,7 +1589,7 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
       liveMessages.push({
         role: "assistant",
         text: displayText || response.text,
-        toolCalls: response.toolCalls,
+        toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
       });
 
       if (parsedPoint.x !== null && parsedPoint.y !== null) {
@@ -1117,15 +1597,21 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
       }
 
       if (response.toolCalls.length === 0) {
+        // Mark any still-in-progress plan steps cleanly if the model wrapped up
+        if (liveTaskPlan().some((st) => st.status === "in_progress")) {
+          liveTaskPlan.update((prev) =>
+            prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
+          );
+        }
         if (displayText) {
           saveSessionOutcome(sessionId, displayText);
         }
         playSfx("done");
-        if (displayText && !alreadySpokeSimultaneously) {
+        if (displayText && !spokeInPreviousToolTurn) {
           const lastUserText =
-            [...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "";
+            liveOriginalGoal ||
+            ([...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "");
           // If an earlier tool call drew a circle, refresh its hold RIGHT as speech starts
-          // so the hand-drawn circle and voice broadcast happen simultaneously!
           if (lastAnnotatedTarget && parsedPoint.x === null) {
             circleVirtualCursorAt(
               lastAnnotatedTarget.x,
@@ -1140,8 +1626,9 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
             replayStage.set("speak");
             agentStatusText.set("语音播报中…");
           }
+          const spokenPayload = extractSpokenSummary(displayText);
           handoffToSpeech = await speakTextIfReady(
-            displayText,
+            spokenPayload,
             forceSpeakOutcome,
             undefined,
             parsedTone.toneInstruct ?? undefined,
@@ -1151,22 +1638,54 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
           if (handoffToSpeech && (forceSpeakOutcome || replayStage() === "speak")) {
             await waitForSpeechPlaybackFinish(signalRef);
           }
-        } else if (alreadySpokeSimultaneously && (forceSpeakOutcome || replayStage() === "speak")) {
+        } else if (spokeInPreviousToolTurn && (forceSpeakOutcome || replayStage() === "speak")) {
           await waitForSpeechPlaybackFinish(signalRef);
         }
-        replayStage.set("idle");
-        if (!signalRef.aborted) {
-          agentStatus.set("idle");
-          agentStatusText.set("已完成");
+        if (runId === activeRunId) {
+          replayStage.set("idle");
+          if (!signalRef.aborted) {
+            agentStatus.set("idle");
+            agentStatusText.set("已完成");
+          }
         }
         return;
       }
 
-      for (const tc of response.toolCalls) {
-        if (signalRef.aborted) {
-          agentStatus.set("idle");
-          agentStatusText.set("已停止");
+      // Reset per-turn simultaneous-speech guard whenever a new tool batch begins
+      spokeInPreviousToolTurn = false;
+
+      for (let tcIdx = 0; tcIdx < response.toolCalls.length; tcIdx++) {
+        const tc = response.toolCalls[tcIdx];
+        if (signalRef.aborted || runId !== activeRunId) {
+          appendMissingToolPlaceholders(
+            response.toolCalls.slice(tcIdx),
+            "Task stopped by user before tool execution.",
+          );
+          if (runId === activeRunId) {
+            agentStatus.set("idle");
+            agentStatusText.set("已停止");
+          }
           return;
+        }
+
+        if (!tc.name || tc.parseError) {
+          const errDetail = tc.parseError || "Tool call name was empty";
+          appendTimeline(sessionId, {
+            kind: "tool",
+            title: `${tc.name || "工具"} 参数解析失败`,
+            detail: errDetail,
+            ok: false,
+          });
+          liveMessages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name || "unknown",
+            content: JSON.stringify({
+              error: errDetail,
+              hint: "Retry with valid JSON object arguments matching the tool schema.",
+            }),
+          });
+          continue;
         }
 
         if (replayStage() === "intent") {
@@ -1174,16 +1693,18 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
         }
         agentStatusText.set(`执行 ${tc.name}…`);
         try {
-          const result = await executeTool(tc.name, tc.arguments, s.mode);
+          const result = await executeTool(tc.name, tc.arguments, s.mode, signalRef);
+          if (runId !== activeRunId) return;
+
           if (tc.name === "annotate_screen" && result.ok) {
             pointedToTarget = true;
             if (result.annotatedTarget) {
               lastAnnotatedTarget = result.annotatedTarget;
             }
-            // Start speaking SIMULTANEOUSLY the exact millisecond the circle is drawn!
             if (result.spokenText) {
               const lastUserText =
-                [...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "";
+                liveOriginalGoal ||
+                ([...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "");
               saveSessionOutcome(sessionId, result.spokenText);
               appendTimeline(sessionId, {
                 kind: "assistant",
@@ -1202,7 +1723,7 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
               );
               if (started) {
                 handoffToSpeech = true;
-                alreadySpokeSimultaneously = true;
+                spokeInPreviousToolTurn = true;
               }
             }
           }
@@ -1226,12 +1747,26 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
             }
             if (repeatFailCount >= 3) {
               finalContent +=
-                "\n[System hint: this exact tool call has failed 3 times consecutively; try a different strategy or ask the user.]";
+                "\n[System hint: this exact tool call has failed 3 times consecutively; switch to a different approach or ask the user.]";
               repeatFailCount = 0;
             }
+            lastActionSig = "";
+            repeatSameActionCount = 0;
           } else {
             lastFailedSig = "";
             repeatFailCount = 0;
+            // Detect no-progress loops (e.g. clicking the exact same spot or looping capture_screen)
+            if (tc.name !== "mouse_scroll" && tc.name !== "wait" && sig === lastActionSig) {
+              repeatSameActionCount += 1;
+            } else {
+              lastActionSig = sig;
+              repeatSameActionCount = 1;
+            }
+            if (repeatSameActionCount >= 4) {
+              finalContent +=
+                "\n[System hint: you repeated this exact tool call 4 times in a row. Check if the UI actually changed; if stuck, try a different coordinate/shortcut/strategy instead of repeating.]";
+              repeatSameActionCount = 0;
+            }
           }
 
           liveMessages.push({
@@ -1243,14 +1778,22 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
           });
         } catch (err) {
           if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
-            agentStatus.set("paused");
-            agentStatusText.set("检测到人工移动鼠标，已暂停");
-            playSfx("stop");
-            appendTimeline(sessionId, {
-              kind: "system",
-              title: "已自动暂停：检测到人工移动鼠标",
-              detail: "点击「继续」恢复执行，或「停止」结束任务。",
-            });
+            // Synthesize clean tool responses for this and all remaining calls so Resume never hits HTTP 400!
+            appendMissingToolPlaceholders(
+              response.toolCalls.slice(tcIdx),
+              "Paused automatically because the user moved the physical mouse.",
+            );
+            if (runId === activeRunId) {
+              agentStatus.set("paused");
+              agentStatusText.set("检测到人工移动鼠标，已暂停");
+              setCursorStatus("已暂停 · 人工接管", undefined, "pointer", true);
+              playSfx("stop");
+              appendTimeline(sessionId, {
+                kind: "system",
+                title: "已自动暂停：检测到人工移动鼠标",
+                detail: "点击「继续」恢复执行（会自动重新观察屏幕），或直接输入补充指令。",
+              });
+            }
             return;
           }
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -1270,12 +1813,14 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
       }
     }
   } catch (err) {
+    if (runId !== activeRunId) return;
     if (signalRef.aborted) {
       agentStatus.set("idle");
       agentStatusText.set("已停止");
       return;
     }
     const msg = err instanceof Error ? err.message : String(err);
+    lastFailedTaskPrompt = liveOriginalGoal || activeAgent()?.prompt || "";
     agentStatus.set("error");
     agentStatusText.set("执行出错");
     playSfx("error");
@@ -1286,12 +1831,16 @@ async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<vo
       ok: false,
     });
   } finally {
-    currentAbort = null;
-    runningSessionId = null;
-    pendingReplaceStepsSessionId = null;
-    replayStage.set("idle");
-    if (!handoffToSpeech && !pointedToTarget) {
-      hideVirtualCursor();
+    if (runId === activeRunId) {
+      if (currentAbort === abortCtrl) {
+        currentAbort = null;
+      }
+      runningSessionId = null;
+      pendingReplaceStepsSessionId = null;
+      replayStage.set("idle");
+      if (!handoffToSpeech && !pointedToTarget && agentStatus() !== "paused") {
+        hideVirtualCursor();
+      }
     }
   }
 }
@@ -1307,6 +1856,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   const { preset, creds } = getActiveProvider();
   warmUpProviderTls(preset, creds);
   liveTimeline.set([]);
+  liveTaskPlan.set([]);
 
   if (!supportsNativeRealtime(preset)) {
     appendTimeline(null, {
@@ -1388,7 +1938,6 @@ export async function startRealtimeLiveCall(): Promise<void> {
       tools,
       callbacks: {
         onTurnStart: () => {
-          // New spoken turn inside the SAME live call: reset per-turn markers only, NEVER split callSessionId!
           lastSpokenPrompt = "";
           turnActionExecuted = false;
           turnIntentMerged = false;
@@ -1408,7 +1957,6 @@ export async function startRealtimeLiveCall(): Promise<void> {
           const cleanPrompt = text.trim();
           if (!cleanPrompt) return;
           lastSpokenPrompt = cleanPrompt;
-          // If a tool already ran in this turn before final ASR flushed, merge the spoken demand now
           if (callSessionId && turnActionExecuted && !turnIntentMerged) {
             mergeTurnPromptIntoCallSession(callSessionId, cleanPrompt);
             turnIntentMerged = true;
@@ -1447,6 +1995,20 @@ export async function startRealtimeLiveCall(): Promise<void> {
             }
             return { content: outcome.content, ok: outcome.ok };
           } catch (err) {
+            if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
+              appendTimeline(null, {
+                kind: "system",
+                title: "检测到人工移动鼠标，已跳过本次点击",
+                ok: true,
+              });
+              return {
+                content: JSON.stringify({
+                  paused: true,
+                  note: "User moved the physical mouse; pause desktop clicks and ask user if they want to continue.",
+                }),
+                ok: false,
+              };
+            }
             const errMsg = err instanceof Error ? err.message : String(err);
             appendTimeline(null, {
               kind: "tool",
@@ -1459,7 +2021,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
         },
         onPointTag: (point, screen) => {
           const sid = ensureVoiceTrajectory();
-          triggerCursorPointFromTag(point, screen, sid);
+          triggerCursorPointFromTag(point, screen, sid, "normalized");
         },
         onSystemNote: (title, detail, ok) => {
           appendTimeline(null, { kind: "system", title, detail, ok });
@@ -1495,6 +2057,47 @@ export async function toggleRealtimeLiveCall(): Promise<void> {
   }
 }
 
+/**
+ * Mid-flight steering for running or paused long tasks:
+ * - While `running`: queues the user's instruction so the very next LLM turn naturally adapts
+ *   without discarding in-progress work.
+ * - While `paused`: resumes immediately with the user's new instruction attached.
+ */
+export function steerTask(instruction: string): boolean {
+  const trimmed = instruction.trim();
+  if (!trimmed) return false;
+
+  const status = agentStatus();
+  if (status === "running") {
+    livePendingSteers.push(trimmed);
+    pendingSteerCount.set(livePendingSteers.length);
+    liveOriginalGoal = liveOriginalGoal
+      ? appendSessionPrompt(liveOriginalGoal, trimmed)
+      : trimmed;
+    const session = activeAgent();
+    if (session) {
+      updateAgent(session.id, (prev) => ({
+        ...prev,
+        prompt: appendSessionPrompt(prev.prompt, trimmed),
+        updatedAt: Date.now(),
+      }));
+    }
+    appendTimeline(session?.id ?? null, {
+      kind: "user",
+      title: `补充：${trimmed}`,
+    });
+    playSfx("confirm");
+    return true;
+  }
+
+  if (status === "paused") {
+    void resumeTask(trimmed);
+    return true;
+  }
+
+  return false;
+}
+
 export async function startTask(
   prompt: string,
   opts?: {
@@ -1512,13 +2115,27 @@ export async function startTask(
     if (opts?.allowBargeIn) {
       stopTask();
     } else {
+      steerTask(trimmed);
       return;
     }
   }
 
   const s = settings();
   const { preset, creds } = getActiveProvider();
-  warmUpProviderTls(preset, creds);
+  warmUpProviderTls(preset, creds, s.mode === "realtime");
+
+  // Strictly isolate control mode from any lingering realtime WebSocket or live call
+  if (s.mode !== "realtime") {
+    void closeRealtimeSession();
+    if (realtimeLiveActive() || realtimeLiveConnecting()) {
+      void stopLiveRealtimeSession();
+    }
+  }
+
+  const runId = ++activeRunId;
+  // Set running guard synchronously BEFORE any `await` so rapid double-submits cannot race!
+  agentStatus.set("running");
+  agentStatusText.set("准备中…");
 
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
@@ -1527,28 +2144,33 @@ export async function startTask(
 
   let session = null;
   if (opts?.replaceSessionId) {
-    // One-click replay: strictly reuse the existing session in-place (NEVER create a duplicate).
-    // Preserve previous semantic steps until the first fresh step executes so cancelling never loses the SOP.
     session = selectAgent(opts.replaceSessionId);
-    if (!session) return;
-    liveMessages = [];
+    if (!session) {
+      if (runId === activeRunId) {
+        agentStatus.set("idle");
+        agentStatusText.set("就绪");
+      }
+      return;
+    }
+    resetLiveSessionMemory();
+    liveOriginalGoal = trimmed;
     pendingReplaceStepsSessionId = session.id;
     updateAgent(session.id, (prev) => ({
       ...prev,
       updatedAt: Date.now(),
     }));
   } else if (activeAgent()) {
-    // Continuing inside the currently open session: keep appending steps into ONE long trajectory
     session = activeAgent()!;
     pendingReplaceStepsSessionId = null;
+    liveOriginalGoal = appendSessionPrompt(liveOriginalGoal || session.prompt, trimmed);
     updateAgent(session.id, (prev) => ({
       ...prev,
       prompt: appendSessionPrompt(prev.prompt, trimmed),
       updatedAt: Date.now(),
     }));
   } else {
-    // Starting fresh from Home list: create ONE new session
-    liveMessages = [];
+    resetLiveSessionMemory();
+    liveOriginalGoal = trimmed;
     pendingReplaceStepsSessionId = null;
     session = createAgent(trimmed, s.mode);
   }
@@ -1557,6 +2179,10 @@ export async function startTask(
   const effectivePromptText = (opts?.executionPrompt ?? trimmed).trim();
 
   if (!creds.apiKey.trim() && preset.id !== "custom") {
+    if (runId === activeRunId) {
+      agentStatus.set("idle");
+      agentStatusText.set("未配置 API Key");
+    }
     playSfx("error");
     appendTimeline(sessionId, {
       kind: "system",
@@ -1568,75 +2194,66 @@ export async function startTask(
 
   playSfx("send");
   await Native.resetCursorTracking().catch(() => undefined);
+  if (runId !== activeRunId) return;
 
   // REALTIME MODE: connect directly to vendor realtime model!
   if (s.mode === "realtime") {
     liveMessages.push({ role: "user", text: effectivePromptText });
 
     const handled = await runRealtimeSessionTurn(
+      runId,
       sessionId,
       effectivePromptText,
       Boolean(opts?.forceSpeakOutcome),
     );
-    if (!handled) {
-      void runLoop(sessionId, Boolean(opts?.forceSpeakOutcome));
+    if (!handled && runId === activeRunId) {
+      void runLoop(runId, sessionId, Boolean(opts?.forceSpeakOutcome));
     }
     return;
   }
 
-  agentStatus.set("running");
   agentStatusText.set("观察屏幕…");
   setCursorStatus("观察屏幕…", undefined, "spinner", true);
 
-  let turnContext = `User request: ${effectivePromptText}`;
-  const images: ImageAttachment[] = [];
+  const initialMsg = await captureObservationMessage(`User request: ${effectivePromptText}`);
+  if (runId !== activeRunId) return;
 
-  if (creds.visionEnabled) {
-    try {
-      const cap = await Native.captureScreen(1280, true, {
-        aspectAlign: preset.protocol === "anthropic",
-      });
-      lastCaptureMeta = {
-        imageWidth: cap.imageWidth,
-        imageHeight: cap.imageHeight,
-        logicalOriginX: cap.logicalOriginX ?? 0,
-        logicalOriginY: cap.logicalOriginY ?? 0,
-        logicalWidth: cap.logicalWidth,
-        logicalHeight: cap.logicalHeight,
-      };
-      lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
-      if (lastCaptureScreens.length > 0) {
-        for (const sc of lastCaptureScreens) {
-          images.push({ base64: sc.base64, mimeType: sc.mimeType, label: sc.label });
-        }
-      } else {
-        images.push({ base64: cap.base64, mimeType: cap.mimeType });
-      }
-      const multiNote =
-        lastCaptureScreens.length > 1
-          ? `, ${lastCaptureScreens.length} displays captured (screen 1 is cursor primary focus)`
-          : "";
-      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}.`;
-    } catch {
-      const tree = await Native.getUiTree(80).catch(() => null);
-      if (tree) {
-        turnContext += `\nScreen capture unavailable; UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
-      }
+  liveMessages.push(initialMsg);
+  void runLoop(runId, sessionId, Boolean(opts?.forceSpeakOutcome));
+}
+
+export async function retryLastTask(): Promise<void> {
+  if (agentStatus() === "running") return;
+  const session = activeAgent();
+  if (!session) {
+    if (lastFailedTaskPrompt) {
+      await startTask(lastFailedTaskPrompt);
     }
-  } else {
-    const tree = await Native.getUiTree(80).catch(() => null);
-    if (tree) {
-      turnContext += `\nFrontmost UI tree: ${JSON.stringify(tree).slice(0, 4000)}`;
-    }
+    return;
   }
+  const runId = ++activeRunId;
+  agentStatus.set("running");
+  agentStatusText.set("重新观察屏幕…");
+  setCursorStatus("重试中…", undefined, "spinner", true);
 
-  liveMessages.push({
-    role: "user",
-    text: turnContext,
-    images: images.length > 0 ? images : undefined,
-  });
+  await Native.resetCursorTracking().catch(() => undefined);
+  if (runId !== activeRunId) return;
 
-  void runLoop(sessionId, Boolean(opts?.forceSpeakOutcome));
+  liveMessages = sanitizeMessageHistory(liveMessages);
+  if (liveMessages.length === 0) {
+    const initialMsg = await captureObservationMessage(
+      `User request: ${session.prompt || session.title}`,
+    );
+    if (runId !== activeRunId) return;
+    liveMessages.push(initialMsg);
+  } else {
+    const refreshMsg = await captureObservationMessage(
+      "[重试恢复] 上一步请求或执行出错，以下是当前最新屏幕状态，请接着继续完成任务。",
+    );
+    if (runId !== activeRunId) return;
+    liveMessages.push(refreshMsg);
+  }
+  void runLoop(runId, session.id);
 }
 
 const REPLAYABLE_DESKTOP_TOOLS = new Set([
@@ -1667,7 +2284,7 @@ export function isForbiddenGuiShellCommand(command: string): boolean {
 /**
  * Returns the executable desktop & mouse trajectory steps from a recorded Agent run
  * (open/mouse/keyboard/circle-guide actions), excluding observation probes (`capture_screen`,
- * `get_ui_tree`) and read-only diagnostic shell commands (`run_shell`) that have no standalone effect.
+ * `get_ui_tree`) and shell commands (`run_shell`) that have no standalone desktop replay effect.
  */
 export function getReplayableCachedSteps(steps: RecordedStep[]): RecordedStep[] {
   return steps.filter((step) => Boolean(step.tool) && REPLAYABLE_DESKTOP_TOOLS.has(step.tool));
@@ -1695,7 +2312,7 @@ async function waitForSpeechPlaybackFinish(signalRef: AbortSignal, maxMs = 30_00
   const deadline = Date.now() + maxMs;
   while (Date.now() < deadline) {
     if (signalRef.aborted) return;
-    await sleep(180);
+    await sleepAbortable(180, signalRef);
     if (signalRef.aborted) return;
     try {
       const st = await Native.voiceStatus();
@@ -1737,22 +2354,53 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
   });
 }
 
-export async function resumeTask(): Promise<void> {
+export async function resumeTask(followUpNote?: string): Promise<void> {
   if (agentStatus() !== "paused") return;
   const session = activeAgent();
   if (!session) return;
+
+  const runId = ++activeRunId;
+  agentStatus.set("running");
+  agentStatusText.set("重新观察屏幕并恢复…");
+  setCursorStatus(buildPlanProgressLabel("恢复执行…"), undefined, "spinner", true);
+
   await Native.resetCursorTracking().catch(() => undefined);
-  void runLoop(session.id);
+  if (runId !== activeRunId) return;
+
+  liveMessages = sanitizeMessageHistory(liveMessages);
+  const cleanNote = followUpNote?.trim() ?? "";
+  if (cleanNote) {
+    liveOriginalGoal = appendSessionPrompt(liveOriginalGoal || session.prompt, cleanNote);
+    updateAgent(session.id, (prev) => ({
+      ...prev,
+      prompt: appendSessionPrompt(prev.prompt, cleanNote),
+      updatedAt: Date.now(),
+    }));
+    appendTimeline(session.id, { kind: "user", title: `补充：${cleanNote}` });
+  }
+
+  const resumePrompt = cleanNote
+    ? `[恢复执行] 用户暂停接管后已点击继续，并补充指示：「${cleanNote}」。以下是最新屏幕状态，请结合已有进度继续完成任务：`
+    : "[恢复执行] 用户刚刚手动接管操作后已点击继续。以下是当前最新屏幕状态，请检查屏幕变化并接着完成剩余步骤：";
+
+  const obsMsg = await captureObservationMessage(resumePrompt);
+  if (runId !== activeRunId) return;
+
+  liveMessages.push(obsMsg);
+  void runLoop(runId, session.id);
 }
 
 export function stopTask(): void {
   const wasRunning = agentStatus() === "running" || realtimeLiveActive();
+  activeRunId += 1;
   if (currentAbort) {
     currentAbort.abort();
     currentAbort = null;
   }
   runningSessionId = null;
   pendingReplaceStepsSessionId = null;
+  livePendingSteers = [];
+  pendingSteerCount.set(0);
   void closeRealtimeSession();
   void stopLiveRealtimeSession();
   stopVoiceAll();
@@ -1773,6 +2421,7 @@ export function openAgent(id: string): void {
   }
   void closeRealtimeSession();
   if (agentStatus() !== "running") {
+    activeRunId += 1;
     clearVirtualCursorAll();
     liveTimeline.set([]);
     activeReplayStepIndex.set(-1);
@@ -1781,8 +2430,8 @@ export function openAgent(id: string): void {
   }
   const found = selectAgent(id);
   if (found) {
-    liveMessages = [];
     if (agentStatus() !== "running") {
+      resetLiveSessionMemory();
       agentStatus.set("idle");
       agentStatusText.set("就绪");
     }
@@ -1793,11 +2442,12 @@ export function backToAgentsHome(): void {
   if (agentStatus() === "running") {
     stopTask();
   } else {
+    activeRunId += 1;
     clearVirtualCursorAll();
   }
   void closeRealtimeSession();
   closeActiveAgent();
-  liveMessages = [];
+  resetLiveSessionMemory();
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
@@ -1813,7 +2463,8 @@ export function removeAgent(id: string): void {
   const wasActive = activeAgentId() === id;
   deleteAgent(id);
   if (wasActive) {
-    liveMessages = [];
+    activeRunId += 1;
+    resetLiveSessionMemory();
     liveTimeline.set([]);
     activeReplayStepIndex.set(-1);
     completedReplaySteps.set(0);

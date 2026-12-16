@@ -20,6 +20,7 @@ export const pttCapturing = signal(false);
 const MIN_SINGLE_MODIFIER_HOLD_MS = 220;
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollBusy = false;
 let retryCounter = 0;
 let pressSeq = 0;
 let pressedAtMs = 0;
@@ -181,36 +182,42 @@ export function initGlobalPtt(opts: {
   }
 
   pollTimer = setInterval(() => {
+    if (pollBusy) return;
+    pollBusy = true;
     void (async () => {
-      const res = await Native.pttPoll().catch(() => null);
-      if (!res) return;
+      try {
+        const res = await Native.pttPoll().catch(() => null);
+        if (!res) return;
 
-      pttActive.set(res.active);
-      if (!res.active) {
-        // Retry starting tap every ~2.5s so once user grants Accessibility/Input Monitoring it activates live
-        retryCounter += 1;
-        if (retryCounter >= 50) {
-          retryCounter = 0;
-          void syncPttConfig();
+        pttActive.set(res.active);
+        if (!res.active) {
+          // Retry starting tap every ~2.5s so once user grants Accessibility/Input Monitoring it activates live
+          retryCounter += 1;
+          if (retryCounter >= 50) {
+            retryCounter = 0;
+            void syncPttConfig();
+          }
+          return;
         }
-        return;
-      }
-      retryCounter = 0;
+        retryCounter = 0;
 
-      for (const ev of res.events) {
-        if (ev.event === "pressed") {
-          void handlePttPressed();
-        } else if (ev.event === "released") {
-          void handlePttReleased(ev.durationMs);
-        } else if (ev.event === "captured" && ev.spec) {
-          pttCapturing.set(false);
-          setPttHotkey(ev.spec);
-          playSfx("confirm");
-          handlers?.onCaptured?.(ev.spec);
-        } else if (ev.event === "capture_cancelled") {
-          pttCapturing.set(false);
-          playSfx("back");
+        for (const ev of res.events) {
+          if (ev.event === "pressed") {
+            await handlePttPressed();
+          } else if (ev.event === "released") {
+            await handlePttReleased(ev.durationMs);
+          } else if (ev.event === "captured" && ev.spec) {
+            pttCapturing.set(false);
+            setPttHotkey(ev.spec);
+            playSfx("confirm");
+            handlers?.onCaptured?.(ev.spec);
+          } else if (ev.event === "capture_cancelled") {
+            pttCapturing.set(false);
+            playSfx("back");
+          }
         }
+      } finally {
+        pollBusy = false;
       }
     })();
   }, 50);

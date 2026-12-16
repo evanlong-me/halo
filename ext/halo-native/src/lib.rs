@@ -408,6 +408,18 @@ mod tests {
 
         let timed = mac_tools::run_shell("sleep 2", None, 500).unwrap();
         assert!(timed.timed_out);
+
+        // Grandchild background process holding stdout must be killed via process group without hanging
+        let start = std::time::Instant::now();
+        let pg_timed = mac_tools::run_shell("sleep 10 & wait", None, 500).unwrap();
+        assert!(pg_timed.timed_out);
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn frontmost_info_probe_does_not_panic() {
+        let info = mac_tools::get_frontmost_info();
+        assert!(info.pid >= 0);
     }
 
     #[test]

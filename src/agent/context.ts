@@ -3,10 +3,18 @@ import type { ProviderCredentials, ProviderPreset } from "../llm/providers";
 
 /**
  * Production-grade multi-tier rolling context manager (ChatGPT / Cursor style):
- *  - Tier 1: Ephemeral payload pruning (keep latest 2 screenshots raw, trim aged verbose tool logs)
- *  - Tier 2: Proactive rolling semantic memory compaction (tool-pair-safe split + LLM checkpoint + deterministic fallback)
+ *  - Tier 0: Protocol history sanitization (eliminates dangling tool_calls / orphan tool results)
+ *  - Tier 1: Ephemeral payload pruning (keep latest 2 screenshots raw, bound verbose tool logs)
+ *  - Tier 2: Proactive rolling semantic memory compaction (tool-pair-safe split + user-role anchor + LLM checkpoint + deterministic fallback)
  *  - Tier 3: Reactive context-overflow recovery on provider HTTP 400 token-limit errors
  */
+
+export type PlanStepStatus = "pending" | "in_progress" | "done" | "skipped";
+
+export interface TaskPlanStep {
+  title: string;
+  status: PlanStepStatus;
+}
 
 export const COMPACT_TOKEN_THRESHOLD = 24_000;
 export const COMPACT_MESSAGE_THRESHOLD = 24;
@@ -14,8 +22,12 @@ export const RECENT_KEEP_TARGET = 10;
 export const FORCE_KEEP_TARGET = 4;
 
 const MAX_RAW_IMAGES = 2;
+const FORCE_MAX_RAW_IMAGES = 1;
 const RECENT_VERBATIM_TOOLS = 4;
+const RECENT_TOOL_CHAR_CAP = 12_000;
 const AGED_TOOL_CHAR_LIMIT = 1_600;
+const FORCE_RECENT_TOOL_CHAR_CAP = 3_000;
+const FORCE_AGED_TOOL_CHAR_LIMIT = 700;
 const SUMMARY_MAX_CHARS = 5_000;
 
 /** Heuristic token estimator tuned for mixed CJK + ASCII + JSON + vision payloads. */
@@ -68,6 +80,66 @@ export function estimateMessagesTokens(systemPrompt: string, messages: ChatMessa
 }
 
 /**
+ * Repairs conversation history so every assistant `toolCalls` batch is immediately followed by
+ * matching `role: "tool"` responses for ALL toolCallIds, and no orphaned `tool` messages exist.
+ * Essential after human-takeover pauses, mid-batch aborts, or follow-up continuations.
+ */
+export function sanitizeMessageHistory(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let i = 0;
+
+  while (i < messages.length) {
+    const m = messages[i];
+    if (m.role === "tool") {
+      // Orphaned tool result with no preceding assistant toolCalls -> drop safely
+      i += 1;
+      continue;
+    }
+
+    if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
+      out.push(m);
+      const expected = m.toolCalls;
+      const expectedIds = new Set(expected.map((tc) => tc.id));
+      const collected = new Map<string, Extract<ChatMessage, { role: "tool" }>>();
+
+      let j = i + 1;
+      while (j < messages.length && messages[j].role === "tool") {
+        const tm = messages[j] as Extract<ChatMessage, { role: "tool" }>;
+        if (expectedIds.has(tm.toolCallId) && !collected.has(tm.toolCallId)) {
+          collected.set(tm.toolCallId, tm);
+        }
+        j += 1;
+      }
+
+      // Emit matching tool responses in the exact order of toolCalls, synthesizing any missing ones
+      for (const tc of expected) {
+        const existing = collected.get(tc.id);
+        if (existing) {
+          out.push(existing);
+        } else {
+          out.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify({
+              interrupted: true,
+              note: "This tool call was interrupted or paused before execution.",
+            }),
+          });
+        }
+      }
+      i = j;
+      continue;
+    }
+
+    out.push(m);
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
  * Strips heavy raw base64 screenshots from persisted messages so trajectories remain
  * lightweight in local Storage while retaining all textual metadata & tool records.
  */
@@ -97,10 +169,19 @@ function truncateMiddle(text: string, maxChars: number): string {
 }
 
 /**
- * Tier 1: Prunes older heavy image blobs (keeping latest 2 raw) and trims aged verbose
- * tool outputs (keeping latest 4 verbatim) without altering message ordering or tool pairs.
+ * Tier 1: Prunes older heavy image blobs (keeping latest 2 raw, or 1 when aggressive) and bounds
+ * verbose tool outputs without altering message ordering or tool pairs.
  */
-export function pruneEphemeralPayloads(messages: ChatMessage[]): ChatMessage[] {
+export function pruneEphemeralPayloads(
+  messages: ChatMessage[],
+  opts?: { aggressive?: boolean },
+): ChatMessage[] {
+  const aggressive = Boolean(opts?.aggressive);
+  const maxImages = aggressive ? FORCE_MAX_RAW_IMAGES : MAX_RAW_IMAGES;
+  const recentToolsLimit = aggressive ? 2 : RECENT_VERBATIM_TOOLS;
+  const recentCharCap = aggressive ? FORCE_RECENT_TOOL_CHAR_CAP : RECENT_TOOL_CHAR_CAP;
+  const agedCharCap = aggressive ? FORCE_AGED_TOOL_CHAR_LIMIT : AGED_TOOL_CHAR_LIMIT;
+
   let imageMsgsSeen = 0;
   let toolMsgsSeen = 0;
   const cloned = [...messages];
@@ -110,7 +191,7 @@ export function pruneEphemeralPayloads(messages: ChatMessage[]): ChatMessage[] {
     if (m.role === "user") {
       if (m.images && m.images.length > 0) {
         imageMsgsSeen += 1;
-        if (imageMsgsSeen > MAX_RAW_IMAGES) {
+        if (imageMsgsSeen > maxImages) {
           cloned[i] = {
             role: "user",
             text: m.text.includes("[older screenshot omitted]")
@@ -126,13 +207,14 @@ export function pruneEphemeralPayloads(messages: ChatMessage[]): ChatMessage[] {
 
       if (m.images && m.images.length > 0) {
         imageMsgsSeen += 1;
-        if (imageMsgsSeen > MAX_RAW_IMAGES) {
+        if (imageMsgsSeen > maxImages) {
           nextImages = undefined;
         }
       }
 
-      if (toolMsgsSeen > RECENT_VERBATIM_TOOLS && nextContent.length > AGED_TOOL_CHAR_LIMIT) {
-        nextContent = truncateMiddle(nextContent, AGED_TOOL_CHAR_LIMIT);
+      const charCap = toolMsgsSeen > recentToolsLimit ? agedCharCap : recentCharCap;
+      if (nextContent.length > charCap) {
+        nextContent = truncateMiddle(nextContent, charCap);
       }
 
       if (nextContent !== m.content || nextImages !== m.images) {
@@ -158,36 +240,33 @@ export function pruneEphemeralPayloads(messages: ChatMessage[]): ChatMessage[] {
  * Returns `0` when no safe split exists.
  */
 export function findSafeSplitIndex(messages: ChatMessage[], keepTailCount: number): number {
-  if (messages.length <= keepTailCount + 2) return 0;
+  if (messages.length <= Math.max(2, keepTailCount)) return 0;
 
-  let candidate = Math.max(2, messages.length - keepTailCount);
-
-  // Move forward past any trailing tool results so we never start the tail on a `tool` message
-  while (candidate < messages.length - 1 && messages[candidate].role === "tool") {
-    candidate += 1;
+  const safeIndices: number[] = [];
+  for (let k = 1; k < messages.length; k++) {
+    if (messages[k].role === "tool") continue;
+    const prev = messages[k - 1];
+    if (prev.role === "assistant" && (prev.toolCalls?.length ?? 0) > 0) {
+      continue;
+    }
+    safeIndices.push(k);
   }
 
-  // If moving forward pushed us to the very end, walk backward to find a safe user or plain-assistant boundary
-  if (candidate >= messages.length - 1) {
-    candidate = Math.max(2, messages.length - keepTailCount);
-    while (candidate > 0 && messages[candidate].role === "tool") {
-      candidate -= 1;
-    }
-    // Also do not split right after an assistant message that still has tool responses following it
-    if (
-      candidate > 0 &&
-      candidate < messages.length &&
-      messages[candidate - 1].role === "assistant" &&
-      (messages[candidate - 1] as Extract<ChatMessage, { role: "assistant" }>).toolCalls?.length
-    ) {
-      candidate -= 1;
+  if (safeIndices.length === 0) return 0;
+
+  const target = Math.max(1, messages.length - keepTailCount);
+  // Prefer a safe index closest to target; on ties, archive slightly more to save tokens
+  let best = safeIndices[0];
+  let bestDist = Math.abs(best - target);
+  for (const idx of safeIndices) {
+    const dist = Math.abs(idx - target);
+    if (dist < bestDist || (dist === bestDist && idx > best)) {
+      best = idx;
+      bestDist = dist;
     }
   }
 
-  if (candidate <= 1 || candidate >= messages.length) return 0;
-  // Final safety check: tail must not begin with a tool result
-  if (messages[candidate].role === "tool") return 0;
-  return candidate;
+  return best;
 }
 
 function serializeTurnsForSummary(messages: ChatMessage[]): string {
@@ -225,7 +304,9 @@ export function buildLocalFallbackSummary(
   for (const m of archivedMessages) {
     if (m.role === "user") {
       const clean = m.text.replace(/^User request:\s*/i, "").split("\n")[0].trim();
-      if (clean) bulletLines.push(`- 用户要求: ${clean.slice(0, 180)}`);
+      if (clean && !clean.startsWith("[长任务上下文续接]")) {
+        bulletLines.push(`- 用户要求: ${clean.slice(0, 180)}`);
+      }
     } else if (m.role === "assistant" && m.text.trim()) {
       bulletLines.push(`- 助手进展: ${m.text.trim().slice(0, 180)}`);
     } else if (m.role === "tool") {
@@ -253,16 +334,67 @@ export function isContextOverflowError(err: unknown): boolean {
   );
 }
 
-export function buildEffectiveSystemPrompt(basePrompt: string, memorySummary: string): string {
+export function formatTaskPlanMarkdown(plan: TaskPlanStep[]): string {
+  if (plan.length === 0) return "";
+  return plan
+    .map((step, i) => {
+      const mark =
+        step.status === "done"
+          ? "[x]"
+          : step.status === "in_progress"
+            ? "[>]"
+            : step.status === "skipped"
+              ? "[-]"
+              : "[ ]";
+      return `${i + 1}. ${mark} ${step.title}`;
+    })
+    .join("\n");
+}
+
+export function buildEffectiveSystemPrompt(
+  basePrompt: string,
+  memorySummary: string,
+  opts?: {
+    originalGoal?: string;
+    plan?: TaskPlanStep[];
+  },
+): string {
+  const sections: string[] = [basePrompt];
+
+  const goal = opts?.originalGoal?.trim() ?? "";
+  if (goal) {
+    sections.push(
+      [
+        "## Original User Request (Authoritative Goal — Do Not Forget Any Sub-Requirement)",
+        goal,
+      ].join("\n"),
+    );
+  }
+
+  const plan = opts?.plan ?? [];
+  if (plan.length > 0) {
+    sections.push(
+      [
+        "## Active Task Plan Progress",
+        formatTaskPlanMarkdown(plan),
+        "Continue from the current `[>]` / `[ ]` step and update progress via `update_plan` until every required step is `[x]` done.",
+      ].join("\n"),
+    );
+  }
+
   const trimmed = memorySummary.trim();
-  if (!trimmed) return basePrompt;
-  return [
-    basePrompt,
-    "---",
-    "## Rolling Conversation Memory (Verified Earlier Context)",
-    "The following structured memory preserves all key goals, facts, paths, decisions, and completed actions from earlier turns of this Agent session. Treat it as authoritative continuity and never ask the user to repeat information already recorded here:",
-    trimmed,
-  ].join("\n\n");
+  if (trimmed) {
+    sections.push(
+      [
+        "---",
+        "## Rolling Conversation Memory (Verified Earlier Context)",
+        "The following structured memory preserves all key goals, facts, paths, decisions, and completed actions from earlier turns of this Agent session. Treat it as authoritative continuity and never ask the user to repeat information already recorded here:",
+        trimmed,
+      ].join("\n\n"),
+    );
+  }
+
+  return sections.join("\n\n");
 }
 
 export interface CompactResult {
@@ -274,7 +406,8 @@ export interface CompactResult {
 
 /**
  * Tier 2 & 3: Proactively or reactively folds older turns into a structured rolling memory
- * checkpoint so conversations of arbitrary length never overflow and never lose early goals.
+ * checkpoint so conversations of arbitrary length never overflow, never lose early goals,
+ * and always maintain valid protocol boundaries across OpenAI, Anthropic, and Gemini.
  */
 export async function compactConversationIfNeeded(params: {
   preset: ProviderPreset;
@@ -283,11 +416,17 @@ export async function compactConversationIfNeeded(params: {
   messages: ChatMessage[];
   existingSummary: string;
   compactedCount: number;
+  originalGoal?: string;
+  plan?: TaskPlanStep[];
   signal?: AbortSignal;
   force?: boolean;
 }): Promise<CompactResult> {
-  const pruned = pruneEphemeralPayloads(params.messages);
-  const sysPrompt = buildEffectiveSystemPrompt(params.baseSystemPrompt, params.existingSummary);
+  const sanitized = sanitizeMessageHistory(params.messages);
+  const pruned = pruneEphemeralPayloads(sanitized, { aggressive: Boolean(params.force) });
+  const sysPrompt = buildEffectiveSystemPrompt(params.baseSystemPrompt, params.existingSummary, {
+    originalGoal: params.originalGoal,
+    plan: params.plan,
+  });
   const estTokens = estimateMessagesTokens(sysPrompt, pruned);
 
   const shouldCompact =
@@ -323,20 +462,25 @@ export async function compactConversationIfNeeded(params: {
   try {
     const compactionPrompt = [
       "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",
-      "Merge the EXISTING MEMORY (if any) and the NEW TURNS TO ARCHIVE into a single concise, high-signal structured checkpoint in Chinese (preserve exact file paths, app names, URLs, commands, error messages, and identifiers verbatim).",
+      "Merge the ORIGINAL GOAL, EXISTING MEMORY (if any), and NEW TURNS TO ARCHIVE into a single concise, high-signal structured checkpoint in Chinese (preserve exact file paths, app names, URLs, numbers, commands, error messages, and identifiers verbatim).",
       "Output ONLY these 4 concise sections (no preamble):",
-      "1. 用户核心目标与约束",
+      "1. 用户核心目标与约束（务必保留一句话里的全部子要求）",
       "2. 已完成操作与关键事实",
-      "3. 当前桌面/任务状态与关键实体（路径、应用、变量）",
-      "4. 待办或后续上下文线索",
+      "3. 当前桌面/任务状态与关键实体（路径、应用、变量、数据）",
+      "4. 尚未完成的子目标与下一步线索",
     ].join("\n");
 
     const userInput = [
+      params.originalGoal?.trim()
+        ? `### ORIGINAL GOAL\n${params.originalGoal.trim()}`
+        : "",
       params.existingSummary.trim()
         ? `### EXISTING MEMORY\n${params.existingSummary.trim()}`
         : "### EXISTING MEMORY\n(None yet)",
       `### NEW TURNS TO ARCHIVE\n${truncateMiddle(transcript, 14_000)}`,
-    ].join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     const res = await callModel({
       preset: params.preset,
@@ -355,9 +499,22 @@ export async function compactConversationIfNeeded(params: {
     nextSummary = buildLocalFallbackSummary(params.existingSummary, toArchive);
   }
 
+  // Ensure the post-compaction tail ALWAYS begins with a `user` turn so Anthropic and Gemini
+  // never reject the conversation with "first message must be user".
+  const normalizedTail: ChatMessage[] =
+    tail.length > 0 && tail[0].role !== "user"
+      ? [
+          {
+            role: "user",
+            text: "[长任务上下文续接] 前序对话与操作已完整归档至系统提示词的 Rolling Conversation Memory 中。请结合下方最新进展继续完成所有未完成的子目标，不要重复已完成的动作。",
+          },
+          ...tail,
+        ]
+      : tail;
+
   return {
     compacted: true,
-    messages: tail,
+    messages: normalizedTail,
     memorySummary: nextSummary,
     compactedCount: params.compactedCount + toArchive.length,
   };

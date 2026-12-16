@@ -70,7 +70,7 @@ export function SettingsView(props: SettingsViewProps) {
   const selectProvider = (p: ProviderPreset) => {
     setActiveProviderId(p.id);
     const { preset, creds } = getActiveProvider();
-    warmUpProviderTls(preset, creds);
+    warmUpProviderTls(preset, creds, settings().mode === "realtime");
     testResult.set(null);
     playSfx("confirm");
   };

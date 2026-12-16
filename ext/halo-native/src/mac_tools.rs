@@ -24,7 +24,14 @@ unsafe extern "C" {
         show_cursor: i32,
         exclude_pid: i32,
     ) -> *mut std::ffi::c_char;
+    fn halo_frontmost_app_json() -> *mut std::ffi::c_char;
     fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -122,6 +129,37 @@ pub struct FrontmostInfo {
 }
 
 pub fn get_frontmost_info() -> FrontmostInfo {
+    #[cfg(target_os = "macos")]
+    {
+        // Fast, permission-free in-process query via NSWorkspace + Accessibility focused window title
+        if let Some(json) = take_bridge_string(unsafe { halo_frontmost_app_json() })
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&json)
+        {
+            let pid = v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            if pid > 0 {
+                let app_name = v
+                    .get("appName")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let bundle_id = v
+                    .get("bundleId")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let window_title = ffi::focused_window_title(pid);
+                return FrontmostInfo {
+                    app_name,
+                    bundle_id,
+                    pid,
+                    window_title,
+                };
+            }
+        }
+    }
+
     let script = r#"
 tell application "System Events"
   set fp to first application process whose frontmost is true
@@ -469,6 +507,7 @@ pub struct MouseActionPayload {
     pub y: f64,
     pub x2: Option<f64>,
     pub y2: Option<f64>,
+    pub coordinate_space: Option<String>, // "image" | "logical"
     pub image_width: Option<f64>,
     pub image_height: Option<f64>,
     pub logical_origin_x: Option<f64>,
@@ -500,15 +539,33 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
-        let (main_lw, main_lh) = ffi::main_display_bounds();
-        let origin_x = p.logical_origin_x.unwrap_or(0.0);
-        let origin_y = p.logical_origin_y.unwrap_or(0.0);
-        let lw = p.logical_width.unwrap_or(main_lw);
-        let lh = p.logical_height.unwrap_or(main_lh);
-        let iw = p.image_width.unwrap_or(lw);
-        let ih = p.image_height.unwrap_or(lh);
-        let (local_x, local_y) = scale_point(p.x, p.y, iw, ih, lw, lh);
-        let (lx, ly) = (origin_x + local_x, origin_y + local_y);
+        let use_logical_direct = p
+            .coordinate_space
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("logical"))
+            || (p.image_width.is_none() && p.logical_width.is_none());
+
+        let (lx, ly, lx2_opt, ly2_opt) = if use_logical_direct {
+            // Direct macOS global logical coordinates (supports secondary monitors with negative or >main bounds)
+            (p.x, p.y, p.x2, p.y2)
+        } else {
+            let (main_lw, main_lh) = ffi::main_display_bounds();
+            let origin_x = p.logical_origin_x.unwrap_or(0.0);
+            let origin_y = p.logical_origin_y.unwrap_or(0.0);
+            let lw = p.logical_width.unwrap_or(main_lw);
+            let lh = p.logical_height.unwrap_or(main_lh);
+            let iw = p.image_width.unwrap_or(lw);
+            let ih = p.image_height.unwrap_or(lh);
+            let (local_x, local_y) = scale_point(p.x, p.y, iw, ih, lw, lh);
+            let (local_x2, local_y2) =
+                scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
+            (
+                origin_x + local_x,
+                origin_y + local_y,
+                Some(origin_x + local_x2),
+                Some(origin_y + local_y2),
+            )
+        };
 
         match p.action.as_str() {
             "move" => {
@@ -557,9 +614,8 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 std::thread::sleep(Duration::from_millis(120));
             }
             "drag" => {
-                let (local_x2, local_y2) =
-                    scale_point(p.x2.unwrap_or(p.x), p.y2.unwrap_or(p.y), iw, ih, lw, lh);
-                let (lx2, ly2) = (origin_x + local_x2, origin_y + local_y2);
+                let lx2 = lx2_opt.unwrap_or(lx);
+                let ly2 = ly2_opt.unwrap_or(ly);
                 let lbl = p.label.as_deref().unwrap_or("拖拽中…");
                 let _ = cursor_daemon::send("move", Some(lx), Some(ly), Some(lbl));
                 std::thread::sleep(Duration::from_millis(230));
@@ -751,9 +807,10 @@ pub fn keyboard_type(text: &str, press_enter: bool) -> Result<(), String> {
         if needs_paste {
             let prev = clipboard_read().ok();
             clipboard_write(text)?;
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(30));
             keyboard_hotkey(&["cmd".into(), "v".into()])?;
-            std::thread::sleep(Duration::from_millis(60));
+            // Give Electron/Chromium/WeChat enough time to read NSPasteboard before restoring previous clipboard
+            std::thread::sleep(Duration::from_millis(160));
             if let Some(old) = prev {
                 let _ = clipboard_write(&old);
             }
@@ -787,26 +844,59 @@ fn truncate_output(bytes: &[u8], max_bytes: usize) -> String {
     }
 }
 
+fn read_stream_bounded<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let take = n.min(max_bytes - out.len());
+                    out.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    if truncated {
+        out.extend_from_slice(b"\n...[truncated]");
+    }
+    out
+}
+
 fn run_command_with_timeout(mut cmd: Command, timeout_ms: u64) -> Result<ExecResult, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = setpgid(0, 0);
+                Ok(())
+            });
+        }
+    }
     let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
+    let child_pid = child.id() as i32;
 
-    let mut out_handle = child.stdout.take();
-    let mut err_handle = child.stderr.take();
+    let out_handle = child.stdout.take();
+    let err_handle = child.stderr.take();
 
     let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut r) = out_handle {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
+        out_handle
+            .map(|r| read_stream_bounded(r, 128 * 1024))
+            .unwrap_or_default()
     });
     let err_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut r) = err_handle {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
+        err_handle
+            .map(|r| read_stream_bounded(r, 128 * 1024))
+            .unwrap_or_default()
     });
 
     let limit = Duration::from_millis(timeout_ms.clamp(500, 120_000));
@@ -818,6 +908,11 @@ fn run_command_with_timeout(mut cmd: Command, timeout_ms: u64) -> Result<ExecRes
             Ok(None) => {
                 if start.elapsed() >= limit {
                     timed_out = true;
+                    #[cfg(unix)]
+                    unsafe {
+                        // Kill the entire process group so grandchildren cannot hold stdout/stderr pipes open
+                        let _ = kill(-child_pid, 9);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break -1;
@@ -870,11 +965,16 @@ pub fn open_target(app: Option<&str>, url: Option<&str>, path: Option<&str>) -> 
     } else {
         return Err("Provide app, url, or path".into());
     }
-    let status = cmd.status().map_err(|e| format!("open failed: {e}"))?;
-    if status.success() {
+    let out = cmd.output().map_err(|e| format!("open failed: {e}"))?;
+    if out.status.success() {
         Ok(())
     } else {
-        Err("open command returned non-zero status".into())
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if err.is_empty() {
+            Err("open command returned non-zero status".into())
+        } else {
+            Err(err)
+        }
     }
 }
 

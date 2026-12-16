@@ -62,8 +62,16 @@ export function PermissionsView(props: PermissionsViewProps) {
     }
   };
 
+  let pollInFlight = false;
   const timer = setInterval(() => {
-    void props.onRefresh().then(() => advanceAutoGuideIfNeeded());
+    if (pollInFlight) return;
+    pollInFlight = true;
+    void props
+      .onRefresh()
+      .then(() => advanceAutoGuideIfNeeded())
+      .finally(() => {
+        pollInFlight = false;
+      });
   }, 1500);
   cleanup(() => clearInterval(timer));
 

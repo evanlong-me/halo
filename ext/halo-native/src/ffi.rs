@@ -433,6 +433,27 @@ mod mac {
         pub w: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub h: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cx: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cy: Option<i32>,
+    }
+
+    pub fn focused_window_title(pid: i32) -> String {
+        if pid <= 0 || !is_accessibility_trusted() {
+            return String::new();
+        }
+        let Some(app) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
+            return String::new();
+        };
+        let win = copy_ax_attr(app.0, "AXFocusedWindow")
+            .or_else(|| copy_ax_attr(app.0, "AXMainWindow"));
+        if let Some(w) = win
+            && let Some(t) = copy_ax_attr(w.0, "AXTitle").and_then(|v| cf_string_to_rust(v.0))
+        {
+            return t.trim().to_string();
+        }
+        String::new()
     }
 
     fn copy_ax_attr(el: AXUIElementRef, attr: &str) -> Option<CfOwned> {
@@ -467,6 +488,34 @@ mod mac {
         }
     }
 
+    fn is_interactive_or_leaf_role(role: &str) -> bool {
+        matches!(
+            role,
+            "AXButton"
+                | "AXTextField"
+                | "AXTextArea"
+                | "AXSearchField"
+                | "AXComboBox"
+                | "AXCheckBox"
+                | "AXRadioButton"
+                | "AXPopUpButton"
+                | "AXMenuButton"
+                | "AXTab"
+                | "AXLink"
+                | "AXMenuItem"
+                | "AXSlider"
+                | "AXSegmentedControl"
+                | "AXIncrementor"
+                | "AXDisclosureTriangle"
+                | "AXStaticText"
+                | "AXImage"
+                | "AXCell"
+                | "AXRow"
+                | "AXToolbar"
+                | "AXWindow"
+        )
+    }
+
     pub fn collect_ax_tree(pid: i32, max_nodes: usize) -> Vec<AxNode> {
         let mut out = Vec::new();
         if pid <= 0 || !is_accessibility_trusted() {
@@ -475,7 +524,16 @@ mod mac {
         let Some(root) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return out;
         };
-        walk_ax(root.0, 0, 5, max_nodes.clamp(10, 200), &mut out);
+        let cap = max_nodes.clamp(10, 220);
+        // Prefer the active window directly so AXMenuBar doesn't exhaust the node budget
+        if let Some(focused_win) =
+            copy_ax_attr(root.0, "AXFocusedWindow").or_else(|| copy_ax_attr(root.0, "AXMainWindow"))
+        {
+            walk_ax(focused_win.0, 0, 12, cap, &mut out);
+        }
+        if out.is_empty() {
+            walk_ax(root.0, 0, 8, cap, &mut out);
+        }
         out
     }
 
@@ -493,11 +551,22 @@ mod mac {
         let role = copy_ax_attr(el, "AXRole")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
+
+        // Skip menu bar / scroll bar noise that floods AX node budgets
+        if matches!(role.as_str(), "AXMenuBar" | "AXMenuBarItem" | "AXScrollBar") {
+            return;
+        }
+
         let title = copy_ax_attr(el, "AXTitle")
             .and_then(|v| cf_string_to_rust(v.0))
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 copy_ax_attr(el, "AXDescription")
+                    .and_then(|v| cf_string_to_rust(v.0))
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                copy_ax_attr(el, "AXHelp")
                     .and_then(|v| cf_string_to_rust(v.0))
                     .filter(|s| !s.trim().is_empty())
             });
@@ -507,8 +576,21 @@ mod mac {
             .map(|s| s.chars().take(80).collect());
 
         let (x, y, w, h) = read_ax_bounds(el);
+        let has_box = w.unwrap_or(0) > 0 && h.unwrap_or(0) > 0;
+        let has_label = title.is_some() || value.is_some();
 
-        if !role.is_empty() && (title.is_some() || value.is_some() || (w.unwrap_or(0) > 0 && depth >= 1)) {
+        // Keep labeled elements and interactive controls; skip empty layout containers (AXGroup/AXScrollArea)
+        if !role.is_empty()
+            && (has_label || (has_box && is_interactive_or_leaf_role(&role) && role != "AXStaticText"))
+        {
+            let cx = match (x, w) {
+                (Some(px), Some(pw)) => Some(px + pw / 2),
+                _ => None,
+            };
+            let cy = match (y, h) {
+                (Some(py), Some(ph)) => Some(py + ph / 2),
+                _ => None,
+            };
             out.push(AxNode {
                 role,
                 title,
@@ -517,6 +599,8 @@ mod mac {
                 y,
                 w,
                 h,
+                cx,
+                cy,
             });
         }
 
@@ -527,7 +611,7 @@ mod mac {
         if let Some(children) = copy_ax_attr(el, "AXChildren") {
             unsafe {
                 if CFGetTypeID(children.0) == CFArrayGetTypeID() {
-                    let count = CFArrayGetCount(children.0).min(40);
+                    let count = CFArrayGetCount(children.0).min(80);
                     for i in 0..count {
                         if out.len() >= max_nodes {
                             break;

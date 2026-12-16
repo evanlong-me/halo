@@ -4,13 +4,17 @@ import {
   buildEffectiveSystemPrompt,
   buildLocalFallbackSummary,
   findSafeSplitIndex,
+  formatTaskPlanMarkdown,
   isContextOverflowError,
   pruneEphemeralPayloads,
+  sanitizeMessageHistory,
 } from "./src/agent/context";
 import {
+  extractSpokenSummary,
   getReplayableCachedSteps,
   isForbiddenGuiShellCommand,
   resolveReplaySpokenOutcome,
+  resolveTargetCoords,
 } from "./src/agent/runner";
 import {
   appendSessionPrompt,
@@ -19,14 +23,26 @@ import {
   type AgentSession,
 } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
-import { parseBingRssXml, stripHtmlToText } from "./src/agent/web";
+import {
+  decodeEntities,
+  parseBingRssXml,
+  parseDuckDuckGoLiteHtml,
+  stripHtmlToText,
+} from "./src/agent/web";
 import {
   TTS_PREVIEW_INSTRUCT,
   TTS_PREVIEW_STORY,
   inferContextVoiceInstruct,
   parseVoiceToneTag,
 } from "./src/agent/voice";
-import { detectImageMimeType, type ChatMessage } from "./src/llm/client";
+import {
+  detectImageMimeType,
+  formatAnthropicMessages,
+  formatGeminiContents,
+  formatGeminiFunctionDeclarations,
+  formatOpenAIMessages,
+  type ChatMessage,
+} from "./src/llm/client";
 import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
@@ -44,11 +60,13 @@ test("renders simplified Halo HUD exclusively and toggles control/realtime mode"
   await app.press("操控");
   expect(app.texts()).toContain("实时");
   expect(app.texts()).toContain("实时通话");
+  expect(app.texts()).toContain("gpt-realtime-2.1");
   expect(app.texts()).not.toContain("画面流 1 FPS");
   expect(app.texts()).not.toContain("零像素 UI 树");
 
   await app.press("实时");
   expect(app.texts()).toContain("操控");
+  expect(app.texts()).toContain("gpt-6.2-sol");
 });
 
 test("opens settings exclusively and switches overseas/domestic providers", async () => {
@@ -394,4 +412,206 @@ test("supports story TTS preview, context-aware voice tone, and cache-first traj
   expect(appendSessionPrompt("实时语音任务", "打开微信")).toBe("打开微信");
   expect(appendSessionPrompt("打开微信", "搜索 OpenAI")).toBe("打开微信 → 搜索 OpenAI");
   expect(appendSessionPrompt("打开微信 → 搜索 OpenAI", "搜索 OpenAI")).toBe("打开微信 → 搜索 OpenAI");
+});
+
+test("serializes multi-tool batches safely across OpenAI, Anthropic, and Gemini protocols", () => {
+  const multiToolMsgs: ChatMessage[] = [
+    { role: "user", text: "帮我检查屏幕并读取 UI 树" },
+    {
+      role: "assistant",
+      text: "先同步截屏和读界面",
+      toolCalls: [
+        { id: "tc_1", name: "capture_screen", arguments: {} },
+        { id: "tc_2", name: "get_ui_tree", arguments: { max_nodes: 80 } },
+      ],
+    },
+    {
+      role: "tool",
+      toolCallId: "tc_1",
+      toolName: "capture_screen",
+      content: '{"ok":true}',
+      images: [
+        {
+          base64: "iVBORw0KGgoAAAANSUhEUg==",
+          mimeType: "image/jpeg",
+          label: "screen 2 of 2 — secondary screen",
+        },
+      ],
+    },
+    {
+      role: "tool",
+      toolCallId: "tc_2",
+      toolName: "get_ui_tree",
+      content: '{"nodes":[]}',
+    },
+  ];
+
+  // OpenAI: both `tool` messages MUST stay contiguous before any screenshot `user` message
+  const oai = formatOpenAIMessages("SYS", multiToolMsgs);
+  expect(oai.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool", "tool", "user"]);
+  const trailingUserParts = oai[5].content as Array<Record<string, unknown>>;
+  expect(String(trailingUserParts[0].text)).toContain("screen 2 of 2");
+  expect(String((trailingUserParts[1].image_url as Record<string, unknown>).url)).toContain(
+    "data:image/png;base64,",
+  );
+
+  // Anthropic: both `tool_result` blocks MUST be merged into ONE `user` turn
+  const anth = formatAnthropicMessages(multiToolMsgs);
+  expect(anth.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+  const anthBlocks = anth[2].content as Array<Record<string, unknown>>;
+  expect(anthBlocks.length).toBe(2);
+  expect(anthBlocks[0].type).toBe("tool_result");
+  expect(anthBlocks[1].type).toBe("tool_result");
+
+  // Gemini: both `functionResponse` parts MUST live in ONE `user` turn followed by `inlineData`
+  const gem = formatGeminiContents(multiToolMsgs);
+  expect(gem.map((m) => m.role)).toEqual(["user", "model", "user"]);
+  const gemParts = gem[2].parts as Array<Record<string, unknown>>;
+  expect(Boolean(gemParts[0].functionResponse)).toBe(true);
+  expect(Boolean(gemParts[1].functionResponse)).toBe(true);
+  expect(Boolean(gemParts[2].inlineData)).toBe(true);
+});
+
+test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task planning, and safe HTML parsing", () => {
+  // 1. Protocol healing after mid-batch pause / abort
+  const broken: ChatMessage[] = [
+    { role: "tool", toolCallId: "orphan", toolName: "wait", content: "{}" },
+    { role: "user", text: "执行复杂长任务" },
+    {
+      role: "assistant",
+      text: "准备点击两处",
+      toolCalls: [
+        { id: "c1", name: "mouse_click", arguments: { x: 100, y: 100 } },
+        { id: "c2", name: "keyboard_type", arguments: { text: "hi" } },
+      ],
+    },
+    { role: "tool", toolCallId: "c1", toolName: "mouse_click", content: '{"ok":true}' },
+    // c2 missing (simulating human-takeover pause right after c1)
+  ];
+  const healed = sanitizeMessageHistory(broken);
+  expect(healed.map((m) => m.role)).toEqual(["user", "assistant", "tool", "tool"]);
+  expect((healed[3] as Extract<ChatMessage, { role: "tool" }>).toolCallId).toBe("c2");
+  expect((healed[3] as Extract<ChatMessage, { role: "tool" }>).content).toContain("interrupted");
+
+  // 2. Single-user long-task split never breaks tool pairs
+  const longChain: ChatMessage[] = [{ role: "user", text: "一句话长任务：先查资料再写文档最后整理桌面" }];
+  for (let i = 0; i < 14; i++) {
+    longChain.push({
+      role: "assistant",
+      text: `步骤 ${i + 1}`,
+      toolCalls: [{ id: `t_${i}`, name: "run_shell", arguments: { command: `echo ${i}` } }],
+    });
+    longChain.push({ role: "tool", toolCallId: `t_${i}`, toolName: "run_shell", content: `out_${i}` });
+  }
+  const splitIdx = findSafeSplitIndex(longChain, 8);
+  expect(splitIdx).toBeGreaterThan(0);
+  expect(longChain[splitIdx].role).toBe("assistant");
+  expect(longChain[splitIdx - 1].role).toBe("tool");
+
+  // 3. Plan & original goal are anchored into effective system prompt; update_plan is non-trajectory
+  const planPrompt = buildEffectiveSystemPrompt("Base", "已有记忆", {
+    originalGoal: "整理桌面并总结发票写进备忘录",
+    plan: [
+      { title: "整理桌面截图", status: "done" },
+      { title: "识别发票金额", status: "in_progress" },
+      { title: "写入备忘录", status: "pending" },
+    ],
+  });
+  expect(planPrompt).toContain("Original User Request");
+  expect(planPrompt).toContain("整理桌面并总结发票写进备忘录");
+  expect(planPrompt).toContain("1. [x] 整理桌面截图");
+  expect(planPrompt).toContain("2. [>] 识别发票金额");
+  expect(formatTaskPlanMarkdown([{ title: "跳过项", status: "skipped" }])).toBe("1. [-] 跳过项");
+  expect(getToolsForMode("control", true).some((t) => t.name === "update_plan")).toBe(true);
+  expect(TRAJECTORY_TOOLS.has("update_plan")).toBe(false);
+
+  // 4. Dual-coordinate + multi-monitor resolution
+  const screens = [
+    {
+      screenIndex: 1,
+      label: "screen 1",
+      isCursorScreen: true,
+      base64: "",
+      mimeType: "image/jpeg",
+      imageWidth: 1280,
+      imageHeight: 800,
+      logicalOriginX: 0,
+      logicalOriginY: 0,
+      logicalWidth: 1512,
+      logicalHeight: 982,
+    },
+    {
+      screenIndex: 2,
+      label: "screen 2",
+      isCursorScreen: false,
+      base64: "",
+      mimeType: "image/jpeg",
+      imageWidth: 1280,
+      imageHeight: 720,
+      logicalOriginX: -1920,
+      logicalOriginY: 0,
+      logicalWidth: 1920,
+      logicalHeight: 1080,
+    },
+  ];
+  // Image pixels on screen 1 -> scaled to 1512x982
+  const imgMain = resolveTargetCoords({ x: 640, y: 400, coordinateSpace: "image", screen: 1 }, screens, screens[0]);
+  expect(imgMain.logicalX).toBe(756);
+  expect(imgMain.logicalY).toBe(491);
+  // Image pixels on secondary monitor (negative origin X) -> mapped to screen 2
+  const imgSec = resolveTargetCoords({ x: 640, y: 360, coordinateSpace: "image", screen: 2 }, screens, screens[0]);
+  expect(imgSec.logicalX).toBe(-960);
+  expect(imgSec.logicalY).toBe(540);
+  // Logical coordinates from get_ui_tree -> NEVER double-scaled and NEVER clamped on secondary monitor
+  const logicalPt = resolveTargetCoords({ x: 1400, y: 900, coordinateSpace: "logical" }, screens, screens[0]);
+  expect(logicalPt.logicalX).toBe(1400);
+  expect(logicalPt.logicalY).toBe(900);
+  const logicalNeg = resolveTargetCoords({ x: -500, y: 300, coordinateSpace: "logical" }, screens, screens[0]);
+  expect(logicalNeg.logicalX).toBe(-500);
+  expect(logicalNeg.logicalY).toBe(300);
+
+  // Normalized 0..1000 coordinates (immune to Retina & Gemini Live video compression)
+  const normMain = resolveTargetCoords(
+    { x: 500, y: 500, w: 100, h: 100, coordinateSpace: "normalized", screen: 1 },
+    screens,
+    screens[0],
+  );
+  expect(normMain.logicalX).toBe(756);
+  expect(normMain.logicalY).toBe(491);
+  expect(normMain.logicalW).toBe(151);
+  expect(normMain.logicalH).toBe(98);
+  const normSec = resolveTargetCoords(
+    { x: 500, y: 500, coordinateSpace: "normalized", screen: 2 },
+    screens,
+    screens[0],
+  );
+  expect(normSec.logicalX).toBe(-960);
+  expect(normSec.logicalY).toBe(540);
+
+  // Gemini functionDeclarations MUST omit `parameters` for empty-property tools (like clipboard_read)
+  const geminiDecls = formatGeminiFunctionDeclarations(getToolsForMode("control", true));
+  const clipDecl = geminiDecls.find((d) => d.name === "clipboard_read");
+  expect(clipDecl).toBeDefined();
+  expect("parameters" in clipDecl!).toBe(false);
+  const clickDecl = geminiDecls.find((d) => d.name === "mouse_click");
+  expect(Boolean(clickDecl?.parameters)).toBe(true);
+
+  // 5. Spoken summary extraction keeps long markdown deliverables crisp for TTS
+  const longReport =
+    "## 整理完成\n桌面上 12 张截图已经归档到「最近截图」文件夹，共识别出 3 张发票合计 1280 元并写入备忘录。\n- 发票 1：480 元\n- 发票 2：500 元\n- 发票 3：300 元\n" +
+    "补充细节说明。".repeat(25);
+  const spoken = extractSpokenSummary(longReport);
+  expect(spoken.length).toBeLessThanOrEqual(140);
+  expect(spoken).not.toContain("##");
+  expect(spoken).toContain("12 张截图");
+
+  // 6. Malformed HTML entity never crashes & DuckDuckGo Lite parser unwraps uddg redirects
+  expect(decodeEntities("safe &#99999999; &#xFFFFFFFF; &amp; ok")).toContain("& ok");
+  const ddg = parseDuckDuckGoLiteHtml(
+    `<a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhalo.app%2Fdocs">Halo Docs</a><td class="result-snippet">Fast macOS assistant</td>`,
+    5,
+  );
+  expect(ddg.length).toBe(1);
+  expect(ddg[0].url).toBe("https://halo.app/docs");
+  expect(ddg[0].snippet).toBe("Fast macOS assistant");
 });

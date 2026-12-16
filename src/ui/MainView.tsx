@@ -21,8 +21,10 @@ import {
   agentStatusText,
   backToAgentsHome,
   completedReplaySteps,
+  liveTaskPlan,
   liveTimeline,
   openAgent,
+  pendingSteerCount,
   realtimeConnected,
   realtimeLiveActive,
   realtimeLiveConnecting,
@@ -33,7 +35,9 @@ import {
   replayStage,
   resolveReplaySpokenOutcome,
   resumeTask,
+  retryLastTask,
   startTask,
+  steerTask,
   stopRealtimeLiveCall,
   stopTask,
   toggleRealtimeLiveCall,
@@ -113,6 +117,10 @@ export function MainView(props: MainViewProps) {
     if (!val) return;
     if (!text) promptText.set("");
     voiceNotice.set(null);
+    if (agentStatus() === "running" || agentStatus() === "paused") {
+      steerTask(val);
+      return;
+    }
     void startTask(val);
   };
 
@@ -205,11 +213,17 @@ export function MainView(props: MainViewProps) {
                     : "聆听中…"
                   : voiceTranscribing()
                     ? "识别中…"
-                    : isRealtime()
-                      ? "点击「实时通话」直接说话，或输入文字…"
-                      : currentSession() !== null
-                        ? "输入新任务…"
-                        : `输入指令，或按住 ${settings().pttHotkey.label} 说话…`
+                    : agentStatus() === "running"
+                      ? pendingSteerCount() > 0
+                        ? `已队列 ${pendingSteerCount()} 条补充，下轮立即生效…`
+                        : "运行中可随时输入补充或纠偏指令…"
+                      : agentStatus() === "paused"
+                        ? "输入补充指令并继续，或点击下方「继续」…"
+                        : isRealtime()
+                          ? "点击「实时通话」直接说话，或输入文字…"
+                          : currentSession() !== null
+                            ? "输入新任务…"
+                            : `输入指令，或按住 ${settings().pttHotkey.label} 说话…`
           }
           style={{
             ...TEXT_BASE,
@@ -323,7 +337,7 @@ export function MainView(props: MainViewProps) {
 
         <Button
           onPress={() => {
-            if (agentStatus() === "running") {
+            if (agentStatus() === "running" && !promptText().trim()) {
               stopTask();
             } else {
               submitPrompt();
@@ -338,7 +352,7 @@ export function MainView(props: MainViewProps) {
             borderRadius: THEME.radiusControl,
             borderCurve: "continuous",
             backgroundColor:
-              agentStatus() === "running"
+              agentStatus() === "running" && !promptText().trim()
                 ? theme().roseBg
                 : promptText().trim()
                   ? theme().ctaBg
@@ -347,7 +361,7 @@ export function MainView(props: MainViewProps) {
           }}
           hoverStyle={{
             backgroundColor:
-              agentStatus() === "running"
+              agentStatus() === "running" && !promptText().trim()
                 ? theme().roseBgHover
                 : promptText().trim()
                   ? theme().ctaBgHover
@@ -355,10 +369,10 @@ export function MainView(props: MainViewProps) {
           }}
         >
           <SvgIcon
-            src={agentStatus() === "running" ? stopIcon : arrowUpIcon}
+            src={agentStatus() === "running" && !promptText().trim() ? stopIcon : arrowUpIcon}
             size={11}
             color={
-              agentStatus() === "running"
+              agentStatus() === "running" && !promptText().trim()
                 ? theme().rose
                 : promptText().trim()
                   ? theme().ctaText
@@ -371,14 +385,18 @@ export function MainView(props: MainViewProps) {
               fontSize: 11.5,
               fontWeight: "500",
               color:
-                agentStatus() === "running"
+                agentStatus() === "running" && !promptText().trim()
                   ? theme().rose
                   : promptText().trim()
                     ? theme().ctaText
                     : theme().textSecondary,
             }}
           >
-            {agentStatus() === "running" ? "停止" : "发送"}
+            {agentStatus() === "running"
+              ? promptText().trim()
+                ? "补充"
+                : "停止"
+              : "发送"}
           </Text>
         </Button>
       </View>
@@ -774,6 +792,73 @@ export function MainView(props: MainViewProps) {
               </If>
             </View>
 
+            {/* Live Multi-Step Plan Checklist (only shown when Halo builds a plan for a long task) */}
+            <If when={liveTaskPlan().length > 0}>
+              <View
+                style={{
+                  paddingBottom: 10,
+                  borderBottomWidth: 1,
+                  borderColor: theme().dividerSoft,
+                }}
+              >
+                <SectionTitle
+                  text="执行计划"
+                  right={`${liveTaskPlan().filter((s) => s.status === "done" || s.status === "skipped").length}/${liveTaskPlan().length}`}
+                />
+                <View style={{ paddingHorizontal: 16, gap: 5 }}>
+                  <Each of={liveTaskPlan()} key={(s, i) => `${i}_${s.title}`}>
+                    {(step, idx) => (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          paddingVertical: 2,
+                        }}
+                      >
+                        <If when={step().status === "in_progress"}>
+                          <StatusDot color={theme().emerald} size={5} pulse />
+                        </If>
+                        <If when={step().status === "done"}>
+                          <StatusDot color={theme().emerald} size={4.5} />
+                        </If>
+                        <If when={step().status === "pending" || step().status === "skipped"}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              fontVariant: ["tabular-nums"],
+                              color: theme().textFaint,
+                              width: 16,
+                            }}
+                          >
+                            {step().status === "skipped" ? "–" : `${idx() + 1}.`}
+                          </Text>
+                        </If>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            flex: 1,
+                            fontSize: 12,
+                            numberOfLines: 1,
+                            fontWeight: step().status === "in_progress" ? "500" : "400",
+                            color:
+                              step().status === "in_progress"
+                                ? theme().textPrimary
+                                : step().status === "done" || step().status === "skipped"
+                                  ? theme().textMuted
+                                  : theme().textSecondary,
+                          }}
+                        >
+                          {step().title}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </View>
+            </If>
+
             {/* Stage 2: Recorded Desktop & Mouse Trajectory Steps */}
             <View
               style={{
@@ -1064,8 +1149,8 @@ export function MainView(props: MainViewProps) {
         </If>
       </Scroll>
 
-      {/* Active run / pause inline strip */}
-      <If when={agentStatus() === "running" || agentStatus() === "paused"}>
+      {/* Active run / pause / error inline strip */}
+      <If when={agentStatus() === "running" || agentStatus() === "paused" || agentStatus() === "error"}>
         <View
           style={{
             flexDirection: "row",
@@ -1079,9 +1164,15 @@ export function MainView(props: MainViewProps) {
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
             <StatusDot
-              color={agentStatus() === "paused" ? theme().amber : theme().textPrimary}
+              color={
+                agentStatus() === "error"
+                  ? theme().rose
+                  : agentStatus() === "paused"
+                    ? theme().amber
+                    : theme().textPrimary
+              }
               size={5}
-              pulse
+              pulse={agentStatus() !== "error"}
             />
             <Text
               style={{
@@ -1089,7 +1180,7 @@ export function MainView(props: MainViewProps) {
                 flex: 1,
                 fontSize: 11.5,
                 numberOfLines: 1,
-                color: theme().textSecondary,
+                color: agentStatus() === "error" ? theme().rose : theme().textSecondary,
               }}
             >
               {agentStatusText()}
@@ -1115,27 +1206,46 @@ export function MainView(props: MainViewProps) {
                 </Text>
               </Button>
             </If>
-            <Button
-              onPress={stopTask}
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 4,
-                borderRadius: THEME.radiusControl,
-                borderCurve: "continuous",
-                backgroundColor: theme().roseBg,
-              }}
-            >
-              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
-                停止
-              </Text>
-            </Button>
+            <If when={agentStatus() === "error"}>
+              <Button
+                onPress={() => void retryLastTask()}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().ctaBg,
+                }}
+              >
+                <Text
+                  style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: theme().ctaText }}
+                >
+                  重试
+                </Text>
+              </Button>
+            </If>
+            <If when={agentStatus() !== "error"}>
+              <Button
+                onPress={stopTask}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().roseBg,
+                }}
+              >
+                <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
+                  停止
+                </Text>
+              </Button>
+            </If>
           </View>
         </View>
       </If>
 
       {/* Raycast signature flush bottom Action Footer Bar */}
       <View
-        desktop={{ windowDrag: true }}
         style={{
           flexDirection: "row",
           alignItems: "center",
@@ -1178,10 +1288,10 @@ export function MainView(props: MainViewProps) {
               paddingVertical: 4,
               borderRadius: THEME.radiusControl,
               borderCurve: "continuous",
-              backgroundColor: "transparent",
+              backgroundColor: theme().bgPillSubtle,
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{ backgroundColor: theme().bgRowHover }}
+            hoverStyle={{ backgroundColor: theme().bgPillActive }}
           >
             <StatusDot
               color={isRealtime() ? theme().emerald : theme().dotActive}
@@ -1199,7 +1309,22 @@ export function MainView(props: MainViewProps) {
               {modeLabel(mode())}
             </Text>
           </Button>
+
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 10.5,
+              numberOfLines: 1,
+              color: theme().textMuted,
+            }}
+          >
+            {isRealtime()
+              ? active().creds.realtimeModel || active().preset.defaultRealtimeModel || active().creds.model
+              : active().creds.model || active().preset.defaultModel}
+          </Text>
         </View>
+
+        <View desktop={{ windowDrag: true }} style={{ flex: 1, height: 22 }} />
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
           <Button

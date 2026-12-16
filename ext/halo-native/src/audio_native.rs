@@ -951,6 +951,9 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
             unsafe {
                 drop(Box::from_raw(cb_state));
             }
+            if let Ok(mut sh) = stream_mic_shared().lock() {
+                sh.active = false;
+            }
             return Err(format!("初始化实时麦克风流失败 ({st})"));
         }
 
@@ -968,6 +971,9 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
                     ca::AudioQueueDispose(aq, 1);
                     drop(Box::from_raw(cb_state));
                 }
+                if let Ok(mut sh) = stream_mic_shared().lock() {
+                    sh.active = false;
+                }
                 return Err(format!("分配实时麦克风缓冲失败 ({ast})"));
             }
             unsafe {
@@ -980,6 +986,9 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
             unsafe {
                 ca::AudioQueueDispose(aq, 1);
                 drop(Box::from_raw(cb_state));
+            }
+            if let Ok(mut sh) = stream_mic_shared().lock() {
+                sh.active = false;
             }
             return Err(format!("启动实时麦克风流失败 ({sst})"));
         }
@@ -1051,6 +1060,7 @@ struct StreamOutShared {
     silent_buffers: u32,
     running: bool,
     disposing: bool,
+    play_gen: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -1087,9 +1097,9 @@ extern "C" fn stream_out_callback(
         std::slice::from_raw_parts_mut((*in_buffer).m_audio_data as *mut i16, cap_samples)
     };
 
-    let (should_pause, disposing) = if let Ok(mut st) = shared.lock() {
+    let (should_pause, pause_gen, disposing) = if let Ok(mut st) = shared.lock() {
         if st.disposing || !st.running {
-            (false, true)
+            (false, 0, true)
         } else if st.samples.is_empty() {
             dst.fill(0);
             st.was_silent = true;
@@ -1099,7 +1109,7 @@ extern "C" fn stream_out_callback(
             if pause {
                 st.running = false;
             }
-            (pause, false)
+            (pause, st.play_gen, false)
         } else {
             let n = st.samples.len().min(cap_samples);
             for slot in dst.iter_mut().take(n) {
@@ -1117,18 +1127,25 @@ extern "C" fn stream_out_callback(
                 st.was_silent = false;
             }
             st.silent_buffers = 0;
-            (false, false)
+            (false, st.play_gen, false)
         }
     } else {
-        (false, true)
+        (false, 0, true)
     };
 
     if disposing {
         return;
     }
     if should_pause {
-        unsafe {
-            ca::AudioQueuePause(in_aq);
+        // Verify generation didn't advance (new playback started on another thread) before pausing
+        let still_same_gen = shared
+            .lock()
+            .map(|st| !st.running && !st.disposing && st.play_gen == pause_gen)
+            .unwrap_or(false);
+        if still_same_gen {
+            unsafe {
+                ca::AudioQueuePause(in_aq);
+            }
         }
         return;
     }
@@ -1162,6 +1179,7 @@ fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngine, String>
         silent_buffers: 0,
         running: false,
         disposing: false,
+        play_gen: 0,
     })));
 
     let fmt = ca::AudioStreamBasicDescription {
@@ -1289,6 +1307,7 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
                 ca::AudioQueueStop(eng.aq, 1);
             }
             if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
+                st.play_gen = st.play_gen.wrapping_add(1);
                 st.running = true;
             }
             unsafe {
@@ -1313,6 +1332,7 @@ pub fn stream_audio_stop() {
             && let Some(eng) = guard.as_mut()
         {
             if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
+                st.play_gen = st.play_gen.wrapping_add(1);
                 st.running = false;
                 st.was_silent = true;
                 st.silent_buffers = 0;
@@ -1350,6 +1370,7 @@ struct SfxMixerShared {
     voices: Vec<ActiveSfxVoice>,
     silent_buffers: u32,
     running: bool,
+    play_gen: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -1563,7 +1584,7 @@ extern "C" fn sfx_out_callback(
     };
     dst.fill(0.0);
 
-    let should_pause = if let Ok(mut st) = shared.lock() {
+    let (should_pause, pause_gen) = if let Ok(mut st) = shared.lock() {
         if !st.running {
             return;
         }
@@ -1572,9 +1593,9 @@ extern "C" fn sfx_out_callback(
             // Auto-pause after ~1.2s of silence (120 * 10ms)
             if st.silent_buffers >= 120 {
                 st.running = false;
-                true
+                (true, st.play_gen)
             } else {
-                false
+                (false, st.play_gen)
             }
         } else {
             st.silent_buffers = 0;
@@ -1592,15 +1613,21 @@ extern "C" fn sfx_out_callback(
             for sample in dst.iter_mut() {
                 *sample = sample.clamp(-0.98, 0.98);
             }
-            false
+            (false, st.play_gen)
         }
     } else {
         return;
     };
 
     if should_pause {
-        unsafe {
-            ca::AudioQueuePause(in_aq);
+        let still_same_gen = shared
+            .lock()
+            .map(|st| !st.running && st.play_gen == pause_gen)
+            .unwrap_or(false);
+        if still_same_gen {
+            unsafe {
+                ca::AudioQueuePause(in_aq);
+            }
         }
         return;
     }
@@ -1617,6 +1644,7 @@ fn create_sfx_engine() -> Result<SfxEngine, String> {
         voices: Vec::with_capacity(8),
         silent_buffers: 0,
         running: false,
+        play_gen: 0,
     })));
 
     let fmt = ca::AudioStreamBasicDescription {
@@ -1720,6 +1748,7 @@ pub fn sfx_play(sound: &str) -> Result<(), String> {
                 ca::AudioQueueStop(eng.aq, 1);
             }
             if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
+                st.play_gen = st.play_gen.wrapping_add(1);
                 st.running = true;
             }
             unsafe {

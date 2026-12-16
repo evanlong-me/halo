@@ -63,6 +63,15 @@ export interface AxNode {
   y?: number;
   w?: number;
   h?: number;
+  cx?: number;
+  cy?: number;
+}
+
+export interface FrontmostInfo {
+  appName: string;
+  bundleId: string;
+  pid: number;
+  windowTitle: string;
 }
 
 export interface UiTreeResult {
@@ -192,6 +201,7 @@ export const Native = {
       aspectAlign: opts?.aspectAlign ?? false,
       quality: opts?.quality,
     }),
+  getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
   getUiTree: (maxNodes = 100) => callBridge<UiTreeResult>("get_ui_tree", { maxNodes }),
   mouseAction: (args: {
     action: "click" | "double_click" | "triple_click" | "right_click" | "move" | "drag" | "scroll";
@@ -199,6 +209,7 @@ export const Native = {
     y: number;
     x2?: number;
     y2?: number;
+    coordinateSpace?: "image" | "logical";
     imageWidth?: number;
     imageHeight?: number;
     logicalOriginX?: number;

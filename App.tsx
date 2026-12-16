@@ -53,7 +53,7 @@ function HaloApp() {
 
   void loadSettings().then(() => {
     const { preset, creds } = getActiveProvider();
-    warmUpProviderTls(preset, creds);
+    warmUpProviderTls(preset, creds, settings().mode === "realtime");
     syncSfxEnabled(settings().soundEffectsEnabled);
     void syncPttConfig(settings().pttHotkey);
   });

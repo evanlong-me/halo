@@ -194,13 +194,23 @@ pub fn send_full(
             None
         };
         let send_coords = effective_follow != Some(true);
+        let safe_label_owned: Option<String> = label.map(|s| {
+            let trimmed = s.trim();
+            if trimmed.chars().count() > 40 {
+                let mut truncated: String = trimmed.chars().take(39).collect();
+                truncated.push('…');
+                truncated
+            } else {
+                trimmed.to_string()
+            }
+        });
         let wire = WireCommand {
             cmd,
             x: if send_coords { x } else { None },
             y: if send_coords { y } else { None },
             width,
             height,
-            label,
+            label: safe_label_owned.as_deref(),
             mode,
             level,
             follow: effective_follow,

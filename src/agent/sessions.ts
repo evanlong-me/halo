@@ -205,9 +205,21 @@ export async function loadAgents(): Promise<void> {
             };
           })
           // Drop legacy empty placeholder "实时语音对话" sessions that recorded zero steps
-          .filter((s) => !(s.title === "实时语音对话" && s.recordedSteps.length === 0))
-          .sort((a, b) => b.updatedAt - a.updatedAt);
-        agents.set(valid);
+          .filter((s) => !(s.title === "实时语音对话" && s.recordedSteps.length === 0));
+
+        // Merge with any in-memory sessions created before async disk load finished
+        const inMemory = agents();
+        const mergedById = new Map<string, AgentSession>();
+        for (const item of valid) {
+          mergedById.set(item.id, item);
+        }
+        for (const item of inMemory) {
+          mergedById.set(item.id, item);
+        }
+        const merged = Array.from(mergedById.values())
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, MAX_SAVED_AGENTS);
+        agents.set(merged);
       }
     }
   } catch (err) {

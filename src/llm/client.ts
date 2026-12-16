@@ -14,6 +14,10 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /** Populated when the provider returned malformed JSON for tool arguments. */
+  parseError?: string;
+  /** Original Gemini functionCall.id when provided by newer Gemini models. */
+  geminiCallId?: string;
   thoughtSignature?: string;
 }
 
@@ -51,12 +55,42 @@ function warmUpOrigin(rawUrl: string): void {
   }
 }
 
-/** Pre-warms TLS session tickets for both HTTP and Realtime WebSocket hosts. */
-export function warmUpProviderTls(preset: ProviderPreset, creds: ProviderCredentials): void {
+/** Pre-warms TLS session tickets for HTTP (and Realtime WS only when realtime mode is active). */
+export function warmUpProviderTls(
+  preset: ProviderPreset,
+  creds: ProviderCredentials,
+  includeRealtime = false,
+): void {
   warmUpOrigin(normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl));
-  if (preset.realtimeWsUrl) {
+  if (includeRealtime && preset.realtimeWsUrl) {
     warmUpOrigin(preset.realtimeWsUrl);
   }
+}
+
+/**
+ * Converts ToolSpec[] into Gemini-compatible `functionDeclarations`.
+ * Google Gemini REST (`generateContent`) and Live (`BidiGenerateContent`) APIs strictly reject
+ * `parameters: { type: "object", properties: {} }` with HTTP 400, so parameterless tools MUST
+ * omit the `parameters` key altogether.
+ */
+export function formatGeminiFunctionDeclarations(
+  tools: ToolSpec[],
+): Array<Record<string, unknown>> {
+  return tools.map((t) => {
+    const props = t.parameters?.properties ?? {};
+    const hasProps = Object.keys(props).length > 0;
+    if (!hasProps) {
+      return {
+        name: t.name,
+        description: t.description,
+      };
+    }
+    return {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    };
+  });
 }
 
 export type ChatMessage =
@@ -83,42 +117,199 @@ export interface ModelResponse {
   toolCalls: ToolCall[];
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
+const MAX_TRANSIENT_RETRIES = 2;
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
 function normalizeBaseUrl(url: string, fallback: string): string {
-  const raw = (url || fallback).trim().replace(/\/+$/, "");
-  return raw;
+  return (url || fallback).trim().replace(/\/+$/, "");
 }
 
-function parseJsonSafe(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
+function parseToolArgs(raw: unknown): { args: Record<string, unknown>; parseError?: string } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { args: {} };
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return { args: raw as Record<string, unknown> };
   }
   if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { args: {} };
     try {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
+        return { args: parsed as Record<string, unknown> };
       }
-    } catch {
-      return { raw };
+      return {
+        args: {},
+        parseError: `Expected JSON object for tool arguments, got ${Array.isArray(parsed) ? "array" : typeof parsed}`,
+      };
+    } catch (err) {
+      return {
+        args: {},
+        parseError: `Malformed JSON arguments: ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
   }
-  return {};
+  return { args: {}, parseError: `Unsupported arguments payload type: ${typeof raw}` };
 }
 
-async function callOpenAI(params: {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  systemPrompt: string;
-  messages: ChatMessage[];
-  tools: ToolSpec[];
+function extractOpenAIText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        if (typeof obj.text === "string") {
+          parts.push(obj.text);
+        }
+      }
+    }
+    return parts.join("\n");
+  }
+  return "";
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error("Aborted"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function parseRetryAfterMs(headerVal: string | null): number | null {
+  if (!headerVal) return null;
+  const secs = Number(headerVal.trim());
+  if (Number.isFinite(secs) && secs >= 0) {
+    return Math.min(Math.max(Math.round(secs * 1000), 500), 10_000);
+  }
+  const dateMs = Date.parse(headerVal);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.min(delta, 10_000);
+  }
+  return null;
+}
+
+async function fetchJsonWithRetry(params: {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
   signal?: AbortSignal;
-}): Promise<ModelResponse> {
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  const timeoutMs = params.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+    if (params.signal?.aborted) {
+      throw new Error("Aborted");
+    }
+
+    const reqCtrl = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => reqCtrl.abort();
+    params.signal?.addEventListener("abort", onExternalAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      reqCtrl.abort();
+    }, timeoutMs);
+
+    try {
+      const resp = await fetch(params.url, {
+        method: "POST",
+        headers: params.headers,
+        body: params.body,
+        signal: reqCtrl.signal,
+      });
+      const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+
+      if (resp.ok) {
+        return { ok: true, status: resp.status, data };
+      }
+
+      if (RETRYABLE_HTTP_STATUSES.has(resp.status) && attempt < MAX_TRANSIENT_RETRIES) {
+        const retryAfter = parseRetryAfterMs(resp.headers.get("retry-after"));
+        const backoffMs = retryAfter ?? (attempt === 0 ? 900 : 2_200);
+        await sleepAbortable(backoffMs, params.signal);
+        continue;
+      }
+
+      return { ok: false, status: resp.status, data };
+    } catch (err) {
+      if (params.signal?.aborted) {
+        throw err;
+      }
+      lastError = timedOut
+        ? new Error(`模型请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`)
+        : err;
+      if (attempt < MAX_TRANSIENT_RETRIES) {
+        const backoffMs = attempt === 0 ? 900 : 2_200;
+        await sleepAbortable(backoffMs, params.signal);
+        continue;
+      }
+      throw lastError;
+    } finally {
+      clearTimeout(timer);
+      params.signal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? "请求失败"));
+}
+
+/**
+ * Formats internal messages for OpenAI-compatible Chat Completions API.
+ * Strictly preserves contiguous `role: "tool"` blocks after an assistant `tool_calls` message
+ * and flushes any tool screenshots as a single follow-up `user` message AFTER all tool outputs.
+ */
+export function formatOpenAIMessages(
+  systemPrompt: string,
+  messages: ChatMessage[],
+): Record<string, unknown>[] {
   const apiMessages: Record<string, unknown>[] = [
-    { role: "system", content: params.systemPrompt },
+    { role: "system", content: systemPrompt },
   ];
 
-  for (const m of params.messages) {
+  let pendingToolImages: Array<{ toolName: string; img: ImageAttachment }> = [];
+  const flushPendingToolImages = () => {
+    if (pendingToolImages.length === 0) return;
+    const parts: Record<string, unknown>[] = [];
+    for (const entry of pendingToolImages) {
+      const mime = detectImageMimeType(entry.img.base64, entry.img.mimeType);
+      parts.push({
+        type: "text",
+        text: entry.img.label
+          ? `[Tool ${entry.toolName}] ${entry.img.label}`
+          : `[Tool ${entry.toolName} screenshot]`,
+      });
+      parts.push({
+        type: "image_url",
+        image_url: { url: `data:${mime};base64,${entry.img.base64}`, detail: "high" },
+      });
+    }
+    apiMessages.push({ role: "user", content: parts });
+    pendingToolImages = [];
+  };
+
+  for (const m of messages) {
+    if (m.role !== "tool") {
+      flushPendingToolImages();
+    }
+
     if (m.role === "user") {
       if (m.images && m.images.length > 0) {
         const parts: Record<string, unknown>[] = [{ type: "text", text: m.text }];
@@ -159,19 +350,215 @@ async function callOpenAI(params: {
         content: m.content,
       });
       if (m.images && m.images.length > 0) {
-        const parts: Record<string, unknown>[] = [
-          { type: "text", text: `[Tool ${m.toolName} screenshot]` },
-        ];
         for (const img of m.images) {
-          parts.push({
-            type: "image_url",
-            image_url: { url: `data:${img.mimeType};base64,${img.base64}`, detail: "high" },
-          });
+          pendingToolImages.push({ toolName: m.toolName, img });
         }
-        apiMessages.push({ role: "user", content: parts });
       }
     }
   }
+
+  flushPendingToolImages();
+  return apiMessages;
+}
+
+/**
+ * Formats internal messages for Anthropic Messages API:
+ * - Merges all contiguous `tool` results (and adjacent `user` turns) into ONE `role: "user"` message
+ * - Ensures strict alternating `user`/`assistant` roles starting with `user`
+ */
+export function formatAnthropicMessages(messages: ChatMessage[]): Record<string, unknown>[] {
+  const apiMessages: Array<{ role: "user" | "assistant"; content: Record<string, unknown>[] }> = [];
+
+  const pushBlocks = (role: "user" | "assistant", blocks: Record<string, unknown>[]) => {
+    if (blocks.length === 0) return;
+    const prev = apiMessages[apiMessages.length - 1];
+    if (prev && prev.role === role) {
+      prev.content.push(...blocks);
+    } else {
+      apiMessages.push({ role, content: [...blocks] });
+    }
+  };
+
+  for (const m of messages) {
+    if (m.role === "user") {
+      const content: Record<string, unknown>[] = [];
+      for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
+        content.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: mime,
+            data: img.base64,
+          },
+        });
+        if (img.label) {
+          content.push({ type: "text", text: img.label });
+        }
+      }
+      content.push({ type: "text", text: m.text || "继续。" });
+      pushBlocks("user", content);
+    } else if (m.role === "assistant") {
+      const content: Record<string, unknown>[] = [];
+      if (m.text) {
+        content.push({ type: "text", text: m.text });
+      }
+      for (const tc of m.toolCalls ?? []) {
+        content.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: tc.arguments,
+        });
+      }
+      pushBlocks("assistant", content);
+    } else if (m.role === "tool") {
+      const resultContent: Record<string, unknown>[] = [{ type: "text", text: m.content }];
+      for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
+        resultContent.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: mime,
+            data: img.base64,
+          },
+        });
+        if (img.label) {
+          resultContent.push({ type: "text", text: img.label });
+        }
+      }
+      pushBlocks("user", [
+        {
+          type: "tool_result",
+          tool_use_id: m.toolCallId,
+          content: resultContent,
+        },
+      ]);
+    }
+  }
+
+  if (apiMessages.length === 0 || apiMessages[0].role !== "user") {
+    apiMessages.unshift({
+      role: "user",
+      content: [{ type: "text", text: "请基于已有上下文继续完成任务。" }],
+    });
+  }
+
+  return apiMessages;
+}
+
+/**
+ * Formats internal messages for Google Gemini `generateContent` API:
+ * - Groups all contiguous `tool` responses into a single `role: "user"` turn so the count of
+ *   `functionResponse` parts strictly equals the preceding model's `functionCall` parts
+ * - Merges consecutive same-role turns and guarantees conversation starts with `role: "user"`
+ */
+export function formatGeminiContents(messages: ChatMessage[]): Record<string, unknown>[] {
+  const contents: Array<{ role: "user" | "model"; parts: Record<string, unknown>[] }> = [];
+
+  const pushParts = (role: "user" | "model", parts: Record<string, unknown>[]) => {
+    if (parts.length === 0) return;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      contents.push({ role, parts: [...parts] });
+    }
+  };
+
+  let i = 0;
+  while (i < messages.length) {
+    const m = messages[i];
+    if (m.role === "user") {
+      const parts: Record<string, unknown>[] = [{ text: m.text || "继续。" }];
+      for (const img of m.images ?? []) {
+        const mime = detectImageMimeType(img.base64, img.mimeType);
+        parts.push({
+          inlineData: {
+            mimeType: mime,
+            data: img.base64,
+          },
+        });
+        if (img.label) {
+          parts.push({ text: img.label });
+        }
+      }
+      pushParts("user", parts);
+      i += 1;
+    } else if (m.role === "assistant") {
+      const parts: Record<string, unknown>[] = [];
+      if (m.text) {
+        parts.push({ text: m.text });
+      }
+      for (const tc of m.toolCalls ?? []) {
+        const fcObj: Record<string, unknown> = {
+          name: tc.name,
+          args: tc.arguments,
+        };
+        if (tc.geminiCallId) {
+          fcObj.id = tc.geminiCallId;
+        }
+        const part: Record<string, unknown> = {
+          functionCall: fcObj,
+        };
+        if (tc.thoughtSignature) {
+          part.thoughtSignature = tc.thoughtSignature;
+        }
+        parts.push(part);
+      }
+      pushParts("model", parts);
+      i += 1;
+    } else if (m.role === "tool") {
+      // Batch all contiguous tool responses into ONE user turn: functionResponses first, then media
+      const fnParts: Record<string, unknown>[] = [];
+      const mediaParts: Record<string, unknown>[] = [];
+      while (i < messages.length && messages[i].role === "tool") {
+        const tm = messages[i] as Extract<ChatMessage, { role: "tool" }>;
+        fnParts.push({
+          functionResponse: {
+            name: tm.toolName,
+            response: { result: tm.content },
+          },
+        });
+        for (const img of tm.images ?? []) {
+          const mime = detectImageMimeType(img.base64, img.mimeType);
+          mediaParts.push({
+            inlineData: {
+              mimeType: mime,
+              data: img.base64,
+            },
+          });
+          if (img.label) {
+            mediaParts.push({ text: img.label });
+          }
+        }
+        i += 1;
+      }
+      pushParts("user", [...fnParts, ...mediaParts]);
+    }
+  }
+
+  if (contents.length === 0 || contents[0].role !== "user") {
+    contents.unshift({
+      role: "user",
+      parts: [{ text: "请基于已有上下文继续完成任务。" }],
+    });
+  }
+
+  return contents;
+}
+
+async function callOpenAI(params: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  messages: ChatMessage[];
+  tools: ToolSpec[];
+  signal?: AbortSignal;
+}): Promise<ModelResponse> {
+  const apiMessages = formatOpenAIMessages(params.systemPrompt, params.messages);
 
   const body: Record<string, unknown> = {
     model: params.model,
@@ -196,31 +583,32 @@ async function callOpenAI(params: {
     headers.Authorization = `Bearer ${params.apiKey.trim()}`;
   }
 
-  const resp = await fetch(`${params.baseUrl}/chat/completions`, {
-    method: "POST",
+  const { ok, status, data } = await fetchJsonWithRetry({
+    url: `${params.baseUrl}/chat/completions`,
     headers,
     body: JSON.stringify(body),
     signal: params.signal,
   });
 
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!resp.ok) {
+  if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = errObj?.message || data.message || `HTTP ${resp.status}`;
+    const msg = errObj?.message || data.message || `HTTP ${status}`;
     throw new Error(String(msg));
   }
 
   const choices = data.choices as Array<Record<string, unknown>> | undefined;
   const first = choices?.[0]?.message as Record<string, unknown> | undefined;
-  const text = typeof first?.content === "string" ? first.content : "";
+  const text = extractOpenAIText(first?.content);
   const rawCalls = first?.tool_calls as Array<Record<string, unknown>> | undefined;
 
   const toolCalls: ToolCall[] = (rawCalls ?? []).map((tc, idx) => {
     const fn = tc.function as Record<string, unknown> | undefined;
+    const parsed = parseToolArgs(fn?.arguments);
     return {
-      id: typeof tc.id === "string" ? tc.id : `call_${Date.now()}_${idx}`,
-      name: typeof fn?.name === "string" ? fn.name : "",
-      arguments: parseJsonSafe(fn?.arguments),
+      id: typeof tc.id === "string" && tc.id ? tc.id : `call_${Date.now()}_${idx}`,
+      name: typeof fn?.name === "string" ? fn.name.trim() : "",
+      arguments: parsed.args,
+      parseError: parsed.parseError,
     };
   });
 
@@ -236,71 +624,7 @@ async function callAnthropic(params: {
   tools: ToolSpec[];
   signal?: AbortSignal;
 }): Promise<ModelResponse> {
-  const apiMessages: Record<string, unknown>[] = [];
-
-  for (const m of params.messages) {
-    if (m.role === "user") {
-      const content: Record<string, unknown>[] = [];
-      for (const img of m.images ?? []) {
-        const mime = detectImageMimeType(img.base64, img.mimeType);
-        content.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: mime,
-            data: img.base64,
-          },
-        });
-        if (img.label) {
-          content.push({ type: "text", text: img.label });
-        }
-      }
-      content.push({ type: "text", text: m.text });
-      apiMessages.push({ role: "user", content });
-    } else if (m.role === "assistant") {
-      const content: Record<string, unknown>[] = [];
-      if (m.text) {
-        content.push({ type: "text", text: m.text });
-      }
-      for (const tc of m.toolCalls ?? []) {
-        content.push({
-          type: "tool_use",
-          id: tc.id,
-          name: tc.name,
-          input: tc.arguments,
-        });
-      }
-      if (content.length > 0) {
-        apiMessages.push({ role: "assistant", content });
-      }
-    } else if (m.role === "tool") {
-      const resultContent: Record<string, unknown>[] = [{ type: "text", text: m.content }];
-      for (const img of m.images ?? []) {
-        const mime = detectImageMimeType(img.base64, img.mimeType);
-        resultContent.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: mime,
-            data: img.base64,
-          },
-        });
-        if (img.label) {
-          resultContent.push({ type: "text", text: img.label });
-        }
-      }
-      apiMessages.push({
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: m.toolCallId,
-            content: resultContent,
-          },
-        ],
-      });
-    }
-  }
+  const apiMessages = formatAnthropicMessages(params.messages);
 
   const body: Record<string, unknown> = {
     model: params.model,
@@ -316,8 +640,8 @@ async function callAnthropic(params: {
     }));
   }
 
-  const resp = await fetch(`${params.baseUrl}/messages`, {
-    method: "POST",
+  const { ok, status, data } = await fetchJsonWithRetry({
+    url: `${params.baseUrl}/messages`,
     headers: {
       "Content-Type": "application/json",
       "x-api-key": params.apiKey.trim(),
@@ -327,10 +651,9 @@ async function callAnthropic(params: {
     signal: params.signal,
   });
 
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!resp.ok) {
+  if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = errObj?.message || `HTTP ${resp.status}`;
+    const msg = errObj?.message || `HTTP ${status}`;
     throw new Error(String(msg));
   }
 
@@ -338,14 +661,17 @@ async function callAnthropic(params: {
   const texts: string[] = [];
   const toolCalls: ToolCall[] = [];
 
-  for (const b of blocks) {
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
     if (b.type === "text" && typeof b.text === "string") {
       texts.push(b.text);
     } else if (b.type === "tool_use") {
+      const parsed = parseToolArgs(b.input);
       toolCalls.push({
-        id: typeof b.id === "string" ? b.id : `toolu_${Date.now()}`,
-        name: typeof b.name === "string" ? b.name : "",
-        arguments: parseJsonSafe(b.input),
+        id: typeof b.id === "string" && b.id ? b.id : `toolu_${Date.now()}_${i}`,
+        name: typeof b.name === "string" ? b.name.trim() : "",
+        arguments: parsed.args,
+        parseError: parsed.parseError,
       });
     }
   }
@@ -362,68 +688,7 @@ async function callGemini(params: {
   tools: ToolSpec[];
   signal?: AbortSignal;
 }): Promise<ModelResponse> {
-  const contents: Record<string, unknown>[] = [];
-
-  for (const m of params.messages) {
-    if (m.role === "user") {
-      const parts: Record<string, unknown>[] = [{ text: m.text }];
-      for (const img of m.images ?? []) {
-        const mime = detectImageMimeType(img.base64, img.mimeType);
-        parts.push({
-          inlineData: {
-            mimeType: mime,
-            data: img.base64,
-          },
-        });
-        if (img.label) {
-          parts.push({ text: img.label });
-        }
-      }
-      contents.push({ role: "user", parts });
-    } else if (m.role === "assistant") {
-      const parts: Record<string, unknown>[] = [];
-      if (m.text) {
-        parts.push({ text: m.text });
-      }
-      for (const tc of m.toolCalls ?? []) {
-        const part: Record<string, unknown> = {
-          functionCall: {
-            name: tc.name,
-            args: tc.arguments,
-          },
-        };
-        if (tc.thoughtSignature) {
-          part.thoughtSignature = tc.thoughtSignature;
-        }
-        parts.push(part);
-      }
-      if (parts.length > 0) {
-        contents.push({ role: "model", parts });
-      }
-    } else if (m.role === "tool") {
-      const parts: Record<string, unknown>[] = [
-        {
-          functionResponse: {
-            name: m.toolName,
-            response: { result: m.content },
-          },
-        },
-      ];
-      for (const img of m.images ?? []) {
-        const mime = detectImageMimeType(img.base64, img.mimeType);
-        parts.push({
-          inlineData: {
-            mimeType: mime,
-            data: img.base64,
-          },
-        });
-        if (img.label) {
-          parts.push({ text: img.label });
-        }
-      }
-      contents.push({ role: "user", parts });
-    }
-  }
+  const contents = formatGeminiContents(params.messages);
 
   const body: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: params.systemPrompt }] },
@@ -432,35 +697,32 @@ async function callGemini(params: {
   if (params.tools.length > 0) {
     body.tools = [
       {
-        functionDeclarations: params.tools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters,
-        })),
+        functionDeclarations: formatGeminiFunctionDeclarations(params.tools),
       },
     ];
   }
 
-  const url = `${params.baseUrl}/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(
+  const cleanModel = params.model.replace(/^models\//i, "").trim();
+  const url = `${params.baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(
     params.apiKey.trim(),
   )}`;
 
-  const resp = await fetch(url, {
-    method: "POST",
+  const { ok, status, data } = await fetchJsonWithRetry({
+    url,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: params.signal,
   });
 
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!resp.ok) {
+  if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = errObj?.message || `HTTP ${resp.status}`;
+    const msg = errObj?.message || `HTTP ${status}`;
     throw new Error(String(msg));
   }
 
   const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
-  const content = candidates[0]?.content as Record<string, unknown> | undefined;
+  const firstCandidate = candidates[0];
+  const content = firstCandidate?.content as Record<string, unknown> | undefined;
   const parts = (content?.parts as Array<Record<string, unknown>> | undefined) ?? [];
 
   const texts: string[] = [];
@@ -473,12 +735,30 @@ async function callGemini(params: {
     }
     if (part.functionCall && typeof part.functionCall === "object") {
       const fc = part.functionCall as Record<string, unknown>;
+      const parsed = parseToolArgs(fc.args);
+      const rawId = typeof fc.id === "string" && fc.id.trim() ? fc.id.trim() : undefined;
       toolCalls.push({
-        id: `gem_${Date.now()}_${i}`,
-        name: typeof fc.name === "string" ? fc.name : "",
-        arguments: parseJsonSafe(fc.args),
-        thoughtSignature: typeof part.thoughtSignature === "string" ? part.thoughtSignature : undefined,
+        id: rawId ?? `gem_${Date.now()}_${i}`,
+        name: typeof fc.name === "string" ? fc.name.trim() : "",
+        arguments: parsed.args,
+        parseError: parsed.parseError,
+        geminiCallId: rawId,
+        thoughtSignature:
+          typeof part.thoughtSignature === "string" ? part.thoughtSignature : undefined,
       });
+    }
+  }
+
+  if (texts.length === 0 && toolCalls.length === 0) {
+    const finishReason = String(firstCandidate?.finishReason ?? "");
+    const blockReason = String(
+      (data.promptFeedback as Record<string, unknown> | undefined)?.blockReason ?? "",
+    );
+    if (blockReason) {
+      throw new Error(`Gemini 拒绝处理该请求 (${blockReason})`);
+    }
+    if (finishReason && finishReason !== "STOP") {
+      throw new Error(`Gemini 未返回有效内容 (${finishReason})`);
     }
   }
 

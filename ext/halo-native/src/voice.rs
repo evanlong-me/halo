@@ -1468,9 +1468,13 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
         {
             dl.running = false;
             dl.speed_bytes_per_sec = 0;
-            dl.error = failed;
-            if dl.error.is_none() {
-                dl.downloaded_bytes = total;
+            if cancel.load(Ordering::Relaxed) {
+                dl.error = None;
+            } else {
+                dl.error = failed;
+                if dl.error.is_none() {
+                    dl.downloaded_bytes = total;
+                }
             }
         }
         if which_owned == "tts" && is_model_ready("tts") {
