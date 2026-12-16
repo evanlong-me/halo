@@ -12,7 +12,7 @@ import { SiteHeader } from "../components/site-header";
 import { SkyBackdrop } from "../components/sky-backdrop";
 import { WaitlistBar } from "../components/waitlist-bar";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 60;
 
 export default async function HomePage({
   params,
@@ -40,6 +40,7 @@ export default async function HomePage({
             objectPosition="bottom"
             driftVariant="a"
             parallax={20}
+            priority
           />
           {/* Whisper-light sky clarity veil + soft natural meadow shadow along bottom edge for crisp contrast */}
           <div
@@ -61,15 +62,15 @@ export default async function HomePage({
           {/* Lower Horizon Bar over sunlit wildflowers — no hard top divider line */}
           <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-10 pb-16 sm:px-8 sm:pt-12 sm:pb-24">
             <div className="grid grid-cols-1 items-end gap-6 lg:grid-cols-12 lg:gap-10">
-              <div className="lg:col-span-6">
+              <div className="min-w-0 lg:col-span-6">
                 <p className="max-w-[44ch] text-[15.5px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)] sm:text-[16px]">
                   {dict.hero.subheadline}
                 </p>
                 <HeroCountLine align="left" tone="sky" />
               </div>
 
-              <div className="lg:col-span-6 lg:flex lg:flex-col lg:items-end">
-                <div className="w-full sm:max-w-[520px]">
+              <div className="min-w-0 lg:col-span-6 lg:flex lg:flex-col lg:items-end">
+                <div className="w-full min-w-0 sm:max-w-[520px]">
                   <WaitlistBar inputId="waitlist-email-hero" tone="sky" />
                   <p className="mt-2.5 text-left font-mono text-[12.5px] text-white/88 drop-shadow-[0_1px_10px_rgba(10,24,20,0.35)] sm:text-[13px] lg:text-right">
                     {isEn

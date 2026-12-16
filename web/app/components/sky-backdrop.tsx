@@ -17,6 +17,7 @@ export function SkyBackdrop({
   parallax = 20,
   blurClass = "",
   opacityClass = "opacity-100",
+  priority = false,
 }: {
   src: string;
   objectPosition?: "center" | "bottom" | "top";
@@ -24,6 +25,7 @@ export function SkyBackdrop({
   parallax?: number;
   blurClass?: string;
   opacityClass?: string;
+  priority?: boolean;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -32,6 +34,7 @@ export function SkyBackdrop({
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768) return;
 
     const wrap = wrapRef.current;
     const layer = layerRef.current;
@@ -94,6 +97,9 @@ export function SkyBackdrop({
         <img
           src={src}
           alt=""
+          loading={priority ? "eager" : "lazy"}
+          decoding="async"
+          fetchPriority={priority ? "high" : "auto"}
           className={`h-full w-full object-cover ${posCls} ${opacityClass} ${blurClass} ${
             driftVariant === "a" ? "halo-sky-drift-a" : "halo-sky-drift-b"
           }`}

@@ -233,11 +233,11 @@ export function WaitlistBar({
   }
 
   return (
-    <div className="mx-auto w-full sm:max-w-[520px]">
+    <div className="mx-auto w-full min-w-0 max-w-full sm:max-w-[520px]">
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex flex-row items-center gap-1.5 rounded-full bg-white/92 p-1.5 pl-4 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.95)] backdrop-blur-2xl transition-[background-color,box-shadow] duration-200 focus-within:bg-white focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] sm:pl-5"
+        className="flex w-full min-w-0 max-w-full flex-row items-center gap-1.5 overflow-hidden rounded-full bg-white/92 p-1.5 pl-3.5 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.95)] backdrop-blur-2xl transition-[background-color,box-shadow] duration-200 focus-within:bg-white focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] sm:pl-5"
       >
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}
@@ -255,12 +255,12 @@ export function WaitlistBar({
             if (error) setError(null);
           }}
           placeholder={dict.hero.emailPlaceholder}
-          className="h-11 min-w-0 flex-1 bg-transparent pr-1 text-[15px] text-ink placeholder:text-ink-muted outline-none sm:text-[16px]"
+          className="h-11 w-full min-w-0 flex-1 bg-transparent pr-1 text-[16px] text-ink placeholder:text-ink-muted outline-none"
         />
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4 text-[14.5px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
+          className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (
@@ -271,9 +271,18 @@ export function WaitlistBar({
         </button>
       </form>
       {error ? (
-        <p role="alert" className="mt-2.5 text-center text-[14px] text-[#dc2626]">
-          {error}
-        </p>
+        <div className="mt-2.5 flex justify-center">
+          <p
+            role="alert"
+            className={
+              isSky
+                ? "inline-flex items-center rounded-full bg-white/94 px-3.5 py-1 text-[13px] font-medium text-[#b91c1c] shadow-sm backdrop-blur-md"
+                : "text-center text-[13.5px] font-medium text-[#b91c1c]"
+            }
+          >
+            {error}
+          </p>
+        </div>
       ) : null}
     </div>
   );
