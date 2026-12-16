@@ -231,8 +231,18 @@ export const Native = {
   voiceRecordStart: () => callBridge<{ ok: boolean }>("voice_record_start"),
   voiceRecordCancel: () => callBridge<{ ok: boolean }>("voice_record_cancel"),
   voiceRecordStop: () => callBridge<TranscribeResult>("voice_record_stop"),
-  voiceSpeak: (text: string, voice?: string, instruct?: string) =>
-    callBridge<{ ok: boolean }>("voice_speak", { text, voice, instruct }),
+  voiceSpeak: (
+    text: string,
+    voice?: string,
+    instruct?: string,
+    allowSystemFallback = false,
+  ) =>
+    callBridge<{ ok: boolean }>("voice_speak", {
+      text,
+      voice,
+      instruct,
+      allowSystemFallback,
+    }),
   voicePlayPcm: (base64Pcm: string, sampleRate = 24000) =>
     callBridge<{ ok: boolean }>("voice_play_pcm", { base64Pcm, sampleRate }),
   voiceStopSpeak: () => callBridge<{ ok: boolean }>("voice_stop_speak"),

@@ -61,6 +61,7 @@ export {
   toggleRealtimeMute,
 };
 export type AgentStatus = "idle" | "running" | "paused" | "error";
+export type ReplayStage = "idle" | "intent" | "steps" | "speak";
 
 export const agentStatus = signal<AgentStatus>("idle");
 export const agentStatusText = signal<string>("就绪");
@@ -68,6 +69,10 @@ export const agentStatusText = signal<string>("就绪");
 export const liveTimeline = signal<TimelineItem[]>([]);
 /** Index of the trajectory step currently executing during replay (-1 when idle). */
 export const activeReplayStepIndex = signal<number>(-1);
+/** Current stage of an end-to-end one-click replay: intent -> steps -> speak. */
+export const replayStage = signal<ReplayStage>("idle");
+/** Count of trajectory steps already completed in the current replay run. */
+export const completedReplaySteps = signal<number>(0);
 
 export function timeline(): TimelineItem[] {
   return liveTimeline();
@@ -775,6 +780,7 @@ async function executeTool(
 async function runRealtimeSessionTurn(
   sessionId: string,
   userPrompt: string,
+  forceSpeakOutcome = false,
 ): Promise<boolean> {
   const { preset, creds } = getActiveProvider();
   if (!supportsNativeRealtime(preset)) {
@@ -872,10 +878,11 @@ async function runRealtimeSessionTurn(
     if (!res.usedNativeAudio && cleanRtText) {
       handoffToSpeech = await speakTextIfReady(
         cleanRtText,
-        false,
+        forceSpeakOutcome,
         undefined,
         parsedRtTone.toneInstruct ?? undefined,
         userPrompt,
+        forceSpeakOutcome,
       );
     }
 
@@ -903,7 +910,7 @@ async function runRealtimeSessionTurn(
   }
 }
 
-async function runLoop(sessionId: string): Promise<void> {
+async function runLoop(sessionId: string, forceSpeakOutcome = false): Promise<void> {
   const s = settings();
   const { preset, creds } = getActiveProvider();
   const isRealtime = s.mode === "realtime";
@@ -1035,10 +1042,11 @@ async function runLoop(sessionId: string): Promise<void> {
             [...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "";
           handoffToSpeech = await speakTextIfReady(
             displayText,
-            false,
+            forceSpeakOutcome,
             undefined,
             parsedTone.toneInstruct ?? undefined,
             lastUserText,
+            forceSpeakOutcome,
           );
         }
         return;
@@ -1203,10 +1211,24 @@ export async function startRealtimeLiveCall(): Promise<void> {
       systemPrompt,
       tools,
       callbacks: {
-        onUserTranscript: (text) => {
-          lastSpokenPrompt = text;
+        onTurnStart: () => {
+          lastSpokenPrompt = "";
           currentVoiceTrajectoryId = null;
-          appendTimeline(null, { kind: "user", title: text });
+        },
+        onUserTranscript: (text) => {
+          const cleanPrompt = text.trim();
+          if (!cleanPrompt) return;
+          lastSpokenPrompt = cleanPrompt;
+          // If a tool fired slightly before final ASR flushed, backfill the demand onto the active turn's trajectory
+          if (currentVoiceTrajectoryId) {
+            updateAgent(currentVoiceTrajectoryId, (prev) => {
+              if (prev.prompt !== "实时语音任务" && prev.title !== "实时语音任务") return prev;
+              const firstLine = cleanPrompt.split(/\r?\n/)[0] ?? cleanPrompt;
+              const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
+              return { ...prev, prompt: cleanPrompt, title, updatedAt: Date.now() };
+            });
+          }
+          appendTimeline(null, { kind: "user", title: cleanPrompt });
         },
         onAssistantText: (text, isFinal) => {
           const clean = parseVoiceToneTag(text).cleanText;
@@ -1222,6 +1244,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
           if (isFinal) {
             if (currentVoiceTrajectoryId) {
               saveSessionOutcome(currentVoiceTrajectoryId, clean);
+              currentVoiceTrajectoryId = null;
             }
             streamingAssistantId = null;
           }
@@ -1290,7 +1313,12 @@ export async function toggleRealtimeLiveCall(): Promise<void> {
 
 export async function startTask(
   prompt: string,
-  opts?: { allowBargeIn?: boolean; replaceSessionId?: string; executionPrompt?: string },
+  opts?: {
+    allowBargeIn?: boolean;
+    replaceSessionId?: string;
+    executionPrompt?: string;
+    forceSpeakOutcome?: boolean;
+  },
 ): Promise<void> {
   const trimmed = prompt.trim();
   if (!trimmed) return;
@@ -1311,6 +1339,8 @@ export async function startTask(
   liveMessages = [];
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
+  completedReplaySteps.set(0);
+  replayStage.set("idle");
 
   let session = opts?.replaceSessionId
     ? selectAgent(opts.replaceSessionId)
@@ -1345,9 +1375,13 @@ export async function startTask(
   if (s.mode === "realtime") {
     liveMessages.push({ role: "user", text: effectivePromptText });
 
-    const handled = await runRealtimeSessionTurn(sessionId, effectivePromptText);
+    const handled = await runRealtimeSessionTurn(
+      sessionId,
+      effectivePromptText,
+      Boolean(opts?.forceSpeakOutcome),
+    );
     if (!handled) {
-      void runLoop(sessionId);
+      void runLoop(sessionId, Boolean(opts?.forceSpeakOutcome));
     }
     return;
   }
@@ -1404,7 +1438,7 @@ export async function startTask(
     images: images.length > 0 ? images : undefined,
   });
 
-  void runLoop(sessionId);
+  void runLoop(sessionId, Boolean(opts?.forceSpeakOutcome));
 }
 
 const REPLAYABLE_DESKTOP_TOOLS = new Set([
@@ -1441,7 +1475,43 @@ export function getReplayableCachedSteps(steps: RecordedStep[]): RecordedStep[] 
   return steps.filter((step) => Boolean(step.tool) && REPLAYABLE_DESKTOP_TOOLS.has(step.tool));
 }
 
-async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; summary: string }> {
+/**
+ * Resolves the spoken broadcast text at the end of a one-click trajectory replay.
+ * Always prefers the genuine outcome captured when the task was recorded; falls back to
+ * a natural spoken completion sentence derived from the original demand if empty.
+ */
+export function resolveReplaySpokenOutcome(
+  session: { title: string; prompt: string; lastOutcome: string },
+  stepCount: number,
+): string {
+  const saved = session.lastOutcome?.trim();
+  if (saved) return saved;
+  const rawDemand = (session.prompt || session.title || "这个任务").trim();
+  const cleanDemand = rawDemand.replace(/[。？！?!\s]+$/g, "");
+  return stepCount > 0
+    ? `搞定了，${cleanDemand}已经按步骤帮你执行完了。`
+    : `搞定了，${cleanDemand}已经处理好了。`;
+}
+
+async function waitForSpeechPlaybackFinish(signalRef: AbortSignal, maxMs = 30_000): Promise<void> {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    if (signalRef.aborted) return;
+    await sleep(180);
+    if (signalRef.aborted) return;
+    try {
+      const st = await Native.voiceStatus();
+      if (!st.speaking) return;
+    } catch {
+      return;
+    }
+  }
+}
+
+async function executeCachedStep(
+  step: RecordedStep,
+  isFinalStep = false,
+): Promise<{ ok: boolean; summary: string }> {
   const args = step.args ?? {};
   switch (step.tool) {
     case "mouse_move": {
@@ -1559,12 +1629,15 @@ async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; sum
     case "annotate_screen": {
       const lx = typeof step.logicalX === "number" ? step.logicalX : Number(args.x ?? 100);
       const ly = typeof step.logicalY === "number" ? step.logicalY : Number(args.y ?? 100);
-      const label = String(args.label ?? step.label ?? "这里").replace(/^画圈\s*"?|"$/g, "") || "这里";
+      const label =
+        String(args.label ?? step.label ?? "这里")
+          .replace(/^画圈(?:引导)?\s*"?|"$/g, "")
+          .trim() || "这里";
       const w = Math.max(40, Number(args.width ?? 88));
       const h = Math.max(28, Number(args.height ?? 44));
-      circleVirtualCursorAt(lx, ly, label, w, h, 3.6);
-      await sleep(650);
-      return { ok: true, summary: step.label || `画圈 "${label}"` };
+      circleVirtualCursorAt(lx, ly, label, w, h, isFinalStep ? 4.8 : 3.4);
+      await sleep(isFinalStep ? 750 : 580);
+      return { ok: true, summary: step.label || `画圈引导 "${label}"` };
     }
 
     case "wait": {
@@ -1579,28 +1652,38 @@ async function executeCachedStep(step: RecordedStep): Promise<{ ok: boolean; sum
 }
 
 /**
- * Replays a learned Agent workflow end-to-end (from the original user intent through the final
- * mouse/keyboard/circle-guide trajectory). When actionable desktop trajectory steps exist, replays
- * them directly without LLM latency; if no desktop trajectory exists (e.g., query-only or legacy
- * probe-only runs) or a step fails because UI changed, falls back to re-running the original intent.
+ * One-click end-to-end replay of a saved task trajectory:
+ *   1. Demand kick-off (`intent`): show original prompt + floating cursor intent pill
+ *   2. Trajectory execution (`steps`): execute every recorded desktop/mouse/keyboard/circle step
+ *   3. Final voice broadcast (`speak`): speak the recorded conclusion (or natural fallback) aloud
+ * If no cached desktop steps exist or a step fails due to UI shift, seamlessly re-runs from the
+ * original demand via the Agent with guaranteed final voice broadcast.
  */
 export async function replayAgentSteps(sessionId: string): Promise<void> {
   if (agentStatus() === "running") return;
   const source = agents().find((a) => a.id === sessionId);
   if (!source) return;
 
+  if (realtimeLiveActive() || realtimeLiveConnecting()) {
+    await stopLiveRealtimeSession();
+  }
+  stopVoiceAll();
+
   selectAgent(source.id);
   liveMessages = [];
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
+  completedReplaySteps.set(0);
 
   const originalIntent = source.prompt || source.title;
   const cachedSteps = getReplayableCachedSteps(source.recordedSteps);
 
-  // If no desktop/mouse trajectory steps exist yet, execute the original request from scratch
-  // and save the freshly learned trajectory into this entry.
+  // If no desktop/mouse trajectory steps exist yet, execute from original demand through final voice broadcast
   if (cachedSteps.length === 0) {
-    await startTask(originalIntent, { replaceSessionId: source.id });
+    await startTask(originalIntent, {
+      replaceSessionId: source.id,
+      forceSpeakOutcome: true,
+    });
     return;
   }
 
@@ -1608,17 +1691,33 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
   runningSessionId = source.id;
   const signalRef = currentAbort.signal;
 
+  // Stage 1: Demand kick-off (需求端启动)
+  replayStage.set("intent");
   agentStatus.set("running");
-  agentStatusText.set(`复用轨迹 · 共 ${cachedSteps.length} 步`);
+  agentStatusText.set(`需求启动 · ${source.title}`);
+  setCursorStatus(`复用：${source.title}`, undefined, "spinner", true);
   playSfx("send");
 
   await Native.resetCursorTracking().catch(() => undefined);
+  await sleep(260);
+
+  if (signalRef.aborted) {
+    replayStage.set("idle");
+    agentStatus.set("idle");
+    agentStatusText.set("已停止");
+    currentAbort = null;
+    runningSessionId = null;
+    hideVirtualCursor();
+    return;
+  }
 
   let lastWasCircle = false;
   let handoffToSpeech = false;
   let fallbackToAgent = false;
 
   try {
+    // Stage 2: Execute every trajectory step in order (所有轨迹执行)
+    replayStage.set("steps");
     for (let i = 0; i < cachedSteps.length; i++) {
       if (signalRef.aborted) {
         agentStatus.set("idle");
@@ -1645,15 +1744,16 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
 
       const step = cachedSteps[i];
       activeReplayStepIndex.set(i);
-      agentStatusText.set(`复用步骤 ${i + 1}/${cachedSteps.length} · ${step.label}`);
+      agentStatusText.set(`执行轨迹 ${i + 1}/${cachedSteps.length} · ${step.label}`);
       lastWasCircle = step.tool === "annotate_screen";
 
       try {
-        const res = await executeCachedStep(step);
+        const res = await executeCachedStep(step, i === cachedSteps.length - 1);
         if (!res.ok) {
           fallbackToAgent = true;
           break;
         }
+        completedReplaySteps.set(i + 1);
       } catch {
         fallbackToAgent = true;
         break;
@@ -1666,38 +1766,56 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
 
     if (fallbackToAgent) {
       activeReplayStepIndex.set(-1);
+      completedReplaySteps.set(0);
+      replayStage.set("idle");
       agentStatus.set("idle");
       currentAbort = null;
       runningSessionId = null;
       await startTask(originalIntent, {
         replaceSessionId: source.id,
         executionPrompt: buildReplayPrompt(source),
+        forceSpeakOutcome: true,
       });
       return;
     }
 
+    // Stage 3: Final voice broadcast (最后语音播报)
     activeReplayStepIndex.set(-1);
-    agentStatus.set("idle");
-    agentStatusText.set("已完成");
+    replayStage.set("speak");
     playSfx("done");
-    updateAgent(source.id, (prev) => ({ ...prev, updatedAt: Date.now() }));
 
-    const replyText =
-      lastWasCircle && source.lastOutcome
-        ? source.lastOutcome
-        : `已完成「${source.title}」（${cachedSteps.length} 步轨迹）。`;
+    const replyText = resolveReplaySpokenOutcome(source, cachedSteps.length);
+    updateAgent(source.id, (prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      lastOutcome: prev.lastOutcome.trim() ? prev.lastOutcome : replyText,
+    }));
     appendTimeline(source.id, {
       kind: "assistant",
       title: replyText,
     });
+
+    agentStatusText.set("语音播报中…");
     handoffToSpeech = await speakTextIfReady(
       replyText,
-      false,
+      true,
       undefined,
-      "轻松明快，自然口语化",
+      undefined,
+      originalIntent,
+      true,
     );
+    if (handoffToSpeech) {
+      await waitForSpeechPlaybackFinish(signalRef);
+    }
+
+    if (!signalRef.aborted) {
+      agentStatus.set("idle");
+      agentStatusText.set("已完成");
+    }
   } finally {
     activeReplayStepIndex.set(-1);
+    completedReplaySteps.set(0);
+    replayStage.set("idle");
     if (!fallbackToAgent) {
       currentAbort = null;
       runningSessionId = null;
@@ -1727,6 +1845,9 @@ export function stopTask(): void {
   void stopLiveRealtimeSession();
   stopVoiceAll();
   clearVirtualCursorAll();
+  activeReplayStepIndex.set(-1);
+  completedReplaySteps.set(0);
+  replayStage.set("idle");
   agentStatus.set("idle");
   agentStatusText.set("已停止");
   if (wasRunning) {
@@ -1743,6 +1864,8 @@ export function openAgent(id: string): void {
     clearVirtualCursorAll();
     liveTimeline.set([]);
     activeReplayStepIndex.set(-1);
+    completedReplaySteps.set(0);
+    replayStage.set("idle");
   }
   const found = selectAgent(id);
   if (found) {
@@ -1765,6 +1888,8 @@ export function backToAgentsHome(): void {
   liveMessages = [];
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
+  completedReplaySteps.set(0);
+  replayStage.set("idle");
   agentStatus.set("idle");
   agentStatusText.set("就绪");
 }
@@ -1779,6 +1904,8 @@ export function removeAgent(id: string): void {
     liveMessages = [];
     liveTimeline.set([]);
     activeReplayStepIndex.set(-1);
+    completedReplaySteps.set(0);
+    replayStage.set("idle");
     agentStatus.set("idle");
     agentStatusText.set("就绪");
   }

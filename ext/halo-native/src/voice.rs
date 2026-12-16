@@ -218,6 +218,7 @@ pub struct VoiceSpeakArgs {
     pub text: String,
     pub voice: Option<String>,
     pub instruct: Option<String>,
+    pub allow_system_fallback: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1811,14 +1812,88 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
     Ok(slot.as_mut().unwrap())
 }
 
-pub fn speak(text: &str, voice: Option<&str>, instruct: Option<&str>) -> Result<(), String> {
-    if !is_model_ready("tts") {
-        return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
+fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> {
+    let _ = crate::cursor_daemon::send("status", None, None, Some("说话中…"));
+    let sentinel = PathBuf::from(format!("/nonexistent/halo_say_{my_gen}"));
+
+    let child = Command::new("/usr/bin/say")
+        .arg(text)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+            let _ = crate::cursor_daemon::send("hide", None, None, None);
+            format!("系统语音播报失败: {e}")
+        })?;
+
+    {
+        let mut guard = speaking_slot()
+            .lock()
+            .map_err(|_| "speaking lock poisoned".to_string())?;
+        *guard = Some((child, sentinel.clone()));
     }
 
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(120));
+            let still_playing = {
+                if let Ok(mut guard) = speaking_slot().lock() {
+                    if let Some((ref mut c, ref p)) = *guard {
+                        if *p != sentinel {
+                            false
+                        } else {
+                            match c.try_wait() {
+                                Ok(Some(_)) | Err(_) => {
+                                    *guard = None;
+                                    false
+                                }
+                                Ok(None) => true,
+                            }
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if !still_playing {
+                if SPEAK_GEN.load(Ordering::SeqCst) == my_gen {
+                    SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                    let rec_active = crate::audio_native::wav_record_is_active();
+                    let spk_active = speaking_slot().lock().map(|g| g.is_some()).unwrap_or(false);
+                    if !rec_active && !spk_active {
+                        let _ = crate::cursor_daemon::send("hide", None, None, None);
+                    }
+                }
+                break;
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub fn speak(
+    text: &str,
+    voice: Option<&str>,
+    instruct: Option<&str>,
+    allow_system_fallback: bool,
+) -> Result<(), String> {
     let cleaned_speech = clean_text_for_speech(text);
     if cleaned_speech.trim().is_empty() {
         return Ok(());
+    }
+
+    if !is_model_ready("tts") {
+        if allow_system_fallback && cfg!(target_os = "macos") && !cfg!(test) {
+            stop_speaking();
+            let my_gen = SPEAK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
+            return spawn_system_say_with_watcher(&cleaned_speech, my_gen);
+        }
+        return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
     }
 
     stop_speaking();

@@ -44,6 +44,7 @@ export interface RealtimeTurnResult {
 }
 
 export interface LiveRealtimeCallbacks {
+  onTurnStart?: () => void;
   onUserTranscript?: (text: string) => void;
   onAssistantText?: (text: string, isFinal: boolean) => void;
   onToolCall: (
@@ -725,6 +726,7 @@ export async function startLiveRealtimeSession(params: {
         if (protocol === "gemini-live") {
           const va = msg.voiceActivity as Record<string, unknown> | undefined;
           if (va?.voiceActivityType === "ACTIVITY_START") {
+            params.callbacks.onTurnStart?.();
             realtimeLiveStatus.set("正在听你说话…");
             void state.requestVisualFrame("speech");
           }
@@ -779,6 +781,7 @@ export async function startLiveRealtimeSession(params: {
 
           const toolCall = msg.toolCall as Record<string, unknown> | undefined;
           if (toolCall && Array.isArray(toolCall.functionCalls)) {
+            flushUserTranscript();
             const calls = toolCall.functionCalls as Array<Record<string, unknown>>;
             const responses = await Promise.all(
               calls.map(async (fc) => {
@@ -804,6 +807,7 @@ export async function startLiveRealtimeSession(params: {
             params.callbacks.onSystemNote?.("实时通道提示", errText, false);
           } else if (kind === "input_audio_buffer.speech_started") {
             // Instant Barge-in when user starts speaking + refresh live screen frame!
+            params.callbacks.onTurnStart?.();
             void Native.voiceStreamStopAudio().catch(() => undefined);
             realtimeLiveStatus.set("正在听你说话…");
             void state.requestVisualFrame("speech");

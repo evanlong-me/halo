@@ -238,7 +238,9 @@ export function inferContextVoiceInstruct(text: string, contextHint = ""): strin
 
 /**
  * Speaks text via local Qwen3-TTS 1.7B CustomVoice 8-bit streaming daemon with automatic
- * context-aware vocal prosody (`instruct`).
+ * context-aware vocal prosody (`instruct`). When `allowSystemFallback` is true (e.g. one-click
+ * trajectory replay), refreshes TTS readiness once and falls back to macOS native speech if
+ * the local Qwen3-TTS model has not been downloaded yet.
  * Returns true if speech playback started (caller lets playback watcher hide virtual cursor).
  */
 export async function speakTextIfReady(
@@ -247,11 +249,15 @@ export async function speakTextIfReady(
   voiceOverride?: string,
   instructOverride?: string,
   contextHint?: string,
+  allowSystemFallback = false,
 ): Promise<boolean> {
   const { cleanText, toneInstruct } = parseVoiceToneTag(text);
   if (!cleanText) return false;
   if (!force && !settings().voiceAutoSpeak) return false;
-  if (!isTtsReady()) return false;
+  if (!isTtsReady()) {
+    await refreshVoiceStatus();
+  }
+  if (!isTtsReady() && !allowSystemFallback) return false;
 
   const voice = voiceOverride || settings().ttsVoice || "Vivian";
   const instruct =
@@ -260,7 +266,7 @@ export async function speakTextIfReady(
     inferContextVoiceInstruct(cleanText, contextHint ?? "");
 
   try {
-    await Native.voiceSpeak(cleanText, voice, instruct);
+    await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
     return true;
   } catch (err) {
     voiceNotice.set({

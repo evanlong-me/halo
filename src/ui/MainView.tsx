@@ -20,6 +20,7 @@ import {
   agentStatus,
   agentStatusText,
   backToAgentsHome,
+  completedReplaySteps,
   liveTimeline,
   openAgent,
   realtimeConnected,
@@ -29,6 +30,8 @@ import {
   realtimeLiveStatus,
   removeAgent,
   replayAgentSteps,
+  replayStage,
+  resolveReplaySpokenOutcome,
   resumeTask,
   startTask,
   stopRealtimeLiveCall,
@@ -41,7 +44,6 @@ import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
 import {
   isAsrReady,
-  isTtsReady,
   speakTextIfReady,
   toggleVoiceInput,
   voiceNotice,
@@ -702,10 +704,10 @@ export function MainView(props: MainViewProps) {
           </View>
         </If>
 
-        {/* Active Task Trajectory View (Intent -> Ordered Mouse/Action Trajectory -> Latest Outcome) */}
+        {/* Active Task Trajectory View (1. Demand -> 2. Ordered Trajectory -> 3. Voice Broadcast) */}
         <If when={currentSession() !== null}>
           <View style={{ paddingBottom: 14 }}>
-            {/* Intent Header + One-Click Replay */}
+            {/* Stage 1: Demand Header + One-Click Replay */}
             <View
               style={{
                 flexDirection: "row",
@@ -719,14 +721,19 @@ export function MainView(props: MainViewProps) {
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-                <SvgIcon src={layersIcon} size={13} color={theme().textMuted} />
+                <If when={replayStage() === "intent"}>
+                  <StatusDot color={theme().emerald} size={5.5} pulse />
+                </If>
+                <If when={replayStage() !== "intent"}>
+                  <SvgIcon src={layersIcon} size={13} color={theme().textMuted} />
+                </If>
                 <Text
                   style={{
                     ...TEXT_BASE,
                     flex: 1,
                     fontSize: 13,
                     fontWeight: "500",
-                    color: theme().textPrimary,
+                    color: replayStage() === "intent" ? theme().emerald : theme().textPrimary,
                   }}
                 >
                   {currentSession()?.prompt || currentSession()?.title || ""}
@@ -761,13 +768,13 @@ export function MainView(props: MainViewProps) {
                       color: theme().textPrimary,
                     }}
                   >
-                    复用步骤
+                    一键复用
                   </Text>
                 </Button>
               </If>
             </View>
 
-            {/* Recorded Desktop & Mouse Trajectory Steps */}
+            {/* Stage 2: Recorded Desktop & Mouse Trajectory Steps */}
             <View
               style={{
                 paddingBottom: 10,
@@ -784,6 +791,10 @@ export function MainView(props: MainViewProps) {
                   <Each of={currentSession()?.recordedSteps ?? []} key={(s) => s.id}>
                     {(step, idx) => {
                       const isActiveStep = () => activeReplayStepIndex() === idx();
+                      const isDoneStep = () =>
+                        replayStage() !== "idle" &&
+                        !isActiveStep() &&
+                        idx() < completedReplaySteps();
                       return (
                         <View
                           style={{
@@ -796,7 +807,10 @@ export function MainView(props: MainViewProps) {
                           <If when={isActiveStep()}>
                             <StatusDot color={theme().emerald} size={5} pulse />
                           </If>
-                          <If when={!isActiveStep()}>
+                          <If when={isDoneStep()}>
+                            <StatusDot color={theme().emerald} size={4.5} />
+                          </If>
+                          <If when={!isActiveStep() && !isDoneStep()}>
                             <Text
                               style={{
                                 ...TEXT_BASE,
@@ -816,7 +830,11 @@ export function MainView(props: MainViewProps) {
                               fontSize: 12,
                               numberOfLines: 1,
                               fontWeight: isActiveStep() ? "500" : "400",
-                              color: isActiveStep() ? theme().emerald : theme().textPrimary,
+                              color: isActiveStep()
+                                ? theme().emerald
+                                : isDoneStep()
+                                  ? theme().textSecondary
+                                  : theme().textPrimary,
                             }}
                           >
                             {step().label}
@@ -850,7 +868,7 @@ export function MainView(props: MainViewProps) {
                 >
                   {agentStatus() === "running"
                     ? "正在执行并记录桌面操作轨迹…"
-                    : "暂无键鼠轨迹，点击「复用步骤」将按原需求重新执行"}
+                    : "暂无键鼠轨迹，点击「一键复用」将按原需求重新执行并播报"}
                 </Text>
               </If>
             </View>
@@ -931,20 +949,37 @@ export function MainView(props: MainViewProps) {
               </View>
             </If>
 
-            {/* Latest Concise Outcome Summary (no accumulated chat bubbles) */}
-            <If when={Boolean(latestLiveOutcome() || currentSession()?.lastOutcome)}>
+            {/* Stage 3: Final Voice Broadcast Outcome */}
+            <View>
+              <SectionTitle
+                text="语音播报"
+                right={replayStage() === "speak" ? "播报中…" : undefined}
+              />
               <View
                 style={{
                   paddingHorizontal: 16,
-                  paddingVertical: 11,
+                  paddingBottom: 10,
                   flexDirection: "row",
                   alignItems: "flex-start",
                   gap: 8,
                 }}
               >
+                <If when={replayStage() === "speak"}>
+                  <View style={{ paddingTop: 6 }}>
+                    <StatusDot color={theme().emerald} size={5} pulse />
+                  </View>
+                </If>
                 <View style={{ flex: 1 }}>
                   <TextView
-                    markdown={latestLiveOutcome() || currentSession()?.lastOutcome || ""}
+                    markdown={
+                      latestLiveOutcome() ||
+                      (currentSession()
+                        ? resolveReplaySpokenOutcome(
+                            currentSession()!,
+                            currentSession()!.recordedSteps.length,
+                          )
+                        : "")
+                    }
                     selectable
                     links="open"
                     options={{ streaming: true }}
@@ -955,13 +990,13 @@ export function MainView(props: MainViewProps) {
                         ...TEXT_BASE,
                         fontSize: 12.5,
                         lineHeight: 19,
-                        color: theme().textBody,
+                        color: replayStage() === "speak" ? theme().emerald : theme().textBody,
                       },
                       paragraph: {
                         ...TEXT_BASE,
                         fontSize: 12.5,
                         lineHeight: 19,
-                        color: theme().textBody,
+                        color: replayStage() === "speak" ? theme().emerald : theme().textBody,
                       },
                       heading1: {
                         ...TEXT_BASE,
@@ -984,29 +1019,41 @@ export function MainView(props: MainViewProps) {
                     }}
                   />
                 </View>
-                <If when={isTtsReady()}>
-                  <Button
-                    onPress={() =>
+                <Button
+                  onPress={() => {
+                    const s = currentSession();
+                    const spoken =
+                      latestLiveOutcome() ||
+                      (s ? resolveReplaySpokenOutcome(s, s.recordedSteps.length) : "");
+                    if (spoken) {
                       void speakTextIfReady(
-                        latestLiveOutcome() || currentSession()?.lastOutcome || "",
+                        spoken,
                         true,
-                      )
+                        undefined,
+                        undefined,
+                        s?.prompt || s?.title || "",
+                        true,
+                      );
                     }
-                    style={{
-                      paddingHorizontal: 6,
-                      paddingVertical: 5,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <SvgIcon src={volumeIcon} size={12} color={theme().textMuted} />
-                  </Button>
-                </If>
+                  }}
+                  style={{
+                    paddingHorizontal: 6,
+                    paddingVertical: 5,
+                    borderRadius: THEME.radiusControl,
+                    borderCurve: "continuous",
+                    backgroundColor: "transparent",
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                >
+                  <SvgIcon
+                    src={volumeIcon}
+                    size={12}
+                    color={replayStage() === "speak" ? theme().emerald : theme().textMuted}
+                  />
+                </Button>
               </View>
-            </If>
+            </View>
           </View>
         </If>
       </Scroll>

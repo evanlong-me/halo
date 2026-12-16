@@ -7,7 +7,11 @@ import {
   isContextOverflowError,
   pruneEphemeralPayloads,
 } from "./src/agent/context";
-import { getReplayableCachedSteps, isForbiddenGuiShellCommand } from "./src/agent/runner";
+import {
+  getReplayableCachedSteps,
+  isForbiddenGuiShellCommand,
+  resolveReplaySpokenOutcome,
+} from "./src/agent/runner";
 import { buildReplayPrompt, type AgentSession } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
 import {
@@ -108,6 +112,9 @@ test("creates a persistent Agent trajectory and returns to history list", async 
   await app.waitFor("列表", { timeout: 3000 });
   expect(app.texts()).toContain("列表");
   expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
+  expect(app.texts()).toContain("操作轨迹");
+  expect(app.texts()).toContain("语音播报");
+  expect(app.texts()).toContain("一键复用");
 
   await app.press("列表");
   await app.waitFor("任务轨迹", { timeout: 3000 });
@@ -310,4 +317,26 @@ test("supports story TTS preview, context-aware voice tone, and cache-first traj
   ]);
   expect(cached.length).toBe(3);
   expect(cached.map((s) => s.tool)).toEqual(["open_app", "mouse_click", "annotate_screen"]);
+
+  expect(
+    resolveReplaySpokenOutcome(
+      {
+        title: "帮我看一下我微信在哪。",
+        prompt: "帮我看一下我微信在哪。",
+        lastOutcome: "微信就在屏幕底部的程序坞里，已经给你圈出来了。",
+      },
+      2,
+    ),
+  ).toBe("微信就在屏幕底部的程序坞里，已经给你圈出来了。");
+
+  expect(
+    resolveReplaySpokenOutcome(
+      {
+        title: "你打开我的微信吧。",
+        prompt: "你打开我的微信吧。",
+        lastOutcome: "",
+      },
+      1,
+    ),
+  ).toContain("你打开我的微信吧");
 });

@@ -275,7 +275,12 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "voice_speak" => {
             let args: voice::VoiceSpeakArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::speak(&args.text, args.voice.as_deref(), args.instruct.as_deref())?;
+            voice::speak(
+                &args.text,
+                args.voice.as_deref(),
+                args.instruct.as_deref(),
+                args.allow_system_fallback.unwrap_or(false),
+            )?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_play_pcm" => {
