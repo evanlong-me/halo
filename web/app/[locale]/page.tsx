@@ -25,7 +25,6 @@ export default async function HomePage({
   }
 
   const dict = getDictionary(locale);
-  const isEn = locale === "en";
 
   return (
     <div className="relative min-h-dvh overflow-x-clip text-ink">
@@ -72,11 +71,6 @@ export default async function HomePage({
               <div className="min-w-0 lg:col-span-6 lg:flex lg:flex-col lg:items-end">
                 <div className="w-full min-w-0 sm:max-w-[520px]">
                   <WaitlistBar inputId="waitlist-email-hero" tone="sky" />
-                  <p className="mt-2.5 text-left font-mono text-[12.5px] text-white/88 drop-shadow-[0_1px_10px_rgba(10,24,20,0.35)] sm:text-[13px] lg:text-right">
-                    {isEn
-                      ? "Right Option to speak · Ctrl+Space · Esc to stop"
-                      : "右 Option 说话 · Ctrl+Space 呼出 · Esc 停止"}
-                  </p>
                 </div>
               </div>
             </div>

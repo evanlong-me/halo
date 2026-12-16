@@ -25,7 +25,6 @@ export const en: Dictionary = {
       `${filled} / 100 claimed · ${remaining} left`,
     earlyBirdFull: (total) => `First 100 claimed · ${total} waiting`,
     platformNote: "macOS 14+ · Own keys",
-    shortcutHint: "Right Option to speak · Ctrl+Space",
   },
   modesSection: {
     heading: "Two modes, control and live voice in one",

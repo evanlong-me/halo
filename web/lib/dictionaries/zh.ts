@@ -23,7 +23,6 @@ export interface Dictionary {
     earlyBirdRemaining: (filled: number, remaining: number) => string;
     earlyBirdFull: (total: number) => string;
     platformNote: string;
-    shortcutHint: string;
   };
   modesSection: {
     heading: string;
@@ -131,7 +130,6 @@ export const zh: Dictionary = {
       `已预约 ${filled} / 100 · 余 ${remaining} 席`,
     earlyBirdFull: (total) => `前 100 席已满 · 共 ${total} 人候补`,
     platformNote: "macOS 14+ · 自带密钥",
-    shortcutHint: "右 Option 说话 · Ctrl+Space 呼出",
   },
   modesSection: {
     heading: "双模式，操控与对话一体",
