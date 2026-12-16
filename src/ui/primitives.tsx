@@ -8,9 +8,9 @@ export function SectionTitle(props: { text: string; right?: string }) {
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        paddingHorizontal: 16,
-        paddingTop: 12,
-        paddingBottom: 6,
+        paddingHorizontal: 18,
+        paddingTop: 15,
+        paddingBottom: 7,
       }}
     >
       <Text

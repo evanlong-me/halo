@@ -657,11 +657,11 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _lastTickTime = [NSDate timeIntervalSinceReferenceDate];
         _lastThemeCheckTime = _lastTickTime;
 
-        // 1. Hand-drawn circle overlay window (placed dynamically on whichever screen holds the target)
+        // 1. Hand-drawn circle overlay window (defer:YES prevents any transient surface flash on spawn)
         _circleWindow = [[NSWindow alloc] initWithContentRect:screenFrame
                                                     styleMask:NSWindowStyleMaskBorderless
                                                       backing:NSBackingStoreBuffered
-                                                        defer:NO];
+                                                        defer:YES];
         _circleWindow.opaque = NO;
         _circleWindow.backgroundColor = [NSColor clearColor];
         _circleWindow.hasShadow = NO;
@@ -675,12 +675,12 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _circleView.darkMix = _curDarkMix;
         _circleWindow.contentView = _circleView;
 
-        // 2. Virtual cursor window (stays above the circle layer)
+        // 2. Virtual cursor window (stays above the circle layer; defer:YES avoids spawn flash)
         NSRect rect = NSMakeRect(0, 0, kWindowWidth, kWindowHeight);
         _window = [[NSWindow alloc] initWithContentRect:rect
                                               styleMask:NSWindowStyleMaskBorderless
                                                 backing:NSBackingStoreBuffered
-                                                  defer:NO];
+                                                  defer:YES];
         _window.opaque = NO;
         _window.backgroundColor = [NSColor clearColor];
         _window.hasShadow = NO;
@@ -1077,7 +1077,10 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             self.popOffsetVel = 0.0;
             self.followMouse = NO;
             self.bezierActive = NO;
+            self.initializedPos = NO;
+            self.cursorView.followingRealCursor = NO;
             self.cursorView.pillLabelStyle = NO;
+            self.cursorView.statusLabel = @"";
             self.window.alphaValue = 0.0;
             [self.window orderOut:nil];
         }
@@ -1153,8 +1156,18 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
-    if ([cmd isEqualToString:@"clear_circle"]) {
+    if ([cmd isEqualToString:@"clear_circle"] || [cmd isEqualToString:@"clear_all"]) {
         [self clearCircleOverlay];
+        self.autoHideDeadline = 0.0;
+        self.bezierActive = NO;
+        self.initializedPos = NO;
+        self.followMouse = NO;
+        self.cursorView.followingRealCursor = NO;
+        self.cursorView.statusLabel = @"";
+        if (self.desiredVisible || self.window.isVisible) {
+            self.desiredVisible = NO;
+            self.hideStartTime = now;
+        }
         return;
     }
 
@@ -1194,6 +1207,10 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.followMouse = followNum.boolValue;
     } else if ([cmd isEqualToString:@"move"] || [cmd isEqualToString:@"click"] || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"circle"]) {
         self.followMouse = NO;
+    } else if ((!nx || !ny) && ([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"])) {
+        // Status/voice pings without explicit target coordinates ALWAYS follow the real mouse
+        // so the cursor NEVER respawns at stale coordinates from an earlier conversation!
+        self.followMouse = YES;
     }
 
     self.cursorView.followingRealCursor = self.followMouse;

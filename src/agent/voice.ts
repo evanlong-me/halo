@@ -179,10 +179,10 @@ export async function toggleVoiceInput(
   }
 }
 
-/** Fixed vivid mini-story used by the local TTS preview button in Settings. */
+/** Fixed vivid Chinese-English mixed mini-story used by the local TTS preview button in Settings. */
 export const TTS_PREVIEW_STORY =
-  "深秋的夜里，老钟表匠在阁楼修好了一只停摆三十年的怀表。指针重新走动的那一刻，窗外的风忽然停了，整条街的灯一盏接一盏亮了起来。";
-export const TTS_PREVIEW_INSTRUCT = "温柔沉静地讲故事，语速自然，有画面感";
+  "深秋的夜里，老钟表匠在阁楼修好了一只停摆三十年的 vintage pocket watch。当指针重新发出滴答声，窗外的风忽然停了，整条街的 neon lights 一盏接一盏亮了起来，仿佛在轻声说：welcome back, old friend.";
+export const TTS_PREVIEW_INSTRUCT = "温柔沉静地讲故事，中英自然衔接，语速舒缓有画面感";
 
 export interface ParsedVoiceTone {
   cleanText: string;

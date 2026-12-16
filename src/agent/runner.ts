@@ -169,6 +169,10 @@ function hideVirtualCursor(): void {
   void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
 }
 
+function clearVirtualCursorAll(): void {
+  void Native.virtualCursor({ cmd: "clear_all" }).catch(() => undefined);
+}
+
 function appendTimeline(sessionId: string, item: Omit<TimelineItem, "id" | "timestamp">): string {
   const id = nextId("item");
   const entry: TimelineItem = {
@@ -745,20 +749,13 @@ async function executeTool(
       const label = String(args.label ?? "这里").trim() || "这里";
       const boxW = Math.max(40, scaled.w);
       const boxH = Math.max(28, scaled.h);
-      // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle
-      circleVirtualCursorAt(scaled.x, scaled.y, label, boxW, boxH, 4.6);
+      // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle.
+      // Intentionally NOT added to recordedSteps so one-off visual guide hints never hijack cached replays.
+      circleVirtualCursorAt(scaled.x, scaled.y, label, boxW, boxH, 4.2);
       return {
         ok: true,
         summary: `画圈引导 "${label}"`,
         content: JSON.stringify({ ok: true, x: scaled.x, y: scaled.y, width: boxW, height: boxH }),
-        recordedStep: {
-          kind: "preview",
-          label: `画圈 "${label}"`,
-          tool: "annotate_screen",
-          args: { label, width: boxW, height: boxH },
-          logicalX: scaled.x,
-          logicalY: scaled.y,
-        },
       };
     }
 
@@ -1439,7 +1436,12 @@ export async function startTask(
   void runLoop(sessionId);
 }
 
-const NON_REPLAYABLE_TOOLS = new Set(["capture_screen", "get_ui_tree", "run_applescript"]);
+const NON_REPLAYABLE_TOOLS = new Set([
+  "capture_screen",
+  "get_ui_tree",
+  "run_applescript",
+  "annotate_screen",
+]);
 
 const FORBIDDEN_GUI_SHELL_RE =
   /\b(osascript|cliclick|xdotool|ydotool|automator|CGEventCreateMouseEvent|CGWarpMouseCursorPosition)\b|System Events/i;
@@ -1734,7 +1736,7 @@ export function stopTask(): void {
   void closeRealtimeSession();
   void stopLiveRealtimeSession();
   stopVoiceAll();
-  hideVirtualCursor();
+  clearVirtualCursorAll();
   agentStatus.set("idle");
   agentStatusText.set("已停止");
   if (wasRunning) {
@@ -1747,6 +1749,9 @@ export function openAgent(id: string): void {
     return;
   }
   void closeRealtimeSession();
+  if (agentStatus() !== "running") {
+    clearVirtualCursorAll();
+  }
   const found = selectAgent(id);
   if (found) {
     liveMessages = [...found.messages];
@@ -1760,6 +1765,8 @@ export function openAgent(id: string): void {
 export function backToAgentsHome(): void {
   if (agentStatus() === "running") {
     stopTask();
+  } else {
+    clearVirtualCursorAll();
   }
   void closeRealtimeSession();
   closeActiveAgent();

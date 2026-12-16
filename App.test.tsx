@@ -271,7 +271,8 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
 });
 
 test("supports story TTS preview, context-aware voice tone, and cache-first trajectory replay", () => {
-  expect(TTS_PREVIEW_STORY).toContain("怀表");
+  expect(TTS_PREVIEW_STORY).toContain("vintage pocket watch");
+  expect(TTS_PREVIEW_STORY).toContain("welcome back");
   expect(TTS_PREVIEW_INSTRUCT).toContain("讲故事");
 
   const parsed = parseVoiceToneTag("搞定，已经帮你打开了。[TONE:轻松带点笑意]");
@@ -290,6 +291,16 @@ test("supports story TTS preview, context-aware voice tone, and cache-first traj
       label: "预览 Chrome",
       tool: "capture_screen",
       args: {},
+      timestamp: 1,
+    },
+    {
+      id: "a1",
+      kind: "preview",
+      label: '画圈 "微信"',
+      tool: "annotate_screen",
+      args: { label: "微信" },
+      logicalX: 716,
+      logicalY: 390,
       timestamp: 1,
     },
     {

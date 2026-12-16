@@ -101,14 +101,14 @@ export function SettingsView(props: SettingsViewProps) {
       <Button
         onPress={() => selectProvider(p())}
         style={{
-          paddingHorizontal: 9,
-          paddingVertical: 5,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
           borderRadius: THEME.radiusControl,
           borderCurve: "continuous",
           backgroundColor: isSelected() ? theme().bgPillActive : "transparent",
           flexDirection: "row",
           alignItems: "center",
-          gap: 5,
+          gap: 6,
           ...TRANSITION_FAST,
         }}
         hoverStyle={{
@@ -141,8 +141,8 @@ export function SettingsView(props: SettingsViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 10,
-          paddingVertical: 9,
+          paddingHorizontal: 14,
+          paddingVertical: 11,
           borderBottomWidth: 1,
           borderColor: theme().divider,
         }}
@@ -197,20 +197,20 @@ export function SettingsView(props: SettingsViewProps) {
         {/* Provider selectors */}
         <View
           style={{
-            paddingBottom: 11,
+            paddingBottom: 14,
             borderBottomWidth: 1,
             borderColor: theme().divider,
           }}
         >
           <SectionTitle text="海外主流厂家" />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingHorizontal: 10 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14 }}>
             <Each of={overseas()} key={(p) => p.id}>
               {(p) => renderProviderTab(p)}
             </Each>
           </View>
 
           <SectionTitle text="国内厂家 & 自定义" />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingHorizontal: 10 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 14 }}>
             <Each of={domestic()} key={(p) => p.id}>
               {(p) => renderProviderTab(p)}
             </Each>
@@ -224,8 +224,8 @@ export function SettingsView(props: SettingsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 10,
+              paddingHorizontal: 18,
+              paddingVertical: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
@@ -250,9 +250,9 @@ export function SettingsView(props: SettingsViewProps) {
             style={{
               flexDirection: "row",
               alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 10,
-              gap: 10,
+              paddingHorizontal: 18,
+              paddingVertical: 12,
+              gap: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
@@ -282,14 +282,14 @@ export function SettingsView(props: SettingsViewProps) {
           {/* Model inline row + quick presets */}
           <View
             style={{
-              paddingHorizontal: 16,
-              paddingVertical: 10,
-              gap: 8,
+              paddingHorizontal: 18,
+              paddingVertical: 12,
+              gap: 10,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
                 <SvgIcon src={sparkIcon} size={12} color={theme().textMuted} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>模型</Text>
@@ -312,7 +312,7 @@ export function SettingsView(props: SettingsViewProps) {
             </View>
 
             <If when={active().preset.models.length > 0}>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingLeft: 102 }}>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 104 }}>
                 <Each of={active().preset.models} key={(m) => m}>
                   {(m) => {
                     const selected = () => active().creds.model === m();
@@ -357,14 +357,14 @@ export function SettingsView(props: SettingsViewProps) {
           <If when={Boolean(active().preset.realtimeProtocol)}>
             <View
               style={{
-                paddingHorizontal: 16,
-                paddingVertical: 10,
-                gap: 8,
+                paddingHorizontal: 18,
+                paddingVertical: 12,
+                gap: 10,
                 borderBottomWidth: 1,
                 borderColor: theme().dividerSoft,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                 <View style={{ width: 92, flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <SvgIcon src={activityIcon} size={12} color={theme().emerald} />
                   <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
@@ -389,7 +389,7 @@ export function SettingsView(props: SettingsViewProps) {
               </View>
 
               <If when={(active().preset.realtimeModels?.length ?? 0) > 0}>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingLeft: 102 }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 104 }}>
                   <Each of={active().preset.realtimeModels ?? []} key={(m) => m}>
                     {(m) => {
                       const selected = () => active().creds.realtimeModel === m();
@@ -509,9 +509,9 @@ export function SettingsView(props: SettingsViewProps) {
             style={{
               flexDirection: "row",
               alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 10,
-              gap: 10,
+              paddingHorizontal: 18,
+              paddingVertical: 12,
+              gap: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
@@ -543,8 +543,8 @@ export function SettingsView(props: SettingsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 9,
+              paddingHorizontal: 18,
+              paddingVertical: 11,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
@@ -595,9 +595,9 @@ export function SettingsView(props: SettingsViewProps) {
           {/* Qwen3-ASR 0.6B (STT) */}
           <View
             style={{
-              paddingHorizontal: 16,
-              paddingVertical: 10,
-              gap: 6,
+              paddingHorizontal: 18,
+              paddingVertical: 12,
+              gap: 8,
               borderTopWidth: 1,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
@@ -742,9 +742,9 @@ export function SettingsView(props: SettingsViewProps) {
           {/* Qwen3-TTS 1.7B CustomVoice 8-bit (TTS — identical description format as ASR; voice selector appears only after download) */}
           <View
             style={{
-              paddingHorizontal: 16,
-              paddingVertical: 10,
-              gap: 6,
+              paddingHorizontal: 18,
+              paddingVertical: 12,
+              gap: 8,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
@@ -863,6 +863,7 @@ export function SettingsView(props: SettingsViewProps) {
                       }))}
                       onChange={({ value }) => {
                         if (value) {
+                          playSfx("confirm");
                           void saveSettings({ ...settings(), ttsVoice: value });
                         }
                       }}
@@ -874,15 +875,17 @@ export function SettingsView(props: SettingsViewProps) {
                         borderCurve: "continuous",
                         borderWidth: 0.5,
                         borderColor: theme().borderWindow,
-                        padding: 4,
-                        minWidth: 168,
+                        padding: 6,
+                        width: 224,
+                        minWidth: 224,
                       }}
                       itemStyle={{
                         ...TEXT_BASE,
-                        fontSize: 11.5,
+                        fontSize: 12,
+                        numberOfLines: 1,
                         color: theme().textPrimary,
-                        paddingHorizontal: 8,
-                        paddingVertical: 6,
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
                         borderRadius: THEME.radiusControl,
                         borderCurve: "continuous",
                       }}
@@ -891,9 +894,9 @@ export function SettingsView(props: SettingsViewProps) {
                           style={{
                             flexDirection: "row",
                             alignItems: "center",
-                            gap: 4,
-                            paddingHorizontal: 8,
-                            paddingVertical: 4,
+                            gap: 5,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
                             borderRadius: THEME.radiusControl,
                             borderCurve: "continuous",
                             backgroundColor: theme().bgPillSubtle,
@@ -903,6 +906,7 @@ export function SettingsView(props: SettingsViewProps) {
                             style={{
                               ...TEXT_BASE,
                               fontSize: 11,
+                              numberOfLines: 1,
                               color: theme().textPrimary,
                             }}
                           >
@@ -926,8 +930,8 @@ export function SettingsView(props: SettingsViewProps) {
                       )
                     }
                     style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
                       backgroundColor: theme().bgPillSubtle,
@@ -946,7 +950,7 @@ export function SettingsView(props: SettingsViewProps) {
                       alignItems: "center",
                       gap: 4,
                       paddingHorizontal: 7,
-                      paddingVertical: 4,
+                      paddingVertical: 5,
                       borderRadius: THEME.radiusControl,
                       borderCurve: "continuous",
                       backgroundColor: "transparent",
@@ -975,8 +979,8 @@ export function SettingsView(props: SettingsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 9,
+              paddingHorizontal: 18,
+              paddingVertical: 11,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
@@ -1032,26 +1036,35 @@ export function SettingsView(props: SettingsViewProps) {
             </Button>
           </View>
 
-          {/* Global Push-to-Talk Hotkey customization (Default: Right Option) */}
+          {/* Global Push-to-Talk Hotkey customization (Clean 3-tier layout, Default: Right Option) */}
           <View
             style={{
-              paddingHorizontal: 16,
-              paddingVertical: 10,
-              gap: 8,
+              paddingHorizontal: 18,
+              paddingVertical: 14,
+              gap: 11,
               borderTopWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
+            {/* Row 1: Title + clean Enable/Disable switch */}
             <View
               style={{
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
+                gap: 10,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                <SvgIcon src={micIcon} size={12} color={theme().textMuted} />
-                <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <SvgIcon src={micIcon} size={12.5} color={theme().textMuted} />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 12,
+                    fontWeight: "500",
+                    color: theme().textPrimary,
+                  }}
+                >
                   全局按住说话 (Push-to-Talk)
                 </Text>
               </View>
@@ -1066,14 +1079,14 @@ export function SettingsView(props: SettingsViewProps) {
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 6,
-                  paddingHorizontal: 8,
+                  paddingHorizontal: 9,
                   paddingVertical: 4,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
-                  backgroundColor: "transparent",
+                  backgroundColor: settings().pttEnabled ? theme().bgPillSubtle : "transparent",
                   ...TRANSITION_FAST,
                 }}
-                hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                hoverStyle={{ backgroundColor: theme().bgPillActive }}
               >
                 <StatusDot
                   color={
@@ -1088,58 +1101,60 @@ export function SettingsView(props: SettingsViewProps) {
                 <Text
                   style={{
                     ...TEXT_BASE,
-                    fontSize: 11.5,
+                    fontSize: 11,
                     color: settings().pttEnabled ? theme().textPrimary : theme().textMuted,
                   }}
                 >
                   {!settings().pttEnabled
                     ? "已关闭"
                     : pttActive()
-                      ? `已启用 · ${settings().pttHotkey.label}`
-                      : `${settings().pttHotkey.label}（需辅助功能）`}
+                      ? "已启用"
+                      : "需辅助功能"}
                 </Text>
               </Button>
             </View>
 
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
-              <Each of={PTT_HOTKEY_PRESETS} key={(p) => p.label}>
-                {(p) => {
-                  const isSel = () =>
-                    settings().pttHotkey.mode === p().mode &&
-                    settings().pttHotkey.keyCode === p().keyCode &&
-                    settings().pttHotkey.modifiers === p().modifiers;
-                  return (
-                    <Button
-                      onPress={() => {
-                        setPttHotkey(p());
-                        playSfx("confirm");
-                        void syncPttConfig(p());
-                      }}
-                      style={{
-                        paddingHorizontal: 7,
-                        paddingVertical: 3,
-                        borderRadius: THEME.radiusControl,
-                        borderCurve: "continuous",
-                        backgroundColor: isSel() ? theme().bgPillActive : "transparent",
-                        ...TRANSITION_FAST,
-                      }}
-                      hoverStyle={{
-                        backgroundColor: isSel() ? theme().bgPillActive : theme().bgRowHover,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 10.5,
-                          color: isSel() ? theme().textPrimary : theme().textMuted,
-                        }}
-                      >
-                        {p().label}
-                      </Text>
-                    </Button>
-                  );
-                }}
-              </Each>
+            {/* Row 2: Dedicated current hotkey card + custom record button */}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                borderRadius: THEME.radiusRow,
+                borderCurve: "continuous",
+                backgroundColor: theme().bgSubtleSurface,
+                borderWidth: 0.5,
+                borderColor: theme().divider,
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                  当前按键
+                </Text>
+                <View
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: THEME.radiusControl,
+                    borderCurve: "continuous",
+                    backgroundColor: theme().bgPillActive,
+                  }}
+                >
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11.5,
+                      fontWeight: "600",
+                      color: theme().textPrimary,
+                    }}
+                  >
+                    {settings().pttHotkey.label}
+                  </Text>
+                </View>
+              </View>
 
               <Button
                 onPress={() => {
@@ -1152,8 +1167,8 @@ export function SettingsView(props: SettingsViewProps) {
                   }
                 }}
                 style={{
-                  paddingHorizontal: 8,
-                  paddingVertical: 3,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
                   backgroundColor: pttCapturing() ? theme().roseBg : theme().bgPillSubtle,
@@ -1166,28 +1181,76 @@ export function SettingsView(props: SettingsViewProps) {
                 <Text
                   style={{
                     ...TEXT_BASE,
-                    fontSize: 10.5,
+                    fontSize: 11,
                     fontWeight: "500",
                     color: pttCapturing() ? theme().rose : theme().textPrimary,
                   }}
                 >
-                  {pttCapturing() ? "请按下任意按键（Esc 取消）…" : "录制自定义按键"}
+                  {pttCapturing() ? "请按下按键（Esc 取消）…" : "录制自定义按键"}
                 </Text>
               </Button>
+            </View>
+
+            {/* Row 3: Clean horizontal quick presets */}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                预设
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
+                <Each of={PTT_HOTKEY_PRESETS} key={(p) => p.label}>
+                  {(p) => {
+                    const isSel = () =>
+                      settings().pttHotkey.mode === p().mode &&
+                      settings().pttHotkey.keyCode === p().keyCode &&
+                      settings().pttHotkey.modifiers === p().modifiers;
+                    return (
+                      <Button
+                        onPress={() => {
+                          setPttHotkey(p());
+                          playSfx("confirm");
+                          void syncPttConfig(p());
+                        }}
+                        style={{
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                          borderRadius: THEME.radiusControl,
+                          borderCurve: "continuous",
+                          backgroundColor: isSel() ? theme().bgPillActive : theme().bgSubtleSurface,
+                          ...TRANSITION_FAST,
+                        }}
+                        hoverStyle={{
+                          backgroundColor: isSel() ? theme().bgPillActive : theme().bgRowHover,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11,
+                            fontWeight: isSel() ? "500" : "400",
+                            color: isSel() ? theme().textPrimary : theme().textSecondary,
+                          }}
+                        >
+                          {p().label}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
             </View>
           </View>
         </View>
         </View>
 
         {/* Agent behavior inline rows */}
-        <View>
+        <View style={{ paddingBottom: 6 }}>
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 9,
+              paddingHorizontal: 18,
+              paddingVertical: 11,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
@@ -1239,8 +1302,8 @@ export function SettingsView(props: SettingsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 9,
+              paddingHorizontal: 18,
+              paddingVertical: 11,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
@@ -1293,8 +1356,8 @@ export function SettingsView(props: SettingsViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 9,
+              paddingHorizontal: 18,
+              paddingVertical: 11,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
@@ -1319,8 +1382,8 @@ export function SettingsView(props: SettingsViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 10,
-          paddingVertical: 8,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
           backgroundColor: theme().bgFooter,
           borderTopWidth: 1,
           borderColor: theme().divider,

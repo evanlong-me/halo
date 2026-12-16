@@ -81,29 +81,46 @@ function HaloApp() {
     });
   }
 
-  const toggleMainWindow = () => {
+  let lastShownAt = Date.now();
+  let lastHiddenByBlurAt = 0;
+
+  const showMainWindow = () => {
     const win = Window.get("main");
     if (!win) return;
+    lastShownAt = Date.now();
+    const st = win.state();
+    if (!st?.visible) {
+      win.show();
+    }
+    win.focus();
+  };
+
+  const toggleMainWindow = (fromTray = false) => {
+    const win = Window.get("main");
+    if (!win) return;
+    if (fromTray && Date.now() - lastHiddenByBlurAt < 260) {
+      return;
+    }
     const st = win.state();
     if (st?.visible && st?.focused) {
       win.hide();
     } else {
-      win.show();
-      win.focus();
+      showMainWindow();
     }
   };
 
   if (desktopAvailable) {
     Application.setQuitMode("explicit");
+    Application.on("reopen", () => showMainWindow());
 
     Tray.set({
       icon: trayIcon,
       tooltip: "Halo",
-      onClick: () => toggleMainWindow(),
+      onClick: () => toggleMainWindow(true),
       menu: [
         {
           label: "显示 / 隐藏 Halo",
-          onSelect: () => toggleMainWindow(),
+          onSelect: () => toggleMainWindow(false),
         },
         {
           label: "开始 / 结束实时语音通话",
@@ -120,16 +137,14 @@ function HaloApp() {
           label: "macOS 权限中心",
           onSelect: () => {
             activeTab.set("permissions");
-            Window.get("main")?.show();
-            Window.get("main")?.focus();
+            showMainWindow();
           },
         },
         {
           label: "模型与 BYOK 设置",
           onSelect: () => {
             activeTab.set("settings");
-            Window.get("main")?.show();
-            Window.get("main")?.focus();
+            showMainWindow();
           },
         },
         { type: "separator" },
@@ -141,11 +156,11 @@ function HaloApp() {
     });
 
     void (async () => {
-      const okCtrl = await GlobalShortcut.register("ctrl+space", toggleMainWindow);
+      const okCtrl = await GlobalShortcut.register("ctrl+space", () => toggleMainWindow(false));
       if (okCtrl) {
         shortcutLabel.set("Ctrl+Space");
       } else {
-        const okAlt = await GlobalShortcut.register("alt+space", toggleMainWindow);
+        const okAlt = await GlobalShortcut.register("alt+space", () => toggleMainWindow(false));
         if (okAlt) {
           shortcutLabel.set("Option+Space");
         }
@@ -188,8 +203,8 @@ function HaloApp() {
       level="floating"
       workspaces="all"
       backdrop="none"
-      defaultSize={{ width: 540, height: 444 }}
-      minSize={{ width: 440, height: 360 }}
+      defaultSize={{ width: 580, height: 500 }}
+      minSize={{ width: 480, height: 400 }}
       defaultPosition="center"
       resizable
       movable
@@ -197,7 +212,12 @@ function HaloApp() {
       closeOnBlur={false}
       closeOnEscape={false}
       onFocusChange={({ focused }) => {
-        if (!focused && activeTab() === "main") {
+        if (focused) {
+          lastShownAt = Date.now();
+          return;
+        }
+        if (activeTab() === "main" && Date.now() - lastShownAt > 350) {
+          lastHiddenByBlurAt = Date.now();
           Window.get("main")?.hide();
         }
       }}

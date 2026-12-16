@@ -213,8 +213,8 @@ export function MainView(props: MainViewProps) {
         style={{
           flexDirection: "row",
           alignItems: "center",
-          paddingHorizontal: 14,
-          paddingVertical: 12,
+          paddingHorizontal: 16,
+          paddingVertical: 14,
           gap: 10,
           borderBottomWidth: 1,
           borderColor: theme().divider,
@@ -432,12 +432,12 @@ export function MainView(props: MainViewProps) {
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            paddingHorizontal: 14,
-            paddingVertical: 7,
+            paddingHorizontal: 16,
+            paddingVertical: 9,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
             backgroundColor: theme().bgSubtleSurface,
-            gap: 8,
+            gap: 10,
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
@@ -520,11 +520,11 @@ export function MainView(props: MainViewProps) {
       <Scroll style={{ flex: 1 }}>
         {/* Launcher Home: Persistent Agent Trajectories + Quick Prompts + Config */}
         <If when={currentSession() === null}>
-          <View style={{ paddingBottom: 10 }}>
+          <View style={{ paddingBottom: 14 }}>
             <If when={agents().length > 0}>
               <View
                 style={{
-                  paddingBottom: 8,
+                  paddingBottom: 10,
                   borderBottomWidth: 1,
                   borderColor: theme().dividerSoft,
                 }}
@@ -533,7 +533,7 @@ export function MainView(props: MainViewProps) {
                   text="Agent 轨迹"
                   right={`${agents().length} 个会话`}
                 />
-                <View style={{ paddingHorizontal: 8, gap: 2 }}>
+                <View style={{ paddingHorizontal: 10, gap: 3 }}>
                   <Each of={agents()} key={(a) => a.id}>
                     {(a) => (
                       <View
@@ -659,7 +659,7 @@ export function MainView(props: MainViewProps) {
               }
             />
 
-            <View style={{ paddingHorizontal: 8, gap: 2 }}>
+            <View style={{ paddingHorizontal: 10, gap: 3 }}>
               <Each of={QUICK_PROMPTS} key={(p) => p.label}>
                 {(p) => (
                   <Button
@@ -668,11 +668,11 @@ export function MainView(props: MainViewProps) {
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      paddingHorizontal: 10,
-                      paddingVertical: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 11,
                       borderRadius: THEME.radiusRow,
                       borderCurve: "continuous",
-                      gap: 10,
+                      gap: 12,
                       backgroundColor: "transparent",
                       ...TRANSITION_FAST,
                     }}
@@ -708,13 +708,13 @@ export function MainView(props: MainViewProps) {
             {/* Full-bleed hairline divider + concise configuration rows */}
             <View
               style={{
-                marginTop: 8,
+                marginTop: 12,
                 borderTopWidth: 1,
                 borderColor: theme().dividerSoft,
               }}
             >
               <SectionTitle text="配置" />
-              <View style={{ paddingHorizontal: 8, gap: 2 }}>
+              <View style={{ paddingHorizontal: 10, gap: 3 }}>
                 <Button
                   onPress={() => props.onOpenSettings("model")}
                   style={{
@@ -839,11 +839,11 @@ export function MainView(props: MainViewProps) {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingHorizontal: 14,
-              paddingVertical: 7,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
-              gap: 8,
+              gap: 10,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
@@ -1345,8 +1345,8 @@ export function MainView(props: MainViewProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 10,
-          paddingVertical: 8,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
           backgroundColor: theme().bgFooter,
           borderTopWidth: 1,
           borderColor: theme().divider,

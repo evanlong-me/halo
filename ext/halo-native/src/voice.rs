@@ -338,15 +338,15 @@ fn tts_cancel_stdin_slot() -> &'static Mutex<Option<Arc<Mutex<ChildStdin>>>> {
 
 fn voice_metadata(raw_key: &str) -> (String, String, String) {
     match raw_key.trim().to_ascii_lowercase().as_str() {
-        "vivian" => ("Vivian".into(), "Vivian".into(), "明亮女声 · 中文".into()),
-        "serena" => ("Serena".into(), "Serena".into(), "温柔女声 · 中文".into()),
-        "uncle_fu" => ("Uncle_Fu".into(), "Uncle Fu".into(), "沉稳男声 · 中文".into()),
-        "dylan" => ("Dylan".into(), "Dylan".into(), "北京青年男声".into()),
-        "eric" => ("Eric".into(), "Eric".into(), "成都活力男声".into()),
-        "ryan" => ("Ryan".into(), "Ryan".into(), "活力男声 · 英文".into()),
-        "aiden" => ("Aiden".into(), "Aiden".into(), "阳光美式男声".into()),
-        "ono_anna" => ("Ono_Anna".into(), "Ono Anna".into(), "灵动女声 · 日文".into()),
-        "sohee" => ("Sohee".into(), "Sohee".into(), "温柔女声 · 韩文".into()),
+        "vivian" => ("Vivian".into(), "Vivian".into(), "明亮女声".into()),
+        "serena" => ("Serena".into(), "Serena".into(), "温柔女声".into()),
+        "uncle_fu" => ("Uncle_Fu".into(), "Uncle Fu".into(), "沉稳男声".into()),
+        "dylan" => ("Dylan".into(), "Dylan".into(), "北京男声".into()),
+        "eric" => ("Eric".into(), "Eric".into(), "成都男声".into()),
+        "ryan" => ("Ryan".into(), "Ryan".into(), "英文男声".into()),
+        "aiden" => ("Aiden".into(), "Aiden".into(), "美式男声".into()),
+        "ono_anna" => ("Ono_Anna".into(), "Ono Anna".into(), "日文女声".into()),
+        "sohee" => ("Sohee".into(), "Sohee".into(), "韩文女声".into()),
         other => {
             let label = other.replace('_', " ");
             (raw_key.to_string(), label, "预设音色".into())

@@ -155,7 +155,8 @@ pub fn send_full(
             .lock()
             .map_err(|_| "cursor daemon mutex poisoned".to_string())?;
 
-        if cmd == "hide" && guard.is_none() {
+        let is_clear_cmd = matches!(cmd, "hide" | "clear_circle" | "clear_all");
+        if is_clear_cmd && guard.is_none() {
             return Ok(());
         }
 
@@ -173,7 +174,7 @@ pub fn send_full(
             None => true,
         };
         if needs_spawn {
-            if cmd == "hide" {
+            if is_clear_cmd {
                 return Ok(());
             }
             state.child = Some(spawn_helper()?);
@@ -184,17 +185,25 @@ pub fn send_full(
             state.last_y = ny;
         }
 
-        let send_coords = follow != Some(true);
+        // Never inject stale last_x/last_y from previous tasks into coordinate-less status commands!
+        let effective_follow = if follow.is_some() {
+            follow
+        } else if x.is_none() && y.is_none() && matches!(cmd, "status" | "mode") {
+            Some(true)
+        } else {
+            None
+        };
+        let send_coords = effective_follow != Some(true);
         let wire = WireCommand {
             cmd,
-            x: if send_coords { x.or(Some(state.last_x)) } else { None },
-            y: if send_coords { y.or(Some(state.last_y)) } else { None },
+            x: if send_coords { x } else { None },
+            y: if send_coords { y } else { None },
             width,
             height,
             label,
             mode,
             level,
-            follow,
+            follow: effective_follow,
             hold_seconds,
         };
         let mut line = serde_json::to_string(&wire)
@@ -205,7 +214,7 @@ pub fn send_full(
             && let Some(stdin) = child.stdin.as_mut()
             && stdin.write_all(line.as_bytes()).is_err()
         {
-            if cmd != "hide" {
+            if !is_clear_cmd {
                 state.child = Some(spawn_helper()?);
                 if let Some(c2) = state.child.as_mut()
                     && let Some(s2) = c2.stdin.as_mut()
