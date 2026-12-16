@@ -42,7 +42,7 @@ export function HeroCountLine({
                   : "bg-ink-muted"
                 : isSky
                   ? "bg-white halo-dot-pulse"
-                  : "bg-[#1f7a5c] dark:bg-[#34d399] halo-dot-pulse"
+                  : "bg-[#1f7a5c] halo-dot-pulse"
             }`}
           />
           <span className="truncate">{dict.hero.earlyBirdTitle}</span>
@@ -71,7 +71,7 @@ export function HeroCountLine({
           className={`halo-progress-sheen relative h-full overflow-hidden rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isSky
               ? "bg-white shadow-[0_0_12px_rgba(255,255,255,0.65)]"
-              : "bg-gradient-to-r from-[#2b6cb0] to-[#1f7a5c] dark:from-[#7cc4fa] dark:to-[#34d399]"
+              : "bg-gradient-to-r from-[#2b6cb0] to-[#1f7a5c]"
           }`}
           style={{
             width: filled > 0 ? `${Math.max(4, pct)}%` : "3%",

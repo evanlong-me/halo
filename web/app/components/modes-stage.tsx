@@ -342,8 +342,59 @@ export function ModesStage() {
         />
       </div>
 
+      {/* 3-Pillar Speed & Token Architecture Strip (concise, scannable at a glance) */}
+      <div className="mt-9 grid grid-cols-1 gap-3.5 md:grid-cols-3">
+        <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
+          <span className="mt-0.5 shrink-0 rounded-lg bg-[#1f7a5c]/[0.1] px-2.5 py-1 font-mono text-[12px] font-semibold text-[#1f7a5c]">
+            0 px
+          </span>
+          <div className="min-w-0">
+            <p className="text-[14.5px] font-semibold text-ink">
+              {isEn ? "Strictly zero-pixel UI tree" : "严格零像素 · 真不采图"}
+            </p>
+            <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
+              {isEn
+                ? "Reads native macOS controls directly—instant speed, huge token savings."
+                : "直读系统控件与坐标，0 像素上传，极速响应且省下海量视觉 Token。"}
+            </p>
+          </div>
+        </div>
+
+        <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
+          <span className="mt-0.5 shrink-0 rounded-lg bg-[#2b6cb0]/[0.1] px-2.5 py-1 font-mono text-[12px] font-semibold text-[#2b6cb0]">
+            1 FPS
+          </span>
+          <div className="min-w-0">
+            <p className="text-[14.5px] font-semibold text-ink">
+              {isEn ? "Seamless video frame stream" : "无感视频帧流 · 0 落盘"}
+            </p>
+            <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
+              {isEn
+                ? "ScreenCaptureKit memory stream—no sluggish screenshot-and-wait loop."
+                : "ScreenCaptureKit 原生内存流实时看屏，告别截一张等几秒的卡顿。"}
+            </p>
+          </div>
+        </div>
+
+        <div className="halo-studio-surface flex items-start gap-3.5 rounded-[18px] px-5 py-4">
+          <span className="mt-0.5 shrink-0 rounded-lg bg-[#1f7a5c]/[0.1] px-2.5 py-1 font-mono text-[12px] font-semibold text-[#1f7a5c]">
+            {isEn ? "Right ⌥" : "右 ⌥"}
+          </span>
+          <div className="min-w-0">
+            <p className="text-[14.5px] font-semibold text-ink">
+              {isEn ? "Hold to speak · Live barge-in" : "全局按住说话 · 随时插话"}
+            </p>
+            <p className="mt-1 text-[13px] leading-[1.55] text-ink-secondary">
+              {isEn
+                ? "Talk anywhere without opening a window, or run full-duplex voice calls."
+                : "免呼出窗口直接开口发指令，支持全双工实时语音通话与毫秒级打断。"}
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Balanced 12-column Frosted Studio with strictly aligned top & bottom baselines */}
-      <div className="halo-studio-surface mt-12 grid grid-cols-1 gap-10 rounded-[24px] p-6 sm:p-10 lg:grid-cols-12 lg:gap-0">
+      <div className="halo-studio-surface mt-5 grid grid-cols-1 gap-10 rounded-[24px] p-6 sm:p-10 lg:grid-cols-12 lg:gap-0">
         <div
           key={`copy-${mode}`}
           className="halo-view-enter flex flex-col justify-between lg:col-span-5 lg:border-r lg:border-ink/[0.08] lg:pr-10"
@@ -362,8 +413,8 @@ export function ModesStage() {
                     aria-hidden="true"
                     className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${
                       isGuide
-                        ? "bg-[#2b6cb0] dark:bg-[#7cc4fa]"
-                        : "bg-[#1f7a5c] dark:bg-[#34d399]"
+                        ? "bg-[#2b6cb0]"
+                        : "bg-[#1f7a5c]"
                     }`}
                   />
                   <span>{pt}</span>
@@ -374,7 +425,7 @@ export function ModesStage() {
 
           <div className="mt-6 flex items-center gap-2.5 border-t border-ink/[0.08] pt-4 text-[14px] text-ink-muted">
             {isRealtime ? (
-              <ActivityIcon className="h-3.5 w-3.5 text-[#1f7a5c] dark:text-[#34d399]" />
+              <ActivityIcon className="h-3.5 w-3.5 text-[#1f7a5c]" />
             ) : isControl ? (
               <ShieldIcon className="h-3.5 w-3.5 text-ink/75" />
             ) : (
@@ -399,7 +450,7 @@ export function ModesStage() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink/[0.08] pb-4 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isRealtime ? (
-                <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[#1f7a5c] dark:text-[#34d399]" />
+                <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[#1f7a5c]" />
               ) : isControl ? (
                 <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
               ) : (

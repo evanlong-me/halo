@@ -46,7 +46,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden border-t border-ink/[0.08] bg-white/76 backdrop-blur-2xl transition-colors duration-250 dark:bg-[#0d1420]/84">
+    <footer className="relative overflow-hidden border-t border-ink/[0.08] bg-white/76 backdrop-blur-2xl transition-colors duration-250">
       <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
         {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
@@ -64,12 +64,12 @@ export function SiteFooter({ locale }: { locale: Locale }) {
               <button
                 type="button"
                 onClick={focusWaitlist}
-                className="inline-flex h-10 items-center rounded-xl bg-[#111318] px-4 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936] dark:bg-[#f1f5fa] dark:text-[#0b111b] dark:hover:bg-white"
+                className="inline-flex h-10 items-center rounded-xl bg-[#111318] px-4 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#232936]"
               >
                 {dict.nav.joinWaitlist}
               </button>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c] dark:bg-[#34d399]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c]" />
                 {isEn ? "First 100 · 50% off" : "前 100 席 · 首次 50% 优惠"}
               </span>
             </div>

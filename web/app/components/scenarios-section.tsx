@@ -4,8 +4,6 @@ import { useState } from "react";
 import {
   ActivityIcon,
   EyeIcon,
-  FolderIcon,
-  HaloPointerMark,
   LayersIcon,
   ShieldIcon,
   SparkIcon,
@@ -15,191 +13,280 @@ import { useI18n } from "./i18n-context";
 import { SkyBackdrop } from "./sky-backdrop";
 import { SmoothTabs } from "./smooth-tabs";
 
-type ScenarioId = "realtime" | "browser" | "writing" | "research" | "desktop" | "guide";
+type ScenarioCategoryId = "web" | "writing" | "research" | "voice" | "guide";
 
-interface ScenarioItem {
-  id: ScenarioId;
-  tabZh: string;
-  tabEn: string;
-  tagZh: string;
-  tagEn: string;
+interface MicroScenario {
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  badgeZh: string;
+  badgeEn: string;
   promptZh: string;
   promptEn: string;
-  outcomeZh: string;
-  outcomeEn: string;
-  highlightsZh: readonly [string, string, string];
-  highlightsEn: readonly [string, string, string];
-  cueZh: string;
-  cueEn: string;
+  modeZh: string;
+  modeEn: string;
 }
 
-const SCENARIOS: readonly ScenarioItem[] = [
+interface ScenarioCategory {
+  id: ScenarioCategoryId;
+  tabZh: string;
+  tabEn: string;
+  taglineZh: string;
+  taglineEn: string;
+  summaryZh: string;
+  summaryEn: string;
+  cueZh: string;
+  cueEn: string;
+  cards: readonly [MicroScenario, MicroScenario, MicroScenario];
+}
+
+const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
   {
-    id: "realtime",
-    tabZh: "零像素 · 极速省 Token",
-    tabEn: "Zero-pixel & live",
-    tagZh: "无感帧流 · 严格零像素直读",
-    tagEn: "1 FPS stream · Zero-pixel UI tree",
-    promptZh: "“按住右 Option 直接跟它说：帮我切到邮件把这份附件转发给财务，顺便把日程改到明天下午三点”",
-    promptEn: "“Hold Right Option and say: forward this attachment to finance in Mail and move tomorrow's meeting to 3 PM”",
-    outcomeZh:
-      "常规操作走严格零像素 UI 树直读、真不采图，复杂视觉走 ScreenCaptureKit 1 FPS 无感内存帧流——告别反复截图等待，极速响应且大幅省 Token。",
-    outcomeEn:
-      "Reads native macOS Accessibility UI trees with strictly zero pixels captured, or switches to zero-disk 1 FPS ScreenCaptureKit streaming—blazing fast and radically token-light.",
-    highlightsZh: [
-      "严格零像素 / 真不采图：0 像素上传，极速定位按钮并大幅省 Token",
-      "无感视频帧流（1 FPS）：零磁盘读写内存画面流，拒绝卡顿截图循环",
-      "按住右 Option 全局直接说话，支持全双工实时语音随时插话打断",
+    id: "web",
+    tabZh: "网页与比价",
+    tabEn: "Web & shopping",
+    taglineZh: "浏览器全流程 · 敏感步自动停手",
+    taglineEn: "Full browser flow · Pauses before checkout",
+    summaryZh: "直接操作你已登录的真实浏览器，点击、筛选、填表一气呵成。",
+    summaryEn: "Acts inside your real signed-in browser—clicking, filtering, and filling forms naturally.",
+    cueZh: "像真人一样操控浏览器，付款前自动停手",
+    cueEn: "Navigates real websites and pauses before checkout",
+    cards: [
+      {
+        id: "compare",
+        titleZh: "多站比价加购",
+        titleEn: "Multi-site price check",
+        badgeZh: "付款前停手",
+        badgeEn: "Pauses at pay",
+        promptZh: "“对比这三家店的同款价格和发货时间，把最划算的加入购物车，结账前停下来。”",
+        promptEn: "“Compare prices and delivery across these three stores, add the best deal to cart, and pause before checkout.”",
+        modeZh: "1 FPS 无感帧流 · 键鼠协同",
+        modeEn: "1 FPS stream · Mouse & keyboard",
+      },
+      {
+        id: "booking",
+        titleZh: "餐厅与机酒预约",
+        titleEn: "Dining & travel booking",
+        badgeZh: "自动填表",
+        badgeEn: "Auto-fill",
+        promptZh: "“查下周五晚两人靠窗餐厅，填好我的姓名和手机号，提交前让我确认一眼。”",
+        promptEn: "“Find a window table for two next Friday, fill in my contact details, and wait for my confirmation.”",
+        modeZh: "严格零像素直读 · 极速响应",
+        modeEn: "0-pixel UI tree · Instant",
+      },
+      {
+        id: "admin",
+        titleZh: "后台批量核对",
+        titleEn: "Batch dashboard checks",
+        badgeZh: "跨页翻阅",
+        badgeEn: "Multi-page",
+        promptZh: "“进后台把今天待审核的 20 条工单逐条核对状态，导出汇总表放桌面。”",
+        promptEn: "“Review today's 20 pending tickets in the admin portal and export a summary sheet to Desktop.”",
+        modeZh: "步骤自动留存 · 可一键复用",
+        modeEn: "Saved steps · 1-click replay",
+      },
     ],
-    highlightsEn: [
-      "Strictly zero-pixel UI tree reading: zero images sent, slashing vision token cost",
-      "Zero-disk 1 FPS ScreenCaptureKit frame stream for instant live screen awareness",
-      "Hold Right Option anywhere to speak, or jump into full-duplex realtime voice",
-    ],
-    cueZh: "严格零像素真不采图，极速响应又省 Token",
-    cueEn: "Zero-pixel speed & 1 FPS frame stream, radically token-light",
-  },
-  {
-    id: "browser",
-    tabZh: "浏览器操作",
-    tabEn: "Browser",
-    tagZh: "键鼠协同 · 浏览器",
-    tagEn: "Mouse & keyboard · Browser",
-    promptZh: "“帮我逛一遍这几个网站对比价格和房型，把最划算的加进购物车，付款前停下来等我”",
-    promptEn: "“Compare options across these sites, add the best match to my cart, and pause before checkout”",
-    outcomeZh:
-      "像真人一样在浏览器里点击、滚动、筛选与输入，直接操作已登录页面，订餐厅、查机酒、填表单都能替你跑完。",
-    outcomeEn:
-      "Clicks, scrolls, filters, and types directly inside your real browser—handling price comparisons, bookings, and multi-step web forms.",
-    highlightsZh: [
-      "支持所有网页界面点击、滚动、下拉筛选与填表",
-      "比价加购、订餐厅、查机酒与预约流程一站跑完",
-      "遇到支付、验证码或敏感确认自动停手交给你",
-    ],
-    highlightsEn: [
-      "Clicks, scrolls, filters, and fills any web interface",
-      "Handles shopping, dining reservations, and travel checks",
-      "Pauses automatically before checkout or sensitive steps",
-    ],
-    cueZh: "像真人一样操控浏览器所有界面",
-    cueEn: "Navigate any website just like you would",
   },
   {
     id: "writing",
-    tabZh: "输入与写文案",
-    tabEn: "Typing & writing",
-    tagZh: "本地应用 · 代打字整理",
-    tagEn: "Local apps · Drafting",
-    promptZh: "“把这些零散会议记录整理成清晰周报，直接帮我输入到文档里排好版，再草拟一封邮件”",
-    promptEn: "“Turn these rough meeting notes into a clean weekly update, type it into my doc, and draft the email”",
-    outcomeZh:
-      "不止生成文字，而是直接切换进你的备忘录、Notion、文档或邮件应用，帮你整理结构、润色文案并逐段输入到位。",
-    outcomeEn:
-      "More than chat replies—Halo steps into Notes, Docs, Notion, or Mail to organize drafts, polish copy, and type directly where you work.",
-    highlightsZh: [
-      "直接在本地笔记、文档、邮件与聊天软件里代输入",
-      "自动整理零散素材、润色文案与提炼汇报大纲",
-      "随时接手修改，所有文稿始终留在你的电脑里",
+    tabZh: "写作与邮件",
+    tabEn: "Writing & mail",
+    taglineZh: "本地直输 · 告别来回复制粘贴",
+    taglineEn: "Direct local typing · Zero copy-paste",
+    summaryZh: "看懂眼前打开的文档或邮件，润色整理后直接帮你逐段输入到位。",
+    summaryEn: "Reads open docs or threads and types polished drafts straight into your Mac apps.",
+    cueZh: "直接切进文档与邮件应用帮你代输入",
+    cueEn: "Drafts and types directly inside local Mac apps",
+    cards: [
+      {
+        id: "weekly",
+        titleZh: "会议纪要成周报",
+        titleEn: "Notes to weekly update",
+        badgeZh: "本地直输",
+        badgeEn: "Direct type",
+        promptZh: "“把备忘录里零散的会议记录整理成清晰周报，直接输进 Notion 排好版。”",
+        promptEn: "“Turn these rough meeting notes into a crisp weekly update and type it straight into Notion.”",
+        modeZh: "严格零像素 · 省海量 Token",
+        modeEn: "0-pixel UI tree · Token-light",
+      },
+      {
+        id: "mail",
+        titleZh: "看屏草拟邮件回复",
+        titleEn: "Screen-aware email reply",
+        badgeZh: "附上附件",
+        badgeEn: "With file",
+        promptZh: "“看完当前这封客户邮件，起草一封礼貌回复，把桌面的报价单附进去等我发。”",
+        promptEn: "“Read the client email on screen, draft a polite reply, attach the quote from Desktop, and hold to send.”",
+        modeZh: "看懂当前窗 · 发送前确认",
+        modeEn: "Active window · Hold to send",
+      },
+      {
+        id: "schedule",
+        titleZh: "方案提炼进日程",
+        titleEn: "Proposal to calendar",
+        badgeZh: "跨应用",
+        badgeEn: "Cross-app",
+        promptZh: "“提炼屏幕上这份长方案里的三个截止节点，直接帮我建进系统日历。”",
+        promptEn: "“Pull the three milestones from the proposal on screen and add them straight to Calendar.”",
+        modeZh: "无需截图落盘 · 一步到位",
+        modeEn: "No screenshot clutter · 1 step",
+      },
     ],
-    highlightsEn: [
-      "Types directly into local docs, Notes, Notion, and Mail",
-      "Polishes copy, structures notes, and drafts replies",
-      "Jump in to edit anytime—everything stays on your Mac",
-    ],
-    cueZh: "本地应用直接打字录入与整理文案",
-    cueEn: "Organize copy and type straight into Mac apps",
   },
   {
     id: "research",
-    tabZh: "调研填表",
-    tabEn: "Research & sheets",
-    tagZh: "跨应用 · 数据汇总",
-    tagEn: "Cross-app · Data entry",
-    promptZh: "“去 5 个竞品官网和社区整理最新定价与用户评价，做成对比表填进我的表格里”",
-    promptEn: "“Check five competitor sites and community threads, then fill the pricing and feedback into my spreadsheet”",
-    outcomeZh:
-      "跨多个网页标签与本地表格协同作业，自动浏览、摘录信息并结构化录入，彻底告别机械的复制粘贴。",
-    outcomeEn:
-      "Moves across browser tabs and local spreadsheets to gather details, structure comparisons, and populate rows without tedious copy-paste.",
-    highlightsZh: [
-      "自动翻阅网页、论文、论坛与商品评价并提炼要点",
-      "跨窗口把零散信息批量录入表格、数据库或后台",
-      "多步操作轨迹自动留存，周期性填表与申报下次一键复用",
+    tabZh: "调研与复用",
+    tabEn: "Research & replay",
+    taglineZh: "多窗汇总 · 跑通一次下次一键复用",
+    taglineEn: "Multi-tab research · Replay learned flows",
+    summaryZh: "跨网页搜集并结构化填表，周期性繁琐流程自动留存轨迹、一键重放。",
+    summaryEn: "Collects info across tabs into sheets and saves recurring multi-step flows for one-click replay.",
+    cueZh: "调研填表一次跑通，周期任务下次一键复用",
+    cueEn: "Research into sheets and replay recurring steps in one click",
+    cards: [
+      {
+        id: "competitor",
+        titleZh: "竞品定价填表格",
+        titleEn: "Competitor sheet fill",
+        badgeZh: "多标签",
+        badgeEn: "Multi-tab",
+        promptZh: "“逛一遍这 5 个竞品官网，整理套餐价格和核心差异，逐行填进我的表格。”",
+        promptEn: "“Visit these five competitor pricing pages and fill a structured comparison into my spreadsheet.”",
+        modeZh: "跨窗口协同 · 结构化录入",
+        modeEn: "Cross-window · Structured entry",
+      },
+      {
+        id: "tax",
+        titleZh: "周期报税 / 填表复用",
+        titleEn: "Recurring form replay",
+        badgeZh: "一键复用",
+        badgeEn: "1-click replay",
+        promptZh: "“复用上个月跑通的税务申报步骤，换上本月新数据再走一遍，提交前停下。”",
+        promptEn: "“Replay last month's filing workflow with this month's figures and pause right before submit.”",
+        modeZh: "操作轨迹留存 · 教一次用十次",
+        modeEn: "Recorded playbook · Teach once",
+      },
+      {
+        id: "longtask",
+        titleZh: "长任务不断线续跑",
+        titleEn: "Resumable long sessions",
+        badgeZh: "无限步数",
+        badgeEn: "Unlimited",
+        promptZh: "“先整理前 30 条素材，我下午回来打开历史会话从第 31 条接着跑。”",
+        promptEn: "“Finish the first 30 entries now; I'll reopen the session later and resume from item 31.”",
+        modeZh: "自动滚动压缩 · 永不丢上下文",
+        modeEn: "Rolling memory · Never overflows",
+      },
     ],
-    highlightsEn: [
-      "Reads across websites, docs, and reviews automatically",
-      "Enters structured data into spreadsheets and dashboards",
-      "Saves recorded steps so recurring forms replay in one click",
-    ],
-    cueZh: "跨网页调研汇总并自动填入表格",
-    cueEn: "Research across tabs and fill spreadsheets automatically",
   },
   {
-    id: "desktop",
-    tabZh: "鼠标与桌面",
-    tabEn: "Desktop & mouse",
-    tagZh: "系统操控 · 文件整理",
-    tagEn: "Desktop · Mouse control",
-    promptZh: "“把桌面上的截屏按月份整理好，顺便看看现在是哪些应用在后台最耗电”",
-    promptEn: "“Sort my desktop screenshots by month, and check which apps are draining the battery most”",
-    outcomeZh:
-      "看懂桌面上的每个窗口与文件，用丝滑鼠标完成点击、归档与系统排查，让日常维护变成一句话的事。",
-    outcomeEn:
-      "Sees every window and file on your desktop, gliding the pointer to sort folders, tidy downloads, and check system health.",
-    highlightsZh: [
-      "自动识别桌面截屏、下载目录与临时文件并安全归类",
-      "一键排查后台高耗电应用与内存占用，直给结论",
-      "动一下鼠标或按 Esc 立即暂停，控制权随时回到手里",
+    id: "voice",
+    tabZh: "语音与桌面",
+    tabEn: "Voice & desktop",
+    taglineZh: "右 Option 全局开口 · 零像素秒级执行",
+    taglineEn: "Right-Option voice · Zero-pixel instant action",
+    summaryZh: "免呼出窗口直接说话，支持全双工实时通话与本地离线中英双语语音。",
+    summaryEn: "Speak without opening a window, with full-duplex live voice or optional local bilingual speech.",
+    cueZh: "按住右 Option 随口一句，零像素极速办妥",
+    cueEn: "Hold Right Option anywhere for instant zero-pixel action",
+    cards: [
+      {
+        id: "ptt",
+        titleZh: "右 Option 盲操整理",
+        titleEn: "Hands-free file tidy",
+        badgeZh: "免开窗口",
+        badgeEn: "No popup",
+        promptZh: "“按住右 Option 随口说：把下载目录里的截屏和 PDF 按项目名归档到文件夹。”",
+        promptEn: "“Hold Right Option: sort all screenshots and PDFs in Downloads into project folders.”",
+        modeZh: "严格零像素 · 0 像素上传",
+        modeEn: "Strictly 0-pixel · Ultra-fast",
+      },
+      {
+        id: "livecall",
+        titleZh: "全双工边聊边改",
+        titleEn: "Live voice co-editing",
+        badgeZh: "随时插话",
+        badgeEn: "Barge-in",
+        promptZh: "“开着实时通话一边看 PPT 一边口述：把这页标题改短一点，图表字号放大。”",
+        promptEn: "“Talk live while looking at slides: shorten this title, enlarge the chart labels—interrupt anytime.”",
+        modeZh: "1 FPS 无感帧流 · 毫秒打断",
+        modeEn: "1 FPS stream · Instant barge-in",
+      },
+      {
+        id: "health",
+        titleZh: "排查卡顿与耗电",
+        titleEn: "Instant system check",
+        badgeZh: "直给结论",
+        badgeEn: "Direct answer",
+        promptZh: "“看看现在后台是谁在狂吃内存和电量，顺手帮我关掉没用的闲置进程。”",
+        promptEn: "“Check which background apps are draining memory and battery, and quit idle ones.”",
+        modeZh: "原生命令直查 · 极省 Token",
+        modeEn: "Native check · Minimal tokens",
+      },
     ],
-    highlightsEn: [
-      "Sorts loose screenshots, downloads, and folders safely",
-      "Checks battery drainers and memory usage in seconds",
-      "Move your mouse or press Esc to pause instantly",
-    ],
-    cueZh: "丝滑鼠标操控桌面与文件整理",
-    cueEn: "Smooth pointer control for everyday desktop tasks",
   },
   {
     id: "guide",
     tabZh: "只指路不乱点",
-    tabEn: "Visual guide",
-    tagZh: "引导模式 · 安全零干扰",
-    tagEn: "Guide mode · Hands-off",
-    promptZh: "“带我一步步配置新软件的权限和后台设置，只在屏幕上圈出来，不要替我点”",
-    promptEn: "“Walk me through configuring this app and settings—just highlight where to click without touching my mouse”",
-    outcomeZh:
-      "面对陌生软件、后台配置或敏感操作，Halo 只在屏幕上浮现柔和光环与步骤提示，键鼠始终由你掌控。",
-    outcomeEn:
-      "For unfamiliar tools or sensitive settings, Halo simply draws soft non-blocking highlights on screen while your mouse and keyboard stay untouched.",
-    highlightsZh: [
-      "只画圈提示下一步位置，不模拟任何键鼠输入",
-      "柔和光环完全不挡操作，直接点击下方原按钮",
-      "跟着你的每一步操作自动更新后续指引",
+    tabEn: "Hands-off guide",
+    taglineZh: "引导模式 · 只画光环不碰键鼠",
+    taglineEn: "Guide mode · Soft rings, zero clicks",
+    summaryZh: "面对陌生软件或敏感设置，Halo 只在屏幕上温柔圈出下一步位置，完全由你亲手点击。",
+    summaryEn: "For unfamiliar tools or sensitive settings, Halo simply draws click-through rings while you stay in control.",
+    cueZh: "敏感操作只画圈指路，键鼠全程由你掌控",
+    cueEn: "Click-through visual rings with zero simulated input",
+    cards: [
+      {
+        id: "newapp",
+        titleZh: "陌生软件快速上手",
+        titleEn: "Learn unfamiliar apps",
+        badgeZh: "零干扰",
+        badgeEn: "Non-blocking",
+        promptZh: "“教我在这个剪辑软件里导出 4K 透明通道视频，只圈按钮别替我点。”",
+        promptEn: "“Show me how to export a 4K alpha-channel video in this editor—highlight steps without clicking.”",
+        modeZh: "柔和光环指路 · 步步跟进",
+        modeEn: "Visual rings · Step by step",
+      },
+      {
+        id: "settings",
+        titleZh: "系统与后台配置",
+        titleEn: "System & DNS setup",
+        badgeZh: "穿透点击",
+        badgeEn: "Click-through",
+        promptZh: "“带我一步步配好域名解析和 macOS 隐私开关，我点完一步你再标下一步。”",
+        promptEn: "“Walk me through DNS records and macOS settings—update the ring as I click each step.”",
+        modeZh: "100% 只读观察 · 零误操作",
+        modeEn: "Read-only · Zero misclicks",
+      },
+      {
+        id: "finance",
+        titleZh: "敏感财务逐栏核对",
+        titleEn: "Sensitive review",
+        badgeZh: "亲手提交",
+        badgeEn: "Manual submit",
+        promptZh: "“把报销单里和发票金额不一致的栏位圈出来，核对完我自己点确认。”",
+        promptEn: "“Highlight any reimbursement field that disagrees with the invoice so I can verify and submit.”",
+        modeZh: "高危场景首选 · 绝对可控",
+        modeEn: "Safe review · Full control",
+      },
     ],
-    highlightsEn: [
-      "Highlights every step with zero simulated clicks or typing",
-      "Click straight through soft visual rings onto real controls",
-      "Updates automatically as you move through each step",
-    ],
-    cueZh: "敏感操作只圈出指路，键鼠全由你掌控",
-    cueEn: "Gentle on-screen guides for sensitive workflows",
   },
 ];
 
 export function ScenariosSection() {
   const { locale } = useI18n();
   const isEn = locale === "en";
-  const [activeId, setActiveId] = useState<ScenarioId>("realtime");
+  const [activeId, setActiveId] = useState<ScenarioCategoryId>("web");
 
-  const active = SCENARIOS.find((s) => s.id === activeId) ?? SCENARIOS[0]!;
+  const active =
+    SCENARIO_CATEGORIES.find((c) => c.id === activeId) ?? SCENARIO_CATEGORIES[0]!;
 
-  const renderIcon = (id: ScenarioId) => {
-    if (id === "realtime") return <ActivityIcon className="h-4 w-4 text-[#1f7a5c] dark:text-[#34d399]" />;
-    if (id === "browser") return <SparkIcon className="h-4 w-4 text-ink" />;
-    if (id === "writing") return <LayersIcon className="h-4 w-4 text-ink" />;
-    if (id === "research") return <EyeIcon className="h-4 w-4 text-ink" />;
-    if (id === "desktop") return <FolderIcon className="h-4 w-4 text-ink" />;
-    return <ShieldIcon className="h-4 w-4 text-ink" />;
+  const renderIcon = (id: ScenarioCategoryId) => {
+    if (id === "web") return <SparkIcon className="h-4 w-4 text-[#1f7a5c]" />;
+    if (id === "writing") return <LayersIcon className="h-4 w-4 text-[#2b6cb0]" />;
+    if (id === "research") return <EyeIcon className="h-4 w-4 text-[#1f7a5c]" />;
+    if (id === "voice") return <ActivityIcon className="h-4 w-4 text-[#1f7a5c]" />;
+    return <ShieldIcon className="h-4 w-4 text-[#2b6cb0]" />;
   };
 
   return (
@@ -208,26 +295,27 @@ export function ScenariosSection() {
       data-halo-waypoint="scenarios"
       className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28"
     >
-      <div className="flex flex-col justify-between gap-6">
-        <div className="max-w-[680px]">
+      <div className="flex flex-col gap-6">
+        <div className="max-w-[700px]">
           <h2 className="halo-display-ink text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]">
-            {isEn
-              ? "Zero-pixel speed, or live frame vision"
-              : "极速省 Token，键鼠一套帮你搞定"}
+            {isEn ? "Everyday tasks, handled in one line" : "日常高频场景，一句话直接办妥"}
           </h2>
-          <p className="mt-4 text-[16px] leading-[1.68] text-ink-secondary">
+          <p className="mt-3.5 text-[15.5px] leading-[1.68] text-ink-secondary">
             {isEn
-              ? "From strictly zero-pixel UI tree actions and 1 FPS live screen streaming to browser automation and one-click workflow replay."
-              : "支持严格零像素真不采图与无感视频帧流，响应极快更省 Token；无论是浏览器操作、本地代写还是步骤复用，一句话就能办好。"}
+              ? "From shopping comparisons and local drafting to recurring form replay and hands-free voice—tuned to real Mac workflows."
+              : "从多站比价、本地写作到周期填表复用与免窗口语音，细化到你每天真的会做的事。"}
           </p>
         </div>
 
         <SmoothTabs
-          items={SCENARIOS.map((s) => ({ id: s.id, label: isEn ? s.tabEn : s.tabZh }))}
+          items={SCENARIO_CATEGORIES.map((c) => ({
+            id: c.id,
+            label: isEn ? c.tabEn : c.tabZh,
+          }))}
           value={activeId}
           onChange={(next) => {
             setActiveId(next);
-            const target = SCENARIOS.find((s) => s.id === next);
+            const target = SCENARIO_CATEGORIES.find((c) => c.id === next);
             if (target) {
               dispatchHaloCursorCue({
                 label: isEn ? target.cueEn : target.cueZh,
@@ -235,14 +323,14 @@ export function ScenariosSection() {
               });
             }
           }}
-          ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 常见使用场景"}
+          ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 细分使用场景"}
           variant="pill"
           className="flex-wrap self-start"
         />
       </div>
 
-      {/* Sunlit Sky Editorial Scenario Stage (pure concept storytelling, zero app UI exposed) */}
-      <div className="relative mt-8 overflow-hidden rounded-[26px] shadow-[0_32px_88px_-28px_rgba(15,44,88,0.24),0_0_0_0.5px_rgba(17,24,39,0.08)]">
+      {/* Sunlit Sky Editorial Micro-Scenario Stage */}
+      <div className="relative mt-8 overflow-hidden rounded-[26px] shadow-[0_32px_88px_-28px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)]">
         <SkyBackdrop
           src="/visuals/macos-sky-clouds.webp"
           objectPosition="bottom"
@@ -254,59 +342,61 @@ export function ScenariosSection() {
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              "linear-gradient(180deg, rgba(16,46,90,0.16) 0%, rgba(16,46,90,0.08) 50%, rgba(16,38,52,0.26) 100%)",
+              "linear-gradient(180deg, rgba(16,46,90,0.18) 0%, rgba(16,46,90,0.08) 45%, rgba(16,42,36,0.28) 100%)",
           }}
         />
 
-        <div className="relative z-10 px-5 py-10 sm:px-10 sm:py-14 lg:px-14 lg:py-16">
-          <div
-            key={active.id}
-            className="halo-view-enter grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10"
-          >
-            {/* Left: Natural-language prompt floating over clear sky */}
-            <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 rounded-full bg-white/85 px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm backdrop-blur-xl dark:bg-[#111926]/82 dark:ring-1 dark:ring-white/15">
+        <div className="relative z-10 px-5 py-7 sm:px-9 sm:py-10 lg:px-11 lg:py-11">
+          <div key={active.id} className="halo-view-enter">
+            {/* Compact Sky Header Row */}
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="inline-flex w-fit items-center gap-2 rounded-full bg-white/88 px-3.5 py-1.5 text-[13px] font-medium text-ink shadow-sm backdrop-blur-xl">
                 {renderIcon(active.id)}
-                <span>{isEn ? active.tagEn : active.tagZh}</span>
+                <span>{isEn ? active.taglineEn : active.taglineZh}</span>
               </div>
 
-              <p className="mt-6 text-balance text-[clamp(1.45rem,2.85vw,2.15rem)] leading-[1.3] font-semibold tracking-[-0.03em] text-white drop-shadow-[0_2px_20px_rgba(14,42,82,0.3)]">
-                {isEn ? active.promptEn : active.promptZh}
-              </p>
-
-              <p className="mt-4 max-w-[52ch] text-[15.5px] leading-[1.72] text-white/94 drop-shadow-[0_1px_12px_rgba(14,42,82,0.28)]">
-                {isEn ? active.outcomeEn : active.outcomeZh}
+              <p className="text-[14.5px] leading-[1.6] text-white/95 drop-shadow-[0_1px_10px_rgba(12,34,68,0.32)]">
+                {isEn ? active.summaryEn : active.summaryZh}
               </p>
             </div>
 
-            {/* Right: Clean frosted milk-glass summary card */}
-            <div className="halo-glass-light rounded-[22px] p-6 sm:p-7 lg:col-span-5">
-              <div className="flex items-center justify-between border-b border-ink/[0.08] pb-4 text-[13px] text-ink-muted">
-                <span className="inline-flex items-center gap-2 font-medium text-ink">
-                  <HaloPointerMark className="h-5 w-5 text-ink" />
-                  <span>{isEn ? "How Halo helps" : "Halo 如何协助你"}</span>
-                </span>
-                <span className="font-mono text-[12px]">⌃Space</span>
-              </div>
+            {/* 3 Concrete Micro-Scenario Frosted Milk-Glass Cards */}
+            <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
+              {active.cards.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() =>
+                    dispatchHaloCursorCue({
+                      label: isEn ? `${card.titleEn} · ${card.badgeEn}` : `${card.titleZh} · ${card.badgeZh}`,
+                      click: true,
+                    })
+                  }
+                  className="halo-glass-light group flex flex-col justify-between rounded-[20px] p-5 text-left transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-white/88 sm:p-6"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
+                        {isEn ? card.titleEn : card.titleZh}
+                      </h3>
+                      <span className="shrink-0 rounded-full bg-[#1f7a5c]/[0.09] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1f7a5c]">
+                        {isEn ? card.badgeEn : card.badgeZh}
+                      </span>
+                    </div>
 
-              <ul className="mt-5 space-y-3.5 text-[15px] leading-[1.6] text-ink-secondary">
-                {(isEn ? active.highlightsEn : active.highlightsZh).map((item, idx) => (
-                  <li key={idx} className="flex items-start gap-3">
-                    <span
-                      aria-hidden="true"
-                      className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1f7a5c] dark:bg-[#34d399]"
-                    />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
+                    <p className="mt-3.5 text-[14px] leading-[1.68] text-ink-secondary">
+                      {isEn ? card.promptEn : card.promptZh}
+                    </p>
+                  </div>
 
-              <div className="mt-6 flex items-center justify-between border-t border-ink/[0.08] pt-4 text-[13px] text-ink-muted">
-                <span>
-                  {isEn ? "Mouse + Keyboard · macOS 14+" : "键鼠协同 · macOS 14+"}
-                </span>
-                <span className="font-mono text-ink-secondary">Esc</span>
-              </div>
+                  <div className="mt-5 flex items-center justify-between border-t border-ink/[0.08] pt-3.5 text-[12px] text-ink-muted">
+                    <span className="inline-flex items-center gap-1.5 font-mono">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#1f7a5c]/80" />
+                      {isEn ? card.modeEn : card.modeZh}
+                    </span>
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
         </div>

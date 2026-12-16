@@ -120,7 +120,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 {[0, 1, 2, 3].map((i) => (
                   <span
                     key={i}
-                    className="h-[2.5px] flex-1 rounded-full bg-[#1f7a5c]/80 dark:bg-[#34d399]/80"
+                    className="h-[2.5px] flex-1 rounded-full bg-[#1f7a5c]/80"
                   />
                 ))}
               </div>

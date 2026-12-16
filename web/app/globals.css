@@ -15,21 +15,7 @@
   --text-heading: clamp(1.85rem, 3.2vw, 2.5rem);
   --text-body: 1rem;
   --text-sm: 0.875rem;
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --halo-canvas: #0b111b;
-    --halo-surface: #111926;
-    --halo-surface-elevated: #172233;
-    --halo-ink: #f1f5fa;
-    --halo-ink-secondary: #a4b3c8;
-    --halo-ink-muted: #7888a0;
-    --halo-meadow: #34d399;
-    --halo-sky: #7cc4fa;
-    --halo-feather-rgb: 11, 17, 27;
-  }
+  color-scheme: light;
 }
 
 @theme inline {
@@ -57,24 +43,14 @@ body {
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  transition: background-color 260ms ease-out, color 260ms ease-out;
 }
 
-/* Crisp editorial display typography on airy daylight & moonlit nocturnal surfaces */
+/* Crisp dark editorial display typography on airy daylight surfaces */
 .halo-display-ink {
   background: linear-gradient(180deg, #0d1117 0%, #1c2433 65%, #374357 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-}
-
-@media (prefers-color-scheme: dark) {
-  .halo-display-ink {
-    background: linear-gradient(180deg, #f8fbff 0%, #dbe8f6 68%, #9fb6d0 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
 }
 
 /* Crisp sunlit white display headline over clear blue sky */
@@ -83,7 +59,7 @@ body {
   text-shadow: 0 2px 28px rgba(18, 52, 98, 0.22);
 }
 
-/* Monumental footer.design watermark wordmark in serene daylight mist / twilight glow */
+/* Monumental footer.design watermark wordmark in serene daylight mist */
 .halo-footer-wordmark {
   background: linear-gradient(
     180deg,
@@ -96,64 +72,28 @@ body {
   color: transparent;
 }
 
-@media (prefers-color-scheme: dark) {
-  .halo-footer-wordmark {
-    background: linear-gradient(
-      180deg,
-      rgba(226, 238, 255, 0.14) 0%,
-      rgba(124, 196, 250, 0.065) 68%,
-      rgba(226, 238, 255, 0.015) 100%
-    );
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
-}
-
-/* Seamless airy frosted milk-glass over daylight sky & moonlit twilight meadow */
+/* Seamless airy frosted milk-glass over daylight sky & meadow */
 .halo-glass-light {
-  background: rgba(255, 255, 255, 0.74);
+  background: rgba(255, 255, 255, 0.78);
   box-shadow:
     0 22px 54px -22px rgba(15, 35, 66, 0.14),
-    0 0 0 0.5px rgba(255, 255, 255, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 0 0 0.5px rgba(255, 255, 255, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(28px) saturate(160%);
   -webkit-backdrop-filter: blur(28px) saturate(160%);
-  transition: background-color 260ms ease-out, box-shadow 260ms ease-out;
 }
 
-@media (prefers-color-scheme: dark) {
-  .halo-glass-light {
-    background: rgba(16, 24, 38, 0.72);
-    box-shadow:
-      0 24px 60px -22px rgba(2, 6, 14, 0.55),
-      0 0 0 0.5px rgba(168, 206, 248, 0.16),
-      inset 0 1px 0 rgba(214, 234, 255, 0.1);
-  }
-}
-
-/* Quiet elevated frosted porcelain / twilight studio surface */
+/* Quiet elevated frosted porcelain studio surface on light sections */
 .halo-studio-surface {
-  background: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.84);
   box-shadow:
     0 24px 64px -26px rgba(15, 32, 62, 0.1),
     0 0 0 0.5px rgba(17, 24, 39, 0.075);
   backdrop-filter: blur(24px) saturate(145%);
   -webkit-backdrop-filter: blur(24px) saturate(145%);
-  transition: background-color 260ms ease-out, box-shadow 260ms ease-out;
 }
 
-@media (prefers-color-scheme: dark) {
-  .halo-studio-surface {
-    background: rgba(17, 25, 38, 0.78);
-    box-shadow:
-      0 28px 72px -26px rgba(2, 6, 14, 0.6),
-      0 0 0 0.5px rgba(148, 192, 240, 0.14),
-      inset 0 1px 0 rgba(214, 234, 255, 0.06);
-  }
-}
-
-/* Botanical meadow feathering that adapts cleanly between Daylight porcelain & Night twilight */
+/* Botanical meadow feathering into daylight porcelain canvas */
 .halo-meadow-feather-bento {
   background: linear-gradient(
     180deg,
@@ -174,41 +114,6 @@ body {
     rgba(var(--halo-feather-rgb), 0.88) 96%,
     rgb(var(--halo-feather-rgb)) 100%
   );
-}
-
-@media (prefers-color-scheme: dark) {
-  .halo-meadow-feather-bento {
-    background: linear-gradient(
-      180deg,
-      rgb(var(--halo-feather-rgb)) 0%,
-      rgba(var(--halo-feather-rgb), 0.62) 20%,
-      rgba(var(--halo-feather-rgb), 0.34) 55%,
-      rgba(var(--halo-feather-rgb), 0.68) 86%,
-      rgb(var(--halo-feather-rgb)) 100%
-    );
-  }
-
-  .halo-meadow-feather-closing {
-    background: linear-gradient(
-      180deg,
-      rgb(var(--halo-feather-rgb)) 0%,
-      rgba(var(--halo-feather-rgb), 0.66) 24%,
-      rgba(var(--halo-feather-rgb), 0.38) 62%,
-      rgba(var(--halo-feather-rgb), 0.92) 96%,
-      rgb(var(--halo-feather-rgb)) 100%
-    );
-  }
-}
-
-/* Soft nocturnal alpine dusk filter on sunlit sky & wildflower photographs in Dark Mode */
-.halo-sky-photo {
-  transition: filter 320ms ease-out;
-}
-
-@media (prefers-color-scheme: dark) {
-  .halo-sky-photo {
-    filter: brightness(0.74) contrast(1.06) saturate(0.88);
-  }
 }
 
 /* Soft breeze & cloud micro-motion for sunlit sky & wildflower photographs */
@@ -265,17 +170,6 @@ body {
     transparent 74%
   );
   animation: halo-sunlight-sweep 16s ease-in-out infinite;
-}
-
-@media (prefers-color-scheme: dark) {
-  .halo-sunlight-sweep {
-    background: radial-gradient(
-      ellipse 55% 44% at 72% 24%,
-      rgba(148, 206, 255, 0.22) 0%,
-      rgba(124, 196, 250, 0.08) 45%,
-      transparent 74%
-    );
-  }
 }
 
 /* Smooth crossfade + subtle lift transitions for tabs & interactive panels */

@@ -217,7 +217,7 @@ export function PageScroll({ children }: { children: ReactNode }) {
                     active
                       ? onSky
                         ? "w-5 bg-white shadow-[0_1px_8px_rgba(14,42,82,0.35)]"
-                        : "w-5 bg-[#1f7a5c] dark:bg-[#34d399]"
+                        : "w-5 bg-[#1f7a5c]"
                       : onSky
                         ? "w-2 bg-white/45 group-hover:w-3.5 group-hover:bg-white/85"
                         : "w-2 bg-ink/24 group-hover:w-3.5 group-hover:bg-ink/60"

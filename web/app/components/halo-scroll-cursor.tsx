@@ -231,14 +231,6 @@ export function HaloScrollCursor() {
 
     const initHome = getLogoAnchor();
 
-    const darkMql = window.matchMedia("(prefers-color-scheme: dark)");
-    let targetDark = darkMql.matches ? 1 : 0;
-    let darkMix = targetDark;
-    const onSchemeChange = (e: MediaQueryListEvent) => {
-      targetDark = e.matches ? 1 : 0;
-    };
-    darkMql.addEventListener("change", onSchemeChange);
-
     let curX = initHome.x;
     let curY = initHome.y;
     let velX = 0;
@@ -476,10 +468,8 @@ export function HaloScrollCursor() {
 
       const desiredLabelAlpha = detached && statusLabel ? 1.0 : 0.0;
       labelAlpha += (desiredLabelAlpha - labelAlpha) * Math.min(1, dt * 8.5);
-      darkMix += (targetDark - darkMix) * (1 - Math.exp(-dt * 8.5));
-      const mix = (a: number, b: number) => a + (b - a) * darkMix;
 
-      // Render canvas
+      // Render canvas (always crisp daylight polarity matching Halo's sunlit botanical site)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, viewW, viewH);
 
@@ -491,21 +481,18 @@ export function HaloScrollCursor() {
             const p1 = trail[i]!;
             const age = (now - p1.time) / 0.36;
             const frac = i / trail.length;
-            const alpha = Math.max(0, (1 - age) * frac * mix(0.22, 0.28));
+            const alpha = Math.max(0, (1 - age) * frac * 0.22);
             ctx.beginPath();
             ctx.moveTo(p0.x, p0.y);
             ctx.lineTo(p1.x, p1.y);
-            ctx.strokeStyle = `rgba(${Math.round(mix(42, 138))}, ${Math.round(mix(92, 198))}, ${Math.round(mix(158, 255))}, ${alpha})`;
+            ctx.strokeStyle = `rgba(42, 92, 158, ${alpha})`;
             ctx.lineWidth = Math.max(0.6, frac * 1.9);
             ctx.lineCap = "round";
             ctx.stroke();
           }
         }
 
-        // B. Concentric click ripples (day: dark monochrome; night: crisp light)
-        const rippleR = Math.round(mix(17, 245));
-        const rippleG = Math.round(mix(19, 248));
-        const rippleB = Math.round(mix(24, 255));
+        // B. Concentric click ripples (crisp daylight monochrome)
         for (let i = ripples.length - 1; i >= 0; i -= 1) {
           const r = ripples[i]!;
           const dur = r.subtle ? 0.36 : 0.44;
@@ -530,25 +517,25 @@ export function HaloScrollCursor() {
             ctx.save();
             ctx.beginPath();
             ctx.arc(r.x, r.y, 3.0 + 13.0 * ease, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(${rippleR}, ${rippleG}, ${rippleB}, ${mix(0.09, 0.14) * fade})`;
+            ctx.fillStyle = `rgba(17, 19, 24, ${0.09 * fade})`;
             ctx.fill();
             ctx.restore();
 
             ctx.save();
             ctx.beginPath();
             ctx.arc(r.x, r.y, 4.0 + 24.0 * ease, 0, Math.PI * 2);
-            ctx.strokeStyle = `rgba(${rippleR}, ${rippleG}, ${rippleB}, ${mix(0.32, 0.42) * fade})`;
+            ctx.strokeStyle = `rgba(17, 19, 24, ${0.32 * fade})`;
             ctx.lineWidth = Math.max(0.75, 1.75 - 1.0 * ease);
             ctx.stroke();
             ctx.restore();
           }
         }
 
-        // C. Shadowless flat adaptive pointer (Day: white + crisp dark rim; Night: pure white)
+        // C. Shadowless flat daylight pointer (white fill + crisp dark rim)
         if (airborne) {
           const s = Math.max(0.5, curScale * clickScale);
           const flightBlend = detached ? 1.0 : Math.min(1, distHome / 56);
-          const borderAlpha = (1 - darkMix) * 0.88 * flightBlend;
+          const borderAlpha = 0.88 * flightBlend;
 
           ctx.save();
           drawHaloPointer(ctx, curX, curY, s, tiltDeg);
@@ -562,7 +549,7 @@ export function HaloScrollCursor() {
           }
           ctx.restore();
 
-          // D. Containerless floating monospace docent whisper (Day: dark ink; Night: crisp white)
+          // D. Containerless floating monospace docent whisper (crisp dark ink)
           if (statusLabel && labelAlpha > 0.02) {
             ctx.save();
             ctx.font =
@@ -573,10 +560,7 @@ export function HaloScrollCursor() {
             const tx = placeLeft ? Math.max(16, curX - textW - 14) : curX + 24;
             const ty = curY + 5;
 
-            const tr = Math.round(mix(18, 245));
-            const tg = Math.round(mix(20, 247));
-            const tb = Math.round(mix(26, 252));
-            ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, ${mix(0.88, 0.94) * labelAlpha})`;
+            ctx.fillStyle = `rgba(18, 20, 26, ${0.88 * labelAlpha})`;
             ctx.fillText(statusLabel, tx, ty);
             ctx.restore();
           }
@@ -590,7 +574,6 @@ export function HaloScrollCursor() {
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      darkMql.removeEventListener("change", onSchemeChange);
       setAnchorHidden(document.querySelector<HTMLElement>("[data-halo-logo-anchor]"), false);
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", onPointerMove);
