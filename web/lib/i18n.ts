@@ -79,6 +79,35 @@ export function timezoneFromCountryCode(countryCode: string | null | undefined):
   return COUNTRY_DEFAULT_TIMEZONES[countryCode.trim().toUpperCase()] ?? null;
 }
 
+const ZH_TIMEZONE_LABELS: Record<string, string> = {
+  "Asia/Shanghai": "北京时间",
+  "Asia/Chongqing": "北京时间",
+  "Asia/Harbin": "北京时间",
+  "Asia/Hong_Kong": "香港时间",
+  "Asia/Macau": "澳门时间",
+  "Asia/Taipei": "台北时间",
+  "Asia/Singapore": "新加坡时间",
+  "Asia/Tokyo": "东京时间",
+  "Asia/Seoul": "首尔时间",
+  UTC: "UTC",
+  "Etc/UTC": "UTC",
+};
+
+function formatTimeZoneLabel(
+  tz: string,
+  locale: Locale,
+  offsetPart: string | undefined,
+): string {
+  if (locale === "zh" && ZH_TIMEZONE_LABELS[tz]) {
+    return ZH_TIMEZONE_LABELS[tz]!;
+  }
+  const raw = (offsetPart ?? tz).trim();
+  if (!raw || raw === "GMT" || raw === "Etc/UTC" || /^(?:GMT|UTC)[+-]0(?::00)?$/.test(raw)) {
+    return "UTC";
+  }
+  return raw.replace(/^GMT(?=[+-])/, "UTC");
+}
+
 export function formatLocaleDateTime(
   unixSec: number,
   locale: Locale,
@@ -91,15 +120,47 @@ export function formatLocaleDateTime(
 ): string {
   const tz = isValidTimeZone(options?.timeZone) ?? (locale === "zh" ? "Asia/Shanghai" : "UTC");
   const date = new Date(unixSec * 1000);
-  return date.toLocaleString(locale === "en" ? "en-US" : "zh-CN", {
+  const formatter = new Intl.DateTimeFormat(locale === "en" ? "en-US" : "zh-CN", {
     timeZone: tz,
-    ...(options?.includeYear ? { year: "numeric" } : {}),
+    year: "numeric",
     month: locale === "en" ? "short" : "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    ...(options?.includeSeconds ? { second: "2-digit" } : {}),
-    ...(options?.includeTimeZone ? { timeZoneName: "short" } : {}),
-    hour12: false,
+    second: "2-digit",
+    hourCycle: "h23",
+    ...(options?.includeTimeZone ? { timeZoneName: "shortOffset" } : {}),
   });
+
+  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== "literal") {
+      parts[part.type] = part.value;
+    }
+  }
+
+  const year = parts.year ?? "";
+  const month = parts.month ?? "";
+  const day = parts.day ?? "";
+  const hour = parts.hour === "24" ? "00" : (parts.hour ?? "00");
+  const minute = parts.minute ?? "00";
+  const second = parts.second ?? "00";
+  const timePart = options?.includeSeconds ? `${hour}:${minute}:${second}` : `${hour}:${minute}`;
+  const tzLabel = options?.includeTimeZone
+    ? formatTimeZoneLabel(tz, locale, parts.timeZoneName)
+    : "";
+
+  if (locale === "zh") {
+    const monthNum = Number.parseInt(month, 10);
+    const dayNum = Number.parseInt(day, 10);
+    const mStr = Number.isFinite(monthNum) ? String(monthNum) : month;
+    const dStr = Number.isFinite(dayNum) ? String(dayNum) : day;
+    const datePart = options?.includeYear ? `${year}年${mStr}月${dStr}日` : `${mStr}月${dStr}日`;
+    return tzLabel ? `${datePart} ${timePart}（${tzLabel}）` : `${datePart} ${timePart}`;
+  }
+
+  const dayNum = Number.parseInt(day, 10);
+  const dStr = Number.isFinite(dayNum) ? String(dayNum) : day;
+  const datePart = options?.includeYear ? `${month} ${dStr}, ${year}` : `${month} ${dStr}`;
+  return tzLabel ? `${datePart}, ${timePart} (${tzLabel})` : `${datePart}, ${timePart}`;
 }

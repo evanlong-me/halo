@@ -49,10 +49,15 @@ test("renderAdminNewMemberEmail summarizes new signup", () => {
     totalCount: 12,
     workflow: "dev",
     preferredProvider: "anthropic",
+    nowSec: Math.floor(Date.UTC(2026, 11, 16, 16, 49, 0) / 1000),
+    timeZone: "Asia/Shanghai",
   });
   assert.ok(mail.subject.includes("#012"));
   assert.ok(mail.html.includes("builder@mac.dev"));
   assert.ok(mail.text.includes("dev / anthropic"));
+  assert.ok(mail.html.includes("2026年12月17日 00:49（北京时间）"));
+  assert.ok(mail.text.includes("2026年12月17日 00:49（北京时间）"));
+  assert.ok(!mail.html.includes("GMT+"));
 });
 
 test("email shell uses full-width adaptive light/dark botanical layout with concise header tagline", () => {

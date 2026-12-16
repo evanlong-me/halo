@@ -205,7 +205,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         workflow: verified.member.workflow,
         preferredProvider: verified.member.preferredProvider,
         promoCode,
-        timeZone,
+        timeZone: "Asia/Shanghai",
       });
       backgroundTasks.push(
         sendSiteEmail(
