@@ -125,7 +125,7 @@ function WaitlistOtpForm({
               value={digit}
               onChange={(e) => handleDigitChange(idx, e.target.value)}
               onKeyDown={(e) => handleKeyDown(idx, e.key)}
-              className="h-12 w-full rounded-xl border border-ink/[0.12] bg-ink/[0.03] text-center font-mono text-[20px] font-semibold text-ink outline-none transition-colors duration-150 focus:border-[#236c4e]/60 focus:bg-surface sm:h-13 sm:text-[22px]"
+              className="h-12 w-full appearance-none rounded-xl border border-ink/[0.12] bg-ink/[0.03] text-center font-mono text-[20px] leading-none font-semibold text-ink caret-[#236c4e] outline-none transition-colors duration-150 focus:border-[#236c4e]/60 focus:bg-surface sm:h-13 sm:text-[22px]"
             />
           ))}
         </div>
@@ -183,7 +183,8 @@ export function WaitlistVerifyDialog() {
     <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-[#0d192b]/35 backdrop-blur-md transition-opacity duration-200" />
-        <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white/92 p-6 text-ink shadow-[0_32px_90px_-20px_rgba(15,35,68,0.28),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl outline-none">
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4">
+          <Dialog.Popup className="pointer-events-auto w-full max-w-[440px] rounded-2xl bg-[#fcfbf8]/98 p-6 text-ink shadow-[0_32px_90px_-20px_rgba(15,35,68,0.28),0_0_0_0.5px_rgba(17,24,39,0.08)] outline-none sm:bg-white/94 sm:backdrop-blur-2xl">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <HaloPointerMark className="h-5 w-5 text-ink" />
@@ -209,7 +210,8 @@ export function WaitlistVerifyDialog() {
               resendOtp={resendOtp}
             />
           ) : null}
-        </Dialog.Popup>
+          </Dialog.Popup>
+        </div>
       </Dialog.Portal>
     </Dialog.Root>
   );

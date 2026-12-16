@@ -237,17 +237,25 @@ export function WaitlistBar({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex w-full min-w-0 max-w-full flex-row items-center gap-1.5 overflow-hidden rounded-full bg-white/92 p-1.5 pl-3.5 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.95)] backdrop-blur-2xl transition-[background-color,box-shadow] duration-200 focus-within:bg-white focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] sm:pl-5"
+        className="group relative flex w-full min-w-0 max-w-full flex-row items-center gap-1.5 rounded-full p-1.5 pl-3.5 sm:pl-5"
       >
+        {/* Separate frosted pill background from input compositing layer to prevent iOS WebKit caret drift */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full bg-white/95 shadow-[0_20px_50px_-18px_rgba(15,35,68,0.22),0_0_0_0.5px_rgba(255,255,255,0.95)] transition-[background-color,box-shadow] duration-200 group-focus-within:bg-white group-focus-within:shadow-[0_24px_60px_-18px_rgba(15,35,68,0.28),0_0_0_1px_rgba(17,24,39,0.18)] sm:bg-white/92 sm:backdrop-blur-2xl"
+        />
         <label htmlFor={inputId} className="sr-only">
           {dict.hero.emailPlaceholder}
         </label>
-        <MailIcon className="h-4 w-4 shrink-0 text-ink-muted/80" />
+        <MailIcon className="relative z-10 h-4 w-4 shrink-0 text-ink-muted/80" />
         <input
           id={inputId}
           type="email"
           inputMode="email"
           autoComplete="email"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           required
           value={email}
           onChange={(e) => {
@@ -255,12 +263,12 @@ export function WaitlistBar({
             if (error) setError(null);
           }}
           placeholder={dict.hero.emailPlaceholder}
-          className="h-11 w-full min-w-0 flex-1 bg-transparent pr-1 text-[16px] text-ink placeholder:text-ink-muted outline-none"
+          className="relative z-10 w-full min-w-0 flex-1 appearance-none rounded-none border-0 bg-transparent py-2.5 pr-1 text-[16px] leading-[1.35] text-ink caret-[#236c4e] placeholder:text-ink-muted outline-none"
         />
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
+          className="relative z-10 inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#1b2a23] px-4 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31] disabled:cursor-not-allowed disabled:opacity-65 sm:px-5 sm:text-[15px]"
         >
           <span>{submitting ? dict.hero.submittingLabel : dict.hero.submitLabel}</span>
           {!submitting ? (

@@ -87,8 +87,11 @@ export function HaloAmbientField() {
       const t = reducedMotion ? 0 : nowSec * 0.4;
 
       const vp = viewportRef.current;
-      const scrollTop = vp ? vp.scrollTop : window.scrollY;
-      const maxScroll = vp ? Math.max(1, vp.scrollHeight - vp.clientHeight) : 1;
+      const useInner = Boolean(vp && vp.scrollHeight > vp.clientHeight + 2 && window.innerWidth >= 768);
+      const scrollTop = useInner && vp ? vp.scrollTop : window.scrollY;
+      const maxScroll = useInner && vp
+        ? Math.max(1, vp.scrollHeight - vp.clientHeight)
+        : Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       const rawProgress = Math.max(0, Math.min(1, scrollTop / maxScroll));
 
       smoothProgress += (rawProgress - smoothProgress) * (reducedMotion ? 1 : 0.08);

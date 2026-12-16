@@ -35,14 +35,22 @@
 
 html,
 body {
-  height: 100%;
+  min-height: 100%;
   margin: 0;
   padding: 0;
   background-color: var(--halo-canvas);
   color: var(--halo-ink);
-  overflow: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+@media (min-width: 768px) {
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+  }
 }
 
 /* Crisp deep-pine editorial display typography on sunlit cotton canvas */

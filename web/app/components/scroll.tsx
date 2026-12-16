@@ -86,7 +86,7 @@ export function HaloScrollArea({
         </ScrollArea.Content>
       </ScrollArea.Viewport>
       {axis !== "x" ? (
-        <ScrollArea.Scrollbar orientation="vertical" className={TRACK_Y}>
+        <ScrollArea.Scrollbar orientation="vertical" className={`${TRACK_Y} max-md:hidden`}>
           <ScrollArea.Thumb className={THUMB_Y} />
         </ScrollArea.Scrollbar>
       ) : null}
@@ -112,7 +112,6 @@ export function PageScroll({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const vp = viewportRef.current;
-    if (!vp) return;
     const hash = window.location.hash.replace(/^#/, "");
     if (hash) {
       const target = document.getElementById(hash);
@@ -121,15 +120,18 @@ export function PageScroll({ children }: { children: ReactNode }) {
         return;
       }
     }
-    vp.scrollTop = 0;
+    if (vp) vp.scrollTop = 0;
+    window.scrollTo(0, 0);
   }, [pathname]);
 
   useEffect(() => {
     const vp = viewportRef.current;
-    if (!vp) return;
     const onScroll = () => {
-      const top = vp.scrollTop;
-      const max = Math.max(1, vp.scrollHeight - vp.clientHeight);
+      const useInner = Boolean(vp && vp.scrollHeight > vp.clientHeight + 2 && window.innerWidth >= 768);
+      const top = useInner && vp ? vp.scrollTop : window.scrollY;
+      const max = useInner && vp
+        ? Math.max(1, vp.scrollHeight - vp.clientHeight)
+        : Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       setScrolled(top > 18);
       setProgress(Math.max(0, Math.min(1, top / max)));
 
@@ -153,13 +155,17 @@ export function PageScroll({ children }: { children: ReactNode }) {
       setActiveIdx(current);
     };
     onScroll();
-    vp.addEventListener("scroll", onScroll, { passive: true });
-    return () => vp.removeEventListener("scroll", onScroll);
+    vp?.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      vp?.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", onScroll);
+    };
   }, []);
 
   const scrollToElement = (id: string) => {
     if (id === "top") {
-      viewportRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      scrollToTop();
       return;
     }
     const node = document.getElementById(id);
@@ -169,17 +175,17 @@ export function PageScroll({ children }: { children: ReactNode }) {
 
   const scrollToTop = () => {
     viewportRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   return (
     <ScrollStateContext.Provider
       value={{ scrolled, progress, viewportRef, scrollToElement, scrollToTop }}
     >
-      <ScrollArea.Root className="relative h-dvh w-full max-w-full overflow-hidden bg-canvas">
+      <ScrollArea.Root className="relative min-h-dvh w-full max-w-full bg-canvas md:h-dvh md:overflow-hidden">
         <ScrollArea.Viewport
           ref={viewportRef}
-          style={{ overflow: "hidden scroll" }}
-          className="h-full w-full max-w-full outline-none"
+          className="w-full max-w-full outline-none md:h-full md:overflow-x-hidden md:overflow-y-scroll"
         >
           <ScrollArea.Content
             style={{ minWidth: 0, width: "100%", maxWidth: "100%" }}
@@ -237,7 +243,7 @@ export function PageScroll({ children }: { children: ReactNode }) {
         </nav>
         ) : null}
 
-        <ScrollArea.Scrollbar orientation="vertical" className={TRACK_Y}>
+        <ScrollArea.Scrollbar orientation="vertical" className={`${TRACK_Y} max-md:hidden`}>
           <ScrollArea.Thumb className={THUMB_Y} />
         </ScrollArea.Scrollbar>
       </ScrollArea.Root>
