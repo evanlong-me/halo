@@ -25,6 +25,21 @@ function shortPermissionName(name: string): string {
   return name.replace(/\s*\([^)]*\)\s*$/, "").trim() || name;
 }
 
+function permissionPurpose(id: string, fallback: string): string {
+  switch (id) {
+    case "accessibility":
+      return "操作鼠标、键盘与全局快捷键";
+    case "screen_recording":
+      return "识别当前屏幕内容";
+    case "microphone":
+      return "按住说话与实时对话";
+    case "automation":
+      return "识别并切换当前应用";
+    default:
+      return fallback;
+  }
+}
+
 function statusDotColor(status: PermissionItem["status"]): string {
   if (status === "granted") return theme().emerald;
   if (status === "denied") return theme().amber;
@@ -187,28 +202,17 @@ export function PermissionsView(props: PermissionsViewProps) {
       <Scroll style={{ flex: 1 }}>
         <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 16 }}>
           <View style={{ gap: 8, paddingHorizontal: 2 }}>
-            <View
+            <Text
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
+                ...TEXT_BASE,
+                fontSize: 12,
+                fontWeight: "500",
+                fontVariant: ["tabular-nums"],
+                color: theme().textPrimary,
               }}
             >
-              <Text
-                style={{
-                  ...TEXT_BASE,
-                  fontSize: 12,
-                  fontWeight: "500",
-                  fontVariant: ["tabular-nums"],
-                  color: theme().textPrimary,
-                }}
-              >
-                {allCoreReady() ? "全部权限已就绪" : `已开启 ${coreGranted()}/${coreTotal()} 项`}
-              </Text>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                自动同步
-              </Text>
-            </View>
+              {allCoreReady() ? "全部权限已就绪" : `已开启 ${coreGranted()}/${coreTotal()} 项`}
+            </Text>
             <HairlineProgress
               total={coreTotal()}
               filled={coreGranted()}
@@ -259,7 +263,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                             numberOfLines: 1,
                           }}
                         >
-                          {item().detail}
+                          {permissionPurpose(item().id, item().detail)}
                         </Text>
                       </View>
                       <UIButton

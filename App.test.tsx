@@ -179,8 +179,9 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("流畅");
   expect(app.texts()).toContain("演示");
   expect(app.texts()).toContain("跟随当前输入法打字");
-  expect(app.texts()).toContain("独立模拟光标");
   expect(app.texts()).toContain("移动鼠标自动暂停");
+  expect(app.texts()).not.toContain("独立模拟光标");
+  expect(app.texts()).not.toContain("更新后会自动保留全部系统权限");
   expect(app.texts()).toContain("语音快捷键");
   expect(app.texts()).toContain("实时对话");
   expect(app.texts()).toContain("⌥ Space");

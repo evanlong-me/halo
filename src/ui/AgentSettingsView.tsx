@@ -349,23 +349,17 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 <If when={Boolean(active().preset.realtimeProtocol)}>
                   <View
                     style={{
-                      minHeight: 48,
+                      minHeight: 44,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
-                      paddingVertical: 10,
                       gap: 12,
                     }}
                   >
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        通话时协同操作
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        需要点击或填表时，自动交由常用模型执行
-                      </Text>
-                    </View>
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                      通话时协同操作
+                    </Text>
                     <PillToggle
                       enabled={() => settings().hybridRealtimeControl}
                       onPress={() => {
@@ -410,7 +404,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
               : theme().textMuted,
           }}
         >
-          {testResult()?.text ?? "修改自动保存，仅存本机"}
+          {testResult()?.text ?? ""}
         </Text>
         <UIButton
           label={testing() ? "测试中…" : "测试连接"}

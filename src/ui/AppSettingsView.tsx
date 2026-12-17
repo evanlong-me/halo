@@ -120,7 +120,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const renderHotkeySlot = (opts: {
     target: VoiceHotkeyTarget;
     title: string;
-    hint: string;
     enabled: () => boolean;
     onToggleEnabled: () => void;
     current: () => PttHotkeyConfig;
@@ -150,14 +149,17 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             gap: 10,
           }}
         >
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
-              {opts.title}
-            </Text>
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-              {opts.hint}
-            </Text>
-          </View>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              flex: 1,
+              fontSize: 12,
+              fontWeight: "500",
+              color: theme().textPrimary,
+            }}
+          >
+            {opts.title}
+          </Text>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Keycap label={opts.current().label} />
             <UIButton
@@ -242,25 +244,19 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
-                      minHeight: 48,
+                      minHeight: 46,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
-                      paddingVertical: 10,
                       gap: 12,
                       borderBottomWidth: 1,
                       borderColor: theme().dividerSoft,
                     }}
                   >
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        操作速度
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        移动与拖拽均保持可见
-                      </Text>
-                    </View>
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                      操作速度
+                    </Text>
                     <View style={{ width: 176 }}>
                       <SegmentedControl<MouseSpeed>
                         options={SPEED_OPTIONS}
@@ -272,25 +268,19 @@ export function AppSettingsView(props: AppSettingsViewProps) {
 
                   <View
                     style={{
-                      minHeight: 48,
+                      minHeight: 44,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
-                      paddingVertical: 10,
                       gap: 12,
                       borderBottomWidth: 1,
                       borderColor: theme().dividerSoft,
                     }}
                   >
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        跟随当前输入法打字
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        使用系统当前输入法敲击，选词异常时自动纠正
-                      </Text>
-                    </View>
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                      跟随当前输入法打字
+                    </Text>
                     <PillToggle
                       enabled={() => settings().keyboardUseActiveIme}
                       onPress={() => {
@@ -302,49 +292,17 @@ export function AppSettingsView(props: AppSettingsViewProps) {
 
                   <View
                     style={{
-                      minHeight: 48,
+                      minHeight: 44,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
-                      paddingVertical: 10,
                       gap: 12,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
                     }}
                   >
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        独立模拟光标
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        操作后自动还原真实鼠标；打字期间请保持目标窗口在前台
-                      </Text>
-                    </View>
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                      已开启
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                      移动鼠标自动暂停
                     </Text>
-                  </View>
-
-                  <View
-                    style={{
-                      minHeight: 48,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      paddingVertical: 10,
-                      gap: 12,
-                    }}
-                  >
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        移动鼠标自动暂停
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        晃动鼠标时立即暂停，方便手动接管
-                      </Text>
-                    </View>
                     <PillToggle
                       enabled={() => settings().mouseTakeoverGuard}
                       onPress={() => {
@@ -370,7 +328,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   {renderHotkeySlot({
                     target: "live_toggle",
                     title: "实时对话",
-                    hint: "按一下开始或结束",
                     enabled: () => settings().liveToggleEnabled,
                     onToggleEnabled: () => {
                       const next = !settings().liveToggleEnabled;
@@ -385,7 +342,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   {renderHotkeySlot({
                     target: "ptt",
                     title: "按住说话",
-                    hint: "按住开口，松开发送",
                     enabled: () => settings().pttEnabled,
                     onToggleEnabled: () => {
                       const next = !settings().pttEnabled;
@@ -914,7 +870,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               : theme().textMuted,
           }}
         >
-          {voiceNotice()?.text ?? "修改自动保存"}
+          {voiceNotice()?.text ?? ""}
         </Text>
         <Text
           style={{

@@ -110,12 +110,9 @@ export function UpdateSettingsSection() {
               gap: 10,
             }}
           >
-            <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flex: 1 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
                 {st().message}
-              </Text>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                更新后会自动保留全部系统权限
               </Text>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -229,9 +226,6 @@ export function WebSearchSettingsSection() {
               )}
             </Each>
           </View>
-          <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-            {activePreset().description}
-          </Text>
         </View>
 
         <If when={Boolean(activePreset().needsKey || activePreset().keyHint)}>
@@ -603,23 +597,17 @@ export function SkillsAndMcpSettingsSection() {
         <View style={settingsCardStyle()}>
           <View
             style={{
-              minHeight: 48,
+              minHeight: 44,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 14,
-              paddingVertical: 10,
               gap: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>启用技能</Text>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                仅在匹配任务时按需加载，减少额外消耗
-              </Text>
-            </View>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>启用技能</Text>
             <PillToggle
               enabled={() => settings().skillsEnabled}
               onPress={() => {
@@ -727,25 +715,19 @@ export function SkillsAndMcpSettingsSection() {
         <View style={settingsCardStyle()}>
           <View
             style={{
-              minHeight: 48,
+              minHeight: 44,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 14,
-              paddingVertical: 10,
               gap: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                启用扩展工具
-              </Text>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                连接常用在线或本地工具，支持直接导入已有配置
-              </Text>
-            </View>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              启用扩展工具
+            </Text>
             <PillToggle
               enabled={() => settings().mcpEnabled}
               onPress={() => {
