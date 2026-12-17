@@ -81,6 +81,7 @@ ${providerLines}
     headers: {
       "content-type": "text/markdown; charset=utf-8",
       "cache-control": "public, max-age=300, stale-while-revalidate=600",
+      "x-robots-tag": "noindex",
     },
   });
 }

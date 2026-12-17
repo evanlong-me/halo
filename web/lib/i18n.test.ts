@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   formatLocaleDateTime,
   hasLocale,
+  hreflangLanguages,
+  isStableLocaleCrawler,
   isValidTimeZone,
   localeFromCountryCode,
   localePath,
@@ -65,4 +67,14 @@ test("formatLocaleDateTime outputs human-readable date, time, and timezone suffi
     }),
     "Dec 16, 2026, 16:49 (UTC)",
   );
+});
+
+test("isStableLocaleCrawler and hreflangLanguages align x-default with /en", () => {
+  assert.equal(isStableLocaleCrawler("Mozilla/5.0 (compatible; Googlebot/2.1)"), true);
+  assert.equal(isStableLocaleCrawler("Mozilla/5.0 AppleWebKit/537.36 Chrome/131.0"), false);
+  assert.deepEqual(hreflangLanguages("terms"), {
+    zh: "https://halo.evanlong.me/zh/terms",
+    en: "https://halo.evanlong.me/en/terms",
+    "x-default": "https://halo.evanlong.me/en/terms",
+  });
 });

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
+import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { ChevronLeftIcon, HaloPointerMark } from "../../components/halo-logo";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { SiteFooter } from "../../components/site-footer";
@@ -26,10 +26,7 @@ export async function generateMetadata({
       : "极简必要数据，桌面画面、语音与模型密钥全部留在你的 Mac 本机。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "privacy")}`,
-      languages: {
-        zh: `${SITE_URL}/zh/privacy`,
-        en: `${SITE_URL}/en/privacy`,
-      },
+      languages: hreflangLanguages("privacy"),
     },
   };
 }

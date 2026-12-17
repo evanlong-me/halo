@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
+import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { ChevronLeftIcon, HaloPointerMark } from "../../components/halo-logo";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { SiteFooter } from "../../components/site-footer";
@@ -26,10 +26,7 @@ export async function generateMetadata({
       : "清晰、简洁的 Halo 内测候补、授权许可、自带密钥与退款约定。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "terms")}`,
-      languages: {
-        zh: `${SITE_URL}/zh/terms`,
-        en: `${SITE_URL}/en/terms`,
-      },
+      languages: hreflangLanguages("terms"),
     },
   };
 }

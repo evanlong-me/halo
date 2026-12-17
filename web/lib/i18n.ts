@@ -28,6 +28,42 @@ export function hasLocale(value: unknown): value is Locale {
   return value === "zh" || value === "en";
 }
 
+const STABLE_CRAWLER_TOKENS = [
+  "googlebot",
+  "google-inspectiontool",
+  "storebot-google",
+  "adsbot-google",
+  "mediapartners-google",
+  "bingbot",
+  "msnbot",
+  "duckduckbot",
+  "baiduspider",
+  "yandexbot",
+  "applebot",
+  "slurp",
+  "gptbot",
+  "oai-searchbot",
+  "chatgpt-user",
+  "claudebot",
+  "claude-searchbot",
+  "perplexitybot",
+];
+
+/** Search and AI crawlers receive a deterministic x-default (/en) locale on `/`. */
+export function isStableLocaleCrawler(userAgent: string | null | undefined): boolean {
+  if (!userAgent) return false;
+  const ua = userAgent.toLowerCase();
+  return STABLE_CRAWLER_TOKENS.some((token) => ua.includes(token));
+}
+
+export function hreflangLanguages(subPath = ""): Record<string, string> {
+  return {
+    zh: `${SITE_URL}${localePath("zh", subPath)}`,
+    en: `${SITE_URL}${localePath("en", subPath)}`,
+    "x-default": `${SITE_URL}${localePath("en", subPath)}`,
+  };
+}
+
 export function localePath(locale: Locale, subPath = ""): string {
   const clean = subPath.replace(/^\/+/, "");
   return clean ? `/${locale}/${clean}` : `/${locale}`;

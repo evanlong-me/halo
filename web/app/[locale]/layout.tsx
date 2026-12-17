@@ -5,7 +5,7 @@ import Script from "next/script";
 import type { ReactNode } from "react";
 import { getDictionary } from "@/lib/dictionaries";
 import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
-import { hasLocale, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
+import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { getWaitlistCount } from "@/lib/waitlist-db";
 import { CommunityGroupDialog } from "../components/community-group-dialog";
 import { HaloAmbientField } from "../components/halo-ambient-field";
@@ -65,11 +65,7 @@ export async function generateMetadata({
     publisher: "Evan Long",
     alternates: {
       canonical: pageUrl,
-      languages: {
-        zh: `${SITE_URL}/zh`,
-        en: `${SITE_URL}/en`,
-        "x-default": `${SITE_URL}/zh`,
-      },
+      languages: hreflangLanguages(),
       types: {
         "text/plain": `/llms.txt?lang=${locale}`,
       },

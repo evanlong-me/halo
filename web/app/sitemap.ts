@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { LOCALES, localePath, SITE_URL } from "@/lib/i18n";
+import { hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
@@ -12,10 +12,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
   ];
 
   for (const page of pages) {
-    const languages = {
-      zh: `${SITE_URL}${localePath("zh", page.subPath)}`,
-      en: `${SITE_URL}${localePath("en", page.subPath)}`,
-    };
+    const languages = hreflangLanguages(page.subPath);
     for (const locale of LOCALES) {
       entries.push({
         url: `${SITE_URL}${localePath(locale, page.subPath)}`,
