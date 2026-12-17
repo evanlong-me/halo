@@ -32,6 +32,13 @@
       "remote": true
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "UPDATES_BUCKET",
+      "bucket_name": "halo-updates",
+      "remote": true
+    }
+  ],
   "send_email": [
     {
       "name": "EMAIL",

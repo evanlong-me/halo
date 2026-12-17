@@ -40,10 +40,33 @@ export interface EmailBindingLike {
   send(message: EmailSendPayload): Promise<{ messageId?: string } | void>;
 }
 
+export interface R2ObjectLike {
+  key: string;
+  size: number;
+  etag?: string;
+  httpEtag?: string;
+  httpMetadata?: {
+    contentType?: string;
+    cacheControl?: string;
+  };
+  body?: ReadableStream<Uint8Array> | null;
+  range?: { offset?: number; length?: number; suffix?: number };
+}
+
+export interface R2GetOptionsLike {
+  range?: { offset?: number; length?: number; suffix?: number };
+}
+
+export interface R2BucketLike {
+  head(key: string): Promise<R2ObjectLike | null>;
+  get(key: string, options?: R2GetOptionsLike): Promise<R2ObjectLike | null>;
+}
+
 export interface CloudflareEnvLike {
   CACHE_KV?: KVNamespaceLike;
   DB?: D1DatabaseLike;
   EMAIL?: EmailBindingLike;
+  UPDATES_BUCKET?: R2BucketLike;
   STRIPE_SECRET_KEY?: string;
   STRIPE_HALO_COUPON_ID?: string;
 }
@@ -119,6 +142,23 @@ export async function getEmailBindingAsync(): Promise<EmailBindingLike | null> {
   const env = await getCloudflareEnvAsync();
   const email = env?.EMAIL;
   return email && typeof email.send === "function" ? email : null;
+}
+
+export function getUpdatesBucketBinding(): R2BucketLike | null {
+  const bucket = getCloudflareContext()?.env?.UPDATES_BUCKET;
+  return bucket && typeof bucket.get === "function" && typeof bucket.head === "function"
+    ? bucket
+    : null;
+}
+
+export async function getUpdatesBucketBindingAsync(): Promise<R2BucketLike | null> {
+  const syncBucket = getUpdatesBucketBinding();
+  if (syncBucket) return syncBucket;
+  const env = await getCloudflareEnvAsync();
+  const bucket = env?.UPDATES_BUCKET;
+  return bucket && typeof bucket.get === "function" && typeof bucket.head === "function"
+    ? bucket
+    : null;
 }
 
 export async function getStripeConfigAsync(): Promise<{

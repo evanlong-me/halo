@@ -11,7 +11,7 @@ import {
 } from "./lib/i18n";
 
 const STATIC_OR_SYSTEM_RE =
-  /^\/(?:api|_next|icon\.svg|apple-icon\.png|favicon\.ico|robots\.txt|sitemap\.xml|llms\.txt|(?:zh|en)\/(?:opengraph-image|twitter-image))(?:\/|$)/i;
+  /^\/(?:api|updates|_next|icon\.svg|apple-icon\.png|favicon\.ico|robots\.txt|sitemap\.xml|llms\.txt|(?:zh|en)\/(?:opengraph-image|twitter-image))(?:\/|$)/i;
 const FILE_EXTENSION_RE = /\.[a-z0-9]+$/i;
 
 interface CloudflareReqMeta {
@@ -118,6 +118,6 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!api|_next/static|_next/image|icon\\.svg|apple-icon\\.png|favicon\\.ico|robots\\.txt|sitemap\\.xml|llms\\.txt).*)",
+    "/((?!api|updates|_next/static|_next/image|icon\\.svg|apple-icon\\.png|favicon\\.ico|robots\\.txt|sitemap\\.xml|llms\\.txt).*)",
   ],
 };
