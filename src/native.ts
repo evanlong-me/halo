@@ -159,6 +159,8 @@ export interface VoiceprintStatus {
   rejectedEvents: number;
 }
 
+export type VoiceHotkeyTarget = "ptt" | "live_toggle";
+
 export interface PttHotkeyConfig {
   mode: "single_modifier" | "modifier_combo" | "key_combo";
   keyCode: number;
@@ -167,7 +169,8 @@ export interface PttHotkeyConfig {
 }
 
 export interface PttEvent {
-  event: "pressed" | "released" | "captured" | "capture_cancelled" | "ready";
+  event: "pressed" | "released" | "live_toggle" | "captured" | "capture_cancelled" | "ready";
+  target?: VoiceHotkeyTarget;
   timestampMs?: number;
   durationMs?: number;
   active?: boolean;
@@ -313,10 +316,15 @@ export const Native = {
   voiceprintEnrollStart: () => callBridge<{ ok: boolean }>("voiceprint_enroll_start"),
   voiceprintEnrollFinish: () => callBridge<VoiceprintStatus>("voiceprint_enroll_finish"),
   voiceprintDelete: () => callBridge<VoiceprintStatus>("voiceprint_delete"),
-  pttStart: (config?: PttHotkeyConfig) =>
-    callBridge<PttPollResult>("ptt_start", config ? { config } : {}),
+  pttStart: (args?: {
+    config?: PttHotkeyConfig;
+    pttEnabled?: boolean;
+    liveToggleConfig?: PttHotkeyConfig;
+    liveToggleEnabled?: boolean;
+  }) => callBridge<PttPollResult>("ptt_start", args ?? {}),
   pttPoll: () => callBridge<PttPollResult>("ptt_poll"),
-  pttCaptureStart: () => callBridge<{ ok: boolean }>("ptt_capture_start"),
+  pttCaptureStart: (target: VoiceHotkeyTarget = "ptt") =>
+    callBridge<{ ok: boolean }>("ptt_capture_start", { target }),
   pttCaptureCancel: () => callBridge<{ ok: boolean }>("ptt_capture_cancel"),
   sfxPlay: (sound: SfxName) => callBridge<{ ok: boolean }>("sfx_play", { sound }),
   sfxSetEnabled: (enabled: boolean) => callBridge<{ ok: boolean }>("sfx_set_enabled", { enabled }),

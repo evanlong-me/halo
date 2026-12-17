@@ -1,21 +1,33 @@
 import { signal } from "nsh";
-import { setPttHotkey, settings } from "../llm/providers";
+import {
+  isSameHotkey,
+  setLiveToggleHotkey,
+  setPttHotkey,
+  settings,
+} from "../llm/providers";
 import { interruptRealtimeSpeech, realtimeLiveActive } from "../llm/realtime";
-import { Native, type PttHotkeyConfig } from "../native";
+import { Native, type PttHotkeyConfig, type VoiceHotkeyTarget } from "../native";
 import { playSfx } from "./sfx";
-import { isAsrReady, refreshVoiceStatus, stopVoiceAll, voiceNotice, voiceRecording, voiceTranscribing } from "./voice";
+import {
+  isAsrReady,
+  refreshVoiceStatus,
+  stopVoiceAll,
+  voiceNotice,
+  voiceRecording,
+  voiceTranscribing,
+} from "./voice";
 
 /**
- * Global Push-to-Talk (PTT) controller backed by Halo's listen-only CGEventTap daemon (`halo-ptt`).
- * - Default hotkey: Right Option (customizable to any single modifier, combo, or key in Settings).
- * - Instant Barge-in: pressing PTT immediately stops any running task / TTS / pointing animation.
- * - Anti-accidental-tap guard: single-modifier holds shorter than 220ms are quietly ignored.
- * - Rapid press-release race protection: releasing before mic READY cancels cleanly without stuck UI.
+ * Unified Global Voice Hotkey Controller backed by Halo's listen-only CGEventTap (`ptt_daemon`).
+ * Hosts BOTH voice ergonomics on the same unified conversation engine:
+ * 1. Live Call Toggle (`liveToggleHotkey`, default Option + Space): tap once to start live voice call, tap again to end.
+ * 2. Hold-to-Talk (`pttHotkey`, default Right Option): hold continuously to speak, release to run (or instant barge-in during live call).
  */
 
 export const pttActive = signal(false);
 export const pttPressed = signal(false);
 export const pttCapturing = signal(false);
+export const pttCapturingTarget = signal<VoiceHotkeyTarget | null>(null);
 
 const MIN_SINGLE_MODIFIER_HOLD_MS = 220;
 
@@ -28,14 +40,25 @@ let recordingStartedForSeq = 0;
 let handlers: {
   onTranscript: (text: string) => void;
   onBargeIn: () => void;
+  onToggleLiveCall?: () => void;
   onNeedVoiceSetup: () => void;
-  onCaptured?: (spec: PttHotkeyConfig) => void;
+  onCaptured?: (spec: PttHotkeyConfig, target: VoiceHotkeyTarget) => void;
 } | null = null;
 
-export async function syncPttConfig(cfg?: PttHotkeyConfig): Promise<boolean> {
-  const target = cfg ?? settings().pttHotkey;
+export async function syncPttConfig(override?: {
+  pttHotkey?: PttHotkeyConfig;
+  pttEnabled?: boolean;
+  liveToggleHotkey?: PttHotkeyConfig;
+  liveToggleEnabled?: boolean;
+}): Promise<boolean> {
+  const s = settings();
   try {
-    const res = await Native.pttStart(target);
+    const res = await Native.pttStart({
+      config: override?.pttHotkey ?? s.pttHotkey,
+      pttEnabled: override?.pttEnabled ?? s.pttEnabled,
+      liveToggleConfig: override?.liveToggleHotkey ?? s.liveToggleHotkey,
+      liveToggleEnabled: override?.liveToggleEnabled ?? s.liveToggleEnabled,
+    });
     pttActive.set(res.active);
     return res.active;
   } catch {
@@ -45,14 +68,16 @@ export async function syncPttConfig(cfg?: PttHotkeyConfig): Promise<boolean> {
 }
 
 export async function startPttKeyCapture(
-  onCaptured?: (spec: PttHotkeyConfig) => void,
+  target: VoiceHotkeyTarget = "ptt",
+  onCaptured?: (spec: PttHotkeyConfig, target: VoiceHotkeyTarget) => void,
 ): Promise<boolean> {
   if (handlers) {
     handlers.onCaptured = onCaptured;
   }
   try {
-    const res = await Native.pttCaptureStart();
+    const res = await Native.pttCaptureStart(target);
     if (res.ok) {
+      pttCapturingTarget.set(target);
       pttCapturing.set(true);
       return true;
     }
@@ -63,14 +88,30 @@ export async function startPttKeyCapture(
 }
 
 export async function cancelPttKeyCapture(): Promise<void> {
+  pttCapturingTarget.set(null);
   pttCapturing.set(false);
   await Native.pttCaptureCancel().catch(() => undefined);
+}
+
+async function cancelInFlightPttQuietly(): Promise<void> {
+  if (!pttPressed() && !voiceRecording()) return;
+  pressSeq += 1;
+  pttPressed.set(false);
+  voiceRecording.set(false);
+  await Native.voiceRecordCancel().catch(() => undefined);
+}
+
+async function handleLiveToggle(): Promise<void> {
+  if (!settings().liveToggleEnabled) return;
+  // Cancel any brief accidental PTT press (e.g. pressing Right Option + Space)
+  await cancelInFlightPttQuietly();
+  handlers?.onToggleLiveCall?.();
 }
 
 async function handlePttPressed(): Promise<void> {
   if (!settings().pttEnabled) return;
 
-  // In an active Full-Duplex Realtime Live call, pressing PTT triggers instant Barge-in
+  // In an active Full-Duplex Realtime Live call, pressing Hold-to-Talk triggers instant Barge-in
   if (realtimeLiveActive()) {
     interruptRealtimeSpeech();
     return;
@@ -88,7 +129,6 @@ async function handlePttPressed(): Promise<void> {
   if (!isAsrReady()) {
     const st = await refreshVoiceStatus();
     if (pressSeq !== seq || !pttPressed()) {
-      // User already released while probing status
       return;
     }
 
@@ -96,7 +136,7 @@ async function handlePttPressed(): Promise<void> {
       pttPressed.set(false);
       voiceNotice.set({
         ok: false,
-        text: "请先在设置中下载 Qwen3-ASR 0.6B 后使用全局按住说话（或切到实时语音通话）",
+        text: "请先在设置中下载 Qwen3-ASR 0.6B 后使用按住说话（或使用实时对话快捷键）",
       });
       handlers?.onNeedVoiceSetup();
       return;
@@ -106,7 +146,6 @@ async function handlePttPressed(): Promise<void> {
   try {
     await Native.voiceRecordStart();
     if (pressSeq !== seq || !pttPressed()) {
-      // User released before AVAudioRecorder finished starting -> cancel cleanly!
       await Native.voiceRecordCancel().catch(() => undefined);
       return;
     }
@@ -131,7 +170,6 @@ async function handlePttReleased(durationMs?: number): Promise<void> {
   const heldMs = typeof durationMs === "number" ? durationMs : Date.now() - pressedAtMs;
   pttPressed.set(false);
 
-  // If recording hasn't started yet (fast press & release), pressSeq mismatch will cancel it
   if (recordingStartedForSeq !== seq) {
     pressSeq += 1;
     await Native.voiceRecordCancel().catch(() => undefined);
@@ -172,6 +210,7 @@ async function handlePttReleased(durationMs?: number): Promise<void> {
 export function initGlobalPtt(opts: {
   onTranscript: (text: string) => void;
   onBargeIn: () => void;
+  onToggleLiveCall?: () => void;
   onNeedVoiceSetup: () => void;
 }): () => void {
   handlers = opts;
@@ -191,7 +230,6 @@ export function initGlobalPtt(opts: {
 
         pttActive.set(res.active);
         if (!res.active) {
-          // Retry starting tap every ~2.5s so once user grants Accessibility/Input Monitoring it activates live
           retryCounter += 1;
           if (retryCounter >= 50) {
             retryCounter = 0;
@@ -202,16 +240,40 @@ export function initGlobalPtt(opts: {
         retryCounter = 0;
 
         for (const ev of res.events) {
-          if (ev.event === "pressed") {
+          if (ev.event === "live_toggle") {
+            await handleLiveToggle();
+          } else if (ev.event === "pressed") {
             await handlePttPressed();
           } else if (ev.event === "released") {
             await handlePttReleased(ev.durationMs);
           } else if (ev.event === "captured" && ev.spec) {
+            const target: VoiceHotkeyTarget =
+              ev.target === "live_toggle" ? "live_toggle" : "ptt";
+            pttCapturingTarget.set(null);
             pttCapturing.set(false);
-            setPttHotkey(ev.spec);
+
+            const other =
+              target === "live_toggle" ? settings().pttHotkey : settings().liveToggleHotkey;
+            if (isSameHotkey(ev.spec, other)) {
+              playSfx("error");
+              voiceNotice.set({
+                ok: false,
+                text: `按键「${ev.spec.label}」已被另一项语音快捷键占用，请换一个按键`,
+              });
+              void syncPttConfig();
+              continue;
+            }
+
+            if (target === "live_toggle") {
+              setLiveToggleHotkey(ev.spec);
+            } else {
+              setPttHotkey(ev.spec);
+            }
             playSfx("confirm");
-            handlers?.onCaptured?.(ev.spec);
+            void syncPttConfig();
+            handlers?.onCaptured?.(ev.spec, target);
           } else if (ev.event === "capture_cancelled") {
+            pttCapturingTarget.set(null);
             pttCapturing.set(false);
             playSfx("back");
           }

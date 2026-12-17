@@ -6,6 +6,11 @@ export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-rea
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
 
+// CGEventFlags constants for preset combos
+const CG_FLAG_SHIFT = 0x0002_0000;
+const CG_FLAG_CTRL = 0x0004_0000;
+const CG_FLAG_ALT = 0x0008_0000;
+
 export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
   mode: "single_modifier",
   keyCode: 61, // Right Option
@@ -13,18 +18,35 @@ export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
   label: "右侧 Option",
 };
 
-// CGEventFlags constants for preset combos
-const CG_FLAG_CTRL = 0x0004_0000;
-const CG_FLAG_ALT = 0x0008_0000;
+export const DEFAULT_LIVE_TOGGLE_HOTKEY: PttHotkeyConfig = {
+  mode: "key_combo",
+  keyCode: 49, // Space
+  modifiers: CG_FLAG_ALT,
+  label: "Option + Space",
+};
 
 export const PTT_HOTKEY_PRESETS: PttHotkeyConfig[] = [
   DEFAULT_PTT_HOTKEY,
-  { mode: "single_modifier", keyCode: 58, modifiers: 0, label: "左侧 Option" },
-  { mode: "modifier_combo", keyCode: -1, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "Ctrl + Option" },
   { mode: "single_modifier", keyCode: 63, modifiers: 0, label: "Fn" },
-  { mode: "single_modifier", keyCode: 54, modifiers: 0, label: "右侧 Command" },
-  { mode: "key_combo", keyCode: 49, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "Ctrl + Option + Space" },
+  { mode: "modifier_combo", keyCode: -1, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "Ctrl + Option" },
+  { mode: "key_combo", keyCode: 96, modifiers: 0, label: "F5" },
 ];
+
+export const LIVE_TOGGLE_HOTKEY_PRESETS: PttHotkeyConfig[] = [
+  DEFAULT_LIVE_TOGGLE_HOTKEY,
+  { mode: "key_combo", keyCode: 97, modifiers: 0, label: "F6" },
+  { mode: "single_modifier", keyCode: 54, modifiers: 0, label: "右侧 Command" },
+  {
+    mode: "key_combo",
+    keyCode: 49,
+    modifiers: CG_FLAG_CTRL | CG_FLAG_SHIFT,
+    label: "Ctrl + Shift + Space",
+  },
+];
+
+export function isSameHotkey(a: PttHotkeyConfig, b: PttHotkeyConfig): boolean {
+  return a.mode === b.mode && a.keyCode === b.keyCode && a.modifiers === b.modifiers;
+}
 
 export interface ProviderPreset {
   id: string;
@@ -209,6 +231,8 @@ export interface HaloSettings {
   mode: AgentMode;
   pttEnabled: boolean;
   pttHotkey: PttHotkeyConfig;
+  liveToggleEnabled: boolean;
+  liveToggleHotkey: PttHotkeyConfig;
   maxSteps: number;
   mouseTakeoverGuard: boolean;
   mouseTakeoverOptInMigrated?: boolean;
@@ -253,6 +277,8 @@ function buildDefaultSettings(): HaloSettings {
     mode: "control",
     pttEnabled: true,
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
+    liveToggleEnabled: true,
+    liveToggleHotkey: { ...DEFAULT_LIVE_TOGGLE_HOTKEY },
     maxSteps: 20,
     mouseTakeoverGuard: false,
     mouseTakeoverOptInMigrated: true,
@@ -323,6 +349,26 @@ export async function loadSettings(): Promise<void> {
                 label: parsed.pttHotkey.label.trim() || DEFAULT_PTT_HOTKEY.label,
               }
             : { ...DEFAULT_PTT_HOTKEY },
+        liveToggleEnabled:
+          typeof parsed.liveToggleEnabled === "boolean"
+            ? parsed.liveToggleEnabled
+            : defaults.liveToggleEnabled,
+        liveToggleHotkey:
+          parsed.liveToggleHotkey &&
+          typeof parsed.liveToggleHotkey.label === "string" &&
+          typeof parsed.liveToggleHotkey.keyCode === "number"
+            ? {
+                mode:
+                  parsed.liveToggleHotkey.mode === "modifier_combo"
+                    ? "modifier_combo"
+                    : parsed.liveToggleHotkey.mode === "key_combo"
+                      ? "key_combo"
+                      : "single_modifier",
+                keyCode: parsed.liveToggleHotkey.keyCode,
+                modifiers: Number(parsed.liveToggleHotkey.modifiers ?? 0),
+                label: parsed.liveToggleHotkey.label.trim() || DEFAULT_LIVE_TOGGLE_HOTKEY.label,
+              }
+            : { ...DEFAULT_LIVE_TOGGLE_HOTKEY },
         maxSteps:
           typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
             ? parsed.maxSteps
@@ -424,6 +470,16 @@ export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {
 export function setPttEnabled(pttEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, pttEnabled });
+}
+
+export function setLiveToggleHotkey(liveToggleHotkey: PttHotkeyConfig): void {
+  const s = settings();
+  void saveSettings({ ...s, liveToggleHotkey });
+}
+
+export function setLiveToggleEnabled(liveToggleEnabled: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, liveToggleEnabled });
 }
 
 export function setSoundEffectsEnabled(soundEffectsEnabled: boolean): void {

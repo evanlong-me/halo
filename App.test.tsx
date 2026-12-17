@@ -43,7 +43,7 @@ import {
   formatOpenAIMessages,
   type ChatMessage,
 } from "./src/llm/client";
-import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
+import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
@@ -70,7 +70,10 @@ test("opens settings exclusively and switches overseas/domestic providers", asyn
   expect(app.texts()).toContain("Qwen3-ASR 0.6B");
   expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
   expect(app.texts()).toContain("gpt-realtime-2.1");
-  expect(app.texts()).toContain("全局按住说话 (Push-to-Talk)");
+  expect(app.texts()).toContain("语音快捷键");
+  expect(app.texts()).toContain("实时对话开关");
+  expect(app.texts()).toContain("Option + Space");
+  expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右侧 Option");
   expect(app.texts()).toContain("录制自定义按键");
   expect(app.texts()).not.toContain("无感画面流 (1 FPS)");
@@ -609,10 +612,14 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(ddg[0].url).toBe("https://halo.app/docs");
   expect(ddg[0].snippet).toBe("Fast macOS assistant");
 
-  // 7. Mouse movement does not auto-pause by default; hybrid realtime mode exposes delegate_desktop_task
+  // 7. Mouse movement does not auto-pause by default; hybrid realtime mode exposes delegate_desktop_task; dual voice hotkeys configured
   expect(settings().mouseTakeoverGuard).toBe(false);
   expect(settings().hybridRealtimeControl).toBe(true);
   expect(settings().voiceNoiseSuppression).toBe(true);
+  expect(settings().pttEnabled).toBe(true);
+  expect(settings().pttHotkey.label).toBe(DEFAULT_PTT_HOTKEY.label);
+  expect(settings().liveToggleEnabled).toBe(true);
+  expect(settings().liveToggleHotkey.label).toBe(DEFAULT_LIVE_TOGGLE_HOTKEY.label);
   const hybridTools = getToolsForMode("realtime", false, true);
   expect(hybridTools.some((t) => t.name === "delegate_desktop_task")).toBe(true);
   const plainRtTools = getToolsForMode("realtime", false, false);

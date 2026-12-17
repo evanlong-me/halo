@@ -150,9 +150,16 @@ export function MainView(props: MainViewProps) {
     if (voiceNotice()?.text) return voiceNotice()!.text;
     if (agentStatus() === "running") return agentStatusText();
     if (supportsRealtime()) {
-      return `按住 ${settings().pttHotkey.label} 说话，或开启实时对话`;
+      const parts: string[] = [];
+      if (settings().pttEnabled) parts.push(`按住 ${settings().pttHotkey.label} 说话`);
+      if (settings().liveToggleEnabled) {
+        parts.push(`按 ${settings().liveToggleHotkey.label} 开关实时对话`);
+      }
+      return parts.length > 0 ? parts.join(" · ") : "点击右侧开始语音对话";
     }
-    return `按住 ${settings().pttHotkey.label} 开始说话`;
+    return settings().pttEnabled
+      ? `按住 ${settings().pttHotkey.label} 开始说话`
+      : "点击右侧开始说话";
   };
 
   const headlineColor = () => {

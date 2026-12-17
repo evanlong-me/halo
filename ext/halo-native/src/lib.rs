@@ -46,6 +46,15 @@ struct CaptureArgs {
 #[serde(rename_all = "camelCase")]
 struct PttStartArgs {
     config: Option<ptt_daemon::PttHotkeyConfig>,
+    ptt_enabled: Option<bool>,
+    live_toggle_config: Option<ptt_daemon::PttHotkeyConfig>,
+    live_toggle_enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PttCaptureArgs {
+    target: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -343,11 +352,17 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "voiceprint_delete" => to_json(&voice_dsp::delete_voiceprint()?),
         "ptt_start" => {
             let args: PttStartArgs = parse_or_default(payload)?;
-            to_json(&ptt_daemon::start(args.config)?)
+            to_json(&ptt_daemon::start(
+                args.config,
+                args.ptt_enabled,
+                args.live_toggle_config,
+                args.live_toggle_enabled,
+            )?)
         }
         "ptt_poll" => to_json(&ptt_daemon::poll()),
         "ptt_capture_start" => {
-            let ok = ptt_daemon::begin_capture()?;
+            let args: PttCaptureArgs = parse_or_default(payload)?;
+            let ok = ptt_daemon::begin_capture(args.target)?;
             to_json(&serde_json::json!({ "ok": ok }))
         }
         "ptt_capture_cancel" => {

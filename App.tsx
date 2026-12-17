@@ -62,7 +62,7 @@ function HaloApp() {
     warmUpProviderTls(preset, creds, settings().mode === "realtime");
     syncSfxEnabled(settings().soundEffectsEnabled);
     void syncVoiceFrontEndConfig();
-    void syncPttConfig(settings().pttHotkey);
+    void syncPttConfig();
   });
   void loadAgents();
   void refreshPermissions();
@@ -80,6 +80,9 @@ function HaloApp() {
         } else {
           stopVoiceAll();
         }
+      },
+      onToggleLiveCall: () => {
+        void toggleRealtimeLiveCall();
       },
       onNeedVoiceSetup: () => {
         settingsFocus.set("voice");
@@ -169,9 +172,11 @@ function HaloApp() {
       if (okCtrl) {
         shortcutLabel.set("Ctrl+Space");
       } else {
-        const okAlt = await GlobalShortcut.register("alt+space", () => toggleMainWindow(false));
-        if (okAlt) {
-          shortcutLabel.set("Option+Space");
+        const okShift = await GlobalShortcut.register("ctrl+shift+space", () =>
+          toggleMainWindow(false),
+        );
+        if (okShift) {
+          shortcutLabel.set("Ctrl+Shift+Space");
         }
       }
     })();
