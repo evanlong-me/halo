@@ -1,7 +1,6 @@
-import { Scroll, signal, Text, View, type ImageAsset } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
+import { Scroll, Text, View, type ImageAsset } from "nsh";
+import { Button, TextView } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
-import arrowUpIcon from "../../assets/icons/arrow-up.svg";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import folderIcon from "../../assets/icons/folder.svg";
@@ -24,12 +23,11 @@ import {
   liveTaskPlan,
   liveTimeline,
   openAgent,
-  pendingSteerCount,
-  realtimeConnected,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
+  realtimeLiveTranscript,
   removeAgent,
   replayAgentSteps,
   replayStage,
@@ -38,7 +36,6 @@ import {
   retryLastTask,
   startTask,
   steerTask,
-  stopRealtimeLiveCall,
   stopTask,
   toggleRealtimeLiveCall,
   toggleRealtimeMute,
@@ -49,18 +46,21 @@ import { playSfx } from "../agent/sfx";
 import {
   isAsrReady,
   speakTextIfReady,
+  syncVoiceFrontEndConfig,
   toggleVoiceInput,
+  toggleVoiceprintEnrollment,
   voiceNotice,
   voiceRecording,
   voiceTranscribing,
+  voiceprintCountdown,
+  voiceprintEnrolling,
+  voiceprintStatus,
 } from "../agent/voice";
 import {
   getActiveProvider,
-  setAgentMode,
+  saveSettings,
   settings,
-  type AgentMode,
 } from "../llm/providers";
-import { closeRealtimeSession } from "../llm/realtime";
 import type { PermissionItem } from "../native";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
@@ -78,23 +78,15 @@ const QUICK_PROMPTS: { label: string; hint: string; icon: ImageAsset }[] = [
   { label: "整理桌面上的截屏与临时文件", hint: "自动化", icon: folderIcon },
 ];
 
-function nextAgentMode(cur: AgentMode): AgentMode {
-  return cur === "control" ? "realtime" : "control";
-}
-
-function modeLabel(mode: AgentMode): string {
-  return mode === "realtime" ? "实时" : "操控";
-}
-
 export function MainView(props: MainViewProps) {
-  const promptText = signal("");
-
   const active = () => getActiveProvider();
   const hasKey = () =>
     Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
-
-  const mode = () => settings().mode;
-  const isRealtime = () => mode() === "realtime";
+  const supportsRealtime = () => Boolean(active().preset.realtimeProtocol);
+  const controlModelName = () =>
+    (active().creds.model || active().preset.defaultModel || "").trim();
+  const realtimeModelName = () =>
+    (active().creds.realtimeModel || active().preset.defaultRealtimeModel || "").trim();
   const currentSession = () => activeAgent();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
@@ -102,20 +94,9 @@ export function MainView(props: MainViewProps) {
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
   const allCoreOk = () => corePerms().length > 0 && coreGranted() === corePerms().length;
 
-  const cycleMode = () => {
-    const next = nextAgentMode(mode());
-    if (next !== "realtime") {
-      void closeRealtimeSession();
-      void stopRealtimeLiveCall();
-    }
-    setAgentMode(next);
-    playSfx("confirm");
-  };
-
-  const submitPrompt = (text?: string) => {
-    const val = (text ?? promptText()).trim();
+  const submitVoicePrompt = (text: string) => {
+    const val = text.trim();
     if (!val) return;
-    if (!text) promptText.set("");
     voiceNotice.set(null);
     if (agentStatus() === "running" || agentStatus() === "paused") {
       steerTask(val);
@@ -135,7 +116,7 @@ export function MainView(props: MainViewProps) {
   const handleMicPress = () => {
     void toggleVoiceInput(
       (transcript) => {
-        submitPrompt(transcript);
+        submitVoicePrompt(transcript);
       },
       () => {
         props.onOpenSettings("voice");
@@ -143,7 +124,73 @@ export function MainView(props: MainViewProps) {
     );
   };
 
+  const handleVoiceprintPillPress = () => {
+    if (voiceprintEnrolling()) {
+      void toggleVoiceprintEnrollment();
+      return;
+    }
+    if (!voiceprintStatus().enrolled) {
+      // Must enroll owner's voice first before locking!
+      void toggleVoiceprintEnrollment();
+      return;
+    }
+    const next = !settings().voiceprintLockEnabled;
+    void saveSettings({ ...settings(), voiceprintLockEnabled: next }).then(() =>
+      syncVoiceFrontEndConfig(),
+    );
+    playSfx("confirm");
+  };
+
+  const handleAntiInterruptToggle = () => {
+    const next = !settings().voiceSpeakingMuteMic;
+    void saveSettings({ ...settings(), voiceSpeakingMuteMic: next }).then(() =>
+      syncVoiceFrontEndConfig(),
+    );
+    playSfx("confirm");
+  };
+
+  const voiceHeadline = () => {
+    if (voiceprintEnrolling()) {
+      const sec = voiceprintCountdown();
+      return sec > 0 ? `正在录制本人声纹（剩余 ${sec}s）` : "正在采集声纹…";
+    }
+    if (realtimeLiveConnecting()) return "正在连接实时语音…";
+    if (realtimeLiveActive()) return `实时对话 · ${realtimeLiveStatus()}`;
+    if (voiceRecording()) {
+      return pttPressed() ? `松开 ${settings().pttHotkey.label} 执行指令` : "正在聆听你的指令…";
+    }
+    if (voiceTranscribing()) return "正在识别语音…";
+    if (agentStatus() === "running") return agentStatusText();
+    if (agentStatus() === "paused") return "任务已暂停";
+    if (agentStatus() === "error") return "执行遇到问题";
+    return currentSession() ? "语音追问就绪" : "Halo 语音助手";
+  };
+
+  const voiceSubline = () => {
+    if (voiceprintEnrolling()) {
+      return "请清晰朗读：「你好 Halo，请记住我的声音，以后只听我的指令」";
+    }
+    if (realtimeLiveActive()) {
+      const tr = realtimeLiveTranscript().trim();
+      if (tr) return `“${tr}”`;
+      return settings().hybridRealtimeControl
+        ? `双模型协同 · 复杂操控由 ${controlModelName()} 精准接管`
+        : `直接对话即可 · 按 ${settings().pttHotkey.label} 可随时打断`;
+    }
+    if (voiceNotice()?.text) return voiceNotice()!.text;
+    if (agentStatus() === "running") {
+      return "可自由移动鼠标，按右侧「停止」键才会终止任务";
+    }
+    if (supportsRealtime()) {
+      return `点击「实时对话」全双工交流，或按住 ${settings().pttHotkey.label} 直接说话`;
+    }
+    return `按住 ${settings().pttHotkey.label} 或点击右侧「说话」下达语音指令`;
+  };
+
   const statusColor = () => {
+    if (voiceprintEnrolling() || voiceRecording()) return theme().rose;
+    if (realtimeLiveActive()) return theme().emerald;
+    if (realtimeLiveConnecting()) return theme().amber;
     const st = agentStatus();
     if (st === "running") return theme().textPrimary;
     if (st === "paused") return theme().amber;
@@ -153,15 +200,15 @@ export function MainView(props: MainViewProps) {
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
-      {/* Raycast-style flush top command bar */}
+      {/* Voice-First Top Stage (replaces text input box with sleek live voice hub) */}
       <View
         desktop={{ windowDrag: true }}
         style={{
           flexDirection: "row",
           alignItems: "center",
           paddingHorizontal: 16,
-          paddingVertical: 14,
-          gap: 10,
+          paddingVertical: 13,
+          gap: 11,
           borderBottomWidth: 1,
           borderColor: theme().divider,
         }}
@@ -177,7 +224,7 @@ export function MainView(props: MainViewProps) {
               alignItems: "center",
               gap: 3,
               paddingHorizontal: 7,
-              paddingVertical: 4,
+              paddingVertical: 5,
               borderRadius: THEME.radiusControl,
               borderCurve: "continuous",
               backgroundColor: "transparent",
@@ -191,277 +238,397 @@ export function MainView(props: MainViewProps) {
         </If>
 
         <If when={currentSession() === null}>
-          <View style={{ paddingLeft: 2 }}>
-            <SvgIcon src={pointerIcon} size={17} color={theme().textPrimary} />
+          <View
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 9,
+              borderCurve: "continuous",
+              backgroundColor:
+                voiceprintEnrolling() || voiceRecording()
+                  ? theme().roseBg
+                  : realtimeLiveActive()
+                    ? theme().bgPillActive
+                    : theme().bgSubtleSurface,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <SvgIcon
+              src={voiceprintEnrolling() || voiceRecording() ? micIcon : pointerIcon}
+              size={15}
+              color={
+                voiceprintEnrolling() || voiceRecording()
+                  ? theme().rose
+                  : realtimeLiveActive()
+                    ? theme().emerald
+                    : theme().textPrimary
+              }
+            />
           </View>
         </If>
 
-        <Input
-          autoFocus
-          value={promptText()}
-          onChange={({ value }) => promptText.set(value)}
-          onSubmit={() => submitPrompt()}
-          submitBehavior="submit"
-          placeholder={
-            realtimeLiveConnecting()
-              ? "连接中…"
-              : realtimeLiveActive()
-                ? `直接说话即可，按 ${settings().pttHotkey.label} 可随时打断…`
-                : voiceRecording()
-                  ? pttPressed()
-                    ? `松开 ${settings().pttHotkey.label} 发送…`
-                    : "聆听中…"
-                  : voiceTranscribing()
-                    ? "识别中…"
-                    : agentStatus() === "running"
-                      ? pendingSteerCount() > 0
-                        ? `已队列 ${pendingSteerCount()} 条补充，下轮立即生效…`
-                        : "运行中可随时输入补充或纠偏指令…"
-                      : agentStatus() === "paused"
-                        ? "输入补充指令并继续，或点击下方「继续」…"
-                        : isRealtime()
-                          ? "点击「实时通话」直接说话，或输入文字…"
-                          : currentSession() !== null
-                            ? "输入新任务…"
-                            : `输入指令，或按住 ${settings().pttHotkey.label} 说话…`
-          }
-          style={{
-            ...TEXT_BASE,
-            flex: 1,
-            fontSize: 14,
-            fontWeight: "400",
-            color: theme().textPrimary,
-            placeholderColor: voiceRecording() ? theme().rose : theme().textMuted,
-            caretColor: theme().textPrimary,
-            paddingVertical: 2,
-            backgroundColor: "transparent",
-          }}
-        />
-
-        <If when={isRealtime() || realtimeLiveActive() || realtimeLiveConnecting()}>
-          <Button
-            onPress={() => void toggleRealtimeLiveCall()}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              paddingHorizontal: 9,
-              paddingVertical: 5,
-              borderRadius: THEME.radiusControl,
-              borderCurve: "continuous",
-              backgroundColor:
-                realtimeLiveActive() || realtimeLiveConnecting()
-                  ? theme().roseBg
-                  : theme().bgPillSubtle,
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{
-              backgroundColor:
-                realtimeLiveActive() || realtimeLiveConnecting()
-                  ? theme().roseBgHover
-                  : theme().bgPillActive,
-            }}
-          >
+        <View style={{ flex: 1, gap: 2 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <StatusDot
-              color={
-                realtimeLiveActive() || realtimeLiveConnecting()
-                  ? theme().rose
-                  : theme().emerald
+              color={statusColor()}
+              size={5.5}
+              pulse={
+                voiceprintEnrolling() ||
+                voiceRecording() ||
+                realtimeLiveActive() ||
+                realtimeLiveConnecting() ||
+                agentStatus() === "running"
               }
-              size={5}
-              pulse={realtimeLiveActive() || realtimeLiveConnecting()}
             />
             <Text
               style={{
                 ...TEXT_BASE,
-                fontSize: 11,
-                fontWeight: "500",
+                flex: 1,
+                fontSize: 13.5,
+                fontWeight: "600",
+                numberOfLines: 1,
                 color:
-                  realtimeLiveActive() || realtimeLiveConnecting()
+                  voiceprintEnrolling() || voiceRecording()
                     ? theme().rose
                     : theme().textPrimary,
               }}
             >
-              {realtimeLiveConnecting()
-                ? "连接中…"
-                : realtimeLiveActive()
-                  ? "结束通话"
-                  : "实时通话"}
+              {voiceHeadline()}
             </Text>
-          </Button>
-        </If>
+          </View>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 11,
+              numberOfLines: 1,
+              color:
+                voiceNotice() && !voiceNotice()?.ok
+                  ? theme().amber
+                  : voiceprintEnrolling()
+                    ? theme().textPrimary
+                    : theme().textMuted,
+            }}
+          >
+            {voiceSubline()}
+          </Text>
+        </View>
 
-        <If when={!realtimeLiveActive() && !realtimeLiveConnecting()}>
+        {/* Right Primary Voice Actions */}
+        <If when={voiceprintEnrolling()}>
           <Button
-            disabled={voiceTranscribing() || agentStatus() === "running"}
-            onPress={handleMicPress}
+            onPress={() => void toggleVoiceprintEnrollment()}
             style={{
               flexDirection: "row",
               alignItems: "center",
               gap: 5,
-              paddingHorizontal: voiceRecording() ? 9 : 7,
-              paddingVertical: 5,
+              paddingHorizontal: 11,
+              paddingVertical: 6,
               borderRadius: THEME.radiusControl,
               borderCurve: "continuous",
-              backgroundColor: voiceRecording() ? theme().roseBg : "transparent",
-              opacity: voiceTranscribing() || agentStatus() === "running" ? 0.45 : 1,
+              backgroundColor: theme().roseBg,
               ...TRANSITION_FAST,
             }}
-            hoverStyle={{
-              backgroundColor: voiceRecording()
-                ? theme().roseBgHover
-                : theme().bgRowHover,
-            }}
+            hoverStyle={{ backgroundColor: theme().roseBgHover }}
           >
-            <If when={voiceRecording()}>
-              <StatusDot color={theme().rose} size={5} pulse />
-            </If>
-            <SvgIcon
-              src={micIcon}
-              size={13}
-              color={
-                voiceRecording()
-                  ? theme().rose
-                  : isAsrReady()
-                    ? theme().textPrimary
-                    : theme().textMuted
-              }
-            />
-            <If when={voiceRecording()}>
-              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().rose }}>
-                完成
-              </Text>
-            </If>
+            <StatusDot color={theme().rose} size={5} pulse />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().rose }}>
+              完成录制
+            </Text>
           </Button>
         </If>
 
-        <Button
-          onPress={() => {
-            if (agentStatus() === "running" && !promptText().trim()) {
-              stopTask();
-            } else {
-              submitPrompt();
-            }
-          }}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: THEME.radiusControl,
-            borderCurve: "continuous",
-            backgroundColor:
-              agentStatus() === "running" && !promptText().trim()
-                ? theme().roseBg
-                : promptText().trim()
-                  ? theme().ctaBg
-                  : theme().bgPillSubtle,
-            ...TRANSITION_FAST,
-          }}
-          hoverStyle={{
-            backgroundColor:
-              agentStatus() === "running" && !promptText().trim()
-                ? theme().roseBgHover
-                : promptText().trim()
-                  ? theme().ctaBgHover
-                  : theme().bgPillActive,
-          }}
-        >
-          <SvgIcon
-            src={agentStatus() === "running" && !promptText().trim() ? stopIcon : arrowUpIcon}
-            size={11}
-            color={
-              agentStatus() === "running" && !promptText().trim()
-                ? theme().rose
-                : promptText().trim()
-                  ? theme().ctaText
-                  : theme().textSecondary
-            }
-          />
-          <Text
+        <If when={!voiceprintEnrolling() && agentStatus() === "running"}>
+          <Button
+            onPress={stopTask}
             style={{
-              ...TEXT_BASE,
-              fontSize: 11.5,
-              fontWeight: "500",
-              color:
-                agentStatus() === "running" && !promptText().trim()
-                  ? theme().rose
-                  : promptText().trim()
-                    ? theme().ctaText
-                    : theme().textSecondary,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 11,
+              paddingVertical: 6,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: theme().roseBg,
+              ...TRANSITION_FAST,
             }}
+            hoverStyle={{ backgroundColor: theme().roseBgHover }}
           >
-            {agentStatus() === "running"
-              ? promptText().trim()
-                ? "补充"
-                : "停止"
-              : "发送"}
-          </Text>
-        </Button>
+            <SvgIcon src={stopIcon} size={11} color={theme().rose} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().rose }}>
+              停止
+            </Text>
+          </Button>
+        </If>
+
+        <If when={!voiceprintEnrolling() && agentStatus() !== "running"}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <If when={realtimeLiveActive()}>
+              <Button
+                onPress={() => {
+                  toggleRealtimeMute();
+                  playSfx("confirm");
+                }}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 6,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: realtimeLiveMuted() ? theme().roseBg : theme().bgPillSubtle,
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{
+                  backgroundColor: realtimeLiveMuted() ? theme().roseBgHover : theme().bgPillActive,
+                }}
+              >
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11,
+                    fontWeight: "500",
+                    color: realtimeLiveMuted() ? theme().rose : theme().textSecondary,
+                  }}
+                >
+                  {realtimeLiveMuted() ? "取消静音" : "静音"}
+                </Text>
+              </Button>
+            </If>
+
+            <If when={!realtimeLiveActive() && !realtimeLiveConnecting()}>
+              <Button
+                disabled={voiceTranscribing()}
+                onPress={handleMicPress}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: voiceRecording() ? theme().roseBg : theme().bgPillSubtle,
+                  opacity: voiceTranscribing() ? 0.5 : 1,
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{
+                  backgroundColor: voiceRecording() ? theme().roseBgHover : theme().bgPillActive,
+                }}
+              >
+                <If when={voiceRecording()}>
+                  <StatusDot color={theme().rose} size={5} pulse />
+                </If>
+                <SvgIcon
+                  src={micIcon}
+                  size={12}
+                  color={
+                    voiceRecording()
+                      ? theme().rose
+                      : isAsrReady()
+                        ? theme().textPrimary
+                        : theme().textMuted
+                  }
+                />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11.5,
+                    fontWeight: "500",
+                    color: voiceRecording() ? theme().rose : theme().textPrimary,
+                  }}
+                >
+                  {voiceRecording() ? "完成" : "说话"}
+                </Text>
+              </Button>
+            </If>
+
+            <If when={supportsRealtime() || realtimeLiveActive() || realtimeLiveConnecting()}>
+              <Button
+                onPress={() => void toggleRealtimeLiveCall()}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingHorizontal: 11,
+                  paddingVertical: 6,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor:
+                    realtimeLiveActive() || realtimeLiveConnecting()
+                      ? theme().roseBg
+                      : theme().ctaBg,
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{
+                  backgroundColor:
+                    realtimeLiveActive() || realtimeLiveConnecting()
+                      ? theme().roseBgHover
+                      : theme().ctaBgHover,
+                }}
+              >
+                <StatusDot
+                  color={
+                    realtimeLiveActive() || realtimeLiveConnecting()
+                      ? theme().rose
+                      : theme().emerald
+                  }
+                  size={5}
+                  pulse={realtimeLiveActive() || realtimeLiveConnecting()}
+                />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11.5,
+                    fontWeight: "600",
+                    color:
+                      realtimeLiveActive() || realtimeLiveConnecting()
+                        ? theme().rose
+                        : theme().ctaText,
+                  }}
+                >
+                  {realtimeLiveConnecting()
+                    ? "连接中…"
+                    : realtimeLiveActive()
+                      ? "结束通话"
+                      : "实时对话"}
+                </Text>
+              </Button>
+            </If>
+          </View>
+        </If>
       </View>
 
-      {/* Active Realtime Call Strip (only visible while connecting or live) */}
-      <If when={realtimeLiveActive() || realtimeLiveConnecting()}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: 16,
-            paddingVertical: 8,
-            borderBottomWidth: 1,
-            borderColor: theme().dividerSoft,
-            backgroundColor: theme().bgSubtleSurface,
-            gap: 10,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+      {/* Voice Shield & Voiceprint Pre-Condition Strip (always 1-click accessible) */}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          paddingHorizontal: 14,
+          paddingVertical: 7,
+          borderBottomWidth: 1,
+          borderColor: theme().dividerSoft,
+          backgroundColor: theme().bgSubtleSurface,
+          gap: 8,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+          <Button
+            onPress={handleVoiceprintPillPress}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 8,
+              paddingVertical: 3.5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor:
+                voiceprintEnrolling()
+                  ? theme().roseBg
+                  : voiceprintStatus().enrolled && settings().voiceprintLockEnabled
+                    ? theme().bgPillActive
+                    : "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: theme().bgPillActive }}
+          >
             <StatusDot
-              color={realtimeLiveActive() ? theme().emerald : theme().amber}
-              size={5}
-              pulse
+              color={
+                voiceprintEnrolling()
+                  ? theme().rose
+                  : voiceprintStatus().enrolled && settings().voiceprintLockEnabled
+                    ? theme().emerald
+                    : voiceprintStatus().enrolled
+                      ? theme().textMuted
+                      : theme().amber
+              }
+              size={4.5}
+              pulse={voiceprintEnrolling()}
             />
             <Text
               style={{
                 ...TEXT_BASE,
-                fontSize: 11,
-                numberOfLines: 1,
-                color: theme().textPrimary,
+                fontSize: 10.5,
+                fontWeight: "500",
+                color: voiceprintEnrolling()
+                  ? theme().rose
+                  : voiceprintStatus().enrolled && settings().voiceprintLockEnabled
+                    ? theme().textPrimary
+                    : voiceprintStatus().enrolled
+                      ? theme().textMuted
+                      : theme().amber,
               }}
             >
-              {realtimeLiveStatus()}
+              {voiceprintEnrolling()
+                ? "声纹采集中…"
+                : voiceprintStatus().enrolled
+                  ? settings().voiceprintLockEnabled
+                    ? "声纹已锁定"
+                    : "声纹未锁"
+                  : "录入声纹（先录再锁）"}
             </Text>
-          </View>
+          </Button>
 
-          <If when={realtimeLiveActive()}>
-            <Button
-              onPress={() => {
-                toggleRealtimeMute();
-                playSfx("confirm");
-              }}
+          <Button
+            onPress={handleAntiInterruptToggle}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 8,
+              paddingVertical: 3.5,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: settings().voiceSpeakingMuteMic
+                ? theme().bgPillActive
+                : "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: theme().bgPillActive }}
+          >
+            <SvgIcon
+              src={shieldIcon}
+              size={10.5}
+              color={settings().voiceSpeakingMuteMic ? theme().emerald : theme().textMuted}
+            />
+            <Text
               style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: THEME.radiusControl,
-                borderCurve: "continuous",
-                backgroundColor: realtimeLiveMuted() ? theme().roseBg : theme().bgPillSubtle,
-                ...TRANSITION_FAST,
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                color: settings().voiceSpeakingMuteMic ? theme().textPrimary : theme().textSecondary,
               }}
             >
-              <Text
-                style={{
-                  ...TEXT_BASE,
-                  fontSize: 10.5,
-                  color: realtimeLiveMuted() ? theme().rose : theme().textSecondary,
-                }}
-              >
-                {realtimeLiveMuted() ? "取消静音" : "静音"}
-              </Text>
-            </Button>
-          </If>
+              {settings().voiceSpeakingMuteMic ? "播报免打断" : "智能防误打断"}
+            </Text>
+          </Button>
         </View>
-      </If>
+
+        <Button
+          onPress={() => props.onOpenSettings("voice")}
+          style={{
+            paddingHorizontal: 7,
+            paddingVertical: 3,
+            borderRadius: THEME.radiusControl,
+            borderCurve: "continuous",
+            backgroundColor: "transparent",
+            ...TRANSITION_FAST,
+          }}
+          hoverStyle={{ backgroundColor: theme().bgRowHover }}
+        >
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 10.5,
+              color: theme().textFaint,
+              numberOfLines: 1,
+            }}
+          >
+            {supportsRealtime() && settings().hybridRealtimeControl
+              ? "实时 + 操控协同"
+              : "声学前端"}
+          </Text>
+        </Button>
+      </View>
 
       {/* Main full-bleed content area */}
       <Scroll style={{ flex: 1 }}>
@@ -609,7 +776,7 @@ export function MainView(props: MainViewProps) {
               <Each of={QUICK_PROMPTS} key={(p) => p.label}>
                 {(p) => (
                   <Button
-                    onPress={() => submitPrompt(p().label)}
+                    onPress={() => submitVoicePrompt(p().label)}
                     style={{
                       flexDirection: "row",
                       alignItems: "center",
@@ -1278,49 +1445,17 @@ export function MainView(props: MainViewProps) {
 
           <VerticalDivider />
 
-          <Button
-            onPress={cycleMode}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: THEME.radiusControl,
-              borderCurve: "continuous",
-              backgroundColor: theme().bgPillSubtle,
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{ backgroundColor: theme().bgPillActive }}
-          >
-            <StatusDot
-              color={isRealtime() ? theme().emerald : theme().dotActive}
-              size={5}
-              pulse={isRealtime() && realtimeConnected()}
-            />
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 11.5,
-                fontWeight: "500",
-                color: isRealtime() ? theme().emerald : theme().textPrimary,
-              }}
-            >
-              {modeLabel(mode())}
-            </Text>
-          </Button>
-
           <Text
             style={{
               ...TEXT_BASE,
-              fontSize: 10.5,
+              fontSize: 11,
               numberOfLines: 1,
               color: theme().textMuted,
             }}
           >
-            {isRealtime()
-              ? active().creds.realtimeModel || active().preset.defaultRealtimeModel || active().creds.model
-              : active().creds.model || active().preset.defaultModel}
+            {supportsRealtime() && settings().hybridRealtimeControl
+              ? `${realtimeModelName()} · ${controlModelName()}`
+              : controlModelName()}
           </Text>
         </View>
 

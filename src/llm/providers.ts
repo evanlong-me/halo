@@ -214,6 +214,7 @@ export interface HaloSettings {
   mouseTakeoverOptInMigrated?: boolean;
   hybridRealtimeControl: boolean;
   voiceNoiseSuppression: boolean;
+  voiceSpeakingMuteMic: boolean;
   voiceprintLockEnabled: boolean;
   voiceStrictness: "standard" | "strict";
   voiceAutoSpeak: boolean;
@@ -257,6 +258,7 @@ function buildDefaultSettings(): HaloSettings {
     mouseTakeoverOptInMigrated: true,
     hybridRealtimeControl: true,
     voiceNoiseSuppression: true,
+    voiceSpeakingMuteMic: false,
     voiceprintLockEnabled: false,
     voiceStrictness: "standard",
     voiceAutoSpeak: true,
@@ -338,6 +340,10 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.voiceNoiseSuppression === "boolean"
             ? parsed.voiceNoiseSuppression
             : defaults.voiceNoiseSuppression,
+        voiceSpeakingMuteMic:
+          typeof parsed.voiceSpeakingMuteMic === "boolean"
+            ? parsed.voiceSpeakingMuteMic
+            : defaults.voiceSpeakingMuteMic,
         voiceprintLockEnabled:
           typeof parsed.voiceprintLockEnabled === "boolean"
             ? parsed.voiceprintLockEnabled

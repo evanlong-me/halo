@@ -625,9 +625,10 @@ mod tests {
             noise_suppression: true,
             voiceprint_lock: true,
             strictness: "standard".to_string(),
+            speaking_mute_mic: false,
         };
 
-        // 2. Low-level ambient noise & transient impulse clicks MUST stay gated closed
+        // 2. Low-level ambient noise & sharp keyboard impulse clicks MUST stay gated closed
         let mut fe = voice_dsp::VoiceFrontEnd::new(sr);
         let mut noise = vec![0i16; 3200];
         let mut lcg: u32 = 12345;
@@ -635,16 +636,29 @@ mod tests {
             lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
             *s = (((lcg >> 16) as i16) / 60) as i16;
         }
+        // Inject sharp keyboard-clack impulse spikes
+        for spike_idx in [200, 900, 1700, 2500] {
+            noise[spike_idx] = 26000;
+            noise[spike_idx + 1] = -24000;
+        }
         let res_noise = fe.process_chunk(&to_bytes(&noise), sr, 0.0, &cfg, Some(&profile));
         assert!(!res_noise.gate_open);
         assert!(res_noise.pcm_bytes.is_empty());
 
-        // 3. Speaker echo (mic signal <= playback_rms * echo_mult) MUST stay gated closed
-        let echo_sample = synth_voice(135.0, 0.4, 0.08);
-        let res_echo = fe.process_chunk(&to_bytes(&echo_sample), sr, 0.20, &cfg, Some(&profile));
+        // 3. Speaker echo (even strong speaker leak) MUST stay gated closed under AI speaking armor
+        let echo_sample = synth_voice(135.0, 0.4, 0.14);
+        let res_echo = fe.process_chunk(&to_bytes(&echo_sample), sr, 0.18, &cfg, Some(&profile));
         assert!(!res_echo.gate_open);
 
-        // 4. Different speaker pitch/formant (310 Hz high voice) MUST be rejected by voiceprint lock
+        // 3B. Strict half-duplex speaking_mute_mic blocks even loud owner speech while AI is speaking
+        let mut cfg_mute = cfg.clone();
+        cfg_mute.speaking_mute_mic = true;
+        let loud_owner = synth_voice(135.0, 0.5, 0.45);
+        let res_muted = fe.process_chunk(&to_bytes(&loud_owner), sr, 0.05, &cfg_mute, Some(&profile));
+        assert!(!res_muted.gate_open);
+        assert!(res_muted.pcm_bytes.is_empty());
+
+        // 4. Different speaker pitch/formant (310 Hz high voice) MUST be rejected by dual-factor lock
         let mut fe_impostor = voice_dsp::VoiceFrontEnd::new(sr);
         let impostor = synth_voice(310.0, 0.5, 0.28);
         let res_imp = fe_impostor.process_chunk(&to_bytes(&impostor), sr, 0.0, &cfg, Some(&profile));
@@ -652,9 +666,10 @@ mod tests {
 
         // 5. Matching owner voice MUST unlock gate cleanly & flush pre-roll audio
         let mut fe_owner = voice_dsp::VoiceFrontEnd::new(sr);
-        let owner_live = synth_voice(135.0, 0.4, 0.28);
+        let owner_live = synth_voice(135.0, 0.5, 0.28);
         let res_owner = fe_owner.process_chunk(&to_bytes(&owner_live), sr, 0.0, &cfg, Some(&profile));
         assert!(res_owner.gate_open);
         assert!(!res_owner.pcm_bytes.is_empty());
+        assert!(profile.f0_mean_hz > 100.0 && profile.f0_mean_hz < 170.0);
     }
 }

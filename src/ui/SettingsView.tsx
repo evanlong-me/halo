@@ -36,6 +36,7 @@ import {
   toggleVoiceprintEnrollment,
   voiceNotice,
   voiceStatus,
+  voiceprintCountdown,
   voiceprintEnrolling,
   voiceprintStatus,
 } from "../agent/voice";
@@ -1060,7 +1061,7 @@ export function SettingsView(props: SettingsViewProps) {
                   </Text>
                 </View>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                  高通滤波 + 回声避让 + 人声谐波门控，防止杂音与扬声器回声误打断
+                  6 层防护：95Hz–4.8kHz 语音带通 + 敲击脉冲拦截 + 回声避让 + 持续人声门控
                 </Text>
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -1126,6 +1127,58 @@ export function SettingsView(props: SettingsViewProps) {
               </View>
             </View>
 
+            {/* Speaking Anti-Interrupt Mode row */}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                borderRadius: THEME.radiusRow,
+                borderCurve: "continuous",
+                backgroundColor: theme().bgSubtleSurface,
+                borderWidth: 0.5,
+                borderColor: theme().divider,
+                gap: 10,
+              }}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}>
+                  播报期间防误打断模式
+                </Text>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                  {settings().voiceSpeakingMuteMic
+                    ? "播报免打断：Halo 说话期间静默收音，100% 杜绝杂音打断（按热键可随时打断）"
+                    : "智能防误打断：3.2x 回声装甲 + 320ms 持续近场人声才允许打断"}
+                </Text>
+              </View>
+              <Button
+                onPress={() => {
+                  const next = !settings().voiceSpeakingMuteMic;
+                  void saveSettings({ ...settings(), voiceSpeakingMuteMic: next }).then(() =>
+                    syncVoiceFrontEndConfig(),
+                  );
+                  playSfx("confirm");
+                }}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 5,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  backgroundColor: settings().voiceSpeakingMuteMic
+                    ? theme().bgPillActive
+                    : theme().bgPillSubtle,
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{ backgroundColor: theme().bgPillActive }}
+              >
+                <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textPrimary }}>
+                  {settings().voiceSpeakingMuteMic ? "播报免打断" : "智能装甲"}
+                </Text>
+              </Button>
+            </View>
+
             {/* Speaker Voiceprint Lock (声纹锁定) */}
             <View
               style={{
@@ -1174,10 +1227,10 @@ export function SettingsView(props: SettingsViewProps) {
                   }}
                 >
                   {voiceprintEnrolling()
-                    ? "正在采集声纹（约 3 秒）请清晰朗读提示语…"
+                    ? `正在录制（剩余 ${voiceprintCountdown()}s）请清晰朗读：「你好 Halo，请记住我的声音」`
                     : voiceprintStatus().enrolled
-                      ? `本地已录入（${voiceprintStatus().voicedFrames} 帧人声）· 旁人说话与视频声音将被拦截`
-                      : "未录入声纹 · 录 3 秒即可在实时通话中锁定只听你的声音"}
+                      ? `本地已录入（${voiceprintStatus().voicedFrames} 帧人声${voiceprintStatus().f0MeanHz > 60 ? ` · ${Math.round(voiceprintStatus().f0MeanHz)}Hz` : ""}）· 声纹+基频双因子锁定`
+                      : "未录入声纹 · 需先录制 4 秒本人声音，才能开启声纹锁定"}
                 </Text>
               </View>
 

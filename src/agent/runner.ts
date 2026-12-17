@@ -20,6 +20,7 @@ import {
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
+  realtimeLiveTranscript,
   runRealtimeTurn,
   startLiveRealtimeSession,
   stopLiveRealtimeSession,
@@ -65,6 +66,7 @@ export {
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
+  realtimeLiveTranscript,
   toggleRealtimeMute,
 };
 export type AgentStatus = "idle" | "running" | "paused" | "error";
@@ -1669,10 +1671,9 @@ async function runLoop(
 
   const s = settings();
   const { preset, creds } = getActiveProvider();
-  const isRealtime = s.mode === "realtime";
   const effectiveVision = creds.visionEnabled;
-  const tools = getToolsForMode(s.mode, effectiveVision);
-  const baseSystemPrompt = buildSystemPrompt(s.mode, effectiveVision, isRealtime || s.voiceAutoSpeak);
+  const tools = getToolsForMode("control", effectiveVision);
+  const baseSystemPrompt = buildSystemPrompt("control", effectiveVision, s.voiceAutoSpeak);
   const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
 
   const abortCtrl = new AbortController();
@@ -1760,15 +1761,13 @@ async function runLoop(
       const currentSession = activeAgent();
       const recorded = currentSession?.recordedSteps.length ?? 0;
       const activeModelName = (creds.model || preset.defaultModel || "").trim();
-      const planCursorLabel = buildPlanProgressLabel(isRealtime ? "实时响应中…" : "思考中…");
+      const planCursorLabel = buildPlanProgressLabel("思考中…");
       agentStatusText.set(
         liveTaskPlan().length > 0
           ? planCursorLabel
-          : isRealtime
-            ? `实时回退 · ${activeModelName}`
-            : recorded > 0
-              ? `操控 · ${activeModelName} · 已记录 ${recorded} 步`
-              : `操控 · ${activeModelName}`,
+          : recorded > 0
+            ? `${activeModelName} · 已记录 ${recorded} 步`
+            : activeModelName || "执行中…",
       );
       setCursorStatus(planCursorLabel, undefined, "spinner");
 
@@ -1949,7 +1948,7 @@ async function runLoop(
         }
         agentStatusText.set(`执行 ${tc.name}…`);
         try {
-          const result = await executeTool(tc.name, tc.arguments, s.mode, signalRef);
+          const result = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId);
           if (runId !== activeRunId) return;
 
           if (tc.name === "annotate_screen" && result.ok) {
@@ -2137,6 +2136,8 @@ export async function startRealtimeLiveCall(): Promise<void> {
     stopTask();
   }
 
+  // Unified engine: live voice call ALWAYS starts with Realtime Voice + Specialist Control delegation
+  // (using the configured Control Model for pixel-accurate clicking/typing/multi-step GUI ops).
   const s = settings();
   const hybridEnabled = s.hybridRealtimeControl;
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
@@ -2384,14 +2385,16 @@ export async function startTask(
 
   const s = settings();
   const { preset, creds } = getActiveProvider();
-  warmUpProviderTls(preset, creds, s.mode === "realtime");
+  warmUpProviderTls(preset, creds, Boolean(preset.realtimeProtocol));
 
-  // Strictly isolate control mode from any lingering realtime WebSocket or live call
-  if (s.mode !== "realtime") {
-    void closeRealtimeSession();
-    if (realtimeLiveActive() || realtimeLiveConnecting()) {
-      void stopLiveRealtimeSession();
-    }
+  // Unified voice-control architecture:
+  // - One-shot commands (PTT / Tap-to-Talk / Quick Prompt / Replay) ALWAYS execute on the
+  //   high-precision Control Model (`runLoop`) for 0px drift and full long-task planning.
+  // - Full-duplex hands-free conversations (`startRealtimeLiveCall`) run the Realtime Voice model
+  //   paired with automatic Control Model delegation (`delegate_desktop_task`).
+  void closeRealtimeSession();
+  if (realtimeLiveActive() || realtimeLiveConnecting()) {
+    void stopLiveRealtimeSession();
   }
 
   const runId = ++activeRunId;
@@ -2461,23 +2464,6 @@ export async function startTask(
   playSfx("send");
   await Native.resetCursorTracking().catch(() => undefined);
   if (runId !== activeRunId) return;
-
-  // REALTIME MODE: connect directly to vendor realtime model (with hybrid Control Model delegation)!
-  if (s.mode === "realtime") {
-    liveMessages.push({ role: "user", text: effectivePromptText });
-
-    const handled = await runRealtimeSessionTurn(
-      runId,
-      sessionId,
-      effectivePromptText,
-      Boolean(opts?.forceSpeakOutcome),
-      isContinuingSession,
-    );
-    if (!handled && runId === activeRunId) {
-      void runLoop(runId, sessionId, Boolean(opts?.forceSpeakOutcome));
-    }
-    return;
-  }
 
   agentStatusText.set("观察屏幕…");
   setCursorStatus("观察屏幕…", undefined, "spinner", undefined, {

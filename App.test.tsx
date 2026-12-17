@@ -47,26 +47,26 @@ import { DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
-test("renders simplified Halo HUD exclusively and toggles control/realtime mode", async () => {
+test("renders unified voice-first Halo HUD without text input or mode split", async () => {
   const app = await open("./App.tsx");
   expect(app.texts()).toContain("Halo");
-  expect(app.texts()).toContain("操控");
+  expect(app.texts()).toContain("Halo 语音助手");
+  expect(app.texts()).toContain("实时对话");
+  expect(app.texts()).toContain("说话");
+  expect(app.texts()).toContain("录入声纹（先录再锁）");
+  expect(app.texts()).toContain("智能防误打断");
   expect(app.texts()).toContain("快捷指令");
+  expect(app.texts()).not.toContain("发送");
+  expect(app.texts()).not.toContain("操控");
+  expect(app.texts()).not.toContain("实时");
   expect(app.texts()).not.toContain("引导");
   expect(app.texts()).not.toContain("macOS 权限中心");
-  expect(app.texts()).not.toContain("画面流 1 FPS");
-  expect(app.texts()).not.toContain("零像素 UI 树");
 
-  await app.press("操控");
-  expect(app.texts()).toContain("实时");
-  expect(app.texts()).toContain("实时通话");
-  expect(app.texts()).toContain("gpt-realtime-2.1");
-  expect(app.texts()).not.toContain("画面流 1 FPS");
-  expect(app.texts()).not.toContain("零像素 UI 树");
-
-  await app.press("实时");
-  expect(app.texts()).toContain("操控");
-  expect(app.texts()).toContain("gpt-6.2-sol");
+  // Clicking anti-interrupt pill switches smoothly to strict half-duplex mode
+  await app.press("智能防误打断");
+  expect(app.texts()).toContain("播报免打断");
+  await app.press("播报免打断");
+  expect(app.texts()).toContain("智能防误打断");
 });
 
 test("opens settings exclusively and switches overseas/domestic providers", async () => {

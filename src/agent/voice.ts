@@ -38,17 +38,21 @@ const DEFAULT_VOICEPRINT_STATUS: VoiceprintStatus = {
   enrolledAtMs: 0,
   voicedFrames: 0,
   sampleDurationSec: 0,
+  f0MeanHz: 0,
   lockEnabled: false,
   noiseSuppression: true,
+  speakingMuteMic: false,
   strictness: "standard",
   lastSimilarity: 0,
   gateOpen: false,
-  noiseFloor: 0.006,
+  noiseFloor: 0.007,
+  rejectedEvents: 0,
 };
 
 export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
 export const voiceprintStatus = signal<VoiceprintStatus>(DEFAULT_VOICEPRINT_STATUS);
 export const voiceprintEnrolling = signal(false);
+export const voiceprintCountdown = signal(0);
 export const voiceRecording = signal(false);
 export const voiceTranscribing = signal(false);
 export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
@@ -60,6 +64,7 @@ export async function syncVoiceFrontEndConfig(): Promise<VoiceprintStatus> {
       noiseSuppression: s.voiceNoiseSuppression,
       voiceprintLock: s.voiceprintLockEnabled,
       strictness: s.voiceStrictness,
+      speakingMuteMic: s.voiceSpeakingMuteMic,
     });
     voiceprintStatus.set(next);
     return next;
@@ -79,13 +84,23 @@ export async function refreshVoiceprintStatus(): Promise<VoiceprintStatus> {
 }
 
 let enrollAutoTimer: ReturnType<typeof setTimeout> | null = null;
+let enrollTickTimer: ReturnType<typeof setInterval> | null = null;
 
-export async function finishVoiceprintEnrollment(): Promise<void> {
-  if (!voiceprintEnrolling()) return;
+function clearEnrollTimers(): void {
   if (enrollAutoTimer) {
     clearTimeout(enrollAutoTimer);
     enrollAutoTimer = null;
   }
+  if (enrollTickTimer) {
+    clearInterval(enrollTickTimer);
+    enrollTickTimer = null;
+  }
+  voiceprintCountdown.set(0);
+}
+
+export async function finishVoiceprintEnrollment(): Promise<void> {
+  if (!voiceprintEnrolling()) return;
+  clearEnrollTimers();
   voiceprintEnrolling.set(false);
   playSfx("ptt_stop");
   try {
@@ -95,9 +110,10 @@ export async function finishVoiceprintEnrollment(): Promise<void> {
       await saveSettings({ ...settings(), voiceprintLockEnabled: true });
       await syncVoiceFrontEndConfig();
       playSfx("done");
+      const hzNote = res.f0MeanHz > 60 ? ` · 基频 ${Math.round(res.f0MeanHz)}Hz` : "";
       voiceNotice.set({
         ok: true,
-        text: `声纹已锁定（采样 ${res.sampleDurationSec.toFixed(1)}s，${res.voicedFrames} 帧有效人声）`,
+        text: `声纹已锁定（采样 ${res.sampleDurationSec.toFixed(1)}s，${res.voicedFrames} 帧人声${hzNote}）`,
       });
     }
   } catch (err) {
@@ -118,15 +134,23 @@ export async function toggleVoiceprintEnrollment(): Promise<void> {
   try {
     await Native.voiceprintEnrollStart();
     voiceprintEnrolling.set(true);
+    voiceprintCountdown.set(4);
     playSfx("ptt_start");
     voiceNotice.set({
       ok: true,
-      text: "请用自然语速清晰朗读 3 秒：「你好 Halo，请锁定我的声音，以后只听我的指令」",
+      text: "请清晰朗读：「你好 Halo，请记住我的声音，以后只听我的指令」",
     });
+    enrollTickTimer = setInterval(() => {
+      const cur = voiceprintCountdown();
+      if (cur > 1) {
+        voiceprintCountdown.set(cur - 1);
+      }
+    }, 1000);
     enrollAutoTimer = setTimeout(() => {
       void finishVoiceprintEnrollment();
-    }, 3800);
+    }, 4200);
   } catch (err) {
+    clearEnrollTimers();
     voiceprintEnrolling.set(false);
     voiceNotice.set({
       ok: false,

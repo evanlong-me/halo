@@ -148,12 +148,15 @@ export interface VoiceprintStatus {
   enrolledAtMs: number;
   voicedFrames: number;
   sampleDurationSec: number;
+  f0MeanHz: number;
   lockEnabled: boolean;
   noiseSuppression: boolean;
+  speakingMuteMic: boolean;
   strictness: string;
   lastSimilarity: number;
   gateOpen: boolean;
   noiseFloor: number;
+  rejectedEvents: number;
 }
 
 export interface PttHotkeyConfig {
@@ -304,6 +307,7 @@ export const Native = {
     noiseSuppression: boolean;
     voiceprintLock: boolean;
     strictness: "standard" | "strict";
+    speakingMuteMic: boolean;
   }) => callBridge<VoiceprintStatus>("voice_front_end_config", args),
   voiceprintStatus: () => callBridge<VoiceprintStatus>("voiceprint_status"),
   voiceprintEnrollStart: () => callBridge<{ ok: boolean }>("voiceprint_enroll_start"),
