@@ -144,6 +144,29 @@ function buildCompactUiContextText(tree: UiTreeResult, compactNodes: string): st
   ].join("\n");
 }
 
+export type RealtimeFrameReason =
+  | "init"
+  | "speech"
+  | "ui_change"
+  | "sparse"
+  | "periodic"
+  | "tool_after";
+
+/**
+ * Computes minimum interval between Realtime visual frames, relaxing periodic/sparse heartbeats
+ * automatically when concurrent macOS screen recording is detected to prevent CPU/GPU contention.
+ */
+export function resolveRealtimeFrameIntervalMs(
+  reason: RealtimeFrameReason,
+  recordingActive: boolean,
+): number {
+  if (reason === "init" || reason === "tool_after") return 0;
+  if (reason === "speech") return recordingActive ? 950 : 850;
+  if (reason === "ui_change") return recordingActive ? 1200 : 1000;
+  if (reason === "sparse") return recordingActive ? 2200 : 1400;
+  return recordingActive ? 4000 : 2400;
+}
+
 interface LiveSessionState {
   id: number;
   protocol: RealtimeProtocolKind;
@@ -156,6 +179,8 @@ interface LiveSessionState {
   lastUiSignature: string;
   lastFrameScreen: CapturedScreen | null;
   lastFrameSentAt: number;
+  lastFrameHash: string;
+  recordingActive: boolean;
   lastLogicalWidth: number;
   lastCursorLabel: string;
   lastCursorMode: string;
@@ -163,9 +188,7 @@ interface LiveSessionState {
   lastOpenAiImageItemId: string | null;
   lastOpenAiUiItemId: string | null;
   openAiItemSeq: number;
-  requestVisualFrame: (
-    reason: "init" | "speech" | "ui_change" | "sparse" | "periodic" | "tool_after",
-  ) => Promise<void>;
+  requestVisualFrame: (reason: RealtimeFrameReason) => Promise<void>;
   setLiveStatus: (label: string, mode?: "live" | "spinner" | "pointer", forceCursor?: boolean) => void;
   interruptCurrentTurn: (userIsSpeaking: boolean, notifyServerCancel?: boolean) => void;
   onMuteChanged: (muted: boolean) => void;
@@ -340,6 +363,7 @@ export async function stopLiveRealtimeSession(): Promise<void> {
   if (cur || wasConnecting) {
     flushStreamAudioQueue();
     await Promise.all([
+      Native.stopCaptureStream().catch(() => undefined),
       Native.voiceStreamSetMuted(false).catch(() => undefined),
       Native.voiceStreamStop().catch(() => undefined),
       Native.voiceStreamStopAudio().catch(() => undefined),
@@ -623,37 +647,39 @@ export async function startLiveRealtimeSession(params: {
   }
 
   let frameBusy = false;
-  const pushVisualFrame = async (
-    reason: "init" | "speech" | "ui_change" | "sparse" | "periodic" | "tool_after",
-  ) => {
+  const pushVisualFrame = async (reason: RealtimeFrameReason) => {
     if (state.stopped || frameBusy || liveSession?.id !== sessionId) return;
+    // Pause background realtime screen capture while a delegated Control task or desktop tool is active
+    // so we never compete with Control Model's own capture_screen + concurrent screen recording.
+    if (activeToolCalls > 0 && reason !== "tool_after" && reason !== "init") return;
+
     const now = Date.now();
-    const minInterval =
-      reason === "init" || reason === "tool_after"
-        ? 0
-        : reason === "speech"
-          ? 850
-          : reason === "ui_change"
-            ? 1000
-            : reason === "sparse"
-              ? 1400
-              : 2400;
+    const minInterval = resolveRealtimeFrameIntervalMs(reason, state.recordingActive);
     if (now - state.lastFrameSentAt < minInterval) return;
 
     frameBusy = true;
     try {
-      // Capture at 1:1 macOS logical resolution (capped at 1600px) with crisp JPEG 0.80 so
-      // small Chinese UI text, Dock icons, and coordinates match macOS logical points 1:1!
+      // Capture via persistent damage-driven SCStream cache with perceptual frame dedup:
+      // static screens cost 0 JPEG encodes, 0 Base64 allocations, and 0 WebSocket uploads.
       const targetMaxWidth =
         state.lastLogicalWidth > 0
           ? Math.min(1600, Math.max(1280, Math.round(state.lastLogicalWidth)))
           : 1440;
+      const forceEncode = reason === "init" || reason === "tool_after";
+      let captureErrText = "";
       const cap = await Native.captureScreen(targetMaxWidth, false, {
         cursorOnly: true,
-        quality: 0.8,
-      }).catch(() => null);
+        quality: state.recordingActive ? 0.74 : 0.8,
+        useStreamCache: true,
+        prevFrameHash: state.lastFrameHash || undefined,
+        skipIfUnchanged: !forceEncode,
+      }).catch((err: unknown) => {
+        captureErrText = err instanceof Error ? err.message : String(err ?? "");
+        return null;
+      });
       if (!cap || state.stopped) {
-        if (!cap && !state.screenPermWarned) {
+        const isPermDenied = /permission|denied|declined/i.test(captureErrText);
+        if (!cap && isPermDenied && !state.screenPermWarned) {
           state.screenPermWarned = true;
           params.callbacks.onSystemNote?.(
             "未获取到屏幕画面，当前仅使用界面结构感知",
@@ -664,10 +690,23 @@ export async function startLiveRealtimeSession(params: {
         return;
       }
 
-      state.lastFrameSentAt = Date.now();
+      if (typeof cap.recordingActive === "boolean") {
+        state.recordingActive = cap.recordingActive;
+      }
       if (cap.logicalWidth > 0) {
         state.lastLogicalWidth = cap.logicalWidth;
       }
+      if (cap.frameHash) {
+        state.lastFrameHash = cap.frameHash;
+      }
+
+      // Skip uploading identical frames to preserve CPU/GPU & bandwidth during screen recording
+      if (cap.unchanged) {
+        state.lastFrameSentAt = Date.now();
+        return;
+      }
+
+      state.lastFrameSentAt = Date.now();
       const frameScreen: CapturedScreen = cap.screens[0] ?? {
         screenIndex: 1,
         label: `screen 1 (${cap.imageWidth}x${cap.imageHeight})`,
@@ -860,6 +899,8 @@ export async function startLiveRealtimeSession(params: {
     lastUiSignature: "",
     lastFrameScreen: null,
     lastFrameSentAt: 0,
+    lastFrameHash: "",
+    recordingActive: false,
     lastLogicalWidth: 0,
     lastCursorLabel: "",
     lastCursorMode: "",
@@ -1051,6 +1092,8 @@ export async function startLiveRealtimeSession(params: {
   let isFirstTick = true;
   const pushVisionTick = async () => {
     if (state.stopped || state.visionBusy || liveSession?.id !== sessionId) return;
+    // Do not run background AX tree walks or screen captures while a tool / delegated Control task is running.
+    if (activeToolCalls > 0) return;
     state.visionBusy = true;
     try {
       const tree = await Native.getUiTree(100).catch(() => null);

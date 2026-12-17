@@ -1,13 +1,12 @@
 //! Native macOS automation tools: screen capture, mouse/keyboard control,
 //! Accessibility UI tree, AppleScript/JXA, shell execution, and clipboard.
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use crate::cursor_daemon;
@@ -16,7 +15,7 @@ use crate::ffi;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    fn halo_capture_probe_json(exclude_pid: i32) -> *mut std::ffi::c_char;
+    fn halo_capture_probe_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
     fn halo_capture_screens_json(
         max_width: i32,
         quality: f64,
@@ -24,8 +23,13 @@ unsafe extern "C" {
         aspect_align: i32,
         show_cursor: i32,
         exclude_pid: i32,
+        cursor_pid: i32,
+        use_stream_cache: i32,
+        prev_frame_hash: u64,
+        skip_if_unchanged: i32,
     ) -> *mut std::ffi::c_char;
-    fn halo_frontmost_app_json() -> *mut std::ffi::c_char;
+    fn halo_capture_stream_stop();
+    fn halo_frontmost_app_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
     #[allow(dead_code)]
     fn halo_active_ime_json() -> *mut std::ffi::c_char;
     #[allow(dead_code)]
@@ -55,6 +59,8 @@ fn take_bridge_string(ptr: *mut std::ffi::c_char) -> Option<String> {
 
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 static INPUT_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static LAST_RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Immediately cancels any in-progress multi-step typing, drag, or smooth scroll loop
 /// (invoked when the user clicks Stop or interrupts a task).
@@ -155,13 +161,22 @@ pub struct FrontmostInfo {
     pub bundle_id: String,
     pub pid: i32,
     pub window_title: String,
+    pub display_origin_x: f64,
+    pub display_origin_y: f64,
+    pub display_width: f64,
+    pub display_height: f64,
+    pub resolved_via_z_order: bool,
 }
 
 pub fn get_frontmost_info() -> FrontmostInfo {
     #[cfg(target_os = "macos")]
     {
-        // Fast, permission-free in-process query via NSWorkspace + Accessibility focused window title
-        if let Some(json) = take_bridge_string(unsafe { halo_frontmost_app_json() })
+        let self_pid = std::process::id() as i32;
+        let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
+        // Fast, zero-Automation-TCC in-process Z-order-aware query:
+        // automatically skips Halo's own panel and screen-recorder control bars so UI tree
+        // and frontmost metadata always reflect the true underlying target application.
+        if let Some(json) = take_bridge_string(unsafe { halo_frontmost_app_json(self_pid, cursor_pid) })
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&json)
         {
             let pid = v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
@@ -178,54 +193,69 @@ pub fn get_frontmost_info() -> FrontmostInfo {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let window_title = ffi::focused_window_title(pid);
+                let fallback_title = v
+                    .get("fallbackWindowTitle")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let ax_title = ffi::focused_window_title(pid);
+                let window_title = if !ax_title.is_empty() { ax_title } else { fallback_title };
+                let (main_w, main_h) = ffi::main_display_bounds();
+                let display_origin_x = v.get("displayOriginX").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let display_origin_y = v.get("displayOriginY").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let display_width = v
+                    .get("displayWidth")
+                    .and_then(|x| x.as_f64())
+                    .filter(|w| *w > 1.0)
+                    .unwrap_or(main_w);
+                let display_height = v
+                    .get("displayHeight")
+                    .and_then(|x| x.as_f64())
+                    .filter(|h| *h > 1.0)
+                    .unwrap_or(main_h);
+                let resolved_via_z_order = v
+                    .get("resolvedViaZOrder")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
                 return FrontmostInfo {
                     app_name,
                     bundle_id,
                     pid,
                     window_title,
+                    display_origin_x,
+                    display_origin_y,
+                    display_width,
+                    display_height,
+                    resolved_via_z_order,
                 };
             }
         }
-    }
-
-    let script = r#"
-tell application "System Events"
-  set fp to first application process whose frontmost is true
-  set appName to name of fp
-  set appId to bundle identifier of fp
-  set appPid to unix id of fp
-  set winTitle to ""
-  try
-    set winTitle to name of front window of fp
-  end try
-  return appName & linefeed & appId & linefeed & (appPid as text) & linefeed & winTitle
-end tell
-"#;
-    let out = Command::new("/usr/bin/osascript")
-        .args(["-e", script])
-        .output();
-    if let Ok(o) = out
-        && o.status.success()
-    {
-        let text = String::from_utf8_lossy(&o.stdout);
-        let mut lines = text.lines();
-        let app_name = lines.next().unwrap_or("").trim().to_string();
-        let bundle_id = lines.next().unwrap_or("").trim().to_string();
-        let pid = lines.next().unwrap_or("0").trim().parse::<i32>().unwrap_or(0);
-        let window_title = lines.next().unwrap_or("").trim().to_string();
+        let (main_w, main_h) = ffi::main_display_bounds();
         return FrontmostInfo {
-            app_name,
-            bundle_id,
-            pid,
-            window_title,
+            app_name: String::new(),
+            bundle_id: String::new(),
+            pid: 0,
+            window_title: String::new(),
+            display_origin_x: 0.0,
+            display_origin_y: 0.0,
+            display_width: main_w,
+            display_height: main_h,
+            resolved_via_z_order: false,
         };
     }
+
+    #[cfg(not(target_os = "macos"))]
     FrontmostInfo {
         app_name: String::new(),
         bundle_id: String::new(),
         pid: 0,
         window_title: String::new(),
+        display_origin_x: 0.0,
+        display_origin_y: 0.0,
+        display_width: 0.0,
+        display_height: 0.0,
+        resolved_via_z_order: false,
     }
 }
 
@@ -248,8 +278,27 @@ pub struct CapturedScreen {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HelperCaptureOutput {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    unchanged: bool,
+    #[serde(default)]
+    frame_hash: String,
+    #[serde(default)]
+    recording_active: bool,
+    #[serde(default)]
+    excluded_window_count: usize,
+    #[serde(default)]
+    capture_ms: u64,
+    #[serde(default)]
+    error_code: String,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
     screens: Vec<CapturedScreen>,
+    #[serde(default)]
     cursor_x: f64,
+    #[serde(default)]
     cursor_y: f64,
 }
 
@@ -269,6 +318,11 @@ pub struct ScreenCaptureResult {
     pub frontmost_app: String,
     pub frontmost_window: String,
     pub screens: Vec<CapturedScreen>,
+    pub unchanged: bool,
+    pub frame_hash: String,
+    pub recording_active: bool,
+    pub excluded_window_count: usize,
+    pub capture_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +332,20 @@ pub struct ScreenContentProbeResult {
     pub width: u32,
     pub height: u32,
     pub error: String,
+    pub error_code: String,
+    pub recording_active: bool,
+    pub excluded_window_count: usize,
+}
+
+pub fn stop_capture_stream() {
+    #[cfg(target_os = "macos")]
+    {
+        if !cfg!(test) {
+            unsafe {
+                halo_capture_stream_stop();
+            }
+        }
+    }
 }
 
 pub fn probe_screen_content() -> ScreenContentProbeResult {
@@ -288,6 +356,9 @@ pub fn probe_screen_content() -> ScreenContentProbeResult {
             width: 0,
             height: 0,
             error: "Only supported on macOS".into(),
+            error_code: "unsupported".into(),
+            recording_active: false,
+            excluded_window_count: 0,
         }
     }
     #[cfg(target_os = "macos")]
@@ -298,15 +369,22 @@ pub fn probe_screen_content() -> ScreenContentProbeResult {
                 width: 320,
                 height: 240,
                 error: String::new(),
+                error_code: String::new(),
+                recording_active: false,
+                excluded_window_count: 0,
             };
         }
         let pid = std::process::id() as i32;
-        let Some(text) = take_bridge_string(unsafe { halo_capture_probe_json(pid) }) else {
+        let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
+        let Some(text) = take_bridge_string(unsafe { halo_capture_probe_json(pid, cursor_pid) }) else {
             return ScreenContentProbeResult {
                 ok: false,
                 width: 0,
                 height: 0,
                 error: "ScreenCaptureKit probe returned empty".into(),
+                error_code: "empty".into(),
+                recording_active: false,
+                excluded_window_count: 0,
             };
         };
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) {
@@ -319,6 +397,19 @@ pub fn probe_screen_content() -> ScreenContentProbeResult {
                     .and_then(|x| x.as_str())
                     .unwrap_or("")
                     .to_string(),
+                error_code: v
+                    .get("errorCode")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                recording_active: v
+                    .get("recordingActive")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false),
+                excluded_window_count: v
+                    .get("excludedWindowCount")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0) as usize,
             }
         } else {
             ScreenContentProbeResult {
@@ -326,22 +417,12 @@ pub fn probe_screen_content() -> ScreenContentProbeResult {
                 width: 0,
                 height: 0,
                 error: "Failed to parse ScreenCaptureKit probe response".into(),
+                error_code: "parse_error".into(),
+                recording_active: false,
+                excluded_window_count: 0,
             }
         }
     }
-}
-
-fn parse_sips_dimension(sips_output: &str, key: &str) -> Option<u32> {
-    for line in sips_output.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix(key) {
-            let val = rest.trim_start_matches(':').trim();
-            if let Ok(n) = val.parse::<u32>() {
-                return Some(n);
-            }
-        }
-    }
-    None
 }
 
 pub fn capture_screen(
@@ -350,133 +431,133 @@ pub fn capture_screen(
     cursor_only: bool,
     aspect_align: bool,
     quality: Option<f64>,
+    use_stream_cache: bool,
+    prev_frame_hash: Option<u64>,
+    skip_if_unchanged: bool,
 ) -> Result<ScreenCaptureResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (max_width, show_cursor, cursor_only, aspect_align, quality);
+        let _ = (
+            max_width,
+            show_cursor,
+            cursor_only,
+            aspect_align,
+            quality,
+            use_stream_cache,
+            prev_frame_hash,
+            skip_if_unchanged,
+        );
         return Err("capture_screen is only supported on macOS".into());
     }
 
     #[cfg(target_os = "macos")]
     {
-        // Primary path: in-process ScreenCaptureKit zero-disk-IO multi-monitor capture (zero subprocess)
+        // Strict ScreenCaptureKit-only zero-disk-IO capture with transient retry:
+        // Never falls back to unfiltered `/usr/sbin/screencapture` CLI, guaranteeing Halo's own
+        // overlays, main panel, and screen-recorder HUD bars can never contaminate vision frames.
         let target_max = max_width.clamp(320, 2560) as i32;
         let qual = quality.unwrap_or(0.78).clamp(0.3, 0.95);
         let pid = std::process::id() as i32;
-        if let Some(json) = take_bridge_string(unsafe {
-            halo_capture_screens_json(
-                target_max,
-                qual,
-                i32::from(cursor_only),
-                i32::from(aspect_align),
-                i32::from(show_cursor),
-                pid,
-            )
-        }) && let Ok(parsed) = serde_json::from_str::<HelperCaptureOutput>(&json)
-            && let Some(primary) = parsed.screens.first()
-        {
-            let front = get_frontmost_info();
-            return Ok(ScreenCaptureResult {
-                base64: primary.base64.clone(),
-                mime_type: primary.mime_type.clone(),
-                image_width: primary.image_width,
-                image_height: primary.image_height,
-                logical_origin_x: primary.logical_origin_x,
-                logical_origin_y: primary.logical_origin_y,
-                logical_width: primary.logical_width,
-                logical_height: primary.logical_height,
-                cursor_x: parsed.cursor_x,
-                cursor_y: parsed.cursor_y,
-                frontmost_app: front.app_name,
-                frontmost_window: front.window_title,
-                screens: parsed.screens,
+        let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
+        let prev_hash = prev_frame_hash.unwrap_or(0);
+
+        let mut last_err = String::from("ScreenCaptureKit returned empty response");
+        let mut last_code = String::from("empty");
+
+        for attempt in 0..2 {
+            let raw_json = take_bridge_string(unsafe {
+                halo_capture_screens_json(
+                    target_max,
+                    qual,
+                    i32::from(cursor_only),
+                    i32::from(aspect_align),
+                    i32::from(show_cursor),
+                    pid,
+                    cursor_pid,
+                    i32::from(use_stream_cache && attempt == 0),
+                    prev_hash,
+                    i32::from(skip_if_unchanged),
+                )
             });
+
+            if let Some(json) = raw_json
+                && let Ok(parsed) = serde_json::from_str::<HelperCaptureOutput>(&json)
+            {
+                // Auto-sync virtual cursor cadence (60Hz during concurrent screen recording vs 120Hz idle)
+                let prev_rec = LAST_RECORDING_ACTIVE.swap(parsed.recording_active, Ordering::Relaxed);
+                if prev_rec != parsed.recording_active {
+                    cursor_daemon::set_recording_cadence(parsed.recording_active);
+                }
+
+                if parsed.ok && parsed.unchanged {
+                    let front = get_frontmost_info();
+                    return Ok(ScreenCaptureResult {
+                        base64: String::new(),
+                        mime_type: "image/jpeg".into(),
+                        image_width: 0,
+                        image_height: 0,
+                        logical_origin_x: front.display_origin_x,
+                        logical_origin_y: front.display_origin_y,
+                        logical_width: front.display_width,
+                        logical_height: front.display_height,
+                        cursor_x: parsed.cursor_x,
+                        cursor_y: parsed.cursor_y,
+                        frontmost_app: front.app_name,
+                        frontmost_window: front.window_title,
+                        screens: Vec::new(),
+                        unchanged: true,
+                        frame_hash: parsed.frame_hash,
+                        recording_active: parsed.recording_active,
+                        excluded_window_count: parsed.excluded_window_count,
+                        capture_ms: parsed.capture_ms,
+                    });
+                }
+
+                if parsed.ok
+                    && let Some(primary) = parsed.screens.first()
+                {
+                    let front = get_frontmost_info();
+                    return Ok(ScreenCaptureResult {
+                        base64: primary.base64.clone(),
+                        mime_type: primary.mime_type.clone(),
+                        image_width: primary.image_width,
+                        image_height: primary.image_height,
+                        logical_origin_x: primary.logical_origin_x,
+                        logical_origin_y: primary.logical_origin_y,
+                        logical_width: primary.logical_width,
+                        logical_height: primary.logical_height,
+                        cursor_x: parsed.cursor_x,
+                        cursor_y: parsed.cursor_y,
+                        frontmost_app: front.app_name,
+                        frontmost_window: front.window_title,
+                        screens: parsed.screens,
+                        unchanged: false,
+                        frame_hash: parsed.frame_hash,
+                        recording_active: parsed.recording_active,
+                        excluded_window_count: parsed.excluded_window_count,
+                        capture_ms: parsed.capture_ms,
+                    });
+                }
+
+                if !parsed.error_code.is_empty() {
+                    last_code = parsed.error_code;
+                }
+                if !parsed.error.is_empty() {
+                    last_err = parsed.error;
+                }
+                if last_code == "permission_denied" {
+                    return Err(format!(
+                        "Screen Recording permission denied ({last_err}). Please grant Screen Recording permission in System Settings."
+                    ));
+                }
+            }
+
+            if attempt == 0 {
+                std::thread::sleep(Duration::from_millis(80));
+            }
         }
 
-        // Fallback path: screencapture + sips (single display)
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_path = std::env::temp_dir().join(format!("halo_cap_{}_{}.jpg", std::process::id(), ts));
-        let path_str = tmp_path.to_string_lossy().to_string();
-
-        let mut args = vec!["-x", "-t", "jpg"];
-        if show_cursor {
-            args.push("-C");
-        }
-        args.push(&path_str);
-
-        let status = Command::new("/usr/sbin/screencapture")
-            .args(&args)
-            .status()
-            .map_err(|e| format!("screencapture failed to launch: {e}"))?;
-
-        if !status.success() {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err("screencapture failed (check Screen Recording permission)".into());
-        }
-
-        let target_max = max_width.clamp(640, 2560);
-        let _ = Command::new("/usr/bin/sips")
-            .args([
-                "-Z",
-                &target_max.to_string(),
-                "--setProperty",
-                "formatOptions",
-                "75",
-                &path_str,
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-
-        let info_out = Command::new("/usr/bin/sips")
-            .args(["-g", "pixelWidth", "-g", "pixelHeight", &path_str])
-            .output()
-            .map_err(|e| format!("sips failed: {e}"))?;
-        let info_str = String::from_utf8_lossy(&info_out.stdout);
-        let image_width = parse_sips_dimension(&info_str, "pixelWidth").unwrap_or(target_max);
-        let image_height = parse_sips_dimension(&info_str, "pixelHeight").unwrap_or(800);
-
-        let bytes = std::fs::read(&tmp_path).map_err(|e| format!("read screenshot failed: {e}"))?;
-        let _ = std::fs::remove_file(&tmp_path);
-
-        let (logical_width, logical_height) = ffi::main_display_bounds();
-        let (cursor_x, cursor_y) = ffi::cursor_location();
-        let front = get_frontmost_info();
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let screen = CapturedScreen {
-            screen_index: 1,
-            label: format!(
-                "screen 1 of 1 — cursor is here (image dimensions: {image_width}x{image_height} pixels)"
-            ),
-            is_cursor_screen: true,
-            base64: b64.clone(),
-            mime_type: "image/jpeg".into(),
-            image_width,
-            image_height,
-            logical_origin_x: 0.0,
-            logical_origin_y: 0.0,
-            logical_width,
-            logical_height,
-        };
-
-        Ok(ScreenCaptureResult {
-            base64: b64,
-            mime_type: "image/jpeg".into(),
-            image_width,
-            image_height,
-            logical_origin_x: 0.0,
-            logical_origin_y: 0.0,
-            logical_width,
-            logical_height,
-            cursor_x,
-            cursor_y,
-            frontmost_app: front.app_name,
-            frontmost_window: front.window_title,
-            screens: vec![screen],
-        })
+        Err(format!("ScreenCaptureKit capture failed [{last_code}]: {last_err}"))
     }
 }
 
@@ -486,30 +567,39 @@ pub struct UiTreeResult {
     pub frontmost_app: String,
     pub window_title: String,
     pub pid: i32,
+    pub logical_origin_x: f64,
+    pub logical_origin_y: f64,
     pub logical_width: f64,
     pub logical_height: f64,
     pub accessibility_trusted: bool,
+    pub resolved_via_z_order: bool,
+    pub ax_ms: u64,
     pub nodes: serde_json::Value,
 }
 
 pub fn get_ui_tree(max_nodes: usize) -> UiTreeResult {
+    let t0 = Instant::now();
     let front = get_frontmost_info();
     #[cfg(target_os = "macos")]
     {
-        let (logical_width, logical_height) = ffi::main_display_bounds();
         let trusted = ffi::is_accessibility_trusted();
         let nodes = if trusted && front.pid > 0 {
             ffi::collect_ax_tree(front.pid, max_nodes)
         } else {
             Vec::new()
         };
+        let ax_ms = t0.elapsed().as_millis() as u64;
         UiTreeResult {
             frontmost_app: front.app_name,
             window_title: front.window_title,
             pid: front.pid,
-            logical_width,
-            logical_height,
+            logical_origin_x: front.display_origin_x,
+            logical_origin_y: front.display_origin_y,
+            logical_width: front.display_width,
+            logical_height: front.display_height,
             accessibility_trusted: trusted,
+            resolved_via_z_order: front.resolved_via_z_order,
+            ax_ms,
             nodes: serde_json::to_value(nodes).unwrap_or(serde_json::Value::Array(vec![])),
         }
     }
@@ -520,9 +610,13 @@ pub fn get_ui_tree(max_nodes: usize) -> UiTreeResult {
             frontmost_app: front.app_name,
             window_title: front.window_title,
             pid: front.pid,
+            logical_origin_x: 0.0,
+            logical_origin_y: 0.0,
             logical_width: 0.0,
             logical_height: 0.0,
             accessibility_trusted: false,
+            resolved_via_z_order: false,
+            ax_ms: t0.elapsed().as_millis() as u64,
             nodes: serde_json::Value::Array(vec![]),
         }
     }

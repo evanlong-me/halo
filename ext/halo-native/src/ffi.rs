@@ -7,7 +7,7 @@ mod mac {
     use std::ffi::c_void;
     use std::ptr;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     pub type CFTypeRef = *const c_void;
     pub type CFStringRef = *const c_void;
@@ -146,6 +146,11 @@ mod mac {
             attribute: CFStringRef,
             value: *mut CFTypeRef,
         ) -> i32;
+        fn AXUIElementSetMessagingTimeout(
+            element: AXUIElementRef,
+            timeout_in_seconds: f32,
+        ) -> i32;
+        fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
         fn AXValueGetValue(value: CFTypeRef, the_type: u32, value_ptr: *mut c_void) -> u8;
     }
 
@@ -557,6 +562,10 @@ mod mac {
         const WEIGHTS: [f64; 5] = [0.12, 0.24, 0.28, 0.22, 0.14];
         let mut rem_x = dx;
         let mut rem_y = dy;
+        // Warp once before the eased scroll burst (instead of warping back and forth on every step)
+        // so screen-recording auto-zoom cameras (Screen Studio / Loom) never jitter during scrolls;
+        // `RealCursorIsolationGuard::drop` restores the user's physical cursor cleanly once at the end.
+        warp_cursor(x, y);
         for (idx, &w) in WEIGHTS.iter().enumerate() {
             if is_cancelled() {
                 break;
@@ -580,7 +589,6 @@ mod mac {
                 continue;
             }
             guard.pump_physical_delta();
-            warp_cursor(x, y);
             unsafe {
                 if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
                     src_ptr,
@@ -593,8 +601,6 @@ mod mac {
                     CGEventPost(kCGHIDEventTap, ev.0);
                 }
             }
-            let (rx, ry) = guard.restored_point();
-            warp_cursor(rx, ry);
             if !is_last {
                 thread::sleep(Duration::from_millis(8));
             }
@@ -675,8 +681,19 @@ mod mac {
         }
     }
 
+    #[inline]
+    fn set_ax_timeout(el: AXUIElementRef, secs: f32) {
+        if !el.is_null() {
+            unsafe {
+                let _ = AXUIElementSetMessagingTimeout(el, secs);
+            }
+        }
+    }
+
     /// Probes the Accessibility element beneath `(x, y)` to choose the virtual cursor's shape
     /// (`"ibeam"`, `"hand"`, or `"arrow"`) without touching the user's real hardware cursor.
+    /// Uses a strict 50ms AX timeout and ignores Halo's own windows so high-load screen recording
+    /// never stalls mouse injection.
     pub fn probe_cursor_shape_at(x: f64, y: f64) -> &'static str {
         if !is_accessibility_trusted() {
             return "arrow";
@@ -684,6 +701,7 @@ mod mac {
         let Some(sys) = (unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }) else {
             return "arrow";
         };
+        set_ax_timeout(sys.0, 0.05);
         let mut el_ptr: AXUIElementRef = ptr::null();
         let err = unsafe { AXUIElementCopyElementAtPosition(sys.0, x as f32, y as f32, &raw mut el_ptr) };
         if err != kAXErrorSuccess {
@@ -692,6 +710,15 @@ mod mac {
         let Some(el) = (unsafe { CfOwned::new(el_ptr) }) else {
             return "arrow";
         };
+        set_ax_timeout(el.0, 0.05);
+        let mut owner_pid: i32 = 0;
+        if unsafe { AXUIElementGetPid(el.0, &raw mut owner_pid) } == kAXErrorSuccess {
+            let self_pid = std::process::id() as i32;
+            let cursor_pid = crate::cursor_daemon::helper_pid().unwrap_or(-1);
+            if owner_pid == self_pid || (cursor_pid > 0 && owner_pid == cursor_pid) {
+                return "arrow";
+            }
+        }
         let role = copy_ax_attr(el.0, "AXRole")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
@@ -745,7 +772,9 @@ mod mac {
             return None;
         }
         let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
+        set_ax_timeout(sys.0, 0.12);
         let focused = copy_ax_attr(sys.0, "AXFocusedUIElement")?;
+        set_ax_timeout(focused.0, 0.12);
         let role = copy_ax_attr(focused.0, "AXRole")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
@@ -807,12 +836,14 @@ mod mac {
         let Some(app) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return String::new();
         };
+        set_ax_timeout(app.0, 0.15);
         let win = copy_ax_attr(app.0, "AXFocusedWindow")
             .or_else(|| copy_ax_attr(app.0, "AXMainWindow"));
-        if let Some(w) = win
-            && let Some(t) = copy_ax_attr(w.0, "AXTitle").and_then(|v| cf_string_to_rust(v.0))
-        {
-            return t.trim().to_string();
+        if let Some(w) = win {
+            set_ax_timeout(w.0, 0.12);
+            if let Some(t) = copy_ax_attr(w.0, "AXTitle").and_then(|v| cf_string_to_rust(v.0)) {
+                return t.trim().to_string();
+            }
         }
         String::new()
     }
@@ -885,15 +916,20 @@ mod mac {
         let Some(root) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return out;
         };
+        // Bound every AX IPC call to 200ms and cap total walk wall-clock to 380ms so busy
+        // apps under concurrent screen recording can never stall Halo's native worker pool.
+        set_ax_timeout(root.0, 0.20);
+        let deadline = Instant::now() + Duration::from_millis(380);
         let cap = max_nodes.clamp(10, 220);
         // Prefer the active window directly so AXMenuBar doesn't exhaust the node budget
         if let Some(focused_win) =
             copy_ax_attr(root.0, "AXFocusedWindow").or_else(|| copy_ax_attr(root.0, "AXMainWindow"))
         {
-            walk_ax(focused_win.0, 0, 12, cap, &mut out);
+            set_ax_timeout(focused_win.0, 0.20);
+            walk_ax(focused_win.0, 0, 12, cap, deadline, &mut out);
         }
-        if out.is_empty() {
-            walk_ax(root.0, 0, 8, cap, &mut out);
+        if out.is_empty() && Instant::now() < deadline {
+            walk_ax(root.0, 0, 8, cap, deadline, &mut out);
         }
         out
     }
@@ -903,9 +939,10 @@ mod mac {
         depth: usize,
         max_depth: usize,
         max_nodes: usize,
+        deadline: Instant,
         out: &mut Vec<AxNode>,
     ) {
-        if depth > max_depth || out.len() >= max_nodes {
+        if depth > max_depth || out.len() >= max_nodes || Instant::now() >= deadline {
             return;
         }
 
@@ -965,7 +1002,7 @@ mod mac {
             });
         }
 
-        if depth == max_depth || out.len() >= max_nodes {
+        if depth == max_depth || out.len() >= max_nodes || Instant::now() >= deadline {
             return;
         }
 
@@ -974,12 +1011,12 @@ mod mac {
                 if CFGetTypeID(children.0) == CFArrayGetTypeID() {
                     let count = CFArrayGetCount(children.0).min(80);
                     for i in 0..count {
-                        if out.len() >= max_nodes {
+                        if out.len() >= max_nodes || Instant::now() >= deadline {
                             break;
                         }
                         let child = CFArrayGetValueAtIndex(children.0, i);
                         if !child.is_null() {
-                            walk_ax(child, depth + 1, max_depth, max_nodes, out);
+                            walk_ax(child, depth + 1, max_depth, max_nodes, deadline, out);
                         }
                     }
                 }

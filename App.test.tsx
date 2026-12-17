@@ -117,7 +117,11 @@ import {
   settings,
   updateActiveCredentials,
 } from "./src/llm/providers";
-import { isGeminiInteractionsLiveModel, parsePointTag } from "./src/llm/realtime";
+import {
+  isGeminiInteractionsLiveModel,
+  parsePointTag,
+  resolveRealtimeFrameIntervalMs,
+} from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
 import {
   extractTopTrajectoryKeywords,
@@ -1855,4 +1859,23 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
   await app.waitFor("批量轨迹 #9876 - WeChat", { timeout: 3000 });
   expect(app.texts()).toContain("批量轨迹 #9876 - WeChat");
   expect(app.texts()).toContain("显示 1 / 10000 条");
+});
+
+test("adapts Realtime frame cadence cleanly under concurrent macOS screen recording", () => {
+  // Init & tool_after stay immediate (0ms) so visual feedback never lags
+  expect(resolveRealtimeFrameIntervalMs("init", false)).toBe(0);
+  expect(resolveRealtimeFrameIntervalMs("init", true)).toBe(0);
+  expect(resolveRealtimeFrameIntervalMs("tool_after", false)).toBe(0);
+  expect(resolveRealtimeFrameIntervalMs("tool_after", true)).toBe(0);
+
+  // Periodic & sparse heartbeats relax automatically during active screen recording
+  expect(resolveRealtimeFrameIntervalMs("periodic", true)).toBeGreaterThan(
+    resolveRealtimeFrameIntervalMs("periodic", false),
+  );
+  expect(resolveRealtimeFrameIntervalMs("sparse", true)).toBeGreaterThan(
+    resolveRealtimeFrameIntervalMs("sparse", false),
+  );
+  expect(resolveRealtimeFrameIntervalMs("ui_change", true)).toBeGreaterThanOrEqual(
+    resolveRealtimeFrameIntervalMs("ui_change", false),
+  );
 });

@@ -7,6 +7,8 @@ fn main() {
             "Carbon",
             "CoreGraphics",
             "CoreFoundation",
+            "CoreMedia",
+            "CoreVideo",
             "ApplicationServices",
             "CoreAudio",
             "AudioToolbox",

@@ -131,11 +131,13 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGPoint dragStartCG;
 @property(nonatomic, assign) CGPoint dragEndCG;
 @property(nonatomic, assign) CGFloat dragAlpha;      // 0.0 .. 1.0
+@property(nonatomic, assign) NSRect lastPaintedDirtyRect;
 
 - (void)appendTrailPointCG:(CGPoint)ptCG atTime:(NSTimeInterval)now;
 - (BOOL)pruneTrailAtTime:(NSTimeInterval)now;
 - (BOOL)hasTrailSamples;
 - (void)clearTrail;
+- (NSRect)computeActiveDirtyRect;
 @end
 
 @implementation HaloCircleOverlayView
@@ -182,6 +184,59 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
 - (void)clearTrail {
     _trailCount = 0;
+}
+
+- (NSRect)computeActiveDirtyRect {
+    NSRect r = NSZeroRect;
+    if (_trailCount >= 2) {
+        CGFloat minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+        for (int i = 0; i < _trailCount; i++) {
+            CGFloat lx = _trail[i].ptCG.x - self.screenOriginCG.x;
+            CGFloat ly = _trail[i].ptCG.y - self.screenOriginCG.y;
+            if (lx < minX) minX = lx;
+            if (ly < minY) minY = ly;
+            if (lx > maxX) maxX = lx;
+            if (ly > maxY) maxY = ly;
+        }
+        NSRect trailRect = NSMakeRect(minX - 10.0, minY - 10.0, (maxX - minX) + 20.0, (maxY - minY) + 20.0);
+        r = NSIsEmptyRect(r) ? trailRect : NSUnionRect(r, trailRect);
+    }
+    if (self.dragAlpha > 0.005) {
+        CGFloat x0 = self.dragStartCG.x - self.screenOriginCG.x;
+        CGFloat y0 = self.dragStartCG.y - self.screenOriginCG.y;
+        CGFloat x1 = self.dragEndCG.x - self.screenOriginCG.x;
+        CGFloat y1 = self.dragEndCG.y - self.screenOriginCG.y;
+        CGFloat minX = fmin(x0, x1) - 16.0;
+        CGFloat minY = fmin(y0, y1) - 16.0;
+        CGFloat maxX = fmax(x0, x1) + 16.0;
+        CGFloat maxY = fmax(y0, y1) + 16.0;
+        NSRect dragRect = NSMakeRect(minX, minY, maxX - minX, maxY - minY);
+        r = NSIsEmptyRect(r) ? dragRect : NSUnionRect(r, dragRect);
+    }
+    if (self.drawProgress > 0.005 && self.strokeAlpha > 0.005) {
+        CGFloat cx = self.centerCG.x - self.screenOriginCG.x;
+        CGFloat cy = self.centerCG.y - self.screenOriginCG.y;
+        CGFloat padX = self.rx * 1.15 + 20.0;
+        CGFloat padY = self.ry * 1.15 + 20.0;
+        NSRect circleRect = NSMakeRect(cx - padX, cy - padY, padX * 2.0, padY * 2.0);
+        r = NSIsEmptyRect(r) ? circleRect : NSUnionRect(r, circleRect);
+        if (self.hintLabel.length > 0 && self.hintAlpha > 0.005) {
+            CGFloat viewW = self.bounds.size.width;
+            CGFloat viewH = self.bounds.size.height;
+            CGFloat pillW = 286.0;
+            CGFloat pillH = 34.0;
+            CGFloat pillX = cx + self.rx + 14.0;
+            if (pillX + pillW + 12.0 > viewW) {
+                pillX = cx - self.rx - 14.0 - pillW;
+            }
+            pillX = fmax(8.0, fmin(viewW - pillW - 8.0, pillX));
+            CGFloat pillY = fmax(8.0, fmin(viewH - pillH - 8.0, cy - pillH * 0.5 + self.hintOffsetY - 4.0));
+            NSRect pillRect = NSMakeRect(pillX - 6.0, pillY - 6.0, pillW + 12.0, pillH + 12.0);
+            r = NSUnionRect(r, pillRect);
+        }
+    }
+    if (NSIsEmptyRect(r)) return NSZeroRect;
+    return NSIntersectionRect(r, self.bounds);
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -1038,6 +1093,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGFloat lastWinX;
 @property(nonatomic, assign) CGFloat lastWinY;
 @property(nonatomic, assign) NSTimeInterval lastIdleRedrawTime;
+@property(nonatomic, assign) NSTimeInterval lastCircleBreathRedrawTime;
+@property(nonatomic, assign) NSInteger targetFps;
 - (void)snapFollowToCGPoint:(CGPoint)mouseCg;
 @end
 
@@ -1106,10 +1163,14 @@ static CGEventRef haloCursorMouseTapCallback(
         _lastThemeCheckTime = _lastTickTime;
 
         // 1. Full-screen action & hand-drawn circle overlay window
+        // Keep NSWindowSharingReadOnly so external screen recorders (OBS/QuickTime/Screen Studio)
+        // cleanly capture Halo's demo animations, while Halo's own SCContentFilter excludes it by PID + title.
         _circleWindow = [[NSWindow alloc] initWithContentRect:screenFrame
                                                     styleMask:NSWindowStyleMaskBorderless
                                                       backing:NSBackingStoreBuffered
                                                         defer:YES];
+        _circleWindow.title = @"__halo_circle_overlay__";
+        _circleWindow.sharingType = NSWindowSharingReadOnly;
         _circleWindow.opaque = NO;
         _circleWindow.backgroundColor = [NSColor clearColor];
         _circleWindow.hasShadow = NO;
@@ -1121,6 +1182,7 @@ static CGEventRef haloCursorMouseTapCallback(
             | NSWindowCollectionBehaviorIgnoresCycle;
         _circleView = [[HaloCircleOverlayView alloc] initWithFrame:NSMakeRect(0, 0, screenFrame.size.width, screenFrame.size.height)];
         _circleView.darkMix = _curDarkMix;
+        _circleView.lastPaintedDirtyRect = NSZeroRect;
         _circleWindow.contentView = _circleView;
 
         // 2. Virtual cursor window (stays above the overlay layer)
@@ -1129,6 +1191,8 @@ static CGEventRef haloCursorMouseTapCallback(
                                               styleMask:NSWindowStyleMaskBorderless
                                                 backing:NSBackingStoreBuffered
                                                   defer:YES];
+        _window.title = @"__halo_cursor_overlay__";
+        _window.sharingType = NSWindowSharingReadOnly;
         _window.opaque = NO;
         _window.backgroundColor = [NSColor clearColor];
         _window.hasShadow = NO;
@@ -1156,6 +1220,8 @@ static CGEventRef haloCursorMouseTapCallback(
         _lastWinX = -1e9;
         _lastWinY = -1e9;
         _lastIdleRedrawTime = 0.0;
+        _lastCircleBreathRedrawTime = 0.0;
+        _targetFps = 120;
 
         // Timer starts lazily on demand and pauses whenever completely idle & hidden (0% idle CPU).
         _animTimer = nil;
@@ -1199,13 +1265,37 @@ static CGEventRef haloCursorMouseTapCallback(
 
 - (void)ensureAnimTimerRunning {
     if (!self.animTimer) {
+        NSInteger fps = (self.targetFps >= 30 && self.targetFps <= 120) ? self.targetFps : 120;
         self.lastTickTime = [NSDate timeIntervalSinceReferenceDate];
-        self.animTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 120.0)
+        self.animTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / (double)fps)
                                                           target:self
                                                         selector:@selector(tick:)
                                                         userInfo:nil
                                                          repeats:YES];
         [[NSRunLoop mainRunLoop] addTimer:self.animTimer forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)updateTargetFps:(NSInteger)fps {
+    NSInteger clamped = (fps < 60) ? 60 : ((fps > 120) ? 120 : fps);
+    if (self.targetFps == clamped) return;
+    self.targetFps = clamped;
+    if (self.animTimer) {
+        [self pauseAnimTimer];
+        [self ensureAnimTimerRunning];
+    }
+}
+
+- (void)invalidateCircleOverlayDirtyRect {
+    NSRect curRect = [self.circleView computeActiveDirtyRect];
+    NSRect prevRect = self.circleView.lastPaintedDirtyRect;
+    NSRect dirty = NSIsEmptyRect(prevRect)
+        ? curRect
+        : (NSIsEmptyRect(curRect) ? prevRect : NSUnionRect(prevRect, curRect));
+    dirty = NSIntersectionRect(dirty, self.circleView.bounds);
+    self.circleView.lastPaintedDirtyRect = curRect;
+    if (!NSIsEmptyRect(dirty)) {
+        [self.circleView setNeedsDisplayInRect:dirty];
     }
 }
 
@@ -1326,6 +1416,7 @@ static CGEventRef haloCursorMouseTapCallback(
     self.dragFadeStartTime = 0.0;
     self.circleView.dragAlpha = 0.0;
     [self.circleView clearTrail];
+    self.circleView.lastPaintedDirtyRect = NSZeroRect;
     [self.circleView setNeedsDisplay:YES];
     [self.circleWindow orderOut:nil];
 }
@@ -1535,10 +1626,15 @@ static CGEventRef haloCursorMouseTapCallback(
             self.cursorView.tiltAngleDeg = 0.0;
         }
     } else if (self.circlePhase == HaloCirclePhaseHold) {
-        self.circleView.breathPhase = (CGFloat)(now * 2.8);
-        self.circleView.hintAlpha = 1.0;
-        self.circleView.hintOffsetY = 0.0;
-        needsCircleRedraw = YES;
+        // Throttle subtle breathing pulse to ~30Hz (indistinguishable visually, cuts full-screen
+        // compositor/WindowServer traffic during concurrent screen recording by 4x).
+        if (now - self.lastCircleBreathRedrawTime >= 0.033) {
+            self.lastCircleBreathRedrawTime = now;
+            self.circleView.breathPhase = (CGFloat)(now * 2.8);
+            self.circleView.hintAlpha = 1.0;
+            self.circleView.hintOffsetY = 0.0;
+            needsCircleRedraw = YES;
+        }
 
         if (now - self.circlePhaseStart >= self.circleHoldSec) {
             self.circlePhase = HaloCirclePhaseFade;
@@ -1843,7 +1939,7 @@ static CGEventRef haloCursorMouseTapCallback(
         [self.cursorView setNeedsDisplay:YES];
     }
     if (needsCircleRedraw) {
-        [self.circleView setNeedsDisplay:YES];
+        [self invalidateCircleOverlayDirtyRect];
         if (!self.circleWindow.isVisible) {
             [self.circleWindow orderFrontRegardless];
             if (self.window.isVisible) {
@@ -1851,6 +1947,7 @@ static CGEventRef haloCursorMouseTapCallback(
             }
         }
     } else if (self.circleWindow.isVisible && !overlayActive) {
+        self.circleView.lastPaintedDirtyRect = NSZeroRect;
         [self.circleWindow orderOut:nil];
     }
 }
@@ -1914,6 +2011,14 @@ static CGEventRef haloCursorMouseTapCallback(
     NSString *imeStr = [dict[@"ime"] isKindOfClass:[NSString class]] ? dict[@"ime"] : nil;
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+
+    if ([cmd isEqualToString:@"set_fps"]) {
+        NSNumber *fpsNum = [dict[@"fps"] isKindOfClass:[NSNumber class]] ? dict[@"fps"] : nil;
+        if (fpsNum) {
+            [self updateTargetFps:fpsNum.integerValue];
+        }
+        return;
+    }
 
     if ([cmd isEqualToString:@"clear_circle"]) {
         [self clearCircleOverlay];
@@ -2159,7 +2264,7 @@ static CGEventRef haloCursorMouseTapCallback(
                 [self updateWindowFrame];
                 if (self.isDragging) {
                     self.circleView.dragEndCG = CGPointMake(x, y);
-                    [self.circleView setNeedsDisplay:YES];
+                    [self invalidateCircleOverlayDirtyRect];
                 }
             } else if ([cmd isEqualToString:@"move"] || [cmd isEqualToString:@"click"]
                        || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]
@@ -2255,7 +2360,7 @@ static CGEventRef haloCursorMouseTapCallback(
         self.circleView.dragStartCG = pt;
         self.circleView.dragEndCG = pt;
         self.circleView.dragAlpha = 1.0;
-        [self.circleView setNeedsDisplay:YES];
+        [self invalidateCircleOverlayDirtyRect];
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"drag_end"]) {
         self.isDragging = NO;
@@ -2264,7 +2369,7 @@ static CGEventRef haloCursorMouseTapCallback(
         self.dragFadeStartTime = now;
         self.circleView.dragEndCG = CGPointMake(self.targetX, self.targetY);
         [self.cursorView triggerRippleAt:now style:HaloRippleStyleDrop];
-        [self.circleView setNeedsDisplay:YES];
+        [self invalidateCircleOverlayDirtyRect];
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"scroll"] && !deferredToArrival) {
         self.cursorView.scrollStartTime = now;

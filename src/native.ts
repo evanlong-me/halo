@@ -46,6 +46,11 @@ export interface ScreenCaptureResult {
   frontmostApp: string;
   frontmostWindow: string;
   screens: CapturedScreen[];
+  unchanged?: boolean;
+  frameHash?: string;
+  recordingActive?: boolean;
+  excludedWindowCount?: number;
+  captureMs?: number;
 }
 
 export interface ScreenContentProbeResult {
@@ -53,6 +58,9 @@ export interface ScreenContentProbeResult {
   width: number;
   height: number;
   error: string;
+  errorCode?: string;
+  recordingActive?: boolean;
+  excludedWindowCount?: number;
 }
 
 export interface AxNode {
@@ -72,15 +80,24 @@ export interface FrontmostInfo {
   bundleId: string;
   pid: number;
   windowTitle: string;
+  displayOriginX?: number;
+  displayOriginY?: number;
+  displayWidth?: number;
+  displayHeight?: number;
+  resolvedViaZOrder?: boolean;
 }
 
 export interface UiTreeResult {
   frontmostApp: string;
   windowTitle: string;
   pid: number;
+  logicalOriginX?: number;
+  logicalOriginY?: number;
   logicalWidth: number;
   logicalHeight: number;
   accessibilityTrusted: boolean;
+  resolvedViaZOrder?: boolean;
+  axMs?: number;
   nodes: AxNode[];
 }
 
@@ -289,10 +306,18 @@ export const Native = {
   openSystemSettings: (url: string) => callBridge<{ ok: boolean }>("open_system_settings", { url }),
   revealAppInFinder: () => callBridge<{ ok: boolean }>("reveal_app_in_finder"),
   probeScreenContent: () => callBridge<ScreenContentProbeResult>("probe_screen_content"),
+  stopCaptureStream: () => callBridge<{ ok: boolean }>("stop_capture_stream"),
   captureScreen: (
     maxWidth = 1280,
     showCursor = true,
-    opts?: { cursorOnly?: boolean; aspectAlign?: boolean; quality?: number },
+    opts?: {
+      cursorOnly?: boolean;
+      aspectAlign?: boolean;
+      quality?: number;
+      useStreamCache?: boolean;
+      prevFrameHash?: string;
+      skipIfUnchanged?: boolean;
+    },
   ) =>
     callBridge<ScreenCaptureResult>("capture_screen", {
       maxWidth,
@@ -300,6 +325,9 @@ export const Native = {
       cursorOnly: opts?.cursorOnly ?? false,
       aspectAlign: opts?.aspectAlign ?? false,
       quality: opts?.quality,
+      useStreamCache: opts?.useStreamCache ?? false,
+      prevFrameHash: opts?.prevFrameHash,
+      skipIfUnchanged: opts?.skipIfUnchanged ?? false,
     }),
   getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
   getUiTree: (maxNodes = 100) => callBridge<UiTreeResult>("get_ui_tree", { maxNodes }),

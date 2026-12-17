@@ -43,6 +43,9 @@ struct CaptureArgs {
     cursor_only: Option<bool>,
     aspect_align: Option<bool>,
     quality: Option<f64>,
+    use_stream_cache: Option<bool>,
+    prev_frame_hash: Option<String>,
+    skip_if_unchanged: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -224,14 +227,25 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             Ok(r#"{"ok":true}"#.to_string())
         }
         "probe_screen_content" => to_json(&mac_tools::probe_screen_content()),
+        "stop_capture_stream" => {
+            mac_tools::stop_capture_stream();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "capture_screen" => {
             let args: CaptureArgs = parse_or_default(payload)?;
+            let prev_hash = args
+                .prev_frame_hash
+                .as_deref()
+                .and_then(|s| s.trim().parse::<u64>().ok());
             let res = mac_tools::capture_screen(
                 args.max_width.unwrap_or(1280),
                 args.show_cursor.unwrap_or(true),
                 args.cursor_only.unwrap_or(false),
                 args.aspect_align.unwrap_or(false),
                 args.quality,
+                args.use_stream_cache.unwrap_or(false),
+                prev_hash,
+                args.skip_if_unchanged.unwrap_or(false),
             )?;
             to_json(&res)
         }
@@ -570,6 +584,11 @@ mod tests {
     fn frontmost_info_probe_does_not_panic() {
         let info = mac_tools::get_frontmost_info();
         assert!(info.pid >= 0);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(info.display_width > 0.0);
+            assert!(info.display_height > 0.0);
+        }
     }
 
     #[test]
@@ -697,6 +716,10 @@ mod tests {
         assert!(poll.contains("active"));
         let probe = dispatch("probe_screen_content", "{}").unwrap();
         assert!(probe.contains("\"ok\":true"));
+        assert!(probe.contains("\"recordingActive\""));
+        assert!(probe.contains("\"excludedWindowCount\""));
+        let stop_stream = dispatch("stop_capture_stream", "{}").unwrap();
+        assert!(stop_stream.contains("true"));
         let point = dispatch(
             "virtual_cursor",
             r#"{"cmd":"point","x":480,"y":320,"label":"提交按钮","holdSeconds":3.0}"#,

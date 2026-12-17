@@ -76,6 +76,8 @@ struct WireCommand<'a> {
     shape: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ime: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fps: Option<u32>,
 }
 
 #[cfg(target_os = "macos")]
@@ -133,6 +135,51 @@ fn spawn_helper() -> Result<Child, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("spawn halo-cursor failed: {e}"))
+}
+
+/// Returns the OS PID of the currently running `halo-cursor` overlay helper process, if spawned.
+/// Used by ScreenCaptureKit window filtering so Halo's own screen recognition strictly excludes
+/// the virtual cursor & circle overlay windows while keeping them visible to external screen recorders.
+pub fn helper_pid() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return None;
+        }
+        let guard = DAEMON.lock().ok()?;
+        let state = guard.as_ref()?;
+        let child = state.child.as_ref()?;
+        Some(child.id() as i32)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Adjusts the virtual cursor overlay's animation cadence (e.g. 60Hz during concurrent screen
+/// recording vs 120Hz normally) without waking a hidden cursor.
+pub fn set_recording_cadence(recording_active: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return;
+        }
+        let fps = if recording_active { 60 } else { 120 };
+        if let Ok(mut guard) = DAEMON.lock()
+            && let Some(state) = guard.as_mut()
+            && let Some(child) = state.child.as_mut()
+            && let Some(stdin) = child.stdin.as_mut()
+        {
+            let line = format!(r#"{{"cmd":"set_fps","fps":{fps}}}"#) + "\n";
+            let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = recording_active;
+    }
 }
 
 /// Returns the virtual cursor's current known logical coordinates if detached,
@@ -354,6 +401,7 @@ pub fn send_full(
             hold_seconds,
             shape,
             ime,
+            fps: None,
         };
         let mut line = serde_json::to_string(&wire)
             .map_err(|e| format!("serialize cursor command failed: {e}"))?;

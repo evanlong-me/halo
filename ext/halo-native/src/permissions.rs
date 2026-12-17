@@ -19,6 +19,15 @@ use crate::ffi;
 const PRIVACY_BASE: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
 
 static PROMPTED_PERMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static AUTOMATION_CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
+
+fn invalidate_automation_cache() {
+    if let Some(m) = AUTOMATION_CACHE.get()
+        && let Ok(mut guard) = m.lock()
+    {
+        *guard = None;
+    }
+}
 
 fn mark_and_check_already_prompted(id: &str) -> bool {
     let set = PROMPTED_PERMS.get_or_init(|| Mutex::new(HashSet::new()));
@@ -87,7 +96,17 @@ pub fn reveal_app_in_finder() -> Result<(), String> {
     }
 }
 
-fn check_automation_system_events() -> String {
+fn check_automation_system_events(force_refresh: bool) -> String {
+    if !force_refresh {
+        let cache = AUTOMATION_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock()
+            && let Some((at, ref status)) = *guard
+            && at.elapsed() < Duration::from_secs(8)
+        {
+            return status.clone();
+        }
+    }
+
     let mut child = match Command::new("/usr/bin/osascript")
         .args(["-e", "tell application \"System Events\" to get name of first process"])
         .stdout(std::process::Stdio::piped())
@@ -99,10 +118,10 @@ fn check_automation_system_events() -> String {
     };
 
     let start = Instant::now();
-    loop {
+    let result = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                return if status.success() {
+                break if status.success() {
                     "granted".to_string()
                 } else {
                     "denied".to_string()
@@ -112,13 +131,19 @@ fn check_automation_system_events() -> String {
                 if start.elapsed() > Duration::from_secs(2) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return "unknown".to_string();
+                    break "unknown".to_string();
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
-            Err(_) => return "unknown".to_string(),
+            Err(_) => break "unknown".to_string(),
         }
+    };
+
+    let cache = AUTOMATION_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), result.clone()));
     }
+    result
 }
 
 pub fn check_all_permissions() -> Vec<PermissionItem> {
@@ -135,7 +160,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
             "denied"
         };
         let mic = crate::voice::check_microphone_auth();
-        let automation = check_automation_system_events();
+        let automation = check_automation_system_events(false);
 
         vec![
             PermissionItem {
@@ -263,9 +288,10 @@ pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
                 }
             }
             "automation" => {
+                invalidate_automation_cache();
                 if !mark_and_check_already_prompted("automation") {
                     std::thread::spawn(|| {
-                        let _ = check_automation_system_events();
+                        let _ = check_automation_system_events(true);
                     });
                 } else {
                     open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Automation"))?;
