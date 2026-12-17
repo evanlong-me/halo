@@ -111,10 +111,9 @@ export async function finishVoiceprintEnrollment(): Promise<void> {
       await saveSettings({ ...settings(), voiceprintLockEnabled: true });
       await syncVoiceFrontEndConfig();
       playSfx("done");
-      const hzNote = res.f0MeanHz > 60 ? ` · 基频 ${Math.round(res.f0MeanHz)}Hz` : "";
       voiceNotice.set({
         ok: true,
-        text: `声纹已锁定（采样 ${res.sampleDurationSec.toFixed(1)}s，${res.voicedFrames} 帧人声${hzNote}）`,
+        text: "声纹已锁定，已开启仅听你的声音",
       });
     }
   } catch (err) {

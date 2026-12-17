@@ -413,6 +413,51 @@ function saveSessionOutcome(sessionId: string, outcome: string): void {
   }));
 }
 
+function friendlyToolStatus(name: string): string {
+  switch (name) {
+    case "capture_screen":
+      return "查看屏幕…";
+    case "get_ui_tree":
+      return "识别界面…";
+    case "mouse_click":
+      return "点击目标…";
+    case "mouse_move":
+      return "移动光标…";
+    case "mouse_drag":
+      return "拖拽中…";
+    case "mouse_scroll":
+      return "滚动页面…";
+    case "keyboard_type":
+      return "输入文字…";
+    case "keyboard_hotkey":
+      return "按下快捷键…";
+    case "open_app":
+    case "open_url":
+    case "open_path":
+      return "打开中…";
+    case "web_search":
+    case "web_fetch":
+      return "联网查找…";
+    case "annotate_screen":
+      return "画圈标注…";
+    case "clipboard_read":
+    case "clipboard_write":
+      return "处理剪贴板…";
+    case "update_plan":
+      return "更新计划…";
+    case "load_skill":
+      return "加载技能…";
+    case "wait":
+      return "稍候…";
+    case "run_shell":
+      return "处理中…";
+    default:
+      if (name.startsWith("memory_")) return "整理记忆…";
+      if (name.startsWith("mcp__")) return "调用扩展工具…";
+      return "执行操作…";
+  }
+}
+
 function buildPlanProgressLabel(fallback: string): string {
   const plan = liveTaskPlan();
   if (plan.length === 0) return fallback;
@@ -1735,7 +1780,7 @@ async function runLoop(
         const capSummary =
           "任务已达到单次连续执行步数上限，为避免无限循环已自动暂停。可输入「继续」接着推进未完成步骤。";
         agentStatus.set("paused");
-        agentStatusText.set("已达安全轮次上限，可继续");
+        agentStatusText.set("步骤较多已暂停，点击继续");
         playSfx("stop");
         appendTimeline({
           kind: "system",
@@ -1805,7 +1850,7 @@ async function runLoop(
         });
       } catch (callErr) {
         if (!signalRef.aborted && runId === activeRunId && isContextOverflowError(callErr)) {
-          agentStatusText.set("整理步骤上下文…");
+          agentStatusText.set("整理对话记录…");
           setCursorStatus("整理上下文…");
           const forced = await compactConversationIfNeeded({
             preset,
@@ -1971,7 +2016,7 @@ async function runLoop(
         if (replayStage() === "intent") {
           replayStage.set("steps");
         }
-        agentStatusText.set(`执行 ${tc.name}…`);
+        agentStatusText.set(friendlyToolStatus(tc.name));
         try {
           const result = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId);
           if (runId !== activeRunId) return;
@@ -2065,7 +2110,7 @@ async function runLoop(
             );
             if (runId === activeRunId) {
               agentStatus.set("paused");
-              agentStatusText.set("检测到人工移动鼠标，已暂停");
+              agentStatusText.set("已暂停，点击继续");
               hideVirtualCursor();
               playSfx("stop");
               appendTimeline({
@@ -2502,7 +2547,7 @@ export async function startTask(
   if (!creds.apiKey.trim() && preset.id !== "custom") {
     if (runId === activeRunId) {
       agentStatus.set("idle");
-      agentStatusText.set("未配置 API Key");
+      agentStatusText.set("请先配置模型密钥");
     }
     playSfx("error");
     appendTimeline({
