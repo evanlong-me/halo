@@ -34,7 +34,7 @@ export const en: Dictionary = {
     controlTitle: "Say it once—Halo acts or circles where to click",
     controlDesc: "A visible cursor acts smoothly and types with your current input method.",
     controlPoints: [
-      "Visible cursor with 3 speeds across apps, displays & phone windows",
+      "Visible cursor with zero-delay smooth motion across apps, displays & phone windows",
       "Types with your current input method, or circles where to click",
       "Logs steps, time, and usage—replay routine tasks in one click",
     ],
