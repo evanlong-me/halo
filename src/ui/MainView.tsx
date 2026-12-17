@@ -212,9 +212,6 @@ export function MainView(props: MainViewProps) {
             >
               {voiceHeadline()}
             </Text>
-            <If when={voiceHeadline() === "Halo"}>
-              <StatusDot color={statusColor()} size={4.5} />
-            </If>
           </View>
           <If when={Boolean(voiceSubline())}>
             <Text
@@ -593,11 +590,17 @@ export function MainView(props: MainViewProps) {
           style={{
             flexDirection: "row",
             alignItems: "center",
+            gap: 6,
             paddingLeft: 2,
             flex: 1,
             minWidth: 0,
           }}
         >
+          <StatusDot
+            color={hasKey() ? theme().emerald : theme().amber}
+            size={5}
+            pulse={agentStatus() === "running"}
+          />
           <Text
             style={{
               ...TEXT_BASE,
@@ -617,6 +620,7 @@ export function MainView(props: MainViewProps) {
           <UIButton
             label="Agent"
             icon={sparkIcon}
+            iconColor={() => theme().iconViolet}
             variant="ghost"
             size="md"
             onPress={() => props.onOpenAgentSettings("model")}
@@ -625,6 +629,9 @@ export function MainView(props: MainViewProps) {
           <UIButton
             label={`权限 ${coreGranted()}/${coreTotal()}`}
             icon={shieldIcon}
+            iconColor={() =>
+              allCoreOk() || corePerms().length === 0 ? theme().emerald : theme().amber
+            }
             variant="ghost"
             size="md"
             tone={() => (allCoreOk() || corePerms().length === 0 ? "default" : "amber")}
@@ -634,6 +641,7 @@ export function MainView(props: MainViewProps) {
           <UIButton
             label="软件设置"
             icon={slidersIcon}
+            iconColor={() => theme().iconBlue}
             variant="ghost"
             size="md"
             onPress={() => props.onOpenAppSettings("controls")}

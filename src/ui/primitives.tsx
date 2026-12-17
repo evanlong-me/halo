@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import { playSfx } from "../agent/sfx";
 import { formatHotkeySymbol } from "../llm/providers";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST, TRANSITION_SMOOTH } from "./theme";
 
 export function SectionTitle(props: { text: string; right?: string; icon?: ImageAsset }) {
   return (
@@ -57,6 +57,9 @@ export function StatusDot(props: { color: string; size?: number; pulse?: boolean
         height: s,
         borderRadius: s / 2,
         backgroundColor: props.color,
+        transitionProperty: "background-color, opacity",
+        transitionDuration: "180ms",
+        transitionTimingFunction: "ease-out",
         animationName: props.pulse ? "pulse" : "none",
         animationDuration: "1800ms",
         animationIterationCount: "infinite",
@@ -95,9 +98,9 @@ export function SvgIcon(props: { src: ImageAsset; size?: number; color?: string 
 export function HairlineProgress(props: { total: number; filled: number; color?: string }) {
   const isContinuous = () => props.total > 16;
   const fillColor = () => props.color ?? theme().textPrimary;
-  const pct = () => {
+  const ratio = () => {
     const safeTotal = Math.max(1, props.total);
-    return Math.max(0, Math.min(100, (props.filled / safeTotal) * 100));
+    return Math.max(0, Math.min(1, props.filled / safeTotal));
   };
   const indices = () => Array.from({ length: Math.max(1, Math.min(16, props.total)) }, (_, i) => i);
 
@@ -106,34 +109,64 @@ export function HairlineProgress(props: { total: number; filled: number; color?:
       <If when={isContinuous()}>
         <View
           style={{
-            flexDirection: "row",
             height: 2.5,
             borderRadius: 1.5,
             overflow: "hidden",
+            position: "relative",
             backgroundColor: theme().progressTrack,
           }}
         >
-          <If when={pct() > 0}>
-            <View style={{ flex: pct(), height: 2.5, backgroundColor: fillColor() }} />
-          </If>
-          <If when={pct() < 100}>
-            <View style={{ flex: 100 - pct(), height: 2.5 }} />
-          </If>
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: 0,
+              right: 0,
+              borderRadius: 1.5,
+              backgroundColor: fillColor(),
+              transformOrigin: "left center",
+              transform: [{ scaleX: ratio() }],
+              opacity: ratio() > 0 ? 1 : 0,
+              ...TRANSITION_SMOOTH,
+            }}
+          />
         </View>
       </If>
       <If when={!isContinuous()}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
           <Each of={indices()} key={(i) => String(i)}>
-            {(idx) => (
-              <View
-                style={{
-                  flex: 1,
-                  height: 2,
-                  borderRadius: 1,
-                  backgroundColor: idx() < props.filled ? fillColor() : theme().progressTrack,
-                }}
-              />
-            )}
+            {(idx) => {
+              const lit = () => idx() < props.filled;
+              return (
+                <View
+                  style={{
+                    flex: 1,
+                    height: 2.5,
+                    borderRadius: 1.5,
+                    overflow: "hidden",
+                    position: "relative",
+                    backgroundColor: theme().progressTrack,
+                  }}
+                >
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      borderRadius: 1.5,
+                      backgroundColor: fillColor(),
+                      transformOrigin: "left center",
+                      transform: [{ scaleX: lit() ? 1 : 0 }],
+                      opacity: lit() ? 1 : 0,
+                      ...TRANSITION_SMOOTH,
+                    }}
+                  />
+                </View>
+              );
+            }}
           </Each>
         </View>
       </If>
@@ -236,6 +269,7 @@ export function UIButton(props: {
   label: string;
   onPress: () => void;
   icon?: ImageAsset;
+  iconColor?: () => string;
   variant?: UIButtonVariant;
   size?: UIButtonSize;
   disabled?: () => boolean;
@@ -314,9 +348,14 @@ export function UIButton(props: {
         ...TRANSITION_FAST,
       }}
       hoverStyle={{ backgroundColor: hoverBg() }}
+      activeStyle={{ opacity: isDisabled() ? 0.45 : 0.8 }}
     >
       <If when={Boolean(props.icon)}>
-        <SvgIcon src={props.icon!} size={size() === "sm" ? 11 : 12} color={textColor()} />
+        <SvgIcon
+          src={props.icon!}
+          size={size() === "sm" ? 11 : 12}
+          color={props.iconColor ? props.iconColor() : textColor()}
+        />
       </If>
       <Text
         style={{
@@ -326,6 +365,9 @@ export function UIButton(props: {
           fontVariant: ["tabular-nums"],
           color: textColor(),
           numberOfLines: 1,
+          transitionProperty: "color",
+          transitionDuration: "140ms",
+          transitionTimingFunction: "ease-out",
         }}
       >
         {props.label}
@@ -358,6 +400,7 @@ export function IconButton(props: {
         ...TRANSITION_FAST,
       }}
       hoverStyle={{ backgroundColor: props.danger ? theme().roseBg : theme().bgRowHover }}
+      activeStyle={{ opacity: 0.76 }}
     >
       <SvgIcon
         src={props.icon}
@@ -394,6 +437,7 @@ export function ChoiceChip(props: {
       hoverStyle={{
         backgroundColor: props.selected() ? theme().bgPillActive : theme().bgRowHover,
       }}
+      activeStyle={{ opacity: 0.82 }}
     >
       <If when={Boolean(props.dotColor?.())}>
         <StatusDot color={props.dotColor?.() ?? theme().emerald} size={4} />
@@ -405,6 +449,9 @@ export function ChoiceChip(props: {
           fontWeight: props.selected() ? "600" : "400",
           color: props.selected() ? theme().textPrimary : theme().textSecondary,
           numberOfLines: 1,
+          transitionProperty: "color",
+          transitionDuration: "150ms",
+          transitionTimingFunction: "ease-out",
         }}
       >
         {props.label}
@@ -444,6 +491,7 @@ export function PillToggle(props: {
         ...TRANSITION_FAST,
       }}
       hoverStyle={{ backgroundColor: isDisabled() ? "transparent" : theme().bgRowHover }}
+      activeStyle={{ opacity: isDisabled() ? 0.5 : 0.82 }}
     >
       <StatusDot color={props.enabled() ? theme().emerald : theme().textFaint} size={4.5} />
       <Text
@@ -453,6 +501,9 @@ export function PillToggle(props: {
           fontWeight: props.enabled() ? "500" : "400",
           color: props.enabled() ? theme().textPrimary : theme().textMuted,
           numberOfLines: 1,
+          transitionProperty: "color",
+          transitionDuration: "150ms",
+          transitionTimingFunction: "ease-out",
         }}
       >
         {props.enabled() ? (props.onLabel ?? "已开启") : (props.offLabel ?? "已关闭")}

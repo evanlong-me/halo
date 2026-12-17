@@ -43,7 +43,7 @@ import {
   UIButton,
   VerticalDivider,
 } from "./primitives";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST, TRANSITION_SMOOTH } from "./theme";
 
 function stepKindLabel(kind: RecordedStep["kind"]): string {
   switch (kind) {
@@ -344,15 +344,14 @@ export function TrajectoryDetailView() {
   const donePlanCount = () =>
     liveTaskPlan().filter((s) => s.status === "done" || s.status === "skipped").length;
 
-  const inputFlex = () => {
-    const u = usage();
-    if (!u || u.inputTokens + u.outputTokens <= 0) return 1;
-    return Math.max(4, Math.round((u.inputTokens / (u.inputTokens + u.outputTokens)) * 100));
-  };
-  const outputFlex = () => {
+  const inputRatio = () => {
     const u = usage();
     if (!u || u.inputTokens + u.outputTokens <= 0) return 0;
-    return Math.max(4, 100 - inputFlex());
+    return Math.max(0.04, Math.min(1, u.inputTokens / (u.inputTokens + u.outputTokens)));
+  };
+  const hasOutputTokens = () => {
+    const u = usage();
+    return Boolean(u && u.outputTokens > 0);
   };
 
   const displayOutcome = () => {
@@ -464,18 +463,42 @@ export function TrajectoryDetailView() {
               <View style={{ gap: 3, paddingTop: 1 }}>
                 <View
                   style={{
-                    flexDirection: "row",
-                    height: 2,
-                    borderRadius: 1,
+                    height: 2.5,
+                    borderRadius: 1.5,
                     overflow: "hidden",
+                    position: "relative",
                     backgroundColor: theme().progressTrack,
-                    gap: 1,
                   }}
                 >
-                  <View style={{ flex: inputFlex(), backgroundColor: theme().textPrimary }} />
-                  <If when={outputFlex() > 0}>
-                    <View style={{ flex: outputFlex(), backgroundColor: theme().textMuted }} />
-                  </If>
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      borderRadius: 1.5,
+                      backgroundColor: theme().textMuted,
+                      opacity: hasOutputTokens() ? 0.55 : 0,
+                      transitionProperty: "opacity",
+                      transitionDuration: "200ms",
+                      transitionTimingFunction: "ease-out",
+                    }}
+                  />
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      borderRadius: 1.5,
+                      backgroundColor: theme().textPrimary,
+                      transformOrigin: "left center",
+                      transform: [{ scaleX: inputRatio() }],
+                      ...TRANSITION_SMOOTH,
+                    }}
+                  />
                 </View>
                 <Text
                   style={{

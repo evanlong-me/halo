@@ -54,12 +54,14 @@ export interface ThemePalette {
   overlayBadgeBg: string;
   overlayBadgeBorder: string;
 
-  // Restrained semantic dots & destructive/error states only
+  // Restrained semantic dots, footer icon accents & destructive/error states
   dotActive: string;
   dotGuide: string;
   emerald: string;
   amber: string;
   rose: string;
+  iconViolet: string;
+  iconBlue: string;
   roseBg: string;
   roseBgHover: string;
   roseSurface: string;
@@ -120,6 +122,8 @@ export const DARK_THEME: ThemePalette = {
   emerald: "#34D399",
   amber: "#FBBF24",
   rose: "#F87171",
+  iconViolet: "#A78BFA",
+  iconBlue: "#60A5FA",
   roseBg: "rgba(248, 113, 113, 0.12)",
   roseBgHover: "rgba(248, 113, 113, 0.22)",
   roseSurface: "rgba(248, 113, 113, 0.07)",
@@ -163,6 +167,8 @@ export const LIGHT_THEME: ThemePalette = {
   emerald: "#059669",
   amber: "#D97706",
   rose: "#DC2626",
+  iconViolet: "#7C3AED",
+  iconBlue: "#2563EB",
   roseBg: "rgba(220, 38, 38, 0.09)",
   roseBgHover: "rgba(220, 38, 38, 0.16)",
   roseSurface: "rgba(220, 38, 38, 0.06)",
@@ -181,9 +187,15 @@ export const TEXT_BASE = {
 } as const;
 
 export const TRANSITION_FAST = {
-  transitionProperty: "background-color, opacity",
-  transitionDuration: "110ms" as const,
+  transitionProperty: "background-color, border-color, opacity",
+  transitionDuration: "140ms" as const,
   transitionTimingFunction: "ease-out" as const,
+} as const;
+
+export const TRANSITION_SMOOTH = {
+  transitionProperty: "transform, opacity, background-color, border-color",
+  transitionDuration: "220ms" as const,
+  transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)" as const,
 } as const;
 
 export const TRANSITION_APPEARANCE = {

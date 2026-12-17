@@ -68,7 +68,7 @@ import {
   StatusDot,
   UIButton,
 } from "./primitives";
-import { TEXT_BASE, THEME, theme } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 export type AppSettingsTab = "controls" | "audio" | "system";
 
@@ -137,6 +137,9 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           borderBottomWidth: opts.borderedBottom ? 1 : 0,
           borderColor: theme().dividerSoft,
           opacity: opts.enabled() ? 1 : 0.6,
+          transitionProperty: "opacity",
+          transitionDuration: "180ms",
+          transitionTimingFunction: "ease-out",
         }}
       >
         <View
@@ -753,7 +756,9 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                                     backgroundColor: theme().bgPillSubtle,
                                     borderWidth: 0.5,
                                     borderColor: theme().dividerSoft,
+                                    ...TRANSITION_FAST,
                                   }}
+                                  hoverStyle={{ backgroundColor: theme().bgPillActive }}
                                 >
                                   <Text
                                     style={{
