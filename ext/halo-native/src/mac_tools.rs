@@ -26,7 +26,9 @@ unsafe extern "C" {
         exclude_pid: i32,
     ) -> *mut std::ffi::c_char;
     fn halo_frontmost_app_json() -> *mut std::ffi::c_char;
+    #[allow(dead_code)]
     fn halo_active_ime_json() -> *mut std::ffi::c_char;
+    #[allow(dead_code)]
     fn halo_hanzi_to_pinyin_utf8(utf8: *const std::ffi::c_char) -> *mut std::ffi::c_char;
     fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
 }
@@ -936,6 +938,7 @@ pub fn parse_modifier_flags(modifiers: Option<&[String]>) -> u64 {
 
 /// Maps printable US-ANSI ASCII characters to `(virtual_keycode, shift_required)` so Halo can
 /// emit genuine hardware keycodes through the active macOS keyboard layout / IME.
+#[allow(dead_code)]
 pub fn ascii_to_keycode_and_shift(ch: char) -> Option<(u16, bool)> {
     let pair = match ch {
         'a' => (0x00, false), 'A' => (0x00, true),
@@ -992,11 +995,13 @@ pub fn ascii_to_keycode_and_shift(ch: char) -> Option<(u16, bool)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum ImeSegment {
     Hanzi(String),
     Other(String),
 }
 
+#[allow(dead_code)]
 fn is_hanzi(ch: char) -> bool {
     let cp = ch as u32;
     (0x4E00..=0x9FFF).contains(&cp) || (0x3400..=0x4DBF).contains(&cp)
@@ -1004,6 +1009,7 @@ fn is_hanzi(ch: char) -> bool {
 
 /// Splits text into contiguous Hanzi clauses (capped at 10 chars for optimal Pinyin candidate-1
 /// accuracy) interleaved with non-Hanzi runs (ASCII, punctuation, digits, emojis).
+#[allow(dead_code)]
 pub fn split_ime_segments(text: &str) -> Vec<ImeSegment> {
     const MAX_HANZI_CHUNK: usize = 10;
     let mut out = Vec::new();
@@ -1043,6 +1049,7 @@ pub fn split_ime_segments(text: &str) -> Vec<ImeSegment> {
 }
 
 /// Applies a UTF-16 `CFRange` replacement matching macOS `AXSelectedTextRange` semantics.
+#[allow(dead_code)]
 pub fn apply_utf16_replacement(base: &str, loc: usize, len: usize, insert: &str) -> String {
     let units: Vec<u16> = base.encode_utf16().collect();
     let start = loc.min(units.len());
@@ -1057,6 +1064,7 @@ pub fn apply_utf16_replacement(base: &str, loc: usize, len: usize, insert: &str)
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 struct ActiveImeInfo {
     name: String,
     is_layout: bool,
@@ -1064,6 +1072,7 @@ struct ActiveImeInfo {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 fn get_active_ime() -> Option<ActiveImeInfo> {
     if cfg!(test) {
         return None;
@@ -1073,12 +1082,14 @@ fn get_active_ime() -> Option<ActiveImeInfo> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 pub fn hanzi_to_pinyin(text: &str) -> Option<String> {
     let cstr = std::ffi::CString::new(text).ok()?;
     let py = take_bridge_string(unsafe { halo_hanzi_to_pinyin_utf8(cstr.as_ptr()) })?;
     if py.is_empty() { None } else { Some(py) }
 }
 
+#[allow(dead_code)]
 pub fn format_ime_badge(raw_name: &str) -> Option<String> {
     let trimmed = raw_name.trim();
     if trimmed.is_empty() {
@@ -1177,242 +1188,83 @@ pub fn keyboard_type(
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = (use_active_ime, speed);
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
 
         let clean_text: String = text.chars().filter(|&c| c != '\r').collect();
-        let total = clean_text.chars().count();
+        let chars: Vec<char> = clean_text.chars().collect();
+        let total = chars.len();
         if total == 0 && !press_enter {
             return Ok(());
         }
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
-        let active_ime = if use_active_ime { get_active_ime() } else { None };
-        let ime_badge = active_ime.as_ref().and_then(|i| format_ime_badge(&i.name));
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
 
-        // Keep the user's real cursor shape clean when parked away from the virtual cursor's editor
+        // Keep the user's real cursor shape isolated when parked away from the virtual cursor
         ffi::refresh_real_cursor_shape_away_from(anchor_x, anchor_y);
+
+        // Stream pure Unicode directly into the focused input without hijacking the user's
+        // physical keyboard/IME state or clipboard, paired with crisp organic keycap SFX.
+        let burst_size = if total <= 60 {
+            1
+        } else if total <= 160 {
+            2
+        } else {
+            3
+        };
 
         let mut typed_so_far = String::with_capacity(clean_text.len());
         let mut last_sfx = Instant::now() - Duration::from_millis(100);
-        let mut char_idx = 0usize;
+        let mut sfx_cycle: usize = 0;
 
-        fn play_key_sfx_throttled(last_sfx: &mut Instant, ch: char) {
-            if !ch.is_whitespace() && last_sfx.elapsed() >= Duration::from_millis(48) {
-                let _ = crate::sfx_daemon::play("key");
-                *last_sfx = Instant::now();
-            }
-        }
-
-        fn emit_typing_feedback(
-            last_sfx: &mut Instant,
-            ime_badge: Option<&str>,
-            total: usize,
-            ch: char,
-            typed: &str,
-            idx: usize,
-            force_preview: bool,
-        ) {
-            if force_preview || idx == 0 || idx % 2 == 1 || idx + 1 >= total {
-                let preview = format_live_typing_preview(typed);
-                let _ = cursor_daemon::send_typing(Some(&preview), ime_badge);
-            }
-            play_key_sfx_throttled(last_sfx, ch);
-        }
-
-        let _ = speed;
-        let is_plain_layout = active_ime.as_ref().is_some_and(|i| i.is_layout);
-        let can_try_pinyin = use_active_ime
-            && total <= 80
-            && active_ime.as_ref().is_some_and(|i| i.is_pinyin);
-        let mut pinyin_english_submode = false;
+        const KEY_SOUNDS: [&str; 3] = ["key", "key2", "key3"];
 
         if total > 0 {
-            let _ = cursor_daemon::send_typing(Some("输入中"), ime_badge.as_deref());
+            let _ = cursor_daemon::send_typing(Some("输入中"), None);
         }
 
-        let segments = split_ime_segments(&clean_text);
-        for seg in segments {
+        let mut i = 0usize;
+        while i < total {
             if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
                 return Ok(());
             }
-            match seg {
-                ImeSegment::Hanzi(phrase) => {
-                    let mut committed_via_ime = false;
-                    if can_try_pinyin
-                        && !pinyin_english_submode
-                        && let Some(before) = ffi::read_focused_text_state()
-                        && before.marked_length == 0
-                        && let Some(pinyin) = hanzi_to_pinyin(&phrase)
-                    {
-                        let key_delay_ms: u64 = 7;
-                        let mut aborted = false;
-                        for (pi, pch) in pinyin.chars().enumerate() {
-                            if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                                // Cancel any open IME composition cleanly before exiting
-                                ffi::keyboard_key_tap(0x35, 0);
-                                aborted = true;
-                                break;
-                            }
-                            if let Some((kc, _)) = ascii_to_keycode_and_shift(pch) {
-                                ffi::keyboard_key_tap(kc, 0);
-                                play_key_sfx_throttled(&mut last_sfx, pch);
-                                if pi == 0 || pi % 2 == 1 {
-                                    let _ = cursor_daemon::send_typing(
-                                        Some(&format!("拼音 {}", &pinyin[..=pi])),
-                                        ime_badge.as_deref(),
-                                    );
-                                }
-                                if !sleep_cancellable(key_delay_ms, my_gen) {
-                                    ffi::keyboard_key_tap(0x35, 0);
-                                    aborted = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if aborted {
-                            return Ok(());
-                        }
-                        // Commit top Pinyin candidate via Space
-                        ffi::keyboard_key_tap(0x31, 0);
-                        let expected = apply_utf16_replacement(
-                            &before.value,
-                            before.selected_location,
-                            before.selected_length,
-                            &phrase,
-                        );
-                        let mut after_opt = None;
-                        for _ in 0..4 {
-                            if !sleep_cancellable(18, my_gen) {
-                                return Ok(());
-                            }
-                            if let Some(after) = ffi::read_focused_text_state() {
-                                if after.value == expected && after.marked_length == 0 {
-                                    committed_via_ime = true;
-                                    after_opt = Some(after);
-                                    break;
-                                }
-                                after_opt = Some(after);
-                                if after_opt
-                                    .as_ref()
-                                    .is_some_and(|a| a.value != before.value && a.marked_length == 0)
-                                {
-                                    break;
-                                }
-                            }
-                        }
-                        if !committed_via_ime {
-                            if let Some(after) = after_opt {
-                                if after.marked_length > 0 {
-                                    ffi::keyboard_key_tap(0x35, 0); // Escape cancels unfinished composition
-                                    let _ = sleep_cancellable(12, my_gen);
-                                }
-                                let latest = ffi::read_focused_text_state().unwrap_or(after);
-                                let before_base = apply_utf16_replacement(
-                                    &before.value,
-                                    before.selected_location,
-                                    before.selected_length,
-                                    "",
-                                );
-                                let base_chars = before_base.chars().count();
-                                let latest_chars = latest.value.chars().count();
-                                if latest_chars > base_chars {
-                                    let extra = latest_chars - base_chars;
-                                    // Detect Chinese IME toggled into internal English sub-mode (e.g. "nihao ")
-                                    let expected_en = apply_utf16_replacement(
-                                        &before.value,
-                                        before.selected_location,
-                                        before.selected_length,
-                                        &format!("{pinyin} "),
-                                    );
-                                    if latest.value == expected_en {
-                                        pinyin_english_submode = true;
-                                    }
-                                    if extra <= pinyin.len() + phrase.chars().count() + 4 {
-                                        for _ in 0..extra {
-                                            ffi::keyboard_key_tap(0x33, 0); // Backspace
-                                        }
-                                        let _ = sleep_cancellable(8, my_gen);
-                                    }
-                                }
-                            }
-                        } else {
-                            typed_so_far.push_str(&phrase);
-                            char_idx += phrase.chars().count();
-                            let last_ch = phrase.chars().last().unwrap_or(' ');
-                            emit_typing_feedback(
-                                &mut last_sfx,
-                                ime_badge.as_deref(),
-                                total,
-                                last_ch,
-                                &typed_so_far,
-                                char_idx.saturating_sub(1),
-                                true,
-                            );
-                        }
-                    }
 
-                    if !committed_via_ime {
-                        for ch in phrase.chars() {
-                            if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                                return Ok(());
-                            }
-                            ffi::keyboard_type_unicode_char(ch, 0);
-                            typed_so_far.push(ch);
-                            emit_typing_feedback(
-                                &mut last_sfx,
-                                ime_badge.as_deref(),
-                                total,
-                                ch,
-                                &typed_so_far,
-                                char_idx,
-                                false,
-                            );
-                            let delay = compute_typing_delay_ms(total, ch, char_idx);
-                            char_idx += 1;
-                            if !sleep_cancellable(delay, my_gen) {
-                                return Ok(());
-                            }
-                        }
-                    }
+            let end = (i + burst_size).min(total);
+            let mut last_ch = ' ';
+            for &ch in &chars[i..end] {
+                if ch == '\n' {
+                    ffi::keyboard_hotkey(0x24, 0);
+                } else if ch == '\t' {
+                    ffi::keyboard_hotkey(0x30, 0);
+                } else {
+                    ffi::keyboard_type_unicode_char(ch, 0);
                 }
-                ImeSegment::Other(run) => {
-                    for ch in run.chars() {
-                        if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                            return Ok(());
-                        }
-                        if is_plain_layout
-                            && use_active_ime
-                            && let Some((kc, needs_shift)) = ascii_to_keycode_and_shift(ch)
-                        {
-                            let flags = if needs_shift {
-                                ffi::kCGEventFlagMaskShift
-                            } else {
-                                0
-                            };
-                            ffi::keyboard_key_tap(kc, flags);
-                        } else {
-                            let hint_kc = ascii_to_keycode_and_shift(ch).map_or(0, |(kc, _)| kc);
-                            ffi::keyboard_type_unicode_char(ch, hint_kc);
-                        }
-                        typed_so_far.push(ch);
-                        emit_typing_feedback(
-                            &mut last_sfx,
-                            ime_badge.as_deref(),
-                            total,
-                            ch,
-                            &typed_so_far,
-                            char_idx,
-                            false,
-                        );
-                        let delay = compute_typing_delay_ms(total, ch, char_idx);
-                        char_idx += 1;
-                        if !sleep_cancellable(delay, my_gen) {
-                            return Ok(());
-                        }
-                    }
-                }
+                typed_so_far.push(ch);
+                last_ch = ch;
+            }
+
+            if i == 0 || (i / burst_size) % 2 == 1 || end >= total {
+                let preview = format_live_typing_preview(&typed_so_far);
+                let _ = cursor_daemon::send_typing(Some(&preview), None);
+            }
+
+            // Crisp rhythmic keystroke SFX synced with streaming generation
+            if !last_ch.is_whitespace() && last_sfx.elapsed() >= Duration::from_millis(44) {
+                let _ = crate::sfx_daemon::play(KEY_SOUNDS[sfx_cycle % KEY_SOUNDS.len()]);
+                sfx_cycle = sfx_cycle.wrapping_add(1);
+                last_sfx = Instant::now();
+            }
+
+            let delay = if total <= 60 {
+                compute_typing_delay_ms(total, last_ch, i).clamp(5, 13)
+            } else {
+                7
+            };
+            i = end;
+            if i < total && !sleep_cancellable(delay, my_gen) {
+                return Ok(());
             }
         }
 
@@ -1421,11 +1273,11 @@ pub fn keyboard_type(
         }
 
         if press_enter {
-            if !sleep_cancellable(16, my_gen) {
+            if !sleep_cancellable(14, my_gen) {
                 return Ok(());
             }
             let _ = cursor_daemon::send_hotkey(Some("↵"));
-            let _ = crate::sfx_daemon::play("key");
+            let _ = crate::sfx_daemon::play("key2");
             ffi::keyboard_hotkey(0x24, 0);
         }
         Ok(())

@@ -1778,10 +1778,29 @@ fn synthesize_sfx_library() -> HashMap<&'static str, Arc<SfxBuffer>> {
     );
     lib.insert(
         "key",
-        build_sfx_buffer(0.022, |l, r| {
-            // Ultra-subtle tactile muted laptop keystroke tap (soft, crisp, never harsh)
-            add_tone(l, r, 0.0, 0.014, 1080.0, 520.0, 0.052, 0.0008, 195.0, 0.08, 0.0);
-            add_tone(l, r, 0.0, 0.018, 280.0, 170.0, 0.042, 0.001, 140.0, 0.05, 0.0);
+        build_sfx_buffer(0.024, |l, r| {
+            // Crisp, warm tactile mechanical/MacBook keycap click (variant 1)
+            add_click_transient(l, r, 0.0, 0.055);
+            add_tone(l, r, 0.0, 0.014, 1180.0, 560.0, 0.072, 0.0006, 200.0, 0.10, -0.06);
+            add_tone(l, r, 0.0, 0.020, 290.0, 175.0, 0.062, 0.0008, 135.0, 0.06, -0.04);
+        }),
+    );
+    lib.insert(
+        "key2",
+        build_sfx_buffer(0.024, |l, r| {
+            // Crisp, warm tactile mechanical/MacBook keycap click (variant 2)
+            add_click_transient(l, r, 0.0, 0.050);
+            add_tone(l, r, 0.0, 0.014, 1290.0, 610.0, 0.068, 0.0006, 205.0, 0.09, 0.0);
+            add_tone(l, r, 0.0, 0.020, 315.0, 188.0, 0.058, 0.0008, 140.0, 0.05, 0.0);
+        }),
+    );
+    lib.insert(
+        "key3",
+        build_sfx_buffer(0.024, |l, r| {
+            // Crisp, warm tactile mechanical/MacBook keycap click (variant 3)
+            add_click_transient(l, r, 0.0, 0.052);
+            add_tone(l, r, 0.0, 0.014, 1110.0, 520.0, 0.070, 0.0006, 195.0, 0.10, 0.06);
+            add_tone(l, r, 0.0, 0.020, 272.0, 165.0, 0.060, 0.0008, 132.0, 0.06, 0.04);
         }),
     );
     lib.insert(

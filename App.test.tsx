@@ -79,7 +79,7 @@ import {
   formatHotkeySymbol,
   settings,
 } from "./src/llm/providers";
-import { parsePointTag } from "./src/llm/realtime";
+import { isGeminiInteractionsLiveModel, parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
@@ -156,6 +156,8 @@ test("opens Agent settings and App settings as separate views and switches provi
   await app.press("Gemini");
   expect(app.texts()).toContain("Google Gemini");
   expect(settings().providers.gemini?.realtimeModel).toBe("gemini-live-duplex-1");
+  expect(isGeminiInteractionsLiveModel("gemini-live-duplex-1")).toBe(true);
+  expect(isGeminiInteractionsLiveModel("gemini-2.5-flash-native-audio-preview")).toBe(false);
 
   await app.press("千问");
   expect(app.texts()).toContain("通义千问 (Qwen)");

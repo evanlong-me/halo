@@ -188,12 +188,20 @@ function parseArgsSafe(raw: unknown): Record<string, unknown> {
   return {};
 }
 
+export function isGeminiInteractionsLiveModel(model: string): boolean {
+  const low = model.trim().toLowerCase();
+  return low.includes("duplex") || low.includes("interactions");
+}
+
 function resolveRealtimeUrl(
   preset: ProviderPreset,
   creds: ProviderCredentials,
   model: string,
 ): string {
   if (preset.realtimeProtocol === "gemini-live") {
+    if (isGeminiInteractionsLiveModel(model)) {
+      return `wss://generativelanguage.googleapis.com/v1beta/interactions/live?key=${encodeURIComponent(creds.apiKey.trim())}`;
+    }
     const base =
       preset.realtimeWsUrl ||
       "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -349,13 +357,56 @@ export async function startLiveRealtimeSession(params: {
 
   const url = resolveRealtimeUrl(params.preset, params.creds, model);
   const headers = buildRealtimeHeaders(protocol, params.preset, params.creds);
+  const useGeminiInteractions =
+    protocol === "gemini-live" && isGeminiInteractionsLiveModel(model);
   const inputSampleRate = protocol === "openai-realtime" ? 24000 : 16000;
 
   const connectAndSetupWs = async (): Promise<WebSocketConnection> => {
     const ws = await connectWebSocketWithTimeout(url, headers);
     try {
       // Configure Full-Duplex native Audio + Function Calling per vendor protocol
-      if (protocol === "gemini-live") {
+      if (useGeminiInteractions) {
+        const cleanModel = model.replace(/^models\//i, "").trim();
+        await ws.write(
+          JSON.stringify({
+            event_type: "interaction.create",
+            model: cleanModel,
+            store: false,
+            system_instruction: params.systemPrompt,
+            response_modalities: ["audio"],
+            ...(params.tools.length > 0
+              ? {
+                  tools: formatGeminiFunctionDeclarations(params.tools).map((decl) => ({
+                    type: "function",
+                    name: decl.name,
+                    description: decl.description,
+                    ...(decl.parameters ? { parameters: decl.parameters } : {}),
+                  })),
+                }
+              : {}),
+          }),
+        );
+
+        const setupFrame = await ws.read();
+        if (setupFrame === null) {
+          throw new Error("实时语音连接被关闭，请检查语音模型名称、密钥与网络");
+        }
+        try {
+          const setupText =
+            typeof setupFrame === "string" ? setupFrame : new TextDecoder().decode(setupFrame);
+          const parsedSetup = JSON.parse(setupText) as {
+            event_type?: string;
+            error?: { message?: string };
+          };
+          if (parsedSetup?.error?.message) {
+            throw new Error(parsedSetup.error.message);
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && !(parseErr instanceof SyntaxError)) {
+            throw parseErr;
+          }
+        }
+      } else if (protocol === "gemini-live") {
         const modelPath = model.startsWith("models/") ? model : `models/${model}`;
         await ws.write(
           JSON.stringify({
@@ -576,7 +627,17 @@ export async function startLiveRealtimeSession(params: {
       state.lastFrameScreen = frameScreen;
       params.callbacks.onScreenFrame?.(frameScreen);
 
-      if (protocol === "gemini-live") {
+      if (useGeminiInteractions) {
+        await state.ws
+          .write(
+            JSON.stringify({
+              event_type: "input.video.append",
+              data: cap.base64,
+              mime_type: "image/jpeg",
+            }),
+          )
+          .catch(() => undefined);
+      } else if (protocol === "gemini-live") {
         await state.ws
           .write(
             JSON.stringify({
@@ -682,6 +743,11 @@ export async function startLiveRealtimeSession(params: {
   let modelSpeaking = false;
   let toolExecuting = false;
   let lastUiContextSentAt = 0;
+  let lastAudioSentAt = Date.now();
+  // Precomputed 100ms silent 16kHz mono PCM16 (3200 zero bytes) keeps Interactions full-duplex timeline alive while gated closed
+  const silent100msB64 = useGeminiInteractions
+    ? btoa(String.fromCharCode(...new Uint8Array(3200)))
+    : "";
 
   // 1. Live Mic PCM16 Pump (~35ms poll -> smooth local barge-in + ordered WS forward)
   state.micTimer = setInterval(() => {
@@ -708,6 +774,17 @@ export async function startLiveRealtimeSession(params: {
           void state.requestVisualFrame("speech");
         }
         if (polled.chunks.length === 0) {
+          if (useGeminiInteractions && Date.now() - lastAudioSentAt >= 180) {
+            lastAudioSentAt = Date.now();
+            await state.ws
+              .write(
+                JSON.stringify({
+                  event_type: "input.audio.append",
+                  data: silent100msB64,
+                }),
+              )
+              .catch(() => undefined);
+          }
           return;
         }
         // Only refresh visual context when our local DSP + Voiceprint gate confirmed genuine speech
@@ -716,7 +793,17 @@ export async function startLiveRealtimeSession(params: {
         }
         for (const b64 of polled.chunks) {
           if (state.stopped) break;
-          if (protocol === "gemini-live") {
+          lastAudioSentAt = Date.now();
+          if (useGeminiInteractions) {
+            await state.ws
+              .write(
+                JSON.stringify({
+                  event_type: "input.audio.append",
+                  data: b64,
+                }),
+              )
+              .catch(() => undefined);
+          } else if (protocol === "gemini-live") {
             await state.ws
               .write(
                 JSON.stringify({
@@ -772,46 +859,49 @@ export async function startLiveRealtimeSession(params: {
           lastUiContextSentAt = Date.now();
           uiChanged = true;
 
-          const ctxText = buildCompactUiContextText(tree, compactNodes);
+          // Gemini Interactions Duplex does not accept discrete text inputs; it perceives screen via input.video.append + tools
+          if (!useGeminiInteractions) {
+            const ctxText = buildCompactUiContextText(tree, compactNodes);
 
-          if (protocol === "gemini-live") {
-            await state.ws
-              .write(
-                JSON.stringify({
-                  clientContent: {
-                    turns: [{ role: "user", parts: [{ text: ctxText }] }],
-                    turnComplete: false,
-                  },
-                }),
-              )
-              .catch(() => undefined);
-          } else {
-            const prevUiId = state.lastOpenAiUiItemId;
-            const nextUiId = `halo_ui_${++state.openAiItemSeq}`;
-            if (prevUiId && protocol === "openai-realtime") {
+            if (protocol === "gemini-live") {
               await state.ws
                 .write(
                   JSON.stringify({
-                    type: "conversation.item.delete",
-                    item_id: prevUiId,
+                    clientContent: {
+                      turns: [{ role: "user", parts: [{ text: ctxText }] }],
+                      turnComplete: false,
+                    },
+                  }),
+                )
+                .catch(() => undefined);
+            } else {
+              const prevUiId = state.lastOpenAiUiItemId;
+              const nextUiId = `halo_ui_${++state.openAiItemSeq}`;
+              if (prevUiId && protocol === "openai-realtime") {
+                await state.ws
+                  .write(
+                    JSON.stringify({
+                      type: "conversation.item.delete",
+                      item_id: prevUiId,
+                    }),
+                  )
+                  .catch(() => undefined);
+              }
+              state.lastOpenAiUiItemId = nextUiId;
+              await state.ws
+                .write(
+                  JSON.stringify({
+                    type: "conversation.item.create",
+                    item: {
+                      ...(protocol === "openai-realtime" ? { id: nextUiId } : {}),
+                      type: "message",
+                      role: "user",
+                      content: [{ type: "input_text", text: ctxText }],
+                    },
                   }),
                 )
                 .catch(() => undefined);
             }
-            state.lastOpenAiUiItemId = nextUiId;
-            await state.ws
-              .write(
-                JSON.stringify({
-                  type: "conversation.item.create",
-                  item: {
-                    ...(protocol === "openai-realtime" ? { id: nextUiId } : {}),
-                    type: "message",
-                    role: "user",
-                    content: [{ type: "input_text", text: ctxText }],
-                  },
-                }),
-              )
-              .catch(() => undefined);
           }
         }
       }
@@ -844,6 +934,8 @@ export async function startLiveRealtimeSession(params: {
     let pointFiredThisTurn = false;
     let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
     let lastGeminiUsage: TokenUsage | null = null;
+    const interactionTranscriptSources = new Map<string, string>();
+    let interactionOutputRate = 24000;
 
     const maybeTriggerStreamingPoint = () => {
       if (pointFiredThisTurn) return;
@@ -876,7 +968,161 @@ export async function startLiveRealtimeSession(params: {
           continue;
         }
 
-        if (protocol === "gemini-live") {
+        if (useGeminiInteractions) {
+          const evType = String(msg.event_type ?? "");
+          if (evType === "error") {
+            const errObj = msg.error as Record<string, unknown> | undefined;
+            const errText = String(errObj?.message || "实时语音通道返回错误");
+            params.callbacks.onSystemNote?.("实时通道提示", errText, false);
+          } else if (evType === "output.audio.start") {
+            const mime = String(msg.mime_type ?? "");
+            const rateMatch = /rate=(\d+)/i.exec(mime);
+            if (rateMatch) {
+              const r = Number(rateMatch[1]);
+              if (Number.isFinite(r) && r >= 8000 && r <= 48000) {
+                interactionOutputRate = r;
+              }
+            }
+          } else if (evType === "output.audio.append") {
+            const data = typeof msg.data === "string" ? msg.data : "";
+            if (data) {
+              flushUserTranscript();
+              modelSpeaking = true;
+              state.setLiveStatus("说话中…");
+              enqueueStreamAudioPcm(data, interactionOutputRate);
+            }
+          } else if (evType === "output.audio.stop") {
+            modelSpeaking = false;
+            if (!toolExecuting) {
+              state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
+            }
+          } else if (evType === "output.transcript.start") {
+            const tid = String(msg.transcript_id ?? "");
+            const src = String(msg.source ?? "model");
+            if (tid) interactionTranscriptSources.set(tid, src);
+            if (src === "user") {
+              params.callbacks.onTurnStart?.();
+              state.setLiveStatus("聆听中…");
+              void state.requestVisualFrame("speech");
+            } else {
+              flushUserTranscript();
+              assistantBuf = "";
+              pointFiredThisTurn = false;
+            }
+          } else if (evType === "output.transcript.delta") {
+            const tid = String(msg.transcript_id ?? "");
+            const src = interactionTranscriptSources.get(tid) ?? "model";
+            const tType = String(msg.transcription_type ?? "final");
+            const delta = typeof msg.text === "string" ? msg.text : "";
+            if (delta && tType !== "interim") {
+              if (src === "user") {
+                userTranscriptBuf += delta;
+                realtimeLiveTranscript.set(userTranscriptBuf.trim());
+              } else {
+                flushUserTranscript();
+                assistantBuf += delta;
+                maybeTriggerStreamingPoint();
+                params.callbacks.onAssistantText?.(parsePointTag(assistantBuf).spokenText, false);
+              }
+            }
+          } else if (evType === "output.transcript.stop") {
+            const tid = String(msg.transcript_id ?? "");
+            const src = interactionTranscriptSources.get(tid) ?? "model";
+            interactionTranscriptSources.delete(tid);
+            if (src === "user") {
+              flushUserTranscript();
+              if (!modelSpeaking && !toolExecuting) {
+                state.setLiveStatus("思考中…");
+              }
+            } else {
+              if (assistantBuf.trim()) {
+                const parsed = parsePointTag(assistantBuf);
+                params.callbacks.onAssistantText?.(parsed.spokenText, true);
+                if (!pointFiredThisTurn && parsed.x !== null && parsed.y !== null) {
+                  params.callbacks.onPointTag?.(parsed, state.lastFrameScreen);
+                }
+              }
+              assistantBuf = "";
+              pointFiredThisTurn = false;
+            }
+          } else if (evType === "interaction.status_update") {
+            const u = msg.usage as Record<string, unknown> | undefined;
+            if (u && typeof u === "object") {
+              const inTok = Number(u.total_input_tokens ?? 0) || 0;
+              const outTok =
+                (Number(u.total_output_tokens ?? 0) || 0) +
+                (Number(u.total_thought_tokens ?? 0) || 0);
+              const totTok = Number(u.total_tokens ?? 0) || inTok + outTok;
+              const cacheTok = Number(u.total_cached_tokens ?? 0) || 0;
+              if (totTok > 0) {
+                const curUsage: TokenUsage = {
+                  inputTokens: inTok,
+                  outputTokens: outTok,
+                  totalTokens: totTok,
+                  cachedTokens: cacheTok,
+                };
+                if (lastGeminiUsage && curUsage.totalTokens >= lastGeminiUsage.totalTokens) {
+                  const deltaTot = curUsage.totalTokens - lastGeminiUsage.totalTokens;
+                  if (deltaTot > 0) {
+                    params.callbacks.onUsage?.({
+                      inputTokens: Math.max(0, curUsage.inputTokens - lastGeminiUsage.inputTokens),
+                      outputTokens: Math.max(
+                        0,
+                        curUsage.outputTokens - lastGeminiUsage.outputTokens,
+                      ),
+                      totalTokens: deltaTot,
+                      cachedTokens: Math.max(
+                        0,
+                        (curUsage.cachedTokens ?? 0) - (lastGeminiUsage.cachedTokens ?? 0),
+                      ),
+                    });
+                  }
+                } else {
+                  params.callbacks.onUsage?.(curUsage);
+                }
+                lastGeminiUsage = curUsage;
+              }
+            }
+          } else if (evType === "function_call") {
+            const callId = String(msg.call_id ?? msg.id ?? `int_${Date.now()}`);
+            const name = String(msg.name ?? "");
+            const args = parseArgsSafe(msg.arguments);
+            toolExecuting = true;
+            flushUserTranscript();
+            void (async () => {
+              try {
+                const res = await params.callbacks.onToolCall(name, args);
+                if (state.stopped || liveSession?.id !== sessionId) return;
+                const touchedUi = [
+                  "capture_screen",
+                  "delegate_desktop_task",
+                  "open_app",
+                  "open_url",
+                  "mouse_click",
+                  "mouse_drag",
+                  "mouse_scroll",
+                  "keyboard_type",
+                  "keyboard_hotkey",
+                ].includes(name);
+                if (touchedUi) {
+                  await state.requestVisualFrame("tool_after");
+                }
+                await state.ws
+                  .write(
+                    JSON.stringify({
+                      event_type: "function_result",
+                      call_id: callId,
+                      name,
+                      result: res.content,
+                    }),
+                  )
+                  .catch(() => undefined);
+              } finally {
+                toolExecuting = false;
+              }
+            })();
+          }
+        } else if (protocol === "gemini-live") {
           const gemUsage = extractGeminiTokenUsage(msg);
           if (gemUsage) {
             if (lastGeminiUsage && gemUsage.totalTokens >= lastGeminiUsage.totalTokens) {
