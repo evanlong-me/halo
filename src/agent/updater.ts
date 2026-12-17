@@ -60,7 +60,7 @@ export const updateState = signal<UpdateBannerState>({
   receivedBytes: 0,
   totalBytes: 0,
   canInstall: true,
-  message: "自动更新就绪",
+  message: "已是最新版本",
 });
 
 let pendingPackage: PackageUpdate | null = null;
@@ -81,7 +81,6 @@ export function getCurrentVersionSummary(): {
     const pkg = runningPackage();
     const activeVer = pkg?.version ?? shell.version ?? "0.1.0";
     const activeBuild = pkg?.build ?? shell.build ?? 1;
-    const modeTag = pkg ? "热更包" : "本地壳";
     return {
       shellVersion: shell.version ?? "0.1.0",
       shellBuild: shell.build ?? null,
@@ -89,7 +88,7 @@ export function getCurrentVersionSummary(): {
       packageBuild: pkg?.build ?? null,
       nshVersion: shell.nshVersion,
       packagesSupported: shell.packages,
-      displayVersion: `v${activeVer} (build ${activeBuild} · ${modeTag})`,
+      displayVersion: activeBuild > 1 ? `v${activeVer} (${activeBuild})` : `v${activeVer}`,
     };
   } catch {
     return {
@@ -99,7 +98,7 @@ export function getCurrentVersionSummary(): {
       packageBuild: null,
       nshVersion: "dev",
       packagesSupported: false,
-      displayVersion: "v0.1.0 (dev)",
+      displayVersion: "v0.1.0",
     };
   }
 }
@@ -136,12 +135,12 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
         track: "package",
         version: pkgUpdate.version,
         build: pkgUpdate.build,
-        notes: pkgUpdate.notes ?? "新功能与体验优化（热更新包，升级不丢任何 macOS 权限）",
+        notes: pkgUpdate.notes ?? "包含功能改进与体验优化。",
         progress: 0,
         receivedBytes: 0,
         totalBytes: pkgUpdate.size ?? 0,
         canInstall: true,
-        message: `发现热更新 v${pkgUpdate.version} (#${pkgUpdate.build}) · 保留全部系统权限`,
+        message: `发现新版本 v${pkgUpdate.version}`,
         lastCheckedAt: now,
       });
       return true;
@@ -152,10 +151,15 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
     try {
       appUpdate = await checkForUpdate({ locale: "zh-CN" });
     } catch (err) {
-      if (!quiet) {
+      const m = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      // Manifests publishing package-only updates leave `platforms: {}` — treat as up to date.
+      if (m.includes("platform") || m.includes("target") || m.includes("not found") || m.includes("no update")) {
+        appUpdate = null;
+      } else if (!quiet) {
         throw err;
+      } else {
+        return false;
       }
-      return false;
     }
 
     if (appUpdate) {
@@ -165,12 +169,12 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
         status: "available",
         track: "shell",
         version: appUpdate.version,
-        notes: appUpdate.notes ?? "包含原生模块与核心体验升级",
+        notes: appUpdate.notes ?? "包含核心功能与体验升级。",
         progress: 0,
         receivedBytes: 0,
         totalBytes: 0,
         canInstall: appUpdate.canInstall,
-        message: `发现客户端新版本 v${appUpdate.version}`,
+        message: `发现新版本 v${appUpdate.version}`,
         lastCheckedAt: now,
       });
       return true;
@@ -196,13 +200,12 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
       });
     }
     return false;
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+  } catch {
     if (!quiet) {
       updateState.set({
         ...updateState(),
         status: "error",
-        message: `检查更新失败：${errMsg.slice(0, 90)}`,
+        message: "暂时无法检查更新，请稍后重试",
         lastCheckedAt: now,
       });
     }
@@ -233,13 +236,13 @@ export async function downloadAndPrepareUpdate(restartImmediately = false): Prom
 
   try {
     if (st.track === "package" && pendingPackage) {
-      updateState.set({ ...st, status: "downloading", progress: 0, message: "正在下载热更新包…" });
+      updateState.set({ ...st, status: "downloading", progress: 0, message: "正在下载更新…" });
       await downloadPackage(onProgress);
       updateState.set({
         ...updateState(),
         status: "ready",
         progress: 1,
-        message: `热更新 v${pendingPackage.version} (#${pendingPackage.build}) 已就绪，重启即刻生效`,
+        message: `v${pendingPackage.version} 已准备就绪，重启后生效`,
       });
       if (restartImmediately) {
         await applyPreparedUpdateNow();
@@ -248,13 +251,13 @@ export async function downloadAndPrepareUpdate(restartImmediately = false): Prom
     }
 
     if (st.track === "shell" && pendingShellUpdate) {
-      updateState.set({ ...st, status: "downloading", progress: 0, message: "正在下载新版客户端…" });
+      updateState.set({ ...st, status: "downloading", progress: 0, message: "正在下载更新…" });
       await downloadUpdate(onProgress);
       updateState.set({
         ...updateState(),
         status: "ready",
         progress: 1,
-        message: `客户端 v${pendingShellUpdate.version} 已下载完毕`,
+        message: `v${pendingShellUpdate.version} 已准备就绪，重启后生效`,
       });
       if (restartImmediately) {
         await applyPreparedUpdateNow();
@@ -265,12 +268,11 @@ export async function downloadAndPrepareUpdate(restartImmediately = false): Prom
     }
 
     return false;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+  } catch {
     updateState.set({
       ...updateState(),
       status: "error",
-      message: `下载更新失败：${msg.slice(0, 90)}`,
+      message: "下载更新失败，请稍后重试",
     });
     return false;
   }
@@ -288,12 +290,11 @@ export async function applyPreparedUpdateNow(): Promise<void> {
       await installAndRestart();
       return;
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+  } catch {
     updateState.set({
       ...updateState(),
       status: "error",
-      message: `应用更新失败：${msg.slice(0, 90)}`,
+      message: "安装更新失败，请稍后重试",
     });
   }
 }

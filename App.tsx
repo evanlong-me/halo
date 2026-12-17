@@ -172,14 +172,14 @@ function HaloApp() {
         },
         { type: "separator" },
         {
-          label: "macOS 权限中心",
+          label: "系统权限",
           onSelect: () => {
             activeTab.set("permissions");
             showMainWindow();
           },
         },
         {
-          label: "检查更新…",
+          label: "检查更新",
           onSelect: () => {
             openAppSettings("system");
             showMainWindow();

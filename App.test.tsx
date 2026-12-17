@@ -65,9 +65,11 @@ import {
   extractGeminiTokenUsage,
   extractOpenAITokenUsage,
   formatAnthropicMessages,
+  formatFriendlyError,
   formatGeminiContents,
   formatGeminiFunctionDeclarations,
   formatOpenAIMessages,
+  sanitizeGeminiSchema,
   type ChatMessage,
 } from "./src/llm/client";
 import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
@@ -99,6 +101,7 @@ test("renders unified voice-first Halo HUD with minimalist dual shortcut hints",
   expect(app.texts()).not.toContain("智能防误打断");
   expect(app.texts()).not.toContain("播报免打断");
   expect(app.texts()).not.toContain("引导");
+  expect(app.texts()).not.toContain("系统权限");
   expect(app.texts()).not.toContain("macOS 权限中心");
 });
 
@@ -110,15 +113,20 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 1. Agent Settings (model / memory / capabilities)
   await app.press("Agent");
   expect(app.texts()).toContain("Agent 设置");
-  expect(app.texts()).toContain("模型与服务商");
+  expect(app.texts()).toContain("模型与服务");
+  expect(app.texts()).toContain("常用模型");
+  expect(app.texts()).toContain("语音模型");
+  expect(app.texts()).toContain("接口地址");
+  expect(app.texts()).toContain("屏幕识图");
   expect(app.texts()).toContain("gpt-realtime-2.1");
-  expect(app.texts()).toContain("实时语音协同控制");
+  expect(app.texts()).toContain("通话时协同操作");
   expect(app.texts()).not.toContain("语音快捷键");
-  expect(app.texts()).not.toContain("模拟鼠标执行速度");
-  expect(app.texts()).not.toContain("交互与操作音效");
+  expect(app.texts()).not.toContain("操作速度");
+  expect(app.texts()).not.toContain("操作音效");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("快捷指令");
-  expect(app.texts()).toContain("海外主流厂家");
+  expect(app.texts()).toContain("海外");
+  expect(app.texts()).toContain("国内与自定义");
   expect(app.texts()).toContain("OpenAI");
   expect(app.texts()).toContain("Claude");
   expect(app.texts()).toContain("Gemini");
@@ -146,61 +154,74 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("gpt-6.2-sol");
 
   await app.press("记忆");
-  expect(app.texts()).not.toContain("海外主流厂家");
+  expect(app.texts()).toContain("记忆与偏好");
+  expect(app.texts()).not.toContain("海外");
 
   await app.press("能力");
-  expect(app.texts()).toContain("Agent 网络搜索引擎");
+  expect(app.texts()).toContain("联网搜索");
+  expect(app.texts()).toContain("技能");
+  expect(app.texts()).toContain("扩展工具");
+  expect(app.texts()).not.toContain("SKILL.md");
 
   // 2. Quick-switch to separate App Settings (controls / audio / system)
   await app.press("软件设置");
   expect(app.texts()).toContain("软件设置");
-  expect(app.texts()).toContain("模拟鼠标与输入法");
+  expect(app.texts()).toContain("鼠标与输入");
+  expect(app.texts()).toContain("操作速度");
   expect(app.texts()).toContain("极速");
   expect(app.texts()).toContain("流畅");
   expect(app.texts()).toContain("演示");
-  expect(app.texts()).toContain("跟随当前系统输入法打字");
-  expect(app.texts()).toContain("真实鼠标状态隔离");
+  expect(app.texts()).toContain("跟随当前输入法打字");
+  expect(app.texts()).toContain("独立模拟光标");
+  expect(app.texts()).toContain("移动鼠标自动暂停");
   expect(app.texts()).toContain("语音快捷键");
-  expect(app.texts()).toContain("实时对话开关");
+  expect(app.texts()).toContain("实时对话");
   expect(app.texts()).toContain("Option + Space");
   expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右侧 Option");
-  expect(app.texts()).toContain("录制自定义按键");
-  expect(app.texts()).not.toContain("模型与服务商");
-  expect(app.texts()).not.toContain("海外主流厂家");
+  expect(app.texts()).toContain("录制按键");
+  expect(app.texts()).not.toContain("模型与服务");
+  expect(app.texts()).not.toContain("海外");
   expect(app.texts()).not.toContain("无感画面流 (1 FPS)");
   expect(app.texts()).not.toContain("严格零像素 UI 树");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("快捷指令");
 
-  await app.press("语音与音效");
-  expect(app.texts()).toContain("交互与操作音效");
-  expect(app.texts()).toContain("本地语音模型（中英混合）");
-  expect(app.texts()).toContain("Qwen3-ASR 0.6B");
-  expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
+  await app.press("语音");
+  expect(app.texts()).toContain("声音");
+  expect(app.texts()).toContain("操作音效");
+  expect(app.texts()).toContain("声纹锁定");
+  expect(app.texts()).toContain("自动朗读结果");
+  expect(app.texts()).toContain("离线语音包");
+  expect(app.texts()).toContain("语音听写");
+  expect(app.texts()).toContain("语音朗读");
+  expect(app.texts()).not.toContain("Qwen3-ASR 0.6B");
+  expect(app.texts()).not.toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
 
-  await app.press("更新与系统");
-  expect(app.texts()).toContain("macOS 权限中心");
-  expect(app.texts()).toContain("快捷键速查");
+  await app.press("系统");
+  expect(app.texts()).toContain("版本更新");
+  expect(app.texts()).toContain("系统权限");
+  expect(app.texts()).toContain("管理权限");
+  expect(app.texts()).toContain("快捷键");
 });
 
-test("opens macOS permissions center exclusively and shows core permissions", async () => {
+test("opens permissions view exclusively and shows core permissions", async () => {
   const app = await open("./App.tsx");
   const permLabel = app.texts().find((t) => /^权限 \d+\/\d+$/.test(t));
   expect(permLabel).toBeDefined();
   await app.press(permLabel!);
-  await app.waitFor("辅助功能 (Accessibility)", { timeout: 5000 });
-  expect(app.texts()).toContain("macOS 权限中心");
+  await app.waitFor("辅助功能", { timeout: 5000 });
+  expect(app.texts()).toContain("系统权限");
   expect(app.texts()).not.toContain("快捷指令");
-  expect(app.texts()).toContain("一键依次授权");
-  expect(app.texts()).toContain("在 Finder 中显示");
+  expect(app.texts()).toContain("一键授权");
+  expect(app.texts()).toContain("在访达中显示");
   expect(app.texts()).toContain("复制路径");
-  expect(app.texts()).toContain("辅助功能 (Accessibility)");
-  expect(app.texts()).toContain("屏幕录制 (Screen Recording)");
-  expect(app.texts()).toContain("麦克风 (Microphone)");
-  expect(app.texts()).toContain("自动化 (Automation / AppleEvents)");
-  expect(app.texts()).not.toContain("完全磁盘访问 (Full Disk Access)");
-  expect(app.texts()).not.toContain("输入监控 (Input Monitoring)");
+  expect(app.texts()).toContain("辅助功能");
+  expect(app.texts()).toContain("屏幕录制");
+  expect(app.texts()).toContain("麦克风");
+  expect(app.texts()).toContain("自动化");
+  expect(app.texts()).not.toContain("完全磁盘访问");
+  expect(app.texts()).not.toContain("输入监控");
   expect(app.texts()).not.toContain("扩展权限");
 });
 
@@ -989,7 +1010,7 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
   });
   await app.waitFor("打开 Safari 搜索 Halo", { timeout: 3000 });
   expect(app.texts()).toContain("1.6k tok");
-  expect(app.texts()).toContain("累计 1.6k tok");
+  expect(app.texts()).toContain("1 条 · 累计 1.6k tok");
   expect(app.texts()).toContain("2 步");
   expect(app.texts()).toContain("2.4s");
 
@@ -998,10 +1019,70 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
   expect(app.texts()).toContain("Token 消耗");
   expect(app.texts()).toContain("1.6k tok");
   expect(app.texts()).toContain("操作步数");
-  expect(app.texts()).toContain("执行耗时");
-  expect(app.texts()).toContain("1 次请求");
+  expect(app.texts()).toContain("耗时");
+  expect(app.texts()).toContain("1 次调用");
   expect(app.texts()).toContain("操作轨迹");
   expect(app.texts()).toContain("点击地址栏");
   expect(app.texts()).toContain("输入 Halo");
-  expect(app.texts()).toContain("Safari");
+  expect(app.texts()).toContain("点击 · Safari");
+  expect(app.texts()).toContain("输入 · Safari");
+  expect(app.texts().some((t) => t.includes("480") && t.includes("64"))).toBe(false);
+});
+
+test("sanitizes MCP JSON Schemas for Gemini and formats raw API errors into friendly Chinese", () => {
+  const sanitized = sanitizeGeminiSchema({
+    $schema: "http://json-schema.org/draft-07/schema#",
+    title: "ReadFileArgs",
+    type: "object",
+    additionalProperties: false,
+    $defs: {
+      Range: {
+        type: "integer",
+        exclusiveMinimum: 0,
+        exclusiveMaximum: 1000,
+        default: 10,
+      },
+    },
+    properties: {
+      limit: { $ref: "#/$defs/Range", description: "Max lines" },
+      url: { type: "string", format: "uri" },
+      since: { type: "string", format: "date-time" },
+      tag: { type: ["string", "null"] },
+      mode: { const: "fast" },
+      items: { type: "array", uniqueItems: true },
+    },
+    required: ["limit", "nonexistent"],
+  });
+
+  expect("$schema" in sanitized).toBe(false);
+  expect("additionalProperties" in sanitized).toBe(false);
+  expect("title" in sanitized).toBe(false);
+  expect("$defs" in sanitized).toBe(false);
+  expect(sanitized.required).toEqual(["limit"]);
+
+  const props = sanitized.properties as Record<string, Record<string, unknown>>;
+  expect(props.limit.minimum).toBe(0);
+  expect(props.limit.maximum).toBe(1000);
+  expect("exclusiveMinimum" in props.limit).toBe(false);
+  expect("default" in props.limit).toBe(false);
+  expect("format" in props.url).toBe(false);
+  expect(props.since.format).toBe("date-time");
+  expect(props.tag).toEqual({ type: "string", nullable: true });
+  expect(props.mode).toEqual({ type: "string", enum: ["fast"] });
+  expect(props.items.items).toEqual({ type: "string" });
+  expect("uniqueItems" in props.items).toBe(false);
+
+  const decls = formatGeminiFunctionDeclarations([
+    { name: "empty_tool", description: "No args", parameters: { type: "object", properties: {} } },
+  ]);
+  expect("parameters" in decls[0]).toBe(false);
+
+  expect(formatFriendlyError(new Error("HTTP 401: invalid api key"))).toContain("API 密钥");
+  expect(formatFriendlyError(new Error("HTTP 403 Forbidden"))).toContain("无权访问");
+  expect(formatFriendlyError(new Error("HTTP 404 model_not_found"))).toContain("未找到所选模型");
+  expect(formatFriendlyError(new Error("HTTP 429 RESOURCE_EXHAUSTED"))).toContain("频繁或额度不足");
+  expect(formatFriendlyError(new Error("HTTP 503 overloaded"))).toContain("繁忙");
+  expect(formatFriendlyError(new Error("Request timed out"))).toContain("超时");
+  expect(formatFriendlyError(new Error("TypeError: Failed to fetch"))).toContain("网络连接失败");
+  expect(formatFriendlyError(new Error("Missing Accessibility permission"))).toContain("辅助功能");
 });

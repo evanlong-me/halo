@@ -441,7 +441,10 @@ char *halo_active_ime_json(void) {
                 }
                 dispatch_semaphore_signal(sem);
             });
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)));
+            long waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)));
+            if (waitRes != 0) {
+                return NULL;
+            }
         }
         return copyJsonCString(info);
     }

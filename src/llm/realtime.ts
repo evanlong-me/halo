@@ -318,7 +318,7 @@ export async function startLiveRealtimeSession(params: {
 }): Promise<void> {
   const protocol = params.preset.realtimeProtocol;
   if (!protocol) {
-    throw new Error(`${params.preset.shortName} 暂不支持原生实时语音协议（请切换 OpenAI / Gemini / 千问）`);
+    throw new Error(`${params.preset.shortName} 暂不支持实时语音，请切换 OpenAI、Gemini 或千问`);
   }
 
   const model = (
@@ -327,10 +327,10 @@ export async function startLiveRealtimeSession(params: {
     params.creds.model
   ).trim();
   if (!model) {
-    throw new Error("请先在设置中填写实时模型 ID");
+    throw new Error("请先在 Agent 设置中填写语音模型");
   }
   if (!params.creds.apiKey.trim() && params.preset.id !== "custom") {
-    throw new Error(`请先在设置中配置 ${params.preset.shortName} 的 API Key`);
+    throw new Error(`请先在 Agent 设置中填写 ${params.preset.shortName} 的 API 密钥`);
   }
 
   if (liveSession || realtimeLiveConnecting()) {
@@ -392,7 +392,18 @@ export async function startLiveRealtimeSession(params: {
 
         const setupFrame = await ws.read();
         if (setupFrame === null) {
-          throw new Error("Gemini Live 握手被服务端关闭，请检查模型名称与 API Key");
+          throw new Error("实时语音连接被关闭，请检查语音模型名称、密钥与网络");
+        }
+        try {
+          const setupText = typeof setupFrame === "string" ? setupFrame : new TextDecoder().decode(setupFrame);
+          const parsedSetup = JSON.parse(setupText) as { error?: { message?: string } };
+          if (parsedSetup?.error?.message) {
+            throw new Error(parsedSetup.error.message);
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && !(parseErr instanceof SyntaxError)) {
+            throw parseErr;
+          }
         }
       } else if (protocol === "qwen-realtime") {
         await ws.write(

@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import {
   callModel,
+  formatFriendlyError,
   warmUpProviderTls,
   type ChatMessage,
   type ImageAttachment,
@@ -2098,14 +2099,14 @@ async function runLoop(
       agentStatusText.set("已停止");
       return;
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatFriendlyError(err);
     lastFailedTaskPrompt = liveOriginalGoal || activeAgent()?.prompt || "";
     agentStatus.set("error");
-    agentStatusText.set("执行出错");
+    agentStatusText.set("未能完成");
     playSfx("error");
     appendTimeline({
       kind: "system",
-      title: "请求或执行失败",
+      title: "执行未能完成",
       detail: msg,
       ok: false,
     });
@@ -2344,11 +2345,11 @@ export async function startRealtimeLiveCall(): Promise<void> {
     });
     playSfx("call_start");
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatFriendlyError(err);
     playSfx("error");
     appendTimeline({
       kind: "system",
-      title: "启动实时语音通话失败",
+      title: "无法启动实时对话",
       detail: msg,
       ok: false,
     });

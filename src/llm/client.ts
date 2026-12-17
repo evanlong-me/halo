@@ -67,30 +67,307 @@ export function warmUpProviderTls(
   }
 }
 
+const GEMINI_ALLOWED_TYPES = new Set([
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "array",
+  "object",
+]);
+
+function resolveLocalRef(
+  ref: string,
+  defs: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!defs || typeof ref !== "string") return undefined;
+  const match = ref.match(/^#\/(?:\$defs|definitions)\/(.+)$/);
+  if (!match) return undefined;
+  const key = decodeURIComponent(match[1]);
+  const target = defs[key];
+  return target && typeof target === "object" && !Array.isArray(target)
+    ? (target as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Recursively converts arbitrary JSON Schema (e.g. from third-party MCP servers) into the strict
+ * OpenAPI 3.0 `Schema` subset accepted by Gemini REST (`generateContent`) and Gemini Live
+ * (`BidiGenerateContent`). Strips unsupported keywords such as `$schema`, `additionalProperties`,
+ * `exclusiveMinimum`, `default`, `title`, `$defs`, `const`, and unknown string `format`s.
+ */
+export function sanitizeGeminiSchema(
+  raw: unknown,
+  defs?: Record<string, unknown>,
+  depth = 0,
+): Record<string, unknown> {
+  if (depth > 10 || !raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { type: "string" };
+  }
+  const src = raw as Record<string, unknown>;
+  const localDefs =
+    (src.$defs as Record<string, unknown> | undefined) ??
+    (src.definitions as Record<string, unknown> | undefined) ??
+    defs;
+
+  if (typeof src.$ref === "string") {
+    const resolved = resolveLocalRef(src.$ref, localDefs);
+    if (resolved) {
+      const merged: Record<string, unknown> = { ...resolved };
+      if (typeof src.description === "string" && !merged.description) {
+        merged.description = src.description;
+      }
+      return sanitizeGeminiSchema(merged, localDefs, depth + 1);
+    }
+  }
+
+  let nullable = src.nullable === true;
+  let working: Record<string, unknown> = src;
+
+  // Collapse anyOf / oneOf into the first non-null branch
+  const union = Array.isArray(src.anyOf)
+    ? src.anyOf
+    : Array.isArray(src.oneOf)
+      ? src.oneOf
+      : null;
+  if (union && union.length > 0 && !src.type) {
+    let picked: Record<string, unknown> | null = null;
+    for (const branch of union) {
+      if (!branch || typeof branch !== "object" || Array.isArray(branch)) continue;
+      const b = branch as Record<string, unknown>;
+      if (b.type === "null") {
+        nullable = true;
+      } else if (!picked) {
+        picked = b;
+      }
+    }
+    if (picked) {
+      working = {
+        ...picked,
+        ...(typeof src.description === "string" && !picked.description
+          ? { description: src.description }
+          : {}),
+      };
+    }
+  }
+
+  // Merge simple allOf objects
+  if (Array.isArray(working.allOf) && working.allOf.length > 0 && !working.type) {
+    const mergedProps: Record<string, unknown> = {};
+    const mergedReq: string[] = [];
+    let firstDesc = typeof working.description === "string" ? working.description : undefined;
+    for (const item of working.allOf) {
+      const s = sanitizeGeminiSchema(item, localDefs, depth + 1);
+      if (!firstDesc && typeof s.description === "string") firstDesc = s.description;
+      if (s.properties && typeof s.properties === "object") {
+        Object.assign(mergedProps, s.properties);
+      }
+      if (Array.isArray(s.required)) {
+        for (const r of s.required) {
+          if (typeof r === "string" && !mergedReq.includes(r)) mergedReq.push(r);
+        }
+      }
+    }
+    if (Object.keys(mergedProps).length > 0) {
+      return {
+        type: "object",
+        ...(firstDesc ? { description: firstDesc.slice(0, 512) } : {}),
+        ...(nullable ? { nullable: true } : {}),
+        properties: mergedProps,
+        ...(mergedReq.length > 0 ? { required: mergedReq } : {}),
+      };
+    }
+  }
+
+  let schemaType: string | undefined;
+  if (typeof working.type === "string") {
+    const lower = working.type.toLowerCase();
+    if (GEMINI_ALLOWED_TYPES.has(lower)) schemaType = lower;
+  } else if (Array.isArray(working.type)) {
+    for (const t of working.type) {
+      if (t === "null") {
+        nullable = true;
+      } else if (typeof t === "string" && !schemaType && GEMINI_ALLOWED_TYPES.has(t.toLowerCase())) {
+        schemaType = t.toLowerCase();
+      }
+    }
+  }
+
+  if (!schemaType) {
+    if (working.properties && typeof working.properties === "object") schemaType = "object";
+    else if (working.items !== undefined) schemaType = "array";
+    else schemaType = "string";
+  }
+
+  const out: Record<string, unknown> = { type: schemaType };
+
+  if (typeof working.description === "string" && working.description.trim()) {
+    out.description = working.description.trim().slice(0, 512);
+  }
+  if (nullable) {
+    out.nullable = true;
+  }
+
+  if (working.const !== undefined) {
+    out.type = "string";
+    out.enum = [String(working.const)];
+  } else if (Array.isArray(working.enum) && working.enum.length > 0) {
+    // Gemini only allows string enums cleanly
+    out.type = "string";
+    out.enum = working.enum.filter((v) => v !== null && v !== undefined).map(String);
+    if ((out.enum as string[]).length === 0) delete out.enum;
+  }
+
+  if (out.type === "string") {
+    if (typeof working.format === "string" && (working.format === "date-time" || working.format === "enum")) {
+      out.format = working.format;
+    }
+    if (typeof working.minLength === "number" && Number.isFinite(working.minLength)) {
+      out.minLength = Math.max(0, Math.round(working.minLength));
+    }
+    if (typeof working.maxLength === "number" && Number.isFinite(working.maxLength)) {
+      out.maxLength = Math.max(0, Math.round(working.maxLength));
+    }
+    if (typeof working.pattern === "string" && working.pattern) {
+      out.pattern = working.pattern;
+    }
+  } else if (out.type === "number" || out.type === "integer") {
+    const minVal =
+      typeof working.minimum === "number"
+        ? working.minimum
+        : typeof working.exclusiveMinimum === "number"
+          ? working.exclusiveMinimum
+          : undefined;
+    const maxVal =
+      typeof working.maximum === "number"
+        ? working.maximum
+        : typeof working.exclusiveMaximum === "number"
+          ? working.exclusiveMaximum
+          : undefined;
+    if (minVal !== undefined && Number.isFinite(minVal)) out.minimum = minVal;
+    if (maxVal !== undefined && Number.isFinite(maxVal)) out.maximum = maxVal;
+  } else if (out.type === "array") {
+    const itemRaw = Array.isArray(working.items) ? working.items[0] : working.items;
+    out.items = sanitizeGeminiSchema(itemRaw, localDefs, depth + 1);
+    if (typeof working.minItems === "number" && Number.isFinite(working.minItems)) {
+      out.minItems = Math.max(0, Math.round(working.minItems));
+    }
+    if (typeof working.maxItems === "number" && Number.isFinite(working.maxItems)) {
+      out.maxItems = Math.max(0, Math.round(working.maxItems));
+    }
+  } else if (out.type === "object") {
+    const rawProps =
+      working.properties && typeof working.properties === "object" && !Array.isArray(working.properties)
+        ? (working.properties as Record<string, unknown>)
+        : {};
+    const cleanProps: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawProps)) {
+      cleanProps[k] = sanitizeGeminiSchema(v, localDefs, depth + 1);
+    }
+    if (Object.keys(cleanProps).length > 0) {
+      out.properties = cleanProps;
+      if (Array.isArray(working.required)) {
+        const cleanReq = working.required.filter(
+          (r): r is string => typeof r === "string" && r in cleanProps,
+        );
+        if (cleanReq.length > 0) out.required = cleanReq;
+      }
+    }
+  }
+
+  return out;
+}
+
 /**
  * Converts ToolSpec[] into Gemini-compatible `functionDeclarations`.
  * Google Gemini REST (`generateContent`) and Live (`BidiGenerateContent`) APIs strictly reject
- * `parameters: { type: "object", properties: {} }` with HTTP 400, so parameterless tools MUST
- * omit the `parameters` key altogether.
+ * `parameters: { type: "object", properties: {} }` with HTTP 400 and unsupported JSON Schema
+ * keywords such as `exclusiveMinimum` / `additionalProperties` / `$schema`.
  */
 export function formatGeminiFunctionDeclarations(
   tools: ToolSpec[],
 ): Array<Record<string, unknown>> {
   return tools.map((t) => {
-    const props = t.parameters?.properties ?? {};
+    const sanitized = sanitizeGeminiSchema(t.parameters);
+    const props = (sanitized.properties as Record<string, unknown> | undefined) ?? {};
     const hasProps = Object.keys(props).length > 0;
+    const desc = (t.description || t.name).trim().slice(0, 512);
     if (!hasProps) {
       return {
         name: t.name,
-        description: t.description,
+        description: desc,
       };
     }
     return {
       name: t.name,
-      description: t.description,
-      parameters: t.parameters,
+      description: desc,
+      parameters: sanitized,
     };
   });
+}
+
+/** Translates raw model/network/API errors into concise, user-friendly Chinese messages. */
+export function formatFriendlyError(err: unknown): string {
+  const raw = (err instanceof Error ? err.message : String(err ?? "")).trim();
+  const lower = raw.toLowerCase();
+  if (!raw) return "请求未能完成，请稍后重试。";
+  if (lower.includes("accessibility permission")) {
+    return "请先在系统权限中开启「辅助功能」。";
+  }
+  if (
+    lower.includes("api key not valid") ||
+    lower.includes("invalid api key") ||
+    lower.includes("incorrect api key") ||
+    lower.includes("authentication_error") ||
+    lower.includes("http 401") ||
+    lower.includes("unauthorized")
+  ) {
+    return "API 密钥无效或已过期，请在 Agent 设置中检查。";
+  }
+  if (
+    lower.includes("http 403") ||
+    lower.includes("permission_denied") ||
+    lower.includes("forbidden")
+  ) {
+    return "当前账号无权访问该模型或接口，请检查密钥与模型设置。";
+  }
+  if (
+    lower.includes("http 404") ||
+    lower.includes("model_not_found") ||
+    (lower.includes("not found") && lower.includes("model"))
+  ) {
+    return "未找到所选模型，请在 Agent 设置中更换模型名称。";
+  }
+  if (
+    lower.includes("http 429") ||
+    lower.includes("rate limit") ||
+    lower.includes("quota") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("too many requests")
+  ) {
+    return "请求过于频繁或额度不足，请稍后再试。";
+  }
+  if (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    lower.includes("超时")
+  ) {
+    return "模型响应超时，请检查网络或稍后重试。";
+  }
+  if (
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("econnrefused") ||
+    lower.includes("enotfound") ||
+    lower.includes("connection refused") ||
+    lower.includes("dns")
+  ) {
+    return "网络连接失败，请检查网络或代理设置。";
+  }
+  if (lower.includes("http 500") || lower.includes("http 502") || lower.includes("http 503") || lower.includes("overloaded")) {
+    return "模型服务暂时繁忙，请稍后重试。";
+  }
+  return raw.length > 120 ? `${raw.slice(0, 120)}…` : raw;
 }
 
 export type ChatMessage =
@@ -333,7 +610,20 @@ async function fetchJsonWithRetry(params: {
         body: params.body,
         signal: reqCtrl.signal,
       });
-      const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      const rawText = await resp.text().catch(() => "");
+      let data: Record<string, unknown> = {};
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            data = parsed as Record<string, unknown>;
+          }
+        } catch {
+          if (!resp.ok) {
+            data = { message: rawText.trim().slice(0, 200) };
+          }
+        }
+      }
 
       if (resp.ok) {
         return { ok: true, status: resp.status, data };
@@ -963,7 +1253,7 @@ export async function testConnection(
     return {
       ok: false,
       latencyMs: Date.now() - start,
-      message: err instanceof Error ? err.message : String(err),
+      message: formatFriendlyError(err),
     };
   }
 }

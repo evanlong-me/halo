@@ -1,11 +1,6 @@
 import { signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import downloadIcon from "../../assets/icons/download.svg";
-import folderIcon from "../../assets/icons/folder.svg";
-import layersIcon from "../../assets/icons/layers.svg";
-import linkIcon from "../../assets/icons/link.svg";
+import { Input } from "nsh/base";
 import refreshIcon from "../../assets/icons/refresh.svg";
-import sparkIcon from "../../assets/icons/spark.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import {
   MCP_SERVER_PRESETS,
@@ -63,15 +58,17 @@ import {
   type WebSearchPresetId,
 } from "../llm/providers";
 import {
+  ChoiceChip,
   HairlineProgress,
+  IconButton,
   inputBoxStyle,
   PillToggle,
-  settingsCardStyle as cardStyle,
-  SettingsGroupHeader as SectionHeader,
+  settingsCardStyle,
+  SettingsGroupHeader,
   StatusDot,
-  SvgIcon,
+  UIButton,
 } from "./primitives";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, THEME, theme } from "./theme";
 
 export function UpdateSettingsSection() {
   const ver = () => getCurrentVersionSummary();
@@ -79,18 +76,18 @@ export function UpdateSettingsSection() {
 
   return (
     <View>
-      <SectionHeader
-        title="自动更新推送"
+      <SettingsGroupHeader
+        title="版本更新"
         right={ver().displayVersion}
         dotColor={
           st().status === "ready" || st().status === "available"
             ? theme().emerald
             : st().status === "error"
               ? theme().rose
-              : theme().textMuted
+              : undefined
         }
       />
-      <View style={cardStyle()}>
+      <View style={settingsCardStyle()}>
         <View
           style={{
             paddingHorizontal: 14,
@@ -109,84 +106,53 @@ export function UpdateSettingsSection() {
             }}
           >
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
                 {st().message}
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                热更新包（.nshpkg）不改动 Halo.app 本体，升级后 100% 保留全部 macOS 系统权限
+                更新后会自动保留全部系统权限
               </Text>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <If when={st().status === "available"}>
-                <Button
+                <UIButton
+                  label="立即更新"
+                  variant="primary"
+                  size="md"
                   onPress={() => {
                     playSfx("confirm");
                     void downloadAndPrepareUpdate(true);
                   }}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: THEME.radiusControl,
-                    borderCurve: "continuous",
-                    backgroundColor: theme().ctaBg,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: theme().ctaText }}>
-                    下载并更新
-                  </Text>
-                </Button>
+                />
               </If>
               <If when={st().status === "ready"}>
-                <Button
+                <UIButton
+                  label="重启生效"
+                  variant="primary"
+                  size="md"
                   onPress={() => {
                     playSfx("confirm");
                     void applyPreparedUpdateNow();
                   }}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: THEME.radiusControl,
-                    borderCurve: "continuous",
-                    backgroundColor: theme().ctaBg,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: theme().ctaText }}>
-                    重启生效
-                  </Text>
-                </Button>
+                />
               </If>
-              <Button
-                disabled={st().status === "checking" || st().status === "downloading"}
+              <UIButton
+                label={st().status === "checking" ? "检查中…" : "检查更新"}
+                variant="secondary"
+                size="md"
+                disabled={() => st().status === "checking" || st().status === "downloading"}
                 onPress={() => {
                   playSfx("confirm");
                   void checkForHaloUpdates({ quiet: false });
                 }}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  borderCurve: "continuous",
-                  backgroundColor: theme().bgPillSubtle,
-                  ...TRANSITION_FAST,
-                }}
-                hoverStyle={{ backgroundColor: theme().bgPillActive }}
-              >
-                <SvgIcon src={downloadIcon} size={11} color={theme().textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textPrimary }}>
-                  {st().status === "checking" ? "检查中…" : "检查更新"}
-                </Text>
-              </Button>
+              />
             </View>
           </View>
 
           <If when={st().status === "downloading"}>
             <HairlineProgress
-              total={12}
-              filled={Math.max(1, Math.round(st().progress * 12))}
-              color={theme().emerald}
+              total={100}
+              filled={Math.max(2, Math.round(st().progress * 100))}
             />
           </If>
 
@@ -199,15 +165,15 @@ export function UpdateSettingsSection() {
 
         <View
           style={{
+            minHeight: 44,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
-            paddingVertical: 10,
           }}
         >
           <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-            启动时静默检测并预下载热更新
+            自动检查更新
           </Text>
           <PillToggle
             enabled={() => settings().autoUpdateEnabled}
@@ -233,58 +199,29 @@ export function WebSearchSettingsSection() {
 
   return (
     <View>
-      <SectionHeader
-        title="Agent 网络搜索引擎"
-        right={`${activePreset().name} · ${activePreset().badge}`}
-        dotColor={theme().emerald}
-      />
-      <View style={cardStyle()}>
+      <SettingsGroupHeader title="联网搜索" right={activePreset().name} />
+      <View style={settingsCardStyle()}>
         <View
           style={{
             paddingHorizontal: 14,
             paddingVertical: 11,
             gap: 8,
             borderBottomWidth:
-              activePreset().needsKey || activePreset().keyHint || activePreset().needsEndpoint ? 1 : 0,
+              activePreset().needsKey || activePreset().keyHint || activePreset().needsEndpoint
+                ? 1
+                : 0,
             borderColor: theme().dividerSoft,
           }}
         >
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             <Each of={WEB_SEARCH_PRESETS} key={(p) => p.id}>
-              {(preset) => {
-                const selected = () => settings().webSearchPreset === preset().id;
-                return (
-                  <Button
-                    onPress={() => selectPreset(preset().id)}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      paddingHorizontal: 9,
-                      paddingVertical: 5,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor: selected() ? theme().bgPillActive : theme().bgPillSubtle,
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgPillActive }}
-                  >
-                    <If when={selected()}>
-                      <StatusDot color={theme().emerald} size={4.5} />
-                    </If>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 11,
-                        fontWeight: selected() ? "600" : "400",
-                        color: selected() ? theme().textPrimary : theme().textSecondary,
-                      }}
-                    >
-                      {preset().name}
-                    </Text>
-                  </Button>
-                );
-              }}
+              {(preset) => (
+                <ChoiceChip
+                  label={preset().name}
+                  selected={() => settings().webSearchPreset === preset().id}
+                  onPress={() => selectPreset(preset().id)}
+                />
+              )}
             </Each>
           </View>
           <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
@@ -295,12 +232,12 @@ export function WebSearchSettingsSection() {
         <If when={Boolean(activePreset().needsKey || activePreset().keyHint)}>
           <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 5 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-              {activePreset().needsKey ? "搜索 API Key" : "搜索 API Key（可选，留空走免费额度）"}
+              {activePreset().needsKey ? "搜索密钥" : "搜索密钥（可选）"}
             </Text>
             <Input
               masked
               value={settings().webSearchApiKey}
-              placeholder={activePreset().keyHint ?? "API Key"}
+              placeholder={activePreset().keyHint ?? "输入密钥"}
               onChange={({ value }) =>
                 void saveSettings({ ...settings(), webSearchApiKey: value })
               }
@@ -311,12 +248,10 @@ export function WebSearchSettingsSection() {
 
         <If when={Boolean(activePreset().needsEndpoint)}>
           <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 5 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-              SearXNG 实例地址
-            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>服务地址</Text>
             <Input
               value={settings().webSearchEndpoint}
-              placeholder={activePreset().endpointHint ?? "http://127.0.0.1:8080"}
+              placeholder={activePreset().endpointHint ?? "输入地址"}
               onChange={({ value }) =>
                 void saveSettings({ ...settings(), webSearchEndpoint: value })
               }
@@ -334,9 +269,9 @@ export function MemoryCompanionSettingsSection() {
   const showAllMemories = signal(false);
 
   const toneOptions: { id: CompanionStyle; label: string }[] = [
-    { id: "warm", label: "温暖陪伴" },
-    { id: "balanced", label: "自然默契" },
-    { id: "concise", label: "干脆利落" },
+    { id: "warm", label: "温暖" },
+    { id: "balanced", label: "自然" },
+    { id: "concise", label: "简洁" },
   ];
 
   const handleAddMemory = async () => {
@@ -351,30 +286,24 @@ export function MemoryCompanionSettingsSection() {
 
   return (
     <View>
-      <SectionHeader
-        title="长期记忆与陪伴感"
-        right={`${memories().length} 条本地记忆 · ~/.halo/memory`}
-        dotColor={settings().memoryEnabled ? theme().emerald : theme().textMuted}
+      <SettingsGroupHeader
+        title="记忆与偏好"
+        right={`${memories().length} 条`}
+        dotColor={settings().memoryEnabled ? theme().emerald : undefined}
       />
-      <View style={cardStyle()}>
-        {/* Switches */}
+      <View style={settingsCardStyle()}>
         <View
           style={{
+            minHeight: 44,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
-            paddingVertical: 10,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-            <SvgIcon src={sparkIcon} size={12} color={theme().textMuted} />
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              启用双层长期记忆系统
-            </Text>
-          </View>
+          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>记住我的偏好</Text>
           <PillToggle
             enabled={() => settings().memoryEnabled}
             onPress={() => {
@@ -386,17 +315,17 @@ export function MemoryCompanionSettingsSection() {
 
         <View
           style={{
+            minHeight: 44,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
-            paddingVertical: 10,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
           <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-            对话后后台静默沉淀新记忆
+            对话后自动整理记忆
           </Text>
           <PillToggle
             enabled={() => settings().memoryAutoExtract}
@@ -407,59 +336,38 @@ export function MemoryCompanionSettingsSection() {
           />
         </View>
 
-        {/* Companion style */}
         <View
           style={{
+            minHeight: 44,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
-            paddingVertical: 10,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>陪伴语气</Text>
-          <View style={{ flexDirection: "row", gap: 5 }}>
+          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>交流风格</Text>
+          <View style={{ flexDirection: "row", gap: 6 }}>
             <Each of={toneOptions} key={(opt) => opt.id}>
-              {(opt) => {
-                const active = () => settings().companionStyle === opt().id;
-                return (
-                  <Button
-                    onPress={() => {
-                      setCompanionStyle(opt().id);
-                      playSfx("confirm");
-                    }}
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor: active() ? theme().bgPillActive : theme().bgPillSubtle,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 10.5,
-                        fontWeight: active() ? "600" : "400",
-                        color: active() ? theme().textPrimary : theme().textSecondary,
-                      }}
-                    >
-                      {opt().label}
-                    </Text>
-                  </Button>
-                );
-              }}
+              {(opt) => (
+                <ChoiceChip
+                  label={opt().label}
+                  selected={() => settings().companionStyle === opt().id}
+                  onPress={() => {
+                    setCompanionStyle(opt().id);
+                    playSfx("confirm");
+                  }}
+                />
+              )}
             </Each>
           </View>
         </View>
 
-        {/* Core Profile quick fields */}
         <View
           style={{
             paddingHorizontal: 14,
-            paddingVertical: 10,
+            paddingVertical: 11,
             gap: 8,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
@@ -467,73 +375,61 @@ export function MemoryCompanionSettingsSection() {
         >
           <View style={{ flexDirection: "row", gap: 8 }}>
             <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                Halo 怎么称呼你
-              </Text>
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>称呼</Text>
               <Input
                 value={memoryProfile().preferredName}
-                placeholder="例如 Evan / 老板 / 小林"
+                placeholder="例如 小林"
                 onChange={({ value }) => void updateMemoryProfile({ preferredName: value })}
                 style={inputBoxStyle()}
               />
             </View>
             <View style={{ flex: 1.4, gap: 4 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                近期在忙什么
+                近期重点
               </Text>
               <Input
                 value={memoryProfile().currentFocus}
-                placeholder="例如 推进 Halo 发布 / 准备演讲"
+                placeholder="例如 准备季度汇报"
                 onChange={({ value }) => void updateMemoryProfile({ currentFocus: value })}
                 style={inputBoxStyle()}
               />
             </View>
           </View>
           <View style={{ gap: 4 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-              常驻偏好（Halo 每次对话都会牢记）
-            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>常用偏好</Text>
             <Input
               value={memoryProfile().preferences}
-              placeholder="例如 回答直接给结论、喜欢简洁极简风格、代码优先 TypeScript"
+              placeholder="例如 回答直接给结论，表达简洁"
               onChange={({ value }) => void updateMemoryProfile({ preferences: value })}
               style={inputBoxStyle()}
             />
           </View>
         </View>
 
-        {/* Manual memory entry + list */}
-        <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
+        <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Input
               value={newMemoryDraft()}
-              placeholder="手动告诉 Halo 一件要记住的事…"
+              placeholder="添加一条想让 Halo 记住的内容…"
               onChange={({ value }) => newMemoryDraft.set(value)}
               onSubmit={() => void handleAddMemory()}
               style={{ ...inputBoxStyle(), flex: 1 }}
             />
-            <Button
+            <UIButton
+              label="添加"
+              variant="secondary"
+              size="input"
               onPress={() => void handleAddMemory()}
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: THEME.radiusControl,
-                borderCurve: "continuous",
-                backgroundColor: theme().bgPillActive,
-              }}
-            >
-              <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textPrimary }}>
-                记住
-              </Text>
-            </Button>
+            />
           </View>
 
           <If when={visibleMemories().length > 0}>
-            <View style={{ gap: 5 }}>
+            <View style={{ borderTopWidth: 0.5, borderColor: theme().dividerSoft }}>
               <Each of={visibleMemories()} key={(item) => item.id}>
                 {(item) => {
                   const catLabel = () =>
-                    MEMORY_CATEGORIES.find((c) => c.id === item().category)?.label ?? item().category;
+                    MEMORY_CATEGORIES.find((c) => c.id === item().category)?.label ??
+                    item().category;
                   return (
                     <View
                       style={{
@@ -541,13 +437,12 @@ export function MemoryCompanionSettingsSection() {
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 8,
-                        paddingHorizontal: 9,
-                        paddingVertical: 6,
-                        borderRadius: THEME.radiusControl,
-                        backgroundColor: theme().bgPillSubtle,
+                        paddingVertical: 8,
+                        borderBottomWidth: 0.5,
+                        borderColor: theme().dividerSoft,
                       }}
                     >
-                      <View style={{ flex: 1, gap: 1 }}>
+                      <View style={{ flex: 1, gap: 2 }}>
                         <Text
                           style={{
                             ...TEXT_BASE,
@@ -559,23 +454,18 @@ export function MemoryCompanionSettingsSection() {
                           {item().content}
                         </Text>
                         <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                          {`${catLabel()} · ★${item().importance}`}
+                          {catLabel()}
                         </Text>
                       </View>
-                      <Button
+                      <IconButton
+                        icon={trashIcon}
+                        size="sm"
+                        danger
                         onPress={() => {
                           playSfx("confirm");
                           void forgetMemory(item().id);
                         }}
-                        style={{
-                          padding: 5,
-                          borderRadius: 6,
-                          backgroundColor: "transparent",
-                        }}
-                        hoverStyle={{ backgroundColor: theme().roseBg }}
-                      >
-                        <SvgIcon src={trashIcon} size={11} color={theme().textMuted} />
-                      </Button>
+                      />
                     </View>
                   );
                 }}
@@ -588,59 +478,35 @@ export function MemoryCompanionSettingsSection() {
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              paddingTop: 2,
             }}
           >
             <View style={{ flexDirection: "row", gap: 6 }}>
-              <Button
+              <UIButton
+                label="打开目录"
+                variant="secondary"
+                size="md"
                 onPress={() => void openMemoryFolder()}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 8,
-                  paddingVertical: 4,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <SvgIcon src={folderIcon} size={11} color={theme().textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textSecondary }}>
-                  打开本地记忆目录
-                </Text>
-              </Button>
+              />
               <If when={memories().length > 6}>
-                <Button
+                <UIButton
+                  label={showAllMemories() ? "收起" : `展开全部 (${memories().length})`}
+                  variant="secondary"
+                  size="md"
                   onPress={() => showAllMemories.set(!showAllMemories())}
-                  style={{
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                    borderRadius: THEME.radiusControl,
-                    backgroundColor: theme().bgPillSubtle,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textSecondary }}>
-                    {showAllMemories() ? "收起" : `展开全部 (${memories().length})`}
-                  </Text>
-                </Button>
+                />
               </If>
             </View>
             <If when={memories().length > 0}>
-              <Button
+              <UIButton
+                label="清空"
+                variant="ghost"
+                size="md"
+                tone={() => "rose"}
                 onPress={() => {
                   playSfx("stop");
                   void clearAllMemories();
                 }}
-                style={{
-                  paddingHorizontal: 8,
-                  paddingVertical: 4,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: "transparent",
-                }}
-                hoverStyle={{ backgroundColor: theme().roseBg }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().rose }}>清空记忆</Text>
-              </Button>
+              />
             </If>
           </View>
         </View>
@@ -662,27 +528,27 @@ export function SkillsAndMcpSettingsSection() {
   const pasteJsonDraft = signal("");
 
   const skills = () => getSkillsList();
-  const visibleSkills = () => (showAllSkills() ? skills() : skills().slice(0, 8));
+  const visibleSkills = () => (showAllSkills() ? skills() : skills().slice(0, 6));
   const activeToolsCount = () => getActiveMcpToolRoutes().length;
   const transportOptions: McpTransport[] = ["http", "stdio"];
 
   const handleAddCustomMcp = async () => {
     const name = newMcpName().trim();
     if (!name) {
-      mcpNotice.set("请填写 MCP 名称");
+      mcpNotice.set("请填写工具名称");
       return;
     }
     if (newMcpTransport() === "http") {
       const url = newMcpUrl().trim();
       if (!/^https?:\/\//i.test(url)) {
-        mcpNotice.set("请填写合法的 http(s):// MCP 地址");
+        mcpNotice.set("请填写有效的网址");
         return;
       }
       await upsertMcpServer({ id: name, name, transport: "http", enabled: true, url });
     } else {
       const cmd = newMcpCmd().trim();
       if (!cmd) {
-        mcpNotice.set("请填写本地启动命令（如 npx / uvx / node）");
+        mcpNotice.set("请填写启动命令");
         return;
       }
       const args = newMcpArgs()
@@ -703,7 +569,7 @@ export function SkillsAndMcpSettingsSection() {
     newMcpCmd.set("");
     newMcpArgs.set("");
     showAddMcp.set(false);
-    mcpNotice.set(`已添加并同步 MCP：${name}`);
+    mcpNotice.set(`已添加「${name}」`);
     playSfx("confirm");
   };
 
@@ -712,47 +578,39 @@ export function SkillsAndMcpSettingsSection() {
     if (res.ok) {
       pasteJsonDraft.set("");
       pasteJsonMode.set(false);
-      mcpNotice.set(`已导入 ${res.count} 个 MCP 服务`);
+      mcpNotice.set(`已导入 ${res.count} 项工具`);
       playSfx("confirm");
     } else {
-      mcpNotice.set(res.error ?? "导入失败");
+      mcpNotice.set("配置格式有误，请检查后重试");
     }
   };
 
   return (
     <View style={{ gap: 16 }}>
-      {/* Agent Skills (.agents standard) */}
+      {/* Skills */}
       <View>
-        <SectionHeader
-          title="Agent Skills（.agents 标准）"
-          right={`已启用 ${getEnabledSkills().length}/${skills().length}`}
-          dotColor={
-            settings().skillsEnabled && getEnabledSkills().length > 0
-              ? theme().emerald
-              : theme().textMuted
-          }
+        <SettingsGroupHeader
+          title="技能"
+          right={`${getEnabledSkills().length}/${skills().length}`}
         />
-        <View style={cardStyle()}>
+        <View style={settingsCardStyle()}>
           <View
             style={{
+              minHeight: 48,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 14,
               paddingVertical: 10,
+              gap: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ flex: 1, gap: 2 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <SvgIcon src={layersIcon} size={12} color={theme().textMuted} />
-                <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                  自动兼容 ~/.agents / ~/.halo / Claude / Codex 技能
-                </Text>
-              </View>
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>启用技能</Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                采用渐进式披露：仅在匹配任务时按需加载完整 SKILL.md，不浪费上下文 Token
+                仅在匹配任务时按需加载，减少额外消耗
               </Text>
             </View>
             <PillToggle
@@ -766,47 +624,25 @@ export function SkillsAndMcpSettingsSection() {
 
           <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Button
+              <UIButton
+                label={skillsLoading() ? "扫描中…" : "重新扫描"}
+                variant="secondary"
+                size="md"
                 onPress={() => {
                   playSfx("confirm");
                   void refreshSkills();
                 }}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <SvgIcon src={refreshIcon} size={11} color={theme().textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
-                  {skillsLoading() ? "扫描中…" : "重新扫描"}
-                </Text>
-              </Button>
-              <Button
+              />
+              <UIButton
+                label="打开目录"
+                variant="secondary"
+                size="md"
                 onPress={() => void openHaloSkillsFolder()}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <SvgIcon src={folderIcon} size={11} color={theme().textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
-                  打开 ~/.halo/skills
-                </Text>
-              </Button>
+              />
             </View>
 
             <If when={visibleSkills().length > 0}>
-              <View style={{ gap: 5 }}>
+              <View style={{ borderTopWidth: 0.5, borderColor: theme().dividerSoft }}>
                 <Each of={visibleSkills()} key={(skill) => skill.id}>
                   {(skill) => (
                     <View
@@ -814,29 +650,24 @@ export function SkillsAndMcpSettingsSection() {
                         flexDirection: "row",
                         alignItems: "center",
                         justifyContent: "space-between",
-                        gap: 8,
-                        paddingHorizontal: 9,
-                        paddingVertical: 6,
-                        borderRadius: THEME.radiusControl,
-                        backgroundColor: theme().bgPillSubtle,
+                        gap: 10,
+                        paddingVertical: 8,
+                        borderBottomWidth: 0.5,
+                        borderColor: theme().dividerSoft,
                       }}
                     >
-                      <View style={{ flex: 1, gap: 1 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 11.5,
-                              fontWeight: "500",
-                              color: skill().enabled ? theme().textPrimary : theme().textMuted,
-                            }}
-                          >
-                            {skill().name}
-                          </Text>
-                          <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                            {skill().source}
-                          </Text>
-                        </View>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11.5,
+                            fontWeight: "500",
+                            color: skill().enabled ? theme().textPrimary : theme().textMuted,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {skill().name}
+                        </Text>
                         <If when={Boolean(skill().description)}>
                           <Text
                             style={{
@@ -851,9 +682,10 @@ export function SkillsAndMcpSettingsSection() {
                         </If>
                       </View>
                       <PillToggle
+                        size="sm"
                         enabled={() => skill().enabled}
-                        onLabel="启用"
-                        offLabel="停用"
+                        onLabel="开"
+                        offLabel="关"
                         onPress={() => {
                           toggleSkillEnabled(skill().id);
                           playSfx("confirm");
@@ -865,54 +697,45 @@ export function SkillsAndMcpSettingsSection() {
               </View>
             </If>
 
-            <If when={skills().length > 8}>
-              <Button
+            <If when={skills().length > 6}>
+              <UIButton
+                label={showAllSkills() ? "收起" : `查看全部 (${skills().length})`}
+                variant="secondary"
+                size="md"
+                alignSelf="flex-start"
                 onPress={() => showAllSkills.set(!showAllSkills())}
-                style={{
-                  alignSelf: "flex-start",
-                  paddingHorizontal: 9,
-                  paddingVertical: 4,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textSecondary }}>
-                  {showAllSkills() ? "收起技能列表" : `查看全部 ${skills().length} 个已发现技能`}
-                </Text>
-              </Button>
+              />
             </If>
           </View>
         </View>
       </View>
 
-      {/* Universal MCP System */}
+      {/* External Tools (MCP) */}
       <View>
-        <SectionHeader
-          title="通用 MCP 工具生态"
-          right={`${mcpServers().length} 个服务 · ${activeToolsCount()} 个在线工具`}
-          dotColor={activeToolsCount() > 0 ? theme().emerald : theme().textMuted}
+        <SettingsGroupHeader
+          title="扩展工具"
+          right={`${activeToolsCount()} 个可用`}
         />
-        <View style={cardStyle()}>
+        <View style={settingsCardStyle()}>
           <View
             style={{
+              minHeight: 48,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 14,
               paddingVertical: 10,
+              gap: 12,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
             <View style={{ flex: 1, gap: 2 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <SvgIcon src={linkIcon} size={12} color={theme().textMuted} />
-                <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                  支持远程 HTTP/SSE 与本地 stdio MCP（~/.halo/mcp.json）
-                </Text>
-              </View>
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                启用扩展工具
+              </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                兼容 Claude Desktop / Cursor 标准配置，可一键导入或启用免费预设
+                连接常用在线或本地工具，支持直接导入已有配置
               </Text>
             </View>
             <PillToggle
@@ -924,191 +747,120 @@ export function SkillsAndMcpSettingsSection() {
             />
           </View>
 
-          <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 9 }}>
-            {/* Quick Free Presets */}
-            <View style={{ gap: 5 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                一键添加精选预设
-              </Text>
+          <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 10 }}>
+            <View style={{ gap: 6 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>精选</Text>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 <Each of={MCP_SERVER_PRESETS} key={(p) => p.id}>
                   {(preset) => {
                     const installed = () => mcpServers().some((s) => s.id === preset().config.id);
                     return (
-                      <Button
+                      <ChoiceChip
+                        label={preset().name}
+                        selected={installed}
+                        dotColor={() => (installed() ? theme().emerald : null)}
                         onPress={() => {
                           playSfx("confirm");
                           void upsertMcpServer({ ...preset().config }, true);
-                          mcpNotice.set(`已启用预设 ${preset().name}，正在同步工具…`);
+                          mcpNotice.set(`已添加「${preset().name}」，正在连接…`);
                         }}
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 5,
-                          paddingHorizontal: 9,
-                          paddingVertical: 5,
-                          borderRadius: THEME.radiusControl,
-                          backgroundColor: installed() ? theme().bgPillActive : theme().bgPillSubtle,
-                        }}
-                      >
-                        <StatusDot
-                          color={installed() ? theme().emerald : theme().textFaint}
-                          size={4.5}
-                        />
-                        <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textPrimary }}>
-                          {preset().name}
-                        </Text>
-                        <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                          {preset().badge}
-                        </Text>
-                      </Button>
+                      />
                     );
                   }}
                 </Each>
               </View>
             </View>
 
-            {/* Action bar */}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              <Button
+              <UIButton
+                label={showAddMcp() ? "取消" : "添加工具"}
+                variant="secondary"
+                size="md"
                 onPress={() => {
                   showAddMcp.set(!showAddMcp());
                   pasteJsonMode.set(false);
                 }}
-                style={{
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textPrimary }}>
-                  {showAddMcp() ? "取消新增" : "+ 添加自定义 MCP"}
-                </Text>
-              </Button>
-              <Button
+              />
+              <UIButton
+                label="粘贴配置"
+                variant="secondary"
+                size="md"
                 onPress={() => {
                   pasteJsonMode.set(!pasteJsonMode());
                   showAddMcp.set(false);
                 }}
-                style={{
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
-                  粘贴 mcp.json
-                </Text>
-              </Button>
-              <Button
+              />
+              <UIButton
+                label="导入已有"
+                variant="secondary"
+                size="md"
                 onPress={async () => {
                   const found = await scanExternalMcpConfigs();
-                  if (found.length === 0) {
-                    mcpNotice.set("未检测到 Claude / Cursor / Agents 中的外部 MCP 配置");
-                  } else {
-                    mcpNotice.set(`检测到 ${found.length} 份本机 MCP 配置，点击下方即可一键导入`);
-                  }
+                  mcpNotice.set(
+                    found.length === 0
+                      ? "未找到本机已有配置"
+                      : `找到 ${found.length} 份配置，点击下方导入`,
+                  );
                 }}
-                style={{
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
-                  导入本机 MCP
-                </Text>
-              </Button>
-              <Button
+              />
+              <UIButton
+                label="刷新"
+                variant="secondary"
+                size="md"
                 onPress={() => {
                   playSfx("confirm");
                   void syncAllEnabledMcpServers();
-                  mcpNotice.set("正在重新同步全部已启用 MCP…");
+                  mcpNotice.set("正在重新连接…");
                 }}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                }}
-              >
-                <SvgIcon src={refreshIcon} size={11} color={theme().textSecondary} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textSecondary }}>
-                  同步工具
-                </Text>
-              </Button>
+              />
             </View>
 
-            {/* Discovered external MCP sources */}
             <If when={mcpExternalSources().length > 0}>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 <Each of={mcpExternalSources()} key={(s) => s.path}>
                   {(src) => (
-                    <Button
+                    <ChoiceChip
+                      label={`导入 ${src().source} (${Object.keys(src().servers).length})`}
+                      selected={() => false}
                       onPress={async () => {
                         const n = await importExternalMcpSource(src());
                         mcpNotice.set(
-                          n > 0
-                            ? `已从 ${src().source} 导入 ${n} 个 MCP 服务`
-                            : `${src().source} 的服务均已存在`,
+                          n > 0 ? `已导入 ${n} 项工具` : `${src().source} 的工具均已添加`,
                         );
                         playSfx("confirm");
                       }}
-                      style={{
-                        paddingHorizontal: 9,
-                        paddingVertical: 4.5,
-                        borderRadius: THEME.radiusControl,
-                        backgroundColor: theme().bgPillActive,
-                      }}
-                    >
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textPrimary }}>
-                        {`导入 ${src().source} (${Object.keys(src().servers).length})`}
-                      </Text>
-                    </Button>
+                    />
                   )}
                 </Each>
               </View>
             </If>
 
-            {/* Add Custom MCP Form */}
             <If when={showAddMcp()}>
               <View
                 style={{
                   padding: 10,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                  gap: 7,
+                  borderRadius: THEME.radiusRow,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgSubtleSurface,
+                  borderWidth: 0.5,
+                  borderColor: theme().dividerSoft,
+                  gap: 8,
                 }}
               >
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <Each of={transportOptions} key={(t) => t}>
                     {(t) => (
-                      <Button
+                      <ChoiceChip
+                        label={t() === "http" ? "在线地址" : "本地命令"}
+                        selected={() => newMcpTransport() === t()}
                         onPress={() => newMcpTransport.set(t())}
-                        style={{
-                          paddingHorizontal: 9,
-                          paddingVertical: 4,
-                          borderRadius: THEME.radiusControl,
-                          backgroundColor:
-                            newMcpTransport() === t() ? theme().bgPillActive : "transparent",
-                        }}
-                      >
-                        <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textPrimary }}>
-                          {t() === "http" ? "远程 HTTP / SSE" : "本地命令 stdio"}
-                        </Text>
-                      </Button>
+                      />
                     )}
                   </Each>
                 </View>
                 <Input
                   value={newMcpName()}
-                  placeholder="服务名称（如 notion / github / sqlite）"
+                  placeholder="名称"
                   onChange={({ value }) => newMcpName.set(value)}
                   style={inputBoxStyle()}
                 />
@@ -1124,7 +876,7 @@ export function SkillsAndMcpSettingsSection() {
                   <View style={{ flexDirection: "row", gap: 6 }}>
                     <Input
                       value={newMcpCmd()}
-                      placeholder="命令（npx / uvx / node）"
+                      placeholder="命令"
                       onChange={({ value }) => newMcpCmd.set(value)}
                       style={{ ...inputBoxStyle(), flex: 1 }}
                     />
@@ -1136,53 +888,41 @@ export function SkillsAndMcpSettingsSection() {
                     />
                   </View>
                 </If>
-                <Button
+                <UIButton
+                  label="保存并连接"
+                  variant="primary"
+                  size="md"
+                  alignSelf="flex-end"
                   onPress={() => void handleAddCustomMcp()}
-                  style={{
-                    alignSelf: "flex-end",
-                    paddingHorizontal: 12,
-                    paddingVertical: 5,
-                    borderRadius: THEME.radiusControl,
-                    backgroundColor: theme().ctaBg,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: theme().ctaText }}>
-                    保存并连接
-                  </Text>
-                </Button>
+                />
               </View>
             </If>
 
-            {/* Paste JSON mode */}
             <If when={pasteJsonMode()}>
               <View
                 style={{
                   padding: 10,
-                  borderRadius: THEME.radiusControl,
-                  backgroundColor: theme().bgPillSubtle,
-                  gap: 7,
+                  borderRadius: THEME.radiusRow,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgSubtleSurface,
+                  borderWidth: 0.5,
+                  borderColor: theme().dividerSoft,
+                  gap: 8,
                 }}
               >
                 <Input
                   value={pasteJsonDraft()}
-                  placeholder='粘贴标准 JSON：{"mcpServers":{"exa":{"url":"https://mcp.exa.ai/mcp"}}}'
+                  placeholder="粘贴工具配置内容…"
                   onChange={({ value }) => pasteJsonDraft.set(value)}
                   style={inputBoxStyle()}
                 />
-                <Button
+                <UIButton
+                  label="导入"
+                  variant="primary"
+                  size="md"
+                  alignSelf="flex-end"
                   onPress={() => void handleImportJson()}
-                  style={{
-                    alignSelf: "flex-end",
-                    paddingHorizontal: 12,
-                    paddingVertical: 5,
-                    borderRadius: THEME.radiusControl,
-                    backgroundColor: theme().ctaBg,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "600", color: theme().ctaText }}>
-                    解析并导入
-                  </Text>
-                </Button>
+                />
               </View>
             </If>
 
@@ -1192,27 +932,26 @@ export function SkillsAndMcpSettingsSection() {
               </Text>
             </If>
 
-            {/* Configured MCP Servers list */}
             <If when={mcpServers().length > 0}>
-              <View style={{ gap: 5 }}>
+              <View style={{ borderTopWidth: 0.5, borderColor: theme().dividerSoft }}>
                 <Each of={mcpServers()} key={(srv) => srv.id}>
                   {(srv) => {
                     const rt = () => mcpRuntimeStates()[srv().id];
                     const dotColor = () => {
-                      if (!srv().enabled) return theme().textMuted;
+                      if (!srv().enabled) return theme().textFaint;
                       const st = rt()?.status;
                       if (st === "connected") return theme().emerald;
                       if (st === "connecting") return theme().amber;
                       if (st === "error") return theme().rose;
-                      return theme().textMuted;
+                      return theme().textFaint;
                     };
                     const statusLabel = () => {
-                      if (!srv().enabled) return "已停用";
+                      if (!srv().enabled) return "已关闭";
                       const st = rt();
                       if (!st || st.status === "idle") return "未连接";
                       if (st.status === "connecting") return "连接中…";
-                      if (st.status === "connected") return `${st.tools.length} 个工具`;
-                      return st.error ? `错误: ${st.error.slice(0, 32)}` : "连接失败";
+                      if (st.status === "connected") return `${st.tools.length} 项`;
+                      return "连接失败";
                     };
                     return (
                       <View
@@ -1221,55 +960,50 @@ export function SkillsAndMcpSettingsSection() {
                           alignItems: "center",
                           justifyContent: "space-between",
                           gap: 8,
-                          paddingHorizontal: 9,
-                          paddingVertical: 7,
-                          borderRadius: THEME.radiusControl,
-                          backgroundColor: theme().bgPillSubtle,
+                          paddingVertical: 8,
+                          borderBottomWidth: 0.5,
+                          borderColor: theme().dividerSoft,
                         }}
                       >
-                        <View style={{ flex: 1, gap: 1 }}>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                            <StatusDot
-                              color={dotColor()}
-                              size={5}
-                              pulse={rt()?.status === "connecting"}
-                            />
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                fontSize: 11.5,
-                                fontWeight: "500",
-                                color: theme().textPrimary,
-                              }}
-                            >
-                              {srv().name}
-                            </Text>
-                            <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                              {`${srv().transport} · ${statusLabel()}`}
-                            </Text>
-                          </View>
+                        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7 }}>
+                          <StatusDot
+                            color={dotColor()}
+                            size={4.5}
+                            pulse={rt()?.status === "connecting"}
+                          />
                           <Text
                             style={{
                               ...TEXT_BASE,
-                              fontSize: 10,
-                              color: theme().textMuted,
+                              fontSize: 11.5,
+                              fontWeight: "500",
+                              color: theme().textPrimary,
                               numberOfLines: 1,
                             }}
                           >
-                            {srv().transport === "http"
-                              ? (srv().url ?? "")
-                              : `${srv().command ?? ""} ${(srv().args ?? []).join(" ")}`.trim()}
+                            {srv().name}
+                          </Text>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              fontVariant: ["tabular-nums"],
+                              color:
+                                rt()?.status === "error" && srv().enabled
+                                  ? theme().rose
+                                  : theme().textFaint,
+                            }}
+                          >
+                            {statusLabel()}
                           </Text>
                         </View>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                          <Button
+                          <IconButton
+                            icon={refreshIcon}
+                            size="sm"
                             onPress={() => void syncMcpServer(srv())}
-                            style={{ padding: 5, borderRadius: 6, backgroundColor: "transparent" }}
-                            hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                          >
-                            <SvgIcon src={refreshIcon} size={11} color={theme().textSecondary} />
-                          </Button>
+                          />
                           <PillToggle
+                            size="sm"
                             enabled={() => srv().enabled}
                             onLabel="开"
                             offLabel="关"
@@ -1278,16 +1012,15 @@ export function SkillsAndMcpSettingsSection() {
                               void toggleMcpServerEnabled(srv().id);
                             }}
                           />
-                          <Button
+                          <IconButton
+                            icon={trashIcon}
+                            size="sm"
+                            danger
                             onPress={() => {
                               playSfx("stop");
                               void removeMcpServer(srv().id);
                             }}
-                            style={{ padding: 5, borderRadius: 6, backgroundColor: "transparent" }}
-                            hoverStyle={{ backgroundColor: theme().roseBg }}
-                          >
-                            <SvgIcon src={trashIcon} size={11} color={theme().textMuted} />
-                          </Button>
+                          />
                         </View>
                       </View>
                     );

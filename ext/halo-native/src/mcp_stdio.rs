@@ -169,6 +169,37 @@ fn compute_fingerprint(cfg: &McpStdioConfig) -> String {
     .unwrap_or_default()
 }
 
+fn parse_semver_key(name: &str) -> (u64, u64, u64) {
+    let trimmed = name.trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('.').map(|p| {
+        p.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u64>()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn resolve_command_in_path(command: &str, path_env: &str) -> String {
+    if command.contains('/') {
+        return crate::workspace_fs::expand_tilde(command)
+            .to_string_lossy()
+            .to_string();
+    }
+    for dir in path_env.split(':').filter(|s| !s.is_empty()) {
+        let candidate = std::path::Path::new(dir).join(command);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    command.to_string()
+}
+
 /// Builds an enriched `PATH` so GUI-launched macOS apps (whose default PATH is only `/usr/bin:/bin`)
 /// reliably resolve `npx`, `node`, `uvx`, `python3`, `bun`, `cargo`, etc.
 fn build_enriched_path() -> String {
@@ -190,7 +221,7 @@ fn build_enriched_path() -> String {
         let mut versions: Vec<String> = entries
             .filter_map(|e| e.ok().and_then(|x| x.file_name().into_string().ok()))
             .collect();
-        versions.sort();
+        versions.sort_by(|a, b| parse_semver_key(a).cmp(&parse_semver_key(b)).then_with(|| a.cmp(b)));
         if let Some(latest) = versions.last() {
             parts.push(nvm_root.join(latest).join("bin").to_string_lossy().to_string());
         }
@@ -273,12 +304,28 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
         return Err("MCP command 不能为空".to_string());
     }
 
-    let mut cmd = Command::new(command);
-    cmd.args(&cfg.args)
+    let enriched_path = build_enriched_path();
+    let resolved_cmd = resolve_command_in_path(command, &enriched_path);
+    let expanded_args: Vec<String> = cfg
+        .args
+        .iter()
+        .map(|arg| {
+            if arg == "~" || arg.starts_with("~/") {
+                crate::workspace_fs::expand_tilde(arg)
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                arg.clone()
+            }
+        })
+        .collect();
+
+    let mut cmd = Command::new(&resolved_cmd);
+    cmd.args(&expanded_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .env("PATH", build_enriched_path());
+        .env("PATH", &enriched_path);
 
     if let Some(cwd) = cfg.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         cmd.current_dir(crate::workspace_fs::expand_tilde(cwd));

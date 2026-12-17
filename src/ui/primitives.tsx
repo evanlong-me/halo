@@ -12,15 +12,15 @@ export function SectionTitle(props: { text: string; right?: string }) {
         alignItems: "center",
         justifyContent: "space-between",
         paddingHorizontal: 18,
-        paddingTop: 15,
-        paddingBottom: 7,
+        paddingTop: 14,
+        paddingBottom: 6,
       }}
     >
       <Text
         style={{
           ...TEXT_BASE,
           fontSize: 11,
-          fontWeight: "600",
+          fontWeight: "500",
           color: theme().textMuted,
         }}
       >
@@ -86,8 +86,9 @@ export function SvgIcon(props: { src: ImageAsset; size?: number; color?: string 
   );
 }
 
-export function HairlineProgress(props: { total: number; filled: number; color: string }) {
+export function HairlineProgress(props: { total: number; filled: number; color?: string }) {
   const isContinuous = () => props.total > 16;
+  const fillColor = () => props.color ?? theme().textPrimary;
   const pct = () => {
     const safeTotal = Math.max(1, props.total);
     return Math.max(0, Math.min(100, (props.filled / safeTotal) * 100));
@@ -100,24 +101,17 @@ export function HairlineProgress(props: { total: number; filled: number; color: 
         <View
           style={{
             flexDirection: "row",
-            height: 3,
+            height: 2.5,
             borderRadius: 1.5,
             overflow: "hidden",
             backgroundColor: theme().progressTrack,
           }}
         >
           <If when={pct() > 0}>
-            <View
-              style={{
-                flex: pct(),
-                height: 3,
-                borderRadius: 1.5,
-                backgroundColor: props.color,
-              }}
-            />
+            <View style={{ flex: pct(), height: 2.5, backgroundColor: fillColor() }} />
           </If>
           <If when={pct() < 100}>
-            <View style={{ flex: 100 - pct(), height: 3 }} />
+            <View style={{ flex: 100 - pct(), height: 2.5 }} />
           </If>
         </View>
       </If>
@@ -130,8 +124,7 @@ export function HairlineProgress(props: { total: number; filled: number; color: 
                   flex: 1,
                   height: 2,
                   borderRadius: 1,
-                  backgroundColor:
-                    idx() < props.filled ? props.color : theme().progressTrack,
+                  backgroundColor: idx() < props.filled ? fillColor() : theme().progressTrack,
                 }}
               />
             )}
@@ -143,7 +136,7 @@ export function HairlineProgress(props: { total: number; filled: number; color: 
 }
 
 export const settingsCardStyle = () => ({
-  borderRadius: THEME.radiusRow + 3,
+  borderRadius: THEME.radiusCard,
   borderCurve: "continuous" as const,
   backgroundColor: theme().bgCard,
   borderWidth: 0.5,
@@ -153,14 +146,29 @@ export const settingsCardStyle = () => ({
 
 export const inputBoxStyle = () => ({
   ...TEXT_BASE,
-  fontSize: 11.5,
+  height: THEME.inputHeight,
+  fontSize: 12,
   color: theme().textPrimary,
   placeholderColor: theme().textFaint,
   caretColor: theme().textPrimary,
   backgroundColor: theme().bgPillSubtle,
   borderRadius: THEME.radiusControl,
-  paddingHorizontal: 9,
-  paddingVertical: 6,
+  borderWidth: 0.5,
+  borderColor: theme().dividerSoft,
+  paddingHorizontal: 10,
+  paddingVertical: 0,
+});
+
+export const footerBarStyle = () => ({
+  height: THEME.footerHeight,
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  justifyContent: "space-between" as const,
+  paddingHorizontal: 14,
+  backgroundColor: theme().bgFooter,
+  borderTopWidth: 1,
+  borderColor: theme().divider,
+  gap: 10,
 });
 
 export function SettingsGroupHeader(props: {
@@ -182,7 +190,7 @@ export function SettingsGroupHeader(props: {
         style={{
           ...TEXT_BASE,
           fontSize: 11,
-          fontWeight: "600",
+          fontWeight: "500",
           color: theme().textMuted,
         }}
       >
@@ -209,43 +217,225 @@ export function SettingsGroupHeader(props: {
   );
 }
 
+export type UIButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type UIButtonSize = "sm" | "md" | "input";
+
+export function UIButton(props: {
+  label: string;
+  onPress: () => void;
+  variant?: UIButtonVariant;
+  size?: UIButtonSize;
+  disabled?: () => boolean;
+  tone?: () => "default" | "amber" | "emerald" | "rose";
+  flex?: number;
+  minWidth?: number;
+  alignSelf?: "auto" | "flex-start" | "flex-end" | "center" | "stretch";
+  active?: () => boolean;
+}) {
+  const variant = () => props.variant ?? "secondary";
+  const size = () => props.size ?? "md";
+  const isDisabled = () => Boolean(props.disabled?.());
+  const isActive = () => Boolean(props.active?.());
+  const height = () =>
+    size() === "sm"
+      ? THEME.controlHeightSm
+      : size() === "input"
+        ? THEME.inputHeight
+        : THEME.controlHeight;
+  const padX = () => (size() === "sm" ? 9 : 11);
+  const fontSize = () => (size() === "sm" ? 11 : 11.5);
+
+  const bg = () => {
+    const t = theme();
+    if (variant() === "primary") return t.ctaBg;
+    if (variant() === "danger") return t.roseBg;
+    if (variant() === "ghost") return isActive() ? t.bgPillSubtle : "transparent";
+    return isActive() ? t.bgPillActive : t.bgPillSubtle;
+  };
+  const hoverBg = () => {
+    if (isDisabled()) return bg();
+    const t = theme();
+    if (variant() === "primary") return t.ctaBgHover;
+    if (variant() === "danger") return t.roseBgHover;
+    if (variant() === "ghost") return t.bgRowHover;
+    return t.bgPillActive;
+  };
+  const textColor = () => {
+    const t = theme();
+    if (variant() === "primary") return t.ctaText;
+    if (variant() === "danger") return t.rose;
+    const tone = props.tone?.() ?? "default";
+    if (tone === "amber") return t.amber;
+    if (tone === "emerald") return t.emerald;
+    if (tone === "rose") return t.rose;
+    if (variant() === "ghost") return isActive() ? t.textPrimary : t.textSecondary;
+    return t.textPrimary;
+  };
+  const borderColor = () => {
+    const t = theme();
+    if (variant() === "secondary") return isActive() ? t.borderWindow : t.dividerSoft;
+    return "transparent";
+  };
+
+  return (
+    <Button
+      disabled={isDisabled()}
+      onPress={props.onPress}
+      style={{
+        height: height(),
+        paddingHorizontal: padX(),
+        borderRadius: THEME.radiusControl,
+        borderCurve: "continuous",
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: bg(),
+        borderWidth: variant() === "secondary" ? 0.5 : 0,
+        borderColor: borderColor(),
+        opacity: isDisabled() ? 0.45 : 1,
+        flex: props.flex,
+        minWidth: props.minWidth,
+        alignSelf: props.alignSelf,
+        flexShrink: 0,
+        ...TRANSITION_FAST,
+      }}
+      hoverStyle={{ backgroundColor: hoverBg() }}
+    >
+      <Text
+        style={{
+          ...TEXT_BASE,
+          fontSize: fontSize(),
+          fontWeight: variant() === "primary" || isActive() ? "600" : "500",
+          fontVariant: ["tabular-nums"],
+          color: textColor(),
+          numberOfLines: 1,
+        }}
+      >
+        {props.label}
+      </Text>
+    </Button>
+  );
+}
+
+export function IconButton(props: {
+  icon: ImageAsset;
+  onPress: () => void;
+  size?: "sm" | "md";
+  danger?: boolean;
+  color?: () => string;
+  subtle?: boolean;
+}) {
+  const dim = () => (props.size === "sm" ? THEME.iconBtnSizeSm : THEME.iconBtnSize);
+  return (
+    <Button
+      onPress={props.onPress}
+      style={{
+        width: dim(),
+        height: dim(),
+        borderRadius: THEME.radiusControl,
+        borderCurve: "continuous",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: props.subtle ? theme().bgPillSubtle : "transparent",
+        flexShrink: 0,
+        ...TRANSITION_FAST,
+      }}
+      hoverStyle={{ backgroundColor: props.danger ? theme().roseBg : theme().bgRowHover }}
+    >
+      <SvgIcon
+        src={props.icon}
+        size={props.size === "sm" ? 11.5 : 12.5}
+        color={props.color ? props.color() : theme().textMuted}
+      />
+    </Button>
+  );
+}
+
+export function ChoiceChip(props: {
+  label: string;
+  selected: () => boolean;
+  onPress: () => void;
+  dotColor?: () => string | null;
+}) {
+  return (
+    <Button
+      onPress={props.onPress}
+      style={{
+        height: THEME.controlHeightSm,
+        paddingHorizontal: 10,
+        borderRadius: THEME.radiusControl,
+        borderCurve: "continuous",
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 5,
+        backgroundColor: props.selected() ? theme().bgPillActive : "transparent",
+        borderWidth: 0.5,
+        borderColor: props.selected() ? theme().borderWindow : theme().dividerSoft,
+        ...TRANSITION_FAST,
+      }}
+      hoverStyle={{
+        backgroundColor: props.selected() ? theme().bgPillActive : theme().bgRowHover,
+      }}
+    >
+      <If when={Boolean(props.dotColor?.())}>
+        <StatusDot color={props.dotColor?.() ?? theme().emerald} size={4} />
+      </If>
+      <Text
+        style={{
+          ...TEXT_BASE,
+          fontSize: 11,
+          fontWeight: props.selected() ? "600" : "400",
+          color: props.selected() ? theme().textPrimary : theme().textSecondary,
+          numberOfLines: 1,
+        }}
+      >
+        {props.label}
+      </Text>
+    </Button>
+  );
+}
+
 export function PillToggle(props: {
   enabled: () => boolean;
   onPress: () => void;
   onLabel?: string;
   offLabel?: string;
   disabled?: () => boolean;
-  subtleWhenOn?: boolean;
+  size?: "sm" | "md";
 }) {
   const isDisabled = () => Boolean(props.disabled?.());
+  const h = () => (props.size === "sm" ? THEME.controlHeightSm : THEME.controlHeight);
   return (
     <Button
       disabled={isDisabled()}
       onPress={props.onPress}
       style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-        paddingHorizontal: 8.5,
-        paddingVertical: 4,
+        height: h(),
+        paddingHorizontal: props.size === "sm" ? 8 : 10,
         borderRadius: THEME.radiusControl,
         borderCurve: "continuous",
-        backgroundColor:
-          props.enabled() && props.subtleWhenOn ? theme().bgPillSubtle : "transparent",
-        borderWidth: props.enabled() && props.subtleWhenOn ? 0.5 : 0,
-        borderColor: props.enabled() && props.subtleWhenOn ? theme().divider : "transparent",
-        opacity: isDisabled() ? 0.58 : 1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 5,
+        backgroundColor: props.enabled() ? theme().bgPillSubtle : "transparent",
+        borderWidth: 0.5,
+        borderColor: props.enabled() ? theme().divider : theme().dividerSoft,
+        opacity: isDisabled() ? 0.5 : 1,
+        flexShrink: 0,
         ...TRANSITION_FAST,
       }}
       hoverStyle={{ backgroundColor: isDisabled() ? "transparent" : theme().bgRowHover }}
     >
-      <StatusDot color={props.enabled() ? theme().emerald : theme().textMuted} size={4.5} />
+      <StatusDot color={props.enabled() ? theme().emerald : theme().textFaint} size={4.5} />
       <Text
         style={{
           ...TEXT_BASE,
           fontSize: 11,
           fontWeight: props.enabled() ? "500" : "400",
           color: props.enabled() ? theme().textPrimary : theme().textMuted,
+          numberOfLines: 1,
         }}
       >
         {props.enabled() ? (props.onLabel ?? "已开启") : (props.offLabel ?? "已关闭")}
@@ -254,37 +444,66 @@ export function PillToggle(props: {
   );
 }
 
+export function Keycap(props: { label: string }) {
+  return (
+    <View
+      style={{
+        height: THEME.keycapHeight,
+        minWidth: 26,
+        paddingHorizontal: 7,
+        borderRadius: 5,
+        borderCurve: "continuous",
+        backgroundColor: theme().bgPillSubtle,
+        borderWidth: 0.5,
+        borderColor: theme().divider,
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+      }}
+    >
+      <Text
+        style={{
+          ...TEXT_BASE,
+          fontSize: 10.5,
+          fontWeight: "500",
+          color: theme().textPrimary,
+          numberOfLines: 1,
+        }}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
 export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
-  badge?: () => string;
 }
 
 export function SegmentedControl<T extends string>(props: {
   options: SegmentedOption<T>[];
   value: () => T;
   onChange: (value: T) => void;
-  accentColor?: () => string;
-  accentSoft?: () => string;
 }) {
   return (
     <View
       style={{
+        height: THEME.segmentHeight,
         flexDirection: "row",
         alignItems: "center",
-        padding: 3,
-        borderRadius: THEME.radiusRow + 2,
+        padding: 2,
+        borderRadius: THEME.radiusRow + 1,
         borderCurve: "continuous",
         backgroundColor: theme().bgSubtleSurface,
         borderWidth: 0.5,
         borderColor: theme().divider,
-        gap: 3,
+        gap: 2,
       }}
     >
       <Each of={props.options} key={(o) => o.value}>
         {(opt) => {
           const selected = () => props.value() === opt().value;
-          const badgeText = () => opt().badge?.() ?? "";
           return (
             <Button
               onPress={() => {
@@ -295,27 +514,18 @@ export function SegmentedControl<T extends string>(props: {
               }}
               style={{
                 flex: 1,
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 5,
-                paddingHorizontal: 10,
-                paddingVertical: 5.5,
+                height: THEME.segmentHeight - 5,
                 borderRadius: THEME.radiusControl,
                 borderCurve: "continuous",
-                backgroundColor: selected()
-                  ? (props.accentSoft ? props.accentSoft() : theme().bgPillActive)
-                  : "transparent",
-                borderWidth: 0.5,
-                borderColor: selected()
-                  ? (props.accentColor ? props.accentColor() : theme().borderWindow)
-                  : "transparent",
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: selected() ? theme().bgPillActive : "transparent",
+                borderWidth: selected() ? 0.5 : 0,
+                borderColor: selected() ? theme().borderWindow : "transparent",
                 ...TRANSITION_FAST,
               }}
               hoverStyle={{
-                backgroundColor: selected()
-                  ? (props.accentSoft ? props.accentSoft() : theme().bgPillActive)
-                  : theme().bgRowHover,
+                backgroundColor: selected() ? theme().bgPillActive : theme().bgRowHover,
               }}
             >
               <Text
@@ -328,20 +538,6 @@ export function SegmentedControl<T extends string>(props: {
               >
                 {opt().label}
               </Text>
-              <If when={Boolean(badgeText())}>
-                <Text
-                  style={{
-                    ...TEXT_BASE,
-                    fontSize: 10,
-                    fontVariant: ["tabular-nums"],
-                    color: selected()
-                      ? (props.accentColor ? props.accentColor() : theme().textSecondary)
-                      : theme().textFaint,
-                  }}
-                >
-                  {badgeText()}
-                </Text>
-              </If>
             </Button>
           );
         }}
@@ -352,13 +548,8 @@ export function SegmentedControl<T extends string>(props: {
 
 export function PageHeader(props: {
   title: string;
-  subtitle?: string;
-  icon?: ImageAsset;
-  iconColor?: () => string;
-  iconBg?: () => string;
   onBack: () => void;
   switchLabel?: string;
-  switchIcon?: ImageAsset;
   onSwitch?: () => void;
   rightText?: () => string;
   rightTextColor?: () => string;
@@ -367,11 +558,11 @@ export function PageHeader(props: {
     <View
       desktop={{ windowDrag: true }}
       style={{
+        height: THEME.headerHeight,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
         paddingHorizontal: 12,
-        paddingVertical: 10,
         borderBottomWidth: 1,
         borderColor: theme().divider,
         gap: 8,
@@ -384,11 +575,12 @@ export function PageHeader(props: {
             props.onBack();
           }}
           style={{
+            height: THEME.controlHeight,
             flexDirection: "row",
             alignItems: "center",
+            justifyContent: "center",
             gap: 3,
-            paddingHorizontal: 7,
-            paddingVertical: 4,
+            paddingHorizontal: 8,
             borderRadius: THEME.radiusControl,
             borderCurve: "continuous",
             backgroundColor: "transparent",
@@ -400,25 +592,6 @@ export function PageHeader(props: {
           <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>返回</Text>
         </Button>
         <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textFaint }}>/</Text>
-        <If when={Boolean(props.icon)}>
-          <View
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 6,
-              borderCurve: "continuous",
-              backgroundColor: props.iconBg ? props.iconBg() : theme().bgPillSubtle,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <SvgIcon
-              src={props.icon!}
-              size={12}
-              color={props.iconColor ? props.iconColor() : theme().textPrimary}
-            />
-          </View>
-        </If>
         <Text
           style={{
             ...TEXT_BASE,
@@ -429,48 +602,18 @@ export function PageHeader(props: {
         >
           {props.title}
         </Text>
-        <If when={Boolean(props.subtitle)}>
-          <Text
-            style={{
-              ...TEXT_BASE,
-              fontSize: 10.5,
-              color: theme().textFaint,
-              numberOfLines: 1,
-            }}
-          >
-            {props.subtitle ?? ""}
-          </Text>
-        </If>
       </View>
 
       <If when={Boolean(props.switchLabel && props.onSwitch)}>
-        <Button
+        <UIButton
+          label={props.switchLabel ?? ""}
+          variant="secondary"
+          size="md"
           onPress={() => {
             playSfx("confirm");
             props.onSwitch?.();
           }}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            paddingHorizontal: 9,
-            paddingVertical: 4.5,
-            borderRadius: THEME.radiusControl,
-            borderCurve: "continuous",
-            backgroundColor: theme().bgPillSubtle,
-            borderWidth: 0.5,
-            borderColor: theme().divider,
-            ...TRANSITION_FAST,
-          }}
-          hoverStyle={{ backgroundColor: theme().bgPillActive }}
-        >
-          <If when={Boolean(props.switchIcon)}>
-            <SvgIcon src={props.switchIcon!} size={11} color={theme().textSecondary} />
-          </If>
-          <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textSecondary }}>
-            {props.switchLabel ?? ""}
-          </Text>
-        </Button>
+        />
       </If>
 
       <If when={!props.switchLabel && Boolean(props.rightText)}>
@@ -479,7 +622,7 @@ export function PageHeader(props: {
             ...TEXT_BASE,
             fontSize: 11,
             fontVariant: ["tabular-nums"],
-            paddingRight: 6,
+            paddingRight: 4,
             color: props.rightTextColor ? props.rightTextColor() : theme().textMuted,
           }}
         >

@@ -62,37 +62,37 @@ export interface McpServerPreset {
 export const MCP_SERVER_PRESETS: McpServerPreset[] = [
   {
     id: "exa",
-    name: "Exa 神经搜索 MCP",
-    badge: "免费免 Key",
-    description: "Exa 官方免费托管 MCP：语义网页搜索 + 深度正文提取 + 代码/文档检索。",
+    name: "Exa 搜索",
+    badge: "免费",
+    description: "联网搜索与网页正文读取。",
     config: {
       id: "exa",
       name: "Exa Search",
       transport: "http",
       enabled: true,
       url: "https://mcp.exa.ai/mcp",
-      description: "Exa 神经搜索与深度网页研究（官方免费端点）",
+      description: "联网搜索与网页正文读取",
     },
   },
   {
     id: "context7",
-    name: "Context7 实时文档 MCP",
-    badge: "免费免 Key",
-    description: "实时查询主流开源库与框架最新文档与代码示例，避免模型知识过时。",
+    name: "Context7 文档",
+    badge: "免费",
+    description: "查询常用工具与框架的最新文档。",
     config: {
       id: "context7",
       name: "Context7 Docs",
       transport: "http",
       enabled: true,
       url: "https://mcp.context7.com/mcp",
-      description: "最新编程语言/框架/SDK 官方文档检索",
+      description: "查询常用工具与框架的最新文档",
     },
   },
   {
     id: "filesystem",
-    name: "本地文件系统 MCP",
-    badge: "stdio · npx",
-    description: "通过官方 Filesystem MCP 安全读写常用目录文件（需本机 Node/npx）。",
+    name: "本地文件",
+    badge: "本机",
+    description: "读取和整理桌面、文稿与下载目录中的文件。",
     config: {
       id: "filesystem",
       name: "Filesystem",
@@ -100,14 +100,14 @@ export const MCP_SERVER_PRESETS: McpServerPreset[] = [
       enabled: true,
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-filesystem", "~/Desktop", "~/Documents", "~/Downloads"],
-      description: "官方本地文件系统 MCP 服务",
+      description: "读取和整理常用目录文件",
     },
   },
   {
     id: "fetch",
-    name: "MCP Fetch 网页抓取",
-    badge: "stdio · uvx",
-    description: "官方 Python Fetch MCP，将网页转换为简洁 Markdown（需本机 uvx）。",
+    name: "网页读取",
+    badge: "本机",
+    description: "提取网页正文内容便于总结。",
     config: {
       id: "fetch",
       name: "Fetch",
@@ -115,7 +115,7 @@ export const MCP_SERVER_PRESETS: McpServerPreset[] = [
       enabled: true,
       command: "uvx",
       args: ["mcp-server-fetch"],
-      description: "官方网页抓取转 Markdown MCP",
+      description: "提取网页正文内容",
     },
   },
 ];
@@ -335,6 +335,7 @@ async function httpMcpRequest(
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
+      "User-Agent": "HaloDesktop/1.0 (macOS; +https://halo.evanlong.me)",
       ...(server.headers ?? {}),
     };
     const sid = httpSessionIds.get(server.id);

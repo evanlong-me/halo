@@ -12,25 +12,35 @@ export interface ThemePalette {
   bgCardHover: string;
   bgPopup: string;
 
-  // Concentric radius tokens (window 16 = inset 8 + inner 8)
+  // Concentric radius & unified control sizing tokens
   radiusWindow: number;
+  radiusCard: number;
   radiusRow: number;
   radiusControl: number;
+  controlHeight: number;
+  controlHeightSm: number;
+  inputHeight: number;
+  segmentHeight: number;
+  iconBtnSize: number;
+  iconBtnSizeSm: number;
+  keycapHeight: number;
+  headerHeight: number;
+  footerHeight: number;
 
-  // Razor-thin structural hairlines (0.5pt outer = 1 Retina px)
+  // Razor-thin structural hairlines
   borderWindow: string;
   divider: string;
   dividerSoft: string;
   progressTrack: string;
 
-  // Monochrome high-luxury ink hierarchy
+  // Monochrome ink hierarchy
   textPrimary: string;
   textBody: string;
   textSecondary: string;
   textMuted: string;
   textFaint: string;
 
-  // Ghostty-matched unified typography
+  // Typography
   font: string;
 
   // High-contrast monochrome primary action
@@ -44,22 +54,11 @@ export interface ThemePalette {
   overlayBadgeBg: string;
   overlayBadgeBorder: string;
 
-  // Signature cursor accent & semantic accents
-  accent: string;
-  accentSoft: string;
-  accentBorder: string;
-  sky: string;
-  skySoft: string;
-  violet: string;
-  violetSoft: string;
-
-  // Ultra-restrained semantic dots & states
+  // Restrained semantic dots & destructive/error states only
   dotActive: string;
   dotGuide: string;
   emerald: string;
-  emeraldSoft: string;
   amber: string;
-  amberSoft: string;
   rose: string;
   roseBg: string;
   roseBgHover: string;
@@ -68,23 +67,32 @@ export interface ThemePalette {
 
 const SHARED_METRICS = {
   radiusWindow: 16,
+  radiusCard: 10,
   radiusRow: 8,
   radiusControl: 7,
+  controlHeight: 28,
+  controlHeightSm: 24,
+  inputHeight: 30,
+  segmentHeight: 30,
+  iconBtnSize: 28,
+  iconBtnSizeSm: 24,
+  keycapHeight: 22,
+  headerHeight: 44,
+  footerHeight: 44,
   font: "'Maple Mono NF CN', 'PingFang SC', Menlo, monospace",
 } as const;
 
 export const DARK_THEME: ThemePalette = {
   ...SHARED_METRICS,
 
-  // Raycast Dark: smoked translucent obsidian glass over native dark hudWindow blur
-  bgWindow: "rgba(15, 15, 18, 0.72)",
-  bgFooter: "rgba(255, 255, 255, 0.03)",
-  bgRowHover: "rgba(255, 255, 255, 0.075)",
+  bgWindow: "rgba(15, 15, 18, 0.76)",
+  bgFooter: "rgba(255, 255, 255, 0.028)",
+  bgRowHover: "rgba(255, 255, 255, 0.068)",
   bgPillActive: "rgba(255, 255, 255, 0.13)",
-  bgPillSubtle: "rgba(255, 255, 255, 0.065)",
-  bgSubtleSurface: "rgba(255, 255, 255, 0.025)",
-  bgCard: "rgba(255, 255, 255, 0.042)",
-  bgCardHover: "rgba(255, 255, 255, 0.072)",
+  bgPillSubtle: "rgba(255, 255, 255, 0.06)",
+  bgSubtleSurface: "rgba(255, 255, 255, 0.028)",
+  bgCard: "rgba(255, 255, 255, 0.032)",
+  bgCardHover: "rgba(255, 255, 255, 0.06)",
   bgPopup: "rgba(22, 22, 26, 0.96)",
 
   borderWindow: "rgba(255, 255, 255, 0.13)",
@@ -96,7 +104,7 @@ export const DARK_THEME: ThemePalette = {
   textBody: "#D4D4D8",
   textSecondary: "#A1A1AA",
   textMuted: "#71717A",
-  textFaint: "#4B4B55",
+  textFaint: "#52525B",
 
   ctaBg: "#F5F5F7",
   ctaBgHover: "#E4E4E7",
@@ -107,43 +115,32 @@ export const DARK_THEME: ThemePalette = {
   overlayBadgeBg: "rgba(15, 15, 18, 0.90)",
   overlayBadgeBorder: "rgba(255, 255, 255, 0.14)",
 
-  accent: "#FF6B42",
-  accentSoft: "rgba(255, 107, 66, 0.14)",
-  accentBorder: "rgba(255, 107, 66, 0.34)",
-  sky: "#38BDF8",
-  skySoft: "rgba(56, 189, 248, 0.14)",
-  violet: "#A78BFA",
-  violetSoft: "rgba(167, 139, 250, 0.15)",
-
   dotActive: "#F5F5F7",
   dotGuide: "#A1A1AA",
   emerald: "#34D399",
-  emeraldSoft: "rgba(52, 211, 153, 0.14)",
   amber: "#FBBF24",
-  amberSoft: "rgba(251, 191, 36, 0.15)",
   rose: "#F87171",
-  roseBg: "rgba(248, 113, 113, 0.14)",
-  roseBgHover: "rgba(248, 113, 113, 0.24)",
-  roseSurface: "rgba(248, 113, 113, 0.08)",
+  roseBg: "rgba(248, 113, 113, 0.12)",
+  roseBgHover: "rgba(248, 113, 113, 0.22)",
+  roseSurface: "rgba(248, 113, 113, 0.07)",
 };
 
 export const LIGHT_THEME: ThemePalette = {
   ...SHARED_METRICS,
 
-  // Raycast Light: bright airy frosted alabaster glass over native light hudWindow blur
-  bgWindow: "rgba(246, 246, 248, 0.66)",
-  bgFooter: "rgba(0, 0, 0, 0.032)",
-  bgRowHover: "rgba(0, 0, 0, 0.058)",
-  bgPillActive: "rgba(0, 0, 0, 0.10)",
-  bgPillSubtle: "rgba(0, 0, 0, 0.052)",
-  bgSubtleSurface: "rgba(0, 0, 0, 0.028)",
-  bgCard: "rgba(255, 255, 255, 0.62)",
-  bgCardHover: "rgba(255, 255, 255, 0.86)",
-  bgPopup: "rgba(248, 248, 250, 0.96)",
+  bgWindow: "rgba(246, 246, 248, 0.74)",
+  bgFooter: "rgba(0, 0, 0, 0.026)",
+  bgRowHover: "rgba(0, 0, 0, 0.052)",
+  bgPillActive: "rgba(0, 0, 0, 0.095)",
+  bgPillSubtle: "rgba(0, 0, 0, 0.048)",
+  bgSubtleSurface: "rgba(0, 0, 0, 0.026)",
+  bgCard: "rgba(255, 255, 255, 0.56)",
+  bgCardHover: "rgba(255, 255, 255, 0.80)",
+  bgPopup: "rgba(248, 248, 250, 0.97)",
 
   borderWindow: "rgba(0, 0, 0, 0.11)",
-  divider: "rgba(0, 0, 0, 0.085)",
-  dividerSoft: "rgba(0, 0, 0, 0.052)",
+  divider: "rgba(0, 0, 0, 0.08)",
+  dividerSoft: "rgba(0, 0, 0, 0.05)",
   progressTrack: "rgba(0, 0, 0, 0.10)",
 
   textPrimary: "#18181B",
@@ -161,24 +158,14 @@ export const LIGHT_THEME: ThemePalette = {
   overlayBadgeBg: "rgba(248, 248, 250, 0.94)",
   overlayBadgeBorder: "rgba(0, 0, 0, 0.12)",
 
-  accent: "#E85024",
-  accentSoft: "rgba(232, 80, 36, 0.11)",
-  accentBorder: "rgba(232, 80, 36, 0.28)",
-  sky: "#0284C7",
-  skySoft: "rgba(2, 132, 199, 0.11)",
-  violet: "#7C3AED",
-  violetSoft: "rgba(124, 58, 237, 0.11)",
-
   dotActive: "#18181B",
   dotGuide: "#71717A",
   emerald: "#059669",
-  emeraldSoft: "rgba(5, 150, 105, 0.11)",
   amber: "#D97706",
-  amberSoft: "rgba(217, 119, 6, 0.12)",
   rose: "#DC2626",
-  roseBg: "rgba(220, 38, 38, 0.10)",
-  roseBgHover: "rgba(220, 38, 38, 0.17)",
-  roseSurface: "rgba(220, 38, 38, 0.07)",
+  roseBg: "rgba(220, 38, 38, 0.09)",
+  roseBgHover: "rgba(220, 38, 38, 0.16)",
+  roseSurface: "rgba(220, 38, 38, 0.06)",
 };
 
 export const isLightMode = computed(() => colorScheme() === "light");
@@ -186,7 +173,6 @@ export const theme = computed<ThemePalette>(() =>
   colorScheme() === "light" ? LIGHT_THEME : DARK_THEME,
 );
 
-// Non-color static tokens (radii & font) remain constant across appearances
 export const THEME = SHARED_METRICS;
 
 export const TEXT_BASE = {
@@ -202,6 +188,6 @@ export const TRANSITION_FAST = {
 
 export const TRANSITION_APPEARANCE = {
   transitionProperty: "background-color, border-color",
-  transitionDuration: "260ms" as const,
+  transitionDuration: "240ms" as const,
   transitionTimingFunction: "ease-out" as const,
 } as const;
