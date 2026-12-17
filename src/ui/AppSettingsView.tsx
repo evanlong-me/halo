@@ -1,6 +1,11 @@
 import { Scroll, Text, View } from "nsh";
 import { Select } from "nsh/base";
+import downloadIcon from "../../assets/icons/download.svg";
+import keyboardIcon from "../../assets/icons/keyboard.svg";
+import shieldIcon from "../../assets/icons/shield.svg";
+import slidersIcon from "../../assets/icons/sliders.svg";
 import trashIcon from "../../assets/icons/trash.svg";
+import volumeIcon from "../../assets/icons/volume.svg";
 import {
   cancelPttKeyCapture,
   pttActive,
@@ -32,6 +37,7 @@ import {
   voiceprintStatus,
 } from "../agent/voice";
 import {
+  formatHotkeySymbol,
   isSameHotkey,
   LIVE_TOGGLE_HOTKEY_PRESETS,
   PTT_HOTKEY_PRESETS,
@@ -91,20 +97,22 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
 
   const applyPresetHotkey = (target: VoiceHotkeyTarget, preset: PttHotkeyConfig) => {
+    const sym = formatHotkeySymbol(preset.label);
     const other = target === "live_toggle" ? settings().pttHotkey : settings().liveToggleHotkey;
     if (isSameHotkey(preset, other)) {
       playSfx("error");
-      voiceNotice.set({ ok: false, text: `「${preset.label}」已被另一项快捷键占用` });
+      voiceNotice.set({ ok: false, text: `「${sym}」已被另一项快捷键占用` });
       return;
     }
+    const normalized = { ...preset, label: sym };
     if (target === "live_toggle") {
-      setLiveToggleHotkey(preset);
-      void syncPttConfig({ liveToggleHotkey: preset });
-      voiceNotice.set({ ok: true, text: `实时对话已设为 ${preset.label}` });
+      setLiveToggleHotkey(normalized);
+      void syncPttConfig({ liveToggleHotkey: normalized });
+      voiceNotice.set({ ok: true, text: `实时对话已设为 ${sym}` });
     } else {
-      setPttHotkey(preset);
-      void syncPttConfig({ pttHotkey: preset });
-      voiceNotice.set({ ok: true, text: `按住说话已设为 ${preset.label}` });
+      setPttHotkey(normalized);
+      void syncPttConfig({ pttHotkey: normalized });
+      voiceNotice.set({ ok: true, text: `按住说话已设为 ${sym}` });
     }
     playSfx("confirm");
   };
@@ -161,7 +169,10 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                 } else {
                   void startPttKeyCapture(opts.target, (spec, tgt) => {
                     const name = tgt === "live_toggle" ? "实时对话" : "按住说话";
-                    voiceNotice.set({ ok: true, text: `${name}已设为 ${spec.label}` });
+                    voiceNotice.set({
+                      ok: true,
+                      text: `${name}已设为 ${formatHotkeySymbol(spec.label)}`,
+                    });
                   });
                 }
               }}
@@ -179,7 +190,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <Each of={opts.presets} key={(p) => p.label}>
             {(p) => (
               <ChoiceChip
-                label={p().label}
+                label={formatHotkeySymbol(p().label)}
                 selected={() => isSameHotkey(opts.current(), p())}
                 onPress={() => applyPresetHotkey(opts.target, p())}
               />
@@ -224,7 +235,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "controls"}>
             <View style={{ gap: 16 }}>
               <View>
-                <SettingsGroupHeader title="鼠标与输入" />
+                <SettingsGroupHeader title="鼠标与输入" icon={slidersIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -348,6 +359,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               <View>
                 <SettingsGroupHeader
                   title="语音快捷键"
+                  icon={keyboardIcon}
                   right={pttActive() ? "已就绪" : "需开启权限"}
                   dotColor={pttActive() ? theme().emerald : theme().amber}
                 />
@@ -391,7 +403,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "audio"}>
             <View style={{ gap: 16 }}>
               <View>
-                <SettingsGroupHeader title="声音" />
+                <SettingsGroupHeader title="声音" icon={volumeIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -514,7 +526,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
 
               <View>
-                <SettingsGroupHeader title="离线语音包" right="中英双语" />
+                <SettingsGroupHeader title="离线语音包" icon={downloadIcon} right="中英双语" />
                 <View style={settingsCardStyle()}>
                   {/* Speech-to-Text */}
                   <View
@@ -803,7 +815,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               <UpdateSettingsSection />
 
               <View>
-                <SettingsGroupHeader title="权限" />
+                <SettingsGroupHeader title="权限" icon={shieldIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -845,7 +857,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
 
               <View>
-                <SettingsGroupHeader title="快捷键" />
+                <SettingsGroupHeader title="快捷键" icon={keyboardIcon} />
                 <View style={settingsCardStyle()}>
                   <Each
                     of={[

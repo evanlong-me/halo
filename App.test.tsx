@@ -72,7 +72,12 @@ import {
   sanitizeGeminiSchema,
   type ChatMessage,
 } from "./src/llm/client";
-import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, settings } from "./src/llm/providers";
+import {
+  DEFAULT_LIVE_TOGGLE_HOTKEY,
+  DEFAULT_PTT_HOTKEY,
+  formatHotkeySymbol,
+  settings,
+} from "./src/llm/providers";
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
@@ -88,12 +93,14 @@ test("renders unified voice-first Halo HUD with minimalist dual shortcut hints",
         t.startsWith("晚上好") ||
         t.startsWith("夜深了"),
     ),
-  ).toBe(true);
+  ).toBe(false);
   expect(app.texts()).toContain("按住说话");
-  expect(app.texts()).toContain("右侧 Option");
+  expect(app.texts()).toContain("右 ⌥");
   expect(app.texts()).toContain("实时对话");
-  expect(app.texts()).toContain("Option + Space");
+  expect(app.texts()).toContain("⌥ Space");
   expect(app.texts()).toContain("快捷指令");
+  expect(app.texts()).not.toContain("右侧 Option");
+  expect(app.texts()).not.toContain("Option + Space");
   expect(app.texts()).not.toContain("说话");
   expect(app.texts()).not.toContain("发送");
   expect(app.texts()).not.toContain("操控");
@@ -176,9 +183,9 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("移动鼠标自动暂停");
   expect(app.texts()).toContain("语音快捷键");
   expect(app.texts()).toContain("实时对话");
-  expect(app.texts()).toContain("Option + Space");
+  expect(app.texts()).toContain("⌥ Space");
   expect(app.texts()).toContain("按住说话");
-  expect(app.texts()).toContain("右侧 Option");
+  expect(app.texts()).toContain("右 ⌥");
   expect(app.texts()).toContain("录制按键");
   expect(app.texts()).not.toContain("模型与服务");
   expect(app.texts()).not.toContain("海外");
@@ -430,8 +437,15 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
 
   expect(DEFAULT_PTT_HOTKEY.mode).toBe("single_modifier");
   expect(DEFAULT_PTT_HOTKEY.keyCode).toBe(61);
-  expect(DEFAULT_PTT_HOTKEY.label).toBe("右侧 Option");
+  expect(DEFAULT_PTT_HOTKEY.label).toBe("右 ⌥");
   expect(settings().pttHotkey.keyCode).toBe(61);
+  expect(formatHotkeySymbol("右侧 Option")).toBe("右 ⌥");
+  expect(formatHotkeySymbol("Option + Space")).toBe("⌥ Space");
+  expect(formatHotkeySymbol("Ctrl + Shift + Space")).toBe("⌃ ⇧ Space");
+  expect(formatHotkeySymbol("右侧 Command")).toBe("右 ⌘");
+  expect(formatHotkeySymbol("Ctrl+Space")).toBe("⌃ Space");
+  expect(formatHotkeySymbol("Esc")).toBe("⎋");
+  expect(formatHotkeySymbol("CMD + SHIFT + 3")).toBe("⌘ ⇧ 3");
 });
 
 test("supports story TTS preview, context-aware voice tone, and cache-first trajectory replay", () => {

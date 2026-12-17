@@ -1,5 +1,8 @@
 import { Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
+import activityIcon from "../../assets/icons/activity.svg";
+import clockIcon from "../../assets/icons/clock.svg";
+import layersIcon from "../../assets/icons/layers.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import {
@@ -27,6 +30,7 @@ import {
 } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
 import { speakTextIfReady } from "../agent/voice";
+import { formatHotkeySymbol } from "../llm/providers";
 import {
   HairlineProgress,
   IconButton,
@@ -35,6 +39,7 @@ import {
   settingsCardStyle,
   SettingsGroupHeader,
   StatusDot,
+  SvgIcon,
   UIButton,
   VerticalDivider,
 } from "./primitives";
@@ -96,7 +101,10 @@ function formatStepDetail(step: RecordedStep): {
 } {
   const args = step.args ?? {};
   if (step.tool === "keyboard_hotkey" && Array.isArray(args.keys) && args.keys.length > 0) {
-    return { mode: "keys", text: args.keys.map((k) => String(k).toUpperCase()).join(" + ") };
+    return {
+      mode: "keys",
+      text: formatHotkeySymbol(args.keys.map((k) => String(k).toUpperCase()).join(" + ")),
+    };
   }
   if (step.tool === "keyboard_type" && typeof args.text === "string" && args.text.length > 0) {
     const trimmed = args.text.length > 64 ? `${args.text.slice(0, 64)}…` : args.text;
@@ -121,6 +129,7 @@ export function TrajectoryListSection() {
     >
       <SectionTitle
         text="任务轨迹"
+        icon={clockIcon}
         right={
           totalTokens() > 0
             ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
@@ -140,7 +149,7 @@ export function TrajectoryListSection() {
                 style={{
                   ...settingsCardStyle(),
                   flexDirection: "row",
-                  alignItems: "center",
+                  alignItems: "stretch",
                 }}
               >
                 <Button
@@ -151,9 +160,10 @@ export function TrajectoryListSection() {
                   style={{
                     flex: 1,
                     minWidth: 0,
-                    paddingHorizontal: 12,
+                    paddingHorizontal: 13,
                     paddingVertical: 10,
                     gap: 4,
+                    borderRadius: 0,
                     backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
@@ -247,29 +257,70 @@ export function TrajectoryListSection() {
 
                 <View
                   style={{
-                    flexDirection: "row",
+                    width: 0.5,
+                    alignSelf: "stretch",
+                    backgroundColor: theme().divider,
+                  }}
+                />
+
+                <Button
+                  disabled={isBusy()}
+                  onPress={() => void replayAgentSteps(a().id)}
+                  style={{
+                    alignSelf: "stretch",
+                    paddingHorizontal: 13,
                     alignItems: "center",
-                    gap: 2,
-                    paddingRight: 8,
-                    paddingLeft: 2,
+                    justifyContent: "center",
+                    borderRadius: 0,
+                    backgroundColor: "transparent",
+                    opacity: isBusy() ? 0.45 : 1,
+                    flexShrink: 0,
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{
+                    backgroundColor: isBusy() ? "transparent" : theme().bgCardHover,
                   }}
                 >
-                  <UIButton
-                    label="复用"
-                    variant="ghost"
-                    size="md"
-                    disabled={isBusy}
-                    onPress={() => void replayAgentSteps(a().id)}
-                  />
-                  <IconButton
-                    icon={trashIcon}
-                    danger
-                    onPress={() => {
-                      playSfx("back");
-                      removeAgent(a().id);
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11.5,
+                      fontWeight: "500",
+                      color: theme().textSecondary,
+                      numberOfLines: 1,
                     }}
-                  />
-                </View>
+                  >
+                    复用
+                  </Text>
+                </Button>
+
+                <View
+                  style={{
+                    width: 0.5,
+                    alignSelf: "stretch",
+                    backgroundColor: theme().divider,
+                  }}
+                />
+
+                <Button
+                  onPress={() => {
+                    playSfx("back");
+                    removeAgent(a().id);
+                  }}
+                  style={{
+                    width: 38,
+                    alignSelf: "stretch",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: 0,
+                    backgroundColor: "transparent",
+                    flexShrink: 0,
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: theme().roseBg }}
+                >
+                  <SvgIcon src={trashIcon} size={12.5} color={theme().textMuted} />
+                </Button>
               </View>
             );
           }}
@@ -550,6 +601,7 @@ export function TrajectoryDetailView() {
         <View>
           <SettingsGroupHeader
             title="执行计划"
+            icon={layersIcon}
             right={`${donePlanCount()}/${liveTaskPlan().length}`}
           />
           <View style={{ ...settingsCardStyle(), paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
@@ -607,7 +659,7 @@ export function TrajectoryDetailView() {
 
       {/* Monochrome Connected Step Timeline */}
       <View>
-        <SettingsGroupHeader title="操作轨迹" right={`${steps().length} 步`} />
+        <SettingsGroupHeader title="操作轨迹" icon={activityIcon} right={`${steps().length} 步`} />
         <If when={steps().length > 0}>
           <View style={settingsCardStyle()}>
             <Each of={steps()} key={(s) => s.id}>
@@ -751,6 +803,7 @@ export function TrajectoryDetailView() {
       <View>
         <SettingsGroupHeader
           title="语音播报"
+          icon={volumeIcon}
           right={replayStage() === "speak" ? "播报中…" : undefined}
           dotColor={replayStage() === "speak" ? theme().emerald : undefined}
         />

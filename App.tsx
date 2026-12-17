@@ -52,7 +52,7 @@ function HaloApp() {
   const agentSettingsTab = signal<AgentSettingsTab>("model");
   const appSettingsTab = signal<AppSettingsTab>("controls");
   const permissions = signal<PermissionItem[]>([]);
-  const shortcutLabel = signal("Ctrl+Space");
+  const shortcutLabel = signal("⌃ Space");
 
   const openAgentSettings = (tab: AgentSettingsTab = "model") => {
     agentSettingsTab.set(tab);
@@ -211,13 +211,13 @@ function HaloApp() {
     void (async () => {
       const okCtrl = await GlobalShortcut.register("ctrl+space", () => toggleMainWindow(false));
       if (okCtrl) {
-        shortcutLabel.set("Ctrl+Space");
+        shortcutLabel.set("⌃ Space");
       } else {
         const okShift = await GlobalShortcut.register("ctrl+shift+space", () =>
           toggleMainWindow(false),
         );
         if (okShift) {
-          shortcutLabel.set("Ctrl+Shift+Space");
+          shortcutLabel.set("⌃ ⇧ Space");
         }
       }
     })();

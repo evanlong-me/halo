@@ -1,4 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
+import folderIcon from "../../assets/icons/folder.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import shieldIcon from "../../assets/icons/shield.svg";
 import { playSfx } from "../agent/sfx";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../native";
 import {
@@ -214,7 +217,7 @@ export function PermissionsView(props: PermissionsViewProps) {
           </View>
 
           <View>
-            <SettingsGroupHeader title="所需权限" />
+            <SettingsGroupHeader title="所需权限" icon={shieldIcon} />
             <View style={settingsCardStyle()}>
               <Each of={coreItems()} key={(item) => item.id}>
                 {(item, idx) => {
@@ -281,7 +284,7 @@ export function PermissionsView(props: PermissionsViewProps) {
 
           <If when={identity() !== null}>
             <View>
-              <SettingsGroupHeader title="应用位置" />
+              <SettingsGroupHeader title="应用位置" icon={folderIcon} />
               <View style={settingsCardStyle()}>
                 <View
                   style={{
@@ -325,6 +328,7 @@ export function PermissionsView(props: PermissionsViewProps) {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
           <UIButton
             label="刷新"
+            icon={refreshIcon}
             variant="ghost"
             size="md"
             disabled={() => busy()}

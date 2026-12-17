@@ -1,6 +1,10 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import layersIcon from "../../assets/icons/layers.svg";
+import linkIcon from "../../assets/icons/link.svg";
 import refreshIcon from "../../assets/icons/refresh.svg";
+import sparkIcon from "../../assets/icons/spark.svg";
+import terminalIcon from "../../assets/icons/terminal.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import {
   MCP_SERVER_PRESETS,
@@ -78,6 +82,7 @@ export function UpdateSettingsSection() {
     <View>
       <SettingsGroupHeader
         title="版本更新"
+        icon={refreshIcon}
         right={ver().displayVersion}
         dotColor={
           st().status === "ready" || st().status === "available"
@@ -199,7 +204,7 @@ export function WebSearchSettingsSection() {
 
   return (
     <View>
-      <SettingsGroupHeader title="联网搜索" right={activePreset().name} />
+      <SettingsGroupHeader title="联网搜索" icon={linkIcon} right={activePreset().name} />
       <View style={settingsCardStyle()}>
         <View
           style={{
@@ -288,6 +293,7 @@ export function MemoryCompanionSettingsSection() {
     <View>
       <SettingsGroupHeader
         title="记忆与偏好"
+        icon={sparkIcon}
         right={`${memories().length} 条`}
         dotColor={settings().memoryEnabled ? theme().emerald : undefined}
       />
@@ -591,6 +597,7 @@ export function SkillsAndMcpSettingsSection() {
       <View>
         <SettingsGroupHeader
           title="技能"
+          icon={layersIcon}
           right={`${getEnabledSkills().length}/${skills().length}`}
         />
         <View style={settingsCardStyle()}>
@@ -714,6 +721,7 @@ export function SkillsAndMcpSettingsSection() {
       <View>
         <SettingsGroupHeader
           title="扩展工具"
+          icon={terminalIcon}
           right={`${activeToolsCount()} 个可用`}
         />
         <View style={settingsCardStyle()}>

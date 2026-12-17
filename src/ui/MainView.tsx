@@ -1,8 +1,12 @@
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import shieldIcon from "../../assets/icons/shield.svg";
+import slidersIcon from "../../assets/icons/sliders.svg";
+import sparkIcon from "../../assets/icons/spark.svg";
+import zapIcon from "../../assets/icons/zap.svg";
 import pointerIcon from "../../assets/tray.svg";
-import { buildCompanionGreeting, recentMemoryHint } from "../agent/memory";
+import { recentMemoryHint } from "../agent/memory";
 import { pttPressed } from "../agent/ptt";
 import {
   agentStatus,
@@ -38,7 +42,7 @@ import {
   voiceprintEnrolling,
   voiceprintStatus,
 } from "../agent/voice";
-import { getActiveProvider, settings } from "../llm/providers";
+import { formatHotkeySymbol, getActiveProvider, settings } from "../llm/providers";
 import type { PermissionItem } from "../native";
 import type { AgentSettingsTab } from "./AgentSettingsView";
 import type { AppSettingsTab } from "./AppSettingsView";
@@ -106,7 +110,7 @@ export function MainView(props: MainViewProps) {
     if (agentStatus() === "paused") return "已暂停";
     if (agentStatus() === "error") return "未能完成";
     if (currentSession()) return "任务详情";
-    return buildCompanionGreeting().headline;
+    return "Halo";
   };
 
   const voiceSubline = () => {
@@ -116,14 +120,13 @@ export function MainView(props: MainViewProps) {
       return tr ? `“${tr}”` : realtimeLiveStatus();
     }
     if (voiceRecording()) {
-      return pttPressed() ? `松开 ${settings().pttHotkey.label} 发送` : "";
+      return pttPressed() ? `松开 ${formatHotkeySymbol(settings().pttHotkey.label)} 发送` : "";
     }
     if (voiceTranscribing()) return "正在理解你的指令";
     if (voiceNotice()?.text) return voiceNotice()!.text;
     if (agentStatus() === "running") return agentStatusText();
     if (recentMemoryHint()) return recentMemoryHint()!;
     if (lastSkillLoadedHint() && currentSession()) return lastSkillLoadedHint()!;
-    if (!currentSession()) return buildCompanionGreeting().subline;
     return "";
   };
 
@@ -143,11 +146,12 @@ export function MainView(props: MainViewProps) {
       <View
         desktop={{ windowDrag: true }}
         style={{
+          minHeight: THEME.headerHeight + 4,
           flexDirection: "row",
           alignItems: "center",
           paddingHorizontal: 16,
-          paddingVertical: 14,
-          gap: 10,
+          paddingVertical: 10,
+          gap: 8,
           borderBottomWidth: 1,
           borderColor: theme().divider,
         }}
@@ -181,25 +185,26 @@ export function MainView(props: MainViewProps) {
           <SvgIcon src={pointerIcon} size={17} color={theme().textPrimary} />
         </If>
 
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <StatusDot
-              color={statusColor()}
-              size={5}
-              pulse={
-                voiceprintEnrolling() ||
-                voiceRecording() ||
-                voiceTranscribing() ||
-                realtimeLiveActive() ||
-                realtimeLiveConnecting() ||
-                agentStatus() === "running"
-              }
-            />
+            <If when={voiceHeadline() !== "Halo"}>
+              <StatusDot
+                color={statusColor()}
+                size={5}
+                pulse={
+                  voiceprintEnrolling() ||
+                  voiceRecording() ||
+                  voiceTranscribing() ||
+                  realtimeLiveActive() ||
+                  realtimeLiveConnecting() ||
+                  agentStatus() === "running"
+                }
+              />
+            </If>
             <Text
               style={{
                 ...TEXT_BASE,
-                flex: 1,
-                fontSize: 13.5,
+                fontSize: voiceHeadline() === "Halo" ? 14 : 13.5,
                 fontWeight: "600",
                 numberOfLines: 1,
                 color: theme().textPrimary,
@@ -207,6 +212,9 @@ export function MainView(props: MainViewProps) {
             >
               {voiceHeadline()}
             </Text>
+            <If when={voiceHeadline() === "Halo"}>
+              <StatusDot color={statusColor()} size={4.5} />
+            </If>
           </View>
           <If when={Boolean(voiceSubline())}>
             <Text
@@ -307,14 +315,7 @@ export function MainView(props: MainViewProps) {
               <TrajectoryListSection />
             </If>
 
-            <SectionTitle
-              text="快捷指令"
-              right={
-                settings().pttEnabled
-                  ? `按住 ${settings().pttHotkey.label} 说话`
-                  : props.shortcutLabel()
-              }
-            />
+            <SectionTitle text="快捷指令" icon={zapIcon} />
 
             <View style={{ paddingHorizontal: 10, gap: 2 }}>
               <Each of={QUICK_PROMPTS} key={(p) => p.label}>
@@ -592,23 +593,11 @@ export function MainView(props: MainViewProps) {
           style={{
             flexDirection: "row",
             alignItems: "center",
-            gap: 7,
             paddingLeft: 2,
             flex: 1,
             minWidth: 0,
           }}
         >
-          <Text
-            style={{
-              ...TEXT_BASE,
-              fontSize: 12,
-              fontWeight: "600",
-              color: theme().textPrimary,
-            }}
-          >
-            Halo
-          </Text>
-          <VerticalDivider />
           <Text
             style={{
               ...TEXT_BASE,
@@ -627,6 +616,7 @@ export function MainView(props: MainViewProps) {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
           <UIButton
             label="Agent"
+            icon={sparkIcon}
             variant="ghost"
             size="md"
             onPress={() => props.onOpenAgentSettings("model")}
@@ -634,6 +624,7 @@ export function MainView(props: MainViewProps) {
           <VerticalDivider />
           <UIButton
             label={`权限 ${coreGranted()}/${coreTotal()}`}
+            icon={shieldIcon}
             variant="ghost"
             size="md"
             tone={() => (allCoreOk() || corePerms().length === 0 ? "default" : "amber")}
@@ -642,6 +633,7 @@ export function MainView(props: MainViewProps) {
           <VerticalDivider />
           <UIButton
             label="软件设置"
+            icon={slidersIcon}
             variant="ghost"
             size="md"
             onPress={() => props.onOpenAppSettings("controls")}

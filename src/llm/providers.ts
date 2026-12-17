@@ -14,36 +14,83 @@ const CG_FLAG_SHIFT = 0x0002_0000;
 const CG_FLAG_CTRL = 0x0004_0000;
 const CG_FLAG_ALT = 0x0008_0000;
 
+export function formatHotkeySymbol(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  const sideMap: Array<[RegExp, string]> = [
+    [/^(右侧|右|right)\s*(option|alt|⌥)$/i, "右 ⌥"],
+    [/^(左侧|左|left)\s*(option|alt|⌥)$/i, "左 ⌥"],
+    [/^(右侧|右|right)\s*(command|cmd|meta|super|⌘)$/i, "右 ⌘"],
+    [/^(左侧|左|left)\s*(command|cmd|meta|super|⌘)$/i, "左 ⌘"],
+    [/^(右侧|右|right)\s*(shift|⇧)$/i, "右 ⇧"],
+    [/^(左侧|左|left)\s*(shift|⇧)$/i, "左 ⇧"],
+    [/^(右侧|右|right)\s*(control|ctrl|⌃)$/i, "右 ⌃"],
+    [/^(左侧|左|left)\s*(control|ctrl|⌃)$/i, "左 ⌃"],
+  ];
+  for (const [re, sym] of sideMap) {
+    if (re.test(trimmed)) return sym;
+  }
+
+  const mapToken = (tok: string): string => {
+    const clean = tok.trim();
+    const low = clean.toLowerCase();
+    if (low === "ctrl" || low === "control" || low === "⌃") return "⌃";
+    if (low === "opt" || low === "option" || low === "alt" || low === "⌥") return "⌥";
+    if (low === "shift" || low === "⇧") return "⇧";
+    if (low === "cmd" || low === "command" || low === "meta" || low === "super" || low === "⌘") {
+      return "⌘";
+    }
+    if (low === "fn" || low === "globe") return "fn";
+    if (low === "space" || low === "spacebar") return "Space";
+    if (low === "esc" || low === "escape") return "⎋";
+    if (low === "return" || low === "enter") return "↵";
+    if (low === "tab") return "⇥";
+    if (low === "backspace" || low === "delete") return "⌫";
+    if (low === "up" || low === "arrowup") return "↑";
+    if (low === "down" || low === "arrowdown") return "↓";
+    if (low === "left" || low === "arrowleft") return "←";
+    if (low === "right" || low === "arrowright") return "→";
+    return clean;
+  };
+
+  return trimmed
+    .split(/\s*\+\s*/)
+    .filter(Boolean)
+    .map(mapToken)
+    .join(" ");
+}
+
 export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
   mode: "single_modifier",
   keyCode: 61, // Right Option
   modifiers: 0,
-  label: "右侧 Option",
+  label: "右 ⌥",
 };
 
 export const DEFAULT_LIVE_TOGGLE_HOTKEY: PttHotkeyConfig = {
   mode: "key_combo",
   keyCode: 49, // Space
   modifiers: CG_FLAG_ALT,
-  label: "Option + Space",
+  label: "⌥ Space",
 };
 
 export const PTT_HOTKEY_PRESETS: PttHotkeyConfig[] = [
   DEFAULT_PTT_HOTKEY,
-  { mode: "single_modifier", keyCode: 63, modifiers: 0, label: "Fn" },
-  { mode: "modifier_combo", keyCode: -1, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "Ctrl + Option" },
+  { mode: "single_modifier", keyCode: 63, modifiers: 0, label: "fn" },
+  { mode: "modifier_combo", keyCode: -1, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "⌃ ⌥" },
   { mode: "key_combo", keyCode: 96, modifiers: 0, label: "F5" },
 ];
 
 export const LIVE_TOGGLE_HOTKEY_PRESETS: PttHotkeyConfig[] = [
   DEFAULT_LIVE_TOGGLE_HOTKEY,
   { mode: "key_combo", keyCode: 97, modifiers: 0, label: "F6" },
-  { mode: "single_modifier", keyCode: 54, modifiers: 0, label: "右侧 Command" },
+  { mode: "single_modifier", keyCode: 54, modifiers: 0, label: "右 ⌘" },
   {
     mode: "key_combo",
     keyCode: 49,
     modifiers: CG_FLAG_CTRL | CG_FLAG_SHIFT,
-    label: "Ctrl + Shift + Space",
+    label: "⌃ ⇧ Space",
   },
 ];
 
@@ -375,7 +422,7 @@ export async function loadSettings(): Promise<void> {
                       : "single_modifier",
                 keyCode: parsed.pttHotkey.keyCode,
                 modifiers: Number(parsed.pttHotkey.modifiers ?? 0),
-                label: parsed.pttHotkey.label.trim() || DEFAULT_PTT_HOTKEY.label,
+                label: formatHotkeySymbol(parsed.pttHotkey.label) || DEFAULT_PTT_HOTKEY.label,
               }
             : { ...DEFAULT_PTT_HOTKEY },
         liveToggleEnabled:
@@ -395,7 +442,9 @@ export async function loadSettings(): Promise<void> {
                       : "single_modifier",
                 keyCode: parsed.liveToggleHotkey.keyCode,
                 modifiers: Number(parsed.liveToggleHotkey.modifiers ?? 0),
-                label: parsed.liveToggleHotkey.label.trim() || DEFAULT_LIVE_TOGGLE_HOTKEY.label,
+                label:
+                  formatHotkeySymbol(parsed.liveToggleHotkey.label) ||
+                  DEFAULT_LIVE_TOGGLE_HOTKEY.label,
               }
             : { ...DEFAULT_LIVE_TOGGLE_HOTKEY },
         maxSteps:

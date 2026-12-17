@@ -1,5 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import cpuIcon from "../../assets/icons/cpu.svg";
 import { playSfx } from "../agent/sfx";
 import { testConnection, warmUpProviderTls } from "../llm/client";
 import {
@@ -124,7 +125,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 16 }}>
           <If when={props.activeTab() === "model"}>
             <View>
-              <SettingsGroupHeader title="模型与服务" />
+              <SettingsGroupHeader title="模型与服务" icon={cpuIcon} />
               <View style={settingsCardStyle()}>
                 {/* Provider Selector */}
                 <View

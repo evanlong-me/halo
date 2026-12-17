@@ -1,10 +1,11 @@
-import { Image, Text, View, type ImageAsset } from "nsh";
+import { Image, signal, Text, View, type ImageAsset } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import { playSfx } from "../agent/sfx";
+import { formatHotkeySymbol } from "../llm/providers";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
-export function SectionTitle(props: { text: string; right?: string }) {
+export function SectionTitle(props: { text: string; right?: string; icon?: ImageAsset }) {
   return (
     <View
       style={{
@@ -16,16 +17,21 @@ export function SectionTitle(props: { text: string; right?: string }) {
         paddingBottom: 6,
       }}
     >
-      <Text
-        style={{
-          ...TEXT_BASE,
-          fontSize: 11,
-          fontWeight: "500",
-          color: theme().textMuted,
-        }}
-      >
-        {props.text}
-      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <If when={Boolean(props.icon)}>
+          <SvgIcon src={props.icon!} size={11.5} color={theme().textMuted} />
+        </If>
+        <Text
+          style={{
+            ...TEXT_BASE,
+            fontSize: 11,
+            fontWeight: "500",
+            color: theme().textMuted,
+          }}
+        >
+          {props.text}
+        </Text>
+      </View>
       <If when={Boolean(props.right)}>
         <Text
           style={{
@@ -175,6 +181,7 @@ export function SettingsGroupHeader(props: {
   title: string;
   right?: string;
   dotColor?: string;
+  icon?: ImageAsset;
 }) {
   return (
     <View
@@ -186,16 +193,21 @@ export function SettingsGroupHeader(props: {
         paddingBottom: 6,
       }}
     >
-      <Text
-        style={{
-          ...TEXT_BASE,
-          fontSize: 11,
-          fontWeight: "500",
-          color: theme().textMuted,
-        }}
-      >
-        {props.title}
-      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <If when={Boolean(props.icon)}>
+          <SvgIcon src={props.icon!} size={11.5} color={theme().textMuted} />
+        </If>
+        <Text
+          style={{
+            ...TEXT_BASE,
+            fontSize: 11,
+            fontWeight: "500",
+            color: theme().textMuted,
+          }}
+        >
+          {props.title}
+        </Text>
+      </View>
       <If when={Boolean(props.right)}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
           <If when={Boolean(props.dotColor)}>
@@ -223,6 +235,7 @@ export type UIButtonSize = "sm" | "md" | "input";
 export function UIButton(props: {
   label: string;
   onPress: () => void;
+  icon?: ImageAsset;
   variant?: UIButtonVariant;
   size?: UIButtonSize;
   disabled?: () => boolean;
@@ -289,6 +302,7 @@ export function UIButton(props: {
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
+        gap: props.icon ? 5 : 0,
         backgroundColor: bg(),
         borderWidth: variant() === "secondary" ? 0.5 : 0,
         borderColor: borderColor(),
@@ -301,6 +315,9 @@ export function UIButton(props: {
       }}
       hoverStyle={{ backgroundColor: hoverBg() }}
     >
+      <If when={Boolean(props.icon)}>
+        <SvgIcon src={props.icon!} size={size() === "sm" ? 11 : 12} color={textColor()} />
+      </If>
       <Text
         style={{
           ...TEXT_BASE,
@@ -470,7 +487,7 @@ export function Keycap(props: { label: string }) {
           numberOfLines: 1,
         }}
       >
-        {props.label}
+        {formatHotkeySymbol(props.label)}
       </Text>
     </View>
   );
@@ -486,6 +503,14 @@ export function SegmentedControl<T extends string>(props: {
   value: () => T;
   onChange: (value: T) => void;
 }) {
+  const innerWidth = signal(0);
+  const count = () => Math.max(1, props.options.length);
+  const activeIndex = () => {
+    const idx = props.options.findIndex((o) => o.value === props.value());
+    return idx >= 0 ? idx : 0;
+  };
+  const thumbWidth = () => (innerWidth() > 0 ? innerWidth() / count() : 0);
+
   return (
     <View
       style={{
@@ -498,50 +523,91 @@ export function SegmentedControl<T extends string>(props: {
         backgroundColor: theme().bgSubtleSurface,
         borderWidth: 0.5,
         borderColor: theme().divider,
-        gap: 2,
       }}
     >
-      <Each of={props.options} key={(o) => o.value}>
-        {(opt) => {
-          const selected = () => props.value() === opt().value;
-          return (
-            <Button
-              onPress={() => {
-                if (!selected()) {
-                  playSfx("confirm");
-                  props.onChange(opt().value);
-                }
-              }}
-              style={{
-                flex: 1,
-                height: THEME.segmentHeight - 5,
-                borderRadius: THEME.radiusControl,
-                borderCurve: "continuous",
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: selected() ? theme().bgPillActive : "transparent",
-                borderWidth: selected() ? 0.5 : 0,
-                borderColor: selected() ? theme().borderWindow : "transparent",
-                ...TRANSITION_FAST,
-              }}
-              hoverStyle={{
-                backgroundColor: selected() ? theme().bgPillActive : theme().bgRowHover,
-              }}
-            >
-              <Text
+      <View
+        onLayout={({ bounds }) => {
+          const w = bounds.size.width;
+          if (w > 0 && Math.abs(w - innerWidth()) > 0.5) innerWidth.set(w);
+        }}
+        style={{
+          flex: 1,
+          height: THEME.segmentHeight - 5,
+          flexDirection: "row",
+          alignItems: "center",
+          position: "relative",
+        }}
+      >
+        <If when={thumbWidth() > 0}>
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: 0,
+              width: thumbWidth(),
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: theme().bgPillActive,
+              borderWidth: 0.5,
+              borderColor: theme().borderWindow,
+              pointerEvents: "none",
+              transform: [{ translateX: activeIndex() * thumbWidth() }],
+              transitionProperty: "transform, background-color, border-color",
+              transitionDuration: "210ms",
+              transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+          />
+        </If>
+
+        <Each of={props.options} key={(o) => o.value}>
+          {(opt) => {
+            const selected = () => props.value() === opt().value;
+            const fallbackActive = () => selected() && thumbWidth() <= 0;
+            return (
+              <Button
+                onPress={() => {
+                  if (!selected()) {
+                    playSfx("confirm");
+                    props.onChange(opt().value);
+                  }
+                }}
                 style={{
-                  ...TEXT_BASE,
-                  fontSize: 11.5,
-                  fontWeight: selected() ? "600" : "400",
-                  color: selected() ? theme().textPrimary : theme().textSecondary,
+                  flex: 1,
+                  height: THEME.segmentHeight - 5,
+                  borderRadius: THEME.radiusControl,
+                  borderCurve: "continuous",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: fallbackActive() ? theme().bgPillActive : "transparent",
+                  borderWidth: fallbackActive() ? 0.5 : 0,
+                  borderColor: fallbackActive() ? theme().borderWindow : "transparent",
+                  transitionProperty: "background-color, opacity",
+                  transitionDuration: "150ms",
+                  transitionTimingFunction: "ease-out",
+                }}
+                hoverStyle={{
+                  backgroundColor: selected() ? "transparent" : theme().bgRowHover,
                 }}
               >
-                {opt().label}
-              </Text>
-            </Button>
-          );
-        }}
-      </Each>
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11.5,
+                    fontWeight: selected() ? "600" : "400",
+                    color: selected() ? theme().textPrimary : theme().textSecondary,
+                    transitionProperty: "color",
+                    transitionDuration: "160ms",
+                    transitionTimingFunction: "ease-out",
+                  }}
+                >
+                  {opt().label}
+                </Text>
+              </Button>
+            );
+          }}
+        </Each>
+      </View>
     </View>
   );
 }

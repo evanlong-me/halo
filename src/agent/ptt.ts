@@ -1,5 +1,6 @@
 import { signal } from "nsh";
 import {
+  formatHotkeySymbol,
   isSameHotkey,
   setLiveToggleHotkey,
   setPttHotkey,
@@ -136,7 +137,7 @@ async function handlePttPressed(): Promise<void> {
       pttPressed.set(false);
       voiceNotice.set({
         ok: false,
-        text: "请先在设置中下载 Qwen3-ASR 0.6B 后使用按住说话（或使用实时对话快捷键）",
+        text: "请先在软件设置中下载「语音听写」离线语音包",
       });
       handlers?.onNeedVoiceSetup();
       return;
@@ -252,26 +253,30 @@ export function initGlobalPtt(opts: {
             pttCapturingTarget.set(null);
             pttCapturing.set(false);
 
+            const normalizedSpec: PttHotkeyConfig = {
+              ...ev.spec,
+              label: formatHotkeySymbol(ev.spec.label) || ev.spec.label,
+            };
             const other =
               target === "live_toggle" ? settings().pttHotkey : settings().liveToggleHotkey;
-            if (isSameHotkey(ev.spec, other)) {
+            if (isSameHotkey(normalizedSpec, other)) {
               playSfx("error");
               voiceNotice.set({
                 ok: false,
-                text: `按键「${ev.spec.label}」已被另一项语音快捷键占用，请换一个按键`,
+                text: `「${normalizedSpec.label}」已被另一项快捷键占用`,
               });
               void syncPttConfig();
               continue;
             }
 
             if (target === "live_toggle") {
-              setLiveToggleHotkey(ev.spec);
+              setLiveToggleHotkey(normalizedSpec);
             } else {
-              setPttHotkey(ev.spec);
+              setPttHotkey(normalizedSpec);
             }
             playSfx("confirm");
             void syncPttConfig();
-            handlers?.onCaptured?.(ev.spec, target);
+            handlers?.onCaptured?.(normalizedSpec, target);
           } else if (ev.event === "capture_cancelled") {
             pttCapturingTarget.set(null);
             pttCapturing.set(false);
