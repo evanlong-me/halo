@@ -598,18 +598,20 @@ impl VoiceFrontEnd {
         }
 
         let frame_len = ((sample_rate as usize) / 50).max(160); // 20ms frame
-        let min_speech_rms: f32 = if strict { 0.024 } else { 0.017 };
-        let snr_mult: f32 = if strict { 3.5 } else { 2.7 };
-        let echo_mult: f32 = if strict { 3.8 } else { 3.2 };
-        let base_pitch_thresh: f32 = if strict { 0.37 } else { 0.31 };
+        let min_speech_rms: f32 = if strict { 0.024 } else { 0.018 };
+        let snr_mult: f32 = if strict { 3.5 } else { 2.8 };
+        let echo_mult: f32 = if strict { 4.2 } else { 3.8 };
+        let base_pitch_thresh: f32 = if strict { 0.37 } else { 0.32 };
         let pitch_thresh: f32 = if ai_speaking {
-            base_pitch_thresh.max(0.38)
+            base_pitch_thresh.max(0.40)
         } else {
             base_pitch_thresh
         };
-        // Sustained onset guard: 160ms idle (200ms strict), 320ms while AI is speaking!
+        // Integrated optimal onset guard:
+        // - Idle: 160ms continuous harmonic voice (responsive, rejects clicks/knocks/sighs)
+        // - While AI is speaking: 360ms continuous near-field voice (prevents ambient noise interruptions)
         let onset_needed: usize = if ai_speaking {
-            16
+            18
         } else if strict {
             10
         } else {
@@ -626,9 +628,9 @@ impl VoiceFrontEnd {
             // Layer 2: Transient Impulse Suppressor (rejects keyboard clacks, mouse clicks, desk knocks)
             let is_impulse = analysis.crest_factor > 4.2 && analysis.pitch_corr < 0.42;
 
-            // Layer 4: Echo-Aware Speaking Armor (raises floor sharply during AI speech + 480ms tail)
+            // Layer 4: Built-in Echo-Aware Speaking Armor (520ms tail + 3.8x floor)
             let echo_floor = if ai_speaking {
-                playback_rms * echo_mult + 0.030
+                playback_rms * echo_mult + 0.042
             } else {
                 0.0
             };

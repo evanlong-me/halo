@@ -429,70 +429,6 @@ export function SettingsView(props: SettingsViewProps) {
                   </Each>
                 </View>
               </If>
-
-              {/* Hybrid Realtime Voice + Specialist Control Model toggle */}
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingTop: 4,
-                  gap: 10,
-                }}
-              >
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>
-                    实时 + 操控双模型协同
-                  </Text>
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 10.5,
-                      color: theme().textFaint,
-                      numberOfLines: 1,
-                    }}
-                  >
-                    实时模型负责语音交互，复杂点击与操控自动交给 {active().creds.model || active().preset.defaultModel}
-                  </Text>
-                </View>
-                <Button
-                  onPress={() => {
-                    void saveSettings({
-                      ...settings(),
-                      hybridRealtimeControl: !settings().hybridRealtimeControl,
-                    });
-                    playSfx("confirm");
-                  }}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 6,
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                    borderRadius: THEME.radiusControl,
-                    borderCurve: "continuous",
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                >
-                  <StatusDot
-                    color={settings().hybridRealtimeControl ? theme().emerald : theme().textMuted}
-                    size={5}
-                  />
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 11,
-                      color: settings().hybridRealtimeControl
-                        ? theme().textPrimary
-                        : theme().textMuted,
-                    }}
-                  >
-                    {settings().hybridRealtimeControl ? "已开启" : "已关闭"}
-                  </Text>
-                </Button>
-              </View>
             </View>
           </If>
 
@@ -1028,47 +964,44 @@ export function SettingsView(props: SettingsViewProps) {
             </Button>
           </View>
 
-          {/* Pro Voice Input Front-End: Noise Suppression, Echo Ducking & Speaker Voiceprint Lock */}
+          {/* Simple Owner Voiceprint Lock row (all 6-layer DSP noise/echo defenses built-in automatically) */}
           <View
             style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
               paddingHorizontal: 18,
-              paddingVertical: 14,
-              gap: 11,
+              paddingVertical: 12,
               borderTopWidth: 1,
               borderColor: theme().dividerSoft,
+              gap: 10,
             }}
           >
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-              }}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <SvgIcon src={shieldIcon} size={12} color={theme().emerald} />
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 12,
-                      fontWeight: "500",
-                      color: theme().textPrimary,
-                    }}
-                  >
-                    语音防打断与降噪前端
-                  </Text>
-                </View>
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                  6 层防护：95Hz–4.8kHz 语音带通 + 敲击脉冲拦截 + 回声避让 + 持续人声门控
-                </Text>
-              </View>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
+              <StatusDot
+                color={
+                  voiceprintEnrolling()
+                    ? theme().emerald
+                    : voiceprintStatus().enrolled && settings().voiceprintLockEnabled
+                      ? theme().emerald
+                      : theme().textMuted
+                }
+                size={5}
+                pulse={voiceprintEnrolling()}
+              />
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
+                {voiceprintEnrolling()
+                  ? `声纹录入中（${voiceprintCountdown()}s）`
+                  : "声纹锁定"}
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <If when={voiceprintStatus().enrolled && !voiceprintEnrolling()}>
                 <Button
                   onPress={() => {
-                    const nextStrict = settings().voiceStrictness === "strict" ? "standard" : "strict";
-                    void saveSettings({ ...settings(), voiceStrictness: nextStrict }).then(() =>
+                    const next = !settings().voiceprintLockEnabled;
+                    void saveSettings({ ...settings(), voiceprintLockEnabled: next }).then(() =>
                       syncVoiceFrontEndConfig(),
                     );
                     playSfx("confirm");
@@ -1078,249 +1011,73 @@ export function SettingsView(props: SettingsViewProps) {
                     paddingVertical: 4,
                     borderRadius: THEME.radiusControl,
                     borderCurve: "continuous",
-                    backgroundColor: theme().bgPillSubtle,
+                    backgroundColor: settings().voiceprintLockEnabled
+                      ? theme().bgPillActive
+                      : "transparent",
                     ...TRANSITION_FAST,
                   }}
                   hoverStyle={{ backgroundColor: theme().bgPillActive }}
                 >
-                  <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textSecondary }}>
-                    {settings().voiceStrictness === "strict" ? "严格模式" : "标准模式"}
-                  </Text>
-                </Button>
-                <Button
-                  onPress={() => {
-                    const next = !settings().voiceNoiseSuppression;
-                    void saveSettings({ ...settings(), voiceNoiseSuppression: next }).then(() =>
-                      syncVoiceFrontEndConfig(),
-                    );
-                    playSfx("confirm");
-                  }}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 6,
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                    borderRadius: THEME.radiusControl,
-                    borderCurve: "continuous",
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                >
-                  <StatusDot
-                    color={settings().voiceNoiseSuppression ? theme().emerald : theme().textMuted}
-                    size={5}
-                  />
                   <Text
                     style={{
                       ...TEXT_BASE,
                       fontSize: 11,
-                      color: settings().voiceNoiseSuppression
+                      color: settings().voiceprintLockEnabled
                         ? theme().textPrimary
                         : theme().textMuted,
                     }}
                   >
-                    {settings().voiceNoiseSuppression ? "已开启" : "已关闭"}
+                    {settings().voiceprintLockEnabled ? "已锁定" : "未锁定"}
                   </Text>
                 </Button>
-              </View>
-            </View>
+              </If>
 
-            {/* Speaking Anti-Interrupt Mode row */}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: THEME.radiusRow,
-                borderCurve: "continuous",
-                backgroundColor: theme().bgSubtleSurface,
-                borderWidth: 0.5,
-                borderColor: theme().divider,
-                gap: 10,
-              }}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}>
-                  播报期间防误打断模式
-                </Text>
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                  {settings().voiceSpeakingMuteMic
-                    ? "播报免打断：Halo 说话期间静默收音，100% 杜绝杂音打断（按热键可随时打断）"
-                    : "智能防误打断：3.2x 回声装甲 + 320ms 持续近场人声才允许打断"}
-                </Text>
-              </View>
               <Button
-                onPress={() => {
-                  const next = !settings().voiceSpeakingMuteMic;
-                  void saveSettings({ ...settings(), voiceSpeakingMuteMic: next }).then(() =>
-                    syncVoiceFrontEndConfig(),
-                  );
-                  playSfx("confirm");
-                }}
+                onPress={() => void toggleVoiceprintEnrollment()}
                 style={{
-                  paddingHorizontal: 9,
+                  paddingHorizontal: 10,
                   paddingVertical: 5,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
-                  backgroundColor: settings().voiceSpeakingMuteMic
+                  backgroundColor: voiceprintEnrolling()
                     ? theme().bgPillActive
                     : theme().bgPillSubtle,
                   ...TRANSITION_FAST,
                 }}
                 hoverStyle={{ backgroundColor: theme().bgPillActive }}
               >
-                <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textPrimary }}>
-                  {settings().voiceSpeakingMuteMic ? "播报免打断" : "智能装甲"}
-                </Text>
-              </Button>
-            </View>
-
-            {/* Speaker Voiceprint Lock (声纹锁定) */}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: 12,
-                paddingVertical: 9,
-                borderRadius: THEME.radiusRow,
-                borderCurve: "continuous",
-                backgroundColor: theme().bgSubtleSurface,
-                borderWidth: 0.5,
-                borderColor: theme().divider,
-                gap: 10,
-              }}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <StatusDot
-                    color={
-                      voiceprintEnrolling()
-                        ? theme().rose
-                        : voiceprintStatus().enrolled && settings().voiceprintLockEnabled
-                          ? theme().emerald
-                          : theme().textMuted
-                    }
-                    size={5}
-                  />
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 11.5,
-                      fontWeight: "500",
-                      color: theme().textPrimary,
-                    }}
-                  >
-                    声纹锁定（仅响应你的声音）
-                  </Text>
-                </View>
                 <Text
                   style={{
                     ...TEXT_BASE,
-                    fontSize: 10.5,
-                    color: theme().textFaint,
-                    numberOfLines: 1,
+                    fontSize: 11,
+                    fontWeight: "500",
+                    color: voiceprintEnrolling() ? theme().emerald : theme().textPrimary,
                   }}
                 >
                   {voiceprintEnrolling()
-                    ? `正在录制（剩余 ${voiceprintCountdown()}s）请清晰朗读：「你好 Halo，请记住我的声音」`
+                    ? "完成"
                     : voiceprintStatus().enrolled
-                      ? `本地已录入（${voiceprintStatus().voicedFrames} 帧人声${voiceprintStatus().f0MeanHz > 60 ? ` · ${Math.round(voiceprintStatus().f0MeanHz)}Hz` : ""}）· 声纹+基频双因子锁定`
-                      : "未录入声纹 · 需先录制 4 秒本人声音，才能开启声纹锁定"}
+                      ? "重录"
+                      : "录制声纹"}
                 </Text>
-              </View>
+              </Button>
 
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <If when={voiceprintStatus().enrolled && !voiceprintEnrolling()}>
-                  <Button
-                    onPress={() => {
-                      const next = !settings().voiceprintLockEnabled;
-                      void saveSettings({ ...settings(), voiceprintLockEnabled: next }).then(() =>
-                        syncVoiceFrontEndConfig(),
-                      );
-                      playSfx("confirm");
-                    }}
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor: settings().voiceprintLockEnabled
-                        ? theme().bgPillActive
-                        : "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgPillActive }}
-                  >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 11,
-                        color: settings().voiceprintLockEnabled
-                          ? theme().textPrimary
-                          : theme().textMuted,
-                      }}
-                    >
-                      {settings().voiceprintLockEnabled ? "已锁定" : "未锁定"}
-                    </Text>
-                  </Button>
-                </If>
-
+              <If when={voiceprintStatus().enrolled && !voiceprintEnrolling()}>
                 <Button
-                  onPress={() => void toggleVoiceprintEnrollment()}
+                  onPress={() => void removeVoiceprint()}
                   style={{
-                    paddingHorizontal: 10,
+                    paddingHorizontal: 7,
                     paddingVertical: 5,
                     borderRadius: THEME.radiusControl,
                     borderCurve: "continuous",
-                    backgroundColor: voiceprintEnrolling()
-                      ? theme().roseBg
-                      : theme().bgPillSubtle,
+                    backgroundColor: "transparent",
                     ...TRANSITION_FAST,
                   }}
-                  hoverStyle={{
-                    backgroundColor: voiceprintEnrolling()
-                      ? theme().roseBgHover
-                      : theme().bgPillActive,
-                  }}
+                  hoverStyle={{ backgroundColor: theme().roseBg }}
                 >
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 11,
-                      fontWeight: "500",
-                      color: voiceprintEnrolling() ? theme().rose : theme().textPrimary,
-                    }}
-                  >
-                    {voiceprintEnrolling()
-                      ? "停止录制"
-                      : voiceprintStatus().enrolled
-                        ? "重录声纹"
-                        : "录制声纹"}
-                  </Text>
+                  <SvgIcon src={trashIcon} size={11} color={theme().textMuted} />
                 </Button>
-
-                <If when={voiceprintStatus().enrolled && !voiceprintEnrolling()}>
-                  <Button
-                    onPress={() => void removeVoiceprint()}
-                    style={{
-                      paddingHorizontal: 7,
-                      paddingVertical: 5,
-                      borderRadius: THEME.radiusControl,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().roseBg }}
-                  >
-                    <SvgIcon src={trashIcon} size={11} color={theme().textMuted} />
-                  </Button>
-                </If>
-              </View>
+              </If>
             </View>
           </View>
 
@@ -1596,14 +1353,9 @@ export function SettingsView(props: SettingsViewProps) {
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
               <SvgIcon src={shieldIcon} size={12} color={theme().textMuted} />
-              <View style={{ gap: 1 }}>
-                <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                  鼠标移动自动暂停
-                </Text>
-                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                  默认关闭，移动鼠标不中断任务（仅按停止/退出键终止）
-                </Text>
-              </View>
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
+                鼠标移动自动暂停
+              </Text>
             </View>
             <Button
               onPress={() => {

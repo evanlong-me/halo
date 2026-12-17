@@ -1109,12 +1109,12 @@ pub fn current_playback_echo_rms() -> f32 {
         return 0.0;
     }
     let raw = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
-    // Smoothly decay echo floor across the 480ms room reverberation tail
+    // Smoothly decay echo floor across the 520ms room reverberation tail
     let remaining = tail_until.saturating_sub(now) as f32;
-    if remaining >= 480.0 {
+    if remaining >= 520.0 {
         raw
     } else {
-        raw * (remaining / 480.0).clamp(0.0, 1.0)
+        raw * (remaining / 520.0).clamp(0.0, 1.0)
     }
 }
 
@@ -1179,7 +1179,7 @@ extern "C" fn stream_out_callback(
                 let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
                 let smoothed = prev.max(out_rms) * 0.65 + out_rms * 0.35;
                 PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
-                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 480, Ordering::Relaxed);
+                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 520, Ordering::Relaxed);
             }
             (false, st.play_gen, false)
         }

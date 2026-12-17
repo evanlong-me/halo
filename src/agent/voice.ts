@@ -60,11 +60,12 @@ export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
 export async function syncVoiceFrontEndConfig(): Promise<VoiceprintStatus> {
   const s = settings();
   try {
+    // Optimal 6-layer acoustic shield is always integrated on; only voiceprint lock follows enrollment.
     const next = await Native.voiceFrontEndConfig({
-      noiseSuppression: s.voiceNoiseSuppression,
+      noiseSuppression: true,
       voiceprintLock: s.voiceprintLockEnabled,
-      strictness: s.voiceStrictness,
-      speakingMuteMic: s.voiceSpeakingMuteMic,
+      strictness: "standard",
+      speakingMuteMic: false,
     });
     voiceprintStatus.set(next);
     return next;
