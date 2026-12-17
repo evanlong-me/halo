@@ -28,7 +28,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   const body = isEn
     ? `# Halo · Native Mac Desktop Assistant
 
-> Sees your screen, acts for you, or talks in real time. Fast and token-light on macOS 14+. Join the waitlist for priority macOS beta access—first 100 receive a single-use, never-expiring 50% universal Stripe voucher by email.
+> Sees your screen, acts for you, or talks in real time. Built for macOS 14+. Join the waitlist for priority macOS beta access—first 100 receive a single-use, never-expiring 50% universal voucher by email.
 
 Built by [Evan Long](https://evanlong.me/en).
 
@@ -42,10 +42,10 @@ Built by [Evan Long](https://evanlong.me/en).
 
 ## Everyday Use Cases & Highlights
 
-- **Two Unified Modes (Control & Realtime)**: In **Control** mode, Halo acts across your Mac via pure mouse & keyboard—or automatically draws gentle click-through hand-drawn circles when you ask where/how. In **Realtime** mode, Halo sees your screen seamlessly and talks live like a sharp friend with instant interruption.
-- **Works Across Everything on Screen**: No browser extensions needed—handles online tax filing, multi-page forms, native Mac apps, multiple monitors, and even cloud phone, iPhone Mirroring, or emulator windows open on your Mac.
-- **3-Stage Trajectory & 1-Click Replay**: Saves clean, clutter-free task trajectories (Intent → Ordered Mouse/Keyboard Steps → Spoken Outcome) locally so recurring flows like monthly filings replay in one click.
-- **Customizable Global Hotkey & Offline Multi-Voice Speech**: Default Right Option push-to-talk (customizable to any preset or recorded key), optional offline bilingual speech with multiple voices, subtle tactile sound effects, and only 4 Mac permissions.
+- **Two Ways to Talk, One Assistant**: Hold **Right Option** (push-to-talk) to run a task across your Mac or draw gentle click-through circles when you ask where/how. Press **Option + Space** to start a live voice call that understands your screen in real time, supports natural interruption, and steps in automatically when clicks or forms are needed.
+- **Visible Isolated Cursor & Active Input Method**: Choose between three cursor speeds and type using your active system input method—no browser extensions needed. Handles online tax filing, multi-page forms, native Mac apps, multiple monitors, and cloud phone, iPhone Mirroring, or emulator windows open on your Mac.
+- **Clear Usage & 1-Click Replay**: Saves clean task steps alongside per-task usage and duration locally so recurring flows like monthly filings replay in one click with a spoken summary.
+- **Memory, Voice & Permission-Preserving Updates**: Customizable global hotkeys, built-in memory that remembers your preferences, web search, optional offline bilingual speech and voiceprint lock, clean separation between Agent and app settings, and only 4 Mac permissions kept intact across automatic updates.
 
 ## Supported Models (Your Own Keys)
 
@@ -53,7 +53,7 @@ ${providerLines}
 `
     : `# Halo · 你的 Mac 桌面智能助手
 
-> 能看屏、能动手，也能实时对话。原生适配 macOS 14+，操控 / 实时双模式自由切换，极速省 Token。加入候补可优先获得 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。
+> 能看屏、能动手，也能实时对话。原生适配 macOS 14+，按住说话或一键开启实时通话，边看屏边办妥。加入候补可优先获得 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 
@@ -67,10 +67,10 @@ ${providerLines}
 
 ## 核心体验与使用场景
 
-- **操控 · 实时双模式合一**：操控模式下既能纯键鼠替你干活，问「在哪 / 怎么弄」时也会自动飞过去手绘柔和圆圈指路（穿透不挡点击）；实时模式下边无感看屏边自然通话，随时开口或按热键打断。
-- **纯键鼠操作，屏幕看得见都能控**：免装浏览器插件，全面覆盖浏览器在线申报纳税、批量填表、本地文档邮件、多块外接显示器，以及电脑里打开的云手机、iPhone 镜像与模拟器窗口。
-- **三段式任务轨迹，教一次一键复用**：不堆冗长聊天记录，只留存「原需求 → 有序键鼠轨迹 → 语音播报结果」；周期性填表报税下次一键重跑，界面微调也能自动适配。
-- **自定义全局说话热键 & 离线多音色语音**：默认按住右 Option 开口，支持预设或自由录制任意热键；可选本地离线中英双语听写与多音色自然播报、轻柔交互音效与仅 4 项基础权限。
+- **两种说话方式，同一位助手**：按住**右 Option** 即可直接交代任务，问「在哪 / 怎么弄」时会自动手绘柔和圆圈指路（穿透不挡点击）；按下 **Option + Space** 开启实时通话，边看屏边自然聊天、随时打断，需要点击或填表时自动接手。
+- **独立模拟光标与输入法直输**：肉眼可见的独立模拟光标支持极速、流畅、演示三档速度，并跟随当前系统输入法自然打字；免装浏览器插件，覆盖网页报税填表、本地文档邮件、多块外接显示器，以及电脑里打开的云手机、iPhone 镜像与模拟器窗口。
+- **用量清晰可见，教一次一键复用**：只留存干净的操作步骤与播报结果，并清晰记录每次任务的耗时与用量；周期性填表报税下次一键重跑。
+- **记忆、语音与免重授更新**：双热键均可自由录制，内置长期记忆与联网搜索，支持可选离线中英双语语音与声纹锁定；Agent 与软件设置清晰分离，仅需 4 项基础权限且自动更新保留权限。
 
 ## 支持的模型服务（自带密钥）
 

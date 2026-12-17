@@ -413,7 +413,7 @@ export function renderWelcomeEmail(input: {
               ${isEn ? "Platform" : "支持环境"}
             </td>
             <td align="right" class="halo-ink halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">
-              macOS 14+ (Apple Silicon / Intel)
+              macOS 14+
             </td>
           </tr>
         </table>

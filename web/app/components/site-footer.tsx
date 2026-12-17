@@ -125,10 +125,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 {isEn ? "Highlights" : "产品特性"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
-                <li>{isEn ? "Control & Realtime modes" : "操控 · 实时双模式"}</li>
+                <li>{isEn ? "Push-to-talk & live call" : "按住说话与实时通话"}</li>
                 <li>{isEn ? "Hand-drawn circle guide" : "手绘圆圈不挡点击指路"}</li>
-                <li>{isEn ? "1-click trajectory replay" : "三段式轨迹一键复用"}</li>
-                <li>{isEn ? "Custom hotkey · Desktop multi-window" : "自定义热键 · 桌面多窗协同"}</li>
+                <li>{isEn ? "Task history & clear usage" : "历史轨迹与用量记录"}</li>
+                <li>{isEn ? "Isolated cursor · Memory & voice" : "独立光标 · 记忆与偏好"}</li>
               </ul>
             </div>
 
@@ -227,7 +227,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
 
           <div className="flex items-center gap-4">
             <span className="hidden font-mono text-[12px] text-ink-muted sm:inline">
-              macOS 14+ · Apple Silicon &amp; Intel
+              macOS 14+
             </span>
             <button
               type="button"

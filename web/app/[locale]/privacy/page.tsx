@@ -46,7 +46,7 @@ export default async function PrivacyPage({
     ? [
         {
           title: "Local Desktop, Screen & Voice Privacy",
-          body: "Halo runs natively on your Mac. Your API keys, conversation history, optional offline local voice models, and desktop state are stored strictly on your device. Halo does not route your prompts, screen content, or voice audio through Zesto, LLC proxy servers.",
+          body: "Halo runs natively on your Mac. Your API keys, saved preferences and memory, conversation history, optional voiceprint and offline local voice models, and desktop state are stored strictly on your device. Halo does not route your prompts, screen content, or voice audio through Zesto, LLC proxy servers.",
         },
         {
           title: "Direct Model Connections",
@@ -68,7 +68,7 @@ export default async function PrivacyPage({
     : [
         {
           title: "桌面画面、语音与本机隐私",
-          body: "Halo 原生运行于你的 Mac 本机。你的模型密钥、历史步骤记录、可选下载的本地离线语音模型以及桌面状态均仅保存在你的电脑本地，绝不经过 Zesto, LLC 中转服务器，也不会在后台私自上传屏幕画面或录音内容。",
+          body: "Halo 原生运行于你的 Mac 本机。你的模型密钥、记忆与偏好、历史步骤记录、可选录入的声纹与离线语音包以及桌面状态均仅保存在你的电脑本地，绝不经过 Zesto, LLC 中转服务器，也不会在后台私自上传屏幕画面或录音内容。",
         },
         {
           title: "自带密钥直连机制",
@@ -126,7 +126,7 @@ export default async function PrivacyPage({
 
       <main className="relative z-10 mx-auto w-full max-w-[780px] flex-1 px-4 pb-24 sm:px-8">
         <p className="font-mono text-[12.5px] text-[#236c4e]">
-          {isEn ? "Updated · 2026-12-16" : "更新日期 · 2026-12-16"}
+          {isEn ? "Updated · 2026-12-17" : "更新日期 · 2026-12-17"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
           {isEn ? "Privacy Policy" : "隐私政策"}

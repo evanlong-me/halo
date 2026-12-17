@@ -58,7 +58,7 @@ export default async function TermsPage({
         },
         {
           title: "User Control & Safety",
-          body: "Because Halo can automate mouse clicks, keyboard typing, and system workflows on your behalf, you remain responsible for reviewing sensitive actions such as payments, account modifications, or irreversible deletions. Moving your mouse or pressing Esc pauses Halo immediately.",
+          body: "Because Halo can automate mouse clicks, keyboard typing, and system workflows on your behalf, you remain responsible for reviewing sensitive actions such as payments, account modifications, or irreversible deletions. Pressing Esc stops Halo immediately, and you can also enable pause-on-mouse-move in Settings.",
         },
         {
           title: "Refund Policy",
@@ -84,7 +84,7 @@ export default async function TermsPage({
         },
         {
           title: "操作安全与控制权",
-          body: "Halo 可按你的指令协助完成鼠标点击、键盘录入及跨应用操作。对于支付结算、账号变更或不可逆删除等敏感操作，请你始终保持确认；操作过程中随时轻动鼠标或按下 Esc 即可立即暂停。",
+          body: "Halo 可按你的指令协助完成鼠标点击、键盘录入及跨应用操作。对于支付结算、账号变更或不可逆删除等敏感操作，请你始终保持确认；操作过程中按下 Esc 即可立即停止，也可在设置中开启「移动鼠标自动暂停」。",
         },
         {
           title: "退款政策",
@@ -136,7 +136,7 @@ export default async function TermsPage({
 
       <main className="relative z-10 mx-auto w-full max-w-[780px] flex-1 px-4 pb-24 sm:px-8">
         <p className="font-mono text-[12.5px] text-[#236c4e]">
-          {isEn ? "Updated · 2026-12-16" : "更新日期 · 2026-12-16"}
+          {isEn ? "Updated · 2026-12-17" : "更新日期 · 2026-12-17"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
           {isEn ? "Terms of Service" : "服务条款"}

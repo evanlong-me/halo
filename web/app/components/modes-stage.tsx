@@ -564,8 +564,8 @@ export function ModesStage() {
             <span>
               {isRealtime
                 ? isEn
-                  ? "Speak directly · Press hotkey anytime to interrupt"
-                  : "直接开口通话 · 按热键随时插话打断"
+                  ? "Speak directly · Interrupt anytime by voice or hotkey"
+                  : "直接开口通话 · 随时开口或按热键打断"
                 : dict.modesSection.guardCaption}
             </span>
           </div>
@@ -613,7 +613,7 @@ export function ModesStage() {
                 ]}
                 value={controlScene}
                 onChange={setControlScene}
-                ariaLabel={isEn ? "Control preview" : "操控模式演示"}
+                ariaLabel={isEn ? "Push-to-talk preview" : "按住说话演示"}
                 variant="glass"
                 size="sm"
               />
@@ -645,8 +645,8 @@ export function ModesStage() {
                 <span className="halo-dot-pulse h-1.5 w-1.5 rounded-full bg-[#34d399]" />
                 <span>
                   {isEn
-                    ? "Live voice active · Watching screen · Interrupt anytime"
-                    : "实时通话中 · 无感看屏 · 随时开口打断"}
+                    ? "Live call active · Watching screen · Interrupt anytime"
+                    : "实时通话中 · 实时看屏 · 随时开口打断"}
                 </span>
               </div>
             ) : null}
@@ -714,15 +714,15 @@ export function ModesStage() {
               <span>
                 {isRealtime
                   ? isEn
-                    ? "Live screen + voice · Fast & token-light"
-                    : "无感看屏 + 实时通话 · 更快也更省 Token"
+                    ? "Live screen + natural voice · Get things done together"
+                    : "实时看屏 + 自然通话 · 边聊边办妥"
                   : isCircle
                     ? isEn
                       ? "Hand-drawn circle · Click-through & fades gently"
                       : "手绘圆圈不挡点击 · 提示后缓缓淡出"
                     : isEn
-                      ? "Saves every step · Replay in 1 click anytime"
-                      : "自动留存键鼠轨迹 · 下次一键重跑并播报"}
+                      ? "Saves steps & usage · Replay in 1 click anytime"
+                      : "留存步骤与用量记录 · 下次一键重跑"}
               </span>
             </span>
             <span className="font-mono">Esc</span>

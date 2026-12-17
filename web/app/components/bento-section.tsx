@@ -115,7 +115,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <RefreshIcon className="h-3.5 w-3.5" />
                   <span>02</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Replayable" : "三段式复用"}</span>
+                <span className="text-ink-muted">{isEn ? "History & Replay" : "轨迹与用量"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.trajectoriesTitle}
@@ -128,10 +128,10 @@ export function BentoSection({ locale }: { locale: Locale }) {
             <div className="mt-7 flex flex-wrap items-center gap-2.5 font-mono text-[12.5px] text-ink-secondary">
               <span className="text-ink">{isEn ? "Intent" : "需求"}</span>
               <span className="text-ink-muted">→</span>
-              <span className="text-ink">{isEn ? "Steps" : "键鼠轨迹"}</span>
+              <span className="text-ink">{isEn ? "Steps" : "步骤"}</span>
               <span className="text-ink-muted">→</span>
               <span className="font-medium text-[#236c4e]">
-                {isEn ? "Voice readout" : "语音播报"}
+                {isEn ? "Usage & summary" : "用量与播报"}
               </span>
             </div>
           </article>
@@ -152,7 +152,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <MicIcon className="h-3.5 w-3.5" />
                   <span>03</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Voice & Hotkey" : "热键 · 离线语音"}</span>
+                <span className="text-ink-muted">{isEn ? "Voice & Memory" : "热键 · 记忆 · 语音"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.safetyTitle}
@@ -165,11 +165,11 @@ export function BentoSection({ locale }: { locale: Locale }) {
             <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[12.5px] text-ink">
               <span>
                 {isEn ? "Right ⌥" : "右 Option"}{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "Default" : "默认"}</span>
+                <span className="font-sans text-ink-muted">{isEn ? "Hold" : "按住说"}</span>
               </span>
               <span>
-                {isEn ? "Custom" : "自由录制"}{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "Hotkey" : "热键"}</span>
+                {isEn ? "⌥ + Space" : "Option + Space"}{" "}
+                <span className="font-sans text-ink-muted">{isEn ? "Live" : "实时聊"}</span>
               </span>
               <span>
                 Esc{" "}
@@ -200,9 +200,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 {dict.bentoSection.permissionsTitle}
               </h3>
               <p className="mt-2 max-w-[48ch] text-[14.5px] leading-[1.68] text-ink-secondary">
-                {isEn
-                  ? "No browser extensions. Subtle tactile sound effects, day/night frosted glass, and instant pause if you move your mouse."
-                  : "不装浏览器插件；内置轻柔交互音效与日夜自适应毛玻璃，轻动鼠标随时停手。"}
+                {dict.bentoSection.permissionsDesc}
               </p>
             </div>
 

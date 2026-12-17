@@ -237,9 +237,13 @@ export function ModelsSection() {
                 </span>
               </div>
               <p className="mt-2.5 text-center text-[12.5px] text-ink-muted">
-                {isEn
-                  ? "Direct connection · Keys stay on Mac"
-                  : "直连官方服务 · 密钥仅存本机"}
+                {selected.region === "local"
+                  ? isEn
+                    ? "Local or custom service · Never routed through us"
+                    : "本地运行或自定义服务 · 不经中转"
+                  : isEn
+                    ? "Direct connection · Keys stay on Mac"
+                    : "直连官方服务 · 密钥仅存本机"}
               </p>
             </div>
 
@@ -287,7 +291,7 @@ export function ModelsSection() {
                 <dd className="text-ink">
                   {selected.region === "local"
                     ? isEn
-                      ? "Ollama & compatible servers"
+                      ? "Local or custom service"
                       : "本地模型与自定义服务"
                     : isEn
                       ? "Any model on your key"
@@ -295,13 +299,15 @@ export function ModelsSection() {
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-ink-muted">{dict.modelsSection.protocolLabel}</dt>
-                <dd className="font-mono text-ink">{selected.protocol}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <dt className="text-ink-muted">{dict.modelsSection.endpointLabel}</dt>
-                <dd className="truncate font-mono text-ink-secondary">
-                  {selected.endpointHost}
+                <dt className="text-ink-muted">{dict.modelsSection.connectionLabel}</dt>
+                <dd className="text-ink-secondary">
+                  {selected.region === "local"
+                    ? isEn
+                      ? "Local or custom service"
+                      : "本地运行或自定义服务"
+                    : isEn
+                      ? "Direct · Keys stay on Mac"
+                      : "官方直连 · 密钥仅存本机"}
                 </dd>
               </div>
             </dl>

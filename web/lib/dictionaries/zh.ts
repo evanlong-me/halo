@@ -55,10 +55,9 @@ export interface Dictionary {
     globalGroup: string;
     chinaGroup: string;
     localGroup: string;
-    protocolLabel: string;
     capabilitiesLabel: string;
     modelChoiceLabel: string;
-    endpointLabel: string;
+    connectionLabel: string;
     privacyNote: string;
   };
   closingSection: {
@@ -109,11 +108,11 @@ export const zh: Dictionary = {
   meta: {
     defaultTitle: "Halo · 你的 Mac 桌面智能助手",
     defaultDescription:
-      "更快、更省 Token 的原生 Mac 桌面助手。加入候补优先获取内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。",
+      "顺手、省心的原生 Mac 桌面助手。按住说话交代任务，或一键开启实时通话，边看屏边办妥。加入候补优先获取内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。",
     ogAlt: "Halo 你的 Mac 桌面智能助手",
   },
   nav: {
-    modes: "双模式",
+    modes: "使用方式",
     architecture: "核心体验",
     models: "模型接入",
     joinWaitlist: "加入候补",
@@ -121,7 +120,7 @@ export const zh: Dictionary = {
   },
   hero: {
     headline: "你的 Mac，一句话接管",
-    subheadline: "按住热键开口，操控电脑、画圈指路或实时对话。",
+    subheadline: "按住说话交代任务，或一键开启实时通话，边看屏边办妥。",
     emailPlaceholder: "输入邮箱，预约内测资格",
     submitLabel: "加入候补",
     submittingLabel: "发送中…",
@@ -132,37 +131,41 @@ export const zh: Dictionary = {
     platformNote: "macOS 14+ · 自带密钥",
   },
   modesSection: {
-    heading: "双模式，操控与对话一体",
-    body: "操控模式既能动手干活也能手绘指路；实时模式边看屏边自然通话。",
-    controlTab: "操控模式",
-    realtimeTab: "实时模式",
-    controlTitle: "接管键鼠，也会手绘圆圈指路",
-    controlDesc: "让你动手就干活，问「在哪」就画圈提示，跑通自动存轨迹。",
+    heading: "两种说话方式，同一位助手",
+    body: "按住说话利落执行或画圈指路；开启实时通话边看屏边自然聊天，随时插话。",
+    controlTab: "按住说话",
+    realtimeTab: "实时通话",
+    controlTitle: "交代一句，亲手帮你点完或画圈指路",
+    controlDesc: "独立模拟光标肉眼可见，支持跟随当前输入法直接打字；问「在哪」时轻绘圆圈提示。",
     controlPoints: [
-      "纯键鼠操作：跨软件、多屏与桌面手机窗口都能点",
-      "手绘圆圈引导：不挡点击，缓缓淡出不打扰",
-      "三段式任务轨迹：需求 → 轨迹 → 语音播报，一键复用",
+      "独立模拟光标：支持极速、流畅、演示三档速度，跨软件、多屏与桌面手机窗口都能操作",
+      "跟随当前输入法自然打字；需要指路时手绘柔和圆圈，不挡点击",
+      "每次任务清晰记录步骤、耗时与用量，重复流程一键复用",
     ],
     realtimeTitle: "边看屏边通话，随时插话打断",
-    realtimeDesc: "免反复截图等待，像坐身边的朋友一样边聊边办妥。",
+    realtimeDesc: "按下热键即可自然对话，需要点击或填表时自动精准接手。",
     realtimePoints: [
-      "无感看屏响应极快，常规操作大幅省 Token",
-      "自然口语交流，随时开口或按热键打断",
-      "通话中也能直接动手操作，或画圈指出位置",
+      "实时理解当前屏幕，回应自然利落",
+      "随时开口或按热键插话打断，节奏完全由你掌握",
+      "通话过程中也能直接协助操作，或画圈标出位置",
     ],
-    guardCaption: "动鼠标即停 · Esc 随时停止",
+    guardCaption: "Esc 随时停手 · 支持开启移动鼠标自动暂停",
   },
   bentoSection: {
     heading: "轻盈顺手，随时可控",
     body: "常驻菜单栏，用完即隐。",
     nativeTitle: "屏幕看得见，就能帮你操作",
-    nativeDesc: "不装插件，跨网页、本地应用、多屏与桌面里的手机窗口都能操作。",
-    safetyTitle: "自定义热键开口，自然如朋友",
-    safetyDesc: "默认按住右 Option 说话，支持自由录制热键与离线多音色中英语音。",
-    permissionsTitle: "仅 4 项最小权限",
-    permissionsDesc: "不装浏览器插件，网页与本地软件全覆盖。",
-    trajectoriesTitle: "教一次，下次一键重跑",
-    trajectoriesDesc: "只留干净键鼠轨迹，报税填表跑通一次即可一键重跑。",
+    nativeDesc:
+      "可见的独立模拟光标搭配当前系统输入法，不装插件，跨网页、本地应用、多屏与桌面里的手机窗口都能操作。",
+    safetyTitle: "双热键随叫随到，越用越懂你",
+    safetyDesc:
+      "支持按住右 Option 说话与 Option + Space 实时通话，热键可自由录制；内置长期记忆与可选离线双语语音、声纹锁定。",
+    permissionsTitle: "仅 4 项基础权限，升级免重授",
+    permissionsDesc:
+      "不装浏览器插件，Agent 与软件设置清晰分离；内置轻柔音效与日夜自适应界面，自动更新保留全部系统权限。",
+    trajectoriesTitle: "用量一目了然，教一次一键重跑",
+    trajectoriesDesc:
+      "只留干净的操作步骤，并记录每次任务的耗时与用量，心里有数；报税填表等重复事跑通一次即可一键复用。",
   },
   modelsSection: {
     heading: "直连主流模型",
@@ -170,10 +173,9 @@ export const zh: Dictionary = {
     globalGroup: "海外模型",
     chinaGroup: "国内模型",
     localGroup: "本地运行",
-    protocolLabel: "兼容方式",
     capabilitiesLabel: "支持能力",
     modelChoiceLabel: "模型选择",
-    endpointLabel: "官方地址",
+    connectionLabel: "连接方式",
     privacyNote: "密钥仅存本机，直连所选服务商，无中转。",
   },
   closingSection: {
