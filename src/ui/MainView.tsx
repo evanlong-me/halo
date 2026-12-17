@@ -641,7 +641,6 @@ export function MainView(props: MainViewProps) {
           <UIButton
             label="软件设置"
             icon={slidersIcon}
-            iconColor={() => theme().iconBlue}
             variant="ghost"
             size="md"
             onPress={() => props.onOpenAppSettings("controls")}

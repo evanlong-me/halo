@@ -3,6 +3,7 @@ import { Button, TextView } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
 import clockIcon from "../../assets/icons/clock.svg";
 import layersIcon from "../../assets/icons/layers.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import {
@@ -263,64 +264,67 @@ export function TrajectoryListSection() {
                   }}
                 />
 
-                <Button
-                  disabled={isBusy()}
-                  onPress={() => void replayAgentSteps(a().id)}
-                  style={{
-                    alignSelf: "stretch",
-                    paddingHorizontal: 13,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: 0,
-                    backgroundColor: "transparent",
-                    opacity: isBusy() ? 0.45 : 1,
-                    flexShrink: 0,
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{
-                    backgroundColor: isBusy() ? "transparent" : theme().bgCardHover,
-                  }}
-                >
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 11.5,
-                      fontWeight: "500",
-                      color: theme().textSecondary,
-                      numberOfLines: 1,
-                    }}
-                  >
-                    复用
-                  </Text>
-                </Button>
-
                 <View
                   style={{
-                    width: 0.5,
-                    alignSelf: "stretch",
-                    backgroundColor: theme().divider,
-                  }}
-                />
-
-                <Button
-                  onPress={() => {
-                    playSfx("back");
-                    removeAgent(a().id);
-                  }}
-                  style={{
                     width: 38,
+                    flexDirection: "column",
                     alignSelf: "stretch",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: 0,
-                    backgroundColor: "transparent",
                     flexShrink: 0,
-                    ...TRANSITION_FAST,
                   }}
-                  hoverStyle={{ backgroundColor: theme().roseBg }}
                 >
-                  <SvgIcon src={trashIcon} size={12.5} color={theme().textMuted} />
-                </Button>
+                  <Button
+                    tooltip="一键复用"
+                    accessibilityLabel="复用"
+                    disabled={isBusy()}
+                    onPress={() => void replayAgentSteps(a().id)}
+                    style={{
+                      flex: 1,
+                      minHeight: 28,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 0,
+                      backgroundColor: "transparent",
+                      opacity: isBusy() ? 0.45 : 1,
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{
+                      backgroundColor: isBusy() ? "transparent" : theme().bgCardHover,
+                    }}
+                    activeStyle={{ opacity: isBusy() ? 0.45 : 0.78 }}
+                  >
+                    <SvgIcon src={refreshIcon} size={12.5} color={theme().textSecondary} />
+                  </Button>
+
+                  <View
+                    style={{
+                      height: 0.5,
+                      alignSelf: "stretch",
+                      backgroundColor: theme().divider,
+                    }}
+                  />
+
+                  <Button
+                    tooltip="删除"
+                    accessibilityLabel="删除"
+                    onPress={() => {
+                      playSfx("back");
+                      removeAgent(a().id);
+                    }}
+                    style={{
+                      flex: 1,
+                      minHeight: 28,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 0,
+                      backgroundColor: "transparent",
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: theme().roseBg }}
+                    activeStyle={{ opacity: 0.78 }}
+                  >
+                    <SvgIcon src={trashIcon} size={12.5} color={theme().textMuted} />
+                  </Button>
+                </View>
               </View>
             );
           }}
@@ -413,6 +417,7 @@ export function TrajectoryDetailView() {
           <If when={agentStatus() !== "running"}>
             <UIButton
               label="一键复用"
+              icon={refreshIcon}
               variant="primary"
               size="md"
               onPress={() => {
@@ -896,6 +901,7 @@ export function TrajectoryDetailView() {
           <If when={Boolean(displayOutcome())}>
             <IconButton
               icon={volumeIcon}
+              tooltip="朗读播报"
               color={() => (replayStage() === "speak" ? theme().emerald : theme().textSecondary)}
               onPress={() => {
                 const spoken = displayOutcome();

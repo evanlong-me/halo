@@ -379,6 +379,7 @@ export function UIButton(props: {
 export function IconButton(props: {
   icon: ImageAsset;
   onPress: () => void;
+  tooltip?: string;
   size?: "sm" | "md";
   danger?: boolean;
   color?: () => string;
@@ -387,6 +388,7 @@ export function IconButton(props: {
   const dim = () => (props.size === "sm" ? THEME.iconBtnSizeSm : THEME.iconBtnSize);
   return (
     <Button
+      tooltip={props.tooltip}
       onPress={props.onPress}
       style={{
         width: dim(),

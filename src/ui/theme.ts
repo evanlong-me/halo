@@ -61,7 +61,6 @@ export interface ThemePalette {
   amber: string;
   rose: string;
   iconViolet: string;
-  iconBlue: string;
   roseBg: string;
   roseBgHover: string;
   roseSurface: string;
@@ -123,7 +122,6 @@ export const DARK_THEME: ThemePalette = {
   amber: "#FBBF24",
   rose: "#F87171",
   iconViolet: "#A78BFA",
-  iconBlue: "#60A5FA",
   roseBg: "rgba(248, 113, 113, 0.12)",
   roseBgHover: "rgba(248, 113, 113, 0.22)",
   roseSurface: "rgba(248, 113, 113, 0.07)",
@@ -168,7 +166,6 @@ export const LIGHT_THEME: ThemePalette = {
   amber: "#D97706",
   rose: "#DC2626",
   iconViolet: "#7C3AED",
-  iconBlue: "#2563EB",
   roseBg: "rgba(220, 38, 38, 0.09)",
   roseBgHover: "rgba(220, 38, 38, 0.16)",
   roseSurface: "rgba(220, 38, 38, 0.06)",
