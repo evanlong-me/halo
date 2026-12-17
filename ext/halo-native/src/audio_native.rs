@@ -24,9 +24,11 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::ptr;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(target_os = "macos")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // ============================================================================
 // CoreAudio / AudioToolbox / CoreFoundation C FFI declarations (macOS)
@@ -784,6 +786,7 @@ pub fn wav_record_stop() -> Option<PathBuf> {
 pub struct StreamMicPollResult {
     pub active: bool,
     pub level: f64,
+    pub gate_open: bool,
     pub chunks: Vec<String>,
 }
 
@@ -791,6 +794,7 @@ pub struct StreamMicPollResult {
 struct StreamMicShared {
     active: bool,
     level: f64,
+    gate_open: bool,
     chunks: VecDeque<String>,
 }
 
@@ -799,6 +803,7 @@ struct StreamCallbackState {
     shared: Arc<Mutex<StreamMicShared>>,
     stopped: AtomicBool,
     generation: u64,
+    sample_rate: u32,
 }
 
 #[cfg(target_os = "macos")]
@@ -823,6 +828,7 @@ fn stream_mic_shared() -> &'static Arc<Mutex<StreamMicShared>> {
         Arc::new(Mutex::new(StreamMicShared {
             active: false,
             level: 0.0,
+            gate_open: false,
             chunks: VecDeque::new(),
         }))
     })
@@ -853,15 +859,20 @@ extern "C" fn stream_input_callback(
     let data_ptr = unsafe { (*in_buffer).m_audio_data as *const u8 };
     if byte_len > 0 && !data_ptr.is_null() {
         let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
-        let lvl = compute_rms_level(slice);
-        let b64 = base64::engine::general_purpose::STANDARD.encode(slice);
+        let echo_rms = current_playback_echo_rms();
+        let processed =
+            crate::voice_dsp::process_live_mic_chunk(slice, state.sample_rate, echo_rms);
 
         if let Ok(mut st) = state.shared.lock() {
-            st.level = lvl;
-            if st.chunks.len() > 60 {
-                st.chunks.pop_front();
+            st.level = processed.gated_level;
+            st.gate_open = processed.gate_open;
+            if !processed.pcm_bytes.is_empty() {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&processed.pcm_bytes);
+                if st.chunks.len() > 60 {
+                    st.chunks.pop_front();
+                }
+                st.chunks.push_back(b64);
             }
-            st.chunks.push_back(b64);
         }
         if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
             let _ = crate::cursor_daemon::send_ex(
@@ -870,7 +881,7 @@ extern "C" fn stream_input_callback(
                 None,
                 None,
                 Some("live"),
-                Some(lvl),
+                Some(processed.gated_level),
                 Some(true),
                 None,
             );
@@ -904,9 +915,11 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
         }
 
         let sr = sample_rate.clamp(8_000, 48_000);
+        crate::voice_dsp::reset_stream_state(sr);
         if let Ok(mut st) = stream_mic_shared().lock() {
             st.active = true;
             st.level = 0.0;
+            st.gate_open = false;
             st.chunks.clear();
         }
 
@@ -915,6 +928,7 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
             shared: Arc::clone(stream_mic_shared()),
             stopped: AtomicBool::new(false),
             generation: my_gen,
+            sample_rate: sr,
         }));
 
         let fmt = ca::AudioStreamBasicDescription {
@@ -1001,12 +1015,14 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
             StreamMicPollResult {
                 active: st.active,
                 level: st.level,
+                gate_open: st.gate_open,
                 chunks,
             }
         } else {
             StreamMicPollResult {
                 active: false,
                 level: 0.0,
+                gate_open: false,
                 chunks: Vec::new(),
             }
         }
@@ -1016,6 +1032,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
         StreamMicPollResult {
             active: false,
             level: 0.0,
+            gate_open: false,
             chunks: Vec::new(),
         }
     }
@@ -1071,6 +1088,35 @@ unsafe impl Send for StreamOutEngine {}
 
 #[cfg(target_os = "macos")]
 static STREAM_OUT_ENGINE: OnceLock<Mutex<Option<StreamOutEngine>>> = OnceLock::new();
+#[cfg(target_os = "macos")]
+static PLAYBACK_RMS_BITS: AtomicU32 = AtomicU32::new(0);
+#[cfg(target_os = "macos")]
+static PLAYBACK_TAIL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "macos")]
+pub fn current_playback_echo_rms() -> f32 {
+    let now = now_epoch_ms();
+    let tail_until = PLAYBACK_TAIL_UNTIL_MS.load(Ordering::Relaxed);
+    if now > tail_until {
+        return 0.0;
+    }
+    let raw = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
+    // Smoothly decay echo floor across the 320ms room reverberation tail
+    let remaining = tail_until.saturating_sub(now) as f32;
+    if remaining >= 320.0 {
+        raw
+    } else {
+        raw * (remaining / 320.0).clamp(0.0, 1.0)
+    }
+}
 
 #[cfg(target_os = "macos")]
 fn stream_out_slot() -> &'static Mutex<Option<StreamOutEngine>> {
@@ -1122,6 +1168,19 @@ extern "C" fn stream_out_callback(
                 st.was_silent = false;
             }
             st.silent_buffers = 0;
+            // Track live speaker output RMS + 320ms acoustic tail so mic front-end blocks speaker echo
+            let mut sum_sq = 0.0_f32;
+            for &s in dst.iter().take(n) {
+                let v = s as f32 / 32768.0;
+                sum_sq += v * v;
+            }
+            let out_rms = (sum_sq / (n.max(1) as f32)).sqrt();
+            if out_rms > 0.004 {
+                let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
+                let smoothed = prev.max(out_rms) * 0.65 + out_rms * 0.35;
+                PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
+                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 340, Ordering::Relaxed);
+            }
             (false, st.play_gen, false)
         }
     } else {
@@ -1346,6 +1405,8 @@ pub fn stream_audio_stop() {
         if cfg!(test) {
             return;
         }
+        PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
+        PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
         if let Ok(mut guard) = stream_out_slot().lock()
             && let Some(eng) = guard.as_mut()
         {

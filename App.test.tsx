@@ -614,4 +614,13 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(ddg.length).toBe(1);
   expect(ddg[0].url).toBe("https://halo.app/docs");
   expect(ddg[0].snippet).toBe("Fast macOS assistant");
+
+  // 7. Mouse movement does not auto-pause by default; hybrid realtime mode exposes delegate_desktop_task
+  expect(settings().mouseTakeoverGuard).toBe(false);
+  expect(settings().hybridRealtimeControl).toBe(true);
+  expect(settings().voiceNoiseSuppression).toBe(true);
+  const hybridTools = getToolsForMode("realtime", false, true);
+  expect(hybridTools.some((t) => t.name === "delegate_desktop_task")).toBe(true);
+  const plainRtTools = getToolsForMode("realtime", false, false);
+  expect(plainRtTools.some((t) => t.name === "delegate_desktop_task")).toBe(false);
 });

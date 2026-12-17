@@ -8,6 +8,7 @@ mod permissions;
 mod ptt_daemon;
 mod sfx_daemon;
 mod voice;
+mod voice_dsp;
 
 use nsh_core::prelude::*;
 use serde::Deserialize;
@@ -314,6 +315,32 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             voice::stream_audio_stop();
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "voice_front_end_config" => {
+            let cfg: voice_dsp::VoiceFrontEndConfig = parse_or_default(payload)?;
+            voice_dsp::set_config(cfg);
+            to_json(&voice_dsp::status())
+        }
+        "voiceprint_status" => to_json(&voice_dsp::status()),
+        "voiceprint_enroll_start" => {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let wav_path =
+                std::env::temp_dir().join(format!("halo_vp_{}_{ts}.wav", std::process::id()));
+            audio_native::wav_record_start(wav_path)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voiceprint_enroll_finish" => {
+            let Some(wav_path) = audio_native::wav_record_stop() else {
+                return Err("声纹录音未启动或已取消".to_string());
+            };
+            let _ = cursor_daemon::send("hide", None, None, None);
+            let res = voice_dsp::enroll_from_wav_and_save(&wav_path);
+            let _ = std::fs::remove_file(&wav_path);
+            to_json(&res?)
+        }
+        "voiceprint_delete" => to_json(&voice_dsp::delete_voiceprint()?),
         "ptt_start" => {
             let args: PttStartArgs = parse_or_default(payload)?;
             to_json(&ptt_daemon::start(args.config)?)
@@ -554,5 +581,80 @@ mod tests {
         assert!(sfx_daemon::is_enabled());
         let sfx_play = dispatch("sfx_play", r#"{"sound":"click"}"#).unwrap();
         assert!(sfx_play.contains("true"));
+        let vp_st = dispatch("voiceprint_status", "{}").unwrap();
+        assert!(vp_st.contains("enrolled"));
+        let vp_cfg = dispatch(
+            "voice_front_end_config",
+            r#"{"noiseSuppression":true,"voiceprintLock":false,"strictness":"standard"}"#,
+        )
+        .unwrap();
+        assert!(vp_cfg.contains("noiseSuppression"));
+    }
+
+    #[test]
+    fn voice_dsp_blocks_noise_and_echo_and_verifies_owner_voiceprint() {
+        let sr = 16_000_u32;
+        let synth_voice = |f0: f32, dur_sec: f32, amp: f32| -> Vec<i16> {
+            let n = (sr as f32 * dur_sec) as usize;
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / sr as f32;
+                    // Rich harmonic vocal wave with distinct formant tilt
+                    let sig = 0.55 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                        + 0.30 * (2.0 * std::f32::consts::PI * (f0 * 2.0) * t).sin()
+                        + 0.18 * (2.0 * std::f32::consts::PI * (f0 * 3.0) * t).sin()
+                        + 0.12 * (2.0 * std::f32::consts::PI * (f0 * 5.0) * t).sin();
+                    (sig * amp * 32767.0).clamp(-32768.0, 32767.0) as i16
+                })
+                .collect()
+        };
+        let to_bytes = |samples: &[i16]| -> Vec<u8> {
+            let mut b = Vec::with_capacity(samples.len() * 2);
+            for &s in samples {
+                b.extend_from_slice(&s.to_le_bytes());
+            }
+            b
+        };
+
+        // 1. Enroll owner voiceprint (fundamental 135 Hz)
+        let owner_enroll = synth_voice(135.0, 1.2, 0.25);
+        let profile = voice_dsp::build_voiceprint_from_pcm(&owner_enroll, sr).unwrap();
+        assert!(profile.voiced_frames >= 16);
+
+        let cfg = voice_dsp::VoiceFrontEndConfig {
+            noise_suppression: true,
+            voiceprint_lock: true,
+            strictness: "standard".to_string(),
+        };
+
+        // 2. Low-level ambient noise & transient impulse clicks MUST stay gated closed
+        let mut fe = voice_dsp::VoiceFrontEnd::new(sr);
+        let mut noise = vec![0i16; 3200];
+        let mut lcg: u32 = 12345;
+        for s in &mut noise {
+            lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+            *s = (((lcg >> 16) as i16) / 60) as i16;
+        }
+        let res_noise = fe.process_chunk(&to_bytes(&noise), sr, 0.0, &cfg, Some(&profile));
+        assert!(!res_noise.gate_open);
+        assert!(res_noise.pcm_bytes.is_empty());
+
+        // 3. Speaker echo (mic signal <= playback_rms * echo_mult) MUST stay gated closed
+        let echo_sample = synth_voice(135.0, 0.4, 0.08);
+        let res_echo = fe.process_chunk(&to_bytes(&echo_sample), sr, 0.20, &cfg, Some(&profile));
+        assert!(!res_echo.gate_open);
+
+        // 4. Different speaker pitch/formant (310 Hz high voice) MUST be rejected by voiceprint lock
+        let mut fe_impostor = voice_dsp::VoiceFrontEnd::new(sr);
+        let impostor = synth_voice(310.0, 0.5, 0.28);
+        let res_imp = fe_impostor.process_chunk(&to_bytes(&impostor), sr, 0.0, &cfg, Some(&profile));
+        assert!(!res_imp.gate_open);
+
+        // 5. Matching owner voice MUST unlock gate cleanly & flush pre-roll audio
+        let mut fe_owner = voice_dsp::VoiceFrontEnd::new(sr);
+        let owner_live = synth_voice(135.0, 0.4, 0.28);
+        let res_owner = fe_owner.process_chunk(&to_bytes(&owner_live), sr, 0.0, &cfg, Some(&profile));
+        assert!(res_owner.gate_open);
+        assert!(!res_owner.pcm_bytes.is_empty());
     }
 }

@@ -897,6 +897,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) BOOL desiredVisible;
 @property(nonatomic, assign) BOOL followMouse;
 @property(nonatomic, assign) BOOL detachedForTask; // Once detached, NEVER jumps back to real mouse mid-task!
+@property(nonatomic, assign) BOOL hasResumePos;    // Preserved across task finish so follow-up resumes right here!
+@property(nonatomic, assign) CGPoint resumePosCG;
 @property(nonatomic, assign) CGFloat curAlpha;
 @property(nonatomic, assign) CGFloat popScale;
 @property(nonatomic, assign) CGFloat popVel;
@@ -987,6 +989,8 @@ static CGEventRef haloCursorMouseTapCallback(
         _desiredVisible = NO;
         _followMouse = NO;
         _detachedForTask = NO;
+        _hasResumePos = NO;
+        _resumePosCG = CGPointZero;
         _returningHome = NO;
         _curAlpha = 0.0;
         _popScale = 0.25;
@@ -1246,49 +1250,38 @@ static CGEventRef haloCursorMouseTapCallback(
     [self.window orderOut:nil];
 }
 
-- (void)startReturnHomeAt:(NSTimeInterval)now fast:(BOOL)fast {
-    if (self.returningHome) {
-        // Already gliding home — never restart mid-flight (prevents stutter on duplicate hide calls).
-        // If upgraded from slow to fast (e.g. Stop clicked mid-return), gently speed up remaining leg.
-        if (fast) {
-            NSTimeInterval elapsed = now - self.returnStartTime;
-            NSTimeInterval remaining = fmax(0.0, self.returnDuration - elapsed);
-            if (remaining > 0.24) {
-                self.returnDuration = elapsed + 0.22;
-            }
-        }
-        return;
-    }
+- (void)startDissolveHideAt:(NSTimeInterval)now saveResume:(BOOL)saveResume {
+    self.returningHome = NO;
     self.bezierActive = NO;
     self.isDragging = NO;
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
     self.typingActiveUntil = 0.0;
 
-    if (self.detachedForTask && self.initializedPos && self.curAlpha > 0.05) {
-        CGPoint mouseCg = [self currentMouseInCGCoords];
-        CGFloat dist = hypot(mouseCg.x - self.curX, mouseCg.y - self.curY);
-        self.returningHome = YES;
-        self.desiredVisible = YES; // Keep window active while flying home
-        self.returnStart = CGPointMake(self.curX, self.curY);
-        self.returnStartTime = now;
-        if (fast) {
-            self.returnDuration = fmin(fmax(dist / 1900.0, 0.22), 0.34);
-        } else {
-            self.returnDuration = fmin(fmax(dist / 1350.0, 0.30), 0.50);
-        }
-        self.returnArcH = fmin(dist * 0.13, 44.0);
-        self.cursorView.followingRealCursor = NO;
-        self.cursorView.pillLabelStyle = NO;
-        [self ensureOverlayVisibleAtCGPoint:mouseCg];
-    } else {
-        // Not detached (was only following real cursor with status text): smooth calm opacity fade
-        self.returningHome = NO;
-        if (self.desiredVisible || self.window.isVisible) {
+    if (saveResume && self.detachedForTask && self.initializedPos) {
+        self.resumePosCG = CGPointMake(self.curX, self.curY);
+        self.hasResumePos = YES;
+    } else if (!saveResume) {
+        self.hasResumePos = NO;
+    }
+
+    if (self.desiredVisible || self.window.isVisible) {
+        if (self.desiredVisible) {
             self.desiredVisible = NO;
             self.hideStartTime = now;
         }
+    } else {
+        // Already hidden — still ensure detached state resets cleanly
+        self.detachedForTask = NO;
+        self.initializedPos = NO;
     }
+}
+
+- (void)startReturnHomeAt:(NSTimeInterval)now fast:(BOOL)fast {
+    (void)fast;
+    // Smoothly dissolve in place when task ends, preserving last position so follow-up
+    // questions in the same session reappear right from where the virtual cursor left off.
+    [self startDissolveHideAt:now saveResume:YES];
 }
 
 - (void)updateWindowFrame {
@@ -1630,19 +1623,19 @@ static CGEventRef haloCursorMouseTapCallback(
                 needsRedraw = YES;
             }
         } else {
-            // Calm, clean opacity fade (zero awkward shrink-drop!)
+            // Smooth, calm in-place dissolve (zero downward drop, zero snap back to real mouse)
             NSTimeInterval elapsed = now - self.hideStartTime;
-            CGFloat dur = 0.18;
+            CGFloat dur = 0.22;
             CGFloat t = (CGFloat)fmin(1.0, fmax(0.0, elapsed / dur));
             if (t < 1.0) {
                 CGFloat ease = t * t * (3.0 - 2.0 * t);
-                self.popScale = lerpF(1.0, 0.94, ease);
+                self.popScale = lerpF(1.0, 0.90, ease);
                 self.popOffsetY = 0.0;
                 self.curAlpha = 1.0 - ease;
                 self.window.alphaValue = self.curAlpha;
                 self.cursorView.popScale = self.popScale;
                 self.cursorView.popOffsetY = 0.0;
-                self.cursorView.labelAlpha = 1.0 - ease;
+                self.cursorView.labelAlpha = fmax(0.0, 1.0 - ease * 1.25);
                 needsRedraw = YES;
             } else {
                 [self finishHideAndReset];
@@ -1774,21 +1767,27 @@ static CGEventRef haloCursorMouseTapCallback(
     NSNumber *lvl = [dict[@"level"] isKindOfClass:[NSNumber class]] ? dict[@"level"] : nil;
     NSNumber *followNum = [dict[@"follow"] isKindOfClass:[NSNumber class]] ? dict[@"follow"] : nil;
     NSNumber *forceFollowNum = [dict[@"forceFollow"] isKindOfClass:[NSNumber class]] ? dict[@"forceFollow"] : nil;
+    NSNumber *resumeLastNum = [dict[@"resumeFromLast"] isKindOfClass:[NSNumber class]] ? dict[@"resumeFromLast"] : nil;
     NSNumber *holdNum = [dict[@"holdSeconds"] isKindOfClass:[NSNumber class]] ? dict[@"holdSeconds"] : nil;
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
-    if ([cmd isEqualToString:@"clear_circle"] || [cmd isEqualToString:@"clear_all"]) {
+    if ([cmd isEqualToString:@"clear_circle"]) {
         [self clearCircleOverlay];
-        [self startReturnHomeAt:now fast:YES];
+        return;
+    }
+
+    if ([cmd isEqualToString:@"clear_all"]) {
+        [self clearCircleOverlay];
+        [self startDissolveHideAt:now saveResume:NO];
         return;
     }
 
     if ([cmd isEqualToString:@"hide"]) {
-        // Hide ONLY the virtual cursor window (smooth return-home if detached);
+        // Smoothly fade out the virtual cursor in place while saving its last position for follow-ups;
         // let any active hand-drawn circle + hint finish its slow fade!
         if (self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
-            [self startReturnHomeAt:now fast:NO];
+            [self startDissolveHideAt:now saveResume:YES];
         }
         return;
     }
@@ -1869,8 +1868,26 @@ static CGEventRef haloCursorMouseTapCallback(
     }
 
     // Follow-mouse resolution:
-    // Once `detachedForTask == YES`, NEVER jump back to the real mouse mid-task unless `forceFollow: true`!
-    if (forceFollowNum && forceFollowNum.boolValue) {
+    // - `forceFollow: true` (e.g., PTT listening): temporarily follows real mouse WITHOUT clearing `hasResumePos`
+    // - `resumeFromLast: true` (same-session follow-up): reappears directly from `resumePosCG` as visible companion!
+    // - Once `detachedForTask == YES`, NEVER jump back to the real mouse mid-task!
+    BOOL resumeAtSaved = (resumeLastNum && resumeLastNum.boolValue && self.hasResumePos);
+    if (resumeAtSaved && !(forceFollowNum && forceFollowNum.boolValue)) {
+        self.detachedForTask = YES;
+        self.followMouse = NO;
+        if (wasHidden || wasFollowingMouse || !self.initializedPos) {
+            self.curX = self.resumePosCG.x;
+            self.curY = self.resumePosCG.y;
+            self.targetX = self.curX;
+            self.targetY = self.curY;
+            self.velX = 0.0;
+            self.velY = 0.0;
+            self.initializedPos = YES;
+            self.bezierActive = NO;
+            [self updateWindowFrame];
+            [self.cursorView triggerRippleAt:now style:HaloRippleStyleDetach];
+        }
+    } else if (forceFollowNum && forceFollowNum.boolValue) {
         self.detachedForTask = NO;
         self.followMouse = YES;
     } else if (isSpatialAction) {
@@ -1893,9 +1910,9 @@ static CGEventRef haloCursorMouseTapCallback(
     if (isCircleGuide) {
         self.circleCommandTime = now;
         if (wasHidden || wasFollowingMouse || !self.initializedPos) {
-            CGPoint mouseCg = [self currentMouseInCGCoords];
-            self.curX = mouseCg.x;
-            self.curY = mouseCg.y;
+            CGPoint originPt = self.hasResumePos ? self.resumePosCG : [self currentMouseInCGCoords];
+            self.curX = originPt.x;
+            self.curY = originPt.y;
             self.initializedPos = YES;
             [self updateWindowFrame];
             [self.cursorView triggerRippleAt:now style:HaloRippleStyleDetach];
@@ -1949,10 +1966,11 @@ static CGEventRef haloCursorMouseTapCallback(
             CGFloat y = ny.doubleValue;
             BOOL detachClone = (wasHidden || wasFollowingMouse || !self.initializedPos);
             if (detachClone) {
-                // Spawn simulated cursor clone directly from the user's real mouse!
-                CGPoint mouseCg = [self currentMouseInCGCoords];
-                self.curX = mouseCg.x;
-                self.curY = mouseCg.y;
+                // Reappear from previous simulated cursor position when continuing a session,
+                // or spawn fresh from the user's real mouse on a brand-new session!
+                CGPoint originPt = self.hasResumePos ? self.resumePosCG : [self currentMouseInCGCoords];
+                self.curX = originPt.x;
+                self.curY = originPt.y;
                 self.velX = 0.0;
                 self.velY = 0.0;
                 self.initializedPos = YES;

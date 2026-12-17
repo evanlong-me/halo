@@ -399,6 +399,15 @@ export async function startLiveRealtimeSession(params: {
               generationConfig: {
                 responseModalities: ["AUDIO"],
               },
+              realtimeInputConfig: {
+                automaticActivityDetection: {
+                  disabled: false,
+                  startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
+                  endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
+                  prefixPaddingMs: 180,
+                  silenceDurationMs: 750,
+                },
+              },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               systemInstruction: {
@@ -431,8 +440,8 @@ export async function startLiveRealtimeSession(params: {
               output_audio_format: "pcm16",
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.5,
-                silence_duration_ms: 700,
+                threshold: 0.72,
+                silence_duration_ms: 780,
               },
               tools: params.tools.map((t) => ({
                 type: "function",
@@ -457,9 +466,9 @@ export async function startLiveRealtimeSession(params: {
               input_audio_transcription: { model: "whisper-1" },
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.5,
-                prefix_padding_ms: 300,
-                silence_duration_ms: 650,
+                threshold: 0.72,
+                prefix_padding_ms: 240,
+                silence_duration_ms: 780,
               },
               tools: params.tools.map((t) => ({
                 type: "function",
@@ -694,6 +703,10 @@ export async function startLiveRealtimeSession(params: {
   realtimeLiveTranscript.set("");
   state.setLiveStatus("聆听中…", true);
 
+  let modelSpeaking = false;
+  let toolExecuting = false;
+  let lastUiContextSentAt = 0;
+
   // 1. Live Mic PCM16 Pump (~65ms poll -> ordered forward over WebSocket with reentrancy guard)
   state.micTimer = setInterval(() => {
     if (state.stopped || state.micBusy || liveSession?.id !== sessionId) return;
@@ -704,8 +717,8 @@ export async function startLiveRealtimeSession(params: {
         if (!polled || state.stopped || realtimeLiveMuted() || polled.chunks.length === 0) {
           return;
         }
-        // For Gemini Live (no separate speech_started event), refresh visual context when user speaks
-        if (protocol === "gemini-live" && polled.level > 0.14) {
+        // Only refresh visual context when our Rust DSP + Voiceprint gate confirmed genuine speech
+        if (protocol === "gemini-live" && polled.gateOpen && polled.level > 0.10) {
           void state.requestVisualFrame("speech");
         }
         for (const b64 of polled.chunks) {
@@ -760,8 +773,10 @@ export async function startLiveRealtimeSession(params: {
         }
         const compactNodes = formatCompactUiNodes(tree, 75);
         const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 300)}`;
-        if (sig !== state.lastUiSignature) {
+        const uiCooldownOk = Date.now() - lastUiContextSentAt >= 3200;
+        if (sig !== state.lastUiSignature && uiCooldownOk && !modelSpeaking && !toolExecuting) {
           state.lastUiSignature = sig;
+          lastUiContextSentAt = Date.now();
           uiChanged = true;
 
           const ctxText = buildCompactUiContextText(tree, compactNodes);
@@ -832,6 +847,7 @@ export async function startLiveRealtimeSession(params: {
   void (async () => {
     let userTranscriptBuf = "";
     let assistantBuf = "";
+    let hasOutputTranscriptionThisTurn = false;
     let pointFiredThisTurn = false;
     let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
 
@@ -879,9 +895,11 @@ export async function startLiveRealtimeSession(params: {
           const sc = msg.serverContent as Record<string, unknown> | undefined;
           if (sc) {
             if (sc.interrupted === true) {
-              // Instant Barge-in stop when user speaks over model
+              // Instant Barge-in stop when verified owner speaks over model
+              modelSpeaking = false;
               flushStreamAudioQueue();
               assistantBuf = "";
+              hasOutputTranscriptionThisTurn = false;
               pointFiredThisTurn = false;
               state.setLiveStatus("聆听中…", true);
             }
@@ -893,6 +911,7 @@ export async function startLiveRealtimeSession(params: {
             const outTrans = sc.outputTranscription as Record<string, unknown> | undefined;
             if (typeof outTrans?.text === "string" && outTrans.text) {
               flushUserTranscript();
+              hasOutputTranscriptionThisTurn = true;
               assistantBuf += outTrans.text;
               maybeTriggerStreamingPoint();
               params.callbacks.onAssistantText?.(parsePointTag(assistantBuf).spokenText, false);
@@ -900,7 +919,7 @@ export async function startLiveRealtimeSession(params: {
             const modelTurn = sc.modelTurn as Record<string, unknown> | undefined;
             const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
             for (const part of parts) {
-              if (typeof part.text === "string" && part.text) {
+              if (typeof part.text === "string" && part.text && !hasOutputTranscriptionThisTurn) {
                 flushUserTranscript();
                 assistantBuf += part.text;
                 maybeTriggerStreamingPoint();
@@ -909,11 +928,13 @@ export async function startLiveRealtimeSession(params: {
               const inline = part.inlineData as Record<string, unknown> | undefined;
               if (inline && typeof inline.data === "string" && inline.data) {
                 flushUserTranscript();
+                modelSpeaking = true;
                 state.setLiveStatus("说话中…");
                 enqueueStreamAudioPcm(inline.data, 24000);
               }
             }
             if (sc.turnComplete === true) {
+              modelSpeaking = false;
               flushUserTranscript();
               if (assistantBuf.trim()) {
                 const parsed = parsePointTag(assistantBuf);
@@ -923,6 +944,7 @@ export async function startLiveRealtimeSession(params: {
                 }
               }
               assistantBuf = "";
+              hasOutputTranscriptionThisTurn = false;
               pointFiredThisTurn = false;
               state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
             }
@@ -930,45 +952,56 @@ export async function startLiveRealtimeSession(params: {
 
           const toolCall = msg.toolCall as Record<string, unknown> | undefined;
           if (toolCall && Array.isArray(toolCall.functionCalls)) {
+            toolExecuting = true;
             flushUserTranscript();
             const calls = toolCall.functionCalls as Array<Record<string, unknown>>;
             const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
-            for (const fc of calls) {
-              if (state.stopped) break;
-              const name = String(fc.name ?? "");
-              const id = String(fc.id ?? `gem_${Date.now()}`);
-              const args = parseArgsSafe(fc.args);
-              const res = await params.callbacks.onToolCall(name, args);
-              responses.push({ id, name, response: { result: res.content } });
-            }
-            if (!state.stopped) {
-              const calledCapture = calls.some((fc) => String(fc.name ?? "") === "capture_screen");
-              const touchedUi = calls.some((fc) => {
-                const n = String(fc.name ?? "");
-                return (
-                  n === "open_app" ||
-                  n === "open_url" ||
-                  n === "mouse_click" ||
-                  n === "mouse_drag" ||
-                  n === "mouse_scroll" ||
-                  n === "keyboard_type" ||
-                  n === "keyboard_hotkey"
-                );
-              });
-              const calledCircle = calls.some((fc) => String(fc.name ?? "") === "annotate_screen");
-              if (!calledCircle) {
-                state.setLiveStatus("思考中…", true);
+            try {
+              for (const fc of calls) {
+                if (state.stopped) break;
+                const name = String(fc.name ?? "");
+                const id = String(fc.id ?? `gem_${Date.now()}`);
+                const args = parseArgsSafe(fc.args);
+                const res = await params.callbacks.onToolCall(name, args);
+                responses.push({ id, name, response: { result: res.content } });
               }
-              if (calledCapture) {
-                await state.requestVisualFrame("tool_after");
-              } else if (touchedUi) {
-                setTimeout(() => {
-                  void state.requestVisualFrame("tool_after");
-                }, 420);
+              if (!state.stopped) {
+                const calledCapture = calls.some((fc) => String(fc.name ?? "") === "capture_screen");
+                const touchedUi = calls.some((fc) => {
+                  const n = String(fc.name ?? "");
+                  return (
+                    n === "delegate_desktop_task" ||
+                    n === "open_app" ||
+                    n === "open_url" ||
+                    n === "mouse_click" ||
+                    n === "mouse_drag" ||
+                    n === "mouse_scroll" ||
+                    n === "keyboard_type" ||
+                    n === "keyboard_hotkey"
+                  );
+                });
+                const calledCircle = calls.some((fc) => String(fc.name ?? "") === "annotate_screen");
+                if (!calledCircle) {
+                  state.setLiveStatus("思考中…", true);
+                }
+                if (calledCapture || touchedUi) {
+                  await state.requestVisualFrame("tool_after");
+                  const freshTree = await Native.getUiTree(80).catch(() => null);
+                  if (freshTree && responses.length > 0) {
+                    const last = responses[responses.length - 1];
+                    const compact = formatCompactUiNodes(freshTree, 60);
+                    last.response = {
+                      result: last.response.result,
+                      updatedScreenContext: buildCompactUiContextText(freshTree, compact),
+                    } as { result: string };
+                  }
+                }
+                await state.ws
+                  .write(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+                  .catch(() => undefined);
               }
-              await state.ws
-                .write(JSON.stringify({ toolResponse: { functionResponses: responses } }))
-                .catch(() => undefined);
+            } finally {
+              toolExecuting = false;
             }
           }
         } else {
@@ -979,7 +1012,8 @@ export async function startLiveRealtimeSession(params: {
             const errText = String(errObj?.message || "实时语音通道返回错误");
             params.callbacks.onSystemNote?.("实时通道提示", errText, false);
           } else if (kind === "input_audio_buffer.speech_started") {
-            // Instant Barge-in when user starts speaking + refresh live screen frame!
+            // Instant Barge-in when verified speaker starts speaking + refresh live screen frame!
+            modelSpeaking = false;
             params.callbacks.onTurnStart?.();
             flushStreamAudioQueue();
             state.setLiveStatus("聆听中…", true);
@@ -1010,6 +1044,7 @@ export async function startLiveRealtimeSession(params: {
                   ? msg.data
                   : "";
             if (delta) {
+              modelSpeaking = true;
               state.setLiveStatus("说话中…");
               enqueueStreamAudioPcm(delta, 24000);
             }
@@ -1020,6 +1055,7 @@ export async function startLiveRealtimeSession(params: {
               args: parseArgsSafe(msg.arguments),
             });
           } else if (kind === "response.done") {
+            modelSpeaking = false;
             if (assistantBuf.trim()) {
               const parsed = parsePointTag(assistantBuf);
               params.callbacks.onAssistantText?.(parsed.spokenText, true);
@@ -1031,51 +1067,57 @@ export async function startLiveRealtimeSession(params: {
             pointFiredThisTurn = false;
 
             if (pendingTools.length > 0 && !state.stopped) {
+              toolExecuting = true;
               const batch = pendingTools;
               pendingTools = [];
-              const results: Array<{ callId: string; content: string }> = [];
-              for (const tc of batch) {
-                if (state.stopped) break;
-                const res = await params.callbacks.onToolCall(tc.name, tc.args);
-                results.push({ callId: tc.callId, content: res.content });
+              try {
+                const results: Array<{ callId: string; content: string }> = [];
+                for (const tc of batch) {
+                  if (state.stopped) break;
+                  const res = await params.callbacks.onToolCall(tc.name, tc.args);
+                  results.push({ callId: tc.callId, content: res.content });
+                }
+                const calledCircle = batch.some((tc) => tc.name === "annotate_screen");
+                const calledCapture = batch.some((tc) => tc.name === "capture_screen");
+                const touchedUi = batch.some((tc) =>
+                  [
+                    "delegate_desktop_task",
+                    "open_app",
+                    "open_url",
+                    "mouse_click",
+                    "mouse_drag",
+                    "mouse_scroll",
+                    "keyboard_type",
+                    "keyboard_hotkey",
+                  ].includes(tc.name),
+                );
+                if (!calledCircle) {
+                  state.setLiveStatus("思考中…", true);
+                }
+                if (calledCapture) {
+                  await state.requestVisualFrame("tool_after");
+                } else if (touchedUi) {
+                  await new Promise((r) => setTimeout(r, 320));
+                  await state.requestVisualFrame("tool_after");
+                }
+                for (const r of results) {
+                  await state.ws
+                    .write(
+                      JSON.stringify({
+                        type: "conversation.item.create",
+                        item: {
+                          type: "function_call_output",
+                          call_id: r.callId,
+                          output: r.content,
+                        },
+                      }),
+                    )
+                    .catch(() => undefined);
+                }
+                await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
+              } finally {
+                toolExecuting = false;
               }
-              const calledCircle = batch.some((tc) => tc.name === "annotate_screen");
-              const calledCapture = batch.some((tc) => tc.name === "capture_screen");
-              const touchedUi = batch.some((tc) =>
-                [
-                  "open_app",
-                  "open_url",
-                  "mouse_click",
-                  "mouse_drag",
-                  "mouse_scroll",
-                  "keyboard_type",
-                  "keyboard_hotkey",
-                ].includes(tc.name),
-              );
-              if (!calledCircle) {
-                state.setLiveStatus("思考中…", true);
-              }
-              if (calledCapture) {
-                await state.requestVisualFrame("tool_after");
-              } else if (touchedUi) {
-                await new Promise((r) => setTimeout(r, 320));
-                await state.requestVisualFrame("tool_after");
-              }
-              for (const r of results) {
-                await state.ws
-                  .write(
-                    JSON.stringify({
-                      type: "conversation.item.create",
-                      item: {
-                        type: "function_call_output",
-                        call_id: r.callId,
-                        output: r.content,
-                      },
-                    }),
-                  )
-                  .catch(() => undefined);
-              }
-              await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
             } else {
               state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
             }
@@ -1242,6 +1284,7 @@ export async function runRealtimeTurn(
   params.signal?.addEventListener("abort", onAbort, { once: true });
 
   let fullText = "";
+  let hasTurnOutputTranscription = false;
   let usedNativeAudio = false;
   let pointFiredThisTurn = false;
   let lastTurnScreen: CapturedScreen | null = null;
@@ -1413,6 +1456,7 @@ export async function runRealtimeTurn(
         if (serverContent) {
           const outTrans = serverContent.outputTranscription as Record<string, unknown> | undefined;
           if (typeof outTrans?.text === "string" && outTrans.text) {
+            hasTurnOutputTranscription = true;
             fullText += outTrans.text;
             maybeTriggerTurnPoint();
             params.callbacks.onTextDelta?.(outTrans.text, parsePointTag(fullText).spokenText);
@@ -1420,7 +1464,7 @@ export async function runRealtimeTurn(
           const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
           const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
           for (const part of parts) {
-            if (typeof part.text === "string" && part.text) {
+            if (typeof part.text === "string" && part.text && !hasTurnOutputTranscription) {
               fullText += part.text;
               maybeTriggerTurnPoint();
               params.callbacks.onTextDelta?.(part.text, parsePointTag(fullText).spokenText);

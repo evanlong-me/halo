@@ -1,6 +1,6 @@
 import { signal } from "nsh";
-import { settings } from "../llm/providers";
-import { Native, type VoiceStatusResult } from "../native";
+import { saveSettings, settings } from "../llm/providers";
+import { Native, type VoiceStatusResult, type VoiceprintStatus } from "../native";
 import { playSfx } from "./sfx";
 
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
@@ -33,10 +33,122 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   voices: [],
 };
 
+const DEFAULT_VOICEPRINT_STATUS: VoiceprintStatus = {
+  enrolled: false,
+  enrolledAtMs: 0,
+  voicedFrames: 0,
+  sampleDurationSec: 0,
+  lockEnabled: false,
+  noiseSuppression: true,
+  strictness: "standard",
+  lastSimilarity: 0,
+  gateOpen: false,
+  noiseFloor: 0.006,
+};
+
 export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
+export const voiceprintStatus = signal<VoiceprintStatus>(DEFAULT_VOICEPRINT_STATUS);
+export const voiceprintEnrolling = signal(false);
 export const voiceRecording = signal(false);
 export const voiceTranscribing = signal(false);
 export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
+
+export async function syncVoiceFrontEndConfig(): Promise<VoiceprintStatus> {
+  const s = settings();
+  try {
+    const next = await Native.voiceFrontEndConfig({
+      noiseSuppression: s.voiceNoiseSuppression,
+      voiceprintLock: s.voiceprintLockEnabled,
+      strictness: s.voiceStrictness,
+    });
+    voiceprintStatus.set(next);
+    return next;
+  } catch {
+    return voiceprintStatus();
+  }
+}
+
+export async function refreshVoiceprintStatus(): Promise<VoiceprintStatus> {
+  try {
+    const next = await Native.voiceprintStatus();
+    voiceprintStatus.set(next);
+    return next;
+  } catch {
+    return voiceprintStatus();
+  }
+}
+
+let enrollAutoTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function finishVoiceprintEnrollment(): Promise<void> {
+  if (!voiceprintEnrolling()) return;
+  if (enrollAutoTimer) {
+    clearTimeout(enrollAutoTimer);
+    enrollAutoTimer = null;
+  }
+  voiceprintEnrolling.set(false);
+  playSfx("ptt_stop");
+  try {
+    const res = await Native.voiceprintEnrollFinish();
+    voiceprintStatus.set(res);
+    if (res.enrolled) {
+      await saveSettings({ ...settings(), voiceprintLockEnabled: true });
+      await syncVoiceFrontEndConfig();
+      playSfx("done");
+      voiceNotice.set({
+        ok: true,
+        text: `声纹已锁定（采样 ${res.sampleDurationSec.toFixed(1)}s，${res.voicedFrames} 帧有效人声）`,
+      });
+    }
+  } catch (err) {
+    playSfx("error");
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export async function toggleVoiceprintEnrollment(): Promise<void> {
+  voiceNotice.set(null);
+  if (voiceprintEnrolling()) {
+    await finishVoiceprintEnrollment();
+    return;
+  }
+  try {
+    await Native.voiceprintEnrollStart();
+    voiceprintEnrolling.set(true);
+    playSfx("ptt_start");
+    voiceNotice.set({
+      ok: true,
+      text: "请用自然语速清晰朗读 3 秒：「你好 Halo，请锁定我的声音，以后只听我的指令」",
+    });
+    enrollAutoTimer = setTimeout(() => {
+      void finishVoiceprintEnrollment();
+    }, 3800);
+  } catch (err) {
+    voiceprintEnrolling.set(false);
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export async function removeVoiceprint(): Promise<void> {
+  try {
+    const res = await Native.voiceprintDelete();
+    voiceprintStatus.set(res);
+    await saveSettings({ ...settings(), voiceprintLockEnabled: false });
+    playSfx("confirm");
+    voiceNotice.set({ ok: true, text: "已清除本地声纹数据" });
+  } catch (err) {
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 let downloadPollTimer: ReturnType<typeof setInterval> | null = null;
 

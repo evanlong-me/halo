@@ -20,7 +20,13 @@ import {
 } from "./src/agent/runner";
 import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
-import { refreshVoiceStatus, stopVoiceAll, voiceRecording } from "./src/agent/voice";
+import {
+  refreshVoiceStatus,
+  refreshVoiceprintStatus,
+  stopVoiceAll,
+  syncVoiceFrontEndConfig,
+  voiceRecording,
+} from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
 import { getActiveProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
@@ -55,11 +61,13 @@ function HaloApp() {
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds, settings().mode === "realtime");
     syncSfxEnabled(settings().soundEffectsEnabled);
+    void syncVoiceFrontEndConfig();
     void syncPttConfig(settings().pttHotkey);
   });
   void loadAgents();
   void refreshPermissions();
   void refreshVoiceStatus();
+  void refreshVoiceprintStatus();
 
   if (desktopAvailable) {
     initGlobalPtt({

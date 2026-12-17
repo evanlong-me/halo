@@ -302,11 +302,36 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
 ];
 
-export function getToolsForMode(mode: AgentMode, visionEnabled: boolean): ToolSpec[] {
+export const DELEGATE_DESKTOP_TASK_TOOL: ToolSpec = {
+  name: "delegate_desktop_task",
+  description:
+    "Delegate any visual GUI operation (clicking buttons/links/icons/menus, locating elements visually on screen, filling forms, scrolling/dragging to find targets, or completing multi-step desktop workflows) to Halo's high-precision specialist Control Model. The Control Model uses crisp full-resolution screenshots + Accessibility UI trees to click with pixel accuracy, verify every step, and return a concise completion summary. ALWAYS prefer this tool over guessing raw visual coordinates in mouse_click!",
+  parameters: {
+    type: "object",
+    properties: {
+      instruction: {
+        type: "string",
+        description:
+          "Clear, complete task instruction for the Control Model (e.g. '点击当前 Safari 页面右上角的登录按钮，等待弹窗出现后汇报状态').",
+      },
+      max_steps: {
+        type: "number",
+        description: "Optional max specialist steps (default 12, max 25).",
+      },
+    },
+    required: ["instruction"],
+  },
+};
+
+export function getToolsForMode(
+  mode: AgentMode,
+  visionEnabled: boolean,
+  hybridRealtimeControl = false,
+): ToolSpec[] {
   if (mode === "realtime") {
-    // Realtime mode has the full Agent toolset (planning, web search/fetch, shell/clipboard,
-    // UI tree, on-demand crisp capture_screen, plus all mouse/keyboard/open/circle tools).
-    return ALL_TOOLS.filter((t) => t.name !== "wait");
+    // Realtime mode has fast native tools + optional specialist Control Model delegation for pixel-accurate GUI ops.
+    const base = ALL_TOOLS.filter((t) => t.name !== "wait");
+    return hybridRealtimeControl ? [DELEGATE_DESKTOP_TASK_TOOL, ...base] : base;
   }
   if (!visionEnabled) {
     return ALL_TOOLS.filter((t) => t.name !== "capture_screen");

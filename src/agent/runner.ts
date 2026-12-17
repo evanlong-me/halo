@@ -149,6 +149,7 @@ function setCursorStatus(
   coords?: { x: number; y: number },
   mode?: "pointer" | "waveform" | "spinner" | "live",
   follow?: boolean,
+  extra?: { forceFollow?: boolean; resumeFromLast?: boolean },
 ): void {
   void Native.virtualCursor({
     cmd: mode ? "mode" : "status",
@@ -157,6 +158,8 @@ function setCursorStatus(
     y: coords?.y,
     mode,
     follow,
+    forceFollow: extra?.forceFollow,
+    resumeFromLast: extra?.resumeFromLast,
   }).catch(() => undefined);
 }
 
@@ -328,6 +331,10 @@ function hideVirtualCursor(): void {
   void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
 }
 
+function clearVirtualCursorCircleOnly(): void {
+  void Native.virtualCursor({ cmd: "clear_circle" }).catch(() => undefined);
+}
+
 function clearVirtualCursorAll(): void {
   void Native.virtualCursor({ cmd: "clear_all" }).catch(() => undefined);
 }
@@ -474,25 +481,41 @@ const AGENT_RESEARCH_TOOLS_RULE = [
   "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and `run_shell` whenever needed to inspect or manipulate non-GUI state accurately.",
 ].join("\n");
 
-function buildLiveRealtimeSystemPrompt(): string {
+function buildLiveRealtimeSystemPrompt(
+  hybridControlEnabled = false,
+  controlModelName = "",
+): string {
+  const hybridRule = hybridControlEnabled
+    ? [
+        `HYBRID DUAL-MODEL ARCHITECTURE (CRITICAL — REALTIME VOICE + SPECIALIST CONTROL MODEL ${controlModelName || "control"}):`,
+        "- You are the ultra-fast conversational voice front-end, paired with Halo's high-precision specialist Control Model via `delegate_desktop_task(instruction)`.",
+        "- For ANY task requiring visual clicking (buttons, icons, links, menus, web elements, dialog options), filling forms, dragging, scrolling to locate UI, or multi-step desktop workflows: ALWAYS call `delegate_desktop_task` with a clear, complete instruction! The specialist Control Model sees full-resolution lossless screenshots + Accessibility trees, clicks with 0px drift, verifies every step, and returns a concise summary for you to report aloud.",
+        "- Use fast direct tools ONLY for instant non-visual actions: `open_app`, `open_url`, `keyboard_hotkey`, `keyboard_type` (only when the target input is ALREADY focused), `clipboard_read/write`, `web_search`, `web_fetch`, `run_shell`, or `mouse_click` when you have an EXACT `@(cx,cy)` from `[Live Screen UI Context]` with `coordinate_space: 'logical'`.",
+        "- NEVER say the same response twice. Wait silently for tool results, then deliver ONE brief, natural spoken confirmation.",
+      ].join("\n")
+    : "";
+
   const visionRule = [
     "You automatically receive BOTH live Accessibility UI tree snapshots (`[Live Screen UI Context]` with exact element CENTER `@(cx,cy)` in macOS logical points) AND visual screen frames.",
     "PRECISION GROUNDING RULES (CRITICAL — FOLLOW STRICTLY):",
     "1. Whenever a target button/input/tab/link appears in `[Live Screen UI Context]` or `get_ui_tree`, ALWAYS pass its EXACT `@(cx,cy)` with `coordinate_space: 'logical'` (0px error!).",
-    "2. Whenever a target is visual-only (Dock icon, web image, canvas, unexposed control) seen in the video frame, ALWAYS pass resolution-independent `0..1000` normalized coordinates (0=left/top edge, 1000=right/bottom edge) with `coordinate_space: 'normalized'`! NEVER guess raw pixel widths from compressed video frames.",
-    "3. STRICT EXECUTION INTEGRITY: NEVER claim you clicked, typed, opened, or finished an action unless you ACTUALLY called the tool (e.g. `keyboard_type`, `mouse_click`, `open_app`) and received `ok: true`! Call the tool FIRST, wait for the tool response, THEN speak.",
+    "2. Whenever a target is visual-only (Dock icon, web image, canvas, unexposed control) seen in the video frame, prefer `delegate_desktop_task` (if available) or pass resolution-independent `0..1000` normalized coordinates (0=left/top edge, 1000=right/bottom edge) with `coordinate_space: 'normalized'`! NEVER guess raw pixel widths from compressed video frames.",
+    "3. STRICT EXECUTION INTEGRITY: NEVER claim you clicked, typed, opened, or finished an action unless you ACTUALLY called the tool (e.g. `delegate_desktop_task`, `keyboard_type`, `mouse_click`, `open_app`) and received `ok: true`! Call the tool FIRST, wait for the tool response, THEN speak ONCE.",
     "4. Special visual-guide mode: when pointing out an element without clicking it, prefer calling `annotate_screen(x, y, width, height, label, coordinate_space)` with exact `logical` or `normalized` coords; or append `[POINT:x,y:short label]` (using `0..1000` normalized coords) at the very end.",
   ].join("\n");
 
   return [
     "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
+    hybridRule,
     visionRule,
     AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     LONG_TASK_DISCIPLINE_RULE,
     SPOKEN_VOICE_STYLE_RULES,
-    "Execute requested Mac actions or web lookups immediately using your tools when asked, and reply naturally in the same language the user speaks (Chinese/English).",
-  ].join("\n\n");
+    "Execute requested Mac actions or web lookups immediately using your tools when asked, and reply naturally ONCE in the same language the user speaks (Chinese/English).",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle = false): string {
@@ -536,6 +559,8 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
 
 function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
   switch (name) {
+    case "delegate_desktop_task":
+      return "精准操控中…";
     case "update_plan":
       return buildPlanProgressLabel("规划步骤…");
     case "web_search":
@@ -598,11 +623,196 @@ interface ToolExecOutcome {
   spokenText?: string;
 }
 
+const INTERACTIVE_AX_ROLES = new Set([
+  "AXButton",
+  "AXLink",
+  "AXMenuItem",
+  "AXMenuBarItem",
+  "AXTextField",
+  "AXTextArea",
+  "AXSearchField",
+  "AXComboBox",
+  "AXPopUpButton",
+  "AXTab",
+  "AXRadioButton",
+  "AXCheckBox",
+  "AXCell",
+]);
+
+/**
+ * In Realtime mode, when the realtime model guesses visual coordinates for a named button/input
+ * (e.g. label="点击发送" or "设置"), inspect the live Accessibility tree for a unique matching
+ * interactive control and snap directly to its 0px-error logical `(cx, cy)` center.
+ */
+async function snapRealtimeClickToAxTree(
+  rawLabel: string,
+  approxX: number,
+  approxY: number,
+): Promise<{ x: number; y: number; matchedTitle: string } | null> {
+  const cleaned = rawLabel
+    .replace(/^(点击|单击|双击|三击|右键|打开|选择|勾选|进入|切换|按下|点一下|点)\s*/g, "")
+    .replace(/(按钮|图标|链接|菜单|输入框|标签|选项)$/g, "")
+    .trim()
+    .toLowerCase();
+  if (cleaned.length < 2) return null;
+
+  const tree = await Native.getUiTree(100).catch(() => null);
+  if (!tree || !Array.isArray(tree.nodes) || tree.nodes.length === 0) return null;
+
+  const candidates: Array<{ x: number; y: number; title: string; exact: boolean; dist: number }> = [];
+  for (const node of tree.nodes) {
+    if (!node || typeof node !== "object") continue;
+    const role = String(node.role ?? "");
+    const title = String(node.title ?? "").trim();
+    const val = String(node.value ?? "").trim();
+    const text = (title || val).toLowerCase();
+    if (!text || (!INTERACTIVE_AX_ROLES.has(role) && !title)) continue;
+    const cx = typeof node.cx === "number" ? node.cx : typeof node.x === "number" ? node.x : null;
+    const cy = typeof node.cy === "number" ? node.cy : typeof node.y === "number" ? node.y : null;
+    if (cx === null || cy === null) continue;
+
+    const exact = text === cleaned;
+    const contains = !exact && (text.includes(cleaned) || cleaned.includes(text));
+    if (!exact && !contains) continue;
+
+    const dist = Math.hypot(cx - approxX, cy - approxY);
+    candidates.push({ x: cx, y: cy, title: title || val, exact, dist });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (a.exact !== b.exact) return a.exact ? -1 : 1;
+    return a.dist - b.dist;
+  });
+  const best = candidates[0];
+  if (best.exact || candidates.length === 1 || best.dist <= 260) {
+    return { x: best.x, y: best.y, matchedTitle: best.title };
+  }
+  return null;
+}
+
+/**
+ * Executes a delegated desktop subtask using Halo's high-precision specialist Control Model
+ * (`creds.model`) with crisp full-resolution screenshots + AX tree + full mouse/keyboard loop,
+ * then returns a concise structured result to the Realtime voice model.
+ */
+async function runDelegatedControlSubtask(
+  instruction: string,
+  maxSteps: number,
+  sessionId: string | null,
+  signalRef?: AbortSignal,
+): Promise<{
+  ok: boolean;
+  summary: string;
+  stepsExecuted: number;
+  recordedSteps: Array<Omit<RecordedStep, "id" | "timestamp">>;
+}> {
+  const { preset, creds } = getActiveProvider();
+  const controlModelName = (creds.model || preset.defaultModel || "").trim();
+  const effectiveVision = creds.visionEnabled;
+  const controlTools = getToolsForMode("control", effectiveVision);
+  const systemPrompt = buildSystemPrompt("control", effectiveVision, false);
+  const stepCap = Math.min(Math.max(Math.round(maxSteps || 12), 3), 25);
+
+  agentStatusText.set(`精准操控 · ${controlModelName}`);
+  setCursorStatus("精准操控中…", undefined, "spinner");
+
+  const initialObs = await captureObservationMessage(
+    `[来自实时语音助手的精准桌面操作委派]\n请用最高精度完成以下桌面操作并在完成后简要汇报结果（不要多余客套）：\n${instruction}`,
+  );
+  if (signalRef?.aborted) {
+    return { ok: false, summary: "任务已取消", stepsExecuted: 0, recordedSteps: [] };
+  }
+
+  const subMessages: ChatMessage[] = [initialObs];
+  const recordedSteps: Array<Omit<RecordedStep, "id" | "timestamp">> = [];
+  let stepsExecuted = 0;
+
+  for (let turn = 0; turn < stepCap; turn++) {
+    if (signalRef?.aborted) {
+      return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
+    }
+
+    setCursorStatus(`精准操控 (${turn + 1}/${stepCap})…`, undefined, "spinner");
+    const response = await callModel({
+      preset,
+      creds,
+      systemPrompt,
+      messages: sanitizeMessageHistory(subMessages),
+      tools: controlTools,
+      signal: signalRef,
+    });
+
+    if (signalRef?.aborted) {
+      return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
+    }
+
+    const cleanText = parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
+    subMessages.push({
+      role: "assistant",
+      text: cleanText || response.text,
+      toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
+    });
+
+    if (response.toolCalls.length === 0) {
+      return {
+        ok: true,
+        summary: cleanText || `已完成 ${stepsExecuted} 步桌面操作`,
+        stepsExecuted,
+        recordedSteps,
+      };
+    }
+
+    for (const tc of response.toolCalls) {
+      if (signalRef?.aborted) {
+        return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
+      }
+      if (!tc.name || tc.parseError) {
+        subMessages.push({
+          role: "tool",
+          toolCallId: tc.id,
+          toolName: tc.name || "unknown",
+          content: JSON.stringify({ error: tc.parseError || "Invalid tool call" }),
+        });
+        continue;
+      }
+      const res = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId);
+      stepsExecuted += 1;
+      appendTimeline(sessionId, {
+        kind: "tool",
+        title: res.summary,
+        ok: res.ok,
+      });
+      if (res.ok && res.recordedStep) {
+        recordedSteps.push(res.recordedStep);
+        if (sessionId) {
+          appendRecordedStep(sessionId, res.recordedStep);
+        }
+      }
+      subMessages.push({
+        role: "tool",
+        toolCallId: tc.id,
+        toolName: tc.name,
+        content: res.content,
+        images: res.images,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    summary: `已执行 ${stepsExecuted} 步操控任务（达到子任务步数上限）`,
+    stepsExecuted,
+    recordedSteps,
+  };
+}
+
 async function executeTool(
   name: string,
   args: Record<string, unknown>,
-  _mode: AgentMode,
+  mode: AgentMode,
   signalRef?: AbortSignal,
+  sessionId: string | null = runningSessionId,
 ): Promise<ToolExecOutcome> {
   const s = settings();
 
@@ -619,6 +829,33 @@ async function executeTool(
   }
 
   switch (name) {
+    case "delegate_desktop_task": {
+      const instruction = String(args.instruction ?? "").trim();
+      if (!instruction) {
+        return {
+          ok: false,
+          summary: "委派指令为空",
+          content: JSON.stringify({ error: "instruction is required" }),
+        };
+      }
+      const maxSteps = typeof args.max_steps === "number" ? args.max_steps : 12;
+      const delegated = await runDelegatedControlSubtask(
+        instruction,
+        maxSteps,
+        sessionId,
+        signalRef,
+      );
+      return {
+        ok: delegated.ok,
+        summary: `精准操控完成 (${delegated.stepsExecuted} 步)`,
+        content: JSON.stringify({
+          ok: delegated.ok,
+          stepsExecuted: delegated.stepsExecuted,
+          summary: delegated.summary,
+        }),
+      };
+    }
+
     case "update_plan": {
       const steps = normalizePlanSteps(args.steps);
       if (steps.length === 0) {
@@ -798,17 +1035,26 @@ async function executeTool(
       const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
       const cursorLabel =
         rawLabel || (button === "right" ? "右键中…" : clicks === 2 ? "双击中…" : "点击中…");
+
+      // In Realtime mode, if coordinates came from visual guess (not logical AX), snap to exact
+      // matching AX node `(cx, cy)` when uniquely found so clicks never drift!
+      let snappedAx: { x: number; y: number; matchedTitle: string } | null = null;
+      if (mode === "realtime" && target.coordinateSpace !== "logical" && rawLabel) {
+        snappedAx = await snapRealtimeClickToAxTree(rawLabel, target.logicalX, target.logicalY);
+      }
+
+      const useLogical = Boolean(snappedAx) || target.coordinateSpace !== "image";
       const res = await Native.mouseAction({
         action,
-        x: target.coordinateSpace === "image" ? x : target.logicalX,
-        y: target.coordinateSpace === "image" ? y : target.logicalY,
-        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
-        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
-        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
-        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
-        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
-        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
-        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
+        x: snappedAx ? snappedAx.x : target.coordinateSpace === "image" ? x : target.logicalX,
+        y: snappedAx ? snappedAx.y : target.coordinateSpace === "image" ? y : target.logicalY,
+        coordinateSpace: useLogical ? "logical" : "image",
+        imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
+        imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
+        logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
+        logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
+        logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
+        logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
         label: cursorLabel,
       });
       const stepLabel = rawLabel
@@ -1201,14 +1447,18 @@ async function runRealtimeSessionTurn(
   sessionId: string,
   userPrompt: string,
   forceSpeakOutcome = false,
+  resumeCursor = false,
 ): Promise<boolean> {
+  const s = settings();
   const { preset, creds } = getActiveProvider();
   if (!supportsNativeRealtime(preset)) {
     return false;
   }
 
-  const tools = getToolsForMode("realtime", false);
-  const systemPrompt = buildLiveRealtimeSystemPrompt();
+  const hybridEnabled = s.hybridRealtimeControl;
+  const controlModelName = (creds.model || preset.defaultModel || "").trim();
+  const tools = getToolsForMode("realtime", false, hybridEnabled);
+  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName);
 
   const abortCtrl = new AbortController();
   currentAbort = abortCtrl;
@@ -1216,8 +1466,14 @@ async function runRealtimeSessionTurn(
   const signalRef = abortCtrl.signal;
 
   agentStatus.set("running");
-  agentStatusText.set(`实时对话 · ${creds.realtimeModel || preset.defaultRealtimeModel || ""}`);
-  setCursorStatus("实时连接中…");
+  agentStatusText.set(
+    hybridEnabled
+      ? `实时协同 · ${creds.realtimeModel || preset.defaultRealtimeModel || ""} + ${controlModelName}`
+      : `实时对话 · ${creds.realtimeModel || preset.defaultRealtimeModel || ""}`,
+  );
+  setCursorStatus("实时连接中…", undefined, "spinner", undefined, {
+    resumeFromLast: resumeCursor,
+  });
 
   let streamingItemId: string | null = null;
   let handoffToSpeech = false;
@@ -1268,7 +1524,7 @@ async function runRealtimeSessionTurn(
           }
           agentStatusText.set(`实时执行 ${name}…`);
           try {
-            const outcome = await executeTool(name, args, "realtime", signalRef);
+            const outcome = await executeTool(name, args, "realtime", signalRef, sessionId);
             if (name === "annotate_screen" && outcome.ok) {
               pointedToTarget = true;
             }
@@ -1881,8 +2137,11 @@ export async function startRealtimeLiveCall(): Promise<void> {
     stopTask();
   }
 
-  const tools = getToolsForMode("realtime", false);
-  const systemPrompt = buildLiveRealtimeSystemPrompt();
+  const s = settings();
+  const hybridEnabled = s.hybridRealtimeControl;
+  const controlModelName = (creds.model || preset.defaultModel || "").trim();
+  const tools = getToolsForMode("realtime", false, hybridEnabled);
+  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName);
 
   // Keep ONE single long trajectory session for the ENTIRE realtime live call (until call ends).
   // Lazily created on the first desktop action so casual Q&A / web-search-only calls don't pollute history.
@@ -1983,7 +2242,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
         },
         onToolCall: async (name, args) => {
           try {
-            const outcome = await executeTool(name, args, "realtime");
+            const outcome = await executeTool(name, args, "realtime", undefined, callSessionId);
+            if (name === "delegate_desktop_task" && outcome.ok) {
+              ensureVoiceTrajectory();
+            }
             appendTimeline(null, {
               kind: "tool",
               title: outcome.summary,
@@ -2143,6 +2405,7 @@ export async function startTask(
   replayStage.set(opts?.isReplay ? "intent" : "idle");
 
   let session = null;
+  let isContinuingSession = false;
   if (opts?.replaceSessionId) {
     session = selectAgent(opts.replaceSessionId);
     if (!session) {
@@ -2153,6 +2416,7 @@ export async function startTask(
       return;
     }
     resetLiveSessionMemory();
+    clearVirtualCursorAll();
     liveOriginalGoal = trimmed;
     pendingReplaceStepsSessionId = session.id;
     updateAgent(session.id, (prev) => ({
@@ -2161,6 +2425,7 @@ export async function startTask(
     }));
   } else if (activeAgent()) {
     session = activeAgent()!;
+    isContinuingSession = true;
     pendingReplaceStepsSessionId = null;
     liveOriginalGoal = appendSessionPrompt(liveOriginalGoal || session.prompt, trimmed);
     updateAgent(session.id, (prev) => ({
@@ -2170,6 +2435,7 @@ export async function startTask(
     }));
   } else {
     resetLiveSessionMemory();
+    clearVirtualCursorAll();
     liveOriginalGoal = trimmed;
     pendingReplaceStepsSessionId = null;
     session = createAgent(trimmed, s.mode);
@@ -2196,7 +2462,7 @@ export async function startTask(
   await Native.resetCursorTracking().catch(() => undefined);
   if (runId !== activeRunId) return;
 
-  // REALTIME MODE: connect directly to vendor realtime model!
+  // REALTIME MODE: connect directly to vendor realtime model (with hybrid Control Model delegation)!
   if (s.mode === "realtime") {
     liveMessages.push({ role: "user", text: effectivePromptText });
 
@@ -2205,6 +2471,7 @@ export async function startTask(
       sessionId,
       effectivePromptText,
       Boolean(opts?.forceSpeakOutcome),
+      isContinuingSession,
     );
     if (!handled && runId === activeRunId) {
       void runLoop(runId, sessionId, Boolean(opts?.forceSpeakOutcome));
@@ -2213,7 +2480,9 @@ export async function startTask(
   }
 
   agentStatusText.set("观察屏幕…");
-  setCursorStatus("观察屏幕…", undefined, "spinner");
+  setCursorStatus("观察屏幕…", undefined, "spinner", undefined, {
+    resumeFromLast: isContinuingSession,
+  });
 
   const initialMsg = await captureObservationMessage(`User request: ${effectivePromptText}`);
   if (runId !== activeRunId) return;
@@ -2404,7 +2673,8 @@ export function stopTask(): void {
   void closeRealtimeSession();
   void stopLiveRealtimeSession();
   stopVoiceAll();
-  clearVirtualCursorAll();
+  clearVirtualCursorCircleOnly();
+  hideVirtualCursor();
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
   replayStage.set("idle");

@@ -139,7 +139,21 @@ export interface TranscribeResult {
 export interface StreamMicPollResult {
   active: boolean;
   level: number;
+  gateOpen?: boolean;
   chunks: string[];
+}
+
+export interface VoiceprintStatus {
+  enrolled: boolean;
+  enrolledAtMs: number;
+  voicedFrames: number;
+  sampleDurationSec: number;
+  lockEnabled: boolean;
+  noiseSuppression: boolean;
+  strictness: string;
+  lastSimilarity: number;
+  gateOpen: boolean;
+  noiseFloor: number;
 }
 
 export interface PttHotkeyConfig {
@@ -251,6 +265,7 @@ export const Native = {
     level?: number;
     follow?: boolean;
     forceFollow?: boolean;
+    resumeFromLast?: boolean;
     holdSeconds?: number;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
@@ -285,6 +300,15 @@ export const Native = {
   voiceStreamPlayPcm: (base64Pcm: string, sampleRate = 24000) =>
     callBridge<{ ok: boolean }>("voice_stream_play_pcm", { base64Pcm, sampleRate }),
   voiceStreamStopAudio: () => callBridge<{ ok: boolean }>("voice_stream_stop_audio"),
+  voiceFrontEndConfig: (args: {
+    noiseSuppression: boolean;
+    voiceprintLock: boolean;
+    strictness: "standard" | "strict";
+  }) => callBridge<VoiceprintStatus>("voice_front_end_config", args),
+  voiceprintStatus: () => callBridge<VoiceprintStatus>("voiceprint_status"),
+  voiceprintEnrollStart: () => callBridge<{ ok: boolean }>("voiceprint_enroll_start"),
+  voiceprintEnrollFinish: () => callBridge<VoiceprintStatus>("voiceprint_enroll_finish"),
+  voiceprintDelete: () => callBridge<VoiceprintStatus>("voiceprint_delete"),
   pttStart: (config?: PttHotkeyConfig) =>
     callBridge<PttPollResult>("ptt_start", config ? { config } : {}),
   pttPoll: () => callBridge<PttPollResult>("ptt_poll"),

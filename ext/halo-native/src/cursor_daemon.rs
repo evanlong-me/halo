@@ -34,6 +34,7 @@ pub struct VirtualCursorPayload {
     pub level: Option<f64>,
     pub follow: Option<bool>,
     pub force_follow: Option<bool>,
+    pub resume_from_last: Option<bool>,
     pub hold_seconds: Option<f64>,
 }
 
@@ -66,6 +67,8 @@ struct WireCommand<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     force_follow: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    resume_from_last: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     hold_seconds: Option<f64>,
 }
 
@@ -75,6 +78,7 @@ struct CursorState {
     last_x: f64,
     last_y: f64,
     detached: bool,
+    resume_pos: Option<(f64, f64)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -133,9 +137,13 @@ pub fn current_anchor_position() -> (f64, f64) {
         if !cfg!(test)
             && let Ok(guard) = DAEMON.lock()
             && let Some(state) = guard.as_ref()
-            && state.detached
         {
-            return (state.last_x, state.last_y);
+            if state.detached {
+                return (state.last_x, state.last_y);
+            }
+            if let Some(rp) = state.resume_pos {
+                return rp;
+            }
         }
         return crate::ffi::cursor_location();
     }
@@ -170,6 +178,7 @@ pub fn send_ex(
         level,
         follow,
         None,
+        None,
         hold_seconds,
     )
 }
@@ -189,6 +198,7 @@ pub fn send_full(
     level: Option<f64>,
     follow: Option<bool>,
     force_follow: Option<bool>,
+    resume_from_last: Option<bool>,
     hold_seconds: Option<f64>,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
@@ -207,6 +217,7 @@ pub fn send_full(
             level,
             follow,
             force_follow,
+            resume_from_last,
             hold_seconds,
         );
         return Ok(());
@@ -234,6 +245,7 @@ pub fn send_full(
                 last_x: lw * 0.5,
                 last_y: lh * 0.44,
                 detached: false,
+                resume_pos: None,
             }
         });
 
@@ -243,6 +255,9 @@ pub fn send_full(
         };
         if needs_spawn {
             if is_clear_cmd {
+                if cmd == "clear_all" {
+                    state.resume_pos = None;
+                }
                 state.detached = false;
                 return Ok(());
             }
@@ -263,13 +278,28 @@ pub fn send_full(
                 | "circle"
         );
 
-        if is_clear_cmd || force_follow == Some(true) {
+        if cmd == "clear_all" {
             state.detached = false;
+            state.resume_pos = None;
+        } else if cmd == "hide" {
+            if state.detached {
+                state.resume_pos = Some((state.last_x, state.last_y));
+            }
+            state.detached = false;
+        } else if force_follow == Some(true) {
+            state.detached = false;
+        } else if resume_from_last == Some(true) && state.resume_pos.is_some() {
+            state.detached = true;
+            if let Some((rx, ry)) = state.resume_pos {
+                state.last_x = rx;
+                state.last_y = ry;
+            }
         } else if is_spatial_cmd {
             state.detached = true;
             if let (Some(nx), Some(ny)) = (x, y) {
                 state.last_x = nx;
                 state.last_y = ny;
+                state.resume_pos = Some((nx, ny));
             }
         }
 
@@ -308,6 +338,7 @@ pub fn send_full(
             level,
             follow: effective_follow,
             force_follow,
+            resume_from_last,
             hold_seconds,
         };
         let mut line = serde_json::to_string(&wire)
@@ -357,6 +388,7 @@ pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>) -> Resu
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -377,6 +409,7 @@ pub fn send_scroll(
         Some(dy),
         None,
         label,
+        None,
         None,
         None,
         None,
@@ -405,6 +438,7 @@ pub fn send_force_follow_mode(label: Option<&str>, mode: Option<&str>, level: Op
         Some(true),
         Some(true),
         None,
+        None,
     )
 }
 
@@ -413,7 +447,7 @@ pub fn send_hotkey(label: Option<&str>) -> Result<(), String> {
 }
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
-    if p.cmd == "clear_all" {
+    if p.cmd == "clear_all" || p.cmd == "clear_circle" {
         crate::mac_tools::cancel_active_input();
     }
     if p.cmd == "point" || p.cmd == "circle" {
@@ -433,6 +467,7 @@ pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
         p.level,
         p.follow,
         p.force_follow,
+        p.resume_from_last,
         p.hold_seconds,
     )
 }

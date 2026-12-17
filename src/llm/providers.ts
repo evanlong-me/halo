@@ -211,6 +211,11 @@ export interface HaloSettings {
   pttHotkey: PttHotkeyConfig;
   maxSteps: number;
   mouseTakeoverGuard: boolean;
+  mouseTakeoverOptInMigrated?: boolean;
+  hybridRealtimeControl: boolean;
+  voiceNoiseSuppression: boolean;
+  voiceprintLockEnabled: boolean;
+  voiceStrictness: "standard" | "strict";
   voiceAutoSpeak: boolean;
   soundEffectsEnabled: boolean;
   ttsVoice: string;
@@ -248,7 +253,12 @@ function buildDefaultSettings(): HaloSettings {
     pttEnabled: true,
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
     maxSteps: 20,
-    mouseTakeoverGuard: true,
+    mouseTakeoverGuard: false,
+    mouseTakeoverOptInMigrated: true,
+    hybridRealtimeControl: true,
+    voiceNoiseSuppression: true,
+    voiceprintLockEnabled: false,
+    voiceStrictness: "standard",
     voiceAutoSpeak: true,
     soundEffectsEnabled: true,
     ttsVoice: "Vivian",
@@ -316,9 +326,23 @@ export async function loadSettings(): Promise<void> {
             ? parsed.maxSteps
             : defaults.maxSteps,
         mouseTakeoverGuard:
-          typeof parsed.mouseTakeoverGuard === "boolean"
+          parsed.mouseTakeoverOptInMigrated === true && typeof parsed.mouseTakeoverGuard === "boolean"
             ? parsed.mouseTakeoverGuard
-            : defaults.mouseTakeoverGuard,
+            : false,
+        mouseTakeoverOptInMigrated: true,
+        hybridRealtimeControl:
+          typeof parsed.hybridRealtimeControl === "boolean"
+            ? parsed.hybridRealtimeControl
+            : defaults.hybridRealtimeControl,
+        voiceNoiseSuppression:
+          typeof parsed.voiceNoiseSuppression === "boolean"
+            ? parsed.voiceNoiseSuppression
+            : defaults.voiceNoiseSuppression,
+        voiceprintLockEnabled:
+          typeof parsed.voiceprintLockEnabled === "boolean"
+            ? parsed.voiceprintLockEnabled
+            : defaults.voiceprintLockEnabled,
+        voiceStrictness: parsed.voiceStrictness === "strict" ? "strict" : "standard",
         voiceAutoSpeak:
           typeof parsed.voiceAutoSpeak === "boolean"
             ? parsed.voiceAutoSpeak
