@@ -52,7 +52,7 @@ const DEFAULT_VOICEPRINT_STATUS: VoiceprintStatus = {
 export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
 export const voiceprintStatus = signal<VoiceprintStatus>(DEFAULT_VOICEPRINT_STATUS);
 export const voiceprintEnrolling = signal(false);
-export const voiceprintCountdown = signal(0);
+export const voiceprintHeardSpeech = signal(false);
 export const voiceRecording = signal(false);
 export const voiceTranscribing = signal(false);
 export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
@@ -84,19 +84,21 @@ export async function refreshVoiceprintStatus(): Promise<VoiceprintStatus> {
   }
 }
 
-let enrollAutoTimer: ReturnType<typeof setTimeout> | null = null;
-let enrollTickTimer: ReturnType<typeof setInterval> | null = null;
+let enrollSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+let enrollPollTimer: ReturnType<typeof setInterval> | null = null;
+let enrollPollBusy = false;
 
 function clearEnrollTimers(): void {
-  if (enrollAutoTimer) {
-    clearTimeout(enrollAutoTimer);
-    enrollAutoTimer = null;
+  if (enrollSafetyTimer) {
+    clearTimeout(enrollSafetyTimer);
+    enrollSafetyTimer = null;
   }
-  if (enrollTickTimer) {
-    clearInterval(enrollTickTimer);
-    enrollTickTimer = null;
+  if (enrollPollTimer) {
+    clearInterval(enrollPollTimer);
+    enrollPollTimer = null;
   }
-  voiceprintCountdown.set(0);
+  enrollPollBusy = false;
+  voiceprintHeardSpeech.set(false);
 }
 
 export async function finishVoiceprintEnrollment(): Promise<void> {
@@ -111,10 +113,7 @@ export async function finishVoiceprintEnrollment(): Promise<void> {
       await saveSettings({ ...settings(), voiceprintLockEnabled: true });
       await syncVoiceFrontEndConfig();
       playSfx("done");
-      voiceNotice.set({
-        ok: true,
-        text: "声纹已锁定，已开启仅听你的声音",
-      });
+      voiceNotice.set({ ok: true, text: "声纹已录入" });
     }
   } catch (err) {
     playSfx("error");
@@ -132,29 +131,37 @@ export async function toggleVoiceprintEnrollment(): Promise<void> {
     return;
   }
   try {
-    if (!voiceprintStatus().modelReady) {
-      voiceNotice.set({
-        ok: true,
-        text: "首次使用正在准备神经声纹引擎，请稍候…",
-      });
-    }
     await Native.voiceprintEnrollStart();
     voiceprintEnrolling.set(true);
-    voiceprintCountdown.set(5);
+    voiceprintHeardSpeech.set(false);
     playSfx("ptt_start");
     voiceNotice.set({
       ok: true,
-      text: "请自然朗读：「你好 Halo，记住我的声音，以后在嘈杂环境里也只听我说话」",
+      text: "请读一句：「你好 Halo，记住我的声音」",
     });
-    enrollTickTimer = setInterval(() => {
-      const cur = voiceprintCountdown();
-      if (cur > 1) {
-        voiceprintCountdown.set(cur - 1);
-      }
-    }, 1000);
-    enrollAutoTimer = setTimeout(() => {
+    // Wait naturally until user finishes speaking and pauses ~1.3s (never cuts off mid-sentence)
+    enrollPollTimer = setInterval(() => {
+      if (enrollPollBusy || !voiceprintEnrolling()) return;
+      enrollPollBusy = true;
+      void Native.voiceprintEnrollPoll()
+        .then((p) => {
+          if (!voiceprintEnrolling()) return;
+          if (p.voicedMs >= 300 && !voiceprintHeardSpeech()) {
+            voiceprintHeardSpeech.set(true);
+          }
+          if (p.readyToFinish) {
+            void finishVoiceprintEnrollment();
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          enrollPollBusy = false;
+        });
+    }, 150);
+    // Generous 25s ceiling only if user never finishes
+    enrollSafetyTimer = setTimeout(() => {
       void finishVoiceprintEnrollment();
-    }, 4800);
+    }, 25_000);
   } catch (err) {
     clearEnrollTimers();
     voiceprintEnrolling.set(false);
@@ -171,7 +178,7 @@ export async function removeVoiceprint(): Promise<void> {
     voiceprintStatus.set(res);
     await saveSettings({ ...settings(), voiceprintLockEnabled: false });
     playSfx("confirm");
-    voiceNotice.set({ ok: true, text: "已清除本地声纹数据" });
+    voiceNotice.set({ ok: true, text: "已清除声纹" });
   } catch (err) {
     voiceNotice.set({
       ok: false,

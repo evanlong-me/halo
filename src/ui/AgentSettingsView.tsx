@@ -181,11 +181,6 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                   >
                     {active().preset.name}
                   </Text>
-                  <If when={Boolean(active().preset.realtimeProtocol)}>
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                      支持实时对话
-                    </Text>
-                  </If>
                 </View>
 
                 {/* API Key */}
@@ -215,90 +210,55 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 {/* Control Model */}
                 <View
                   style={{
+                    minHeight: 42,
+                    flexDirection: "row",
+                    alignItems: "center",
                     paddingHorizontal: 14,
-                    paddingVertical: 9,
-                    gap: 7,
+                    gap: 10,
                     borderBottomWidth: 1,
                     borderColor: theme().dividerSoft,
                   }}
                 >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
-                      常用模型
-                    </Text>
-                    <Input
-                      value={active().creds.model}
-                      onChange={({ value }) =>
-                        updateActiveCredentials({
-                          model: value,
-                          visionEnabled: isVisionModel(value),
-                        })
-                      }
-                      placeholder={active().preset.defaultModel || "输入模型名称"}
-                      style={inlineInputStyle()}
-                    />
-                  </View>
-
-                  <If when={active().preset.models.length > 0}>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 78 }}>
-                      <Each of={active().preset.models} key={(m) => m}>
-                        {(m) => (
-                          <ChoiceChip
-                            label={m()}
-                            selected={() => active().creds.model === m()}
-                            onPress={() =>
-                              updateActiveCredentials({
-                                model: m(),
-                                visionEnabled: isVisionModel(m()),
-                              })
-                            }
-                          />
-                        )}
-                      </Each>
-                    </View>
-                  </If>
+                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
+                    常用模型
+                  </Text>
+                  <Input
+                    value={active().creds.model}
+                    onChange={({ value }) =>
+                      updateActiveCredentials({
+                        model: value,
+                        visionEnabled: isVisionModel(value),
+                      })
+                    }
+                    placeholder="输入模型名称"
+                    style={inlineInputStyle()}
+                  />
                 </View>
 
                 {/* Realtime Model */}
                 <If when={Boolean(active().preset.realtimeProtocol)}>
                   <View
                     style={{
+                      minHeight: 42,
+                      flexDirection: "row",
+                      alignItems: "center",
                       paddingHorizontal: 14,
-                      paddingVertical: 9,
-                      gap: 7,
+                      gap: 10,
                       borderBottomWidth: 1,
                       borderColor: theme().dividerSoft,
                     }}
                   >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                      <Text
-                        style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
-                      >
-                        语音模型
-                      </Text>
-                      <Input
-                        value={active().creds.realtimeModel}
-                        onChange={({ value }) => updateActiveCredentials({ realtimeModel: value })}
-                        placeholder={active().preset.defaultRealtimeModel || "输入语音模型"}
-                        style={inlineInputStyle()}
-                      />
-                    </View>
-
-                    <If when={(active().preset.realtimeModels?.length ?? 0) > 0}>
-                      <View
-                        style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 78 }}
-                      >
-                        <Each of={active().preset.realtimeModels ?? []} key={(m) => m}>
-                          {(m) => (
-                            <ChoiceChip
-                              label={m()}
-                              selected={() => active().creds.realtimeModel === m()}
-                              onPress={() => updateActiveCredentials({ realtimeModel: m() })}
-                            />
-                          )}
-                        </Each>
-                      </View>
-                    </If>
+                    <Text
+                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                    >
+                      语音模型
+                    </Text>
+                    <Input
+                      value={active().creds.realtimeModel}
+                      onChange={({ value }) => updateActiveCredentials({ realtimeModel: value })}
+                      placeholder={active().preset.defaultRealtimeModel || "输入实时语音模型"}
+                      style={inlineInputStyle()}
+                    />
                   </View>
                 </If>
 

@@ -531,9 +531,32 @@ fn write_wav_header(file: &mut File, sample_rate: u32, data_bytes: u32) -> std::
 // 1A. In-Process 16kHz Mono WAV Recorder (Push-to-Talk -> Local Qwen3-ASR)
 // ============================================================================
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WavEnrollProgress {
+    pub active: bool,
+    pub recording_ms: u32,
+    pub voiced_ms: u32,
+    pub speaking: bool,
+    pub ready_to_finish: bool,
+    pub level: f64,
+}
+
+#[cfg(target_os = "macos")]
+struct WavSpeechTracker {
+    ambient_rms: f32,
+    total_ms: u32,
+    voiced_ms: u32,
+    trailing_silence_ms: u32,
+    speaking: bool,
+    ready_to_finish: bool,
+    last_level: f64,
+}
+
 #[cfg(target_os = "macos")]
 struct WavCallbackState {
     file: Mutex<Option<File>>,
+    tracker: Mutex<WavSpeechTracker>,
     data_bytes: AtomicU64,
     stopped: AtomicBool,
     generation: u64,
@@ -589,6 +612,38 @@ extern "C" fn wav_input_callback(
         }
         if WAV_REC_GEN.load(Ordering::SeqCst) == state.generation {
             let lvl = compute_rms_level(slice);
+            // Update live speech-completion tracker (50ms chunks @ 16kHz PCM16) so enrollment
+            // waits patiently until the user finishes speaking + pauses naturally for 1.3s.
+            let chunk_ms = ((byte_len / 2) as u32 * 1000 / 16_000).max(20);
+            let raw_rms = (lvl / 3.8) as f32;
+            if let Ok(mut tr) = state.tracker.try_lock() {
+                tr.total_ms = tr.total_ms.saturating_add(chunk_ms);
+                tr.last_level = lvl;
+                if tr.total_ms <= 350 {
+                    tr.ambient_rms = if tr.ambient_rms == 0.0 {
+                        raw_rms
+                    } else {
+                        tr.ambient_rms * 0.7 + raw_rms * 0.3
+                    };
+                }
+                let speech_thresh = (tr.ambient_rms * 2.3).max(0.006);
+                let is_voiced = raw_rms >= speech_thresh;
+                tr.speaking = is_voiced;
+                if is_voiced {
+                    tr.voiced_ms = tr.voiced_ms.saturating_add(chunk_ms);
+                    tr.trailing_silence_ms = 0;
+                } else {
+                    if tr.voiced_ms == 0 {
+                        tr.ambient_rms = tr.ambient_rms * 0.92 + raw_rms * 0.08;
+                    } else {
+                        tr.trailing_silence_ms = tr.trailing_silence_ms.saturating_add(chunk_ms);
+                    }
+                }
+                // Wait until user actually spoke >= 1.6s of voiced speech AND paused cleanly for 1.3s
+                if tr.voiced_ms >= 1_600 && tr.trailing_silence_ms >= 1_300 {
+                    tr.ready_to_finish = true;
+                }
+            }
             let _ = crate::cursor_daemon::send_ex(
                 "mode",
                 None,
@@ -605,6 +660,33 @@ extern "C" fn wav_input_callback(
         unsafe {
             ca::AudioQueueEnqueueBuffer(in_aq, in_buffer, 0, ptr::null());
         }
+    }
+}
+
+pub fn wav_record_poll_enroll() -> WavEnrollProgress {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(slot) = wav_rec_slot().lock()
+            && let Some(rec) = slot.as_ref()
+            && let Ok(tr) = unsafe { &(*rec.cb_state).tracker }.lock()
+        {
+            return WavEnrollProgress {
+                active: true,
+                recording_ms: tr.total_ms,
+                voiced_ms: tr.voiced_ms,
+                speaking: tr.speaking,
+                ready_to_finish: tr.ready_to_finish,
+                level: tr.last_level,
+            };
+        }
+    }
+    WavEnrollProgress {
+        active: false,
+        recording_ms: 0,
+        voiced_ms: 0,
+        speaking: false,
+        ready_to_finish: false,
+        level: 0.0,
     }
 }
 
@@ -645,6 +727,15 @@ pub fn wav_record_start(wav_path: PathBuf) -> Result<(), String> {
         let my_gen = WAV_REC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let cb_state = Box::into_raw(Box::new(WavCallbackState {
             file: Mutex::new(Some(file)),
+            tracker: Mutex::new(WavSpeechTracker {
+                ambient_rms: 0.0,
+                total_ms: 0,
+                voiced_ms: 0,
+                trailing_silence_ms: 0,
+                speaking: false,
+                ready_to_finish: false,
+                last_level: 0.0,
+            }),
             data_bytes: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             generation: my_gen,
@@ -1071,8 +1162,10 @@ pub fn stream_mic_stop() -> Result<(), String> {
         if let Ok(mut st) = stream_mic_shared().lock() {
             st.active = false;
             st.level = 0.0;
+            st.barge_in = false;
             st.chunks.clear();
         }
+        crate::voice_dsp::release_stream_state();
     }
     Ok(())
 }

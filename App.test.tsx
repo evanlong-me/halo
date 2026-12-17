@@ -127,7 +127,9 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("思考等级");
   expect(app.texts()).toContain("最低");
   expect(app.texts()).toContain("接口地址");
-  expect(app.texts()).toContain("gpt-realtime-2.1");
+  expect(app.texts()).not.toContain("gpt-realtime-2.1");
+  expect(app.texts()).not.toContain("gpt-6.2-sol");
+  expect(app.texts()).not.toContain("支持实时对话");
   expect(app.texts()).not.toContain("屏幕识图");
   expect(app.texts()).not.toContain("通话时协同操作");
   expect(app.texts()).not.toContain("语音快捷键");
@@ -147,21 +149,22 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("豆包");
   expect(app.texts()).toContain("MiniMax");
 
-  expect(app.texts()).toContain("gpt-6.2-sol");
-
   await app.press("Claude");
   expect(app.texts()).toContain("Anthropic (Claude)");
-  expect(app.texts()).toContain("claude-sonnet-5-5");
+  expect(app.texts()).not.toContain("claude-sonnet-5-5");
+
+  await app.press("Gemini");
+  expect(app.texts()).toContain("Google Gemini");
+  expect(settings().providers.gemini?.realtimeModel).toBe("gemini-live-duplex-1");
 
   await app.press("千问");
   expect(app.texts()).toContain("通义千问 (Qwen)");
-  expect(app.texts()).toContain("qwen3.6-plus");
+  expect(app.texts()).not.toContain("qwen3.6-plus");
 
   await app.press("DeepSeek");
-  expect(app.texts()).toContain("deepseek-flash");
+  expect(app.texts()).not.toContain("deepseek-flash");
 
   await app.press("OpenAI");
-  expect(app.texts()).toContain("gpt-6.2-sol");
 
   await app.press("记忆");
   expect(app.texts()).toContain("记忆与偏好");

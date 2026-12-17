@@ -38,7 +38,6 @@ import {
   voiceNotice,
   voiceRecording,
   voiceTranscribing,
-  voiceprintCountdown,
   voiceprintEnrolling,
   voiceprintStatus,
 } from "../agent/voice";
@@ -78,7 +77,7 @@ export function MainView(props: MainViewProps) {
     Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
   const supportsRealtime = () => Boolean(active().preset.realtimeProtocol);
   const controlModelName = () =>
-    (active().creds.model || active().preset.defaultModel || "").trim();
+    (active().creds.model || active().preset.defaultModel || active().preset.shortName).trim();
   const currentSession = () => activeAgent();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
@@ -98,10 +97,7 @@ export function MainView(props: MainViewProps) {
   };
 
   const voiceHeadline = () => {
-    if (voiceprintEnrolling()) {
-      const sec = voiceprintCountdown();
-      return sec > 0 ? `正在录入声纹（${sec}s）` : "正在录入声纹…";
-    }
+    if (voiceprintEnrolling()) return "正在录入声纹…";
     if (realtimeLiveConnecting()) return "连接中…";
     if (realtimeLiveActive()) return "实时对话中";
     if (voiceRecording()) return "聆听中…";

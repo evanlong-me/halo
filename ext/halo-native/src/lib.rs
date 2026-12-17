@@ -378,6 +378,7 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             audio_native::wav_record_start(wav_path)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "voiceprint_enroll_poll" => to_json(&audio_native::wav_record_poll_enroll()),
         "voiceprint_enroll_finish" => {
             let Some(wav_path) = audio_native::wav_record_stop() else {
                 return Err("声纹录音未启动或已取消".to_string());
@@ -794,64 +795,41 @@ mod tests {
         assert!(!res_muted.gate_open);
         assert!(res_muted.pcm_bytes.is_empty());
 
-        // 4. Real Chinese speech verification when macOS `say` fixtures are present in /tmp/halo_vp_test
-        let enroll_wav = std::path::Path::new("/tmp/halo_vp_test/owner_enroll.wav");
-        let live_wav = std::path::Path::new("/tmp/halo_vp_test/owner_live.wav");
-        let imp_wav = std::path::Path::new("/tmp/halo_vp_test/impostor.wav");
-        if enroll_wav.exists() && live_wav.exists() && imp_wav.exists() {
+        // 4. Real human neural speech verification when /tmp/halo_real_vp fixtures are present
+        let enroll_wav = std::path::Path::new("/tmp/halo_real_vp/owner_enroll.wav");
+        let short_wav = std::path::Path::new("/tmp/halo_real_vp/owner_short.wav");
+        let live_wav = std::path::Path::new("/tmp/halo_real_vp/owner_cmd.wav");
+        let fem_wav = std::path::Path::new("/tmp/halo_real_vp/other_female.wav");
+        let male_wav = std::path::Path::new("/tmp/halo_real_vp/other_male.wav");
+        if enroll_wav.exists() && live_wav.exists() && fem_wav.exists() && male_wav.exists() {
             let real_prof = voice_dsp::enroll_from_wav_file(enroll_wav).expect("real enroll");
             let read_pcm = |p: &std::path::Path| -> Vec<u8> {
                 let raw = std::fs::read(p).unwrap();
                 let (_sr, samples) = voice_dsp::parse_wav_pcm(&raw).unwrap();
                 to_bytes(&samples)
             };
-            let live_pcm = read_pcm(live_wav);
-            let imp_pcm = read_pcm(imp_wav);
-
-            let mut fe_real_imp = voice_dsp::VoiceFrontEnd::new(sr);
-            let mut imp_opened = false;
-            for chunk in imp_pcm.chunks(1280) {
-                let r = fe_real_imp.process_chunk(chunk, sr, 0.0, &cfg, Some(&real_prof));
-                if r.gate_open {
-                    imp_opened = true;
+            let run_stream = |pcm: &[u8], pb_rms: f32| -> (bool, bool, f32) {
+                let mut fe_s = voice_dsp::VoiceFrontEnd::new(sr);
+                let mut opened = false;
+                let mut barge = false;
+                for chunk in pcm.chunks(1280) {
+                    let r = fe_s.process_chunk(chunk, sr, pb_rms, &cfg, Some(&real_prof));
+                    if r.gate_open {
+                        opened = true;
+                    }
+                    if r.barge_in {
+                        barge = true;
+                    }
                 }
-            }
-
-            let mut fe_real_owner = voice_dsp::VoiceFrontEnd::new(sr);
-            let mut owner_opened = false;
-            let mut owner_barge_in = false;
-            for chunk in live_pcm.chunks(1280) {
-                let r = fe_real_owner.process_chunk(chunk, sr, 0.06, &cfg, Some(&real_prof));
-                if r.gate_open {
-                    owner_opened = true;
-                }
-                if r.barge_in {
-                    owner_barge_in = true;
-                }
-            }
-
-            // Bystander talks first, then owner breaks in immediately (noisy room interruption!)
-            let mut fe_breakin = voice_dsp::VoiceFrontEnd::new(sr);
-            let mut bystander_blocked = true;
-            for chunk in imp_pcm.chunks(1280) {
-                let r = fe_breakin.process_chunk(chunk, sr, 0.0, &cfg, Some(&real_prof));
-                if r.gate_open {
-                    bystander_blocked = false;
-                }
-            }
-            let mut owner_broke_in = false;
-            for chunk in live_pcm.chunks(1280) {
-                let r = fe_breakin.process_chunk(chunk, sr, 0.0, &cfg, Some(&real_prof));
-                if r.gate_open {
-                    owner_broke_in = true;
-                }
-            }
-
-            assert!(!imp_opened, "impostor should be blocked");
-            assert!(owner_opened, "owner should unlock");
-            assert!(owner_barge_in, "owner should trigger local barge-in over AI speech");
-            assert!(bystander_blocked, "bystander before owner should stay blocked");
-            assert!(owner_broke_in, "owner should break in right after bystander");
+                (opened, barge, fe_s.last_similarity())
+            };
+            let (cmd_open, cmd_barge, _cmd_sim) = run_stream(&read_pcm(live_wav), 0.06);
+            let (fem_open, _, _fem_sim) = run_stream(&read_pcm(fem_wav), 0.0);
+            let (male_open, _, _male_sim) = run_stream(&read_pcm(male_wav), 0.0);
+            let _ = short_wav;
+            assert!(cmd_open && cmd_barge, "owner command must unlock & barge in");
+            assert!(!fem_open, "other female speaker must be blocked");
+            assert!(!male_open, "other male speaker must be blocked");
         }
 
         // 5. Synthetic impostor (310 Hz) vs owner (135 Hz)

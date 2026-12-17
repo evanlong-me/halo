@@ -144,6 +144,15 @@ export interface StreamMicPollResult {
   chunks: string[];
 }
 
+export interface VoiceprintEnrollPollResult {
+  active: boolean;
+  recordingMs: number;
+  voicedMs: number;
+  speaking: boolean;
+  readyToFinish: boolean;
+  level: number;
+}
+
 export interface VoiceprintStatus {
   enrolled: boolean;
   enrolledAtMs: number;
@@ -396,6 +405,7 @@ export const Native = {
   }) => callBridge<VoiceprintStatus>("voice_front_end_config", args),
   voiceprintStatus: () => callBridge<VoiceprintStatus>("voiceprint_status"),
   voiceprintEnrollStart: () => callBridge<{ ok: boolean }>("voiceprint_enroll_start"),
+  voiceprintEnrollPoll: () => callBridge<VoiceprintEnrollPollResult>("voiceprint_enroll_poll"),
   voiceprintEnrollFinish: () => callBridge<VoiceprintStatus>("voiceprint_enroll_finish"),
   voiceprintDelete: () => callBridge<VoiceprintStatus>("voiceprint_delete"),
   pttStart: (args?: {

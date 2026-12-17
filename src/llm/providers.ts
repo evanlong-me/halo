@@ -137,7 +137,7 @@ export function isVisionModel(model: string): boolean {
 }
 
 export const PROVIDERS: ProviderPreset[] = [
-  // 海外 3 大主流厂家（2026 最新多模态 + Computer Use / Agent 型号）
+  // 海外 3 大主流厂家
   {
     id: "openai",
     name: "OpenAI",
@@ -145,13 +145,13 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "openai",
     defaultBaseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-6.2-sol",
-    models: ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "sk-...",
     realtimeProtocol: "openai-realtime",
-    defaultRealtimeModel: "gpt-realtime-2.1",
-    realtimeModels: ["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-live-1.1"],
+    defaultRealtimeModel: "",
+    realtimeModels: [],
     realtimeWsUrl: "wss://api.openai.com/v1/realtime",
   },
   {
@@ -161,8 +161,8 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "anthropic",
     defaultBaseUrl: "https://api.anthropic.com/v1",
-    defaultModel: "claude-sonnet-5-5",
-    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "sk-ant-...",
   },
@@ -173,17 +173,17 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "gemini",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    defaultModel: "gemini-4-hydrogen",
-    models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "AIza...",
     realtimeProtocol: "gemini-live",
-    defaultRealtimeModel: "gemini-4-live",
-    realtimeModels: ["gemini-4-live", "gemini-3.8-live"],
+    defaultRealtimeModel: "gemini-live-duplex-1",
+    realtimeModels: [],
     realtimeWsUrl:
       "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
   },
-  // 国内主流厂家（2026 最新原生多模态 / GUI Agent 型号）
+  // 国内主流厂家
   {
     id: "qwen",
     name: "通义千问 (Qwen)",
@@ -191,13 +191,13 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    defaultModel: "qwen3.6-plus",
-    models: ["qwen3.6-plus", "qwen3.7-max", "qwen3.7-flash", "qwen3-vl-max"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "sk-...",
     realtimeProtocol: "qwen-realtime",
-    defaultRealtimeModel: "qwen3.8-omni-flash-realtime",
-    realtimeModels: ["qwen3.8-omni-flash-realtime", "qwen3.5-omni-flash-realtime"],
+    defaultRealtimeModel: "",
+    realtimeModels: [],
     realtimeWsUrl: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
   },
   {
@@ -207,8 +207,8 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-flash",
-    models: ["deepseek-flash", "deepseek-v4-pro"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "sk-...",
   },
@@ -219,8 +219,8 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    defaultModel: "glm-5v-turbo",
-    models: ["glm-5v-turbo", "glm-4.6v", "glm-4.6v-flash"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "id.secret",
   },
@@ -231,8 +231,8 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.moonshot.cn/v1",
-    defaultModel: "kimi-k3.1-pro-highspeed",
-    models: ["kimi-k3.1-pro-highspeed", "kimi-k3.1-pro", "kimi-k3"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "sk-...",
   },
@@ -243,13 +243,8 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-    defaultModel: "doubao-seed-evolving",
-    models: [
-      "doubao-seed-evolving",
-      "doubao-seed-2-1-pro-260915",
-      "doubao-seed-2-1-turbo-260628",
-      "doubao-seed-2-1-lite-260915",
-    ],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "Ark API Key",
   },
@@ -260,8 +255,8 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.minimaxi.com/v1",
-    defaultModel: "MiniMax-M4-Highspeed",
-    models: ["MiniMax-M4-Highspeed", "MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+    defaultModel: "",
+    models: [],
     supportsVision: true,
     keyHint: "eyJ...",
   },
@@ -272,12 +267,12 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "custom",
     protocol: "openai",
     defaultBaseUrl: "http://127.0.0.1:11434/v1",
-    defaultModel: "qwen3-vl:8b",
+    defaultModel: "",
     models: [],
     supportsVision: true,
     keyHint: "可选 / 本地模型留空或填 ollama",
     realtimeProtocol: "openai-realtime",
-    defaultRealtimeModel: "gpt-realtime-2.1",
+    defaultRealtimeModel: "",
     realtimeModels: [],
   },
 ];
@@ -327,16 +322,9 @@ export interface HaloSettings {
 
 const STORAGE_KEY = "halo.settings.v1";
 
-const LEGACY_MODEL_MIGRATIONS: Record<string, string> = {
-  "gpt-5.4": "gpt-6.2-sol",
-  "claude-sonnet-4-6": "claude-sonnet-5-5",
-  "gemini-2.5-pro": "gemini-4-hydrogen",
-  "qwen3-vl-plus": "qwen3.6-plus",
-  "deepseek-chat": "deepseek-flash",
-  "glm-4.6v": "glm-5v-turbo",
-  "kimi-k2.5": "kimi-k3.1-pro-highspeed",
-  "doubao-1-5-vision-pro-32k-250115": "doubao-seed-evolving",
-  "MiniMax-M2.5": "MiniMax-M4-Highspeed",
+const LEGACY_REALTIME_MODEL_MIGRATIONS: Record<string, string> = {
+  "gemini-4-live": "gemini-live-duplex-1",
+  "gemini-3.8-live": "gemini-live-duplex-1",
 };
 
 function buildDefaultSettings(): HaloSettings {
@@ -399,7 +387,11 @@ export async function loadSettings(): Promise<void> {
       if (parsed.providers) {
         for (const [id, creds] of Object.entries(parsed.providers)) {
           if (mergedProviders[id]) {
-            const migratedModel = LEGACY_MODEL_MIGRATIONS[creds.model] ?? creds.model;
+            const migratedRealtime =
+              id === "gemini"
+                ? (LEGACY_REALTIME_MODEL_MIGRATIONS[creds.realtimeModel] ??
+                  (creds.realtimeModel || "gemini-live-duplex-1"))
+                : creds.realtimeModel;
             const migratedUrl =
               id === "minimax" && creds.baseUrl === "https://api.minimax.chat/v1"
                 ? "https://api.minimaxi.com/v1"
@@ -407,12 +399,9 @@ export async function loadSettings(): Promise<void> {
             mergedProviders[id] = {
               ...mergedProviders[id],
               ...creds,
-              model: migratedModel,
+              realtimeModel: migratedRealtime,
               baseUrl: migratedUrl,
-              visionEnabled:
-                migratedModel !== creds.model
-                  ? isVisionModel(migratedModel)
-                  : creds.visionEnabled,
+              visionEnabled: isVisionModel(creds.model || ""),
               thinkingLevel: normalizeThinkingLevel(creds.thinkingLevel),
             };
           }

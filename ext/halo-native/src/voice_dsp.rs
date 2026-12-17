@@ -37,7 +37,7 @@ const PRE_ROLL_SAMPLES_16K: usize = 6_400; // 400 ms pre-roll @ 16 kHz (zero cli
 const HANGOVER_FRAMES_10MS: usize = 52; // 520 ms natural word-pause hangover
 const SILENCE_TAIL_FRAMES_10MS: usize = 82; // 820 ms clean silence tail for server VAD commit
 const MAX_SPEECH_RING_16K: usize = 19_200; // 1.2 s sliding speech buffer for CAM++
-const FAST_VERIFY_SAMPLES_16K: usize = 5_600; // 350 ms minimum voiced speech for first verify
+const FAST_VERIFY_SAMPLES_16K: usize = 4_480; // 280 ms minimum voiced speech for fast short-word unlock ("你好")
 const RECENT_WINDOW_16K: usize = 7_200; // 450 ms near-field fast-breakthrough window
 const CONTEXT_WINDOW_16K: usize = 16_000; // 1.0 s context verification window
 const REVERIFY_STRIDE_16K: usize = 5_760; // 360 ms continuous re-verification while open
@@ -133,13 +133,14 @@ impl VoiceprintProfile {
 
     pub fn effective_threshold(&self, strict: bool, ai_speaking: bool) -> f32 {
         if self.is_neural() {
-            // 3D-Speaker CAM++ CN-EN calibrated operating point (~0.56–0.62)
-            let base = if self.adaptive_threshold >= 0.52 && self.adaptive_threshold <= 0.68 {
+            // 3D-Speaker CAM++ CN-EN real-human calibrated operating point (0.49–0.54).
+            // Clamp stale high values (>0.54) from older saved profiles so owner always unlocks reliably.
+            let base = if self.adaptive_threshold >= 0.48 && self.adaptive_threshold <= 0.54 {
                 self.adaptive_threshold
             } else {
-                0.58
+                0.50
             };
-            let mut t = if strict { (base + 0.05).min(0.68) } else { base };
+            let mut t = if strict { (base + 0.05).min(0.58) } else { base };
             if ai_speaking {
                 t += 0.02;
             }
@@ -804,31 +805,32 @@ impl VoiceFrontEnd {
             // Gentle residual-echo floor (WebRTC AEC3 handles linear echo cancellation; when
             // neural CAM++ voiceprint lock is active, Halo's own AI voice is also a non-owner
             // speaker, so we never force the owner to shout over Halo to barge in!).
-            let min_rms: f32 = if strict { 0.010 } else { 0.007 };
+            // Keep min_rms sensitive (0.003) so natural desk-distance MacBook mic speech always passes.
+            let min_rms: f32 = if strict { 0.005 } else { 0.003 };
             let residual_echo_floor = if ai_speaking {
                 if lock_active {
-                    playback_rms * 0.22 + 0.008
+                    playback_rms * 0.18 + 0.005
                 } else if !render_frames.is_empty() {
-                    playback_rms * 0.30 + 0.010
+                    playback_rms * 0.25 + 0.007
                 } else {
-                    playback_rms * 0.85 + 0.015
+                    playback_rms * 0.65 + 0.010
                 }
             } else {
                 0.0
             };
             let energy_floor = min_rms
-                .max(self.noise_floor * if strict { 2.4 } else { 1.9 })
+                .max(self.noise_floor * if strict { 2.0 } else { 1.6 })
                 .max(residual_echo_floor);
 
             // Hysteresis speech detection: smooth open/sustain without mechanical chopping
             let vad_thresh = if self.gate_open {
-                0.32
+                0.22
             } else if ai_speaking {
-                0.52
+                0.40
             } else if strict {
-                0.50
+                0.40
             } else {
-                0.44
+                0.34
             };
 
             let is_speech = rms >= energy_floor && fused_vad >= vad_thresh;
@@ -963,19 +965,23 @@ impl VoiceFrontEnd {
                             if should_check {
                                 self.samples_since_verify = 0;
                                 let thresh = prof.effective_threshold(strict, ai_speaking);
-                                let (matched, sim) = self.verify_owner_window(prof, strict, ai_speaking);
-                                if sim >= thresh + 0.05 {
+                                // Slightly relax threshold on very short (<0.55s) first utterances
+                                let short_relax = if self.speech_ring_16k.len() < 8_800 {
+                                    0.02
+                                } else {
+                                    0.0
+                                };
+                                let eff_thresh = (thresh - short_relax).max(0.48);
+                                let (_matched, sim) = self.verify_owner_window(prof, strict, ai_speaking);
+                                if sim >= eff_thresh {
                                     self.owner_confidence = 1.0;
                                     true
-                                } else if matched {
-                                    self.owner_confidence = (self.owner_confidence + 0.58).min(1.0);
-                                    self.owner_confidence >= 0.85
+                                } else if sim >= eff_thresh - 0.04 {
+                                    self.owner_confidence = (self.owner_confidence + 0.55).min(1.0);
+                                    self.owner_confidence >= 0.90
                                 } else {
-                                    self.owner_confidence *= 0.45;
+                                    self.owner_confidence *= 0.40;
                                     self.rejected_events = self.rejected_events.saturating_add(1);
-                                    // Do NOT truncate speech_ring_16k: dual-window verify already
-                                    // scores the fresh 450ms recent window for instant owner break-in
-                                    // while allowing the 1.0s context window to stabilize on genuine speech.
                                     false
                                 }
                             } else {
@@ -1221,7 +1227,8 @@ pub fn build_voiceprint_from_pcm(
                 for t in &templates {
                     min_self = min_self.min(cosine_similarity(t, &centroid));
                 }
-                let adaptive_threshold = (min_self * 0.78).clamp(0.56, 0.64);
+                // Calibrate adaptive threshold for real human utterances (0.49–0.54)
+                let adaptive_threshold = (min_self * 0.68).clamp(0.49, 0.54);
 
                 return Ok(VoiceprintProfile {
                     embedding: centroid,
@@ -1241,7 +1248,7 @@ pub fn build_voiceprint_from_pcm(
                 embedding: first,
                 templates,
                 engine: "campplus_v1".to_string(),
-                adaptive_threshold: 0.58,
+                adaptive_threshold: 0.50,
                 enrolled_at_ms: now_ms,
                 voiced_frames,
                 sample_duration_sec: samples_in.len() as f32 / sample_rate.max(1) as f32,
@@ -1319,7 +1326,11 @@ pub fn enroll_from_wav_file(path: &std::path::Path) -> Result<VoiceprintProfile,
 struct GlobalVoiceDsp {
     config: VoiceFrontEndConfig,
     profile: Option<VoiceprintProfile>,
-    front_end: VoiceFrontEnd,
+    /// Lazily allocated only while a live realtime audio stream is active; released on stop (0 idle RAM).
+    front_end: Option<VoiceFrontEnd>,
+    last_similarity: f32,
+    last_noise_floor: f32,
+    rejected_events: u64,
 }
 
 static GLOBAL_DSP: OnceLock<Mutex<GlobalVoiceDsp>> = OnceLock::new();
@@ -1330,7 +1341,10 @@ fn global_dsp() -> &'static Mutex<GlobalVoiceDsp> {
         Mutex::new(GlobalVoiceDsp {
             config: VoiceFrontEndConfig::default(),
             profile,
-            front_end: VoiceFrontEnd::new(WORK_SR),
+            front_end: None,
+            last_similarity: 0.0,
+            last_noise_floor: 0.005,
+            rejected_events: 0,
         })
     })
 }
@@ -1342,8 +1356,20 @@ pub fn set_config(cfg: VoiceFrontEndConfig) {
 }
 
 pub fn reset_stream_state(sample_rate: u32) {
+    clear_render_reference_queue();
     if let Ok(mut g) = global_dsp().lock() {
-        g.front_end.reset(sample_rate);
+        g.front_end = Some(VoiceFrontEnd::new(sample_rate));
+    }
+}
+
+pub fn release_stream_state() {
+    clear_render_reference_queue();
+    if let Ok(mut g) = global_dsp().lock() {
+        if let Some(fe) = g.front_end.take() {
+            g.last_similarity = fe.last_similarity;
+            g.last_noise_floor = fe.noise_floor;
+            g.rejected_events = fe.rejected_events;
+        }
     }
 }
 
@@ -1355,8 +1381,17 @@ pub fn process_live_mic_chunk(
     if let Ok(mut g) = global_dsp().lock() {
         let cfg = g.config.clone();
         let prof = g.profile.clone();
-        g.front_end
-            .process_chunk(raw_pcm_bytes, sample_rate, playback_rms, &cfg, prof.as_ref())
+        let (res, sim, nf, rej) = {
+            let fe = g
+                .front_end
+                .get_or_insert_with(|| VoiceFrontEnd::new(sample_rate));
+            let res = fe.process_chunk(raw_pcm_bytes, sample_rate, playback_rms, &cfg, prof.as_ref());
+            (res, fe.last_similarity, fe.noise_floor, fe.rejected_events)
+        };
+        g.last_similarity = sim;
+        g.last_noise_floor = nf;
+        g.rejected_events = rej;
+        res
     } else {
         ProcessedMicChunk {
             pcm_bytes: raw_pcm_bytes.to_vec(),
@@ -1393,6 +1428,15 @@ pub fn status() -> VoiceprintStatus {
                     },
                 ),
             };
+        let (last_similarity, gate_open, noise_floor, rejected_events) = match &g.front_end {
+            Some(fe) => (
+                fe.last_similarity,
+                fe.gate_open,
+                fe.noise_floor,
+                fe.rejected_events,
+            ),
+            None => (g.last_similarity, false, g.last_noise_floor, g.rejected_events),
+        };
         VoiceprintStatus {
             enrolled,
             enrolled_at_ms,
@@ -1403,10 +1447,10 @@ pub fn status() -> VoiceprintStatus {
             noise_suppression: g.config.noise_suppression,
             speaking_mute_mic: g.config.speaking_mute_mic,
             strictness: g.config.strictness.clone(),
-            last_similarity: g.front_end.last_similarity,
-            gate_open: g.front_end.gate_open,
-            noise_floor: g.front_end.noise_floor,
-            rejected_events: g.front_end.rejected_events,
+            last_similarity,
+            gate_open,
+            noise_floor,
+            rejected_events,
             engine,
             model_ready: prep.ready,
             model_downloading: prep.downloading,
@@ -1465,7 +1509,10 @@ pub fn delete_voiceprint() -> Result<VoiceprintStatus, String> {
     if let Ok(mut g) = global_dsp().lock() {
         g.profile = None;
         g.config.voiceprint_lock = false;
-        g.front_end.last_similarity = 0.0;
+        g.last_similarity = 0.0;
+        if let Some(ref mut fe) = g.front_end {
+            fe.last_similarity = 0.0;
+        }
     }
     Ok(status())
 }

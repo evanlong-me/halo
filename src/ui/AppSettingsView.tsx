@@ -31,8 +31,8 @@ import {
   toggleVoiceprintEnrollment,
   voiceNotice,
   voiceStatus,
-  voiceprintCountdown,
   voiceprintEnrolling,
+  voiceprintHeardSpeech,
   voiceprintStatus,
 } from "../agent/voice";
 import {
@@ -305,7 +305,9 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       />
                       <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
                         {voiceprintEnrolling()
-                          ? `正在录入声纹（${voiceprintCountdown()}s）`
+                          ? voiceprintHeardSpeech()
+                            ? "聆听中，说完自动结束"
+                            : "请开始说话…"
                           : "声纹锁定"}
                       </Text>
                     </View>
