@@ -644,16 +644,7 @@ extern "C" fn wav_input_callback(
                     tr.ready_to_finish = true;
                 }
             }
-            let _ = crate::cursor_daemon::send_ex(
-                "mode",
-                None,
-                None,
-                None,
-                Some("waveform"),
-                Some(lvl),
-                Some(true),
-                None,
-            );
+            let _ = crate::cursor_daemon::send_audio_level(lvl);
         }
     }
     if !state.stopped.load(Ordering::Acquire) {
@@ -963,16 +954,7 @@ extern "C" fn stream_input_callback(
                 st.chunks.clear();
             }
             if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
-                let _ = crate::cursor_daemon::send_ex(
-                    "mode",
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(0.0),
-                    Some(true),
-                    None,
-                );
+                let _ = crate::cursor_daemon::send_audio_level(0.0);
             }
         } else {
             let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
@@ -999,18 +981,7 @@ extern "C" fn stream_input_callback(
                 }
             }
             if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
-                // Pass `mode: None` so passive audio-level ticks NEVER clobber explicit
-                // `spinner` / `live` / `pointer` cursor modes set by the realtime state machine.
-                let _ = crate::cursor_daemon::send_ex(
-                    "mode",
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(processed.gated_level),
-                    Some(true),
-                    None,
-                );
+                let _ = crate::cursor_daemon::send_audio_level(processed.gated_level);
             }
         }
     }
@@ -1043,6 +1014,10 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
 
         let sr = sample_rate.clamp(8_000, 48_000);
         STREAM_MIC_MUTED.store(false, Ordering::Release);
+        STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
+        STREAM_OUT_ACTIVE_TURN_GEN.store(0, Ordering::Release);
+        STREAM_OUT_BARGED_TURN_GEN.store(0, Ordering::Release);
+        crate::speaker_id::prewarm_engine_async();
         crate::voice_dsp::reset_stream_state(sr);
         if let Ok(mut st) = stream_mic_shared().lock() {
             st.active = true;
@@ -1253,6 +1228,10 @@ static PLAYBACK_RMS_BITS: AtomicU32 = AtomicU32::new(0);
 static PLAYBACK_TAIL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
 static STREAM_OUT_SOFT_STOP: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static STREAM_OUT_ACTIVE_TURN_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static STREAM_OUT_BARGED_TURN_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "macos")]
 fn now_epoch_ms() -> u64 {
@@ -1491,35 +1470,62 @@ pub fn stream_audio_is_active() -> bool {
     }
 }
 
+#[allow(dead_code)]
 pub fn stream_audio_play_base64(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {
+    stream_audio_play_base64_with_gen(base64_pcm, sample_rate, 0)
+}
+
+pub fn stream_audio_play_base64_with_gen(
+    base64_pcm: &str,
+    sample_rate: u32,
+    turn_gen: u64,
+) -> Result<(), String> {
     if cfg!(test) || base64_pcm.trim().is_empty() {
         return Ok(());
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (base64_pcm, sample_rate);
+        let _ = (base64_pcm, sample_rate, turn_gen);
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
+        if turn_gen > 0 && turn_gen <= STREAM_OUT_BARGED_TURN_GEN.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let pcm_bytes = base64::engine::general_purpose::STANDARD
             .decode(base64_pcm.trim())
             .map_err(|e| format!("PCM base64 解码失败: {e}"))?;
-        stream_audio_play_pcm(&pcm_bytes, sample_rate)
+        stream_audio_play_pcm_with_gen(&pcm_bytes, sample_rate, turn_gen)
     }
 }
 
+#[allow(dead_code)]
 pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), String> {
+    stream_audio_play_pcm_with_gen(pcm_bytes, sample_rate, 0)
+}
+
+pub fn stream_audio_play_pcm_with_gen(
+    pcm_bytes: &[u8],
+    sample_rate: u32,
+    turn_gen: u64,
+) -> Result<(), String> {
     if cfg!(test) || pcm_bytes.len() < 2 {
         return Ok(());
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pcm_bytes, sample_rate);
+        let _ = (pcm_bytes, sample_rate, turn_gen);
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
+        // Event-driven turn generation guard: drop any stale in-flight PCM chunks belonging to
+        // a turn that was ALREADY interrupted on the real-time mic thread, while immediately
+        // admitting audio from any newer turn (turn_gen > barged_gen) with zero time-window race!
+        if turn_gen > 0 && turn_gen <= STREAM_OUT_BARGED_TURN_GEN.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let sr = sample_rate.clamp(8_000, 48_000);
         let mut guard = stream_out_slot()
             .lock()
@@ -1540,6 +1546,13 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
             return Ok(());
         };
 
+        if turn_gen > 0 {
+            // Re-check after acquiring lock in case barge-in raced on the mic thread
+            if turn_gen <= STREAM_OUT_BARGED_TURN_GEN.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            STREAM_OUT_ACTIVE_TURN_GEN.store(turn_gen, Ordering::Release);
+        }
         STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         let mut need_start = false;
         {
@@ -1583,9 +1596,14 @@ pub fn stream_audio_soft_barge_in() {
     if cfg!(test) {
         return;
     }
+    let active_gen = STREAM_OUT_ACTIVE_TURN_GEN.load(Ordering::Acquire);
+    if active_gen > 0 {
+        STREAM_OUT_BARGED_TURN_GEN.fetch_max(active_gen, Ordering::AcqRel);
+    }
     STREAM_OUT_SOFT_STOP.store(true, Ordering::Release);
     PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
     PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
+    crate::voice_dsp::notify_playback_stopped();
     if let Ok(mut guard) = stream_out_slot().try_lock()
         && let Some(eng) = guard.as_mut()
         && let Ok(mut st) = unsafe { &*eng.shared }.try_lock()
@@ -1604,6 +1622,7 @@ pub fn stream_audio_stop() {
         STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
         PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
+        crate::voice_dsp::notify_playback_stopped();
         if let Ok(mut guard) = stream_out_slot().lock()
             && let Some(eng) = guard.as_mut()
         {

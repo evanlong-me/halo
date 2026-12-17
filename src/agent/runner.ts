@@ -78,6 +78,16 @@ import {
   updateMemoryProfile,
   type MemoryCategory,
 } from "./memory";
+import {
+  buildWorkingMemoryEchoSection,
+  decideTaskRouting,
+  parseSoftResetIntent,
+  shouldReturnHomeOnWake,
+  upsertWorkingMemoryEcho,
+  type TaskRoutingDecision,
+  type TaskRoutingInput,
+  type WorkingMemoryEcho,
+} from "./flow";
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll, voiceNotice } from "./voice";
@@ -85,6 +95,16 @@ import { webFetch, webSearch } from "./web";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
 export type { PlanStepStatus, TaskPlanStep } from "./context";
+export {
+  buildWorkingMemoryEchoSection,
+  decideTaskRouting,
+  parseSoftResetIntent,
+  shouldReturnHomeOnWake,
+  upsertWorkingMemoryEcho,
+  type TaskRoutingDecision,
+  type TaskRoutingInput,
+  type WorkingMemoryEcho,
+};
 export {
   interruptRealtimeSpeech,
   realtimeConnected,
@@ -222,7 +242,19 @@ let lastCaptureMeta: CaptureMeta | null = null;
 let lastCaptureScreens: CapturedScreen[] = [];
 let lastFrontmostApp = "";
 
-/** Session-scoped live conversation & rolling memory state (preserved across pause/resume & follow-ups). */
+/**
+ * Sessionless execution context — strictly decoupled from read-only UI inspection
+ * (`activeAgentId` / `openAgent`). Only bound by actual executions, never by browsing history.
+ */
+let liveContextSessionId: string | null = null;
+let lastCompletedAt = 0;
+let lastCompletedApp = "";
+let recentTaskEchoes: WorkingMemoryEcho[] = [];
+let resetHintTimer: ReturnType<typeof setTimeout> | null = null;
+let lastRealtimeCallPrompt = "";
+let lastRealtimeCallOutcome = "";
+
+/** Task-scoped live execution & rolling memory state (preserved across pause/resume & rapid follow-ups). */
 let liveMessages: ChatMessage[] = [];
 let liveMemorySummary = "";
 let liveCompactedCount = 0;
@@ -233,7 +265,23 @@ let liveCorrectionNotes: string[] = [];
 let liveHadUserCorrection = false;
 let liveRealtimeTranscriptBuffer: Array<{ role: "user" | "assistant"; text: string }> = [];
 
-function resetLiveSessionMemory(): void {
+function getLiveContextSession() {
+  if (!liveContextSessionId) return null;
+  return agents().find((a) => a.id === liveContextSessionId) ?? null;
+}
+
+function recordTaskEcho(entry: WorkingMemoryEcho): void {
+  recentTaskEchoes = upsertWorkingMemoryEcho(recentTaskEchoes, entry);
+}
+
+function clearResetHintTimer(): void {
+  if (resetHintTimer) {
+    clearTimeout(resetHintTimer);
+    resetHintTimer = null;
+  }
+}
+
+function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
   liveMessages = [];
   liveMemorySummary = "";
   liveCompactedCount = 0;
@@ -243,6 +291,36 @@ function resetLiveSessionMemory(): void {
   liveHadUserCorrection = false;
   pendingSteerCount.set(0);
   liveTaskPlan.set([]);
+  if (opts?.clearVisualCache !== false) {
+    lastCaptureMeta = null;
+    lastCaptureScreens = [];
+    lastFrontmostApp = "";
+    lastFailedTaskPrompt = "";
+  }
+}
+
+export function shouldWakeToHome(activeTab: string, nowMs = Date.now()): boolean {
+  return shouldReturnHomeOnWake({
+    activeTab,
+    displayedAgentId: activeAgentId(),
+    liveContextSessionId,
+    agentStatus: agentStatus(),
+    realtimeLiveActive: realtimeLiveActive(),
+    realtimeLiveConnecting: realtimeLiveConnecting(),
+    lastCompletedAt,
+    nowMs,
+  });
+}
+
+export function resetFlowStateForTests(): void {
+  clearResetHintTimer();
+  liveContextSessionId = null;
+  lastCompletedAt = 0;
+  lastCompletedApp = "";
+  recentTaskEchoes = [];
+  lastRealtimeCallPrompt = "";
+  lastRealtimeCallOutcome = "";
+  resetLiveSessionMemory({ clearVisualCache: true });
 }
 
 function nextId(prefix: string): string {
@@ -659,6 +737,7 @@ function buildLiveRealtimeSystemPrompt(
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
+  const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes);
   const hybridRule = hybridControlEnabled
     ? [
         `HYBRID DUAL-MODEL ARCHITECTURE (CRITICAL — REALTIME VOICE + SPECIALIST CONTROL MODEL ${controlModelName || "control"}):`,
@@ -683,6 +762,7 @@ function buildLiveRealtimeSystemPrompt(
     memorySection,
     knowledgeSection,
     skillsSection,
+    workingEchoSection,
     hybridRule,
     visionRule,
     AGENT_RESEARCH_TOOLS_RULE,
@@ -700,10 +780,16 @@ function buildSystemPrompt(
   visionEnabled: boolean,
   spokenStyle = false,
   userPromptHint = "",
+  excludeEchoSessionId?: string | null,
 ): string {
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
+  const workingEchoSection = buildWorkingMemoryEchoSection(
+    recentTaskEchoes,
+    Date.now(),
+    excludeEchoSessionId,
+  );
 
   if (mode === "realtime") {
     return [
@@ -711,6 +797,7 @@ function buildSystemPrompt(
       memorySection,
       knowledgeSection,
       skillsSection,
+      workingEchoSection,
       "Inspect fast via Accessibility UI tree (`get_ui_tree`) or `capture_screen` when visual inspection is needed, and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
       AGENT_RESEARCH_TOOLS_RULE,
       PURE_MOUSE_KEYBOARD_RULE,
@@ -739,6 +826,7 @@ function buildSystemPrompt(
     memorySection,
     knowledgeSection,
     skillsSection,
+    workingEchoSection,
     modeDesc,
     AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
@@ -1970,11 +2058,13 @@ async function runLoop(
   const { preset, creds } = getActiveProvider();
   const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode("control", effectiveVision);
+  const runSessionObj = () => agents().find((a) => a.id === sessionId) ?? activeAgent();
   const baseSystemPrompt = buildSystemPrompt(
     "control",
     effectiveVision,
     s.voiceAutoSpeak,
-    liveOriginalGoal || activeAgent()?.prompt || "",
+    liveOriginalGoal || runSessionObj()?.prompt || "",
+    sessionId,
   );
   const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
 
@@ -2069,7 +2159,7 @@ async function runLoop(
         liveCompactedCount = compacted.compactedCount;
       }
 
-      const currentSession = activeAgent();
+      const currentSession = runSessionObj();
       const recorded = currentSession?.recordedSteps.length ?? 0;
       const planCursorLabel = buildPlanProgressLabel("思考中…");
       agentStatusText.set(
@@ -2176,9 +2266,10 @@ async function runLoop(
         }
         if (displayText) {
           saveSessionOutcome(sessionId, displayText);
+          const completedSession = runSessionObj();
           schedulePostTaskEvolution({
-            session: activeAgent(),
-            userPrompt: liveOriginalGoal || activeAgent()?.prompt || "",
+            session: completedSession,
+            userPrompt: liveOriginalGoal || completedSession?.prompt || "",
             assistantReply: displayText,
             usedWebSearch: runUsedWebSearch,
             usedWebFetch: runUsedWebFetch,
@@ -2189,6 +2280,17 @@ async function runLoop(
             onUsage: (u) => recordSessionTokenUsage(sessionId, u, activeModelName),
           });
         }
+        const completedNow = Date.now();
+        const completedSession = runSessionObj();
+        lastCompletedAt = completedNow;
+        lastCompletedApp = lastFrontmostApp;
+        recordTaskEcho({
+          sessionId,
+          prompt: liveOriginalGoal || completedSession?.prompt || "",
+          outcome: displayText || completedSession?.lastOutcome || "",
+          app: lastFrontmostApp,
+          completedAt: completedNow,
+        });
         playSfx("done");
         if (displayText && !spokeInPreviousToolTurn) {
           const lastUserText =
@@ -2430,7 +2532,9 @@ async function runLoop(
       return;
     }
     const msg = formatFriendlyError(err);
-    lastFailedTaskPrompt = liveOriginalGoal || activeAgent()?.prompt || "";
+    lastFailedTaskPrompt = liveOriginalGoal || runSessionObj()?.prompt || "";
+    lastCompletedAt = Date.now();
+    lastCompletedApp = lastFrontmostApp;
     agentStatus.set("error");
     agentStatusText.set("未能完成");
     playSfx("error");
@@ -2512,6 +2616,8 @@ export async function startRealtimeLiveCall(): Promise<void> {
   const callStartedAt = Date.now();
   markUserInteraction(callStartedAt);
   liveRealtimeTranscriptBuffer = [];
+  lastRealtimeCallPrompt = "";
+  lastRealtimeCallOutcome = "";
   const pendingUsage: Array<{ usage: TokenUsage; model: string }> = [];
   let lastSpokenPrompt = "";
   let callSessionId: string | null = null;
@@ -2588,13 +2694,47 @@ export async function startRealtimeLiveCall(): Promise<void> {
         onUserTranscript: (text) => {
           const cleanPrompt = text.trim();
           if (!cleanPrompt) return;
-          lastSpokenPrompt = cleanPrompt;
-          liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
+          const resetIntent = parseSoftResetIntent(cleanPrompt);
+          if (resetIntent.isReset) {
+            if (liveRealtimeTranscriptBuffer.length > 0) {
+              const flushed = liveRealtimeTranscriptBuffer.splice(
+                0,
+                liveRealtimeTranscriptBuffer.length,
+              );
+              scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
+            }
+            if (callSessionId) {
+              const prevCallSession = agents().find((a) => a.id === callSessionId);
+              if (prevCallSession) {
+                recordTaskEcho({
+                  sessionId: prevCallSession.id,
+                  prompt: prevCallSession.prompt,
+                  outcome: prevCallSession.lastOutcome,
+                  app: lastFrontmostApp,
+                  completedAt: Date.now(),
+                });
+              }
+              callSessionId = null;
+              turnActionExecuted = false;
+              turnIntentMerged = false;
+            }
+            if (!resetIntent.remainingPrompt) {
+              recentTaskEchoes = [];
+              appendTimeline({ kind: "user", title: cleanPrompt });
+              return;
+            }
+          }
+          const effectiveSpoken = resetIntent.isReset
+            ? resetIntent.remainingPrompt
+            : cleanPrompt;
+          lastSpokenPrompt = effectiveSpoken;
+          lastRealtimeCallPrompt = effectiveSpoken;
+          liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
           if (callSessionId && turnActionExecuted && !turnIntentMerged) {
-            mergeTurnPromptIntoCallSession(callSessionId, cleanPrompt);
+            mergeTurnPromptIntoCallSession(callSessionId, effectiveSpoken);
             turnIntentMerged = true;
           }
-          appendTimeline({ kind: "user", title: cleanPrompt });
+          appendTimeline({ kind: "user", title: effectiveSpoken });
         },
         onAssistantText: (text, isFinal) => {
           const clean = parseVoiceToneTag(text).cleanText;
@@ -2608,6 +2748,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
             updateTimelineTitle(streamingAssistantId, clean);
           }
           if (isFinal) {
+            lastRealtimeCallOutcome = clean;
             liveRealtimeTranscriptBuffer.push({ role: "assistant", text: clean });
             if (liveRealtimeTranscriptBuffer.length >= 12) {
               const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
@@ -2706,6 +2847,17 @@ export async function startRealtimeLiveCall(): Promise<void> {
 export async function stopRealtimeLiveCall(): Promise<void> {
   const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
   await stopLiveRealtimeSession();
+  if (lastRealtimeCallPrompt || lastRealtimeCallOutcome) {
+    recordTaskEcho({
+      sessionId: `live_${Date.now()}`,
+      prompt: lastRealtimeCallPrompt,
+      outcome: lastRealtimeCallOutcome,
+      app: lastFrontmostApp,
+      completedAt: Date.now(),
+    });
+    lastRealtimeCallPrompt = "";
+    lastRealtimeCallOutcome = "";
+  }
   if (liveRealtimeTranscriptBuffer.length > 0) {
     const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
     scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
@@ -2742,9 +2894,9 @@ export function steerTask(instruction: string): boolean {
     liveOriginalGoal = liveOriginalGoal
       ? appendSessionPrompt(liveOriginalGoal, trimmed)
       : trimmed;
-    const session = activeAgent();
-    if (session) {
-      updateAgent(session.id, (prev) => ({
+    const targetId = runningSessionId ?? liveContextSessionId ?? activeAgentId();
+    if (targetId) {
+      updateAgent(targetId, (prev) => ({
         ...prev,
         prompt: appendSessionPrompt(prev.prompt, trimmed),
         hadUserCorrection: true,
@@ -2767,6 +2919,49 @@ export function steerTask(instruction: string): boolean {
   return false;
 }
 
+export function resetWorkingContext(opts?: {
+  clearEchoes?: boolean;
+  showCursorHint?: boolean;
+  silent?: boolean;
+}): void {
+  clearResetHintTimer();
+  if (agentStatus() === "running") {
+    stopTask();
+  } else {
+    activeRunId += 1;
+    clearVirtualCursorAll();
+  }
+  const resetRunId = activeRunId;
+  liveContextSessionId = null;
+  lastCompletedAt = 0;
+  lastCompletedApp = "";
+  if (opts?.clearEchoes !== false) {
+    recentTaskEchoes = [];
+  }
+  closeActiveAgent();
+  resetLiveSessionMemory({ clearVisualCache: true });
+  liveTimeline.set([]);
+  activeReplayStepIndex.set(-1);
+  completedReplaySteps.set(0);
+  replayStage.set("idle");
+  agentStatus.set("idle");
+  agentStatusText.set("就绪");
+
+  if (!opts?.silent) {
+    playSfx("confirm");
+    voiceNotice.set({ ok: true, text: "已重新开始" });
+  }
+  if (opts?.showCursorHint) {
+    setCursorStatus("已重新开始");
+    resetHintTimer = setTimeout(() => {
+      resetHintTimer = null;
+      if (activeRunId === resetRunId && agentStatus() === "idle") {
+        hideVirtualCursor();
+      }
+    }, 1150);
+  }
+}
+
 export async function startTask(
   prompt: string,
   opts?: {
@@ -2775,13 +2970,32 @@ export async function startTask(
     executionPrompt?: string;
     forceSpeakOutcome?: boolean;
     isReplay?: boolean;
+    forceNewTask?: boolean;
   },
 ): Promise<void> {
-  const trimmed = prompt.trim();
-  if (!trimmed) return;
+  const rawTrimmed = prompt.trim();
+  if (!rawTrimmed) return;
   markUserInteraction();
+  clearResetHintTimer();
 
-  if (agentStatus() === "running") {
+  // Natural-language escape valve ("算了，重来" / "忘了刚才的，帮我...") — zero LLM latency
+  let trimmed = rawTrimmed;
+  let effectiveForceNew = Boolean(opts?.forceNewTask);
+  if (!opts?.replaceSessionId && !opts?.isReplay) {
+    const resetIntent = parseSoftResetIntent(rawTrimmed);
+    if (resetIntent.isReset) {
+      if (!resetIntent.remainingPrompt) {
+        resetWorkingContext({ clearEchoes: true, showCursorHint: true });
+        return;
+      }
+      recentTaskEchoes = [];
+      effectiveForceNew = true;
+      trimmed = resetIntent.remainingPrompt;
+    }
+  }
+
+  const prevStatusBeforeRun = agentStatus();
+  if (prevStatusBeforeRun === "running") {
     if (opts?.allowBargeIn) {
       stopTask();
     } else {
@@ -2824,31 +3038,58 @@ export async function startTask(
       }
       return;
     }
-    resetLiveSessionMemory();
+    resetLiveSessionMemory({ clearVisualCache: true });
     resetSessionTokenUsage(session.id);
     clearVirtualCursorAll();
     liveOriginalGoal = trimmed;
+    liveContextSessionId = session.id;
     pendingReplaceStepsSessionId = session.id;
     updateAgent(session.id, (prev) => ({
       ...prev,
       updatedAt: Date.now(),
     }));
-  } else if (activeAgent()) {
-    session = activeAgent()!;
-    isContinuingSession = true;
-    pendingReplaceStepsSessionId = null;
-    liveOriginalGoal = appendSessionPrompt(liveOriginalGoal || session.prompt, trimmed);
-    updateAgent(session.id, (prev) => ({
-      ...prev,
-      prompt: appendSessionPrompt(prev.prompt, trimmed),
-      updatedAt: Date.now(),
-    }));
   } else {
-    resetLiveSessionMemory();
-    clearVirtualCursorAll();
-    liveOriginalGoal = trimmed;
-    pendingReplaceStepsSessionId = null;
-    session = createAgent(trimmed, s.mode);
+    const liveSession = getLiveContextSession();
+    const effectivePrevStatus: AgentStatus =
+      prevStatusBeforeRun === "running" && opts?.allowBargeIn ? "idle" : prevStatusBeforeRun;
+    let currentFrontmostApp = "";
+    if (!effectiveForceNew && liveSession && effectivePrevStatus === "idle") {
+      const info = await Native.getFrontmostInfo().catch(() => null);
+      if (runId !== activeRunId) return;
+      currentFrontmostApp = info?.appName ?? "";
+    }
+
+    const routing = decideTaskRouting({
+      prompt: trimmed,
+      hasActiveLiveContext: liveSession !== null,
+      liveContextStatus: effectivePrevStatus,
+      lastCompletedAt,
+      lastCompletedApp,
+      currentFrontmostApp,
+      nowMs: Date.now(),
+      forceNewTask: effectiveForceNew,
+    });
+
+    if (routing.action === "continue" && liveSession) {
+      session = liveSession;
+      selectAgent(session.id);
+      isContinuingSession = true;
+      liveContextSessionId = session.id;
+      pendingReplaceStepsSessionId = null;
+      liveOriginalGoal = appendSessionPrompt(liveOriginalGoal || session.prompt, trimmed);
+      updateAgent(session.id, (prev) => ({
+        ...prev,
+        prompt: appendSessionPrompt(prev.prompt, trimmed),
+        updatedAt: Date.now(),
+      }));
+    } else {
+      resetLiveSessionMemory({ clearVisualCache: true });
+      clearVirtualCursorAll();
+      liveOriginalGoal = trimmed;
+      pendingReplaceStepsSessionId = null;
+      session = createAgent(trimmed, s.mode);
+      liveContextSessionId = session.id;
+    }
   }
 
   const sessionId = session.id;
@@ -2886,13 +3127,15 @@ export async function startTask(
 
 export async function retryLastTask(): Promise<void> {
   if (agentStatus() === "running") return;
-  const session = activeAgent();
+  const session = getLiveContextSession() ?? activeAgent();
   if (!session) {
     if (lastFailedTaskPrompt) {
-      await startTask(lastFailedTaskPrompt);
+      await startTask(lastFailedTaskPrompt, { forceNewTask: true });
     }
     return;
   }
+  liveContextSessionId = session.id;
+  selectAgent(session.id);
   const runId = ++activeRunId;
   agentStatus.set("running");
   agentStatusText.set("重新观察屏幕…");
@@ -3008,8 +3251,10 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
 
 export async function resumeTask(followUpNote?: string): Promise<void> {
   if (agentStatus() !== "paused") return;
-  const session = activeAgent();
+  const session = getLiveContextSession() ?? activeAgent();
   if (!session) return;
+  liveContextSessionId = session.id;
+  selectAgent(session.id);
 
   const runId = ++activeRunId;
   agentStatus.set("running");
@@ -3072,33 +3317,34 @@ export function openAgent(id: string): void {
   if (agentStatus() === "running" && runningSessionId !== id) {
     return;
   }
-  if (agentStatus() !== "running") {
-    activeRunId += 1;
-    clearVirtualCursorAll();
+  const found = selectAgent(id);
+  if (!found) return;
+  // Pure read-only trajectory inspection: NEVER bind `liveContextSessionId` or wipe working memory.
+  if (agentStatus() !== "running" && id !== liveContextSessionId) {
     liveTimeline.set([]);
     activeReplayStepIndex.set(-1);
     completedReplaySteps.set(0);
     replayStage.set("idle");
   }
-  const found = selectAgent(id);
-  if (found) {
-    if (agentStatus() !== "running") {
-      resetLiveSessionMemory();
-      agentStatus.set("idle");
-      agentStatusText.set("就绪");
-    }
-  }
+}
+
+export function closeTrajectoryPreview(): void {
+  closeActiveAgent();
 }
 
 export function backToAgentsHome(): void {
+  clearResetHintTimer();
   if (agentStatus() === "running") {
     stopTask();
   } else {
     activeRunId += 1;
     clearVirtualCursorAll();
   }
+  liveContextSessionId = null;
+  lastCompletedAt = 0;
+  lastCompletedApp = "";
   closeActiveAgent();
-  resetLiveSessionMemory();
+  resetLiveSessionMemory({ clearVisualCache: true });
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
@@ -3112,10 +3358,17 @@ export function removeAgent(id: string): void {
     stopTask();
   }
   const wasActive = activeAgentId() === id;
+  const wasLiveContext = liveContextSessionId === id;
+  recentTaskEchoes = recentTaskEchoes.filter((e) => e.sessionId !== id);
   deleteAgent(id);
+  if (wasLiveContext) {
+    liveContextSessionId = null;
+    lastCompletedAt = 0;
+    lastCompletedApp = "";
+    resetLiveSessionMemory({ clearVisualCache: true });
+  }
   if (wasActive) {
     activeRunId += 1;
-    resetLiveSessionMemory();
     liveTimeline.set([]);
     activeReplayStepIndex.set(-1);
     completedReplaySteps.set(0);
@@ -3132,9 +3385,14 @@ export function removeAllAgents(): void {
   clearAllAgents(keepId);
   if (clearedActive || !keepId) {
     if (!keepId) {
+      clearResetHintTimer();
       activeRunId += 1;
+      liveContextSessionId = null;
+      lastCompletedAt = 0;
+      lastCompletedApp = "";
+      recentTaskEchoes = [];
       clearVirtualCursorAll();
-      resetLiveSessionMemory();
+      resetLiveSessionMemory({ clearVisualCache: true });
       liveTimeline.set([]);
       activeReplayStepIndex.set(-1);
       completedReplaySteps.set(0);

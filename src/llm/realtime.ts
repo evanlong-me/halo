@@ -97,15 +97,15 @@ export function parsePointTag(rawText: string): ParsedPointTag {
   };
 }
 
-let audioPlaySeq = 0;
+let audioPlaySeq = 1;
 let audioPlayChain: Promise<void> = Promise.resolve();
 
-function enqueueStreamAudioPcm(base64Pcm: string, sampleRate = 24000): void {
-  const mySeq = audioPlaySeq;
+function enqueueStreamAudioPcm(base64Pcm: string, sampleRate = 24000, turnGen = audioPlaySeq): void {
+  const mySeq = turnGen;
   audioPlayChain = audioPlayChain
     .then(async () => {
       if (mySeq !== audioPlaySeq) return;
-      await Native.voiceStreamPlayPcm(base64Pcm, sampleRate).catch(() => undefined);
+      await Native.voiceStreamPlayPcm(base64Pcm, sampleRate, mySeq).catch(() => undefined);
     })
     .catch(() => undefined);
 }
@@ -833,13 +833,12 @@ export async function startLiveRealtimeSession(params: {
     }).catch(() => undefined);
   };
 
-  // Authoritative unified realtime state machine (drives BOTH main panel & virtual cursor in lockstep)
+  // Authoritative event-driven realtime state machine (drives BOTH main panel & virtual cursor)
   let serverAudioOpen = false;
   let localAudioPlaying = false;
-  let lastAudioEnqueuedAt = 0;
   let suppressCurrentAudioTurn = false;
-  let bargeInAtMs = 0;
-  let bargeInSuppressUntilMs = 0;
+  let activeOpenAiResponseId: string | null = null;
+  let suppressedOpenAiResponseId: string | null = null;
   let localUserSpeaking = false;
   let serverSpeechActive = false;
   let spokeInCurrentUtterance = false;
@@ -850,6 +849,12 @@ export async function startLiveRealtimeSession(params: {
   let lastUiContextSentAt = 0;
   let lastAudioSentAt = Date.now();
   let resetAssistantTurnHook: (() => void) | null = null;
+
+  const beginNewAssistantAudioTurn = () => {
+    audioPlaySeq += 1;
+    suppressCurrentAudioTurn = false;
+    suppressedOpenAiResponseId = null;
+  };
 
   const isModelCurrentlySpeaking = () =>
     !suppressCurrentAudioTurn && (serverAudioOpen || localAudioPlaying);
@@ -882,13 +887,10 @@ export async function startLiveRealtimeSession(params: {
   const triggerBargeIn = (userIsSpeaking: boolean, notifyServerCancel = true) => {
     if (state.stopped || liveSession?.id !== sessionId) return;
     flushStreamAudioQueue();
-    lastAudioEnqueuedAt = 0;
     serverAudioOpen = false;
     localAudioPlaying = false;
-    const now = Date.now();
     suppressCurrentAudioTurn = true;
-    bargeInAtMs = now;
-    bargeInSuppressUntilMs = now + 950;
+    suppressedOpenAiResponseId = activeOpenAiResponseId;
     waitingForModelReply = false;
     thinkingUntilMs = 0;
     if (userIsSpeaking) {
@@ -966,28 +968,18 @@ export async function startLiveRealtimeSession(params: {
         }
 
         const now = Date.now();
-        // Sync true CoreAudio speaker playback status so "说话中…" stays accurate until audio actually finishes!
-        const withinStartupGrace = lastAudioEnqueuedAt > 0 && now - lastAudioEnqueuedAt < 260;
-        const nextLocalPlaying =
-          !suppressCurrentAudioTurn && (Boolean(polled.speaking) || withinStartupGrace);
+        // Sync true CoreAudio speaker playback status directly (event-driven, zero startup grace hacks)
+        const nextLocalPlaying = !suppressCurrentAudioTurn && Boolean(polled.speaking);
         if (nextLocalPlaying !== localAudioPlaying) {
           localAudioPlaying = nextLocalPlaying;
           syncLiveStatus();
         }
 
-        // Expire safety timeouts cleanly
+        // Safety network-stall fuse for "思考中…"
         if (waitingForModelReply && thinkingUntilMs > 0 && now > thinkingUntilMs) {
           waitingForModelReply = false;
           thinkingUntilMs = 0;
           syncLiveStatus();
-        }
-        if (
-          suppressCurrentAudioTurn &&
-          !localUserSpeaking &&
-          !serverSpeechActive &&
-          now > bargeInSuppressUntilMs
-        ) {
-          suppressCurrentAudioTurn = false;
         }
 
         // When muted, never forward mic audio or trigger barge-in, but keep Interactions duplex timeline alive
@@ -1031,6 +1023,10 @@ export async function startLiveRealtimeSession(params: {
           }
         } else if (localUserSpeaking) {
           localUserSpeaking = false;
+          // User finished speaking their interruption: admit the upcoming model reply cleanly!
+          if (suppressCurrentAudioTurn && !serverSpeechActive) {
+            beginNewAssistantAudioTurn();
+          }
           if (
             spokeInCurrentUtterance &&
             !serverAudioOpen &&
@@ -1270,15 +1266,12 @@ export async function startLiveRealtimeSession(params: {
                 interactionOutputRate = r;
               }
             }
-            if (suppressCurrentAudioTurn && Date.now() - bargeInAtMs >= 260) {
-              suppressCurrentAudioTurn = false;
-            }
-            if (!suppressCurrentAudioTurn) {
-              serverAudioOpen = true;
-              waitingForModelReply = false;
-              thinkingUntilMs = 0;
-              syncLiveStatus();
-            }
+            // Explicit new-turn server boundary: advance turn generation and admit playback immediately
+            beginNewAssistantAudioTurn();
+            serverAudioOpen = true;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
+            syncLiveStatus();
           } else if (evType === "output.audio.append") {
             const data = typeof msg.data === "string" ? msg.data : "";
             if (data) {
@@ -1289,9 +1282,8 @@ export async function startLiveRealtimeSession(params: {
               serverAudioOpen = true;
               waitingForModelReply = false;
               thinkingUntilMs = 0;
-              lastAudioEnqueuedAt = Date.now();
               syncLiveStatus();
-              enqueueStreamAudioPcm(data, interactionOutputRate);
+              enqueueStreamAudioPcm(data, interactionOutputRate, audioPlaySeq);
             }
           } else if (evType === "output.audio.stop") {
             serverAudioOpen = false;
@@ -1301,7 +1293,6 @@ export async function startLiveRealtimeSession(params: {
               String(msg.reason ?? "").toLowerCase().includes("interrupt");
             if (wasInterrupted) {
               flushStreamAudioQueue();
-              lastAudioEnqueuedAt = 0;
               localAudioPlaying = false;
               resetAssistantTurn();
             }
@@ -1312,7 +1303,6 @@ export async function startLiveRealtimeSession(params: {
             evType === "turn.interrupted"
           ) {
             flushStreamAudioQueue();
-            lastAudioEnqueuedAt = 0;
             serverAudioOpen = false;
             localAudioPlaying = false;
             suppressCurrentAudioTurn = false;
@@ -1510,6 +1500,9 @@ export async function startLiveRealtimeSession(params: {
             syncLiveStatus();
           } else if (va?.voiceActivityType === "ACTIVITY_END") {
             serverSpeechActive = false;
+            if (suppressCurrentAudioTurn && !localUserSpeaking) {
+              beginNewAssistantAudioTurn();
+            }
             if (!serverAudioOpen && !localAudioPlaying && activeToolCalls === 0) {
               waitingForModelReply = true;
               thinkingUntilMs = Date.now() + 10_000;
@@ -1526,7 +1519,6 @@ export async function startLiveRealtimeSession(params: {
               suppressCurrentAudioTurn = false;
               waitingForModelReply = false;
               thinkingUntilMs = 0;
-              lastAudioEnqueuedAt = 0;
               flushStreamAudioQueue();
               resetAssistantTurn();
               syncLiveStatus(true);
@@ -1563,13 +1555,15 @@ export async function startLiveRealtimeSession(params: {
                 if (suppressCurrentAudioTurn) {
                   continue;
                 }
+                if (!serverAudioOpen) {
+                  beginNewAssistantAudioTurn();
+                }
                 flushUserTranscript();
                 serverAudioOpen = true;
                 waitingForModelReply = false;
                 thinkingUntilMs = 0;
-                lastAudioEnqueuedAt = Date.now();
                 syncLiveStatus();
-                enqueueStreamAudioPcm(inline.data, 24000);
+                enqueueStreamAudioPcm(inline.data, 24000, audioPlaySeq);
               }
             }
             if (sc.turnComplete === true) {
@@ -1678,14 +1672,26 @@ export async function startLiveRealtimeSession(params: {
             void state.requestVisualFrame("speech");
           } else if (kind === "input_audio_buffer.speech_stopped") {
             serverSpeechActive = false;
+            if (suppressCurrentAudioTurn && !localUserSpeaking) {
+              beginNewAssistantAudioTurn();
+            }
             if (!serverAudioOpen && !localAudioPlaying && activeToolCalls === 0) {
               waitingForModelReply = true;
               thinkingUntilMs = Date.now() + 10_000;
             }
             syncLiveStatus();
           } else if (kind === "response.created") {
-            if (!localUserSpeaking && !serverSpeechActive) {
-              suppressCurrentAudioTurn = false;
+            const respObj = msg.response as Record<string, unknown> | undefined;
+            const respId = typeof respObj?.id === "string" ? respObj.id : null;
+            if (respId) {
+              activeOpenAiResponseId = respId;
+            }
+            // Genuine new response ID clears previous-turn barge-in suppression immediately
+            if (
+              (!localUserSpeaking && !serverSpeechActive) ||
+              (respId && suppressedOpenAiResponseId && respId !== suppressedOpenAiResponseId)
+            ) {
+              beginNewAssistantAudioTurn();
             }
           } else if (kind === "conversation.item.input_audio_transcription.completed") {
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
@@ -1711,15 +1717,27 @@ export async function startLiveRealtimeSession(params: {
                   ? msg.data
                   : "";
             if (delta) {
+              const respId = typeof msg.response_id === "string" ? msg.response_id : null;
+              if (
+                suppressCurrentAudioTurn &&
+                respId &&
+                suppressedOpenAiResponseId &&
+                respId !== suppressedOpenAiResponseId
+              ) {
+                activeOpenAiResponseId = respId;
+                beginNewAssistantAudioTurn();
+              }
               if (suppressCurrentAudioTurn) {
                 continue;
+              }
+              if (!serverAudioOpen) {
+                beginNewAssistantAudioTurn();
               }
               serverAudioOpen = true;
               waitingForModelReply = false;
               thinkingUntilMs = 0;
-              lastAudioEnqueuedAt = Date.now();
               syncLiveStatus();
-              enqueueStreamAudioPcm(delta, 24000);
+              enqueueStreamAudioPcm(delta, 24000, audioPlaySeq);
             }
           } else if (kind === "response.audio.done" || kind === "response.output_audio.done") {
             serverAudioOpen = false;
@@ -1733,6 +1751,7 @@ export async function startLiveRealtimeSession(params: {
           } else if (kind === "response.done") {
             serverAudioOpen = false;
             suppressCurrentAudioTurn = false;
+            suppressedOpenAiResponseId = null;
             waitingForModelReply = false;
             thinkingUntilMs = 0;
             const respObj = msg.response as Record<string, unknown> | undefined;

@@ -386,7 +386,11 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "voice_stream_play_pcm" => {
             let args: voice::PlayPcmArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::stream_audio_play(&args.base64_pcm, args.sample_rate.unwrap_or(24_000))?;
+            voice::stream_audio_play_with_gen(
+                &args.base64_pcm,
+                args.sample_rate.unwrap_or(24_000),
+                args.turn_gen.unwrap_or(0),
+            )?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stream_stop_audio" => {
@@ -671,17 +675,31 @@ mod tests {
         assert_ne!(mac_tools::parse_modifier_flags(Some(&["cmd".into(), "shift".into()])), 0);
         assert_eq!(mac_tools::parse_modifier_flags(None), 0);
 
-        // Hotkey formatting & rolling typing preview
+        // Hotkey formatting (MainView Keycap spaced style) & fixed typing label
         assert_eq!(
             mac_tools::format_hotkey_label(&["cmd".into(), "shift".into(), "c".into()]),
-            "⇧⌘C"
+            "⇧ ⌘ C"
         );
         assert_eq!(
             mac_tools::format_hotkey_label(&["cmd".into(), "space".into()]),
-            "⌘Space"
+            "⌘ Space"
         );
-        assert_eq!(mac_tools::format_live_typing_preview("你好世界"), "输入 你好世界");
-        assert!(mac_tools::format_live_typing_preview("这是一段非常非常长的实时输入测试预览文本").starts_with("输入 …"));
+        assert_eq!(mac_tools::format_live_typing_preview("你好世界"), "输入中");
+        assert_eq!(
+            mac_tools::format_live_typing_preview("这是一段非常非常长的实时输入测试预览文本"),
+            "输入中"
+        );
+
+        // Hybrid typing routing (transient multi-UTI paste vs real-keycode streaming)
+        assert!(!mac_tools::should_use_transient_paste("hello world", false));
+        assert!(!mac_tools::should_use_transient_paste("这是一个较短的中文句子", false));
+        assert!(!mac_tools::should_use_transient_paste(&"a".repeat(200), true));
+        assert!(mac_tools::should_use_transient_paste(&"你".repeat(125), false));
+        assert!(mac_tools::should_use_transient_paste("line 1\nline 2\nline 3", false));
+        assert!(mac_tools::should_use_transient_paste(
+            "第一行比较长的内容用于测试换行路由策略是否会启用无痕粘贴\n第二行内容继续在这里",
+            false
+        ));
     }
 
     #[test]
@@ -939,5 +957,67 @@ mod tests {
             continued_barge,
             "owner speaking while gate was already open must still trigger barge-in when AI speaks"
         );
+
+        // 8. Regression: when AI starts speaking right after owner finishes (still in hangover)
+        //    and residual AI speaker echo leaks into mic, `ai_speaking` rising edge MUST close
+        //    hangover immediately and stale owner speech in `speech_ring_16k` MUST NOT trigger
+        //    false self-barge-in!
+        let mut fe_no_self = voice_dsp::VoiceFrontEnd::new(sr);
+        let owner_turn = synth_voice(135.0, 0.7, 0.24, 0.5);
+        let r_turn = fe_no_self.process_chunk(&to_bytes(&owner_turn), sr, 0.0, &cfg, Some(&profile));
+        assert!(r_turn.gate_open);
+        // 120ms quiet pause (still inside 520ms hangover)
+        let quiet_120ms = vec![0i16; (sr as usize * 12) / 100];
+        let r_hang = fe_no_self.process_chunk(&to_bytes(&quiet_120ms), sr, 0.0, &cfg, Some(&profile));
+        assert!(r_hang.gate_open);
+        // AI starts speaking (residual speaker echo while playback_rms = 0.22): MUST close hangover
+        // immediately on chunk 0 and MUST NOT self-barge-in across the whole reply!
+        let ai_echo = synth_voice(310.0, 0.65, 0.05, 0.9);
+        let mut false_self_barge = false;
+        let mut barge_chunk_idx = 0usize;
+        let mut barge_sim = 0.0_f32;
+        for (idx, chunk) in to_bytes(&ai_echo).chunks(1280).enumerate() {
+            let r = fe_no_self.process_chunk(chunk, sr, 0.22, &cfg, Some(&profile));
+            if idx == 0 {
+                assert!(!r.gate_open, "ai_speaking rising edge must close stale hangover immediately");
+            }
+            if r.barge_in && !false_self_barge {
+                false_self_barge = true;
+                barge_chunk_idx = idx;
+                barge_sim = fe_no_self.last_similarity();
+            }
+        }
+        assert!(
+            !false_self_barge,
+            "stale owner voice in hangover MUST NOT self-barge-in when AI begins speaking (chunk={barge_chunk_idx}, sim={barge_sim:.3})"
+        );
+
+        // 9. Regression: consecutive multi-turn barge-ins with voiceprint lock ON (1st + 2nd + 3rd)
+        //    even when AI echo leaks before the 2nd interruption, ring eviction keeps barge-in responsive!
+        let mut fe_multi = voice_dsp::VoiceFrontEnd::new(sr);
+        let quiet_700ms = vec![0i16; (sr as usize * 70) / 100];
+        let ai_leak_400ms = synth_voice(310.0, 0.40, 0.12, 0.3);
+        let owner_interrupt = synth_voice(135.0, 0.70, 0.14, 1.1);
+        for round in 1..=3 {
+            // Optional AI echo leak before owner speaks on rounds 2 & 3
+            if round >= 2 {
+                for chunk in to_bytes(&ai_leak_400ms).chunks(1280) {
+                    let _ = fe_multi.process_chunk(chunk, sr, 0.22, &cfg, Some(&profile));
+                }
+            }
+            let mut barged = false;
+            for chunk in to_bytes(&owner_interrupt).chunks(1280) {
+                let r = fe_multi.process_chunk(chunk, sr, 0.22, &cfg, Some(&profile));
+                barged |= r.barge_in;
+            }
+            assert!(
+                barged,
+                "consecutive barge-in round {round} failed with voiceprint lock enabled"
+            );
+            // User finishes interrupting and stays quiet before AI starts next turn
+            for chunk in to_bytes(&quiet_700ms).chunks(1280) {
+                let _ = fe_multi.process_chunk(chunk, sr, 0.0, &cfg, Some(&profile));
+            }
+        }
     }
 }

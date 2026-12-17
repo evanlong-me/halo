@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::path::PathBuf;
+#[cfg(not(test))]
+use std::sync::{Arc, Condvar};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,7 +35,7 @@ const AEC_FRAME_10MS: usize = 160; // 10 ms @ 16 kHz
 const RNNOISE_FRAME_48K: usize = DenoiseState::FRAME_SIZE; // 480 samples = 10 ms @ 48 kHz
 const EARSHOT_FRAME_16MS: usize = earshot::FRAME_SIZE; // 256 samples = 16 ms @ 16 kHz
 
-const PRE_ROLL_SAMPLES_16K: usize = 6_400; // 400 ms pre-roll @ 16 kHz (zero clipped onset)
+const PRE_ROLL_SAMPLES_16K: usize = 8_000; // 500 ms pre-roll @ 16 kHz (absorbs async CAM++ latency without clipping first syllable)
 const HANGOVER_FRAMES_10MS: usize = 52; // 520 ms natural word-pause hangover
 const SILENCE_TAIL_FRAMES_10MS: usize = 82; // 820 ms clean silence tail for server VAD commit
 const MAX_SPEECH_RING_16K: usize = 19_200; // 1.2 s sliding speech buffer for CAM++
@@ -533,6 +535,124 @@ fn build_aec_pipeline() -> Option<SendAecPipeline> {
         .map(SendAecPipeline)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VerifyKind {
+    ClosedUnlock,
+    OpenReverify,
+    OpenBargeIn,
+}
+
+struct VerifyJob {
+    epoch: u64,
+    kind: VerifyKind,
+    ai_speaking: bool,
+    eff_thresh: f32,
+    profile: VoiceprintProfile,
+    recent_slice: Vec<f32>,
+    ctx_slice: Option<Vec<f32>>,
+}
+
+#[derive(Clone, Copy)]
+struct VerifyResult {
+    epoch: u64,
+    kind: VerifyKind,
+    ai_speaking: bool,
+    eff_thresh: f32,
+    sim: f32,
+    matched: bool,
+}
+
+fn score_voiceprint_slice(profile: &VoiceprintProfile, audio: &[f32]) -> Option<f32> {
+    if profile.is_neural() {
+        let emb = speaker_id::extract_neural_embedding_f32(audio)?;
+        Some(profile.score_embedding(&emb))
+    } else {
+        let emb = fallback_embedding_16k(audio)?;
+        Some(profile.score_embedding(&emb))
+    }
+}
+
+fn execute_verify_job(job: &VerifyJob) -> VerifyResult {
+    let Some(sim_recent) = score_voiceprint_slice(&job.profile, &job.recent_slice) else {
+        return VerifyResult {
+            epoch: job.epoch,
+            kind: job.kind,
+            ai_speaking: job.ai_speaking,
+            eff_thresh: job.eff_thresh,
+            sim: 0.0,
+            matched: false,
+        };
+    };
+
+    // During AI playback (`ai_speaking`), NEVER use the longer 1.0s historical context window:
+    // stale owner speech from before AI started talking could otherwise score a false self-barge-in.
+    let mut best_sim = sim_recent;
+    if !job.ai_speaking
+        && let Some(ref ctx_slice) = job.ctx_slice
+        && let Some(sim_ctx) = score_voiceprint_slice(&job.profile, ctx_slice)
+    {
+        best_sim = best_sim.max(sim_ctx);
+    }
+
+    VerifyResult {
+        epoch: job.epoch,
+        kind: job.kind,
+        ai_speaking: job.ai_speaking,
+        eff_thresh: job.eff_thresh,
+        sim: best_sim,
+        matched: best_sim >= job.eff_thresh,
+    }
+}
+
+#[cfg(not(test))]
+struct VerifyMailbox {
+    pending_job: Option<VerifyJob>,
+    latest_result: Option<VerifyResult>,
+}
+
+#[cfg(not(test))]
+static VERIFY_WORKER: OnceLock<Arc<(Mutex<VerifyMailbox>, Condvar)>> = OnceLock::new();
+
+#[cfg(not(test))]
+fn verify_worker_pair() -> &'static Arc<(Mutex<VerifyMailbox>, Condvar)> {
+    VERIFY_WORKER.get_or_init(|| {
+        let pair = Arc::new((
+            Mutex::new(VerifyMailbox {
+                pending_job: None,
+                latest_result: None,
+            }),
+            Condvar::new(),
+        ));
+        let worker_pair = Arc::clone(&pair);
+        let _ = std::thread::Builder::new()
+            .name("halo-voiceprint-verify".to_string())
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let mut guard = match worker_pair.0.lock() {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                        while guard.pending_job.is_none() {
+                            guard = match worker_pair.1.wait(guard) {
+                                Ok(g) => g,
+                                Err(e) => e.into_inner(),
+                            };
+                        }
+                        guard.pending_job.take()
+                    };
+                    if let Some(j) = job {
+                        let res = execute_verify_job(&j);
+                        if let Ok(mut guard) = worker_pair.0.lock() {
+                            guard.latest_result = Some(res);
+                        }
+                    }
+                }
+            });
+        pair
+    })
+}
+
 pub struct VoiceFrontEnd {
     sample_rate: u32,
     aec: Option<SendAecPipeline>,
@@ -551,6 +671,7 @@ pub struct VoiceFrontEnd {
     onset_miss_10ms: usize,
     owner_confidence: f32,
     non_owner_streak: usize,
+    closed_reject_streak: usize,
     gate_open: bool,
     fade_in_pos: usize,
     fade_out_left: usize,
@@ -562,6 +683,9 @@ pub struct VoiceFrontEnd {
     aec_render_recent_10ms: usize,
     was_ai_speaking: bool,
     open_ai_speech_10ms: usize,
+    verify_epoch: u64,
+    #[cfg(test)]
+    pending_test_result: Option<VerifyResult>,
 }
 
 impl VoiceFrontEnd {
@@ -584,6 +708,7 @@ impl VoiceFrontEnd {
             onset_miss_10ms: 0,
             owner_confidence: 0.0,
             non_owner_streak: 0,
+            closed_reject_streak: 0,
             gate_open: false,
             fade_in_pos: FADE_IN_SAMPLES_16K,
             fade_out_left: 0,
@@ -595,12 +720,32 @@ impl VoiceFrontEnd {
             aec_render_recent_10ms: 0,
             was_ai_speaking: false,
             open_ai_speech_10ms: 0,
+            verify_epoch: 1,
+            #[cfg(test)]
+            pending_test_result: None,
         }
     }
 
     pub fn reset(&mut self, sample_rate: u32) {
         clear_render_reference_queue();
+        let next_epoch = self.verify_epoch.wrapping_add(1).max(1);
         *self = Self::new(sample_rate);
+        self.verify_epoch = next_epoch;
+    }
+
+    fn invalidate_pending_verify(&mut self) {
+        self.verify_epoch = self.verify_epoch.wrapping_add(1).max(1);
+        #[cfg(test)]
+        {
+            self.pending_test_result = None;
+        }
+        #[cfg(not(test))]
+        {
+            if let Ok(mut guard) = verify_worker_pair().0.try_lock() {
+                guard.pending_job = None;
+                guard.latest_result = None;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -617,23 +762,17 @@ impl VoiceFrontEnd {
         }
     }
 
-    fn verify_owner_window(
-        &mut self,
+    fn build_verify_job(
+        &self,
+        kind: VerifyKind,
         profile: &VoiceprintProfile,
-        strict: bool,
+        eff_thresh: f32,
         ai_speaking: bool,
-    ) -> (bool, f32) {
+    ) -> Option<VerifyJob> {
         let len = self.speech_ring_16k.len();
         if len < FAST_VERIFY_SAMPLES_16K {
-            return (false, 0.0);
+            return None;
         }
-
-        let thresh = profile.effective_threshold(strict, ai_speaking);
-
-        // Dual-window noisy-room verification:
-        //  - Fast recent window (0.42s): lets owner break through immediately even right after
-        //    a bystander was speaking in the background!
-        //  - Context window (1.0s): stabilizes verification during continuous speech.
         let recent_len = len.min(RECENT_WINDOW_16K);
         let recent_slice: Vec<f32> = self
             .speech_ring_16k
@@ -642,36 +781,173 @@ impl VoiceFrontEnd {
             .copied()
             .collect();
 
-        let score_slice = |audio: &[f32]| -> Option<f32> {
-            if profile.is_neural() {
-                let emb = speaker_id::extract_neural_embedding_f32(audio)?;
-                Some(profile.score_embedding(&emb))
-            } else {
-                let emb = fallback_embedding_16k(audio)?;
-                Some(profile.score_embedding(&emb))
-            }
-        };
-
-        let Some(sim_recent) = score_slice(&recent_slice) else {
-            return (false, 0.0);
-        };
-
-        let mut best_sim = sim_recent;
-        if len >= RECENT_WINDOW_16K + 2_400 {
+        // Only attach 1.0s context window when AI is NOT speaking; during double-talk we strictly
+        // evaluate the recent post-AI-start window so stale owner voice can never self-barge-in.
+        let ctx_slice = if !ai_speaking && len >= RECENT_WINDOW_16K + 2_400 {
             let ctx_len = len.min(CONTEXT_WINDOW_16K);
-            let ctx_slice: Vec<f32> = self
-                .speech_ring_16k
-                .iter()
-                .skip(len - ctx_len)
-                .copied()
-                .collect();
-            if let Some(sim_ctx) = score_slice(&ctx_slice) {
-                best_sim = best_sim.max(sim_ctx);
+            Some(
+                self.speech_ring_16k
+                    .iter()
+                    .skip(len - ctx_len)
+                    .copied()
+                    .collect(),
+            )
+        } else {
+            None
+        };
+
+        Some(VerifyJob {
+            epoch: self.verify_epoch,
+            kind,
+            ai_speaking,
+            eff_thresh,
+            profile: profile.clone(),
+            recent_slice,
+            ctx_slice,
+        })
+    }
+
+    fn submit_verify_job(&mut self, job: VerifyJob) {
+        #[cfg(test)]
+        {
+            self.pending_test_result = Some(execute_verify_job(&job));
+        }
+        #[cfg(not(test))]
+        {
+            let pair = verify_worker_pair();
+            if let Ok(mut guard) = pair.0.try_lock() {
+                guard.pending_job = Some(job);
+                pair.1.notify_one();
             }
         }
+    }
 
-        self.last_similarity = best_sim;
-        (best_sim >= thresh, best_sim)
+    fn take_verify_result(&mut self) -> Option<VerifyResult> {
+        #[cfg(test)]
+        {
+            self.pending_test_result.take()
+        }
+        #[cfg(not(test))]
+        {
+            let pair = verify_worker_pair();
+            if let Ok(mut guard) = pair.0.try_lock() {
+                guard.latest_result.take()
+            } else {
+                None
+            }
+        }
+    }
+
+    fn apply_verify_result(
+        &mut self,
+        res: VerifyResult,
+        current_ai_speaking: bool,
+        current_rms: f32,
+        peak_rms: &mut f32,
+        barge_in_triggered: &mut bool,
+        out_16k: &mut Vec<f32>,
+    ) {
+        if res.epoch != self.verify_epoch {
+            return;
+        }
+        self.last_similarity = res.sim;
+
+        match res.kind {
+            VerifyKind::ClosedUnlock => {
+                if self.gate_open {
+                    return;
+                }
+                let confirmed = if res.sim >= res.eff_thresh {
+                    self.owner_confidence = 1.0;
+                    true
+                } else if res.sim >= res.eff_thresh - 0.04 {
+                    self.owner_confidence = (self.owner_confidence + 0.55).min(1.0);
+                    self.owner_confidence >= 0.90
+                } else {
+                    self.owner_confidence *= 0.40;
+                    self.rejected_events = self.rejected_events.saturating_add(1);
+                    self.closed_reject_streak += 1;
+                    // Evict stale older half of speech_ring_16k after consecutive rejections so
+                    // leaked AI echo or a bystander can NEVER permanently poison future barge-ins!
+                    if self.closed_reject_streak >= 2 {
+                        let keep = 3_200usize.min(self.speech_ring_16k.len());
+                        let drop_n = self.speech_ring_16k.len().saturating_sub(keep);
+                        for _ in 0..drop_n {
+                            self.speech_ring_16k.pop_front();
+                        }
+                        self.closed_reject_streak = 0;
+                    }
+                    false
+                };
+
+                if confirmed {
+                    self.gate_open = true;
+                    self.closed_reject_streak = 0;
+                    self.fade_in_pos = 0;
+                    self.fade_out_left = 0;
+                    self.hangover_left_10ms = HANGOVER_FRAMES_10MS;
+                    self.silence_tail_left_10ms = 0;
+                    self.non_owner_streak = 0;
+                    self.samples_since_verify = 0;
+                    self.open_ai_speech_10ms = 0;
+                    *peak_rms = peak_rms.max(current_rms);
+
+                    if (res.ai_speaking || current_ai_speaking) && self.barge_in_cooldown_10ms == 0 {
+                        *barge_in_triggered = true;
+                        self.barge_in_cooldown_10ms = 45; // 450 ms debounce
+                    }
+
+                    let mut pre: Vec<f32> = self.pre_roll_16k.drain(..).collect();
+                    self.apply_fade_in(&mut pre);
+                    out_16k.extend_from_slice(&pre);
+                }
+            }
+            VerifyKind::OpenReverify => {
+                if !self.gate_open {
+                    return;
+                }
+                if res.sim >= res.eff_thresh - 0.05 {
+                    self.owner_confidence = (self.owner_confidence * 0.5 + 0.5).min(1.0);
+                    self.non_owner_streak = 0;
+                } else {
+                    self.non_owner_streak += 1;
+                    self.owner_confidence *= 0.45;
+                    if self.non_owner_streak >= 2 {
+                        self.rejected_events = self.rejected_events.saturating_add(1);
+                        self.gate_open = false;
+                        self.fade_out_left = FADE_OUT_SAMPLES_16K;
+                        self.hangover_left_10ms = 0;
+                        self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
+                        self.non_owner_streak = 0;
+                        self.onset_speech_10ms = 0;
+                        self.open_ai_speech_10ms = 0;
+                        self.speech_ring_16k.clear();
+                        self.invalidate_pending_verify();
+                    }
+                }
+            }
+            VerifyKind::OpenBargeIn => {
+                if !self.gate_open {
+                    return;
+                }
+                if res.matched {
+                    self.non_owner_streak = 0;
+                    if (res.ai_speaking || current_ai_speaking) && self.barge_in_cooldown_10ms == 0 {
+                        *barge_in_triggered = true;
+                        self.barge_in_cooldown_10ms = 45;
+                    }
+                } else {
+                    self.gate_open = false;
+                    self.hangover_left_10ms = 0;
+                    self.fade_out_left = FADE_OUT_SAMPLES_16K;
+                    self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
+                    self.onset_speech_10ms = 0;
+                    self.open_ai_speech_10ms = 0;
+                    self.speech_ring_16k.clear();
+                    self.invalidate_pending_verify();
+                }
+            }
+        }
     }
 
     pub fn process_chunk(
@@ -851,14 +1127,17 @@ impl VoiceFrontEnd {
             }
 
             // Calibrated residual-echo floor (post WebRTC AEC3 + RNNoise):
-            // Keep ceilings realistic for MacBook desk-distance speech (0.015–0.050 RMS) and
-            // headphones (zero acoustic coupling) so the user can ALWAYS interrupt Halo naturally!
+            // Keep ceilings realistic for MacBook desk-distance speech (0.020–0.060 RMS) and
+            // headphones (zero acoustic coupling) while rejecting uncancelled speaker echo cleanly
+            // whether voiceprint lock is ON or OFF!
             let min_rms: f32 = if strict { 0.005 } else { 0.003 };
             let residual_echo_floor = if ai_speaking {
-                if lock_active {
-                    (playback_rms * 0.035 + 0.004).min(0.014)
-                } else if aec_render_active {
+                if aec_render_active {
                     (playback_rms * 0.055 + 0.005).min(0.020)
+                } else if lock_active {
+                    // With neural CAM++ verifying speaker identity, keep floor below normal
+                    // desk-distance voice (~0.024–0.060 RMS) while still filtering quiet echo.
+                    (playback_rms * 0.065 + 0.005).min(0.022)
                 } else {
                     (playback_rms * 0.14 + 0.007).min(0.036)
                 }
@@ -871,9 +1150,9 @@ impl VoiceFrontEnd {
 
             // Hysteresis speech detection: smooth open/sustain without mechanical chopping
             let vad_thresh = if self.gate_open {
-                if ai_speaking { 0.32 } else { 0.22 }
+                if ai_speaking { 0.36 } else { 0.22 }
             } else if ai_speaking {
-                if lock_active { 0.36 } else { 0.42 }
+                0.42
             } else if strict {
                 0.40
             } else {
@@ -882,17 +1161,40 @@ impl VoiceFrontEnd {
 
             let is_speech = rms >= energy_floor && fused_vad >= vad_thresh;
 
-            // If AI just began speaking while the previous user turn was merely lingering in
-            // hangover (not actively speaking), close the stale hangover immediately so a new
-            // user interruption gets clean onset & instant barge-in!
-            if ai_speaking && !self.was_ai_speaking && self.gate_open && !is_speech {
-                self.gate_open = false;
-                self.hangover_left_10ms = 0;
+            // On the rising edge of AI playback (`ai_speaking` false -> true):
+            // 1. ALWAYS flush `speech_ring_16k` & invalidate any in-flight pre-AI verify job so
+            //    stale owner speech from before AI started talking can NEVER trigger self-barge-in.
+            // 2. If the gate was merely lingering in post-speech hangover (not actively speaking
+            //    within the last 40ms), close it immediately so AI playback starts cleanly and any
+            //    real subsequent user interruption gets a fresh onset + crisp barge-in!
+            if ai_speaking && !self.was_ai_speaking {
+                self.speech_ring_16k.clear();
+                self.samples_since_verify = 0;
                 self.onset_speech_10ms = 0;
                 self.onset_miss_10ms = 0;
                 self.open_ai_speech_10ms = 0;
-                self.speech_ring_16k.clear();
-                self.samples_since_verify = 0;
+                self.closed_reject_streak = 0;
+                self.owner_confidence = 0.0;
+                self.invalidate_pending_verify();
+                if self.gate_open && (!is_speech || self.hangover_left_10ms < HANGOVER_FRAMES_10MS.saturating_sub(4)) {
+                    self.gate_open = false;
+                    self.hangover_left_10ms = 0;
+                    self.fade_out_left = FADE_OUT_SAMPLES_16K;
+                }
+            }
+
+            // Poll any completed background CAM++ verification result (zero blocking on audio thread)
+            if lock_active
+                && let Some(res) = self.take_verify_result()
+            {
+                self.apply_verify_result(
+                    res,
+                    ai_speaking,
+                    rms,
+                    &mut peak_rms,
+                    &mut barge_in_triggered,
+                    &mut out_16k,
+                );
             }
 
             // Update adaptive noise floor only during quiet non-speech frames
@@ -917,58 +1219,74 @@ impl VoiceFrontEnd {
                     self.speech_ring_16k.extend(vp_10ms);
                     self.samples_since_verify += AEC_FRAME_10MS;
 
-                    // Continuous owner re-verification while open: if owner stops and a bystander
-                    // talks over them, gracefully close the gate instead of letting bystanders hijack!
+                    // Continuous owner re-verification while open (non-blocking background worker):
+                    // if owner stops and a bystander talks over them, gracefully close the gate!
                     if let Some(prof) = profile
                         && lock_active
                         && self.samples_since_verify >= REVERIFY_STRIDE_16K
                     {
                         self.samples_since_verify = 0;
                         let thresh = prof.effective_threshold(strict, ai_speaking);
-                        let (_ok, sim) = self.verify_owner_window(prof, strict, ai_speaking);
-                        if sim >= thresh - 0.05 {
-                            self.owner_confidence = (self.owner_confidence * 0.5 + 0.5).min(1.0);
-                            self.non_owner_streak = 0;
-                        } else {
-                            self.non_owner_streak += 1;
-                            self.owner_confidence *= 0.45;
-                            if self.non_owner_streak >= 2 {
-                                self.rejected_events = self.rejected_events.saturating_add(1);
-                                self.gate_open = false;
-                                self.fade_out_left = FADE_OUT_SAMPLES_16K;
-                                self.hangover_left_10ms = 0;
-                                self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
-                                self.non_owner_streak = 0;
-                                self.onset_speech_10ms = 0;
-                                self.open_ai_speech_10ms = 0;
+                        if let Some(job) = self.build_verify_job(
+                            VerifyKind::OpenReverify,
+                            prof,
+                            thresh,
+                            ai_speaking,
+                        ) {
+                            self.submit_verify_job(job);
+                            #[cfg(test)]
+                            if let Some(res) = self.take_verify_result() {
+                                self.apply_verify_result(
+                                    res,
+                                    ai_speaking,
+                                    rms,
+                                    &mut peak_rms,
+                                    &mut barge_in_triggered,
+                                    &mut out_16k,
+                                );
                             }
                         }
                     }
 
-                    // Handle barge-in even when the gate was ALREADY open as AI started speaking!
+                    // Handle barge-in when the user was continuously speaking across AI start!
+                    // With voiceprint lock ON, require fresh post-AI speech (`FAST_VERIFY_SAMPLES_16K`)
+                    // verified on the background worker so initial AI echo can NEVER self-barge-in.
                     if self.gate_open && ai_speaking {
                         self.open_ai_speech_10ms += 1;
-                        if self.open_ai_speech_10ms >= 10 && self.barge_in_cooldown_10ms == 0 {
-                            let confirmed = if let Some(prof) = profile
+                        if self.barge_in_cooldown_10ms == 0 {
+                            if let Some(prof) = profile
                                 && lock_active
                             {
-                                let (matched, _) = self.verify_owner_window(prof, strict, ai_speaking);
-                                if !matched {
-                                    self.gate_open = false;
-                                    self.hangover_left_10ms = 0;
-                                    self.fade_out_left = FADE_OUT_SAMPLES_16K;
-                                    self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
-                                    self.onset_speech_10ms = 0;
+                                if self.open_ai_speech_10ms >= 28
+                                    && self.speech_ring_16k.len() >= FAST_VERIFY_SAMPLES_16K
+                                {
+                                    let thresh = prof.effective_threshold(strict, ai_speaking);
+                                    if let Some(job) = self.build_verify_job(
+                                        VerifyKind::OpenBargeIn,
+                                        prof,
+                                        thresh,
+                                        ai_speaking,
+                                    ) {
+                                        self.submit_verify_job(job);
+                                        #[cfg(test)]
+                                        if let Some(res) = self.take_verify_result() {
+                                            self.apply_verify_result(
+                                                res,
+                                                ai_speaking,
+                                                rms,
+                                                &mut peak_rms,
+                                                &mut barge_in_triggered,
+                                                &mut out_16k,
+                                            );
+                                        }
+                                    }
+                                    self.open_ai_speech_10ms = 0;
                                 }
-                                matched
-                            } else {
-                                true
-                            };
-                            if confirmed {
+                            } else if self.open_ai_speech_10ms >= 10 {
                                 barge_in_triggered = true;
                                 self.barge_in_cooldown_10ms = 45;
+                                self.open_ai_speech_10ms = 0;
                             }
-                            self.open_ai_speech_10ms = 0;
                         }
                     } else {
                         self.open_ai_speech_10ms = 0;
@@ -996,16 +1314,19 @@ impl VoiceFrontEnd {
                     self.onset_miss_10ms = 0;
                     self.open_ai_speech_10ms = 0;
                     self.non_owner_streak = 0;
-                    self.owner_confidence *= 0.3;
+                    self.closed_reject_streak = 0;
+                    self.owner_confidence = 0.0;
                     self.fade_out_left = FADE_OUT_SAMPLES_16K;
                     self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
+                    self.speech_ring_16k.clear();
+                    self.invalidate_pending_verify();
                     let mut shaped = clean_10ms;
                     self.apply_fade_out(&mut shaped);
                     out_16k.extend_from_slice(&shaped);
                 }
             } else {
                 self.open_ai_speech_10ms = 0;
-                // Gate CLOSED: maintain 400 ms pre-roll ring so opening NEVER clips the first syllable
+                // Gate CLOSED: maintain 500 ms pre-roll ring so opening NEVER clips the first syllable
                 if self.pre_roll_16k.len() + AEC_FRAME_10MS > PRE_ROLL_SAMPLES_16K {
                     let drop_n = (self.pre_roll_16k.len() + AEC_FRAME_10MS) - PRE_ROLL_SAMPLES_16K;
                     for _ in 0..drop_n {
@@ -1045,7 +1366,7 @@ impl VoiceFrontEnd {
                     };
 
                     if ready_to_verify {
-                        let speaker_confirmed = if let Some(prof) = profile
+                        if let Some(prof) = profile
                             && lock_active
                         {
                             let should_check = self.samples_since_verify >= CLOSED_VERIFY_STRIDE_16K
@@ -1054,14 +1375,16 @@ impl VoiceFrontEnd {
                                 self.samples_since_verify = 0;
                                 let thresh = prof.effective_threshold(strict, ai_speaking);
                                 // Slightly relax threshold on very short (<0.55s) first utterances
-                                let short_relax = if self.speech_ring_16k.len() < 8_800 {
+                                // when quiet; during AI playback avoid stacking extra relaxations
+                                // that could let AI speaker echo trigger false self-barge-in.
+                                let short_relax = if !ai_speaking && self.speech_ring_16k.len() < 8_800 {
                                     0.02
                                 } else {
                                     0.0
                                 };
                                 let min_floor = if prof.is_neural() {
                                     if ai_speaking {
-                                        if strict { 0.46 } else { 0.41 }
+                                        if strict { 0.48 } else { 0.43 }
                                     } else {
                                         0.46
                                     }
@@ -1069,27 +1392,29 @@ impl VoiceFrontEnd {
                                     0.70
                                 };
                                 let eff_thresh = (thresh - short_relax).max(min_floor);
-                                let (_matched, sim) = self.verify_owner_window(prof, strict, ai_speaking);
-                                if sim >= eff_thresh {
-                                    self.owner_confidence = 1.0;
-                                    true
-                                } else if sim >= eff_thresh - 0.04 {
-                                    self.owner_confidence = (self.owner_confidence + 0.55).min(1.0);
-                                    self.owner_confidence >= 0.90
-                                } else {
-                                    self.owner_confidence *= 0.40;
-                                    self.rejected_events = self.rejected_events.saturating_add(1);
-                                    false
+                                if let Some(job) = self.build_verify_job(
+                                    VerifyKind::ClosedUnlock,
+                                    prof,
+                                    eff_thresh,
+                                    ai_speaking,
+                                ) {
+                                    self.submit_verify_job(job);
+                                    #[cfg(test)]
+                                    if let Some(res) = self.take_verify_result() {
+                                        self.apply_verify_result(
+                                            res,
+                                            ai_speaking,
+                                            rms,
+                                            &mut peak_rms,
+                                            &mut barge_in_triggered,
+                                            &mut out_16k,
+                                        );
+                                    }
                                 }
-                            } else {
-                                false
                             }
                         } else {
-                            true
-                        };
-
-                        if speaker_confirmed {
                             self.gate_open = true;
+                            self.closed_reject_streak = 0;
                             self.fade_in_pos = 0;
                             self.fade_out_left = 0;
                             self.hangover_left_10ms = HANGOVER_FRAMES_10MS;
@@ -1115,8 +1440,10 @@ impl VoiceFrontEnd {
                     if self.onset_miss_10ms >= 26 {
                         self.onset_speech_10ms = 0;
                         self.owner_confidence *= 0.5;
+                        self.closed_reject_streak = 0;
                         self.speech_ring_16k.clear();
                         self.samples_since_verify = 0;
+                        self.invalidate_pending_verify();
                     }
                     if self.fade_out_left > 0 {
                         let mut shaped = clean_10ms;
@@ -1459,6 +1786,12 @@ pub fn reset_stream_state(sample_rate: u32) {
     if let Ok(mut g) = global_dsp().lock() {
         g.front_end = Some(VoiceFrontEnd::new(sample_rate));
     }
+}
+
+/// Called immediately when AI playback stops or is interrupted via barge-in so stale
+/// AEC3 render reference frames never leak into the next quiet/double-talk turn.
+pub fn notify_playback_stopped() {
+    clear_render_reference_queue();
 }
 
 pub fn release_stream_state() {

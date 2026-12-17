@@ -444,8 +444,8 @@ export const Native = {
   voiceStreamSetMuted: (muted: boolean) =>
     callBridge<{ ok: boolean }>("voice_stream_set_muted", { muted }),
   voiceStreamStop: () => callBridge<{ ok: boolean }>("voice_stream_stop"),
-  voiceStreamPlayPcm: (base64Pcm: string, sampleRate = 24000) =>
-    callBridge<{ ok: boolean }>("voice_stream_play_pcm", { base64Pcm, sampleRate }),
+  voiceStreamPlayPcm: (base64Pcm: string, sampleRate = 24000, turnGen = 0) =>
+    callBridge<{ ok: boolean }>("voice_stream_play_pcm", { base64Pcm, sampleRate, turnGen }),
   voiceStreamStopAudio: () => callBridge<{ ok: boolean }>("voice_stream_stop_audio"),
   voiceFrontEndConfig: (args: {
     noiseSuppression: boolean;

@@ -11,11 +11,20 @@ import {
 } from "./src/agent/context";
 import {
   assessToolRisk,
+  buildWorkingMemoryEchoSection,
+  decideTaskRouting,
   extractSpokenSummary,
   getReplayableCachedSteps,
   isForbiddenGuiShellCommand,
+  openAgent,
+  parseSoftResetIntent,
+  resetFlowStateForTests,
   resolveReplaySpokenOutcome,
   resolveTargetCoords,
+  shouldReturnHomeOnWake,
+  startTask,
+  upsertWorkingMemoryEcho,
+  type WorkingMemoryEcho,
 } from "./src/agent/runner";
 import {
   agents,
@@ -1263,6 +1272,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "none",
     pulse: false,
     detailTone: "default",
+    showShortcuts: true,
   });
 
   expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true })).toEqual({
@@ -1271,6 +1281,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "amber",
     pulse: true,
     detailTone: "default",
+    showShortcuts: false,
   });
 
   expect(
@@ -1285,6 +1296,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "emerald",
     pulse: true,
     detailTone: "default",
+    showShortcuts: false,
   });
 
   expect(
@@ -1299,6 +1311,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "amber",
     pulse: true,
     detailTone: "default",
+    showShortcuts: false,
   });
 
   expect(
@@ -1314,6 +1327,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "amber",
     pulse: false,
     detailTone: "amber",
+    showShortcuts: false,
   });
 
   expect(
@@ -1328,6 +1342,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "emerald",
     pulse: true,
     detailTone: "default",
+    showShortcuts: false,
   });
 
   expect(
@@ -1342,6 +1357,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "emerald",
     pulse: true,
     detailTone: "default",
+    showShortcuts: false,
   });
 
   expect(
@@ -1356,6 +1372,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "primary",
     pulse: true,
     detailTone: "default",
+    showShortcuts: false,
   });
 
   expect(
@@ -1369,6 +1386,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     dotTone: "none",
     pulse: false,
     detailTone: "default",
+    showShortcuts: false,
   });
 });
 
@@ -1887,4 +1905,304 @@ test("exposes system overlay targeting parameters on get_ui_tree tool schema", (
   const props = (uiTreeTool?.parameters as { properties?: Record<string, unknown> })?.properties ?? {};
   expect(Boolean(props.include_system_overlays)).toBe(true);
   expect(Boolean(props.target_app)).toBe(true);
+});
+
+test("keeps header shortcut hints consistent and predictable across all status states", () => {
+  const base = {
+    voiceprintEnrolling: false,
+    voiceprintHeardSpeech: false,
+    realtimeLiveConnecting: false,
+    realtimeLiveActive: false,
+    realtimeLiveStatus: "",
+    realtimeLiveMuted: false,
+    voiceRecording: false,
+    pttPressed: false,
+    pttHotkeyLabel: "右侧 Option",
+    voiceTranscribing: false,
+    agentStatus: "idle" as const,
+    agentStatusText: "",
+    voiceNotice: null as { ok: boolean; text: string } | null,
+    recentMemoryHint: null as string | null,
+    lastSkillLoadedHint: null as string | null,
+    hasCurrentSession: false,
+  };
+
+  // Clean idle (Home & Task Detail) -> ALWAYS shows right-side shortcuts
+  expect(resolveMainHeaderStatus(base).showShortcuts).toBe(true);
+  expect(resolveMainHeaderStatus({ ...base, hasCurrentSession: true }).showShortcuts).toBe(true);
+
+  // Any active voice / realtime / agent / error / paused / notice state -> hides right-side shortcuts consistently
+  expect(resolveMainHeaderStatus({ ...base, voiceRecording: true, pttPressed: true }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, voiceTranscribing: true }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, realtimeLiveActive: true, realtimeLiveStatus: "说话中…" }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, voiceprintEnrolling: true }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, agentStatus: "running", agentStatusText: "点击按钮" }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, agentStatus: "paused", agentStatusText: "等待确认" }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, agentStatus: "error", voiceNotice: { ok: false, text: "网络超时" } }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, voiceNotice: { ok: true, text: "已保存声纹" } }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, recentMemoryHint: "已记住偏好" }).showShortcuts).toBe(false);
+});
+
+test("sessionless flow parses soft reset intents without false positives", () => {
+  // Standalone soft reset utterances (Chinese & English)
+  expect(parseSoftResetIntent("算了，重来")).toEqual({ isReset: true, remainingPrompt: "" });
+  expect(parseSoftResetIntent("忘了刚才的。")).toEqual({ isReset: true, remainingPrompt: "" });
+  expect(parseSoftResetIntent("换个话题")).toEqual({ isReset: true, remainingPrompt: "" });
+  expect(parseSoftResetIntent("新对话")).toEqual({ isReset: true, remainingPrompt: "" });
+  expect(parseSoftResetIntent("重新开始！")).toEqual({ isReset: true, remainingPrompt: "" });
+  expect(parseSoftResetIntent("start over.")).toEqual({ isReset: true, remainingPrompt: "" });
+  expect(parseSoftResetIntent("forget that")).toEqual({ isReset: true, remainingPrompt: "" });
+
+  // Prefix reset + immediate new instruction
+  expect(parseSoftResetIntent("忘了刚才的，帮我查一下明天北京天气")).toEqual({
+    isReset: true,
+    remainingPrompt: "帮我查一下明天北京天气",
+  });
+  expect(parseSoftResetIntent("换个话题，打开微信")).toEqual({
+    isReset: true,
+    remainingPrompt: "打开微信",
+  });
+  expect(parseSoftResetIntent("新对话帮我整理桌面截图")).toEqual({
+    isReset: true,
+    remainingPrompt: "帮我整理桌面截图",
+  });
+  expect(parseSoftResetIntent("start over, open Safari")).toEqual({
+    isReset: true,
+    remainingPrompt: "open Safari",
+  });
+
+  // Must NOT false-trigger on normal prose mentioning similar words
+  expect(parseSoftResetIntent("帮我写一段关于重新开始的文案")).toEqual({
+    isReset: false,
+    remainingPrompt: "帮我写一段关于重新开始的文案",
+  });
+  expect(parseSoftResetIntent("搜索新对话交互怎么设计")).toEqual({
+    isReset: false,
+    remainingPrompt: "搜索新对话交互怎么设计",
+  });
+  expect(parseSoftResetIntent("算了，帮我发给李四吧")).toEqual({
+    isReset: false,
+    remainingPrompt: "算了，帮我发给李四吧",
+  });
+});
+
+test("sessionless task routing slices unrelated tasks while keeping natural follow-ups seamless", () => {
+  const t0 = 1_700_000_000_000;
+
+  // 1. No active live context -> always new task
+  expect(
+    decideTaskRouting({
+      prompt: "打开微信",
+      hasActiveLiveContext: false,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Safari",
+      currentFrontmostApp: "Safari",
+      nowMs: t0 + 5_000,
+    }).action,
+  ).toBe("new_task");
+
+  // 2. Paused task -> continues seamlessly
+  expect(
+    decideTaskRouting({
+      prompt: "点左边那个蓝色按钮",
+      hasActiveLiveContext: true,
+      liveContextStatus: "paused",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Safari",
+      currentFrontmostApp: "Cursor",
+      nowMs: t0 + 300_000,
+    }),
+  ).toEqual({ action: "continue", reason: "paused_or_running" });
+
+  // 3. Rapid follow-up in same app (10s) -> continues
+  expect(
+    decideTaskRouting({
+      prompt: "找张三发个明天见",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "WeChat",
+      currentFrontmostApp: "WeChat",
+      nowMs: t0 + 10_000,
+    }),
+  ).toEqual({ action: "continue", reason: "same_app_recent" });
+
+  // 4. App switched without follow-up cue (30s) -> cleanly slices into new task
+  expect(
+    decideTaskRouting({
+      prompt: "帮我看下这段代码为什么报错",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Safari",
+      currentFrontmostApp: "Cursor",
+      nowMs: t0 + 30_000,
+    }),
+  ).toEqual({ action: "new_task", reason: "app_switched" });
+
+  // 5. Cross-app explicit follow-up cue within 3 min ("把刚才总结的发给张三") -> continues
+  expect(
+    decideTaskRouting({
+      prompt: "把刚才那个总结发给张三",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Safari",
+      currentFrontmostApp: "WeChat",
+      nowMs: t0 + 120_000,
+    }),
+  ).toEqual({ action: "continue", reason: "explicit_followup_signal" });
+
+  // 6. Idle timeout (>90s) without explicit follow-up cue -> cleanly slices into new task
+  expect(
+    decideTaskRouting({
+      prompt: "今天有什么科技新闻",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Safari",
+      currentFrontmostApp: "Safari",
+      nowMs: t0 + 110_000,
+    }),
+  ).toEqual({ action: "new_task", reason: "idle_timeout" });
+
+  // 7. Standalone new task opener in same app after 15s cooldown -> slices into new task
+  expect(
+    decideTaskRouting({
+      prompt: "帮我整理桌面上的截屏文件",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Finder",
+      currentFrontmostApp: "Finder",
+      nowMs: t0 + 25_000,
+    }),
+  ).toEqual({ action: "new_task", reason: "standalone_opener" });
+
+  // 8. Explicit forceNewTask -> always new task
+  expect(
+    decideTaskRouting({
+      prompt: "继续",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: t0,
+      lastCompletedApp: "Safari",
+      currentFrontmostApp: "Safari",
+      nowMs: t0 + 2_000,
+      forceNewTask: true,
+    }),
+  ).toEqual({ action: "new_task", reason: "force_new" });
+});
+
+test("working-memory echo decays cleanly, caps at 2 items, and wakes hidden HUD to Home after idle", () => {
+  const t0 = 1_700_000_000_000;
+  let echoes: WorkingMemoryEcho[] = [];
+  echoes = upsertWorkingMemoryEcho(
+    echoes,
+    {
+      sessionId: "s1",
+      prompt: "查一下 Cloudflare Workers 免费额度",
+      outcome: "每天 10 万次请求",
+      app: "Safari",
+      completedAt: t0,
+    },
+    t0,
+  );
+  echoes = upsertWorkingMemoryEcho(
+    echoes,
+    {
+      sessionId: "s2",
+      prompt: "打开 Figma 调整按钮圆角",
+      outcome: "已调整为 8px",
+      app: "Figma",
+      completedAt: t0 + 60_000,
+    },
+    t0 + 60_000,
+  );
+  echoes = upsertWorkingMemoryEcho(
+    echoes,
+    {
+      sessionId: "s3",
+      prompt: "整理桌面截图",
+      outcome: "已移动 12 张截图",
+      app: "Finder",
+      completedAt: t0 + 120_000,
+    },
+    t0 + 120_000,
+  );
+
+  // Bounded to latest 2 entries
+  expect(echoes.map((e) => e.sessionId)).toEqual(["s3", "s2"]);
+
+  // Section includes valid recent echoes and skips excluded current sessionId
+  const section = buildWorkingMemoryEchoSection(echoes, t0 + 180_000, "s3");
+  expect(section).toContain("Recent Short-Term Working Context");
+  expect(section).toContain("Figma");
+  expect(section).not.toContain("整理桌面截图");
+
+  // Expired after 10 minutes TTL
+  expect(buildWorkingMemoryEchoSection(echoes, t0 + 15 * 60_000)).toBe("");
+
+  // HUD wake-to-Home rules
+  expect(
+    shouldReturnHomeOnWake({
+      activeTab: "main",
+      displayedAgentId: "s_old",
+      liveContextSessionId: "s_live",
+      agentStatus: "idle",
+      realtimeLiveActive: false,
+      realtimeLiveConnecting: false,
+      lastCompletedAt: t0,
+      nowMs: t0 + 5_000,
+    }),
+  ).toBe(true); // read-only inspected older trajectory returns to Home
+  expect(
+    shouldReturnHomeOnWake({
+      activeTab: "main",
+      displayedAgentId: "s_live",
+      liveContextSessionId: "s_live",
+      agentStatus: "idle",
+      realtimeLiveActive: false,
+      realtimeLiveConnecting: false,
+      lastCompletedAt: t0,
+      nowMs: t0 + 20_000,
+    }),
+  ).toBe(false); // just finished 20s ago -> let user inspect result
+  expect(
+    shouldReturnHomeOnWake({
+      activeTab: "main",
+      displayedAgentId: "s_live",
+      liveContextSessionId: "s_live",
+      agentStatus: "idle",
+      realtimeLiveActive: false,
+      realtimeLiveConnecting: false,
+      lastCompletedAt: t0,
+      nowMs: t0 + 120_000,
+    }),
+  ).toBe(true); // stale >90s -> return cleanly to Home
+});
+
+test("read-only trajectory inspection does not hijack subsequent startTask execution", async () => {
+  resetFlowStateForTests();
+  const prevAgents = agents();
+  try {
+    const oldSession = createAgent("昨天整理的发票任务", "control");
+    closeActiveAgent();
+    // Simulate read-only inspection of yesterday's trajectory
+    openAgent(oldSession.id);
+
+    // Next voice/task command must create a brand-new trajectory, NOT append onto `oldSession`
+    await startTask("查看今天杭州天气");
+    const refreshedOld = agents().find((a) => a.id === oldSession.id);
+    expect(refreshedOld?.prompt).toBe("昨天整理的发票任务");
+    expect(agents().some((a) => a.id !== oldSession.id && a.prompt === "查看今天杭州天气")).toBe(
+      true,
+    );
+  } finally {
+    resetFlowStateForTests();
+    closeActiveAgent();
+    agents.set(prevAgents);
+  }
 });

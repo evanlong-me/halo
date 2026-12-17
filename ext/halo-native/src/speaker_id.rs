@@ -418,13 +418,50 @@ impl CamPlusEngine {
 }
 
 static ENGINE_SLOT: OnceLock<Mutex<Option<Arc<CamPlusEngine>>>> = OnceLock::new();
+static ENGINE_LOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static ENGINE_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn engine_slot() -> &'static Mutex<Option<Arc<CamPlusEngine>>> {
     ENGINE_SLOT.get_or_init(|| Mutex::new(None))
 }
 
+fn engine_load_lock() -> &'static Mutex<()> {
+    ENGINE_LOAD_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Pre-loads and optimizes `campplus.onnx` on a background thread so real-time audio callbacks
+/// NEVER stall waiting for model parsing or ONNX graph optimization.
+pub fn prewarm_engine_async() {
+    if cfg!(test) || !is_campplus_model_present() {
+        return;
+    }
+    if let Ok(guard) = engine_slot().lock()
+        && guard.is_some()
+    {
+        return;
+    }
+    if ENGINE_PREWARM_STARTED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("halo-campplus-prewarm".to_string())
+        .spawn(|| {
+            let _ = get_loaded_engine();
+            ENGINE_PREWARM_STARTED.store(false, Ordering::Release);
+        });
+}
+
 /// Returns the cached neural CAM++ engine if `campplus.onnx` is present on disk.
 pub fn get_loaded_engine() -> Option<Arc<CamPlusEngine>> {
+    if let Ok(guard) = engine_slot().lock()
+        && let Some(ref eng) = *guard
+    {
+        return Some(Arc::clone(eng));
+    }
+    let _load_guard = engine_load_lock().lock().ok()?;
     if let Ok(guard) = engine_slot().lock()
         && let Some(ref eng) = *guard
     {

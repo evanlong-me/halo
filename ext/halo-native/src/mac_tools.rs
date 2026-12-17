@@ -866,44 +866,45 @@ pub fn format_hotkey_label(keys: &[String]) -> String {
             }
         }
     }
-    let mut out = String::new();
+    let mut tokens: Vec<&str> = Vec::with_capacity(6);
     if has_fn {
-        out.push_str("fn ");
+        tokens.push("fn");
     }
     if has_ctrl {
-        out.push('⌃');
+        tokens.push("⌃");
     }
     if has_opt {
-        out.push('⌥');
+        tokens.push("⌥");
     }
     if has_shift {
-        out.push('⇧');
+        tokens.push("⇧");
     }
     if has_cmd {
-        out.push('⌘');
+        tokens.push("⌘");
     }
-    out.push_str(&main);
-    out
+    if !main.is_empty() {
+        tokens.push(&main);
+    }
+    tokens.join(" ")
 }
 
-/// Builds a rolling single-line preview of recently typed characters for the virtual cursor badge.
-pub fn format_live_typing_preview(typed_so_far: &str) -> String {
-    let flat: String = typed_so_far
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-        .collect();
-    let trimmed = flat.trim_start();
-    let char_count = trimmed.chars().count();
-    if char_count == 0 {
-        return "输入中".to_string();
+/// Decides whether `keyboard_type` should route through lossless transient multi-UTI clipboard
+/// paste (fast, exact multiline/formatting preservation, low synthetic-keystroke footprint)
+/// vs. hybrid real-keycode ASCII + `CGEvent` Unicode streaming.
+pub fn should_use_transient_paste(clean_text: &str, is_secure_field: bool) -> bool {
+    if is_secure_field || clean_text.is_empty() {
+        return false;
     }
-    const MAX_PREVIEW: usize = 14;
-    if char_count <= MAX_PREVIEW {
-        format!("输入 {trimmed}")
-    } else {
-        let tail: String = trimmed.chars().skip(char_count - MAX_PREVIEW).collect();
-        format!("输入 …{tail}")
-    }
+    let char_count = clean_text.chars().count();
+    let newline_count = clean_text.chars().filter(|&c| c == '\n').count();
+    char_count > 120 || newline_count >= 2 || (char_count > 32 && newline_count >= 1)
+}
+
+/// Returns the fixed status label displayed beside the virtual cursor during streaming text input.
+/// Kept static ("输入中") so rapid text entry never causes width jumps or label flicker.
+#[allow(dead_code)]
+pub fn format_live_typing_preview(_typed_so_far: &str) -> String {
+    "输入中".to_string()
 }
 
 pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> {
@@ -1449,66 +1450,93 @@ pub fn keyboard_type(
         // Keep the user's real cursor shape isolated when parked away from the virtual cursor
         ffi::refresh_real_cursor_shape_away_from(anchor_x, anchor_y);
 
-        // Stream pure Unicode directly into the focused input without hijacking the user's
-        // physical keyboard/IME state or clipboard, paired with crisp organic keycap SFX.
-        let burst_size = if total <= 60 {
-            1
-        } else if total <= 160 {
-            2
-        } else {
-            3
-        };
-
-        let mut typed_so_far = String::with_capacity(clean_text.len());
-        let mut last_sfx = Instant::now() - Duration::from_millis(100);
-        let mut sfx_cycle: usize = 0;
-
-        const KEY_SOUNDS: [&str; 3] = ["key", "key2", "key3"];
-
+        // Fixed status copy during text input: stays cleanly on "输入中" (zero width jitter/flicker).
         if total > 0 {
             let _ = cursor_daemon::send_typing(Some("输入中"), None);
         }
 
-        let mut i = 0usize;
-        while i < total {
-            if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                return Ok(());
-            }
-
-            let end = (i + burst_size).min(total);
-            let mut last_ch = ' ';
-            for &ch in &chars[i..end] {
-                if ch == '\n' {
-                    ffi::keyboard_hotkey(0x24, 0);
-                } else if ch == '\t' {
-                    ffi::keyboard_hotkey(0x30, 0);
+        // Intelligent hybrid routing:
+        //  1) Long or multiline formatted text on non-secure inputs -> lossless multi-UTI transient
+        //     NSPasteboard snapshot + ⌘V + changeCount-guarded restore (instant, zero garbled CJK/newlines).
+        //  2) Short/medium text or password/secure fields -> real-keycode ASCII + CGEvent Unicode CJK
+        //     with realistic key-down hold jitter and Shift+Return newline safety.
+        let is_secure = total > 0 && ffi::is_focused_element_secure();
+        let mut pasted_ok = false;
+        if total > 0 && should_use_transient_paste(&clean_text, is_secure) {
+            if let Some(_pb_guard) = ffi::TransientPasteboardGuard::begin(&clean_text) {
+                if sleep_cancellable(16, my_gen) {
+                    let _ = crate::sfx_daemon::play("key");
+                    ffi::keyboard_hotkey(0x09, ffi::kCGEventFlagMaskCommand);
+                    // Wait for target app (including Electron/Chromium) to read pasteboard before RAII restore
+                    let _ = sleep_cancellable(140, my_gen);
+                    pasted_ok = true;
                 } else {
-                    ffi::keyboard_type_unicode_char(ch, 0);
+                    return Ok(());
                 }
-                typed_so_far.push(ch);
-                last_ch = ch;
             }
+        }
 
-            if i == 0 || (i / burst_size) % 2 == 1 || end >= total {
-                let preview = format_live_typing_preview(&typed_so_far);
-                let _ = cursor_daemon::send_typing(Some(&preview), None);
-            }
-
-            // Crisp rhythmic keystroke SFX synced with streaming generation
-            if !last_ch.is_whitespace() && last_sfx.elapsed() >= Duration::from_millis(44) {
-                let _ = crate::sfx_daemon::play(KEY_SOUNDS[sfx_cycle % KEY_SOUNDS.len()]);
-                sfx_cycle = sfx_cycle.wrapping_add(1);
-                last_sfx = Instant::now();
-            }
-
-            let delay = if total <= 60 {
-                compute_typing_delay_ms(total, last_ch, i).clamp(5, 13)
+        if total > 0 && !pasted_ok {
+            let burst_size = if total <= 60 {
+                1
+            } else if total <= 160 {
+                2
             } else {
-                7
+                3
             };
-            i = end;
-            if i < total && !sleep_cancellable(delay, my_gen) {
-                return Ok(());
+
+            let mut last_sfx = Instant::now() - Duration::from_millis(100);
+            let mut sfx_cycle: usize = 0;
+            const KEY_SOUNDS: [&str; 3] = ["key", "key2", "key3"];
+
+            let mut i = 0usize;
+            while i < total {
+                if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return Ok(());
+                }
+
+                let end = (i + burst_size).min(total);
+                let mut last_ch = ' ';
+                let mut has_surrogate = false;
+                for (offset, &ch) in chars[i..end].iter().enumerate() {
+                    let idx = i + offset;
+                    // Deterministic organic press-hold variance (4..=10ms) to avoid robotic uniform timing
+                    let hold_ms = 4 + (((idx.wrapping_mul(31) ^ (ch as usize)) % 7) as u64);
+                    if ch == '\n' {
+                        // Safe Shift+Return newline so chat apps don't prematurely send mid-paragraph
+                        ffi::keyboard_type_unicode_char_ex('\n', 0x24, true, hold_ms);
+                    } else if ch == '\t' {
+                        ffi::keyboard_type_unicode_char_ex('\t', 0x30, false, hold_ms);
+                    } else if let Some((kc, needs_shift)) = ascii_to_keycode_and_shift(ch) {
+                        // Real macOS hardware keycode + Shift flag paired with Unicode override
+                        // (authentic event.code/keyCode while 100% immune to active Chinese IME hijacking)
+                        ffi::keyboard_type_unicode_char_ex(ch, kc, needs_shift, hold_ms);
+                    } else {
+                        if ch.len_utf16() == 2 {
+                            has_surrogate = true;
+                        }
+                        ffi::keyboard_type_unicode_char_ex(ch, 0, false, hold_ms);
+                    }
+                    last_ch = ch;
+                }
+
+                // Crisp rhythmic keystroke SFX synced with streaming generation
+                if !last_ch.is_whitespace() && last_sfx.elapsed() >= Duration::from_millis(44) {
+                    let _ = crate::sfx_daemon::play(KEY_SOUNDS[sfx_cycle % KEY_SOUNDS.len()]);
+                    sfx_cycle = sfx_cycle.wrapping_add(1);
+                    last_sfx = Instant::now();
+                }
+
+                let base_delay = if total <= 60 {
+                    compute_typing_delay_ms(total, last_ch, i).clamp(6, 16)
+                } else {
+                    8
+                };
+                let delay = if has_surrogate { base_delay + 10 } else { base_delay };
+                i = end;
+                if i < total && !sleep_cancellable(delay, my_gen) {
+                    return Ok(());
+                }
             }
         }
 

@@ -226,6 +226,7 @@ pub struct VoiceSpeakArgs {
 pub struct PlayPcmArgs {
     pub base64_pcm: String,
     pub sample_rate: Option<u32>,
+    pub turn_gen: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2148,7 +2149,16 @@ pub fn stream_mic_stop() -> Result<(), String> {
 
 /// Schedules a raw PCM16 LE mono base64 chunk into the in-process CoreAudio output ring.
 pub fn stream_audio_play(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {
-    crate::audio_native::stream_audio_play_base64(base64_pcm, sample_rate)
+    crate::audio_native::stream_audio_play_base64_with_gen(base64_pcm, sample_rate, 0)
+}
+
+/// Schedules a raw PCM16 LE mono base64 chunk tagged with a monotonic turn generation ID.
+pub fn stream_audio_play_with_gen(
+    base64_pcm: &str,
+    sample_rate: u32,
+    turn_gen: u64,
+) -> Result<(), String> {
+    crate::audio_native::stream_audio_play_base64_with_gen(base64_pcm, sample_rate, turn_gen)
 }
 
 /// Immediately flushes & pauses gapless Realtime audio output (<2ms Barge-in).

@@ -104,6 +104,7 @@ export interface ResolvedHeaderStatus {
   dotTone: "none" | "emerald" | "amber" | "rose" | "primary";
   pulse: boolean;
   detailTone: "default" | "amber" | "rose";
+  showShortcuts: boolean;
 }
 
 export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeaderStatus {
@@ -116,6 +117,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "emerald",
       pulse: true,
       detailTone: "default",
+      showShortcuts: false,
     };
   }
   if (input.realtimeLiveConnecting) {
@@ -125,6 +127,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "amber",
       pulse: true,
       detailTone: "default",
+      showShortcuts: false,
     };
   }
   if (input.realtimeLiveActive) {
@@ -138,6 +141,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: muted || busyThinking ? "amber" : "emerald",
       pulse: !muted,
       detailTone: muted ? "amber" : "default",
+      showShortcuts: false,
     };
   }
   if (input.voiceRecording) {
@@ -147,6 +151,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "emerald",
       pulse: true,
       detailTone: "default",
+      showShortcuts: false,
     };
   }
   if (input.voiceTranscribing) {
@@ -156,6 +161,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "amber",
       pulse: true,
       detailTone: "default",
+      showShortcuts: false,
     };
   }
   if (input.agentStatus === "running") {
@@ -166,6 +172,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "primary",
       pulse: true,
       detailTone: "default",
+      showShortcuts: false,
     };
   }
   if (input.agentStatus === "paused") {
@@ -176,6 +183,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "amber",
       pulse: false,
       detailTone: "amber",
+      showShortcuts: false,
     };
   }
   if (input.agentStatus === "error") {
@@ -185,6 +193,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       dotTone: "rose",
       pulse: false,
       detailTone: "rose",
+      showShortcuts: false,
     };
   }
   const idleDetail =
@@ -197,6 +206,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
     dotTone: "none",
     pulse: false,
     detailTone: input.voiceNotice && !input.voiceNotice.ok ? "amber" : "default",
+    showShortcuts: idleDetail.length === 0,
   };
 }
 
@@ -222,7 +232,7 @@ export function MainView(props: MainViewProps) {
       steerTask(val);
       return;
     }
-    void startTask(val);
+    void startTask(val, { forceNewTask: true });
   };
 
   const headerStatus = () => {
@@ -403,15 +413,8 @@ export function MainView(props: MainViewProps) {
           </View>
         </If>
 
-        <If
-          when={
-            !voiceprintEnrolling() &&
-            agentStatus() !== "running" &&
-            !realtimeLiveActive() &&
-            !realtimeLiveConnecting()
-          }
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <If when={headerStatus().showShortcuts}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 0 }}>
             <If when={settings().pttEnabled}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>

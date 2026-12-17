@@ -545,6 +545,30 @@ pub fn send_hotkey(label: Option<&str>) -> Result<(), String> {
     send("hotkey", None, None, label)
 }
 
+/// Dedicated audio-level telemetry channel: updates only waveform amplitude without
+/// ever disturbing cursor shape, typing/hotkey state, or semantic status labels.
+pub fn send_audio_level(level: f64) -> Result<(), String> {
+    send_full(
+        "audio_level",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(level),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
     if p.cmd == "clear_all" || p.cmd == "clear_circle" {
         crate::mac_tools::cancel_active_input();

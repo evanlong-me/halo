@@ -29,7 +29,7 @@ static const NSTimeInterval kRippleDuration = 0.34;
 static const NSTimeInterval kClickPressDuration = 0.15;
 static const NSTimeInterval kTrailLifetime = 0.19;
 static const NSTimeInterval kScrollEffectDuration = 0.34;
-static const NSTimeInterval kHotkeyBadgeDuration = 0.56;
+static const NSTimeInterval kHotkeyPopDuration = 0.18;
 static const NSTimeInterval kDragTrailFadeDuration = 0.28;
 
 typedef NS_ENUM(NSInteger, HaloVisualMode) {
@@ -469,14 +469,14 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, copy) NSString *imeName;
 @property(nonatomic, copy) NSString *cursorShape; // "arrow" | "ibeam" | "hand" | "grab"
 
-// Crisp hotkey keycap badge
+// Event-driven hotkey keycap state (kept until next semantic event or hide)
+@property(nonatomic, assign) BOOL hotkeyActive;
 @property(nonatomic, assign) NSTimeInterval hotkeyBadgeStart;
-@property(nonatomic, assign) NSTimeInterval hotkeyBadgeUntil;
 
 - (void)triggerRippleAt:(NSTimeInterval)now style:(HaloRippleStyle)style;
 - (BOOL)hasActiveRipplesAt:(NSTimeInterval)now;
 - (BOOL)hasActiveScrollAt:(NSTimeInterval)now;
-- (BOOL)hasActiveHotkeyBadgeAt:(NSTimeInterval)now;
+- (BOOL)hasActiveHotkeyPopAt:(NSTimeInterval)now;
 @end
 
 @implementation HaloCursorView
@@ -510,8 +510,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _typingPulseTime = 0.0;
         _imeName = @"";
         _cursorShape = @"arrow";
+        _hotkeyActive = NO;
         _hotkeyBadgeStart = 0.0;
-        _hotkeyBadgeUntil = 0.0;
     }
     return self;
 }
@@ -561,8 +561,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     return YES;
 }
 
-- (BOOL)hasActiveHotkeyBadgeAt:(NSTimeInterval)now {
-    return self.hotkeyBadgeUntil > now;
+- (BOOL)hasActiveHotkeyPopAt:(NSTimeInterval)now {
+    return self.hotkeyActive && self.hotkeyBadgeStart > 0.0 && (now - self.hotkeyBadgeStart) < kHotkeyPopDuration;
 }
 
 - (CGPathRef)createPointerPathWithOrigin:(CGPoint)origin scale:(CGFloat)s angleDeg:(CGFloat)deg {
@@ -852,19 +852,24 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         }
     }
 
-    // 3. Status label / live typing caret / hotkey keycap badge
+    // 3. Status label / live typing caret / inline hotkey keycap tag
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {
         static NSFont *sCachedFont = nil;
+        static NSFont *sCachedKeycapFont = nil;
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
             sCachedFont = [NSFont fontWithName:@"Maple Mono NF CN" size:12.0];
             if (!sCachedFont) {
                 sCachedFont = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
             }
+            sCachedKeycapFont = [NSFont fontWithName:@"Maple Mono NF CN" size:10.5];
+            if (!sCachedKeycapFont) {
+                sCachedKeycapFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+            }
         });
         NSFont *font = sCachedFont;
 
-        BOOL isHotkeyBadge = [self hasActiveHotkeyBadgeAt:now];
+        BOOL isHotkeyBadge = self.hotkeyActive;
         BOOL hasEllipsis = !self.typingActive && !isHotkeyBadge && forceAnimatedEllipsis;
         NSString *baseText = self.statusLabel;
         if (!self.typingActive && !isHotkeyBadge) {
@@ -903,38 +908,84 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             NSRect drawRect = NSMakeRect(textX, textY, bw + 2.0, sz.height + 2.0);
             [baseText drawInRect:drawRect withAttributes:pillAttrs];
         } else if (isHotkeyBadge) {
-            // Crisp minimalist keycap pill for keyboard shortcuts (e.g. ⌘C, ⌘V)
-            NSTimeInterval hEl = now - self.hotkeyBadgeStart;
-            CGFloat pop = (hEl >= 0.0 && hEl < 0.20) ? (1.0 + 0.06 * sin((hEl / 0.20) * M_PI)) : 1.0;
+            // Inline status copy with MainView-matched Keycap tag: "按下了 [⌘ C]…"
+            // Removes redundant outer container so the hotkey tag blends seamlessly into status text.
             NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
-            NSDictionary *attrs = @{
+            NSDictionary *prefixAttrs = @{
                 NSFontAttributeName: font,
                 NSForegroundColorAttributeName: inkColor,
             };
-            NSSize sz = [baseText sizeWithAttributes:attrs];
-            CGFloat maxW = kWindowWidth - kHotspotX - textOffsetX - 32.0;
-            CGFloat bw = fmin(sz.width, maxW);
-            CGFloat padX = 8.0 * pop;
-            CGFloat pillH = fmax(22.0, sz.height + 6.0);
-            CGRect capRect = CGRectMake(textX - 4.0, anchorY - pillH * 0.5, bw + padX * 2.0, pillH);
-            CGPathRef cap = CGPathCreateWithRoundedRect(capRect, 6.0, 6.0, NULL);
+            NSString *prefixText = @"按下了";
+            NSSize prefixSz = [prefixText sizeWithAttributes:prefixAttrs];
+            CGFloat prefixY = anchorY - prefixSz.height * 0.5;
+            [prefixText drawInRect:NSMakeRect(textX, prefixY, prefixSz.width + 2.0, prefixSz.height + 4.0)
+                    withAttributes:prefixAttrs];
+
+            // Keycap tag styled identically to MainView's `Keycap` primitive:
+            // height 20, minWidth 26, padH 7, radius 5, 0.5pt divider border, 10.5pt Medium
+            NSTimeInterval hEl = now - self.hotkeyBadgeStart;
+            CGFloat pop = (hEl >= 0.0 && hEl < kHotkeyPopDuration)
+                ? (1.0 + 0.045 * sin((hEl / kHotkeyPopDuration) * M_PI))
+                : 1.0;
+
+            CGFloat keyTextR = lerpF(0.18, 0.88, dm);
+            CGFloat keyTextG = lerpF(0.18, 0.88, dm);
+            CGFloat keyTextB = lerpF(0.20, 0.90, dm);
+            NSDictionary *keyAttrs = @{
+                NSFontAttributeName: sCachedKeycapFont,
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:keyTextR green:keyTextG blue:keyTextB alpha:0.96 * la],
+            };
+            NSSize keySz = [baseText sizeWithAttributes:keyAttrs];
+            CGFloat padX = 7.0;
+            CGFloat capH = 20.0 * pop;
+            CGFloat capW = fmax(26.0, keySz.width + padX * 2.0) * pop;
+            CGFloat maxCapW = fmax(32.0, kWindowWidth - (textX + prefixSz.width + 6.0) - 34.0);
+            capW = fmin(capW, maxCapW);
+
+            CGFloat capX = textX + prefixSz.width + 6.0;
+            CGRect capRect = CGRectMake(capX, anchorY - capH * 0.5, capW, capH);
+            CGPathRef cap = CGPathCreateWithRoundedRect(capRect, 5.0, 5.0, NULL);
             CGContextSaveGState(ctx);
             CGContextAddPath(ctx, cap);
-            CGFloat bgR = lerpF(0.98, 0.14, dm);
-            CGFloat bgG = lerpF(0.98, 0.14, dm);
-            CGFloat bgB = lerpF(0.99, 0.16, dm);
-            CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, 0.92 * la);
+            CGFloat bgR = lerpF(0.95, 0.20, dm);
+            CGFloat bgG = lerpF(0.95, 0.20, dm);
+            CGFloat bgB = lerpF(0.96, 0.22, dm);
+            CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, lerpF(0.92, 0.88, dm) * la);
             CGContextFillPath(ctx);
             CGContextAddPath(ctx, cap);
-            CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.34 * la);
-            CGContextSetLineWidth(ctx, 1.1);
+            CGFloat strokeR = lerpF(0.08, 1.0, dm);
+            CGFloat strokeG = lerpF(0.08, 1.0, dm);
+            CGFloat strokeB = lerpF(0.10, 1.0, dm);
+            CGContextSetRGBStrokeColor(ctx, strokeR, strokeG, strokeB, lerpF(0.14, 0.20, dm) * la);
+            CGContextSetLineWidth(ctx, 0.5);
             CGContextStrokePath(ctx);
             CGContextRestoreGState(ctx);
             CGPathRelease(cap);
 
-            CGFloat textY = anchorY - sz.height * 0.5;
-            NSRect drawRect = NSMakeRect(textX - 4.0 + padX, textY, bw + 2.0, sz.height + 2.0);
-            [baseText drawInRect:drawRect withAttributes:attrs];
+            CGFloat drawKeyW = fmin(keySz.width, capW - 6.0);
+            CGFloat keyX = capX + (capW - drawKeyW) * 0.5;
+            CGFloat keyY = anchorY - keySz.height * 0.5;
+            [baseText drawInRect:NSMakeRect(keyX, keyY, drawKeyW + 2.0, keySz.height + 2.0)
+                  withAttributes:keyAttrs];
+
+            // Animated three-dot wave right after the inline keycap tag
+            CGFloat dotStartX = capX + capW + 3.0;
+            CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
+            for (int d = 0; d < 3; d++) {
+                CGFloat dist = cycle - (CGFloat)d * 0.48;
+                CGFloat glow = 0.0;
+                if (dist >= 0.0 && dist < 1.15) {
+                    glow = sin((dist / 1.15) * M_PI);
+                }
+                CGFloat dotOp = 0.24 + 0.76 * glow;
+                NSColor *dotColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:dotOp * la];
+                NSDictionary *dAttrs = @{
+                    NSFontAttributeName: font,
+                    NSForegroundColorAttributeName: dotColor,
+                };
+                NSRect dRect = NSMakeRect(dotStartX + d * 5.0, prefixY, 10.0, prefixSz.height + 4.0);
+                [@"." drawInRect:dRect withAttributes:dAttrs];
+            }
         } else {
             CGFloat drawTextX = textX;
             if (self.typingActive && self.imeName.length > 0) {
@@ -1073,9 +1124,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) BOOL isDragging;
 @property(nonatomic, assign) NSTimeInterval dragFadeStartTime;
 
-// Typing indicator timeout
-@property(nonatomic, assign) NSTimeInterval typingActiveUntil;
-
 // Live 120Hz hand-drawn circle state
 @property(nonatomic, assign) HaloCirclePhase circlePhase;
 @property(nonatomic, assign) CGPoint circleCenter;
@@ -1153,7 +1201,6 @@ static CGEventRef haloCursorMouseTapCallback(
         _bezierActive = NO;
         _isDragging = NO;
         _dragFadeStartTime = 0.0;
-        _typingActiveUntil = 0.0;
         _circlePhase = HaloCirclePhaseNone;
         _circleCommandTime = 0.0;
         _lastActiveCommandTime = 0.0;
@@ -1439,6 +1486,7 @@ static CGEventRef haloCursorMouseTapCallback(
     self.cursorView.pillLabelStyle = NO;
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
+    self.cursorView.hotkeyActive = NO;
     self.cursorView.imeName = @"";
     self.cursorView.cursorShape = @"arrow";
     self.pendingArrivalShape = nil;
@@ -1457,11 +1505,11 @@ static CGEventRef haloCursorMouseTapCallback(
     self.isDragging = NO;
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
+    self.cursorView.hotkeyActive = NO;
     self.cursorView.imeName = @"";
     self.cursorView.cursorShape = @"arrow";
     self.pendingArrivalShape = nil;
     self.pendingArrivalAction = nil;
-    self.typingActiveUntil = 0.0;
 
     if (saveResume && self.detachedForTask && self.initializedPos) {
         self.resumePosCG = CGPointMake(self.curX, self.curY);
@@ -1557,15 +1605,6 @@ static CGEventRef haloCursorMouseTapCallback(
     if (fabs(dLvl) > 0.004) {
         self.curAudioLevel += dLvl * fmin(1.0, dt * 18.0);
         self.cursorView.audioLevel = self.curAudioLevel;
-        needsRedraw = YES;
-    }
-
-    // Auto-expire typing caret & revert I-beam cleanly after brief inactivity
-    if (self.cursorView.typingActive && self.typingActiveUntil > 0.0 && now >= self.typingActiveUntil) {
-        self.cursorView.typingActive = NO;
-        self.typingActiveUntil = 0.0;
-        self.cursorView.imeName = @"";
-        self.cursorView.cursorShape = @"arrow";
         needsRedraw = YES;
     }
 
@@ -1914,7 +1953,7 @@ static CGEventRef haloCursorMouseTapCallback(
     if ([self.cursorView hasActiveScrollAt:now]) {
         needsRedraw = YES;
     }
-    if ([self.cursorView hasActiveHotkeyBadgeAt:now]) {
+    if ([self.cursorView hasActiveHotkeyPopAt:now]) {
         needsRedraw = YES;
     }
     if (self.cursorView.typingPulseTime > 0.0 && (now - self.cursorView.typingPulseTime) < 0.18) {
@@ -1923,6 +1962,7 @@ static CGEventRef haloCursorMouseTapCallback(
 
     if (self.desiredVisible && !self.returningHome && self.curAlpha > 0.05) {
         if (self.cursorView.typingActive ||
+            self.cursorView.hotkeyActive ||
             self.cursorView.visualMode == HaloVisualModeWaveform ||
             self.cursorView.visualMode == HaloVisualModeSpinner ||
             self.cursorView.visualMode == HaloVisualModeLive ||
@@ -2046,20 +2086,13 @@ static CGEventRef haloCursorMouseTapCallback(
         return;
     }
 
-    // Passive mic-level ticks (sent at ~25Hz during PTT/Live calls): never resurrect a hidden or
-    // returning cursor and never clobber active typing/hotkey/drag visuals!
-    BOOL isPassiveAudioTick = [cmd isEqualToString:@"mode"] && label == nil && !nx && !ny && lvl != nil && !(forceFollowNum && forceFollowNum.boolValue);
+    // Channel 4 (Telemetry): Dedicated audio-level updates NEVER alter cursor shape,
+    // semantic status label, hotkey/typing state, or cursor visibility!
+    BOOL isPassiveAudioTick = [cmd isEqualToString:@"audio_level"]
+        || ([cmd isEqualToString:@"mode"] && label == nil && !nx && !ny && lvl != nil && !(forceFollowNum && forceFollowNum.boolValue));
     if (isPassiveAudioTick) {
-        self.targetAudioLevel = fmax(0.0, fmin(1.0, lvl.doubleValue));
-        if (!self.desiredVisible || self.returningHome) {
-            return;
-        }
-        if (self.isDragging || self.cursorView.typingActive || [self.cursorView hasActiveHotkeyBadgeAt:now]
-            || self.bezierActive || self.circlePhase == HaloCirclePhaseSwoop || self.circlePhase == HaloCirclePhaseDraw) {
-            return;
-        }
-        if (modeStr && !self.detachedForTask) {
-            [self applyVisualModeString:modeStr];
+        if (lvl) {
+            self.targetAudioLevel = fmax(0.0, fmin(1.0, lvl.doubleValue));
         }
         return;
     }
@@ -2103,32 +2136,50 @@ static CGEventRef haloCursorMouseTapCallback(
         self.lastActiveCommandTime = now;
     }
 
-    // Clear typing / hotkey transient decorations when switching to non-typing/non-hotkey commands
-    if (![cmd isEqualToString:@"typing"]) {
-        self.cursorView.typingActive = NO;
-        self.typingActiveUntil = 0.0;
-        if (![cmd isEqualToString:@"status"] && ![cmd isEqualToString:@"mode"]) {
-            self.cursorView.imeName = @"";
-        }
-    }
-    if ([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"]
-        || [cmd isEqualToString:@"hotkey"] || [cmd isEqualToString:@"circle"]
-        || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"drag_end"]) {
-        self.cursorView.cursorShape = @"arrow";
-        self.pendingArrivalShape = nil;
-        self.pendingArrivalAction = nil;
-    } else if ([cmd isEqualToString:@"typing"]) {
+    // Channel 3 (Semantic Status State) & Channel 2 (Cursor Shape):
+    // Event-driven lifecycle — ZERO hardcoded expiration timers, and status/mode pings NEVER
+    // clobber cursorShape, pendingArrivalShape, or pendingArrivalAction mid-flight!
+    BOOL prevTypingActive = self.cursorView.typingActive;
+    BOOL prevHotkeyActive = self.cursorView.hotkeyActive;
+    NSString *prevStatusLabel = self.cursorView.statusLabel ?: @"";
+
+    if ([cmd isEqualToString:@"typing"]) {
+        self.cursorView.typingActive = YES;
+        self.cursorView.hotkeyActive = NO;
         if (self.bezierActive) {
             self.pendingArrivalShape = @"ibeam";
         } else {
             self.cursorView.cursorShape = @"ibeam";
         }
-    } else if ([cmd isEqualToString:@"drag_start"] || [cmd isEqualToString:@"drag_move"]) {
-        self.cursorView.cursorShape = shapeStr.length > 0 ? shapeStr : @"grab";
-        self.pendingArrivalShape = nil;
-    }
-    if (![cmd isEqualToString:@"hotkey"]) {
-        self.cursorView.hotkeyBadgeUntil = 0.0;
+    } else if ([cmd isEqualToString:@"hotkey"]) {
+        self.cursorView.typingActive = NO;
+        self.cursorView.hotkeyActive = YES;
+        self.cursorView.imeName = @"";
+        // Preserve current cursor shape (e.g. ibeam when pressing ↵ after typing) unless caller explicitly specifies shape
+        if (shapeStr.length > 0) {
+            self.cursorView.cursorShape = shapeStr;
+        }
+    } else {
+        // Explicit new semantic phase (spatial action, status change, or mode change with label/mode)
+        BOOL hasSemanticTransition = isSpatialAction || label != nil || modeStr != nil;
+        if (hasSemanticTransition) {
+            self.cursorView.typingActive = NO;
+            self.cursorView.hotkeyActive = NO;
+            if (![cmd isEqualToString:@"status"] && ![cmd isEqualToString:@"mode"]) {
+                self.cursorView.imeName = @"";
+            }
+        }
+        if ([cmd isEqualToString:@"circle"] || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"drag_end"]) {
+            self.cursorView.cursorShape = @"arrow";
+            self.pendingArrivalShape = nil;
+            self.pendingArrivalAction = nil;
+        } else if ([cmd isEqualToString:@"drag_start"] || [cmd isEqualToString:@"drag_move"]) {
+            self.cursorView.cursorShape = shapeStr.length > 0 ? shapeStr : @"grab";
+            self.pendingArrivalShape = nil;
+        } else if (shapeStr.length > 0 && ([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"])) {
+            // Only change shape on status/mode if explicitly requested; never clobber hover/flight shape!
+            self.cursorView.cursorShape = shapeStr;
+        }
     }
 
     if (lvl) {
@@ -2269,15 +2320,34 @@ static CGEventRef haloCursorMouseTapCallback(
             } else if ([cmd isEqualToString:@"move"] || [cmd isEqualToString:@"click"]
                        || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]
                        || [cmd isEqualToString:@"drag_start"]) {
-                // Zero-delay execution + always-smooth 120Hz Bezier glide:
-                // Fly as crisp arrow and morph shape + fire click/scroll visuals right on touchdown!
+                // Channel 1 (Motion) + Channel 2 (Shape):
+                // Smoothly redirect Bezier from current live coordinates without shape-flicker;
+                // flush any nearly-arrived pending click/scroll feedback before starting the new glide.
+                if (self.bezierActive && self.pendingArrivalAction.length > 0) {
+                    CGFloat remDist = hypot(self.bezierEnd.x - self.curX, self.bezierEnd.y - self.curY);
+                    if (remDist <= 24.0) {
+                        NSString *prevAct = self.pendingArrivalAction;
+                        if ([prevAct isEqualToString:@"click"]) {
+                            [self.cursorView triggerRippleAt:now style:HaloRippleStyleLeft];
+                        } else if ([prevAct isEqualToString:@"right_click"]) {
+                            [self.cursorView triggerRippleAt:now style:HaloRippleStyleRight];
+                        }
+                    }
+                }
                 CGFloat dist = hypot(x - self.curX, y - self.curY);
                 NSString *targetShape = shapeStr.length > 0
                     ? shapeStr
-                    : ([cmd isEqualToString:@"drag_start"] ? @"grab" : @"arrow");
+                    : ([cmd isEqualToString:@"drag_start"]
+                        ? @"grab"
+                        : (self.cursorView.cursorShape.length > 0 && dist <= 16.0
+                            ? self.cursorView.cursorShape
+                            : @"arrow"));
                 if (dist > 6.0) {
                     NSTimeInterval reqDur = durNum ? durNum.doubleValue : 0.0;
-                    self.cursorView.cursorShape = @"arrow";
+                    // Only revert to arrow during longer cross-element glides; keep stable shape on micro-moves
+                    if (dist > 18.0 && ![self.cursorView.cursorShape isEqualToString:targetShape]) {
+                        self.cursorView.cursorShape = @"arrow";
+                    }
                     self.pendingArrivalShape = targetShape;
                     if ([cmd isEqualToString:@"click"] || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]) {
                         self.pendingArrivalAction = cmd;
@@ -2336,8 +2406,17 @@ static CGEventRef haloCursorMouseTapCallback(
     }
 
     if (label != nil && !isCircleGuide) {
-        self.cursorView.statusLabel = label;
-        [self.cursorView setNeedsDisplay:YES];
+        BOOL labelChanged = ![prevStatusLabel isEqualToString:label]
+            || (prevTypingActive != self.cursorView.typingActive)
+            || (prevHotkeyActive != self.cursorView.hotkeyActive);
+        if (labelChanged) {
+            self.cursorView.statusLabel = label;
+            if (!wasHidden && self.curAlpha > 0.85) {
+                // Gentle micro cross-fade (~55ms) on genuine semantic status transitions (no harsh snap)
+                self.cursorView.labelAlpha = fmin(self.cursorView.labelAlpha, 0.55);
+            }
+            [self.cursorView setNeedsDisplay:YES];
+        }
     }
 
     // Action-specific tactile visuals (deferred to touchdown automatically when gliding)
@@ -2379,14 +2458,13 @@ static CGEventRef haloCursorMouseTapCallback(
     } else if ([cmd isEqualToString:@"typing"]) {
         self.cursorView.typingActive = YES;
         self.cursorView.typingPulseTime = now;
-        self.typingActiveUntil = now + 1.1;
         if (imeStr != nil) {
             self.cursorView.imeName = imeStr;
         }
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"hotkey"]) {
+        self.cursorView.hotkeyActive = YES;
         self.cursorView.hotkeyBadgeStart = now;
-        self.cursorView.hotkeyBadgeUntil = now + kHotkeyBadgeDuration;
         self.clickStartTime = now;
         [self.cursorView setNeedsDisplay:YES];
     }
@@ -2408,6 +2486,9 @@ int main(int argc, const char *argv[]) {
         [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
 
         HaloCursorController *controller = [[HaloCursorController alloc] init];
+        NSMutableArray<NSDictionary *> *pendingBatch = [NSMutableArray arrayWithCapacity:16];
+        __block BOOL flushScheduled = NO;
+        NSLock *batchLock = [[NSLock alloc] init];
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
             char buf[4096];
@@ -2417,9 +2498,38 @@ int main(int argc, const char *argv[]) {
                 id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
                 if ([obj isKindOfClass:[NSDictionary class]]) {
                     NSDictionary *dict = (NSDictionary *)obj;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        [controller handlePayload:dict];
-                    });
+                    NSString *cmd = [dict[@"cmd"] isKindOfClass:[NSString class]] ? dict[@"cmd"] : @"";
+                    BOOL needSchedule = NO;
+                    [batchLock lock];
+                    // Same-frame coalescing: collapse back-to-back telemetry/status/move duplicates
+                    // before the main runloop drains the batch so rapid bursts never flicker!
+                    NSDictionary *last = pendingBatch.lastObject;
+                    NSString *lastCmd = [last[@"cmd"] isKindOfClass:[NSString class]] ? last[@"cmd"] : @"";
+                    if (last && (([cmd isEqualToString:@"audio_level"] && [lastCmd isEqualToString:@"audio_level"])
+                                 || ([cmd isEqualToString:@"status"] && [lastCmd isEqualToString:@"status"])
+                                 || ([cmd isEqualToString:@"drag_move"] && [lastCmd isEqualToString:@"drag_move"]))) {
+                        pendingBatch[pendingBatch.count - 1] = dict;
+                    } else {
+                        [pendingBatch addObject:dict];
+                    }
+                    if (!flushScheduled) {
+                        flushScheduled = YES;
+                        needSchedule = YES;
+                    }
+                    [batchLock unlock];
+                    if (needSchedule) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            NSArray<NSDictionary *> *batch = nil;
+                            [batchLock lock];
+                            batch = [pendingBatch copy];
+                            [pendingBatch removeAllObjects];
+                            flushScheduled = NO;
+                            [batchLock unlock];
+                            for (NSDictionary *item in batch) {
+                                [controller handlePayload:item];
+                            }
+                        });
+                    }
                 }
             }
             dispatch_async(dispatch_get_main_queue(), ^{

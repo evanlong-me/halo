@@ -26,10 +26,12 @@ import {
 import {
   agentStatus,
   backToAgentsHome,
+  closeTrajectoryPreview,
   openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
   replayAgentSteps,
+  shouldWakeToHome,
   startTask,
   stopRealtimeLiveCall,
   stopTask,
@@ -69,7 +71,7 @@ function HaloApp() {
   const openTrajectories = () => {
     trajectoryDetailOpen.set(false);
     if (agentStatus() !== "running" && activeAgent() !== null) {
-      backToAgentsHome();
+      closeTrajectoryPreview();
     }
     activeTab.set("trajectories");
   };
@@ -163,6 +165,9 @@ function HaloApp() {
     void refreshPullSuggestions();
     const st = win.state();
     if (!st?.visible) {
+      if (shouldWakeToHome(activeTab(), lastShownAt)) {
+        closeTrajectoryPreview();
+      }
       win.show();
     }
     win.focus();
@@ -280,7 +285,7 @@ function HaloApp() {
         stopTask();
       } else if (activeTab() === "trajectories" && trajectoryDetailOpen() && activeAgent() !== null) {
         playSfx("back");
-        backToAgentsHome();
+        closeTrajectoryPreview();
         trajectoryDetailOpen.set(false);
       } else if (activeTab() !== "main") {
         playSfx("back");
@@ -377,7 +382,7 @@ function HaloApp() {
               trajectoryDetailOpen.set(true);
             }}
             onCloseDetail={() => {
-              backToAgentsHome();
+              closeTrajectoryPreview();
               trajectoryDetailOpen.set(false);
             }}
             onReplay={(id) => {
@@ -387,7 +392,7 @@ function HaloApp() {
             }}
             onBack={() => {
               if (agentStatus() !== "running" && activeAgent() !== null) {
-                backToAgentsHome();
+                closeTrajectoryPreview();
               }
               trajectoryDetailOpen.set(false);
               activeTab.set("main");
