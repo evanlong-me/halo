@@ -1,6 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import clockIcon from "../../assets/icons/clock.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
@@ -63,11 +64,16 @@ import {
   VerticalDivider,
 } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
-import { TrajectoryDetailView, TrajectoryListSection } from "./TrajectoryViews";
+import {
+  HOME_TRAJECTORY_LIMIT,
+  TrajectoryDetailView,
+  TrajectoryListSection,
+} from "./TrajectoryViews";
 
 export interface MainViewProps {
   permissions: () => PermissionItem[];
   shortcutLabel: () => string;
+  onOpenTrajectories: () => void;
   onOpenPermissions: () => void;
   onOpenAgentSettings: (tab?: AgentSettingsTab) => void;
   onOpenAppSettings: (tab?: AppSettingsTab) => void;
@@ -510,7 +516,10 @@ export function MainView(props: MainViewProps) {
             </If>
 
             <If when={agents().length > 0}>
-              <TrajectoryListSection />
+              <TrajectoryListSection
+                maxItems={HOME_TRAJECTORY_LIMIT}
+                onOpenAll={props.onOpenTrajectories}
+              />
             </If>
 
             <SectionTitle text="快捷指令" icon={zapIcon} />
@@ -883,6 +892,14 @@ export function MainView(props: MainViewProps) {
         <View desktop={{ windowDrag: true }} style={{ width: 10, height: 22 }} />
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
+          <UIButton
+            label="轨迹"
+            icon={clockIcon}
+            variant="ghost"
+            size="md"
+            onPress={props.onOpenTrajectories}
+          />
+          <VerticalDivider />
           <UIButton
             label="Agent"
             icon={sparkIcon}

@@ -44,6 +44,7 @@ import {
   agents,
   appendSessionPrompt,
   buildReplayPrompt,
+  clearAllAgents,
   closeActiveAgent,
   createAgent,
   deleteAgent,
@@ -3074,5 +3075,25 @@ export function removeAgent(id: string): void {
     replayStage.set("idle");
     agentStatus.set("idle");
     agentStatusText.set("就绪");
+  }
+}
+
+export function removeAllAgents(): void {
+  const keepId = agentStatus() === "running" ? runningSessionId : null;
+  const activeId = activeAgentId();
+  const clearedActive = Boolean(activeId && (!keepId || activeId !== keepId));
+  clearAllAgents(keepId);
+  if (clearedActive || !keepId) {
+    if (!keepId) {
+      activeRunId += 1;
+      clearVirtualCursorAll();
+      resetLiveSessionMemory();
+      liveTimeline.set([]);
+      activeReplayStepIndex.set(-1);
+      completedReplaySteps.set(0);
+      replayStage.set("idle");
+      agentStatus.set("idle");
+      agentStatusText.set("就绪");
+    }
   }
 }

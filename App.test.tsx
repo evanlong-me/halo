@@ -119,6 +119,7 @@ import {
 } from "./src/llm/providers";
 import { isGeminiInteractionsLiveModel, parsePointTag } from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
+import { filterTrajectorySessions } from "./src/ui/TrajectoriesView";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
@@ -1611,4 +1612,155 @@ test("classifies high-risk Action Guard tools, protects skills, and routes backg
   expect(controlNames).toContain("kb_search");
   expect(controlNames).toContain("kb_read");
   expect(controlNames).toContain("kb_save");
+});
+
+test("shows only latest 3 trajectories on Home and opens dedicated Trajectories page with filters & detail", async () => {
+  const now = Date.now();
+  const seeded: AgentSession[] = [
+    {
+      id: "traj_1",
+      title: "最新任务一：打开 Safari",
+      prompt: "打开 Safari 查天气",
+      mode: "control",
+      createdAt: now - 5000,
+      updatedAt: now - 1000,
+      stepCount: 1,
+      lastOutcome: "已打开 Safari",
+      recordedSteps: [
+        {
+          id: "s1",
+          kind: "open",
+          label: "打开 Safari",
+          tool: "open_app",
+          args: { app: "Safari" },
+          app: "Safari",
+          timestamp: now - 1000,
+        },
+      ],
+    },
+    {
+      id: "traj_2",
+      title: "最新任务二：实时语音聊天",
+      prompt: "聊聊今天的安排",
+      mode: "realtime",
+      createdAt: now - 10000,
+      updatedAt: now - 2000,
+      stepCount: 0,
+      lastOutcome: "已整理今日安排",
+      recordedSteps: [],
+    },
+    {
+      id: "traj_3",
+      title: "最新任务三：查询汇率",
+      prompt: "查一下美元汇率",
+      mode: "control",
+      createdAt: now - 15000,
+      updatedAt: now - 3000,
+      stepCount: 0,
+      lastOutcome: "当前汇率约 7.2",
+      recordedSteps: [],
+    },
+    {
+      id: "traj_4",
+      title: "较早任务四：整理微信文件",
+      prompt: "打开微信下载目录并整理",
+      mode: "control",
+      createdAt: now - 20000,
+      updatedAt: now - 4000,
+      stepCount: 1,
+      lastOutcome: "已整理 5 个文件",
+      recordedSteps: [
+        {
+          id: "s4",
+          kind: "click",
+          label: "点击文件列表",
+          tool: "mouse_click",
+          args: { button: "left" },
+          app: "WeChat",
+          timestamp: now - 4000,
+        },
+      ],
+    },
+    {
+      id: "traj_5",
+      title: "较早任务五：备份笔记",
+      prompt: "备份 Obsidian 笔记",
+      mode: "control",
+      createdAt: now - 25000,
+      updatedAt: now - 5000,
+      stepCount: 0,
+      lastOutcome: "备份完成",
+      recordedSteps: [],
+    },
+  ];
+
+  // Unit-check filter helper across categories and search terms
+  expect(filterTrajectorySessions(seeded, "all", "").length).toBe(5);
+  expect(filterTrajectorySessions(seeded, "desktop", "").map((s) => s.id)).toEqual([
+    "traj_1",
+    "traj_4",
+  ]);
+  expect(filterTrajectorySessions(seeded, "realtime", "").map((s) => s.id)).toEqual(["traj_2"]);
+  expect(filterTrajectorySessions(seeded, "chat", "").map((s) => s.id)).toEqual([
+    "traj_3",
+    "traj_5",
+  ]);
+  expect(filterTrajectorySessions(seeded, "all", "WeChat").map((s) => s.id)).toEqual(["traj_4"]);
+  expect(filterTrajectorySessions(seeded, "all", "Obsidian").map((s) => s.id)).toEqual(["traj_5"]);
+
+  const app = await open("./App.tsx", {
+    storage: { "halo.agents.v1": JSON.stringify(seeded) },
+  });
+  await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });
+
+  // Home shows ONLY the latest 3 trajectories and hides older ones behind the dedicated page
+  expect(app.texts()).toContain("最新任务一：打开 Safari");
+  expect(app.texts()).toContain("最新任务二：实时语音聊天");
+  expect(app.texts()).toContain("最新任务三：查询汇率");
+  expect(app.texts()).not.toContain("较早任务四：整理微信文件");
+  expect(app.texts()).not.toContain("较早任务五：备份笔记");
+  expect(app.texts()).toContain("查看全部 5 条任务轨迹");
+  expect(app.texts()).toContain("轨迹");
+
+  // Open dedicated Trajectories page
+  await app.press("查看全部 5 条任务轨迹");
+  await app.waitFor("较早任务五：备份笔记", { timeout: 3000 });
+  expect(app.texts()).toContain("任务轨迹");
+  expect(app.texts()).toContain("较早任务四：整理微信文件");
+  expect(app.texts()).toContain("较早任务五：备份笔记");
+  expect(app.texts()).toContain("清空全部");
+  expect(app.texts()).not.toContain("快捷指令");
+
+  // Filter by 桌面操作
+  await app.press("桌面操作");
+  expect(app.texts()).toContain("最新任务一：打开 Safari");
+  expect(app.texts()).toContain("较早任务四：整理微信文件");
+  expect(app.texts()).not.toContain("最新任务二：实时语音聊天");
+  expect(app.texts()).not.toContain("较早任务五：备份笔记");
+
+  // Open detail directly inside dedicated page and return back to trajectory list
+  await app.press("较早任务四：整理微信文件");
+  await app.waitFor("返回轨迹列表", { timeout: 3000 });
+  expect(app.texts()).toContain("任务详情");
+  expect(app.texts()).toContain("打开微信下载目录并整理");
+  expect(app.texts()).toContain("点击文件列表");
+
+  await app.press("返回轨迹列表");
+  await app.waitFor("清空全部", { timeout: 3000 });
+  expect(app.texts()).toContain("较早任务四：整理微信文件");
+
+  // Return to Home via page header back button
+  await app.press("返回");
+  await app.waitFor("快捷指令", { timeout: 3000 });
+  expect(app.texts()).toContain("最新任务一：打开 Safari");
+  expect(app.texts()).not.toContain("较早任务四：整理微信文件");
+
+  // Also open dedicated page from footer "轨迹" button and test two-step clear all
+  await app.press("轨迹");
+  await app.waitFor("清空全部", { timeout: 3000 });
+  await app.press("清空全部");
+  await app.waitFor("确认清空", { timeout: 3000 });
+  await app.press("确认清空");
+  await app.waitFor("暂无任务轨迹", { timeout: 3000 });
+  expect(app.texts()).toContain("暂无任务轨迹");
 });

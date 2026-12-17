@@ -72,13 +72,15 @@ function stepKindLabel(kind: RecordedStep["kind"]): string {
   }
 }
 
-function sessionModeLabel(session: AgentSession): string {
+export const HOME_TRAJECTORY_LIMIT = 3;
+
+export function sessionModeLabel(session: AgentSession): string {
   if (session.mode === "realtime") return "实时对话";
   if (session.stepCount > 0) return "桌面操作";
   return "对话";
 }
 
-function formatTokenBadge(usage: SessionTokenUsage): string {
+export function formatTokenBadge(usage: SessionTokenUsage): string {
   return `${usage.estimated ? "~" : ""}${formatTokenCount(usage.totalTokens)} tok`;
 }
 
@@ -117,8 +119,229 @@ function formatStepDetail(step: RecordedStep): {
   return { mode: "none", text: "" };
 }
 
-export function TrajectoryListSection() {
+export interface TrajectorySessionCardProps {
+  session: () => AgentSession;
+  onOpen: (id: string) => void;
+  onReplay: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
+  const a = props.session;
+  const usage = () => a().tokenUsage;
+  const preview = () => a().lastOutcome.trim().replace(/\s+/g, " ");
+  const isBusy = () => agentStatus() === "running";
+
+  return (
+    <View
+      style={{
+        ...settingsCardStyle(),
+        flexDirection: "row",
+        alignItems: "stretch",
+      }}
+    >
+      <Button
+        onPress={() => {
+          playSfx("confirm");
+          props.onOpen(a().id);
+        }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          paddingHorizontal: 13,
+          paddingVertical: 10,
+          gap: 4,
+          borderRadius: 0,
+          backgroundColor: "transparent",
+          ...TRANSITION_FAST,
+        }}
+        hoverStyle={{ backgroundColor: theme().bgCardHover }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              flex: 1,
+              fontSize: 12.5,
+              fontWeight: "500",
+              numberOfLines: 1,
+              color: theme().textPrimary,
+            }}
+          >
+            {a().title}
+          </Text>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 10.5,
+              fontVariant: ["tabular-nums"],
+              color: theme().textFaint,
+              flexShrink: 0,
+            }}
+          >
+            {formatRelativeTime(a().updatedAt)}
+          </Text>
+        </View>
+
+        <If when={Boolean(preview())}>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 11,
+              numberOfLines: 1,
+              color: theme().textSecondary,
+            }}
+          >
+            {preview()}
+          </Text>
+        </If>
+
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 8,
+            paddingTop: 1,
+          }}
+        >
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: 10.5,
+              fontVariant: ["tabular-nums"],
+              color: theme().textMuted,
+            }}
+          >
+            {a().stepCount > 0 ? `${a().stepCount} 步` : sessionModeLabel(a())}
+          </Text>
+          <If when={typeof a().lastDurationMs === "number" && (a().lastDurationMs ?? 0) > 0}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontVariant: ["tabular-nums"],
+                color: theme().textMuted,
+              }}
+            >
+              {formatDurationMs(a().lastDurationMs ?? 0)}
+            </Text>
+          </If>
+          <If when={Boolean(usage())}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontWeight: "500",
+                fontVariant: ["tabular-nums"],
+                color: theme().textSecondary,
+              }}
+            >
+              {usage() ? formatTokenBadge(usage()!) : ""}
+            </Text>
+          </If>
+          <If when={typeof a().replayCount === "number" && (a().replayCount ?? 0) > 0}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontVariant: ["tabular-nums"],
+                color: theme().textFaint,
+              }}
+            >
+              {`已复用 ${a().replayCount} 次`}
+            </Text>
+          </If>
+        </View>
+      </Button>
+
+      <View
+        style={{
+          width: 0.5,
+          alignSelf: "stretch",
+          backgroundColor: theme().divider,
+        }}
+      />
+
+      <View
+        style={{
+          width: 38,
+          flexDirection: "column",
+          alignSelf: "stretch",
+          flexShrink: 0,
+        }}
+      >
+        <Button
+          tooltip="一键复用"
+          accessibilityLabel="复用"
+          disabled={isBusy()}
+          onPress={() => props.onReplay(a().id)}
+          style={{
+            flex: 1,
+            minHeight: 28,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: 0,
+            backgroundColor: "transparent",
+            opacity: isBusy() ? 0.45 : 1,
+            ...TRANSITION_FAST,
+          }}
+          hoverStyle={{
+            backgroundColor: isBusy() ? "transparent" : theme().bgCardHover,
+          }}
+          activeStyle={{ opacity: isBusy() ? 0.45 : 0.78 }}
+        >
+          <SvgIcon src={refreshIcon} size={12.5} color={theme().textSecondary} />
+        </Button>
+
+        <View
+          style={{
+            height: 0.5,
+            alignSelf: "stretch",
+            backgroundColor: theme().divider,
+          }}
+        />
+
+        <Button
+          tooltip="删除"
+          accessibilityLabel="删除"
+          onPress={() => {
+            playSfx("back");
+            props.onDelete(a().id);
+          }}
+          style={{
+            flex: 1,
+            minHeight: 28,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: 0,
+            backgroundColor: "transparent",
+            ...TRANSITION_FAST,
+          }}
+          hoverStyle={{ backgroundColor: theme().roseBg }}
+          activeStyle={{ opacity: 0.78 }}
+        >
+          <SvgIcon src={trashIcon} size={12.5} color={theme().textMuted} />
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+export interface TrajectoryListSectionProps {
+  maxItems?: number;
+  onOpenAll?: () => void;
+}
+
+export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
   const totalTokens = () => getTotalHistoryTokens();
+  const visibleAgents = () =>
+    typeof props.maxItems === "number" ? agents().slice(0, props.maxItems) : agents();
+  const hiddenCount = () => Math.max(0, agents().length - visibleAgents().length);
+  const summaryRight = () =>
+    totalTokens() > 0
+      ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
+      : `${agents().length} 条`;
 
   return (
     <View
@@ -128,213 +351,135 @@ export function TrajectoryListSection() {
         borderColor: theme().dividerSoft,
       }}
     >
-      <SectionTitle
-        text="任务轨迹"
-        icon={clockIcon}
-        right={
-          totalTokens() > 0
-            ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
-            : `${agents().length} 条`
-        }
-      />
-
-      <View style={{ paddingHorizontal: 14, gap: 6 }}>
-        <Each of={agents()} key={(a) => a.id}>
-          {(a) => {
-            const usage = () => a().tokenUsage;
-            const preview = () => a().lastOutcome.trim().replace(/\s+/g, " ");
-            const isBusy = () => agentStatus() === "running";
-
-            return (
-              <View
+      <If when={Boolean(props.onOpenAll)}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 18,
+            paddingTop: 14,
+            paddingBottom: 6,
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <SvgIcon src={clockIcon} size={11.5} color={theme().textMuted} />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                fontWeight: "500",
+                color: theme().textMuted,
+              }}
+            >
+              任务轨迹
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontVariant: ["tabular-nums"],
+                color: theme().textFaint,
+              }}
+            >
+              {summaryRight()}
+            </Text>
+            <Button
+              onPress={() => {
+                playSfx("confirm");
+                props.onOpenAll?.();
+              }}
+              style={{
+                height: 20,
+                paddingHorizontal: 6,
+                borderRadius: 5,
+                borderCurve: "continuous",
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: "transparent",
+                ...TRANSITION_FAST,
+              }}
+              hoverStyle={{ backgroundColor: theme().bgRowHover }}
+              activeStyle={{ opacity: 0.78 }}
+            >
+              <Text
                 style={{
-                  ...settingsCardStyle(),
-                  flexDirection: "row",
-                  alignItems: "stretch",
+                  ...TEXT_BASE,
+                  fontSize: 10.5,
+                  fontWeight: "500",
+                  color: theme().textSecondary,
                 }}
               >
-                <Button
-                  onPress={() => {
-                    playSfx("confirm");
-                    openAgent(a().id);
-                  }}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    paddingHorizontal: 13,
-                    paddingVertical: 10,
-                    gap: 4,
-                    borderRadius: 0,
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgCardHover }}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        flex: 1,
-                        fontSize: 12.5,
-                        fontWeight: "500",
-                        numberOfLines: 1,
-                        color: theme().textPrimary,
-                      }}
-                    >
-                      {a().title}
-                    </Text>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 10.5,
-                        fontVariant: ["tabular-nums"],
-                        color: theme().textFaint,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {formatRelativeTime(a().updatedAt)}
-                    </Text>
-                  </View>
+                全部
+              </Text>
+            </Button>
+          </View>
+        </View>
+      </If>
 
-                  <If when={Boolean(preview())}>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 11,
-                        numberOfLines: 1,
-                        color: theme().textSecondary,
-                      }}
-                    >
-                      {preview()}
-                    </Text>
-                  </If>
+      <If when={!props.onOpenAll}>
+        <SectionTitle text="任务轨迹" icon={clockIcon} right={summaryRight()} />
+      </If>
 
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: 8,
-                      paddingTop: 1,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 10.5,
-                        fontVariant: ["tabular-nums"],
-                        color: theme().textMuted,
-                      }}
-                    >
-                      {a().stepCount > 0 ? `${a().stepCount} 步` : sessionModeLabel(a())}
-                    </Text>
-                    <If when={typeof a().lastDurationMs === "number" && (a().lastDurationMs ?? 0) > 0}>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 10.5,
-                          fontVariant: ["tabular-nums"],
-                          color: theme().textMuted,
-                        }}
-                      >
-                        {formatDurationMs(a().lastDurationMs ?? 0)}
-                      </Text>
-                    </If>
-                    <If when={Boolean(usage())}>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 10.5,
-                          fontWeight: "500",
-                          fontVariant: ["tabular-nums"],
-                          color: theme().textSecondary,
-                        }}
-                      >
-                        {usage() ? formatTokenBadge(usage()!) : ""}
-                      </Text>
-                    </If>
-                  </View>
-                </Button>
-
-                <View
-                  style={{
-                    width: 0.5,
-                    alignSelf: "stretch",
-                    backgroundColor: theme().divider,
-                  }}
-                />
-
-                <View
-                  style={{
-                    width: 38,
-                    flexDirection: "column",
-                    alignSelf: "stretch",
-                    flexShrink: 0,
-                  }}
-                >
-                  <Button
-                    tooltip="一键复用"
-                    accessibilityLabel="复用"
-                    disabled={isBusy()}
-                    onPress={() => void replayAgentSteps(a().id)}
-                    style={{
-                      flex: 1,
-                      minHeight: 28,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 0,
-                      backgroundColor: "transparent",
-                      opacity: isBusy() ? 0.45 : 1,
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{
-                      backgroundColor: isBusy() ? "transparent" : theme().bgCardHover,
-                    }}
-                    activeStyle={{ opacity: isBusy() ? 0.45 : 0.78 }}
-                  >
-                    <SvgIcon src={refreshIcon} size={12.5} color={theme().textSecondary} />
-                  </Button>
-
-                  <View
-                    style={{
-                      height: 0.5,
-                      alignSelf: "stretch",
-                      backgroundColor: theme().divider,
-                    }}
-                  />
-
-                  <Button
-                    tooltip="删除"
-                    accessibilityLabel="删除"
-                    onPress={() => {
-                      playSfx("back");
-                      removeAgent(a().id);
-                    }}
-                    style={{
-                      flex: 1,
-                      minHeight: 28,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 0,
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().roseBg }}
-                    activeStyle={{ opacity: 0.78 }}
-                  >
-                    <SvgIcon src={trashIcon} size={12.5} color={theme().textMuted} />
-                  </Button>
-                </View>
-              </View>
-            );
-          }}
+      <View style={{ paddingHorizontal: 14, gap: 6 }}>
+        <Each of={visibleAgents()} key={(a) => a.id}>
+          {(a) => (
+            <TrajectorySessionCard
+              session={a}
+              onOpen={(id) => openAgent(id)}
+              onReplay={(id) => void replayAgentSteps(id)}
+              onDelete={(id) => removeAgent(id)}
+            />
+          )}
         </Each>
+
+        <If when={hiddenCount() > 0 && Boolean(props.onOpenAll)}>
+          <Button
+            onPress={() => {
+              playSfx("confirm");
+              props.onOpenAll?.();
+            }}
+            style={{
+              height: 30,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: theme().bgSubtleSurface,
+              borderWidth: 0.5,
+              borderColor: theme().dividerSoft,
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
+            activeStyle={{ opacity: 0.8 }}
+          >
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                fontWeight: "500",
+                fontVariant: ["tabular-nums"],
+                color: theme().textSecondary,
+              }}
+            >
+              {`查看全部 ${agents().length} 条任务轨迹`}
+            </Text>
+          </Button>
+        </If>
       </View>
     </View>
   );
 }
 
-export function TrajectoryDetailView() {
+export interface TrajectoryDetailViewProps {
+  onReplay?: (id: string) => void;
+}
+
+export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
   const currentSession = () => activeAgent();
   const latestLiveOutcome = () => {
     const items = liveTimeline();
@@ -422,7 +567,12 @@ export function TrajectoryDetailView() {
               size="md"
               onPress={() => {
                 const id = currentSession()?.id;
-                if (id) void replayAgentSteps(id);
+                if (!id) return;
+                if (props.onReplay) {
+                  props.onReplay(id);
+                } else {
+                  void replayAgentSteps(id);
+                }
               }}
             />
           </If>

@@ -364,6 +364,16 @@ export function deleteAgent(id: string): void {
   void persistAgents(next);
 }
 
+export function clearAllAgents(keepId?: string | null): void {
+  const next = keepId ? agents().filter((a) => a.id === keepId) : [];
+  agents.set(next);
+  const currentId = activeAgentId();
+  if (currentId && (!keepId || currentId !== keepId)) {
+    activeAgentId.set(null);
+  }
+  void persistAgents(next);
+}
+
 export function resetSessionTokenUsage(id: string): void {
   updateAgent(id, (s) => ({
     ...s,

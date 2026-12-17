@@ -26,8 +26,10 @@ import {
 import {
   agentStatus,
   backToAgentsHome,
+  openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
+  replayAgentSteps,
   startTask,
   stopRealtimeLiveCall,
   stopTask,
@@ -51,23 +53,35 @@ import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettings
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { MainView } from "./src/ui/MainView";
 import { PermissionsView } from "./src/ui/PermissionsView";
+import { TrajectoriesView } from "./src/ui/TrajectoriesView";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
 
-type ActiveTab = "main" | "permissions" | "agent-settings" | "app-settings";
+type ActiveTab = "main" | "trajectories" | "permissions" | "agent-settings" | "app-settings";
 
 function HaloApp() {
   const activeTab = signal<ActiveTab>("main");
+  const trajectoryDetailOpen = signal(false);
   const agentSettingsTab = signal<AgentSettingsTab>("model");
   const appSettingsTab = signal<AppSettingsTab>("controls");
   const permissions = signal<PermissionItem[]>([]);
   const shortcutLabel = signal("⌃ Space");
 
+  const openTrajectories = () => {
+    trajectoryDetailOpen.set(false);
+    if (agentStatus() !== "running" && activeAgent() !== null) {
+      backToAgentsHome();
+    }
+    activeTab.set("trajectories");
+  };
+
   const openAgentSettings = (tab: AgentSettingsTab = "model") => {
+    trajectoryDetailOpen.set(false);
     agentSettingsTab.set(tab);
     activeTab.set("agent-settings");
   };
 
   const openAppSettings = (tab: AppSettingsTab = "controls") => {
+    trajectoryDetailOpen.set(false);
     appSettingsTab.set(tab);
     activeTab.set("app-settings");
   };
@@ -193,8 +207,16 @@ function HaloApp() {
         },
         { type: "separator" },
         {
+          label: "任务轨迹",
+          onSelect: () => {
+            openTrajectories();
+            showMainWindow();
+          },
+        },
+        {
           label: "系统权限",
           onSelect: () => {
+            trajectoryDetailOpen.set(false);
             activeTab.set("permissions");
             showMainWindow();
           },
@@ -256,8 +278,13 @@ function HaloApp() {
         void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {
         stopTask();
+      } else if (activeTab() === "trajectories" && trajectoryDetailOpen() && activeAgent() !== null) {
+        playSfx("back");
+        backToAgentsHome();
+        trajectoryDetailOpen.set(false);
       } else if (activeTab() !== "main") {
         playSfx("back");
+        trajectoryDetailOpen.set(false);
         activeTab.set("main");
       } else if (activeAgent() !== null) {
         playSfx("back");
@@ -325,12 +352,46 @@ function HaloApp() {
           <MainView
             permissions={permissions}
             shortcutLabel={shortcutLabel}
+            onOpenTrajectories={openTrajectories}
             onOpenPermissions={() => {
+              trajectoryDetailOpen.set(false);
               void refreshPermissions();
               activeTab.set("permissions");
             }}
             onOpenAgentSettings={(tab) => openAgentSettings(tab ?? "model")}
             onOpenAppSettings={(tab) => openAppSettings(tab ?? "controls")}
+          />
+        </If>
+        <If when={activeTab() === "trajectories"}>
+          <TrajectoriesView
+            detailOpen={trajectoryDetailOpen}
+            onOpenDetail={(id) => {
+              if (agentStatus() === "running") {
+                if (activeAgent()?.id === id) {
+                  trajectoryDetailOpen.set(false);
+                  activeTab.set("main");
+                }
+                return;
+              }
+              openAgent(id);
+              trajectoryDetailOpen.set(true);
+            }}
+            onCloseDetail={() => {
+              backToAgentsHome();
+              trajectoryDetailOpen.set(false);
+            }}
+            onReplay={(id) => {
+              trajectoryDetailOpen.set(false);
+              activeTab.set("main");
+              void replayAgentSteps(id);
+            }}
+            onBack={() => {
+              if (agentStatus() !== "running" && activeAgent() !== null) {
+                backToAgentsHome();
+              }
+              trajectoryDetailOpen.set(false);
+              activeTab.set("main");
+            }}
           />
         </If>
         <If when={activeTab() === "permissions"}>
