@@ -16,7 +16,6 @@ import {
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
-  realtimeLiveTranscript,
   resumeTask,
   retryLastTask,
   startTask,
@@ -39,6 +38,7 @@ import {
   voiceRecording,
   voiceTranscribing,
   voiceprintEnrolling,
+  voiceprintHeardSpeech,
   voiceprintStatus,
 } from "../agent/voice";
 import { formatHotkeySymbol, getActiveProvider, settings } from "../llm/providers";
@@ -71,6 +71,127 @@ const QUICK_PROMPTS: { label: string; hint: string }[] = [
   { label: "整理桌面上的截屏与临时文件", hint: "整理" },
 ];
 
+export interface HeaderStatusInput {
+  voiceprintEnrolling: boolean;
+  voiceprintHeardSpeech: boolean;
+  realtimeLiveConnecting: boolean;
+  realtimeLiveActive: boolean;
+  realtimeLiveStatus: string;
+  realtimeLiveMuted: boolean;
+  voiceRecording: boolean;
+  pttPressed: boolean;
+  pttHotkeyLabel: string;
+  voiceTranscribing: boolean;
+  agentStatus: "idle" | "running" | "paused" | "error";
+  agentStatusText: string;
+  voiceNotice: { ok: boolean; text: string } | null;
+  recentMemoryHint: string | null;
+  lastSkillLoadedHint: string | null;
+  hasCurrentSession: boolean;
+}
+
+export interface ResolvedHeaderStatus {
+  primary: string;
+  detail: string;
+  dotTone: "none" | "emerald" | "amber" | "rose" | "primary";
+  pulse: boolean;
+  detailTone: "default" | "amber" | "rose";
+}
+
+export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeaderStatus {
+  if (input.voiceprintEnrolling) {
+    return {
+      primary: "录入声纹",
+      detail: input.voiceprintHeardSpeech
+        ? "聆听中，说完自动结束"
+        : "请说「你好 Halo，记住我的声音」",
+      dotTone: "emerald",
+      pulse: true,
+      detailTone: "default",
+    };
+  }
+  if (input.realtimeLiveConnecting) {
+    return {
+      primary: "实时对话",
+      detail: "连接中…",
+      dotTone: "amber",
+      pulse: true,
+      detailTone: "default",
+    };
+  }
+  if (input.realtimeLiveActive) {
+    const liveText =
+      input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "聆听中…");
+    const muted = input.realtimeLiveMuted || liveText === "已静音";
+    const busyThinking = !muted && liveText !== "聆听中…" && liveText !== "说话中…";
+    return {
+      primary: "实时对话",
+      detail: liveText,
+      dotTone: muted || busyThinking ? "amber" : "emerald",
+      pulse: !muted,
+      detailTone: muted ? "amber" : "default",
+    };
+  }
+  if (input.voiceRecording) {
+    return {
+      primary: "聆听中…",
+      detail: input.pttPressed ? `松开 ${formatHotkeySymbol(input.pttHotkeyLabel)} 发送` : "",
+      dotTone: "emerald",
+      pulse: true,
+      detailTone: "default",
+    };
+  }
+  if (input.voiceTranscribing) {
+    return {
+      primary: "识别中…",
+      detail: "正在理解你的指令",
+      dotTone: "amber",
+      pulse: true,
+      detailTone: "default",
+    };
+  }
+  if (input.agentStatus === "running") {
+    const txt = input.agentStatusText.trim();
+    return {
+      primary: "执行中",
+      detail: txt && txt !== "执行中" && txt !== "执行中…" ? txt : "",
+      dotTone: "primary",
+      pulse: true,
+      detailTone: "default",
+    };
+  }
+  if (input.agentStatus === "paused") {
+    const txt = input.agentStatusText.trim();
+    return {
+      primary: "已暂停",
+      detail: txt && txt !== "已暂停" ? txt : "",
+      dotTone: "amber",
+      pulse: false,
+      detailTone: "amber",
+    };
+  }
+  if (input.agentStatus === "error") {
+    return {
+      primary: "未能完成",
+      detail: input.voiceNotice?.text?.trim() ?? "",
+      dotTone: "rose",
+      pulse: false,
+      detailTone: "rose",
+    };
+  }
+  const idleDetail =
+    input.voiceNotice?.text?.trim() ||
+    input.recentMemoryHint?.trim() ||
+    (input.hasCurrentSession ? input.lastSkillLoadedHint?.trim() || "" : "");
+  return {
+    primary: input.hasCurrentSession ? "任务详情" : "Halo",
+    detail: idleDetail,
+    dotTone: "none",
+    pulse: false,
+    detailTone: input.voiceNotice && !input.voiceNotice.ok ? "amber" : "default",
+  };
+}
+
 export function MainView(props: MainViewProps) {
   const active = () => getActiveProvider();
   const hasKey = () =>
@@ -96,44 +217,36 @@ export function MainView(props: MainViewProps) {
     void startTask(val);
   };
 
-  const voiceHeadline = () => {
-    if (voiceprintEnrolling()) return "正在录入声纹…";
-    if (realtimeLiveConnecting()) return "连接中…";
-    if (realtimeLiveActive()) return "实时对话中";
-    if (voiceRecording()) return "聆听中…";
-    if (voiceTranscribing()) return "识别中…";
-    if (agentStatus() === "running") return "执行中…";
-    if (agentStatus() === "paused") return "已暂停";
-    if (agentStatus() === "error") return "未能完成";
-    if (currentSession()) return "任务详情";
-    return "Halo";
-  };
-
-  const voiceSubline = () => {
-    if (voiceprintEnrolling()) return "请朗读：「你好 Halo，记住我的声音」";
-    if (realtimeLiveActive()) {
-      const tr = realtimeLiveTranscript().trim();
-      return tr ? `“${tr}”` : realtimeLiveStatus();
-    }
-    if (voiceRecording()) {
-      return pttPressed() ? `松开 ${formatHotkeySymbol(settings().pttHotkey.label)} 发送` : "";
-    }
-    if (voiceTranscribing()) return "正在理解你的指令";
-    if (voiceNotice()?.text) return voiceNotice()!.text;
-    if (agentStatus() === "running") return agentStatusText();
-    if (recentMemoryHint()) return recentMemoryHint()!;
-    if (lastSkillLoadedHint() && currentSession()) return lastSkillLoadedHint()!;
-    return "";
-  };
-
-  const statusColor = () => {
-    if (voiceTranscribing() || realtimeLiveConnecting()) return theme().amber;
-    if (voiceRecording() || realtimeLiveActive() || voiceprintEnrolling()) return theme().emerald;
-    const st = agentStatus();
-    if (st === "running") return theme().textPrimary;
-    if (st === "paused") return theme().amber;
-    if (st === "error") return theme().rose;
-    return theme().emerald;
+  const headerStatus = () => {
+    const resolved = resolveMainHeaderStatus({
+      voiceprintEnrolling: voiceprintEnrolling(),
+      voiceprintHeardSpeech: voiceprintHeardSpeech(),
+      realtimeLiveConnecting: realtimeLiveConnecting(),
+      realtimeLiveActive: realtimeLiveActive(),
+      realtimeLiveStatus: realtimeLiveStatus(),
+      realtimeLiveMuted: realtimeLiveMuted(),
+      voiceRecording: voiceRecording(),
+      pttPressed: pttPressed(),
+      pttHotkeyLabel: settings().pttHotkey.label,
+      voiceTranscribing: voiceTranscribing(),
+      agentStatus: agentStatus(),
+      agentStatusText: agentStatusText(),
+      voiceNotice: voiceNotice(),
+      recentMemoryHint: recentMemoryHint(),
+      lastSkillLoadedHint: lastSkillLoadedHint(),
+      hasCurrentSession: currentSession() !== null,
+    });
+    const dotColor =
+      resolved.dotTone === "none"
+        ? null
+        : resolved.dotTone === "emerald"
+          ? theme().emerald
+          : resolved.dotTone === "amber"
+            ? theme().amber
+            : resolved.dotTone === "rose"
+              ? theme().rose
+              : theme().textPrimary;
+    return { ...resolved, dotColor };
   };
 
   return (
@@ -142,11 +255,10 @@ export function MainView(props: MainViewProps) {
       <View
         desktop={{ windowDrag: true }}
         style={{
-          minHeight: THEME.headerHeight + 4,
+          height: THEME.headerHeight + 4,
           flexDirection: "row",
           alignItems: "center",
           paddingHorizontal: 16,
-          paddingVertical: 10,
           gap: 8,
           borderBottomWidth: 1,
           borderColor: theme().divider,
@@ -168,6 +280,7 @@ export function MainView(props: MainViewProps) {
               borderRadius: THEME.radiusControl,
               borderCurve: "continuous",
               backgroundColor: "transparent",
+              flexShrink: 0,
               ...TRANSITION_FAST,
             }}
             hoverStyle={{ backgroundColor: theme().bgRowHover }}
@@ -181,45 +294,61 @@ export function MainView(props: MainViewProps) {
           <SvgIcon src={pointerIcon} size={17} color={theme().textPrimary} />
         </If>
 
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <If when={voiceHeadline() !== "Halo"}>
-              <StatusDot
-                color={statusColor()}
-                size={5}
-                pulse={
-                  voiceprintEnrolling() ||
-                  voiceRecording() ||
-                  voiceTranscribing() ||
-                  realtimeLiveActive() ||
-                  realtimeLiveConnecting() ||
-                  agentStatus() === "running"
-                }
-              />
-            </If>
+        <View
+          style={{
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          <If when={Boolean(headerStatus().dotColor)}>
+            <StatusDot
+              color={headerStatus().dotColor ?? theme().emerald}
+              size={5}
+              pulse={headerStatus().pulse}
+            />
+          </If>
+          <Text
+            style={{
+              ...TEXT_BASE,
+              fontSize: headerStatus().primary === "Halo" ? 14 : 13,
+              fontWeight: "600",
+              numberOfLines: 1,
+              flexShrink: 0,
+              color: theme().textPrimary,
+            }}
+          >
+            {headerStatus().primary}
+          </Text>
+          <If when={Boolean(headerStatus().detail)}>
             <Text
               style={{
                 ...TEXT_BASE,
-                fontSize: voiceHeadline() === "Halo" ? 14 : 13.5,
-                fontWeight: "600",
-                numberOfLines: 1,
-                color: theme().textPrimary,
+                fontSize: 11.5,
+                color: theme().textFaint,
+                flexShrink: 0,
               }}
             >
-              {voiceHeadline()}
+              ·
             </Text>
-          </View>
-          <If when={Boolean(voiceSubline())}>
             <Text
               style={{
                 ...TEXT_BASE,
-                fontSize: 11,
+                flex: 1,
+                minWidth: 0,
+                fontSize: 11.5,
                 numberOfLines: 1,
                 color:
-                  voiceNotice() && !voiceNotice()?.ok ? theme().amber : theme().textMuted,
+                  headerStatus().detailTone === "rose"
+                    ? theme().rose
+                    : headerStatus().detailTone === "amber"
+                      ? theme().amber
+                      : theme().textMuted,
               }}
             >
-              {voiceSubline()}
+              {headerStatus().detail}
             </Text>
           </If>
         </View>
@@ -245,7 +374,7 @@ export function MainView(props: MainViewProps) {
             (realtimeLiveActive() || realtimeLiveConnecting())
           }
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <If when={realtimeLiveActive()}>
               <UIButton
                 label={realtimeLiveMuted() ? "取消静音" : "静音"}
@@ -258,7 +387,7 @@ export function MainView(props: MainViewProps) {
               />
             </If>
             <UIButton
-              label={realtimeLiveConnecting() ? "连接中…" : "结束"}
+              label={realtimeLiveConnecting() ? "取消" : "结束"}
               variant={realtimeLiveActive() ? "danger" : "secondary"}
               size="md"
               onPress={() => void toggleRealtimeLiveCall()}

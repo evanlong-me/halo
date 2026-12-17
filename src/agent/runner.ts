@@ -22,6 +22,7 @@ import {
   realtimeLiveMuted,
   realtimeLiveStatus,
   realtimeLiveTranscript,
+  setRealtimeLiveToolStatus,
   startLiveRealtimeSession,
   stopLiveRealtimeSession,
   supportsNativeRealtime,
@@ -68,7 +69,7 @@ import {
 } from "./memory";
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
-import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll } from "./voice";
+import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll, voiceNotice } from "./voice";
 import { webFetch, webSearch } from "./web";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
@@ -813,6 +814,7 @@ async function runDelegatedControlSubtask(
   const stepCap = Math.min(Math.max(Math.round(maxSteps || 12), 3), 25);
 
   agentStatusText.set(`精准操控 · ${controlModelName}`);
+  setRealtimeLiveToolStatus("精准操控中…");
   setCursorStatus("精准操控中…", undefined, "spinner");
 
   const initialObs = await captureObservationMessage(
@@ -831,6 +833,7 @@ async function runDelegatedControlSubtask(
       return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
     }
 
+    setRealtimeLiveToolStatus(`精准操控 (${turn + 1}/${stepCap})…`);
     setCursorStatus(`精准操控 (${turn + 1}/${stepCap})…`, undefined, "spinner");
     const response = await callModel({
       preset,
@@ -925,6 +928,9 @@ async function executeTool(
   const cursorHint = cursorHintForTool(name, args);
   if (cursorHint) {
     setCursorStatus(cursorHint);
+    if (realtimeLiveActive()) {
+      setRealtimeLiveToolStatus(cursorHint);
+    }
   }
 
   switch (name) {
@@ -2180,23 +2186,28 @@ export async function startRealtimeLiveCall(): Promise<void> {
 
   const { preset, creds } = getActiveProvider();
   warmUpProviderTls(preset, creds);
+  voiceNotice.set(null);
   liveTimeline.set([]);
   liveTaskPlan.set([]);
 
   if (!supportsNativeRealtime(preset)) {
+    const detail = "请在 Agent 设置中切换为 OpenAI、Google Gemini 或通义千问（Qwen）以开启全双工实时说话。";
+    voiceNotice.set({ ok: false, text: `${preset.shortName} 暂不支持原生实时语音` });
     appendTimeline({
       kind: "system",
       title: `${preset.shortName} 暂不支持原生实时语音`,
-      detail: "请在 Agent 设置中切换为 OpenAI、Google Gemini 或通义千问（Qwen）以开启全双工实时说话。",
+      detail,
       ok: false,
     });
     return;
   }
 
   if (!creds.apiKey.trim() && preset.id !== "custom") {
+    const title = `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
+    voiceNotice.set({ ok: false, text: title });
     appendTimeline({
       kind: "system",
-      title: `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`,
+      title,
       ok: false,
     });
     return;
@@ -2384,6 +2395,9 @@ export async function startRealtimeLiveCall(): Promise<void> {
         },
         onSystemNote: (title, detail, ok) => {
           appendTimeline({ kind: "system", title, detail, ok });
+          if (ok === false) {
+            voiceNotice.set({ ok: false, text: detail || title });
+          }
         },
       },
     });
@@ -2391,6 +2405,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   } catch (err) {
     const msg = formatFriendlyError(err);
     playSfx("error");
+    voiceNotice.set({ ok: false, text: msg || "无法启动实时对话" });
     appendTimeline({
       kind: "system",
       title: "无法启动实时对话",
@@ -2489,7 +2504,7 @@ export async function startTask(
   // - Full-duplex hands-free conversations (`startRealtimeLiveCall`) run the Realtime Voice model
   //   paired with automatic Control Model delegation (`delegate_desktop_task`).
   if (realtimeLiveActive() || realtimeLiveConnecting()) {
-    void stopLiveRealtimeSession();
+    await stopLiveRealtimeSession();
   }
 
   const runId = ++activeRunId;

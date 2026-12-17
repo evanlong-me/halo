@@ -141,6 +141,7 @@ export interface StreamMicPollResult {
   level: number;
   gateOpen?: boolean;
   bargeIn?: boolean;
+  speaking?: boolean;
   chunks: string[];
 }
 
@@ -393,6 +394,8 @@ export const Native = {
   voiceStreamStart: (sampleRate = 16000) =>
     callBridge<{ ok: boolean }>("voice_stream_start", { sampleRate }),
   voiceStreamPoll: () => callBridge<StreamMicPollResult>("voice_stream_poll"),
+  voiceStreamSetMuted: (muted: boolean) =>
+    callBridge<{ ok: boolean }>("voice_stream_set_muted", { muted }),
   voiceStreamStop: () => callBridge<{ ok: boolean }>("voice_stream_stop"),
   voiceStreamPlayPcm: (base64Pcm: string, sampleRate = 24000) =>
     callBridge<{ ok: boolean }>("voice_stream_play_pcm", { base64Pcm, sampleRate }),

@@ -68,6 +68,12 @@ struct StreamMicArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StreamMicMuteArgs {
+    muted: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SfxPlayArgs {
     sound: String,
 }
@@ -347,6 +353,12 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stream_poll" => to_json(&voice::stream_mic_poll()),
+        "voice_stream_set_muted" => {
+            let args: StreamMicMuteArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            voice::stream_mic_set_muted(args.muted);
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "voice_stream_stop" => {
             voice::stream_mic_stop()?;
             Ok(r#"{"ok":true}"#.to_string())
@@ -707,6 +719,11 @@ mod tests {
         assert!(s_start.contains("true"));
         let s_poll = dispatch("voice_stream_poll", "{}").unwrap();
         assert!(s_poll.contains("chunks"));
+        assert!(s_poll.contains("speaking"));
+        let s_mute = dispatch("voice_stream_set_muted", r#"{"muted":true}"#).unwrap();
+        assert!(s_mute.contains("true"));
+        let s_unmute = dispatch("voice_stream_set_muted", r#"{"muted":false}"#).unwrap();
+        assert!(s_unmute.contains("true"));
         let s_stop = dispatch("voice_stream_stop", "{}").unwrap();
         assert!(s_stop.contains("true"));
         let sfx_off = dispatch("sfx_set_enabled", r#"{"enabled":false}"#).unwrap();
@@ -845,5 +862,53 @@ mod tests {
         assert!(fe_owner.last_similarity() > fe_impostor.last_similarity());
         assert!(!res_owner.pcm_bytes.is_empty());
         assert!(profile.f0_mean_hz > 95.0 && profile.f0_mean_hz < 180.0);
+
+        // 6. Barge-in during loud AI speaker playback (playback_rms = 0.25) with normal desk-distance voice:
+        //    both WITH voiceprint lock and WITHOUT voiceprint lock MUST open gate & fire barge_in!
+        let desk_owner = synth_voice(135.0, 0.65, 0.10, 0.9);
+        let mut fe_barge_locked = voice_dsp::VoiceFrontEnd::new(sr);
+        let mut locked_opened = false;
+        let mut locked_barge = false;
+        for chunk in to_bytes(&desk_owner).chunks(1280) {
+            let r = fe_barge_locked.process_chunk(chunk, sr, 0.25, &cfg, Some(&profile));
+            locked_opened |= r.gate_open;
+            locked_barge |= r.barge_in;
+        }
+        assert!(
+            locked_opened && locked_barge,
+            "normal desk-distance owner speech must barge in over loud AI playback with voiceprint lock"
+        );
+
+        let mut cfg_unlocked = cfg.clone();
+        cfg_unlocked.voiceprint_lock = false;
+        let mut fe_barge_unlocked = voice_dsp::VoiceFrontEnd::new(sr);
+        let mut unlocked_opened = false;
+        let mut unlocked_barge = false;
+        for chunk in to_bytes(&desk_owner).chunks(1280) {
+            // Simulate active AEC3 render reference frames during playback
+            fe_barge_unlocked.feed_render_frame_16k(&[0.0; 160]);
+            let r = fe_barge_unlocked.process_chunk(chunk, sr, 0.25, &cfg_unlocked, None);
+            unlocked_opened |= r.gate_open;
+            unlocked_barge |= r.barge_in;
+        }
+        assert!(
+            unlocked_opened && unlocked_barge,
+            "normal desk-distance speech must barge in over loud AI playback without voiceprint lock"
+        );
+
+        // 7. Already-open gate when AI starts speaking must ALSO trigger barge-in when owner keeps speaking
+        let mut fe_already_open = voice_dsp::VoiceFrontEnd::new(sr);
+        let pre_speech = synth_voice(135.0, 0.45, 0.16, 0.2);
+        let r_pre = fe_already_open.process_chunk(&to_bytes(&pre_speech), sr, 0.0, &cfg, Some(&profile));
+        assert!(r_pre.gate_open);
+        let mut continued_barge = false;
+        for chunk in to_bytes(&desk_owner).chunks(1280) {
+            let r = fe_already_open.process_chunk(chunk, sr, 0.22, &cfg, Some(&profile));
+            continued_barge |= r.barge_in;
+        }
+        assert!(
+            continued_barge,
+            "owner speaking while gate was already open must still trigger barge-in when AI speaks"
+        );
     }
 }

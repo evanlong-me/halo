@@ -879,6 +879,7 @@ pub struct StreamMicPollResult {
     pub level: f64,
     pub gate_open: bool,
     pub barge_in: bool,
+    pub speaking: bool,
     pub chunks: Vec<String>,
 }
 
@@ -914,6 +915,8 @@ static STREAM_MIC_SHARED: OnceLock<Arc<Mutex<StreamMicShared>>> = OnceLock::new(
 static STREAM_MIC_SLOT: OnceLock<Mutex<Option<ActiveStreamMic>>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static STREAM_MIC_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static STREAM_MIC_MUTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
 fn stream_mic_shared() -> &'static Arc<Mutex<StreamMicShared>> {
@@ -952,40 +955,63 @@ extern "C" fn stream_input_callback(
     let byte_len = unsafe { (*in_buffer).m_audio_data_byte_size as usize };
     let data_ptr = unsafe { (*in_buffer).m_audio_data as *const u8 };
     if byte_len > 0 && !data_ptr.is_null() {
-        let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
-        let echo_rms = current_playback_echo_rms();
-        let processed =
-            crate::voice_dsp::process_live_mic_chunk(slice, state.sample_rate, echo_rms);
+        if STREAM_MIC_MUTED.load(Ordering::Acquire) {
+            if let Ok(mut st) = state.shared.lock() {
+                st.level = 0.0;
+                st.gate_open = false;
+                st.barge_in = false;
+                st.chunks.clear();
+            }
+            if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
+                let _ = crate::cursor_daemon::send_ex(
+                    "mode",
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(0.0),
+                    Some(true),
+                    None,
+                );
+            }
+        } else {
+            let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
+            let echo_rms = current_playback_echo_rms();
+            let processed =
+                crate::voice_dsp::process_live_mic_chunk(slice, state.sample_rate, echo_rms);
 
-        if processed.barge_in {
-            stream_audio_soft_barge_in();
-        }
-
-        if let Ok(mut st) = state.shared.lock() {
-            st.level = processed.gated_level;
-            st.gate_open = processed.gate_open;
             if processed.barge_in {
-                st.barge_in = true;
+                stream_audio_soft_barge_in();
             }
-            if !processed.pcm_bytes.is_empty() {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&processed.pcm_bytes);
-                if st.chunks.len() > 80 {
-                    st.chunks.pop_front();
+
+            if let Ok(mut st) = state.shared.lock() {
+                st.level = processed.gated_level;
+                st.gate_open = processed.gate_open;
+                if processed.barge_in {
+                    st.barge_in = true;
                 }
-                st.chunks.push_back(b64);
+                if !processed.pcm_bytes.is_empty() {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&processed.pcm_bytes);
+                    if st.chunks.len() > 80 {
+                        st.chunks.pop_front();
+                    }
+                    st.chunks.push_back(b64);
+                }
             }
-        }
-        if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
-            let _ = crate::cursor_daemon::send_ex(
-                "mode",
-                None,
-                None,
-                None,
-                Some("live"),
-                Some(processed.gated_level),
-                Some(true),
-                None,
-            );
+            if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
+                // Pass `mode: None` so passive audio-level ticks NEVER clobber explicit
+                // `spinner` / `live` / `pointer` cursor modes set by the realtime state machine.
+                let _ = crate::cursor_daemon::send_ex(
+                    "mode",
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(processed.gated_level),
+                    Some(true),
+                    None,
+                );
+            }
         }
     }
     if !state.stopped.load(Ordering::Acquire) {
@@ -1016,6 +1042,7 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
         }
 
         let sr = sample_rate.clamp(8_000, 48_000);
+        STREAM_MIC_MUTED.store(false, Ordering::Release);
         crate::voice_dsp::reset_stream_state(sr);
         if let Ok(mut st) = stream_mic_shared().lock() {
             st.active = true;
@@ -1109,7 +1136,25 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
     }
 }
 
+pub fn stream_mic_set_muted(muted: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        STREAM_MIC_MUTED.store(muted, Ordering::Release);
+        if muted && let Ok(mut st) = stream_mic_shared().lock() {
+            st.level = 0.0;
+            st.gate_open = false;
+            st.barge_in = false;
+            st.chunks.clear();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = muted;
+    }
+}
+
 pub fn stream_mic_poll() -> StreamMicPollResult {
+    let speaking = stream_audio_is_active();
     #[cfg(target_os = "macos")]
     {
         if let Ok(mut st) = stream_mic_shared().lock() {
@@ -1121,6 +1166,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
                 level: st.level,
                 gate_open: st.gate_open,
                 barge_in,
+                speaking,
                 chunks,
             }
         } else {
@@ -1129,6 +1175,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
                 level: 0.0,
                 gate_open: false,
                 barge_in: false,
+                speaking,
                 chunks: Vec::new(),
             }
         }
@@ -1140,6 +1187,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
             level: 0.0,
             gate_open: false,
             barge_in: false,
+            speaking,
             chunks: Vec::new(),
         }
     }
@@ -1148,6 +1196,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
 pub fn stream_mic_stop() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        STREAM_MIC_MUTED.store(false, Ordering::Release);
         STREAM_MIC_GEN.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut slot) = stream_mic_slot().lock()
             && let Some(active) = slot.take()
@@ -1202,6 +1251,8 @@ static STREAM_OUT_ENGINE: OnceLock<Mutex<Option<StreamOutEngine>>> = OnceLock::n
 static PLAYBACK_RMS_BITS: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "macos")]
 static PLAYBACK_TAIL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static STREAM_OUT_SOFT_STOP: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
 fn now_epoch_ms() -> u64 {
@@ -1213,19 +1264,18 @@ fn now_epoch_ms() -> u64 {
 
 #[cfg(target_os = "macos")]
 pub fn current_playback_echo_rms() -> f32 {
+    if STREAM_OUT_SOFT_STOP.load(Ordering::Acquire) {
+        return 0.0;
+    }
     let now = now_epoch_ms();
     let tail_until = PLAYBACK_TAIL_UNTIL_MS.load(Ordering::Relaxed);
     if now > tail_until {
         return 0.0;
     }
     let raw = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
-    // Smoothly decay echo floor across the 520ms room reverberation tail
+    // Smoothly decay echo floor across the 260ms room reverberation tail
     let remaining = tail_until.saturating_sub(now) as f32;
-    if remaining >= 520.0 {
-        raw
-    } else {
-        raw * (remaining / 520.0).clamp(0.0, 1.0)
-    }
+    raw * (remaining / 260.0).clamp(0.0, 1.0)
 }
 
 #[cfg(target_os = "macos")]
@@ -1251,6 +1301,16 @@ extern "C" fn stream_out_callback(
     let (should_pause, pause_gen, disposing) = if let Ok(mut st) = shared.lock() {
         if st.disposing || !st.running {
             (false, 0, true)
+        } else if STREAM_OUT_SOFT_STOP.load(Ordering::Acquire) {
+            st.samples.clear();
+            dst.fill(0);
+            st.was_silent = true;
+            st.silent_buffers = st.silent_buffers.saturating_add(1);
+            let pause = st.silent_buffers >= 80;
+            if pause {
+                st.running = false;
+            }
+            (pause, st.play_gen, false)
         } else if st.samples.is_empty() {
             dst.fill(0);
             st.was_silent = true;
@@ -1289,9 +1349,9 @@ extern "C" fn stream_out_callback(
             let out_rms = (sum_sq / (n.max(1) as f32)).sqrt();
             if out_rms > 0.004 {
                 let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
-                let smoothed = prev.max(out_rms) * 0.65 + out_rms * 0.35;
+                let smoothed = prev * 0.55 + out_rms * 0.45;
                 PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
-                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 340, Ordering::Relaxed);
+                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 260, Ordering::Relaxed);
             }
             (false, st.play_gen, false)
         }
@@ -1415,6 +1475,9 @@ pub fn stream_audio_is_active() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
+        if STREAM_OUT_SOFT_STOP.load(Ordering::Acquire) {
+            return false;
+        }
         let Ok(guard) = stream_out_slot().lock() else {
             return false;
         };
@@ -1424,7 +1487,7 @@ pub fn stream_audio_is_active() -> bool {
         let Ok(st) = unsafe { &*eng.shared }.lock() else {
             return false;
         };
-        st.running && (!st.samples.is_empty() || st.silent_buffers < 12)
+        st.running && (!st.samples.is_empty() || st.silent_buffers < 6)
     }
 }
 
@@ -1477,6 +1540,7 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
             return Ok(());
         };
 
+        STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         let mut need_start = false;
         {
             let mut st = unsafe { &*eng.shared }
@@ -1512,29 +1576,22 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
     }
 }
 
-/// Non-blocking 15ms cosine fade-out barge-in stop called directly from the real-time mic thread.
-/// Yields speaker output smoothly with zero digital click and zero lock contention.
+/// Non-blocking immediate barge-in stop called directly from the real-time mic thread.
+/// Uses an atomic flag so playback silences even under lock contention, plus truncates queued samples.
 #[cfg(target_os = "macos")]
 pub fn stream_audio_soft_barge_in() {
     if cfg!(test) {
         return;
     }
+    STREAM_OUT_SOFT_STOP.store(true, Ordering::Release);
     PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
     PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
     if let Ok(mut guard) = stream_out_slot().try_lock()
         && let Some(eng) = guard.as_mut()
         && let Ok(mut st) = unsafe { &*eng.shared }.try_lock()
     {
-        let fade_len = ((st.sample_rate as usize) * 15 / 1000).clamp(160, 720);
-        let keep = st.samples.len().min(fade_len);
-        st.samples.truncate(keep);
-        if keep > 1 {
-            let denom = (keep - 1) as f32;
-            for (i, sample) in st.samples.iter_mut().enumerate() {
-                let gain = 0.5 * (1.0 + (std::f32::consts::PI * (i as f32 / denom)).cos());
-                *sample = ((*sample as f32) * gain) as i16;
-            }
-        }
+        st.samples.clear();
+        st.was_silent = true;
     }
 }
 
@@ -1544,6 +1601,7 @@ pub fn stream_audio_stop() {
         if cfg!(test) {
             return;
         }
+        STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
         PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
         if let Ok(mut guard) = stream_out_slot().lock()
@@ -1972,6 +2030,7 @@ pub fn sfx_play(sound: &str) -> Result<(), String> {
             return Ok(());
         };
 
+        STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         let mut need_start = false;
         {
             let mut st = unsafe { &*eng.shared }

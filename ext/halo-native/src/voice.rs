@@ -2138,6 +2138,10 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
     crate::audio_native::stream_mic_poll()
 }
 
+pub fn stream_mic_set_muted(muted: bool) {
+    crate::audio_native::stream_mic_set_muted(muted);
+}
+
 pub fn stream_mic_stop() -> Result<(), String> {
     crate::audio_native::stream_mic_stop()
 }

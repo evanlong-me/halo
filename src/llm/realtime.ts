@@ -158,6 +158,7 @@ interface LiveSessionState {
   lastFrameSentAt: number;
   lastLogicalWidth: number;
   lastCursorLabel: string;
+  lastCursorMode: string;
   screenPermWarned: boolean;
   lastOpenAiImageItemId: string | null;
   lastOpenAiUiItemId: string | null;
@@ -165,7 +166,53 @@ interface LiveSessionState {
   requestVisualFrame: (
     reason: "init" | "speech" | "ui_change" | "sparse" | "periodic" | "tool_after",
   ) => Promise<void>;
-  setLiveStatus: (label: string, forceCursor?: boolean) => void;
+  setLiveStatus: (label: string, mode?: "live" | "spinner" | "pointer", forceCursor?: boolean) => void;
+  interruptCurrentTurn: (userIsSpeaking: boolean, notifyServerCancel?: boolean) => void;
+  onMuteChanged: (muted: boolean) => void;
+  setToolStatusLabel: (label: string) => void;
+}
+
+function friendlyLiveToolLabel(name: string): string {
+  switch (name) {
+    case "delegate_desktop_task":
+      return "精准操控中…";
+    case "capture_screen":
+      return "查看屏幕…";
+    case "get_ui_tree":
+      return "识别界面…";
+    case "mouse_click":
+      return "点击目标…";
+    case "mouse_move":
+      return "移动光标…";
+    case "mouse_drag":
+      return "拖拽中…";
+    case "mouse_scroll":
+      return "滚动页面…";
+    case "keyboard_type":
+      return "输入文字…";
+    case "keyboard_hotkey":
+      return "按下快捷键…";
+    case "open_app":
+    case "open_url":
+    case "open_path":
+      return "打开中…";
+    case "web_search":
+    case "web_fetch":
+      return "联网查找…";
+    case "annotate_screen":
+      return "画圈标注…";
+    case "clipboard_read":
+    case "clipboard_write":
+      return "处理剪贴板…";
+    case "load_skill":
+      return "加载技能…";
+    case "run_shell":
+      return "处理中…";
+    default:
+      if (name.startsWith("memory_")) return "整理记忆…";
+      if (name.startsWith("mcp__")) return "调用扩展工具…";
+      return "执行操作…";
+  }
 }
 
 let liveSession: LiveSessionState | null = null;
@@ -241,17 +288,25 @@ export function supportsNativeRealtime(preset: ProviderPreset): boolean {
 export function toggleRealtimeMute(): boolean {
   const next = !realtimeLiveMuted();
   realtimeLiveMuted.set(next);
+  void Native.voiceStreamSetMuted(next).catch(() => undefined);
   if (realtimeLiveActive() && liveSession && !liveSession.stopped) {
-    liveSession.setLiveStatus(next ? "已静音" : "聆听中…", true);
+    liveSession.onMuteChanged(next);
   }
   return next;
 }
 
-export function interruptRealtimeSpeech(): void {
-  flushStreamAudioQueue();
-  if (liveSession && !liveSession.stopped && liveSession.protocol !== "gemini-live") {
-    void liveSession.ws.write(JSON.stringify({ type: "response.cancel" })).catch(() => undefined);
+export function setRealtimeLiveToolStatus(label: string): void {
+  if (realtimeLiveActive() && liveSession && !liveSession.stopped) {
+    liveSession.setToolStatusLabel(label);
   }
+}
+
+export function interruptRealtimeSpeech(): void {
+  if (liveSession && !liveSession.stopped) {
+    liveSession.interruptCurrentTurn(false, true);
+    return;
+  }
+  flushStreamAudioQueue();
 }
 
 export async function stopLiveRealtimeSession(): Promise<void> {
@@ -263,6 +318,7 @@ export async function stopLiveRealtimeSession(): Promise<void> {
   realtimeLiveActive.set(false);
   realtimeConnected.set(false);
   realtimeLiveMuted.set(false);
+  realtimeLiveTranscript.set("");
   realtimeLiveStatus.set("未连接");
 
   if (cur) {
@@ -284,6 +340,7 @@ export async function stopLiveRealtimeSession(): Promise<void> {
   if (cur || wasConnecting) {
     flushStreamAudioQueue();
     await Promise.all([
+      Native.voiceStreamSetMuted(false).catch(() => undefined),
       Native.voiceStreamStop().catch(() => undefined),
       Native.voiceStreamStopAudio().catch(() => undefined),
       Native.virtualCursor({ cmd: "hide" }).catch(() => undefined),
@@ -697,18 +754,98 @@ export async function startLiveRealtimeSession(params: {
     }
   };
 
-  const setLiveStatus = (label: string, forceCursor = false) => {
+  const setLiveStatus = (
+    label: string,
+    mode?: "live" | "spinner" | "pointer",
+    forceCursor = false,
+  ) => {
     if (state.stopped || liveSession?.id !== sessionId) return;
     realtimeLiveStatus.set(label);
-    if (!forceCursor && state.lastCursorLabel === label) return;
+    const resolvedMode: "live" | "spinner" | "pointer" =
+      mode ?? (label.endsWith("…") || label.endsWith("...") ? "spinner" : "pointer");
+    if (!forceCursor && state.lastCursorLabel === label && state.lastCursorMode === resolvedMode) {
+      return;
+    }
     state.lastCursorLabel = label;
-    const isAnimated = label.endsWith("…") || label.endsWith("...");
+    state.lastCursorMode = resolvedMode;
     void Native.virtualCursor({
       cmd: "mode",
-      mode: isAnimated ? "spinner" : "pointer",
+      mode: resolvedMode,
       label,
       follow: true,
     }).catch(() => undefined);
+  };
+
+  // Authoritative unified realtime state machine (drives BOTH main panel & virtual cursor in lockstep)
+  let serverAudioOpen = false;
+  let localAudioPlaying = false;
+  let lastAudioEnqueuedAt = 0;
+  let suppressCurrentAudioTurn = false;
+  let bargeInAtMs = 0;
+  let bargeInSuppressUntilMs = 0;
+  let localUserSpeaking = false;
+  let serverSpeechActive = false;
+  let spokeInCurrentUtterance = false;
+  let waitingForModelReply = false;
+  let thinkingUntilMs = 0;
+  let activeToolCalls = 0;
+  let activeToolLabel = "";
+  let lastUiContextSentAt = 0;
+  let lastAudioSentAt = Date.now();
+  let resetAssistantTurnHook: (() => void) | null = null;
+
+  const isModelCurrentlySpeaking = () =>
+    !suppressCurrentAudioTurn && (serverAudioOpen || localAudioPlaying);
+
+  const syncLiveStatus = (forceCursor = false) => {
+    if (state.stopped || liveSession?.id !== sessionId) return;
+    if (realtimeLiveMuted()) {
+      setLiveStatus("已静音", "pointer", forceCursor);
+      return;
+    }
+    if (activeToolCalls > 0) {
+      setLiveStatus(activeToolLabel || "执行操作…", "spinner", forceCursor);
+      return;
+    }
+    if (isModelCurrentlySpeaking()) {
+      setLiveStatus("说话中…", "live", forceCursor);
+      return;
+    }
+    if (localUserSpeaking || serverSpeechActive) {
+      setLiveStatus("聆听中…", "live", forceCursor);
+      return;
+    }
+    if (waitingForModelReply) {
+      setLiveStatus("思考中…", "spinner", forceCursor);
+      return;
+    }
+    setLiveStatus("聆听中…", "live", forceCursor);
+  };
+
+  const triggerBargeIn = (userIsSpeaking: boolean, notifyServerCancel = true) => {
+    if (state.stopped || liveSession?.id !== sessionId) return;
+    flushStreamAudioQueue();
+    lastAudioEnqueuedAt = 0;
+    serverAudioOpen = false;
+    localAudioPlaying = false;
+    const now = Date.now();
+    suppressCurrentAudioTurn = true;
+    bargeInAtMs = now;
+    bargeInSuppressUntilMs = now + 950;
+    waitingForModelReply = false;
+    thinkingUntilMs = 0;
+    if (userIsSpeaking) {
+      localUserSpeaking = true;
+      spokeInCurrentUtterance = true;
+    }
+    resetAssistantTurnHook?.();
+    params.callbacks.onTurnStart?.();
+    if (notifyServerCancel && protocol !== "gemini-live") {
+      void state.ws
+        .write(JSON.stringify({ type: "response.cancel" }))
+        .catch(() => undefined);
+    }
+    syncLiveStatus(true);
   };
 
   const state: LiveSessionState = {
@@ -725,12 +862,27 @@ export async function startLiveRealtimeSession(params: {
     lastFrameSentAt: 0,
     lastLogicalWidth: 0,
     lastCursorLabel: "",
+    lastCursorMode: "",
     screenPermWarned: false,
     lastOpenAiImageItemId: null,
     lastOpenAiUiItemId: null,
     openAiItemSeq: 0,
     requestVisualFrame: pushVisualFrame,
     setLiveStatus,
+    interruptCurrentTurn: triggerBargeIn,
+    onMuteChanged: (muted) => {
+      if (muted) {
+        localUserSpeaking = false;
+        spokeInCurrentUtterance = false;
+      }
+      syncLiveStatus(true);
+    },
+    setToolStatusLabel: (label) => {
+      if (activeToolCalls > 0 && label.trim()) {
+        activeToolLabel = label.trim();
+        syncLiveStatus();
+      }
+    },
   };
   liveSession = state;
   realtimeLiveConnecting.set(false);
@@ -738,44 +890,104 @@ export async function startLiveRealtimeSession(params: {
   realtimeLiveActive.set(true);
   realtimeLiveMuted.set(false);
   realtimeLiveTranscript.set("");
-  state.setLiveStatus("聆听中…", true);
+  syncLiveStatus(true);
 
-  let modelSpeaking = false;
-  let toolExecuting = false;
-  let lastUiContextSentAt = 0;
-  let lastAudioSentAt = Date.now();
-  // Precomputed 100ms silent 16kHz mono PCM16 (3200 zero bytes) keeps Interactions full-duplex timeline alive while gated closed
-  const silent100msB64 = useGeminiInteractions
-    ? btoa(String.fromCharCode(...new Uint8Array(3200)))
-    : "";
+  // Precomputed 100ms silent 16kHz mono PCM16 (3200 zero bytes) keeps Interactions full-duplex timeline alive while gated closed or muted
+  const silent100msB64 = useGeminiInteractions ? btoa("\0".repeat(3200)) : "";
 
-  // 1. Live Mic PCM16 Pump (~35ms poll -> smooth local barge-in + ordered WS forward)
+  // 1. Live Mic PCM16 Pump (~35ms poll -> smooth local barge-in + hardware playback state sync + ordered WS forward)
   state.micTimer = setInterval(() => {
     if (state.stopped || state.micBusy || liveSession?.id !== sessionId) return;
     state.micBusy = true;
     void (async () => {
       try {
         const polled = await Native.voiceStreamPoll().catch(() => null);
-        if (!polled || state.stopped || realtimeLiveMuted()) {
+        if (!polled || state.stopped) {
           return;
         }
-        // Instant local barge-in: AEC3 + RNNoise + Earshot VAD + CAM++ confirmed owner voice
-        // while Halo was speaking — yield playback immediately without waiting for cloud RTT!
-        if (polled.bargeIn) {
-          modelSpeaking = false;
-          audioPlaySeq += 1;
-          params.callbacks.onTurnStart?.();
-          if (protocol !== "gemini-live") {
-            void state.ws
-              .write(JSON.stringify({ type: "response.cancel" }))
+
+        const now = Date.now();
+        // Sync true CoreAudio speaker playback status so "说话中…" stays accurate until audio actually finishes!
+        const withinStartupGrace = lastAudioEnqueuedAt > 0 && now - lastAudioEnqueuedAt < 260;
+        const nextLocalPlaying =
+          !suppressCurrentAudioTurn && (Boolean(polled.speaking) || withinStartupGrace);
+        if (nextLocalPlaying !== localAudioPlaying) {
+          localAudioPlaying = nextLocalPlaying;
+          syncLiveStatus();
+        }
+
+        // Expire safety timeouts cleanly
+        if (waitingForModelReply && thinkingUntilMs > 0 && now > thinkingUntilMs) {
+          waitingForModelReply = false;
+          thinkingUntilMs = 0;
+          syncLiveStatus();
+        }
+        if (
+          suppressCurrentAudioTurn &&
+          !localUserSpeaking &&
+          !serverSpeechActive &&
+          now > bargeInSuppressUntilMs
+        ) {
+          suppressCurrentAudioTurn = false;
+        }
+
+        // When muted, never forward mic audio or trigger barge-in, but keep Interactions duplex timeline alive
+        if (realtimeLiveMuted()) {
+          if (localUserSpeaking) {
+            localUserSpeaking = false;
+            spokeInCurrentUtterance = false;
+            syncLiveStatus();
+          }
+          if (useGeminiInteractions && now - lastAudioSentAt >= 180) {
+            lastAudioSentAt = now;
+            await state.ws
+              .write(
+                JSON.stringify({
+                  event_type: "input.audio.append",
+                  data: silent100msB64,
+                }),
+              )
               .catch(() => undefined);
           }
-          state.setLiveStatus("聆听中…", true);
+          return;
+        }
+
+        // Instant local barge-in: AEC3 + RNNoise + Earshot VAD + CAM++ confirmed user voice
+        // while Halo was speaking — flush CoreAudio immediately & suppress stale in-flight chunks!
+        if (polled.bargeIn) {
+          triggerBargeIn(true, true);
           void state.requestVisualFrame("speech");
         }
+
+        // Track live local speech gate transitions so panel & cursor reflect 聆听中… -> 思考中… reliably
+        if (polled.gateOpen) {
+          if (!localUserSpeaking) {
+            localUserSpeaking = true;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
+            syncLiveStatus();
+          }
+          if (polled.chunks.length > 0) {
+            spokeInCurrentUtterance = true;
+          }
+        } else if (localUserSpeaking) {
+          localUserSpeaking = false;
+          if (
+            spokeInCurrentUtterance &&
+            !serverAudioOpen &&
+            !localAudioPlaying &&
+            activeToolCalls === 0
+          ) {
+            waitingForModelReply = true;
+            thinkingUntilMs = now + 10_000;
+          }
+          spokeInCurrentUtterance = false;
+          syncLiveStatus();
+        }
+
         if (polled.chunks.length === 0) {
-          if (useGeminiInteractions && Date.now() - lastAudioSentAt >= 180) {
-            lastAudioSentAt = Date.now();
+          if (useGeminiInteractions && now - lastAudioSentAt >= 180) {
+            lastAudioSentAt = now;
             await state.ws
               .write(
                 JSON.stringify({
@@ -854,7 +1066,7 @@ export async function startLiveRealtimeSession(params: {
         const compactNodes = formatCompactUiNodes(tree, 75);
         const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 300)}`;
         const uiCooldownOk = Date.now() - lastUiContextSentAt >= 3200;
-        if (sig !== state.lastUiSignature && uiCooldownOk && !modelSpeaking && !toolExecuting) {
+        if (sig !== state.lastUiSignature && uiCooldownOk && !isModelCurrentlySpeaking() && activeToolCalls === 0) {
           state.lastUiSignature = sig;
           lastUiContextSentAt = Date.now();
           uiChanged = true;
@@ -955,6 +1167,19 @@ export async function startLiveRealtimeSession(params: {
       }
     };
 
+    const resetAssistantTurn = () => {
+      if (assistantBuf.trim()) {
+        const parsed = parsePointTag(assistantBuf);
+        if (parsed.spokenText) {
+          params.callbacks.onAssistantText?.(parsed.spokenText, true);
+        }
+      }
+      assistantBuf = "";
+      hasOutputTranscriptionThisTurn = false;
+      pointFiredThisTurn = false;
+    };
+    resetAssistantTurnHook = resetAssistantTurn;
+
     try {
       while (!state.stopped && liveSession?.id === sessionId) {
         const raw = await state.ws.read();
@@ -983,27 +1208,64 @@ export async function startLiveRealtimeSession(params: {
                 interactionOutputRate = r;
               }
             }
+            if (suppressCurrentAudioTurn && Date.now() - bargeInAtMs >= 260) {
+              suppressCurrentAudioTurn = false;
+            }
+            if (!suppressCurrentAudioTurn) {
+              serverAudioOpen = true;
+              waitingForModelReply = false;
+              thinkingUntilMs = 0;
+              syncLiveStatus();
+            }
           } else if (evType === "output.audio.append") {
             const data = typeof msg.data === "string" ? msg.data : "";
             if (data) {
+              if (suppressCurrentAudioTurn) {
+                continue;
+              }
               flushUserTranscript();
-              modelSpeaking = true;
-              state.setLiveStatus("说话中…");
+              serverAudioOpen = true;
+              waitingForModelReply = false;
+              thinkingUntilMs = 0;
+              lastAudioEnqueuedAt = Date.now();
+              syncLiveStatus();
               enqueueStreamAudioPcm(data, interactionOutputRate);
             }
           } else if (evType === "output.audio.stop") {
-            modelSpeaking = false;
-            if (!toolExecuting) {
-              state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
+            serverAudioOpen = false;
+            suppressCurrentAudioTurn = false;
+            const wasInterrupted =
+              msg.interrupted === true ||
+              String(msg.reason ?? "").toLowerCase().includes("interrupt");
+            if (wasInterrupted) {
+              flushStreamAudioQueue();
+              lastAudioEnqueuedAt = 0;
+              localAudioPlaying = false;
+              resetAssistantTurn();
             }
+            syncLiveStatus(true);
+          } else if (
+            evType === "output.audio.interrupted" ||
+            evType === "interaction.interrupted" ||
+            evType === "turn.interrupted"
+          ) {
+            flushStreamAudioQueue();
+            lastAudioEnqueuedAt = 0;
+            serverAudioOpen = false;
+            localAudioPlaying = false;
+            suppressCurrentAudioTurn = false;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
+            resetAssistantTurn();
+            syncLiveStatus(true);
           } else if (evType === "output.transcript.start") {
             const tid = String(msg.transcript_id ?? "");
             const src = String(msg.source ?? "model");
             if (tid) interactionTranscriptSources.set(tid, src);
             if (src === "user") {
               params.callbacks.onTurnStart?.();
-              state.setLiveStatus("聆听中…");
               void state.requestVisualFrame("speech");
+              syncLiveStatus();
             } else {
               flushUserTranscript();
               assistantBuf = "";
@@ -1018,7 +1280,7 @@ export async function startLiveRealtimeSession(params: {
               if (src === "user") {
                 userTranscriptBuf += delta;
                 realtimeLiveTranscript.set(userTranscriptBuf.trim());
-              } else {
+              } else if (!suppressCurrentAudioTurn) {
                 flushUserTranscript();
                 assistantBuf += delta;
                 maybeTriggerStreamingPoint();
@@ -1031,9 +1293,11 @@ export async function startLiveRealtimeSession(params: {
             interactionTranscriptSources.delete(tid);
             if (src === "user") {
               flushUserTranscript();
-              if (!modelSpeaking && !toolExecuting) {
-                state.setLiveStatus("思考中…");
+              if (!serverAudioOpen && !localAudioPlaying && activeToolCalls === 0) {
+                waitingForModelReply = true;
+                thinkingUntilMs = Date.now() + 10_000;
               }
+              syncLiveStatus();
             } else {
               if (assistantBuf.trim()) {
                 const parsed = parsePointTag(assistantBuf);
@@ -1046,6 +1310,24 @@ export async function startLiveRealtimeSession(params: {
               pointFiredThisTurn = false;
             }
           } else if (evType === "interaction.status_update") {
+            const rawStatus = String(msg.status ?? "").toLowerCase();
+            if (rawStatus === "idle") {
+              serverAudioOpen = false;
+              suppressCurrentAudioTurn = false;
+              waitingForModelReply = false;
+              thinkingUntilMs = 0;
+              syncLiveStatus();
+            } else if (
+              (rawStatus === "in_progress" || rawStatus === "thinking" || rawStatus === "processing") &&
+              !serverAudioOpen &&
+              !localAudioPlaying &&
+              !localUserSpeaking &&
+              activeToolCalls === 0
+            ) {
+              waitingForModelReply = true;
+              thinkingUntilMs = Date.now() + 12_000;
+              syncLiveStatus();
+            }
             const u = msg.usage as Record<string, unknown> | undefined;
             if (u && typeof u === "object") {
               const inTok = Number(u.total_input_tokens ?? 0) || 0;
@@ -1087,8 +1369,12 @@ export async function startLiveRealtimeSession(params: {
             const callId = String(msg.call_id ?? msg.id ?? `int_${Date.now()}`);
             const name = String(msg.name ?? "");
             const args = parseArgsSafe(msg.arguments);
-            toolExecuting = true;
+            activeToolCalls += 1;
+            activeToolLabel = friendlyLiveToolLabel(name);
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
             flushUserTranscript();
+            syncLiveStatus(true);
             void (async () => {
               try {
                 const res = await params.callbacks.onToolCall(name, args);
@@ -1118,7 +1404,15 @@ export async function startLiveRealtimeSession(params: {
                   )
                   .catch(() => undefined);
               } finally {
-                toolExecuting = false;
+                activeToolCalls = Math.max(0, activeToolCalls - 1);
+                if (activeToolCalls === 0) {
+                  activeToolLabel = "";
+                  if (name !== "annotate_screen") {
+                    waitingForModelReply = true;
+                    thinkingUntilMs = Date.now() + 12_000;
+                  }
+                }
+                syncLiveStatus(true);
               }
             })();
           }
@@ -1146,23 +1440,34 @@ export async function startLiveRealtimeSession(params: {
 
           const va = msg.voiceActivity as Record<string, unknown> | undefined;
           if (va?.voiceActivityType === "ACTIVITY_START") {
+            serverSpeechActive = true;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
             params.callbacks.onTurnStart?.();
-            state.setLiveStatus("聆听中…");
             void state.requestVisualFrame("speech");
+            syncLiveStatus();
           } else if (va?.voiceActivityType === "ACTIVITY_END") {
-            state.setLiveStatus("思考中…");
+            serverSpeechActive = false;
+            if (!serverAudioOpen && !localAudioPlaying && activeToolCalls === 0) {
+              waitingForModelReply = true;
+              thinkingUntilMs = Date.now() + 10_000;
+            }
+            syncLiveStatus();
           }
 
           const sc = msg.serverContent as Record<string, unknown> | undefined;
           if (sc) {
             if (sc.interrupted === true) {
-              // Instant Barge-in stop when verified owner speaks over model
-              modelSpeaking = false;
+              // Instant Barge-in stop confirmed by Gemini Live server
+              serverAudioOpen = false;
+              localAudioPlaying = false;
+              suppressCurrentAudioTurn = false;
+              waitingForModelReply = false;
+              thinkingUntilMs = 0;
+              lastAudioEnqueuedAt = 0;
               flushStreamAudioQueue();
-              assistantBuf = "";
-              hasOutputTranscriptionThisTurn = false;
-              pointFiredThisTurn = false;
-              state.setLiveStatus("聆听中…", true);
+              resetAssistantTurn();
+              syncLiveStatus(true);
             }
             const inTrans = sc.inputTranscription as Record<string, unknown> | undefined;
             if (typeof inTrans?.text === "string" && inTrans.text) {
@@ -1170,7 +1475,7 @@ export async function startLiveRealtimeSession(params: {
               realtimeLiveTranscript.set(userTranscriptBuf.trim());
             }
             const outTrans = sc.outputTranscription as Record<string, unknown> | undefined;
-            if (typeof outTrans?.text === "string" && outTrans.text) {
+            if (typeof outTrans?.text === "string" && outTrans.text && !suppressCurrentAudioTurn) {
               flushUserTranscript();
               hasOutputTranscriptionThisTurn = true;
               assistantBuf += outTrans.text;
@@ -1180,7 +1485,12 @@ export async function startLiveRealtimeSession(params: {
             const modelTurn = sc.modelTurn as Record<string, unknown> | undefined;
             const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
             for (const part of parts) {
-              if (typeof part.text === "string" && part.text && !hasOutputTranscriptionThisTurn) {
+              if (
+                typeof part.text === "string" &&
+                part.text &&
+                !hasOutputTranscriptionThisTurn &&
+                !suppressCurrentAudioTurn
+              ) {
                 flushUserTranscript();
                 assistantBuf += part.text;
                 maybeTriggerStreamingPoint();
@@ -1188,14 +1498,23 @@ export async function startLiveRealtimeSession(params: {
               }
               const inline = part.inlineData as Record<string, unknown> | undefined;
               if (inline && typeof inline.data === "string" && inline.data) {
+                if (suppressCurrentAudioTurn) {
+                  continue;
+                }
                 flushUserTranscript();
-                modelSpeaking = true;
-                state.setLiveStatus("说话中…");
+                serverAudioOpen = true;
+                waitingForModelReply = false;
+                thinkingUntilMs = 0;
+                lastAudioEnqueuedAt = Date.now();
+                syncLiveStatus();
                 enqueueStreamAudioPcm(inline.data, 24000);
               }
             }
             if (sc.turnComplete === true) {
-              modelSpeaking = false;
+              serverAudioOpen = false;
+              suppressCurrentAudioTurn = false;
+              waitingForModelReply = false;
+              thinkingUntilMs = 0;
               flushUserTranscript();
               if (assistantBuf.trim()) {
                 const parsed = parsePointTag(assistantBuf);
@@ -1207,80 +1526,105 @@ export async function startLiveRealtimeSession(params: {
               assistantBuf = "";
               hasOutputTranscriptionThisTurn = false;
               pointFiredThisTurn = false;
-              state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
+              syncLiveStatus(true);
             }
           }
 
           const toolCall = msg.toolCall as Record<string, unknown> | undefined;
           if (toolCall && Array.isArray(toolCall.functionCalls)) {
-            toolExecuting = true;
-            flushUserTranscript();
             const calls = toolCall.functionCalls as Array<Record<string, unknown>>;
-            const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
-            try {
-              for (const fc of calls) {
-                if (state.stopped) break;
-                const name = String(fc.name ?? "");
-                const id = String(fc.id ?? `gem_${Date.now()}`);
-                const args = parseArgsSafe(fc.args);
-                const res = await params.callbacks.onToolCall(name, args);
-                responses.push({ id, name, response: { result: res.content } });
-              }
-              if (!state.stopped) {
-                const calledCapture = calls.some((fc) => String(fc.name ?? "") === "capture_screen");
-                const touchedUi = calls.some((fc) => {
-                  const n = String(fc.name ?? "");
-                  return (
-                    n === "delegate_desktop_task" ||
-                    n === "open_app" ||
-                    n === "open_url" ||
-                    n === "mouse_click" ||
-                    n === "mouse_drag" ||
-                    n === "mouse_scroll" ||
-                    n === "keyboard_type" ||
-                    n === "keyboard_hotkey"
-                  );
-                });
-                const calledCircle = calls.some((fc) => String(fc.name ?? "") === "annotate_screen");
-                if (!calledCircle) {
-                  state.setLiveStatus("思考中…", true);
+            activeToolCalls += 1;
+            activeToolLabel = friendlyLiveToolLabel(String(calls[0]?.name ?? ""));
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
+            flushUserTranscript();
+            syncLiveStatus(true);
+            void (async () => {
+              const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
+              let calledCircle = false;
+              try {
+                for (const fc of calls) {
+                  if (state.stopped || liveSession?.id !== sessionId) break;
+                  const name = String(fc.name ?? "");
+                  const id = String(fc.id ?? `gem_${Date.now()}`);
+                  const args = parseArgsSafe(fc.args);
+                  activeToolLabel = friendlyLiveToolLabel(name);
+                  syncLiveStatus();
+                  const res = await params.callbacks.onToolCall(name, args);
+                  responses.push({ id, name, response: { result: res.content } });
                 }
-                if (calledCapture || touchedUi) {
-                  await state.requestVisualFrame("tool_after");
-                  const freshTree = await Native.getUiTree(80).catch(() => null);
-                  if (freshTree && responses.length > 0) {
-                    const last = responses[responses.length - 1];
-                    const compact = formatCompactUiNodes(freshTree, 60);
-                    last.response = {
-                      result: last.response.result,
-                      updatedScreenContext: buildCompactUiContextText(freshTree, compact),
-                    } as { result: string };
+                if (!state.stopped && liveSession?.id === sessionId) {
+                  const calledCapture = calls.some((fc) => String(fc.name ?? "") === "capture_screen");
+                  const touchedUi = calls.some((fc) => {
+                    const n = String(fc.name ?? "");
+                    return (
+                      n === "delegate_desktop_task" ||
+                      n === "open_app" ||
+                      n === "open_url" ||
+                      n === "mouse_click" ||
+                      n === "mouse_drag" ||
+                      n === "mouse_scroll" ||
+                      n === "keyboard_type" ||
+                      n === "keyboard_hotkey"
+                    );
+                  });
+                  calledCircle = calls.some((fc) => String(fc.name ?? "") === "annotate_screen");
+                  if (calledCapture || touchedUi) {
+                    await state.requestVisualFrame("tool_after");
+                    const freshTree = await Native.getUiTree(80).catch(() => null);
+                    if (freshTree && responses.length > 0) {
+                      const last = responses[responses.length - 1];
+                      const compact = formatCompactUiNodes(freshTree, 60);
+                      last.response = {
+                        result: last.response.result,
+                        updatedScreenContext: buildCompactUiContextText(freshTree, compact),
+                      } as { result: string };
+                    }
+                  }
+                  await state.ws
+                    .write(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+                    .catch(() => undefined);
+                }
+              } finally {
+                activeToolCalls = Math.max(0, activeToolCalls - 1);
+                if (activeToolCalls === 0) {
+                  activeToolLabel = "";
+                  if (!calledCircle) {
+                    waitingForModelReply = true;
+                    thinkingUntilMs = Date.now() + 12_000;
                   }
                 }
-                await state.ws
-                  .write(JSON.stringify({ toolResponse: { functionResponses: responses } }))
-                  .catch(() => undefined);
+                syncLiveStatus(true);
               }
-            } finally {
-              toolExecuting = false;
-            }
+            })();
           }
         } else {
           // OpenAI Realtime & Qwen-Omni-Realtime event protocol
           const kind = String(msg.type ?? "");
           if (kind === "error") {
             const errObj = msg.error as Record<string, unknown> | undefined;
+            const errCode = String(errObj?.code ?? "");
             const errText = String(errObj?.message || "实时语音通道返回错误");
+            if (errCode === "response_cancel_not_active" || /no active response/i.test(errText)) {
+              continue;
+            }
             params.callbacks.onSystemNote?.("实时通道提示", errText, false);
           } else if (kind === "input_audio_buffer.speech_started") {
             // Instant Barge-in when verified speaker starts speaking + refresh live screen frame!
-            modelSpeaking = false;
-            params.callbacks.onTurnStart?.();
-            flushStreamAudioQueue();
-            state.setLiveStatus("聆听中…", true);
+            serverSpeechActive = true;
+            triggerBargeIn(false, false);
             void state.requestVisualFrame("speech");
           } else if (kind === "input_audio_buffer.speech_stopped") {
-            state.setLiveStatus("思考中…");
+            serverSpeechActive = false;
+            if (!serverAudioOpen && !localAudioPlaying && activeToolCalls === 0) {
+              waitingForModelReply = true;
+              thinkingUntilMs = Date.now() + 10_000;
+            }
+            syncLiveStatus();
+          } else if (kind === "response.created") {
+            if (!localUserSpeaking && !serverSpeechActive) {
+              suppressCurrentAudioTurn = false;
+            }
           } else if (kind === "conversation.item.input_audio_transcription.completed") {
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
             if (tr) {
@@ -1292,7 +1636,7 @@ export async function startLiveRealtimeSession(params: {
             kind === "response.audio_transcript.delta"
           ) {
             const delta = typeof msg.delta === "string" ? msg.delta : "";
-            if (delta) {
+            if (delta && !suppressCurrentAudioTurn) {
               assistantBuf += delta;
               maybeTriggerStreamingPoint();
               params.callbacks.onAssistantText?.(parsePointTag(assistantBuf).spokenText, false);
@@ -1305,10 +1649,19 @@ export async function startLiveRealtimeSession(params: {
                   ? msg.data
                   : "";
             if (delta) {
-              modelSpeaking = true;
-              state.setLiveStatus("说话中…");
+              if (suppressCurrentAudioTurn) {
+                continue;
+              }
+              serverAudioOpen = true;
+              waitingForModelReply = false;
+              thinkingUntilMs = 0;
+              lastAudioEnqueuedAt = Date.now();
+              syncLiveStatus();
               enqueueStreamAudioPcm(delta, 24000);
             }
+          } else if (kind === "response.audio.done" || kind === "response.output_audio.done") {
+            serverAudioOpen = false;
+            syncLiveStatus();
           } else if (kind === "response.function_call_arguments.done") {
             pendingTools.push({
               callId: String(msg.call_id ?? `rt_${Date.now()}`),
@@ -1316,7 +1669,10 @@ export async function startLiveRealtimeSession(params: {
               args: parseArgsSafe(msg.arguments),
             });
           } else if (kind === "response.done") {
-            modelSpeaking = false;
+            serverAudioOpen = false;
+            suppressCurrentAudioTurn = false;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
             const respObj = msg.response as Record<string, unknown> | undefined;
             if (respObj && typeof respObj === "object") {
               const rtUsage = extractOpenAITokenUsage(respObj);
@@ -1335,59 +1691,73 @@ export async function startLiveRealtimeSession(params: {
             pointFiredThisTurn = false;
 
             if (pendingTools.length > 0 && !state.stopped) {
-              toolExecuting = true;
               const batch = pendingTools;
               pendingTools = [];
-              try {
-                const results: Array<{ callId: string; content: string }> = [];
-                for (const tc of batch) {
-                  if (state.stopped) break;
-                  const res = await params.callbacks.onToolCall(tc.name, tc.args);
-                  results.push({ callId: tc.callId, content: res.content });
+              activeToolCalls += 1;
+              activeToolLabel = friendlyLiveToolLabel(batch[0]?.name ?? "");
+              syncLiveStatus(true);
+              void (async () => {
+                let calledCircle = false;
+                try {
+                  const results: Array<{ callId: string; content: string }> = [];
+                  for (const tc of batch) {
+                    if (state.stopped || liveSession?.id !== sessionId) break;
+                    activeToolLabel = friendlyLiveToolLabel(tc.name);
+                    syncLiveStatus();
+                    const res = await params.callbacks.onToolCall(tc.name, tc.args);
+                    results.push({ callId: tc.callId, content: res.content });
+                  }
+                  if (!state.stopped && liveSession?.id === sessionId) {
+                    calledCircle = batch.some((tc) => tc.name === "annotate_screen");
+                    const calledCapture = batch.some((tc) => tc.name === "capture_screen");
+                    const touchedUi = batch.some((tc) =>
+                      [
+                        "delegate_desktop_task",
+                        "open_app",
+                        "open_url",
+                        "mouse_click",
+                        "mouse_drag",
+                        "mouse_scroll",
+                        "keyboard_type",
+                        "keyboard_hotkey",
+                      ].includes(tc.name),
+                    );
+                    if (calledCapture) {
+                      await state.requestVisualFrame("tool_after");
+                    } else if (touchedUi) {
+                      await new Promise((r) => setTimeout(r, 40));
+                      await state.requestVisualFrame("tool_after");
+                    }
+                    for (const r of results) {
+                      await state.ws
+                        .write(
+                          JSON.stringify({
+                            type: "conversation.item.create",
+                            item: {
+                              type: "function_call_output",
+                              call_id: r.callId,
+                              output: r.content,
+                            },
+                          }),
+                        )
+                        .catch(() => undefined);
+                    }
+                    await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
+                  }
+                } finally {
+                  activeToolCalls = Math.max(0, activeToolCalls - 1);
+                  if (activeToolCalls === 0) {
+                    activeToolLabel = "";
+                    if (!calledCircle) {
+                      waitingForModelReply = true;
+                      thinkingUntilMs = Date.now() + 12_000;
+                    }
+                  }
+                  syncLiveStatus(true);
                 }
-                const calledCircle = batch.some((tc) => tc.name === "annotate_screen");
-                const calledCapture = batch.some((tc) => tc.name === "capture_screen");
-                const touchedUi = batch.some((tc) =>
-                  [
-                    "delegate_desktop_task",
-                    "open_app",
-                    "open_url",
-                    "mouse_click",
-                    "mouse_drag",
-                    "mouse_scroll",
-                    "keyboard_type",
-                    "keyboard_hotkey",
-                  ].includes(tc.name),
-                );
-                if (!calledCircle) {
-                  state.setLiveStatus("思考中…", true);
-                }
-                if (calledCapture) {
-                  await state.requestVisualFrame("tool_after");
-                } else if (touchedUi) {
-                  await new Promise((r) => setTimeout(r, 40));
-                  await state.requestVisualFrame("tool_after");
-                }
-                for (const r of results) {
-                  await state.ws
-                    .write(
-                      JSON.stringify({
-                        type: "conversation.item.create",
-                        item: {
-                          type: "function_call_output",
-                          call_id: r.callId,
-                          output: r.content,
-                        },
-                      }),
-                    )
-                    .catch(() => undefined);
-                }
-                await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
-              } finally {
-                toolExecuting = false;
-              }
+              })();
             } else {
-              state.setLiveStatus(realtimeLiveMuted() ? "已静音" : "聆听中…", true);
+              syncLiveStatus(true);
             }
           }
         }

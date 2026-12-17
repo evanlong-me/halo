@@ -80,6 +80,7 @@ import {
   settings,
 } from "./src/llm/providers";
 import { isGeminiInteractionsLiveModel, parsePointTag } from "./src/llm/realtime";
+import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
@@ -1188,4 +1189,139 @@ test("defaults all providers to minimal thinking level and maps thinking patches
       level: "high",
     }),
   ).toEqual({ thinking: { type: "enabled" }, reasoning_effort: "high" });
+});
+
+test("resolves all horizontal header statuses inline beside logo with accurate live state", () => {
+  const base: HeaderStatusInput = {
+    voiceprintEnrolling: false,
+    voiceprintHeardSpeech: false,
+    realtimeLiveConnecting: false,
+    realtimeLiveActive: false,
+    realtimeLiveStatus: "未连接",
+    realtimeLiveMuted: false,
+    voiceRecording: false,
+    pttPressed: false,
+    pttHotkeyLabel: "右 ⌥",
+    voiceTranscribing: false,
+    agentStatus: "idle",
+    agentStatusText: "就绪",
+    voiceNotice: null,
+    recentMemoryHint: null,
+    lastSkillLoadedHint: null,
+    hasCurrentSession: false,
+  };
+
+  expect(resolveMainHeaderStatus(base)).toEqual({
+    primary: "Halo",
+    detail: "",
+    dotTone: "none",
+    pulse: false,
+    detailTone: "default",
+  });
+
+  expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true })).toEqual({
+    primary: "实时对话",
+    detail: "连接中…",
+    dotTone: "amber",
+    pulse: true,
+    detailTone: "default",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeLiveStatus: "说话中…",
+    }),
+  ).toEqual({
+    primary: "实时对话",
+    detail: "说话中…",
+    dotTone: "emerald",
+    pulse: true,
+    detailTone: "default",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeLiveStatus: "思考中…",
+    }),
+  ).toEqual({
+    primary: "实时对话",
+    detail: "思考中…",
+    dotTone: "amber",
+    pulse: true,
+    detailTone: "default",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeLiveMuted: true,
+      realtimeLiveStatus: "已静音",
+    }),
+  ).toEqual({
+    primary: "实时对话",
+    detail: "已静音",
+    dotTone: "amber",
+    pulse: false,
+    detailTone: "amber",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      voiceprintEnrolling: true,
+      voiceprintHeardSpeech: true,
+    }),
+  ).toEqual({
+    primary: "录入声纹",
+    detail: "聆听中，说完自动结束",
+    dotTone: "emerald",
+    pulse: true,
+    detailTone: "default",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      voiceRecording: true,
+      pttPressed: true,
+    }),
+  ).toEqual({
+    primary: "聆听中…",
+    detail: "松开 右 ⌥ 发送",
+    dotTone: "emerald",
+    pulse: true,
+    detailTone: "default",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      agentStatus: "running",
+      agentStatusText: "观察屏幕…",
+    }),
+  ).toEqual({
+    primary: "执行中",
+    detail: "观察屏幕…",
+    dotTone: "primary",
+    pulse: true,
+    detailTone: "default",
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      voiceNotice: { ok: true, text: "声纹已录入" },
+    }),
+  ).toEqual({
+    primary: "Halo",
+    detail: "声纹已录入",
+    dotTone: "none",
+    pulse: false,
+    detailTone: "default",
+  });
 });

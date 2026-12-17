@@ -41,7 +41,7 @@ const FAST_VERIFY_SAMPLES_16K: usize = 4_480; // 280 ms minimum voiced speech fo
 const RECENT_WINDOW_16K: usize = 7_200; // 450 ms near-field fast-breakthrough window
 const CONTEXT_WINDOW_16K: usize = 16_000; // 1.0 s context verification window
 const REVERIFY_STRIDE_16K: usize = 5_760; // 360 ms continuous re-verification while open
-const CLOSED_VERIFY_STRIDE_16K: usize = 1_920; // 120 ms re-check stride while closed
+const CLOSED_VERIFY_STRIDE_16K: usize = 1_600; // 100 ms re-check stride while closed
 const FADE_IN_SAMPLES_16K: usize = 192; // 12 ms smooth cosine attack
 const FADE_OUT_SAMPLES_16K: usize = 288; // 18 ms smooth cosine release
 
@@ -133,22 +133,26 @@ impl VoiceprintProfile {
 
     pub fn effective_threshold(&self, strict: bool, ai_speaking: bool) -> f32 {
         if self.is_neural() {
-            // 3D-Speaker CAM++ CN-EN real-human calibrated operating point (0.49–0.54).
-            // Clamp stale high values (>0.54) from older saved profiles so owner always unlocks reliably.
-            let base = if self.adaptive_threshold >= 0.48 && self.adaptive_threshold <= 0.54 {
+            // 3D-Speaker CAM++ CN-EN real-human calibrated operating point (0.48–0.53).
+            // Clamp stale high values (>0.53) from older saved profiles so owner always unlocks reliably.
+            let base = if self.adaptive_threshold >= 0.48 && self.adaptive_threshold <= 0.53 {
                 self.adaptive_threshold
             } else {
-                0.50
+                0.49
             };
-            let mut t = if strict { (base + 0.05).min(0.58) } else { base };
+            let mut t = if strict { (base + 0.05).min(0.57) } else { base };
             if ai_speaking {
-                t += 0.02;
+                // During double-talk (user interrupting Halo over laptop speakers), residual echo
+                // and AEC3 processing slightly lower owner cosine similarity (~0.05-0.12), while
+                // AI's own voice / bystanders remain far below (~0.00-0.28). Relax gently so the
+                // owner can interrupt naturally without shouting.
+                t = (t - 0.04).max(if strict { 0.48 } else { 0.43 });
             }
             t
         } else {
             let mut t = if strict { 0.83 } else { 0.76 };
             if ai_speaking {
-                t += 0.02;
+                t -= 0.03;
             }
             t
         }
@@ -555,6 +559,9 @@ pub struct VoiceFrontEnd {
     last_similarity: f32,
     rejected_events: u64,
     barge_in_cooldown_10ms: usize,
+    aec_render_recent_10ms: usize,
+    was_ai_speaking: bool,
+    open_ai_speech_10ms: usize,
 }
 
 impl VoiceFrontEnd {
@@ -585,6 +592,9 @@ impl VoiceFrontEnd {
             last_similarity: 0.0,
             rejected_events: 0,
             barge_in_cooldown_10ms: 0,
+            aec_render_recent_10ms: 0,
+            was_ai_speaking: false,
+            open_ai_speech_10ms: 0,
         }
     }
 
@@ -601,6 +611,7 @@ impl VoiceFrontEnd {
     /// Directly feeds a 10 ms render frame into AEC3 (useful for unit tests and local loopback).
     #[allow(dead_code)]
     pub fn feed_render_frame_16k(&mut self, frame_10ms: &[f32; AEC_FRAME_10MS]) {
+        self.aec_render_recent_10ms = 60;
         if let Some(ref mut aec) = self.aec {
             let _ = aec.0.handle_render_frame(frame_10ms);
         }
@@ -697,12 +708,19 @@ impl VoiceFrontEnd {
         let in_16k = resample_linear_f32(&raw_f32, sample_rate, WORK_SR);
         self.capture_16k_accum.extend(in_16k);
 
-        // Always keep WebRTC AEC3 render reference synced even in muted/bypass modes
+        // Always keep WebRTC AEC3 render reference synced 1:1 with capture cadence
         let available_10ms = self.capture_16k_accum.len() / AEC_FRAME_10MS;
-        let render_frames = drain_render_reference_10ms(available_10ms.max(4));
+        let render_frames = drain_render_reference_10ms(available_10ms.max(1) + 2);
+        if !render_frames.is_empty() {
+            self.aec_render_recent_10ms = 60; // 600 ms rolling window while render ref is active
+        }
+        let mut render_iter = render_frames.into_iter();
+        // If there are slightly more render frames than capture frames, feed excess first
         if let Some(ref mut aec) = self.aec {
-            for rf in &render_frames {
-                let _ = aec.0.handle_render_frame(rf);
+            while render_iter.len() > available_10ms {
+                if let Some(rf) = render_iter.next() {
+                    let _ = aec.0.handle_render_frame(&rf);
+                }
             }
         }
 
@@ -714,6 +732,9 @@ impl VoiceFrontEnd {
                     *slot = self.capture_16k_accum.pop_front().unwrap_or(0.0);
                 }
                 if let Some(ref mut aec) = self.aec {
+                    if let Some(rf) = render_iter.next() {
+                        let _ = aec.0.handle_render_frame(&rf);
+                    }
                     let mut dummy = [0.0_f32; AEC_FRAME_10MS];
                     let _ = aec.0.process_capture_frame(&frame, &mut dummy);
                 }
@@ -721,10 +742,12 @@ impl VoiceFrontEnd {
             self.gate_open = false;
             self.onset_speech_10ms = 0;
             self.onset_miss_10ms = 0;
+            self.open_ai_speech_10ms = 0;
             self.owner_confidence = 0.0;
             self.speech_ring_16k.clear();
             self.pre_roll_16k.clear();
             self.silence_tail_left_10ms = 0;
+            self.was_ai_speaking = ai_speaking;
             return ProcessedMicChunk {
                 pcm_bytes: Vec::new(),
                 gated_level: 0.0,
@@ -748,9 +771,17 @@ impl VoiceFrontEnd {
                 *slot = self.capture_16k_accum.pop_front().unwrap_or(0.0);
             }
 
-            // Stage 1: WebRTC AEC3 + High-Pass + Linear-Aware Noise Suppression
+            if self.aec_render_recent_10ms > 0 {
+                self.aec_render_recent_10ms -= 1;
+            }
+            let aec_render_active = self.aec_render_recent_10ms > 0;
+
+            // Stage 1: WebRTC AEC3 + High-Pass + Linear-Aware Noise Suppression (1:1 render/capture)
             let mut aec_10ms = [0.0_f32; AEC_FRAME_10MS];
             let aec_produced = if let Some(ref mut aec) = self.aec {
+                if let Some(rf) = render_iter.next() {
+                    let _ = aec.0.handle_render_frame(&rf);
+                }
                 aec.0
                     .process_capture_frame(&raw_10ms, &mut aec_10ms)
                     .unwrap_or(false)
@@ -773,19 +804,12 @@ impl VoiceFrontEnd {
                 clean_10ms = aec_10ms;
             }
 
-            // Timbre-preserving blend for CAM++ speaker verification: preserves natural vocal
-            // formants & high-frequency glottal cues while halving non-stationary room noise.
+            // Timbre-preserving blend for CAM++ speaker verification: during double-talk (AI
+            // speaking), lean slightly more on RNNoise output to strip nonlinear speaker residue.
+            let (aec_w, clean_w) = if ai_speaking { (0.35, 0.65) } else { (0.55, 0.45) };
             let mut vp_10ms = [0.0_f32; AEC_FRAME_10MS];
             for i in 0..AEC_FRAME_10MS {
-                vp_10ms[i] = 0.55 * aec_10ms[i] + 0.45 * clean_10ms[i];
-            }
-
-            // If both noise suppression and voiceprint lock are off, still return AEC+RNNoise cleaned audio
-            if !cfg.noise_suppression && !lock_active {
-                peak_rms = peak_rms.max(frame_rms_f32(&clean_10ms));
-                out_16k.extend_from_slice(&clean_10ms);
-                self.gate_open = true;
-                continue;
+                vp_10ms[i] = aec_w * aec_10ms[i] + clean_w * clean_10ms[i];
             }
 
             // Stage 3: Earshot Streaming Neural VAD (16 ms frames @ 16 kHz)
@@ -802,18 +826,41 @@ impl VoiceFrontEnd {
             let rms = frame_rms_f32(&clean_10ms);
             let fused_vad = 0.62 * self.last_earshot_prob + 0.38 * rnnoise_prob;
 
-            // Gentle residual-echo floor (WebRTC AEC3 handles linear echo cancellation; when
-            // neural CAM++ voiceprint lock is active, Halo's own AI voice is also a non-owner
-            // speaker, so we never force the owner to shout over Halo to barge in!).
-            // Keep min_rms sensitive (0.003) so natural desk-distance MacBook mic speech always passes.
+            if self.barge_in_cooldown_10ms > 0 {
+                self.barge_in_cooldown_10ms -= 1;
+            }
+
+            // If both noise suppression and voiceprint lock are off, still run barge-in detection
+            // while returning AEC+RNNoise cleaned audio.
+            if !cfg.noise_suppression && !lock_active {
+                peak_rms = peak_rms.max(rms);
+                out_16k.extend_from_slice(&clean_10ms);
+                self.gate_open = true;
+                if ai_speaking && rms >= 0.014 && fused_vad >= 0.42 {
+                    self.open_ai_speech_10ms += 1;
+                    if self.open_ai_speech_10ms >= 10 && self.barge_in_cooldown_10ms == 0 {
+                        barge_in_triggered = true;
+                        self.barge_in_cooldown_10ms = 45;
+                        self.open_ai_speech_10ms = 0;
+                    }
+                } else {
+                    self.open_ai_speech_10ms = 0;
+                }
+                self.was_ai_speaking = ai_speaking;
+                continue;
+            }
+
+            // Calibrated residual-echo floor (post WebRTC AEC3 + RNNoise):
+            // Keep ceilings realistic for MacBook desk-distance speech (0.015–0.050 RMS) and
+            // headphones (zero acoustic coupling) so the user can ALWAYS interrupt Halo naturally!
             let min_rms: f32 = if strict { 0.005 } else { 0.003 };
             let residual_echo_floor = if ai_speaking {
                 if lock_active {
-                    playback_rms * 0.18 + 0.005
-                } else if !render_frames.is_empty() {
-                    playback_rms * 0.25 + 0.007
+                    (playback_rms * 0.035 + 0.004).min(0.014)
+                } else if aec_render_active {
+                    (playback_rms * 0.055 + 0.005).min(0.020)
                 } else {
-                    playback_rms * 0.65 + 0.010
+                    (playback_rms * 0.14 + 0.007).min(0.036)
                 }
             } else {
                 0.0
@@ -824,9 +871,9 @@ impl VoiceFrontEnd {
 
             // Hysteresis speech detection: smooth open/sustain without mechanical chopping
             let vad_thresh = if self.gate_open {
-                0.22
+                if ai_speaking { 0.32 } else { 0.22 }
             } else if ai_speaking {
-                0.40
+                if lock_active { 0.36 } else { 0.42 }
             } else if strict {
                 0.40
             } else {
@@ -835,15 +882,24 @@ impl VoiceFrontEnd {
 
             let is_speech = rms >= energy_floor && fused_vad >= vad_thresh;
 
+            // If AI just began speaking while the previous user turn was merely lingering in
+            // hangover (not actively speaking), close the stale hangover immediately so a new
+            // user interruption gets clean onset & instant barge-in!
+            if ai_speaking && !self.was_ai_speaking && self.gate_open && !is_speech {
+                self.gate_open = false;
+                self.hangover_left_10ms = 0;
+                self.onset_speech_10ms = 0;
+                self.onset_miss_10ms = 0;
+                self.open_ai_speech_10ms = 0;
+                self.speech_ring_16k.clear();
+                self.samples_since_verify = 0;
+            }
+
             // Update adaptive noise floor only during quiet non-speech frames
             if !is_speech && !ai_speaking {
                 let alpha = if rms < self.noise_floor { 0.12 } else { 0.012 };
                 self.noise_floor = (self.noise_floor * (1.0 - alpha) + rms * alpha)
                     .clamp(0.0015, 0.035);
-            }
-
-            if self.barge_in_cooldown_10ms > 0 {
-                self.barge_in_cooldown_10ms -= 1;
             }
 
             if self.gate_open {
@@ -884,8 +940,38 @@ impl VoiceFrontEnd {
                                 self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
                                 self.non_owner_streak = 0;
                                 self.onset_speech_10ms = 0;
+                                self.open_ai_speech_10ms = 0;
                             }
                         }
+                    }
+
+                    // Handle barge-in even when the gate was ALREADY open as AI started speaking!
+                    if self.gate_open && ai_speaking {
+                        self.open_ai_speech_10ms += 1;
+                        if self.open_ai_speech_10ms >= 10 && self.barge_in_cooldown_10ms == 0 {
+                            let confirmed = if let Some(prof) = profile
+                                && lock_active
+                            {
+                                let (matched, _) = self.verify_owner_window(prof, strict, ai_speaking);
+                                if !matched {
+                                    self.gate_open = false;
+                                    self.hangover_left_10ms = 0;
+                                    self.fade_out_left = FADE_OUT_SAMPLES_16K;
+                                    self.silence_tail_left_10ms = SILENCE_TAIL_FRAMES_10MS;
+                                    self.onset_speech_10ms = 0;
+                                }
+                                matched
+                            } else {
+                                true
+                            };
+                            if confirmed {
+                                barge_in_triggered = true;
+                                self.barge_in_cooldown_10ms = 45;
+                            }
+                            self.open_ai_speech_10ms = 0;
+                        }
+                    } else {
+                        self.open_ai_speech_10ms = 0;
                     }
 
                     if self.gate_open {
@@ -898,6 +984,7 @@ impl VoiceFrontEnd {
                         out_16k.extend_from_slice(&shaped);
                     }
                 } else if self.hangover_left_10ms > 0 {
+                    self.open_ai_speech_10ms = 0;
                     self.hangover_left_10ms -= 1;
                     let mut shaped = clean_10ms;
                     self.apply_fade_in(&mut shaped);
@@ -907,6 +994,7 @@ impl VoiceFrontEnd {
                     self.gate_open = false;
                     self.onset_speech_10ms = 0;
                     self.onset_miss_10ms = 0;
+                    self.open_ai_speech_10ms = 0;
                     self.non_owner_streak = 0;
                     self.owner_confidence *= 0.3;
                     self.fade_out_left = FADE_OUT_SAMPLES_16K;
@@ -916,7 +1004,8 @@ impl VoiceFrontEnd {
                     out_16k.extend_from_slice(&shaped);
                 }
             } else {
-                // Gate CLOSED: maintain 320 ms pre-roll ring so opening NEVER clips the first syllable
+                self.open_ai_speech_10ms = 0;
+                // Gate CLOSED: maintain 400 ms pre-roll ring so opening NEVER clips the first syllable
                 if self.pre_roll_16k.len() + AEC_FRAME_10MS > PRE_ROLL_SAMPLES_16K {
                     let drop_n = (self.pre_roll_16k.len() + AEC_FRAME_10MS) - PRE_ROLL_SAMPLES_16K;
                     for _ in 0..drop_n {
@@ -939,11 +1028,10 @@ impl VoiceFrontEnd {
 
                     let onset_needed = if lock_active {
                         // With neural CAM++ lock, verify as soon as 280ms of voiced speech accumulates
-                        // (even across brief natural plosives / inter-syllable pauses).
                         28
                     } else if ai_speaking {
-                        // Without lock, 160ms of post-AEC neural speech triggers smooth barge-in
-                        16
+                        // Without lock, 120ms of post-AEC neural speech triggers crisp barge-in
+                        12
                     } else if strict {
                         11
                     } else {
@@ -971,7 +1059,16 @@ impl VoiceFrontEnd {
                                 } else {
                                     0.0
                                 };
-                                let eff_thresh = (thresh - short_relax).max(0.48);
+                                let min_floor = if prof.is_neural() {
+                                    if ai_speaking {
+                                        if strict { 0.46 } else { 0.41 }
+                                    } else {
+                                        0.46
+                                    }
+                                } else {
+                                    0.70
+                                };
+                                let eff_thresh = (thresh - short_relax).max(min_floor);
                                 let (_matched, sim) = self.verify_owner_window(prof, strict, ai_speaking);
                                 if sim >= eff_thresh {
                                     self.owner_confidence = 1.0;
@@ -1031,6 +1128,8 @@ impl VoiceFrontEnd {
                     }
                 }
             }
+
+            self.was_ai_speaking = ai_speaking;
         }
 
         let pcm_bytes = if out_16k.is_empty() {
