@@ -23,11 +23,25 @@ import {
   type AgentSession,
 } from "./src/agent/sessions";
 import { getToolsForMode } from "./src/agent/tools";
+import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "./src/agent/mcp";
+import {
+  buildCompanionGreeting,
+  buildMemoryPromptSection,
+  clearAllMemories,
+  forgetMemory,
+  saveMemory,
+  searchMemories,
+  tokenizeForMemory,
+  updateMemoryProfile,
+} from "./src/agent/memory";
+import { buildSkillsPromptSection, discoveredSkills } from "./src/agent/skills";
 import {
   decodeEntities,
   parseBingRssXml,
   parseDuckDuckGoLiteHtml,
+  parseExaMcpSearchText,
   stripHtmlToText,
+  WEB_SEARCH_PRESETS,
 } from "./src/agent/web";
 import {
   TTS_PREVIEW_INSTRUCT,
@@ -50,7 +64,16 @@ import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
   const app = await open("./App.tsx");
   expect(app.texts()).toContain("Halo");
-  expect(app.texts()).toContain("随时开口，交给我");
+  expect(
+    app.texts().some(
+      (t) =>
+        t.startsWith("早安") ||
+        t.startsWith("午安") ||
+        t.startsWith("下午好") ||
+        t.startsWith("晚上好") ||
+        t.startsWith("夜深了"),
+    ),
+  ).toBe(true);
   expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右侧 Option");
   expect(app.texts()).toContain("实时对话");
@@ -627,4 +650,113 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(hybridTools.some((t) => t.name === "delegate_desktop_task")).toBe(true);
   const plainRtTools = getToolsForMode("realtime", false, false);
   expect(plainRtTools.some((t) => t.name === "delegate_desktop_task")).toBe(false);
+});
+
+test("Agent web search presets default to zero-key auto and parse Exa MCP results", () => {
+  expect(settings().webSearchPreset).toBe("auto");
+  expect(WEB_SEARCH_PRESETS.some((p) => p.id === "auto" && !p.needsKey)).toBe(true);
+  expect(WEB_SEARCH_PRESETS.some((p) => p.id === "tavily")).toBe(true);
+
+  const sampleExa = [
+    "Title: Halo Personal Assistant",
+    "URL: https://halo.evanlong.me/",
+    "Published Date: 2026-12-01",
+    "Text: Halo is a voice-first macOS personal assistant with long-term memory and Skills.",
+    "",
+    "Title: Agent Skills Spec",
+    "URL: https://agentskills.io/",
+    "Text: Open SKILL.md standard for progressive disclosure agent capabilities.",
+  ].join("\n");
+
+  const parsed = parseExaMcpSearchText(sampleExa, 5);
+  expect(parsed.length).toBe(2);
+  expect(parsed[0].title).toBe("Halo Personal Assistant");
+  expect(parsed[0].url).toBe("https://halo.evanlong.me/");
+  expect(parsed[0].snippet).toContain("long-term memory");
+  expect(parsed[1].url).toBe("https://agentskills.io/");
+});
+
+test("Bionic long-term memory supports bilingual recall, deduplication, profile, and warm greeting", async () => {
+  await clearAllMemories();
+  expect(tokenizeForMemory("我喜欢深色极简风 TypeScript")).toContain("typescript");
+  expect(tokenizeForMemory("我喜欢深色极简风 TypeScript")).toContain("深色");
+
+  await updateMemoryProfile({
+    preferredName: "Evan",
+    currentFocus: "上线 Halo 自动更新",
+    preferences: "简洁直接，喜欢极简美学",
+  });
+
+  const first = await saveMemory({
+    content: "用户最常使用 TypeScript 和 Rust 开发 macOS 桌面应用",
+    category: "profile",
+    tags: ["tech", "macos"],
+    importance: 5,
+    source: "explicit",
+  });
+  expect(first.action).toBe("added");
+
+  // Near-duplicate memory merges cleanly instead of duplicating
+  const dup = await saveMemory({
+    content: "用户最常使用 TypeScript 和 Rust 开发 macOS 桌面应用",
+    category: "profile",
+    tags: ["halo"],
+    importance: 5,
+    source: "auto",
+  });
+  expect(dup.action).toBe("updated");
+
+  const hits = searchMemories("TypeScript macOS 开发");
+  expect(hits.length).toBe(1);
+  expect(hits[0].content).toContain("Rust");
+
+  const promptSection = buildMemoryPromptSection("帮我写个 TypeScript 脚本");
+  expect(promptSection).toContain("Evan");
+  expect(promptSection).toContain("上线 Halo 自动更新");
+  expect(promptSection).toContain("TypeScript");
+
+  const greeting = buildCompanionGreeting(new Date("2026-12-17T09:00:00"));
+  expect(greeting.headline).toContain("Evan");
+  expect(greeting.headline).toContain("早安");
+
+  const removed = await forgetMemory("TypeScript");
+  expect(removed.removedCount).toBe(1);
+  await clearAllMemories();
+  await updateMemoryProfile({
+    preferredName: "",
+    currentFocus: "",
+    preferences: "",
+  });
+});
+
+test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly", () => {
+  discoveredSkills.set([
+    {
+      id: "officecli",
+      name: "officecli",
+      description: "Create and edit Word, Excel, and PowerPoint documents",
+      source: ".agents",
+      rootDir: "/Users/test/.agents/skills",
+      skillDir: "/Users/test/.agents/skills/officecli",
+      skillMdPath: "/Users/test/.agents/skills/officecli/SKILL.md",
+      hasScripts: false,
+      hasReferences: true,
+    },
+  ]);
+
+  const catalog = buildSkillsPromptSection();
+  expect(catalog).toContain("officecli");
+  expect(catalog).toContain("load_skill");
+
+  expect(buildMcpExposedToolName("exa-search", "web_search_exa")).toBe("mcp__exa_search__web_search_exa");
+  expect(MCP_SERVER_PRESETS.some((p) => p.id === "exa")).toBe(true);
+  expect(MCP_SERVER_PRESETS.some((p) => p.id === "context7")).toBe(true);
+
+  const tools = getToolsForMode("control", true);
+  expect(tools.some((t) => t.name === "load_skill")).toBe(true);
+  expect(tools.some((t) => t.name === "memory_save")).toBe(true);
+  expect(tools.some((t) => t.name === "memory_search")).toBe(true);
+  expect(tools.some((t) => t.name === "memory_forget")).toBe(true);
+  expect(tools.some((t) => t.name === "memory_update_profile")).toBe(true);
+  discoveredSkills.set([]);
 });

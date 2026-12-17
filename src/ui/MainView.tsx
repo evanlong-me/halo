@@ -41,8 +41,16 @@ import {
   toggleRealtimeMute,
 } from "../agent/runner";
 import { pttPressed } from "../agent/ptt";
+import { getActiveMcpToolRoutes } from "../agent/mcp";
+import { buildCompanionGreeting, memories, recentMemoryHint } from "../agent/memory";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
+import { getEnabledSkills, lastSkillLoadedHint } from "../agent/skills";
+import {
+  applyPreparedUpdateNow,
+  downloadAndPrepareUpdate,
+  updateState,
+} from "../agent/updater";
 import {
   speakTextIfReady,
   toggleVoiceprintEnrollment,
@@ -62,7 +70,7 @@ export interface MainViewProps {
   permissions: () => PermissionItem[];
   shortcutLabel: () => string;
   onOpenPermissions: () => void;
-  onOpenSettings: (section?: "model" | "voice") => void;
+  onOpenSettings: (section?: "model" | "voice" | "assistant" | "update") => void;
 }
 
 const QUICK_PROMPTS: { label: string; hint: string; icon: ImageAsset }[] = [
@@ -118,7 +126,8 @@ export function MainView(props: MainViewProps) {
     if (agentStatus() === "running") return "执行中…";
     if (agentStatus() === "paused") return "已暂停";
     if (agentStatus() === "error") return "执行中断";
-    return currentSession() ? "继续对话" : "随时开口，交给我";
+    if (currentSession()) return "继续对话";
+    return buildCompanionGreeting().headline;
   };
 
   const voiceSubline = () => {
@@ -136,6 +145,9 @@ export function MainView(props: MainViewProps) {
     if (voiceTranscribing()) return "正在理解你的指令";
     if (voiceNotice()?.text) return voiceNotice()!.text;
     if (agentStatus() === "running") return agentStatusText();
+    if (recentMemoryHint()) return recentMemoryHint()!;
+    if (lastSkillLoadedHint() && currentSession()) return lastSkillLoadedHint()!;
+    if (!currentSession()) return buildCompanionGreeting().subline;
     return "";
   };
 
@@ -1168,6 +1180,86 @@ export function MainView(props: MainViewProps) {
         </If>
       </Scroll>
 
+      {/* Non-intrusive Auto-Update Strip (only visible when a new hot package or shell update is ready/available) */}
+      <If
+        when={
+          updateState().status === "available" ||
+          updateState().status === "downloading" ||
+          updateState().status === "ready"
+        }
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+            paddingVertical: 7,
+            backgroundColor: theme().bgSubtleSurface,
+            borderTopWidth: 1,
+            borderColor: theme().divider,
+            gap: 10,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
+            <StatusDot
+              color={theme().emerald}
+              size={5}
+              pulse={updateState().status === "downloading"}
+            />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                flex: 1,
+                fontSize: 11,
+                numberOfLines: 1,
+                color: theme().textSecondary,
+              }}
+            >
+              {updateState().message}
+            </Text>
+          </View>
+          <If when={updateState().status === "available"}>
+            <Button
+              onPress={() => {
+                playSfx("confirm");
+                void downloadAndPrepareUpdate(true);
+              }}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 3.5,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+                backgroundColor: theme().ctaBg,
+              }}
+            >
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, fontWeight: "600", color: theme().ctaText }}>
+                立即更新
+              </Text>
+            </Button>
+          </If>
+          <If when={updateState().status === "ready"}>
+            <Button
+              onPress={() => {
+                playSfx("confirm");
+                void applyPreparedUpdateNow();
+              }}
+              style={{
+                paddingHorizontal: 9,
+                paddingVertical: 3.5,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+                backgroundColor: theme().ctaBg,
+              }}
+            >
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, fontWeight: "600", color: theme().ctaText }}>
+                重启生效
+              </Text>
+            </Button>
+          </If>
+        </View>
+      </If>
+
       {/* Active run / pause / error inline strip */}
       <If when={agentStatus() === "running" || agentStatus() === "paused" || agentStatus() === "error"}>
         <View
@@ -1276,8 +1368,8 @@ export function MainView(props: MainViewProps) {
           borderColor: theme().divider,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 6 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingLeft: 6, flex: 1, minWidth: 0 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <StatusDot
               color={statusColor()}
               size={5}
@@ -1300,6 +1392,7 @@ export function MainView(props: MainViewProps) {
           <Text
             style={{
               ...TEXT_BASE,
+              flex: 1,
               fontSize: 11,
               numberOfLines: 1,
               color: theme().textMuted,
@@ -1311,9 +1404,39 @@ export function MainView(props: MainViewProps) {
           </Text>
         </View>
 
-        <View desktop={{ windowDrag: true }} style={{ flex: 1, height: 22 }} />
+        <View desktop={{ windowDrag: true }} style={{ width: 12, height: 22 }} />
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+          <Button
+            onPress={() => props.onOpenSettings("assistant")}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{ backgroundColor: theme().bgRowHover }}
+          >
+            <SvgIcon src={sparkIcon} size={11} color={theme().textSecondary} />
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                fontVariant: ["tabular-nums"],
+                color: theme().textSecondary,
+              }}
+            >
+              {`助手 ${getEnabledSkills().length + getActiveMcpToolRoutes().length + memories().length}`}
+            </Text>
+          </Button>
+
+          <VerticalDivider />
+
           <Button
             onPress={props.onOpenPermissions}
             style={{

@@ -53,7 +53,18 @@ import {
   type TimelineItem,
 } from "./sessions";
 import { getToolsForMode } from "./tools";
+import { executeMcpTool, isMcpToolName } from "./mcp";
+import {
+  buildMemoryPromptSection,
+  consolidateMemoryFromTurn,
+  forgetMemory,
+  saveMemory,
+  searchMemories,
+  updateMemoryProfile,
+  type MemoryCategory,
+} from "./memory";
 import { playSfx } from "./sfx";
+import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll } from "./voice";
 import { webFetch, webSearch } from "./web";
 
@@ -476,23 +487,28 @@ const LONG_TASK_DISCIPLINE_RULE = [
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE = [
-  "Built-in Agent planning & research tools (available in ALL modes — pure thinking/lookup tools, never saved as desktop trajectory steps):",
+  "Built-in Agent planning, research, memory, skills & MCP tools (available in ALL modes — pure thinking/knowledge tools, never saved as desktop trajectory steps):",
   "- Use `update_plan(steps)` to plan and track multi-step long tasks cleanly.",
-  "- Use `web_search(query)` to look up live facts, news, weather, prices, documentation, or anything on the web.",
-  "- Use `web_fetch(url)` to read the full content of any webpage or API endpoint before answering or summarizing.",
+  "- Use `web_search(query)` (Exa neural Agent search + smart fallback) to look up live facts, news, weather, prices, documentation, or anything on the web.",
+  "- Use `web_fetch(url)` (Jina Reader Markdown extraction) to read the full content of any webpage or API endpoint before answering or summarizing.",
+  "- Use `load_skill(name)` whenever an installed `.agents` / Halo skill matches the user's request, and use any connected `mcp__*` tools directly when appropriate.",
+  "- Use `memory_save`, `memory_search`, `memory_forget`, and `memory_update_profile` to actively remember user preferences, names, projects, and life details.",
   "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and `run_shell` whenever needed to inspect or manipulate non-GUI state accurately.",
 ].join("\n");
 
 function buildLiveRealtimeSystemPrompt(
   hybridControlEnabled = false,
   controlModelName = "",
+  userPromptHint = "",
 ): string {
+  const memorySection = buildMemoryPromptSection(userPromptHint);
+  const skillsSection = buildSkillsPromptSection();
   const hybridRule = hybridControlEnabled
     ? [
         `HYBRID DUAL-MODEL ARCHITECTURE (CRITICAL — REALTIME VOICE + SPECIALIST CONTROL MODEL ${controlModelName || "control"}):`,
         "- You are the ultra-fast conversational voice front-end, paired with Halo's high-precision specialist Control Model via `delegate_desktop_task(instruction)`.",
         "- For ANY task requiring visual clicking (buttons, icons, links, menus, web elements, dialog options), filling forms, dragging, scrolling to locate UI, or multi-step desktop workflows: ALWAYS call `delegate_desktop_task` with a clear, complete instruction! The specialist Control Model sees full-resolution lossless screenshots + Accessibility trees, clicks with 0px drift, verifies every step, and returns a concise summary for you to report aloud.",
-        "- Use fast direct tools ONLY for instant non-visual actions: `open_app`, `open_url`, `keyboard_hotkey`, `keyboard_type` (only when the target input is ALREADY focused), `clipboard_read/write`, `web_search`, `web_fetch`, `run_shell`, or `mouse_click` when you have an EXACT `@(cx,cy)` from `[Live Screen UI Context]` with `coordinate_space: 'logical'`.",
+        "- Use fast direct tools ONLY for instant non-visual actions: `open_app`, `open_url`, `keyboard_hotkey`, `keyboard_type` (only when the target input is ALREADY focused), `clipboard_read/write`, `web_search`, `web_fetch`, `load_skill`, `memory_*`, `mcp__*`, `run_shell`, or `mouse_click` when you have an EXACT `@(cx,cy)` from `[Live Screen UI Context]` with `coordinate_space: 'logical'`.",
         "- NEVER say the same response twice. Wait silently for tool results, then deliver ONE brief, natural spoken confirmation.",
       ].join("\n")
     : "";
@@ -508,6 +524,8 @@ function buildLiveRealtimeSystemPrompt(
 
   return [
     "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
+    memorySection,
+    skillsSection,
     hybridRule,
     visionRule,
     AGENT_RESEARCH_TOOLS_RULE,
@@ -520,10 +538,20 @@ function buildLiveRealtimeSystemPrompt(
     .join("\n\n");
 }
 
-function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle = false): string {
+function buildSystemPrompt(
+  mode: AgentMode,
+  visionEnabled: boolean,
+  spokenStyle = false,
+  userPromptHint = "",
+): string {
+  const memorySection = buildMemoryPromptSection(userPromptHint);
+  const skillsSection = buildSkillsPromptSection();
+
   if (mode === "realtime") {
     return [
-      "You are Halo in REALTIME MODE (ultra-fast macOS desktop & research assistant).",
+      "You are Halo in REALTIME MODE (ultra-fast macOS desktop & personal assistant).",
+      memorySection,
+      skillsSection,
       "Inspect fast via Accessibility UI tree (`get_ui_tree`) or `capture_screen` when visual inspection is needed, and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
       AGENT_RESEARCH_TOOLS_RULE,
       PURE_MOUSE_KEYBOARD_RULE,
@@ -532,7 +560,9 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
       spokenStyle
         ? SPOKEN_VOICE_STYLE_RULES
         : "Keep spoken/text responses crisp, natural, and concise (Chinese/English mixed as appropriate).",
-    ].join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   const modeDesc = [
@@ -546,7 +576,9 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
     : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical `(cx, cy)` center coordinates) and operate them via `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll` (with `coordinate_space: 'logical'`), `keyboard_type`, and `keyboard_hotkey`.";
 
   return [
-    "You are Halo, a minimalist, fast, reliable macOS desktop assistant capable of effortlessly completing both instant actions and complex multi-step one-sentence long tasks.",
+    "You are Halo, a warm, minimalist, fast, reliable macOS personal desktop assistant with long-term memory, Agent Skills, and MCP tools—capable of effortlessly completing both instant actions and complex multi-step one-sentence long tasks.",
+    memorySection,
+    skillsSection,
     modeDesc,
     AGENT_RESEARCH_TOOLS_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
@@ -555,8 +587,10 @@ function buildSystemPrompt(mode: AgentMode, visionEnabled: boolean, spokenStyle 
     "When calling `mouse_click` or `mouse_move`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that moves alongside Halo's simulated cursor clone and gets saved into the cached mouse/keyboard replay trajectory.",
     spokenStyle
       ? `${SPOKEN_VOICE_STYLE_RULES}\n${LOCAL_TTS_TONE_HINT}`
-      : "Be concise, natural, and direct in your final response (avoid stiff AI clichés; reply in Chinese if the user writes in Chinese).",
-  ].join("\n\n");
+      : "Be concise, warm, natural, and direct in your final response (avoid stiff AI clichés; reply in Chinese if the user writes in Chinese).",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
@@ -569,6 +603,15 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "搜索网页中…";
     case "web_fetch":
       return "读取网页中…";
+    case "load_skill":
+      return "加载技能中…";
+    case "memory_save":
+    case "memory_update_profile":
+      return "记录记忆中…";
+    case "memory_search":
+      return "检索记忆中…";
+    case "memory_forget":
+      return "整理记忆中…";
     case "capture_screen":
       return "观察屏幕…";
     case "get_ui_tree":
@@ -594,6 +637,9 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     case "wait":
       return "等待中…";
     default:
+      if (isMcpToolName(name)) {
+        return "调用 MCP…";
+      }
       return null;
   }
 }
@@ -906,6 +952,97 @@ async function executeTool(
         ok: res.ok,
         summary,
         content: JSON.stringify(res),
+      };
+    }
+
+    case "load_skill": {
+      const skillName = String(args.name ?? "").trim();
+      const relativeFile =
+        typeof args.relative_file === "string" ? args.relative_file.trim() : undefined;
+      const res = await loadSkillByName(skillName, relativeFile);
+      return {
+        ok: res.ok,
+        summary: res.ok
+          ? `加载技能 ${res.skillName || skillName}`
+          : `加载技能失败: ${skillName}`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "memory_save": {
+      const content = String(args.content ?? "").trim();
+      const category = (typeof args.category === "string" ? args.category : "fact") as MemoryCategory;
+      const tags = Array.isArray(args.tags) ? args.tags.map(String) : [];
+      const importance = typeof args.importance === "number" ? args.importance : 4;
+      const res = await saveMemory({
+        content,
+        category,
+        tags,
+        importance,
+        source: "explicit",
+      });
+      return {
+        ok: true,
+        summary: `${res.action === "updated" ? "更新记忆" : "记住"}: ${content.slice(0, 22)}${content.length > 22 ? "…" : ""}`,
+        content: JSON.stringify({ ok: true, action: res.action, id: res.item.id }),
+      };
+    }
+
+    case "memory_search": {
+      const query = String(args.query ?? "").trim();
+      const category = typeof args.category === "string" ? (args.category as MemoryCategory) : undefined;
+      const limit = typeof args.limit === "number" ? args.limit : 6;
+      const hits = searchMemories(query, { category, limit });
+      return {
+        ok: true,
+        summary: `检索记忆 (${hits.length} 条)`,
+        content: JSON.stringify({
+          ok: true,
+          count: hits.length,
+          memories: hits.map((m) => ({
+            id: m.id,
+            category: m.category,
+            content: m.content,
+            tags: m.tags,
+            importance: m.importance,
+            updatedAt: new Date(m.updatedAt).toISOString().slice(0, 10),
+          })),
+        }),
+      };
+    }
+
+    case "memory_forget": {
+      const target = String(args.query_or_id ?? "").trim();
+      const res = await forgetMemory(target);
+      return {
+        ok: true,
+        summary: res.removedCount > 0 ? `遗忘 ${res.removedCount} 条记忆` : "未找到匹配记忆",
+        content: JSON.stringify({ ok: true, ...res }),
+      };
+    }
+
+    case "memory_update_profile": {
+      const patch: Record<string, string> = {};
+      if (typeof args.preferred_name === "string" && args.preferred_name.trim()) {
+        patch.preferredName = args.preferred_name.trim();
+      }
+      if (typeof args.role === "string" && args.role.trim()) {
+        patch.role = args.role.trim();
+      }
+      if (typeof args.preferences === "string" && args.preferences.trim()) {
+        patch.preferences = args.preferences.trim();
+      }
+      if (typeof args.current_focus === "string" && args.current_focus.trim()) {
+        patch.currentFocus = args.current_focus.trim();
+      }
+      if (typeof args.boundaries === "string" && args.boundaries.trim()) {
+        patch.boundaries = args.boundaries.trim();
+      }
+      const updated = await updateMemoryProfile(patch);
+      return {
+        ok: true,
+        summary: patch.preferredName ? `记住称呼「${patch.preferredName}」` : "更新个人画像",
+        content: JSON.stringify({ ok: true, profile: updated }),
       };
     }
 
@@ -1371,6 +1508,14 @@ async function executeTool(
     }
 
     default:
+      if (isMcpToolName(name)) {
+        const mcpRes = await executeMcpTool(name, args);
+        return {
+          ok: mcpRes.ok,
+          summary: mcpRes.summary,
+          content: mcpRes.content,
+        };
+      }
       return {
         ok: false,
         summary: `未知工具 ${name}`,
@@ -1460,7 +1605,7 @@ async function runRealtimeSessionTurn(
   const hybridEnabled = s.hybridRealtimeControl;
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
   const tools = getToolsForMode("realtime", false, hybridEnabled);
-  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName);
+  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName, userPrompt);
 
   const abortCtrl = new AbortController();
   currentAbort = abortCtrl;
@@ -1673,7 +1818,12 @@ async function runLoop(
   const { preset, creds } = getActiveProvider();
   const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode("control", effectiveVision);
-  const baseSystemPrompt = buildSystemPrompt("control", effectiveVision, s.voiceAutoSpeak);
+  const baseSystemPrompt = buildSystemPrompt(
+    "control",
+    effectiveVision,
+    s.voiceAutoSpeak,
+    liveOriginalGoal || activeAgent()?.prompt || "",
+  );
   const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
 
   const abortCtrl = new AbortController();
@@ -1860,6 +2010,12 @@ async function runLoop(
         }
         if (displayText) {
           saveSessionOutcome(sessionId, displayText);
+          void consolidateMemoryFromTurn({
+            preset,
+            creds,
+            userPrompt: liveOriginalGoal || activeAgent()?.prompt || "",
+            assistantReply: displayText,
+          });
         }
         playSfx("done");
         if (displayText && !spokeInPreviousToolTurn) {
@@ -2142,7 +2298,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   const hybridEnabled = s.hybridRealtimeControl;
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
   const tools = getToolsForMode("realtime", false, hybridEnabled);
-  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName);
+  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName, "");
 
   // Keep ONE single long trajectory session for the ENTIRE realtime live call (until call ends).
   // Lazily created on the first desktop action so casual Q&A / web-search-only calls don't pollute history.

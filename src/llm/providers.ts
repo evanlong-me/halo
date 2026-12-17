@@ -5,6 +5,8 @@ export type ProtocolKind = "openai" | "anthropic" | "gemini";
 export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-realtime";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
+export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
+export type CompanionStyle = "warm" | "balanced" | "concise";
 
 // CGEventFlags constants for preset combos
 const CG_FLAG_SHIFT = 0x0002_0000;
@@ -244,6 +246,17 @@ export interface HaloSettings {
   voiceAutoSpeak: boolean;
   soundEffectsEnabled: boolean;
   ttsVoice: string;
+  webSearchPreset: WebSearchPresetId;
+  webSearchApiKey: string;
+  webSearchEndpoint: string;
+  memoryEnabled: boolean;
+  memoryAutoExtract: boolean;
+  companionStyle: CompanionStyle;
+  skillsEnabled: boolean;
+  disabledSkillIds: string[];
+  extraSkillDirs: string[];
+  mcpEnabled: boolean;
+  autoUpdateEnabled: boolean;
 }
 
 const STORAGE_KEY = "halo.settings.v1";
@@ -290,6 +303,17 @@ function buildDefaultSettings(): HaloSettings {
     voiceAutoSpeak: true,
     soundEffectsEnabled: true,
     ttsVoice: "Vivian",
+    webSearchPreset: "auto",
+    webSearchApiKey: "",
+    webSearchEndpoint: "",
+    memoryEnabled: true,
+    memoryAutoExtract: true,
+    companionStyle: "warm",
+    skillsEnabled: true,
+    disabledSkillIds: [],
+    extraSkillDirs: [],
+    mcpEnabled: true,
+    autoUpdateEnabled: true,
   };
 }
 
@@ -407,6 +431,46 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
             ? parsed.ttsVoice.trim()
             : defaults.ttsVoice,
+        webSearchPreset:
+          parsed.webSearchPreset === "exa" ||
+          parsed.webSearchPreset === "tavily" ||
+          parsed.webSearchPreset === "bocha" ||
+          parsed.webSearchPreset === "searxng" ||
+          parsed.webSearchPreset === "builtin"
+            ? parsed.webSearchPreset
+            : "auto",
+        webSearchApiKey:
+          typeof parsed.webSearchApiKey === "string" ? parsed.webSearchApiKey : "",
+        webSearchEndpoint:
+          typeof parsed.webSearchEndpoint === "string" ? parsed.webSearchEndpoint : "",
+        memoryEnabled:
+          typeof parsed.memoryEnabled === "boolean"
+            ? parsed.memoryEnabled
+            : defaults.memoryEnabled,
+        memoryAutoExtract:
+          typeof parsed.memoryAutoExtract === "boolean"
+            ? parsed.memoryAutoExtract
+            : defaults.memoryAutoExtract,
+        companionStyle:
+          parsed.companionStyle === "balanced" || parsed.companionStyle === "concise"
+            ? parsed.companionStyle
+            : "warm",
+        skillsEnabled:
+          typeof parsed.skillsEnabled === "boolean"
+            ? parsed.skillsEnabled
+            : defaults.skillsEnabled,
+        disabledSkillIds: Array.isArray(parsed.disabledSkillIds)
+          ? parsed.disabledSkillIds.filter((x): x is string => typeof x === "string")
+          : [],
+        extraSkillDirs: Array.isArray(parsed.extraSkillDirs)
+          ? parsed.extraSkillDirs.filter((x): x is string => typeof x === "string")
+          : [],
+        mcpEnabled:
+          typeof parsed.mcpEnabled === "boolean" ? parsed.mcpEnabled : defaults.mcpEnabled,
+        autoUpdateEnabled:
+          typeof parsed.autoUpdateEnabled === "boolean"
+            ? parsed.autoUpdateEnabled
+            : defaults.autoUpdateEnabled,
       });
     }
   } catch (err) {

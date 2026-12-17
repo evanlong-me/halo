@@ -61,10 +61,16 @@ import {
 } from "../llm/providers";
 import type { PttHotkeyConfig, VoiceHotkeyTarget } from "../native";
 import { HairlineProgress, StatusDot, SvgIcon } from "./primitives";
+import {
+  MemoryCompanionSettingsSection,
+  SkillsAndMcpSettingsSection,
+  UpdateSettingsSection,
+  WebSearchSettingsSection,
+} from "./AssistantSettingsSections";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 export interface SettingsViewProps {
-  focusSection?: () => "model" | "voice";
+  focusSection?: () => "model" | "voice" | "assistant" | "update";
   onBack: () => void;
 }
 
@@ -1430,6 +1436,20 @@ export function SettingsView(props: SettingsViewProps) {
             </View>
           </View>
 
+          {/* Auto-Update Section prioritized at top when opened via "检查更新…" */}
+          <If when={props.focusSection?.() === "update"}>
+            <UpdateSettingsSection />
+          </If>
+
+          {/* Assistant Intelligence (Memory, Search, Skills, MCP) prioritized when opened via assistant pill */}
+          <If when={props.focusSection?.() === "assistant"}>
+            <View style={{ gap: 16 }}>
+              <MemoryCompanionSettingsSection />
+              <WebSearchSettingsSection />
+              <SkillsAndMcpSettingsSection />
+            </View>
+          </If>
+
           {/* Sections 2 & 3: Voice & Models (reordered cleanly when focusSection === "voice") */}
           <View
             style={{
@@ -1440,6 +1460,19 @@ export function SettingsView(props: SettingsViewProps) {
             {renderModelSection()}
             {renderVoiceAndModelsSection()}
           </View>
+
+          {/* Assistant Intelligence & Auto-Update (standard placement) */}
+          <If when={props.focusSection?.() !== "assistant"}>
+            <View style={{ gap: 16 }}>
+              <WebSearchSettingsSection />
+              <MemoryCompanionSettingsSection />
+              <SkillsAndMcpSettingsSection />
+            </View>
+          </If>
+
+          <If when={props.focusSection?.() !== "update"}>
+            <UpdateSettingsSection />
+          </If>
 
           {/* Section 4: General Preferences */}
           <View>

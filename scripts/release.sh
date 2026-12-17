@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Halo Dual-Track OTA Release Script -> https://halo.evanlong.me/updates/ (Cloudflare R2: halo-updates)
+#
+# Modes:
+#   --hot   (default) Publish a signed `.nshpkg` hot-code package ONLY.
+#           Clients download & restart in seconds WITHOUT touching /Applications/Halo.app,
+#           preserving 100% of macOS Accessibility / Screen Recording / Mic / Automation permissions!
+#   --full  Build & stably sign the full macOS app shell + `.nshpkg` + update manifest.
+#
+# Usage:
+#   ./scripts/release.sh [--hot|--full] [--bump-build] [--notes "本次更新内容"] [--dry-run]
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+KEYS_DIR="${HALO_RELEASE_KEYS_DIR:-$HOME/.halo-release-keys}"
+BUCKET_NAME="${HALO_UPDATES_BUCKET:-halo-updates}"
+BASE_URL="${HALO_UPDATES_BASE_URL:-https://halo.evanlong.me/updates}"
+CERT_NAME="Halo Local Code Signing"
+APP_ID="me.evanlong.halo"
+KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+
+MODE="hot"
+BUMP_BUILD=0
+NOTES_TEXT=""
+DRY_RUN=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --hot) MODE="hot"; shift ;;
+    --full) MODE="full"; shift ;;
+    --bump-build) BUMP_BUILD=1; shift ;;
+    --notes) NOTES_TEXT="${2:-}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help)
+      sed -n '3,16p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+for req in root.secret release.secret release.cert manifest.secret; do
+  if [[ ! -f "$KEYS_DIR/$req" ]]; then
+    echo "Missing signing key: $KEYS_DIR/$req" >&2
+    exit 1
+  fi
+done
+
+cd "$ROOT_DIR"
+
+if [[ "$BUMP_BUILD" -eq 1 ]]; then
+  node -e '
+    const fs = require("fs");
+    const p = "nsh.json";
+    const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+    cfg.build = Number(cfg.build || 1) + 1;
+    fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
+    console.log("Bumped nsh.json build ->", cfg.build);
+  '
+fi
+
+VERSION=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("nsh.json","utf8")).version)')
+BUILD=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("nsh.json","utf8")).build)')
+
+RELEASE_DIR="$ROOT_DIR/.nsh/release"
+rm -rf "$RELEASE_DIR"
+mkdir -p "$RELEASE_DIR"
+
+PKG_PATH="$RELEASE_DIR/${APP_ID}-${BUILD}.nshpkg"
+echo "==> [1/4] Building signed hot-update package (.nshpkg) v${VERSION} (build ${BUILD})..."
+nsh publish \
+  --key "$KEYS_DIR/release.secret" \
+  --cert "$KEYS_DIR/release.cert" \
+  --app-version "$VERSION" \
+  --build "$BUILD" \
+  -o "$PKG_PATH"
+
+ARCHIVE_ARGS=()
+if [[ "$MODE" == "full" ]]; then
+  echo "==> [2/4] Packaging & stably signing full macOS shell (.app -> .tar.gz)..."
+  nsh package --target macos --arch arm64
+
+  CERT_SHA1=$(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
+    | grep "\"$CERT_NAME\"" \
+    | head -n 1 \
+    | awk '{print $2}' \
+    | tr 'A-F' 'a-f' || true)
+  if [[ -n "$CERT_SHA1" ]]; then
+    ENTITLEMENTS_FILE="$ROOT_DIR/.nsh/out/Halo.entitlements"
+    CODESIGN_ARGS=(
+      --force --deep --sign "$CERT_SHA1"
+      -r="designated => identifier \"$APP_ID\" and certificate leaf = H\"$CERT_SHA1\""
+    )
+    if [[ -f "$ENTITLEMENTS_FILE" ]]; then
+      CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
+    else
+      CODESIGN_ARGS+=(--preserve-metadata=entitlements)
+    fi
+    codesign "${CODESIGN_ARGS[@]}" "$ROOT_DIR/.nsh/out/Halo.app"
+  fi
+
+  ARCHIVE_PATH="$RELEASE_DIR/Halo-${VERSION}-macos-aarch64.tar.gz"
+  COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$ROOT_DIR/.nsh/out" Halo.app
+  ARCHIVE_ARGS+=("$ARCHIVE_PATH")
+else
+  echo "==> [2/4] Hot-update mode: skipping full shell archive (macOS TCC permissions untouched)."
+fi
+
+NOTES_FILE="$RELEASE_DIR/release-notes.md"
+if [[ -n "$NOTES_TEXT" ]]; then
+  printf "%s\n" "$NOTES_TEXT" > "$NOTES_FILE"
+else
+  printf "Halo v%s (build %s) 更新：功能与体验优化。\n" "$VERSION" "$BUILD" > "$NOTES_FILE"
+fi
+
+echo "==> [3/4] Generating signed update manifest (latest.json + latest.json.sig)..."
+MANIFEST_ARGS=(
+  --entry "$ROOT_DIR"
+  --key "$KEYS_DIR/manifest.secret"
+  --package "$PKG_PATH"
+  --notes "$NOTES_FILE"
+  --base-url "$BASE_URL"
+  -o "$RELEASE_DIR"
+)
+if [[ ${#ARCHIVE_ARGS[@]} -gt 0 ]]; then
+  MANIFEST_ARGS+=("${ARCHIVE_ARGS[@]}")
+fi
+nsh update-manifest "${MANIFEST_ARGS[@]}"
+rm -f "$NOTES_FILE"
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "==> Dry run complete. Artifacts in $RELEASE_DIR:"
+  ls -lh "$RELEASE_DIR"
+  exit 0
+fi
+
+echo "==> [4/4] Uploading release artifacts to Cloudflare R2 bucket '${BUCKET_NAME}'..."
+upload_file() {
+  local filepath="$1"
+  local key="$2"
+  local content_type="$3"
+  echo "    PUT ${BUCKET_NAME}/${key}"
+  (cd "$ROOT_DIR/web" && pnpm wrangler r2 object put "${BUCKET_NAME}/${key}" \
+    --file "$filepath" \
+    --content-type "$content_type" \
+    --remote >/dev/null)
+}
+
+# Upload immutable payload artifacts first, then latest.json + latest.json.sig last (atomic flip)
+for f in "$RELEASE_DIR"/*; do
+  base="$(basename "$f")"
+  case "$base" in
+    latest.json|latest.json.sig) continue ;;
+    *.nshpkg) upload_file "$f" "$base" "application/octet-stream" ;;
+    *.tar.gz) upload_file "$f" "$base" "application/gzip" ;;
+    *.md) upload_file "$f" "$base" "text/markdown; charset=utf-8" ;;
+    *) upload_file "$f" "$base" "application/octet-stream" ;;
+  esac
+done
+
+upload_file "$RELEASE_DIR/latest.json.sig" "latest.json.sig" "text/plain; charset=utf-8"
+upload_file "$RELEASE_DIR/latest.json" "latest.json" "application/json; charset=utf-8"
+
+echo ""
+echo "✅ Released Halo v${VERSION} (build ${BUILD}, mode=${MODE}) to ${BASE_URL}/latest.json"

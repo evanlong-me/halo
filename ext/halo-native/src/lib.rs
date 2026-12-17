@@ -4,11 +4,13 @@ mod audio_native;
 mod cursor_daemon;
 mod ffi;
 mod mac_tools;
+mod mcp_stdio;
 mod permissions;
 mod ptt_daemon;
 mod sfx_daemon;
 mod voice;
 mod voice_dsp;
+mod workspace_fs;
 
 use nsh_core::prelude::*;
 use serde::Deserialize;
@@ -140,6 +142,47 @@ struct OpenArgs {
 #[serde(rename_all = "camelCase")]
 struct ClipboardWriteArgs {
     text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FsReadArgs {
+    path: String,
+    max_bytes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FsWriteArgs {
+    path: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DiscoverSkillsArgs {
+    extra_dirs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadSkillArgs {
+    skill_md_path: String,
+    relative_file: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpStdioCallArgs {
+    config: mcp_stdio::McpStdioConfig,
+    tool_name: String,
+    arguments: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpStopArgs {
+    id: String,
 }
 
 fn parse_or_default<T: for<'de> Deserialize<'de> + Default>(payload: &str) -> Result<T, String> {
@@ -389,6 +432,63 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let args: ClipboardWriteArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
             mac_tools::clipboard_write(&args.text)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "fs_home_dir" => {
+            let home = workspace_fs::home_dir();
+            let halo = workspace_fs::halo_home_dir();
+            to_json(&serde_json::json!({
+                "homeDir": home.to_string_lossy(),
+                "haloDir": halo.to_string_lossy(),
+            }))
+        }
+        "fs_read_text" => {
+            let args: FsReadArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&workspace_fs::read_text_file(
+                &args.path,
+                args.max_bytes.unwrap_or(512 * 1024),
+            ))
+        }
+        "fs_write_text" => {
+            let args: FsWriteArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let path = workspace_fs::write_text_file(&args.path, &args.content)?;
+            to_json(&serde_json::json!({ "ok": true, "path": path }))
+        }
+        "skills_discover" => {
+            let args: DiscoverSkillsArgs = parse_or_default(payload)?;
+            let extra = args.extra_dirs.unwrap_or_default();
+            to_json(&workspace_fs::discover_skills(&extra))
+        }
+        "skills_read" => {
+            let args: ReadSkillArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&workspace_fs::read_skill_content(
+                &args.skill_md_path,
+                args.relative_file.as_deref(),
+            ))
+        }
+        "mcp_discover_external" => to_json(&workspace_fs::discover_external_mcp_configs()),
+        "mcp_stdio_list_tools" => {
+            let cfg: mcp_stdio::McpStdioConfig =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&mcp_stdio::list_tools(&cfg))
+        }
+        "mcp_stdio_call_tool" => {
+            let args: McpStdioCallArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let tool_args = args.arguments.unwrap_or_else(|| serde_json::json!({}));
+            to_json(&mcp_stdio::call_tool(&args.config, &args.tool_name, tool_args))
+        }
+        "mcp_stdio_stop" => {
+            let args: McpStopArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            mcp_stdio::stop_server(&args.id);
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "mcp_stdio_stop_all" => {
+            mcp_stdio::stop_all_servers();
             Ok(r#"{"ok":true}"#.to_string())
         }
         other => Err(format!("Unknown MacBridge action: {other}")),

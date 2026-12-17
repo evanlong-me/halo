@@ -197,6 +197,70 @@ export type SfxName =
   | "stop"
   | "error";
 
+export interface FsReadTextResult {
+  ok: boolean;
+  exists: boolean;
+  path: string;
+  content: string;
+  error?: string | null;
+}
+
+export interface DiscoveredSkillFile {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  rootDir: string;
+  skillDir: string;
+  skillMdPath: string;
+  hasScripts: boolean;
+  hasReferences: boolean;
+}
+
+export interface ReadSkillContentResult {
+  ok: boolean;
+  path: string;
+  content: string;
+  relatedFiles: string[];
+  error?: string | null;
+}
+
+export interface ImportedMcpSource {
+  source: string;
+  path: string;
+  servers: Record<string, Record<string, unknown>>;
+}
+
+export interface McpStdioConfig {
+  id: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  timeoutMs?: number;
+}
+
+export interface NativeMcpToolInfo {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpListToolsResult {
+  ok: boolean;
+  serverName?: string | null;
+  serverVersion?: string | null;
+  tools: NativeMcpToolInfo[];
+  error?: string | null;
+}
+
+export interface McpCallToolResult {
+  ok: boolean;
+  isError: boolean;
+  content: string;
+  error?: string | null;
+}
+
 async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const raw = await MacBridge.call(action, JSON.stringify(payload));
   return JSON.parse(raw) as T;
@@ -342,4 +406,28 @@ export const Native = {
     callBridge<{ ok: boolean }>("open_target", args),
   clipboardRead: () => callBridge<{ text: string }>("clipboard_read"),
   clipboardWrite: (text: string) => callBridge<{ ok: boolean }>("clipboard_write", { text }),
+  fsHomeDir: () => callBridge<{ homeDir: string; haloDir: string }>("fs_home_dir"),
+  fsReadText: (path: string, maxBytes = 512 * 1024) =>
+    callBridge<FsReadTextResult>("fs_read_text", { path, maxBytes }),
+  fsWriteText: (path: string, content: string) =>
+    callBridge<{ ok: boolean; path: string }>("fs_write_text", { path, content }),
+  skillsDiscover: (extraDirs?: string[]) =>
+    callBridge<DiscoveredSkillFile[]>("skills_discover", { extraDirs: extraDirs ?? [] }),
+  skillsRead: (skillMdPath: string, relativeFile?: string) =>
+    callBridge<ReadSkillContentResult>("skills_read", { skillMdPath, relativeFile }),
+  mcpDiscoverExternal: () => callBridge<ImportedMcpSource[]>("mcp_discover_external"),
+  mcpStdioListTools: (config: McpStdioConfig) =>
+    callBridge<McpListToolsResult>("mcp_stdio_list_tools", config as unknown as Record<string, unknown>),
+  mcpStdioCallTool: (
+    config: McpStdioConfig,
+    toolName: string,
+    argumentsObj: Record<string, unknown>,
+  ) =>
+    callBridge<McpCallToolResult>("mcp_stdio_call_tool", {
+      config,
+      toolName,
+      arguments: argumentsObj,
+    }),
+  mcpStdioStop: (id: string) => callBridge<{ ok: boolean }>("mcp_stdio_stop", { id }),
+  mcpStdioStopAll: () => callBridge<{ ok: boolean }>("mcp_stdio_stop_all"),
 };

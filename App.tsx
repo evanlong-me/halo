@@ -8,6 +8,8 @@ import {
 } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
 import { initGlobalPtt, syncPttConfig } from "./src/agent/ptt";
+import { loadMcpServers, syncAllEnabledMcpServers } from "./src/agent/mcp";
+import { loadMemoryStore } from "./src/agent/memory";
 import {
   agentStatus,
   backToAgentsHome,
@@ -20,6 +22,8 @@ import {
 } from "./src/agent/runner";
 import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
+import { refreshSkills } from "./src/agent/skills";
+import { checkForHaloUpdates, startBackgroundUpdateChecks } from "./src/agent/updater";
 import {
   refreshVoiceStatus,
   refreshVoiceprintStatus,
@@ -39,7 +43,7 @@ type ActiveTab = "main" | "permissions" | "settings";
 
 function HaloApp() {
   const activeTab = signal<ActiveTab>("main");
-  const settingsFocus = signal<"model" | "voice">("model");
+  const settingsFocus = signal<"model" | "voice" | "assistant" | "update">("model");
   const permissions = signal<PermissionItem[]>([]);
   const shortcutLabel = signal("Ctrl+Space");
 
@@ -63,8 +67,14 @@ function HaloApp() {
     syncSfxEnabled(settings().soundEffectsEnabled);
     void syncVoiceFrontEndConfig();
     void syncPttConfig();
+    void refreshSkills();
+    void loadMcpServers().then(() => syncAllEnabledMcpServers());
+    if (desktopAvailable) {
+      startBackgroundUpdateChecks();
+    }
   });
   void loadAgents();
+  void loadMemoryStore();
   void refreshPermissions();
   void refreshVoiceStatus();
   void refreshVoiceprintStatus();
@@ -153,8 +163,18 @@ function HaloApp() {
           },
         },
         {
+          label: "检查更新…",
+          onSelect: () => {
+            settingsFocus.set("update");
+            activeTab.set("settings");
+            showMainWindow();
+            void checkForHaloUpdates({ quiet: false });
+          },
+        },
+        {
           label: "设置",
           onSelect: () => {
+            settingsFocus.set("model");
             activeTab.set("settings");
             showMainWindow();
           },
@@ -263,7 +283,7 @@ function HaloApp() {
               void refreshPermissions();
               activeTab.set("permissions");
             }}
-            onOpenSettings={(section?: "model" | "voice") => {
+            onOpenSettings={(section?: "model" | "voice" | "assistant" | "update") => {
               settingsFocus.set(section ?? "model");
               activeTab.set("settings");
             }}

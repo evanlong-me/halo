@@ -47,5 +47,12 @@
     "halo-native": {
       "path": "ext/halo-native"
     }
+  },
+  "updater": {
+    "url": "https://halo.evanlong.me/updates/latest.json",
+    "publicKey": "MdN6Tasery8zXMHUZFErmyhe2djednYHzwpXiRNawVM=",
+    "packages": {
+      "roots": ["iN9kUqS0Fe4Q0BksKc7Yi9InJgpCtjgadVNmya7rJSo="]
+    }
   }
 }

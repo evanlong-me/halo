@@ -1,5 +1,6 @@
 import type { ToolSpec } from "../llm/client";
 import type { AgentMode } from "../llm/providers";
+import { getActiveMcpToolSpecs } from "./mcp";
 
 export const ALL_TOOLS: ToolSpec[] = [
   {
@@ -45,7 +46,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "web_fetch",
     description:
-      "Fetch and read the main text content of a public http(s) webpage or JSON/text endpoint. (Research/thinking tool only — never recorded as a desktop trajectory step.)",
+      "Fetch and read the main text/Markdown content of a public http(s) webpage or JSON/text endpoint (uses Jina Reader Markdown extraction by default). (Research/thinking tool only — never recorded as a desktop trajectory step.)",
     parameters: {
       type: "object",
       properties: {
@@ -53,6 +54,95 @@ export const ALL_TOOLS: ToolSpec[] = [
         max_chars: { type: "number", description: "Max characters to return (default 8000)" },
       },
       required: ["url"],
+    },
+  },
+  {
+    name: "load_skill",
+    description:
+      "Load the full SKILL.md instructions (or a specific reference/script file inside that skill folder) for an installed `.agents` / Halo skill before executing a domain-specific workflow. (Knowledge tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Skill name or id from the Installed Agent Skills catalog" },
+        relative_file: {
+          type: "string",
+          description: "Optional relative file inside the skill folder (e.g. 'references/guide.md')",
+        },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "memory_save",
+    description:
+      "Save a durable personal fact, preference, ongoing project, habit, or emotional milestone into Halo's local long-term memory so you remember it across future conversations. (Memory tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "Concise, self-contained statement to remember" },
+        category: {
+          type: "string",
+          enum: ["profile", "preference", "project", "fact", "event", "lesson"],
+          description: "Memory category",
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional short keyword tags",
+        },
+        importance: {
+          type: "number",
+          description: "Importance from 1 (minor) to 5 (core life/preference fact, default 4)",
+        },
+      },
+      required: ["content"],
+    },
+  },
+  {
+    name: "memory_search",
+    description:
+      "Search Halo's local long-term memory store for facts, user preferences, past projects, or personal details. (Memory tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords or question to recall from memory" },
+        category: {
+          type: "string",
+          enum: ["profile", "preference", "project", "fact", "event", "lesson"],
+        },
+        limit: { type: "number", description: "Max memories to return (default 6)" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "memory_forget",
+    description:
+      "Remove one or more outdated or unwanted memories from Halo's local long-term memory store when the user asks you to forget something or corrects an old fact.",
+    parameters: {
+      type: "object",
+      properties: {
+        query_or_id: {
+          type: "string",
+          description: "Memory id or keywords describing the memory to forget",
+        },
+      },
+      required: ["query_or_id"],
+    },
+  },
+  {
+    name: "memory_update_profile",
+    description:
+      "Update the user's core resident profile (preferred name/nickname, role, communication preferences, current focus, or boundaries) stored in `~/.halo/memory/PROFILE.md`.",
+    parameters: {
+      type: "object",
+      properties: {
+        preferred_name: { type: "string", description: "How the user wants Halo to address them" },
+        role: { type: "string", description: "User's profession, role, or main craft" },
+        preferences: { type: "string", description: "Communication style or tool preferences" },
+        current_focus: { type: "string", description: "Main project or life focus right now" },
+        boundaries: { type: "string", description: "Things the user dislikes or wants avoided" },
+      },
     },
   },
   {
@@ -328,13 +418,15 @@ export function getToolsForMode(
   visionEnabled: boolean,
   hybridRealtimeControl = false,
 ): ToolSpec[] {
+  const mcpTools = getActiveMcpToolSpecs();
   if (mode === "realtime") {
-    // Realtime mode has fast native tools + optional specialist Control Model delegation for pixel-accurate GUI ops.
+    // Realtime mode has fast native tools + optional specialist Control Model delegation + connected MCP tools.
     const base = ALL_TOOLS.filter((t) => t.name !== "wait");
-    return hybridRealtimeControl ? [DELEGATE_DESKTOP_TASK_TOOL, ...base] : base;
+    const core = hybridRealtimeControl ? [DELEGATE_DESKTOP_TASK_TOOL, ...base] : base;
+    return [...core, ...mcpTools];
   }
-  if (!visionEnabled) {
-    return ALL_TOOLS.filter((t) => t.name !== "capture_screen");
-  }
-  return ALL_TOOLS;
+  const core = !visionEnabled
+    ? ALL_TOOLS.filter((t) => t.name !== "capture_screen")
+    : ALL_TOOLS;
+  return [...core, ...mcpTools];
 }
