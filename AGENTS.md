@@ -13,16 +13,16 @@
    - `nsh check`
    - `nsh test App.test.tsx`（注意不要用无参 `nsh test`，它会误扫 `web/lib/*.test.ts`）
    - 若改动了 `ext/halo-native/`，额外执行 `cargo test --manifest-path ext/halo-native/Cargo.toml`
-2. **优先热更新推送（免重装、100% 保留系统权限）**
+2. **统一通过 OTA 发版（由客户端应用内更新，不要擅自强杀重装用户的 `/Applications/Halo.app`）**
    - **纯 TS/TSX 改动（未改动 `ext/halo-native/`、`nsh.json` 原生能力或 NSH Runtime）**：
-     - **不要**重新执行 `./scripts/install-macos.sh` 重装 `.app`；
      - 直接执行：`./scripts/release.sh --hot --bump-build --notes "<简短中文更新说明>"`
-     - 该脚本会自动递增 `nsh.json` 的 `build` 号、打包签名 `.nshpkg` 热更新包并上传至 Cloudflare R2（`https://halo.evanlong.me/updates/latest.json`）；用户端后台自动拉取、一键重启即刻生效，且完全不改动 `/Applications/Halo.app` 二进制，**所有 macOS TCC 权限永久保留**。
-   - **改动了 Rust 原生桥（`ext/halo-native/`）、`nsh.json` 权限/原生配置、或首次在新机装壳**：
-     - 执行 `./scripts/install-macos.sh` 重新打包、使用持久化证书 `"Halo Local Code Signing"` 稳定签名（保留本机 TCC 权限）并安装启动 `/Applications/Halo.app`；
-     - 若需同步推送给所有客户端，再执行 `./scripts/release.sh --full --bump-build --notes "<简短中文更新说明>"`。
+     - 自动递增 `nsh.json` 的 `build` 号、打包签名 `.nshpkg` 热更新包并上传至 Cloudflare R2（`https://halo.evanlong.me/updates/latest.json`）；用户端应用内检测并一键重启即可生效，不改动 `/Applications/Halo.app`。
+   - **改动了 Rust 原生桥（`ext/halo-native/`）、`nsh.json` 权限/原生配置、或升级 NSH Runtime**：
+     - 直接执行：`./scripts/release.sh --full --bump-build --notes "<简短中文更新说明>"`
+     - 自动递增 `nsh.json` 的 patch `version` 与 `build` 号，打包并用持久化证书 `"Halo Local Code Signing"` 稳定签名完整 `Halo.app`（`.tar.gz`）上传至 Cloudflare R2，用户端通过内置更新器直接下载替换并重启即可完成升级（保留本机 TCC 权限）。
+   - `./scripts/install-macos.sh` **仅用于全新机器首次装壳**或用户明确要求本机直接覆盖安装时，日常改动一律走 `./scripts/release.sh` 正常发版。
 3. **自动提交并推送桌面端代码**
-   - 确认热更新发布（或原生壳安装）成功后，**无需等待用户再次确认**，直接 `git add`（仅包含桌面端相关文件与根目录配置，如递增后的 `nsh.json`）、`git commit` 并 `git push origin main`。
+   - 确认发版成功后，**无需等待用户再次确认**，直接 `git add`（仅包含桌面端相关文件与根目录配置，如递增后的 `nsh.json`）、`git commit` 并 `git push origin main`。
 
 ## 2. Web 端（`web/`）标准交付流程（与桌面端分开提交与推送）
 

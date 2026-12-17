@@ -7,10 +7,12 @@ set -euo pipefail
 #   --hot   (default) Publish a signed `.nshpkg` hot-code package ONLY.
 #           Clients download & restart in seconds WITHOUT touching /Applications/Halo.app,
 #           preserving 100% of macOS Accessibility / Screen Recording / Mic / Automation permissions!
-#   --full  Build & stably sign the full macOS app shell + `.nshpkg` + update manifest.
+#   --full  Build & stably sign the full macOS app shell (`.tar.gz`) + update manifest.
+#           Bumps patch `version` (when --bump-build / --bump-patch is passed) so `checkForUpdate()`
+#           delivers the new native Rust binary + JS bundle via in-app OTA update.
 #
 # Usage:
-#   ./scripts/release.sh [--hot|--full] [--bump-build] [--notes "本次更新内容"] [--dry-run]
+#   ./scripts/release.sh [--hot|--full] [--bump-build] [--bump-patch] [--notes "本次更新内容"] [--dry-run]
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -23,6 +25,7 @@ KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
 MODE="hot"
 BUMP_BUILD=0
+BUMP_PATCH=0
 NOTES_TEXT=""
 DRY_RUN=0
 
@@ -31,10 +34,11 @@ while [[ $# -gt 0 ]]; do
     --hot) MODE="hot"; shift ;;
     --full) MODE="full"; shift ;;
     --bump-build) BUMP_BUILD=1; shift ;;
+    --bump-patch) BUMP_PATCH=1; BUMP_BUILD=1; shift ;;
     --notes) NOTES_TEXT="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help)
-      sed -n '3,16p' "$0"
+      sed -n '3,18p' "$0"
       exit 0
       ;;
     *)
@@ -43,6 +47,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Full native shell updates are matched by semver `version` in `checkForUpdate()`,
+# so `--full --bump-build` must also bump the patch version.
+if [[ "$MODE" == "full" && "$BUMP_BUILD" -eq 1 ]]; then
+  BUMP_PATCH=1
+fi
 
 for req in root.secret release.secret release.cert manifest.secret; do
   if [[ ! -f "$KEYS_DIR/$req" ]]; then
@@ -53,14 +63,23 @@ done
 
 cd "$ROOT_DIR"
 
-if [[ "$BUMP_BUILD" -eq 1 ]]; then
-  node -e '
+if [[ "$BUMP_BUILD" -eq 1 || "$BUMP_PATCH" -eq 1 ]]; then
+  BUMP_BUILD="$BUMP_BUILD" BUMP_PATCH="$BUMP_PATCH" node -e '
     const fs = require("fs");
     const p = "nsh.json";
     const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
-    cfg.build = Number(cfg.build || 1) + 1;
+    if (process.env.BUMP_PATCH === "1") {
+      const parts = String(cfg.version || "0.1.0").split(".").map((n) => Number(n) || 0);
+      while (parts.length < 3) parts.push(0);
+      parts[2] += 1;
+      cfg.version = parts.join(".");
+      console.log("Bumped nsh.json version ->", cfg.version);
+    }
+    if (process.env.BUMP_BUILD === "1") {
+      cfg.build = Number(cfg.build || 1) + 1;
+      console.log("Bumped nsh.json build ->", cfg.build);
+    }
     fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
-    console.log("Bumped nsh.json build ->", cfg.build);
   '
 fi
 
@@ -71,18 +90,22 @@ RELEASE_DIR="$ROOT_DIR/.nsh/release"
 rm -rf "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR"
 
-PKG_PATH="$RELEASE_DIR/${APP_ID}-${BUILD}.nshpkg"
-echo "==> [1/4] Building signed hot-update package (.nshpkg) v${VERSION} (build ${BUILD})..."
-nsh publish \
-  --key "$KEYS_DIR/release.secret" \
-  --cert "$KEYS_DIR/release.cert" \
-  --app-version "$VERSION" \
-  --build "$BUILD" \
-  -o "$PKG_PATH"
-
+PKG_ARGS=()
 ARCHIVE_ARGS=()
-if [[ "$MODE" == "full" ]]; then
-  echo "==> [2/4] Packaging & stably signing full macOS shell (.app -> .tar.gz)..."
+if [[ "$MODE" == "hot" ]]; then
+  PKG_PATH="$RELEASE_DIR/${APP_ID}-${BUILD}.nshpkg"
+  echo "==> [1/4] Building signed hot-update package (.nshpkg) v${VERSION} (build ${BUILD})..."
+  nsh publish \
+    --key "$KEYS_DIR/release.secret" \
+    --cert "$KEYS_DIR/release.cert" \
+    --app-version "$VERSION" \
+    --build "$BUILD" \
+    -o "$PKG_PATH"
+  PKG_ARGS=(--package "$PKG_PATH")
+  echo "==> [2/4] Hot-update mode: skipping full shell archive (macOS TCC permissions untouched)."
+else
+  echo "==> [1/4] Full-release mode: skipping standalone .nshpkg so all clients upgrade the native shell to v${VERSION}."
+  echo "==> [2/4] Packaging & stably signing full macOS shell (.app -> .tar.gz) v${VERSION} (build ${BUILD})..."
   nsh package --target macos --arch arm64
 
   CERT_SHA1=$(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
@@ -102,13 +125,12 @@ if [[ "$MODE" == "full" ]]; then
       CODESIGN_ARGS+=(--preserve-metadata=entitlements)
     fi
     codesign "${CODESIGN_ARGS[@]}" "$ROOT_DIR/.nsh/out/Halo.app"
+    codesign --verify --deep --strict "$ROOT_DIR/.nsh/out/Halo.app"
   fi
 
   ARCHIVE_PATH="$RELEASE_DIR/Halo-${VERSION}-macos-aarch64.tar.gz"
   COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$ROOT_DIR/.nsh/out" Halo.app
   ARCHIVE_ARGS+=("$ARCHIVE_PATH")
-else
-  echo "==> [2/4] Hot-update mode: skipping full shell archive (macOS TCC permissions untouched)."
 fi
 
 NOTES_FILE="$RELEASE_DIR/release-notes.md"
@@ -122,11 +144,13 @@ echo "==> [3/4] Generating signed update manifest (latest.json + latest.json.sig
 MANIFEST_ARGS=(
   --entry "$ROOT_DIR"
   --key "$KEYS_DIR/manifest.secret"
-  --package "$PKG_PATH"
   --notes "$NOTES_FILE"
   --base-url "$BASE_URL"
   -o "$RELEASE_DIR"
 )
+if [[ ${#PKG_ARGS[@]} -gt 0 ]]; then
+  MANIFEST_ARGS+=("${PKG_ARGS[@]}")
+fi
 if [[ ${#ARCHIVE_ARGS[@]} -gt 0 ]]; then
   MANIFEST_ARGS+=("${ARCHIVE_ARGS[@]}")
 fi

@@ -119,40 +119,15 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
 
   const now = Date.now();
   try {
-    // Track A first: Hot-code `.nshpkg` package update (keeps macOS TCC permissions 100% untouched!)
-    let pkgUpdate: PackageUpdate | null = null;
-    try {
-      pkgUpdate = await checkForPackage({ locale: "zh-CN" });
-    } catch {
-      pkgUpdate = null;
-    }
-
-    if (pkgUpdate) {
-      pendingPackage = pkgUpdate;
-      pendingShellUpdate = null;
-      updateState.set({
-        status: "available",
-        track: "package",
-        version: pkgUpdate.version,
-        build: pkgUpdate.build,
-        notes: pkgUpdate.notes ?? undefined,
-        progress: 0,
-        receivedBytes: 0,
-        totalBytes: pkgUpdate.size ?? 0,
-        canInstall: true,
-        message: `发现新版本 v${pkgUpdate.version}`,
-        lastCheckedAt: now,
-      });
-      return true;
-    }
-
-    // Track B: Full / Delta native shell update
+    // Track B first: Full / Delta native shell update (`version` semver bump).
+    // Always prioritize a newer native shell over a hot-code `.nshpkg` so clients
+    // never skip Rust native (`ext/halo-native`) upgrades when a full release ships.
     let appUpdate: AppUpdate | null = null;
     try {
       appUpdate = await checkForUpdate({ locale: "zh-CN" });
     } catch (err) {
       const m = (err instanceof Error ? err.message : String(err)).toLowerCase();
-      // Manifests publishing package-only updates leave `platforms: {}` — treat as up to date.
+      // Manifests publishing package-only updates leave `platforms: {}` — treat as no shell update.
       if (m.includes("platform") || m.includes("target") || m.includes("not found") || m.includes("no update")) {
         appUpdate = null;
       } else if (!quiet) {
@@ -175,6 +150,33 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
         totalBytes: 0,
         canInstall: appUpdate.canInstall,
         message: `发现新版本 v${appUpdate.version}`,
+        lastCheckedAt: now,
+      });
+      return true;
+    }
+
+    // Track A: Hot-code `.nshpkg` package update (JS/TSX only, keeps macOS TCC permissions 100% untouched)
+    let pkgUpdate: PackageUpdate | null = null;
+    try {
+      pkgUpdate = await checkForPackage({ locale: "zh-CN" });
+    } catch {
+      pkgUpdate = null;
+    }
+
+    if (pkgUpdate) {
+      pendingPackage = pkgUpdate;
+      pendingShellUpdate = null;
+      updateState.set({
+        status: "available",
+        track: "package",
+        version: pkgUpdate.version,
+        build: pkgUpdate.build,
+        notes: pkgUpdate.notes ?? undefined,
+        progress: 0,
+        receivedBytes: 0,
+        totalBytes: pkgUpdate.size ?? 0,
+        canInstall: true,
+        message: `发现新版本 v${pkgUpdate.version}`,
         lastCheckedAt: now,
       });
       return true;
