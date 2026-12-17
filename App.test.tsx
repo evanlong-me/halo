@@ -119,7 +119,10 @@ import {
 } from "./src/llm/providers";
 import { isGeminiInteractionsLiveModel, parsePointTag } from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
-import { filterTrajectorySessions } from "./src/ui/TrajectoriesView";
+import {
+  extractTopTrajectoryKeywords,
+  filterTrajectorySessions,
+} from "./src/ui/TrajectoriesView";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
@@ -1694,7 +1697,7 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
     },
   ];
 
-  // Unit-check filter helper across categories and search terms
+  // Unit-check filter helper across categories, multi-keyword search, and keyword chips
   expect(filterTrajectorySessions(seeded, "all", "").length).toBe(5);
   expect(filterTrajectorySessions(seeded, "desktop", "").map((s) => s.id)).toEqual([
     "traj_1",
@@ -1706,30 +1709,47 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
     "traj_5",
   ]);
   expect(filterTrajectorySessions(seeded, "all", "WeChat").map((s) => s.id)).toEqual(["traj_4"]);
-  expect(filterTrajectorySessions(seeded, "all", "Obsidian").map((s) => s.id)).toEqual(["traj_5"]);
+  expect(filterTrajectorySessions(seeded, "all", "Safari 天气").map((s) => s.id)).toEqual([
+    "traj_1",
+  ]);
+  expect(filterTrajectorySessions(seeded, "all", "", "wechat").map((s) => s.id)).toEqual([
+    "traj_4",
+  ]);
+  expect(extractTopTrajectoryKeywords(seeded).map((k) => k.label)).toEqual(["Safari", "WeChat"]);
 
   const app = await open("./App.tsx", {
     storage: { "halo.agents.v1": JSON.stringify(seeded) },
   });
   await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });
 
-  // Home shows ONLY the latest 3 trajectories and hides older ones behind the dedicated page
+  // Home shows ONLY the latest 3 trajectories and uses top-right "查看更多" (no redundant bottom button)
   expect(app.texts()).toContain("最新任务一：打开 Safari");
   expect(app.texts()).toContain("最新任务二：实时语音聊天");
   expect(app.texts()).toContain("最新任务三：查询汇率");
   expect(app.texts()).not.toContain("较早任务四：整理微信文件");
   expect(app.texts()).not.toContain("较早任务五：备份笔记");
-  expect(app.texts()).toContain("查看全部 5 条任务轨迹");
+  expect(app.texts()).toContain("查看更多");
+  expect(app.texts()).not.toContain("查看全部 5 条任务轨迹");
   expect(app.texts()).toContain("轨迹");
 
-  // Open dedicated Trajectories page
-  await app.press("查看全部 5 条任务轨迹");
-  await app.waitFor("较早任务五：备份笔记", { timeout: 3000 });
+  // Open dedicated Trajectories page via top-right "查看更多"
+  await app.press("查看更多");
+  await app.waitFor("清空全部", { timeout: 3000 });
   expect(app.texts()).toContain("任务轨迹");
-  expect(app.texts()).toContain("较早任务四：整理微信文件");
-  expect(app.texts()).toContain("较早任务五：备份笔记");
-  expect(app.texts()).toContain("清空全部");
+  expect(app.texts()).toContain("Safari");
+  expect(app.texts()).toContain("WeChat");
   expect(app.texts()).not.toContain("快捷指令");
+
+  // Filter via top keyword chip ("WeChat")
+  await app.press("WeChat");
+  await app.waitFor("较早任务四：整理微信文件", { timeout: 3000 });
+  expect(app.texts()).toContain("较早任务四：整理微信文件");
+  expect(app.texts()).not.toContain("最新任务一：打开 Safari");
+  expect(app.texts()).not.toContain("最新任务二：实时语音聊天");
+
+  // Toggle chip off to restore all items
+  await app.press("WeChat");
+  await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });
 
   // Filter by 桌面操作
   await app.press("桌面操作");
@@ -1763,4 +1783,76 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   await app.press("确认清空");
   await app.waitFor("暂无任务轨迹", { timeout: 3000 });
   expect(app.texts()).toContain("暂无任务轨迹");
+});
+
+test("handles 10,000+ trajectories with fast indexed keyword filtering and virtualized rendering", async () => {
+  const now = Date.now();
+  const apps = ["Safari", "WeChat", "Terminal", "Finder", "Notes"];
+  const bigList: AgentSession[] = Array.from({ length: 10_000 }, (_, i) => {
+    const appName = apps[i % apps.length]!;
+    const isDesktop = i % 3 !== 0;
+    return {
+      id: `bulk_${i}`,
+      title: `批量轨迹 #${i} - ${appName}`,
+      prompt: `在 ${appName} 中执行任务 ${i}`,
+      mode: i % 5 === 0 ? "realtime" : "control",
+      createdAt: now - i * 1000,
+      updatedAt: now - i * 1000,
+      stepCount: isDesktop ? 1 : 0,
+      lastOutcome: i === 9876 ? "特殊命中目标：季度财报汇总" : `已完成任务 ${i}`,
+      recordedSteps: isDesktop
+        ? [
+            {
+              id: `st_${i}`,
+              kind: "click",
+              label: `点击 ${appName} 按钮`,
+              tool: "mouse_click",
+              args: { button: "left" },
+              app: appName,
+              timestamp: now - i * 1000,
+            },
+          ]
+        : [],
+    };
+  });
+
+  // Cold index + top keywords + multi-keyword filter on 10,000 sessions
+  const topKws = extractTopTrajectoryKeywords(bigList);
+  expect(topKws.length).toBeGreaterThan(0);
+  expect(topKws.some((k) => k.label === "Safari")).toBe(true);
+
+  const t0 = Date.now();
+  const exactMatch = filterTrajectorySessions(bigList, "all", "季度财报汇总 9876");
+  const wechatDesktop = filterTrajectorySessions(bigList, "desktop", "", "wechat");
+  const elapsedMs = Date.now() - t0;
+
+  expect(exactMatch.map((s) => s.id)).toEqual(["bulk_9876"]);
+  expect(wechatDesktop.length).toBeGreaterThan(1000);
+  expect(elapsedMs).toBeLessThan(250);
+
+  // Verify end-to-end 10,000-item load + Home 3-item cap + virtualized <List> rendering
+  const app = await open("./App.tsx", {
+    storage: { "halo.agents.v1": JSON.stringify(bigList) },
+  });
+  await app.waitFor("批量轨迹 #0 - Safari", { timeout: 5000 });
+  // Home still only displays latest 3
+  expect(app.texts()).toContain("批量轨迹 #0 - Safari");
+  expect(app.texts()).toContain("批量轨迹 #1 - WeChat");
+  expect(app.texts()).toContain("批量轨迹 #2 - Terminal");
+  expect(app.texts()).not.toContain("批量轨迹 #3 - Finder");
+  expect(app.texts()).toContain("查看更多");
+
+  await app.press("查看更多");
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("共 10000 条")), {
+    timeout: 5000,
+  });
+  expect(app.texts()).toContain("批量轨迹 #0 - Safari");
+  // Item #9876 is far below the viewport, so native <List> virtualization should NOT materialize it
+  expect(app.texts()).not.toContain("批量轨迹 #9876 - WeChat");
+
+  // Type multi-keyword query into top search bar and confirm instant match out of 10,000 rows
+  await app.type("输入关键词筛选（支持空格分隔多个词）…", "季度财报汇总 9876");
+  await app.waitFor("批量轨迹 #9876 - WeChat", { timeout: 3000 });
+  expect(app.texts()).toContain("批量轨迹 #9876 - WeChat");
+  expect(app.texts()).toContain("显示 1 / 10000 条");
 });

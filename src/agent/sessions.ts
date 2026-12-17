@@ -1,4 +1,4 @@
-import { Storage, signal } from "nsh";
+import { computed, Storage, signal } from "nsh";
 import type { TokenUsage } from "../llm/client";
 import type { AgentMode } from "../llm/providers";
 
@@ -95,9 +95,11 @@ export const TRAJECTORY_TOOLS = new Set([
 ]);
 
 const STORAGE_KEY = "halo.agents.v1";
-const MAX_SAVED_AGENTS = 60;
+const MAX_SAVED_AGENTS = 10_000;
 const MAX_RECORDED_STEPS_PER_AGENT = 120;
-const MAX_STORAGE_BYTES = 1_500_000;
+const MAX_STORAGE_BYTES = 16_000_000;
+const LARGE_PERSIST_THRESHOLD = 200;
+const LARGE_PERSIST_DEBOUNCE_MS = 200;
 
 export const agents = signal<AgentSession[]>([]);
 export const activeAgentId = signal<string | null>(null);
@@ -196,14 +198,21 @@ function prepareForDisk(list: AgentSession[]): AgentSession[] {
     if (raw.length <= MAX_STORAGE_BYTES) {
       return candidate;
     }
-    candidate = candidate.slice(0, candidate.length - 1);
+    const ratio = MAX_STORAGE_BYTES / Math.max(1, raw.length);
+    const nextLen = Math.min(
+      candidate.length - 1,
+      Math.max(1, Math.floor(candidate.length * ratio * 0.94)),
+    );
+    candidate = candidate.slice(0, nextLen);
   }
   return candidate;
 }
 
 let persistChain: Promise<void> = Promise.resolve();
+let pendingPersistList: AgentSession[] | null = null;
+let pendingPersistTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function persistAgents(list: AgentSession[]): Promise<void> {
+function flushPersistNow(list: AgentSession[]): Promise<void> {
   const snapshot = prepareForDisk(list);
   persistChain = persistChain
     .then(async () => {
@@ -212,6 +221,29 @@ export function persistAgents(list: AgentSession[]): Promise<void> {
     .catch((err) => {
       console.warn("Failed to persist agents:", err);
     });
+  return persistChain;
+}
+
+export function persistAgents(list: AgentSession[]): Promise<void> {
+  if (list.length <= LARGE_PERSIST_THRESHOLD) {
+    if (pendingPersistTimer) {
+      clearTimeout(pendingPersistTimer);
+      pendingPersistTimer = null;
+      pendingPersistList = null;
+    }
+    return flushPersistNow(list);
+  }
+  pendingPersistList = list;
+  if (!pendingPersistTimer) {
+    pendingPersistTimer = setTimeout(() => {
+      pendingPersistTimer = null;
+      const latest = pendingPersistList;
+      pendingPersistList = null;
+      if (latest) {
+        void flushPersistNow(latest);
+      }
+    }, LARGE_PERSIST_DEBOUNCE_MS);
+  }
   return persistChain;
 }
 
@@ -321,25 +353,34 @@ export function updateAgent(
   id: string,
   updater: (session: AgentSession) => AgentSession,
 ): AgentSession | null {
-  let updated: AgentSession | null = null;
-  const next = agents()
-    .map((s) => {
-      if (s.id !== id) return s;
-      const res = updater(s);
-      const filtered = filterTrajectorySteps(res.recordedSteps);
-      updated = {
-        ...res,
-        recordedSteps: filtered,
-        stepCount: filtered.length,
-      };
-      return updated;
-    })
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const current = agents();
+  const idx = current.findIndex((s) => s.id === id);
+  if (idx < 0) return null;
 
-  if (updated) {
-    agents.set(next);
-    void persistAgents(next);
+  const prev = current[idx]!;
+  const res = updater(prev);
+  const filtered = filterTrajectorySteps(res.recordedSteps);
+  const updated: AgentSession = {
+    ...res,
+    recordedSteps: filtered,
+    stepCount: filtered.length,
+  };
+
+  // Preserve unchanged object references & maintain descending updatedAt order in O(N)
+  const next = current.slice();
+  if (updated.updatedAt === prev.updatedAt) {
+    next[idx] = updated;
+  } else {
+    next.splice(idx, 1);
+    let insertAt = 0;
+    while (insertAt < next.length && next[insertAt]!.updatedAt > updated.updatedAt) {
+      insertAt += 1;
+    }
+    next.splice(insertAt, 0, updated);
   }
+
+  agents.set(next);
+  void persistAgents(next);
   return updated;
 }
 
@@ -420,12 +461,16 @@ export function setSessionDuration(id: string | null | undefined, durationMs: nu
   }));
 }
 
-export function getTotalHistoryTokens(): number {
+const totalHistoryTokensComputed = computed(() => {
   let sum = 0;
   for (const a of agents()) {
     sum += a.tokenUsage?.totalTokens ?? 0;
   }
   return sum;
+});
+
+export function getTotalHistoryTokens(): number {
+  return totalHistoryTokensComputed();
 }
 
 export function formatTokenCount(count: number): string {

@@ -129,7 +129,7 @@ export interface TrajectorySessionCardProps {
 export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
   const a = props.session;
   const usage = () => a().tokenUsage;
-  const preview = () => a().lastOutcome.trim().replace(/\s+/g, " ");
+  const preview = () => a().lastOutcome.slice(0, 140).trim().replace(/\s+/g, " ");
   const isBusy = () => agentStatus() === "running";
 
   return (
@@ -337,7 +337,6 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
   const totalTokens = () => getTotalHistoryTokens();
   const visibleAgents = () =>
     typeof props.maxItems === "number" ? agents().slice(0, props.maxItems) : agents();
-  const hiddenCount = () => Math.max(0, agents().length - visibleAgents().length);
   const summaryRight = () =>
     totalTokens() > 0
       ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
@@ -413,7 +412,7 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
                   color: theme().textSecondary,
                 }}
               >
-                全部
+                查看更多
               </Text>
             </Button>
           </View>
@@ -435,41 +434,6 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
             />
           )}
         </Each>
-
-        <If when={hiddenCount() > 0 && Boolean(props.onOpenAll)}>
-          <Button
-            onPress={() => {
-              playSfx("confirm");
-              props.onOpenAll?.();
-            }}
-            style={{
-              height: 30,
-              borderRadius: THEME.radiusControl,
-              borderCurve: "continuous",
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: theme().bgSubtleSurface,
-              borderWidth: 0.5,
-              borderColor: theme().dividerSoft,
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{ backgroundColor: theme().bgRowHover }}
-            activeStyle={{ opacity: 0.8 }}
-          >
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 11,
-                fontWeight: "500",
-                fontVariant: ["tabular-nums"],
-                color: theme().textSecondary,
-              }}
-            >
-              {`查看全部 ${agents().length} 条任务轨迹`}
-            </Text>
-          </Button>
-        </If>
       </View>
     </View>
   );
