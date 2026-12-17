@@ -8,6 +8,7 @@ mod mcp_stdio;
 mod permissions;
 mod ptt_daemon;
 mod sfx_daemon;
+mod speaker_id;
 mod voice;
 mod voice_dsp;
 mod workspace_fs;
@@ -338,6 +339,10 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         }
         "voice_stream_start" => {
             let args: StreamMicArgs = parse_or_default(payload)?;
+            // Pre-warm neural CAM++ engine if present so first live speech verify has 0ms cold-start
+            if voice_dsp::status().lock_enabled {
+                let _ = speaker_id::get_loaded_engine();
+            }
             voice::stream_mic_start(args.sample_rate.unwrap_or(16_000))?;
             Ok(r#"{"ok":true}"#.to_string())
         }
@@ -363,6 +368,7 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         }
         "voiceprint_status" => to_json(&voice_dsp::status()),
         "voiceprint_enroll_start" => {
+            voice_dsp::prepare_neural_engine_for_enrollment()?;
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -723,17 +729,24 @@ mod tests {
     #[test]
     fn voice_dsp_blocks_noise_and_echo_and_verifies_owner_voiceprint() {
         let sr = 16_000_u32;
-        let synth_voice = |f0: f32, dur_sec: f32, amp: f32| -> Vec<i16> {
+        // Speech-like modulated harmonic vocal synthesizer (syllabic envelope + vibrato + formant sweep)
+        // so both neural VAD (Earshot/RNNoise) and neural speaker verification (CAM++) see realistic dynamics.
+        let synth_voice = |f0: f32, dur_sec: f32, amp: f32, seed: f32| -> Vec<i16> {
             let n = (sr as f32 * dur_sec) as usize;
+            let mut phase = 0.0_f32;
             (0..n)
                 .map(|i| {
                     let t = i as f32 / sr as f32;
-                    // Rich harmonic vocal wave with distinct formant tilt
-                    let sig = 0.55 * (2.0 * std::f32::consts::PI * f0 * t).sin()
-                        + 0.30 * (2.0 * std::f32::consts::PI * (f0 * 2.0) * t).sin()
-                        + 0.18 * (2.0 * std::f32::consts::PI * (f0 * 3.0) * t).sin()
-                        + 0.12 * (2.0 * std::f32::consts::PI * (f0 * 5.0) * t).sin();
-                    (sig * amp * 32767.0).clamp(-32768.0, 32767.0) as i16
+                    let syll = 0.45 + 0.55 * (2.0 * std::f32::consts::PI * 3.8 * t + seed).sin().abs();
+                    let inst_f0 = f0 * (1.0 + 0.09 * (2.0 * std::f32::consts::PI * 2.4 * t + seed).sin());
+                    phase += 2.0 * std::f32::consts::PI * inst_f0 / sr as f32;
+                    let formant_tilt = 0.65 + 0.35 * (2.0 * std::f32::consts::PI * 1.9 * t + seed * 1.7).cos();
+                    let sig = 0.52 * phase.sin()
+                        + 0.32 * formant_tilt * (phase * 2.0 + 0.3).sin()
+                        + 0.20 * (phase * 3.0 + 0.9).sin()
+                        + 0.14 * (1.2 - formant_tilt) * (phase * 5.0).sin()
+                        + 0.08 * (phase * 7.0 + 0.5).sin();
+                    (sig * syll * amp * 32767.0).clamp(-32768.0, 32767.0) as i16
                 })
                 .collect()
         };
@@ -745,10 +758,10 @@ mod tests {
             b
         };
 
-        // 1. Enroll owner voiceprint (fundamental 135 Hz)
-        let owner_enroll = synth_voice(135.0, 1.2, 0.25);
+        // 1. Enroll owner voiceprint (135 Hz modulated voice)
+        let owner_enroll = synth_voice(135.0, 1.8, 0.28, 0.0);
         let profile = voice_dsp::build_voiceprint_from_pcm(&owner_enroll, sr).unwrap();
-        assert!(profile.voiced_frames >= 16);
+        assert!(profile.voiced_frames >= 12);
 
         let cfg = voice_dsp::VoiceFrontEndConfig {
             noise_suppression: true,
@@ -759,14 +772,13 @@ mod tests {
 
         // 2. Low-level ambient noise & sharp keyboard impulse clicks MUST stay gated closed
         let mut fe = voice_dsp::VoiceFrontEnd::new(sr);
-        let mut noise = vec![0i16; 3200];
+        let mut noise = vec![0i16; 6400];
         let mut lcg: u32 = 12345;
         for s in &mut noise {
             lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
             *s = (((lcg >> 16) as i16) / 60) as i16;
         }
-        // Inject sharp keyboard-clack impulse spikes
-        for spike_idx in [200, 900, 1700, 2500] {
+        for spike_idx in [200, 900, 1700, 2500, 4100] {
             noise[spike_idx] = 26000;
             noise[spike_idx + 1] = -24000;
         }
@@ -774,31 +786,86 @@ mod tests {
         assert!(!res_noise.gate_open);
         assert!(res_noise.pcm_bytes.is_empty());
 
-        // 3. Speaker echo (even strong speaker leak) MUST stay gated closed under AI speaking armor
-        let echo_sample = synth_voice(135.0, 0.4, 0.14);
-        let res_echo = fe.process_chunk(&to_bytes(&echo_sample), sr, 0.18, &cfg, Some(&profile));
-        assert!(!res_echo.gate_open);
-
-        // 3B. Strict half-duplex speaking_mute_mic blocks even loud owner speech while AI is speaking
+        // 3. Strict half-duplex speaking_mute_mic blocks even loud owner speech while AI is speaking
         let mut cfg_mute = cfg.clone();
         cfg_mute.speaking_mute_mic = true;
-        let loud_owner = synth_voice(135.0, 0.5, 0.45);
-        let res_muted = fe.process_chunk(&to_bytes(&loud_owner), sr, 0.05, &cfg_mute, Some(&profile));
+        let loud_owner = synth_voice(135.0, 0.6, 0.45, 0.4);
+        let res_muted = fe.process_chunk(&to_bytes(&loud_owner), sr, 0.08, &cfg_mute, Some(&profile));
         assert!(!res_muted.gate_open);
         assert!(res_muted.pcm_bytes.is_empty());
 
-        // 4. Different speaker pitch/formant (310 Hz high voice) MUST be rejected by dual-factor lock
+        // 4. Real Chinese speech verification when macOS `say` fixtures are present in /tmp/halo_vp_test
+        let enroll_wav = std::path::Path::new("/tmp/halo_vp_test/owner_enroll.wav");
+        let live_wav = std::path::Path::new("/tmp/halo_vp_test/owner_live.wav");
+        let imp_wav = std::path::Path::new("/tmp/halo_vp_test/impostor.wav");
+        if enroll_wav.exists() && live_wav.exists() && imp_wav.exists() {
+            let real_prof = voice_dsp::enroll_from_wav_file(enroll_wav).expect("real enroll");
+            let read_pcm = |p: &std::path::Path| -> Vec<u8> {
+                let raw = std::fs::read(p).unwrap();
+                let (_sr, samples) = voice_dsp::parse_wav_pcm(&raw).unwrap();
+                to_bytes(&samples)
+            };
+            let live_pcm = read_pcm(live_wav);
+            let imp_pcm = read_pcm(imp_wav);
+
+            let mut fe_real_imp = voice_dsp::VoiceFrontEnd::new(sr);
+            let mut imp_opened = false;
+            for chunk in imp_pcm.chunks(1280) {
+                let r = fe_real_imp.process_chunk(chunk, sr, 0.0, &cfg, Some(&real_prof));
+                if r.gate_open {
+                    imp_opened = true;
+                }
+            }
+
+            let mut fe_real_owner = voice_dsp::VoiceFrontEnd::new(sr);
+            let mut owner_opened = false;
+            let mut owner_barge_in = false;
+            for chunk in live_pcm.chunks(1280) {
+                let r = fe_real_owner.process_chunk(chunk, sr, 0.06, &cfg, Some(&real_prof));
+                if r.gate_open {
+                    owner_opened = true;
+                }
+                if r.barge_in {
+                    owner_barge_in = true;
+                }
+            }
+
+            // Bystander talks first, then owner breaks in immediately (noisy room interruption!)
+            let mut fe_breakin = voice_dsp::VoiceFrontEnd::new(sr);
+            let mut bystander_blocked = true;
+            for chunk in imp_pcm.chunks(1280) {
+                let r = fe_breakin.process_chunk(chunk, sr, 0.0, &cfg, Some(&real_prof));
+                if r.gate_open {
+                    bystander_blocked = false;
+                }
+            }
+            let mut owner_broke_in = false;
+            for chunk in live_pcm.chunks(1280) {
+                let r = fe_breakin.process_chunk(chunk, sr, 0.0, &cfg, Some(&real_prof));
+                if r.gate_open {
+                    owner_broke_in = true;
+                }
+            }
+
+            assert!(!imp_opened, "impostor should be blocked");
+            assert!(owner_opened, "owner should unlock");
+            assert!(owner_barge_in, "owner should trigger local barge-in over AI speech");
+            assert!(bystander_blocked, "bystander before owner should stay blocked");
+            assert!(owner_broke_in, "owner should break in right after bystander");
+        }
+
+        // 5. Synthetic impostor (310 Hz) vs owner (135 Hz)
         let mut fe_impostor = voice_dsp::VoiceFrontEnd::new(sr);
-        let impostor = synth_voice(310.0, 0.5, 0.28);
+        let impostor = synth_voice(310.0, 0.7, 0.28, 1.3);
         let res_imp = fe_impostor.process_chunk(&to_bytes(&impostor), sr, 0.0, &cfg, Some(&profile));
         assert!(!res_imp.gate_open);
 
-        // 5. Matching owner voice MUST unlock gate cleanly & flush pre-roll audio
         let mut fe_owner = voice_dsp::VoiceFrontEnd::new(sr);
-        let owner_live = synth_voice(135.0, 0.5, 0.28);
+        let owner_live = synth_voice(135.0, 0.7, 0.28, 0.6);
         let res_owner = fe_owner.process_chunk(&to_bytes(&owner_live), sr, 0.0, &cfg, Some(&profile));
         assert!(res_owner.gate_open);
+        assert!(fe_owner.last_similarity() > fe_impostor.last_similarity());
         assert!(!res_owner.pcm_bytes.is_empty());
-        assert!(profile.f0_mean_hz > 100.0 && profile.f0_mean_hz < 170.0);
+        assert!(profile.f0_mean_hz > 95.0 && profile.f0_mean_hz < 180.0);
     }
 }

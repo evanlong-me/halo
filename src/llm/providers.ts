@@ -8,6 +8,21 @@ export type AgentMode = "control" | "realtime";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
 export type CompanionStyle = "warm" | "balanced" | "concise";
 export type MouseSpeed = "fast" | "balanced" | "cinematic";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
+
+export const THINKING_LEVEL_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
+  { value: "minimal", label: "最低" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+];
+
+export function normalizeThinkingLevel(raw: unknown): ThinkingLevel {
+  if (raw === "low" || raw === "medium" || raw === "high" || raw === "minimal") {
+    return raw;
+  }
+  return "minimal";
+}
 
 // CGEventFlags constants for preset combos
 const CG_FLAG_SHIFT = 0x0002_0000;
@@ -273,6 +288,7 @@ export interface ProviderCredentials {
   realtimeModel: string;
   baseUrl: string;
   visionEnabled: boolean;
+  thinkingLevel: ThinkingLevel;
 }
 
 export interface HaloSettings {
@@ -332,6 +348,7 @@ function buildDefaultSettings(): HaloSettings {
       realtimeModel: p.defaultRealtimeModel ?? "",
       baseUrl: p.defaultBaseUrl,
       visionEnabled: p.supportsVision,
+      thinkingLevel: "minimal",
     };
   }
   return {
@@ -396,6 +413,7 @@ export async function loadSettings(): Promise<void> {
                 migratedModel !== creds.model
                   ? isVisionModel(migratedModel)
                   : creds.visionEnabled,
+              thinkingLevel: normalizeThinkingLevel(creds.thinkingLevel),
             };
           }
         }
@@ -557,6 +575,7 @@ export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCr
     realtimeModel: preset.defaultRealtimeModel ?? "",
     baseUrl: preset.defaultBaseUrl,
     visionEnabled: preset.supportsVision,
+    thinkingLevel: "minimal",
   };
   return { preset, creds };
 }

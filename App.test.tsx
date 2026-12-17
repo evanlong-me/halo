@@ -60,6 +60,7 @@ import {
   parseVoiceToneTag,
 } from "./src/agent/voice";
 import {
+  buildThinkingPatch,
   detectImageMimeType,
   extractAnthropicTokenUsage,
   extractGeminiTokenUsage,
@@ -123,6 +124,8 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("模型与服务");
   expect(app.texts()).toContain("常用模型");
   expect(app.texts()).toContain("语音模型");
+  expect(app.texts()).toContain("思考等级");
+  expect(app.texts()).toContain("最低");
   expect(app.texts()).toContain("接口地址");
   expect(app.texts()).toContain("gpt-realtime-2.1");
   expect(app.texts()).not.toContain("屏幕识图");
@@ -1103,4 +1106,81 @@ test("sanitizes MCP JSON Schemas for Gemini and formats raw API errors into frie
   expect(formatFriendlyError(new Error("Request timed out"))).toContain("超时");
   expect(formatFriendlyError(new Error("TypeError: Failed to fetch"))).toContain("网络连接失败");
   expect(formatFriendlyError(new Error("Missing Accessibility permission"))).toContain("辅助功能");
+});
+
+test("defaults all providers to minimal thinking level and maps thinking patches per provider", () => {
+  const s = settings();
+  for (const creds of Object.values(s.providers)) {
+    expect(creds.thinkingLevel).toBe("minimal");
+  }
+
+  expect(
+    buildThinkingPatch({
+      protocol: "openai",
+      providerId: "openai",
+      model: "gpt-6.2-sol",
+      level: "minimal",
+    }),
+  ).toEqual({ reasoning_effort: "minimal" });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "anthropic",
+      providerId: "anthropic",
+      model: "claude-sonnet-5-5",
+      level: "minimal",
+    }),
+  ).toEqual({ max_tokens: 4096 });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "anthropic",
+      providerId: "anthropic",
+      model: "claude-sonnet-5-5",
+      level: "medium",
+    }),
+  ).toEqual({
+    max_tokens: 8192,
+    thinking: { type: "enabled", budget_tokens: 4096 },
+  });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "gemini",
+      providerId: "gemini",
+      model: "gemini-4-hydrogen",
+      level: "minimal",
+    }),
+  ).toEqual({
+    generationConfig: {
+      thinkingConfig: { thinkingLevel: "MINIMAL" },
+    },
+  });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "openai",
+      providerId: "qwen",
+      model: "qwen3.6-plus",
+      level: "minimal",
+    }),
+  ).toEqual({ enable_thinking: false });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "openai",
+      providerId: "deepseek",
+      model: "deepseek-flash",
+      level: "minimal",
+    }),
+  ).toEqual({ thinking: { type: "disabled" } });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "openai",
+      providerId: "deepseek",
+      model: "deepseek-flash",
+      level: "high",
+    }),
+  ).toEqual({ thinking: { type: "enabled" }, reasoning_effort: "high" });
 });

@@ -9,6 +9,7 @@ import {
   PROVIDERS,
   setActiveProviderId,
   settings,
+  THINKING_LEVEL_OPTIONS,
   updateActiveCredentials,
   type ProviderPreset,
 } from "../llm/providers";
@@ -300,6 +301,38 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     </If>
                   </View>
                 </If>
+
+                {/* Thinking Level */}
+                <View
+                  style={{
+                    minHeight: 42,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    gap: 10,
+                    borderBottomWidth: 1,
+                    borderColor: theme().dividerSoft,
+                  }}
+                >
+                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
+                    思考等级
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
+                    <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
+                      {(opt) => (
+                        <ChoiceChip
+                          label={opt().label}
+                          selected={() => (active().creds.thinkingLevel || "minimal") === opt().value}
+                          onPress={() => {
+                            updateActiveCredentials({ thinkingLevel: opt().value });
+                            playSfx("confirm");
+                          }}
+                        />
+                      )}
+                    </Each>
+                  </View>
+                </View>
 
                 {/* Endpoint */}
                 <View

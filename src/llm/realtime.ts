@@ -367,10 +367,10 @@ export async function startLiveRealtimeSession(params: {
               realtimeInputConfig: {
                 automaticActivityDetection: {
                   disabled: false,
-                  startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
+                  startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
                   endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
-                  prefixPaddingMs: 180,
-                  silenceDurationMs: 750,
+                  prefixPaddingMs: 140,
+                  silenceDurationMs: 620,
                 },
               },
               inputAudioTranscription: {},
@@ -416,8 +416,8 @@ export async function startLiveRealtimeSession(params: {
               output_audio_format: "pcm16",
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.72,
-                silence_duration_ms: 780,
+                threshold: 0.56,
+                silence_duration_ms: 620,
               },
               tools: params.tools.map((t) => ({
                 type: "function",
@@ -442,9 +442,9 @@ export async function startLiveRealtimeSession(params: {
               input_audio_transcription: { model: "whisper-1" },
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.72,
-                prefix_padding_ms: 240,
-                silence_duration_ms: 780,
+                threshold: 0.56,
+                prefix_padding_ms: 180,
+                silence_duration_ms: 620,
               },
               tools: params.tools.map((t) => ({
                 type: "function",
@@ -683,17 +683,34 @@ export async function startLiveRealtimeSession(params: {
   let toolExecuting = false;
   let lastUiContextSentAt = 0;
 
-  // 1. Live Mic PCM16 Pump (~65ms poll -> ordered forward over WebSocket with reentrancy guard)
+  // 1. Live Mic PCM16 Pump (~35ms poll -> smooth local barge-in + ordered WS forward)
   state.micTimer = setInterval(() => {
     if (state.stopped || state.micBusy || liveSession?.id !== sessionId) return;
     state.micBusy = true;
     void (async () => {
       try {
         const polled = await Native.voiceStreamPoll().catch(() => null);
-        if (!polled || state.stopped || realtimeLiveMuted() || polled.chunks.length === 0) {
+        if (!polled || state.stopped || realtimeLiveMuted()) {
           return;
         }
-        // Only refresh visual context when our Rust DSP + Voiceprint gate confirmed genuine speech
+        // Instant local barge-in: AEC3 + RNNoise + Earshot VAD + CAM++ confirmed owner voice
+        // while Halo was speaking — yield playback immediately without waiting for cloud RTT!
+        if (polled.bargeIn) {
+          modelSpeaking = false;
+          audioPlaySeq += 1;
+          params.callbacks.onTurnStart?.();
+          if (protocol !== "gemini-live") {
+            void state.ws
+              .write(JSON.stringify({ type: "response.cancel" }))
+              .catch(() => undefined);
+          }
+          state.setLiveStatus("聆听中…", true);
+          void state.requestVisualFrame("speech");
+        }
+        if (polled.chunks.length === 0) {
+          return;
+        }
+        // Only refresh visual context when our local DSP + Voiceprint gate confirmed genuine speech
         if (protocol === "gemini-live" && polled.gateOpen && polled.level > 0.10) {
           void state.requestVisualFrame("speech");
         }
@@ -727,7 +744,7 @@ export async function startLiveRealtimeSession(params: {
         state.micBusy = false;
       }
     })();
-  }, 65);
+  }, 35);
 
   // 2. Unified Adaptive Screen Perception Pump:
   //    - Tracks Accessibility UI tree with EXACT element center coordinates in macOS logical points

@@ -1,4 +1,9 @@
-import type { ProviderCredentials, ProviderPreset } from "./providers";
+import {
+  normalizeThinkingLevel,
+  type ProviderCredentials,
+  type ProviderPreset,
+  type ThinkingLevel,
+} from "./providers";
 
 export interface ToolSpec {
   name: string;
@@ -950,23 +955,160 @@ export function formatGeminiContents(messages: ChatMessage[]): Record<string, un
   return contents;
 }
 
+const unsupportedThinkingCache = new Set<string>();
+
+function thinkingCacheKey(providerId: string, baseUrl: string, model: string): string {
+  return `${providerId}|${baseUrl}|${model.trim().toLowerCase()}`;
+}
+
+function isUnsupportedThinkingError(status: number, message: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  const low = message.toLowerCase();
+  return (
+    low.includes("reasoning_effort") ||
+    low.includes("thinking") ||
+    low.includes("thinking_budget") ||
+    low.includes("enable_thinking") ||
+    low.includes("budget_tokens") ||
+    low.includes("thinkingconfig") ||
+    low.includes("thinkinglevel") ||
+    low.includes("thinkingbudget") ||
+    low.includes("unknown field") ||
+    low.includes("unrecognized") ||
+    low.includes("extra_forbidden")
+  );
+}
+
+/**
+ * Applies provider-specific thinking / reasoning effort parameters to an outbound LLM request body.
+ * Defaults to `"minimal"` so multi-step desktop mouse control runs with minimal latency and cost.
+ */
+export function buildThinkingPatch(params: {
+  protocol: ProviderPreset["protocol"];
+  providerId: string;
+  model: string;
+  level: ThinkingLevel;
+  downgradeMinimalToLow?: boolean;
+}): Record<string, unknown> {
+  const level = normalizeThinkingLevel(params.level);
+  const effective: ThinkingLevel =
+    level === "minimal" && params.downgradeMinimalToLow ? "low" : level;
+  const lowModel = params.model.trim().toLowerCase();
+
+  if (params.protocol === "gemini") {
+    if (lowModel.includes("2.5")) {
+      const isPro = lowModel.includes("pro");
+      const budget =
+        effective === "minimal"
+          ? isPro
+            ? 1024
+            : 0
+          : effective === "low"
+            ? 1024
+            : effective === "medium"
+              ? 8192
+              : 24576;
+      return {
+        generationConfig: {
+          thinkingConfig: { thinkingBudget: budget },
+        },
+      };
+    }
+    const thinkingLevel =
+      effective === "minimal"
+        ? "MINIMAL"
+        : effective === "low"
+          ? "LOW"
+          : effective === "medium"
+            ? "MEDIUM"
+            : "HIGH";
+    return {
+      generationConfig: {
+        thinkingConfig: { thinkingLevel },
+      },
+    };
+  }
+
+  if (params.protocol === "anthropic") {
+    if (effective === "minimal") {
+      // Omit extended thinking on minimal so Claude answers immediately with lowest latency
+      return { max_tokens: 4096 };
+    }
+    const budget = effective === "low" ? 1024 : effective === "medium" ? 4096 : 12000;
+    return {
+      max_tokens: budget + 4096,
+      thinking: { type: "enabled", budget_tokens: budget },
+    };
+  }
+
+  // OpenAI-compatible protocol (OpenAI, Qwen, DeepSeek, Zhipu, Doubao, Kimi, MiniMax, Custom)
+  if (params.providerId === "qwen") {
+    if (effective === "minimal") {
+      return { enable_thinking: false };
+    }
+    const budget = effective === "low" ? 1024 : effective === "medium" ? 4096 : 12000;
+    return { enable_thinking: true, thinking_budget: budget };
+  }
+
+  if (
+    params.providerId === "deepseek" ||
+    params.providerId === "zhipu" ||
+    params.providerId === "doubao"
+  ) {
+    if (effective === "minimal") {
+      return { thinking: { type: "disabled" } };
+    }
+    return {
+      thinking: { type: "enabled" },
+      reasoning_effort: effective,
+    };
+  }
+
+  if (params.providerId === "kimi") {
+    if (effective === "minimal") {
+      return lowModel.includes("k3")
+        ? { reasoning_effort: "low" }
+        : { thinking: { type: "disabled" } };
+    }
+    return { reasoning_effort: effective === "medium" ? "medium" : effective };
+  }
+
+  // OpenAI, MiniMax, Custom OpenAI-compatible
+  return {
+    reasoning_effort: effective,
+  };
+}
+
+function stripThinkingFields(body: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...body };
+  delete next.reasoning_effort;
+  delete next.thinking;
+  delete next.enable_thinking;
+  delete next.thinking_budget;
+  delete next.generationConfig;
+  return next;
+}
+
 async function callOpenAI(params: {
+  providerId: string;
   baseUrl: string;
   apiKey: string;
   model: string;
   systemPrompt: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
+  thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
 }): Promise<ModelResponse> {
   const apiMessages = formatOpenAIMessages(params.systemPrompt, params.messages);
+  const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
 
-  const body: Record<string, unknown> = {
+  const baseBody: Record<string, unknown> = {
     model: params.model,
     messages: apiMessages,
   };
   if (params.tools.length > 0) {
-    body.tools = params.tools.map((t) => ({
+    baseBody.tools = params.tools.map((t) => ({
       type: "function",
       function: {
         name: t.name,
@@ -974,8 +1116,22 @@ async function callOpenAI(params: {
         parameters: t.parameters,
       },
     }));
-    body.tool_choice = "auto";
+    baseBody.tool_choice = "auto";
   }
+
+  const applyPatch = (downgrade = false): Record<string, unknown> => {
+    if (unsupportedThinkingCache.has(cacheKey)) return baseBody;
+    return {
+      ...baseBody,
+      ...buildThinkingPatch({
+        protocol: "openai",
+        providerId: params.providerId,
+        model: params.model,
+        level: params.thinkingLevel,
+        downgradeMinimalToLow: downgrade,
+      }),
+    };
+  };
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -984,13 +1140,45 @@ async function callOpenAI(params: {
     headers.Authorization = `Bearer ${params.apiKey.trim()}`;
   }
 
-  const { ok, status, data } = await fetchJsonWithRetry({
+  let body = applyPatch(false);
+  let res = await fetchJsonWithRetry({
     url: `${params.baseUrl}/chat/completions`,
     headers,
     body: JSON.stringify(body),
     signal: params.signal,
   });
 
+  if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
+    const errObj = res.data.error as Record<string, unknown> | undefined;
+    const msg = String(errObj?.message || res.data.message || `HTTP ${res.status}`);
+    if (isUnsupportedThinkingError(res.status, msg)) {
+      if (params.thinkingLevel === "minimal" && body.reasoning_effort === "minimal") {
+        body = applyPatch(true);
+        res = await fetchJsonWithRetry({
+          url: `${params.baseUrl}/chat/completions`,
+          headers,
+          body: JSON.stringify(body),
+          signal: params.signal,
+        });
+      }
+      if (!res.ok) {
+        const err2 = res.data.error as Record<string, unknown> | undefined;
+        const msg2 = String(err2?.message || res.data.message || `HTTP ${res.status}`);
+        if (isUnsupportedThinkingError(res.status, msg2)) {
+          unsupportedThinkingCache.add(cacheKey);
+          body = stripThinkingFields(baseBody);
+          res = await fetchJsonWithRetry({
+            url: `${params.baseUrl}/chat/completions`,
+            headers,
+            body: JSON.stringify(body),
+            signal: params.signal,
+          });
+        }
+      }
+    }
+  }
+
+  const { ok, status, data } = res;
   if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
     const msg = errObj?.message || data.message || `HTTP ${status}`;
@@ -1021,41 +1209,74 @@ async function callOpenAI(params: {
 }
 
 async function callAnthropic(params: {
+  providerId: string;
   baseUrl: string;
   apiKey: string;
   model: string;
   systemPrompt: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
+  thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
 }): Promise<ModelResponse> {
   const apiMessages = formatAnthropicMessages(params.messages);
+  const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
 
-  const body: Record<string, unknown> = {
+  const baseBody: Record<string, unknown> = {
     model: params.model,
     max_tokens: 4096,
     system: params.systemPrompt,
     messages: apiMessages,
   };
   if (params.tools.length > 0) {
-    body.tools = params.tools.map((t) => ({
+    baseBody.tools = params.tools.map((t) => ({
       name: t.name,
       description: t.description,
       input_schema: t.parameters,
     }));
   }
 
-  const { ok, status, data } = await fetchJsonWithRetry({
+  const headers = {
+    "Content-Type": "application/json",
+    "x-api-key": params.apiKey.trim(),
+    "anthropic-version": "2023-06-01",
+  };
+
+  let body: Record<string, unknown> = unsupportedThinkingCache.has(cacheKey)
+    ? baseBody
+    : {
+        ...baseBody,
+        ...buildThinkingPatch({
+          protocol: "anthropic",
+          providerId: params.providerId,
+          model: params.model,
+          level: params.thinkingLevel,
+        }),
+      };
+
+  let res = await fetchJsonWithRetry({
     url: `${params.baseUrl}/messages`,
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": params.apiKey.trim(),
-      "anthropic-version": "2023-06-01",
-    },
+    headers,
     body: JSON.stringify(body),
     signal: params.signal,
   });
 
+  if (!res.ok && body.thinking && !unsupportedThinkingCache.has(cacheKey)) {
+    const errObj = res.data.error as Record<string, unknown> | undefined;
+    const msg = String(errObj?.message || `HTTP ${res.status}`);
+    if (isUnsupportedThinkingError(res.status, msg)) {
+      unsupportedThinkingCache.add(cacheKey);
+      body = baseBody;
+      res = await fetchJsonWithRetry({
+        url: `${params.baseUrl}/messages`,
+        headers,
+        body: JSON.stringify(body),
+        signal: params.signal,
+      });
+    }
+  }
+
+  const { ok, status, data } = res;
   if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
     const msg = errObj?.message || `HTTP ${status}`;
@@ -1090,22 +1311,25 @@ async function callAnthropic(params: {
 }
 
 async function callGemini(params: {
+  providerId: string;
   baseUrl: string;
   apiKey: string;
   model: string;
   systemPrompt: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
+  thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
 }): Promise<ModelResponse> {
   const contents = formatGeminiContents(params.messages);
+  const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
 
-  const body: Record<string, unknown> = {
+  const baseBody: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: params.systemPrompt }] },
     contents,
   };
   if (params.tools.length > 0) {
-    body.tools = [
+    baseBody.tools = [
       {
         functionDeclarations: formatGeminiFunctionDeclarations(params.tools),
       },
@@ -1117,13 +1341,59 @@ async function callGemini(params: {
     params.apiKey.trim(),
   )}`;
 
-  const { ok, status, data } = await fetchJsonWithRetry({
+  const applyPatch = (downgrade = false): Record<string, unknown> => {
+    if (unsupportedThinkingCache.has(cacheKey)) return baseBody;
+    return {
+      ...baseBody,
+      ...buildThinkingPatch({
+        protocol: "gemini",
+        providerId: params.providerId,
+        model: cleanModel,
+        level: params.thinkingLevel,
+        downgradeMinimalToLow: downgrade,
+      }),
+    };
+  };
+
+  let body = applyPatch(false);
+  let res = await fetchJsonWithRetry({
     url,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: params.signal,
   });
 
+  if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
+    const errObj = res.data.error as Record<string, unknown> | undefined;
+    const msg = String(errObj?.message || `HTTP ${res.status}`);
+    if (isUnsupportedThinkingError(res.status, msg)) {
+      if (params.thinkingLevel === "minimal") {
+        body = applyPatch(true);
+        res = await fetchJsonWithRetry({
+          url,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: params.signal,
+        });
+      }
+      if (!res.ok) {
+        const err2 = res.data.error as Record<string, unknown> | undefined;
+        const msg2 = String(err2?.message || `HTTP ${res.status}`);
+        if (isUnsupportedThinkingError(res.status, msg2)) {
+          unsupportedThinkingCache.add(cacheKey);
+          body = stripThinkingFields(baseBody);
+          res = await fetchJsonWithRetry({
+            url,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: params.signal,
+          });
+        }
+      }
+    }
+  }
+
+  const { ok, status, data } = res;
   if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
     const msg = errObj?.message || `HTTP ${status}`;
@@ -1187,9 +1457,13 @@ export async function callModel(params: {
   messages: ChatMessage[];
   tools: ToolSpec[];
   signal?: AbortSignal;
+  thinkingLevelOverride?: ThinkingLevel;
 }): Promise<ModelResponse> {
   const baseUrl = normalizeBaseUrl(params.creds.baseUrl, params.preset.defaultBaseUrl);
   const model = (params.creds.model || params.preset.defaultModel).trim();
+  const thinkingLevel = normalizeThinkingLevel(
+    params.thinkingLevelOverride ?? params.creds.thinkingLevel,
+  );
   if (!model) {
     throw new Error("请先填写模型名称");
   }
@@ -1199,33 +1473,39 @@ export async function callModel(params: {
 
   if (params.preset.protocol === "anthropic") {
     return callAnthropic({
+      providerId: params.preset.id,
       baseUrl,
       apiKey: params.creds.apiKey,
       model,
       systemPrompt: params.systemPrompt,
       messages: params.messages,
       tools: params.tools,
+      thinkingLevel,
       signal: params.signal,
     });
   }
   if (params.preset.protocol === "gemini") {
     return callGemini({
+      providerId: params.preset.id,
       baseUrl,
       apiKey: params.creds.apiKey,
       model,
       systemPrompt: params.systemPrompt,
       messages: params.messages,
       tools: params.tools,
+      thinkingLevel,
       signal: params.signal,
     });
   }
   return callOpenAI({
+    providerId: params.preset.id,
     baseUrl,
     apiKey: params.creds.apiKey,
     model,
     systemPrompt: params.systemPrompt,
     messages: params.messages,
     tools: params.tools,
+    thinkingLevel,
     signal: params.signal,
   });
 }
@@ -1242,6 +1522,7 @@ export async function testConnection(
       systemPrompt: "Reply with OK only.",
       messages: [{ role: "user", text: "ping" }],
       tools: [],
+      thinkingLevelOverride: "minimal",
     });
     const latencyMs = Date.now() - start;
     return {

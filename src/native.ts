@@ -140,6 +140,7 @@ export interface StreamMicPollResult {
   active: boolean;
   level: number;
   gateOpen?: boolean;
+  bargeIn?: boolean;
   chunks: string[];
 }
 
@@ -157,6 +158,10 @@ export interface VoiceprintStatus {
   gateOpen: boolean;
   noiseFloor: number;
   rejectedEvents: number;
+  engine?: string;
+  modelReady?: boolean;
+  modelDownloading?: boolean;
+  modelProgress?: number;
 }
 
 export type VoiceHotkeyTarget = "ptt" | "live_toggle";

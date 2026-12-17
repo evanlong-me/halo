@@ -787,6 +787,7 @@ pub struct StreamMicPollResult {
     pub active: bool,
     pub level: f64,
     pub gate_open: bool,
+    pub barge_in: bool,
     pub chunks: Vec<String>,
 }
 
@@ -795,6 +796,7 @@ struct StreamMicShared {
     active: bool,
     level: f64,
     gate_open: bool,
+    barge_in: bool,
     chunks: VecDeque<String>,
 }
 
@@ -829,6 +831,7 @@ fn stream_mic_shared() -> &'static Arc<Mutex<StreamMicShared>> {
             active: false,
             level: 0.0,
             gate_open: false,
+            barge_in: false,
             chunks: VecDeque::new(),
         }))
     })
@@ -863,12 +866,19 @@ extern "C" fn stream_input_callback(
         let processed =
             crate::voice_dsp::process_live_mic_chunk(slice, state.sample_rate, echo_rms);
 
+        if processed.barge_in {
+            stream_audio_soft_barge_in();
+        }
+
         if let Ok(mut st) = state.shared.lock() {
             st.level = processed.gated_level;
             st.gate_open = processed.gate_open;
+            if processed.barge_in {
+                st.barge_in = true;
+            }
             if !processed.pcm_bytes.is_empty() {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&processed.pcm_bytes);
-                if st.chunks.len() > 60 {
+                if st.chunks.len() > 80 {
                     st.chunks.pop_front();
                 }
                 st.chunks.push_back(b64);
@@ -920,6 +930,7 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
             st.active = true;
             st.level = 0.0;
             st.gate_open = false;
+            st.barge_in = false;
             st.chunks.clear();
         }
 
@@ -970,8 +981,8 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
             bind_queue_to_builtin_mic(aq);
         }
 
-        // ~100ms mono PCM16 chunk per buffer
-        let buf_bytes = (((sr as f64) * 2.0 * 0.10) as u32).max(1600) & !1u32;
+        // ~40ms mono PCM16 chunk per buffer for responsive AEC3 + neural VAD + CAM++ barge-in
+        let buf_bytes = (((sr as f64) * 2.0 * 0.04) as u32).max(1280) & !1u32;
         for _ in 0..4 {
             let mut buf: ca::AudioQueueBufferRef = ptr::null_mut();
             let ast = unsafe { ca::AudioQueueAllocateBuffer(aq, buf_bytes, &mut buf) };
@@ -1012,10 +1023,13 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
     {
         if let Ok(mut st) = stream_mic_shared().lock() {
             let chunks: Vec<String> = st.chunks.drain(..).collect();
+            let barge_in = st.barge_in;
+            st.barge_in = false;
             StreamMicPollResult {
                 active: st.active,
                 level: st.level,
                 gate_open: st.gate_open,
+                barge_in,
                 chunks,
             }
         } else {
@@ -1023,6 +1037,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
                 active: false,
                 level: 0.0,
                 gate_open: false,
+                barge_in: false,
                 chunks: Vec::new(),
             }
         }
@@ -1033,6 +1048,7 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
             active: false,
             level: 0.0,
             gate_open: false,
+            barge_in: false,
             chunks: Vec::new(),
         }
     }
@@ -1068,6 +1084,7 @@ pub fn stream_mic_stop() -> Result<(), String> {
 #[cfg(target_os = "macos")]
 struct StreamOutShared {
     samples: VecDeque<i16>,
+    sample_rate: u32,
     was_silent: bool,
     silent_buffers: u32,
     running: bool,
@@ -1168,7 +1185,9 @@ extern "C" fn stream_out_callback(
                 st.was_silent = false;
             }
             st.silent_buffers = 0;
-            // Track live speaker output RMS + 320ms acoustic tail so mic front-end blocks speaker echo
+            // Feed live speaker render audio straight into WebRTC AEC3 reference queue
+            crate::voice_dsp::push_render_reference_pcm(&dst[..n], st.sample_rate);
+            // Track live speaker output RMS + 320ms acoustic tail for residual echo guard
             let mut sum_sq = 0.0_f32;
             for &s in dst.iter().take(n) {
                 let v = s as f32 / 32768.0;
@@ -1179,7 +1198,7 @@ extern "C" fn stream_out_callback(
                 let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
                 let smoothed = prev.max(out_rms) * 0.65 + out_rms * 0.35;
                 PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
-                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 520, Ordering::Relaxed);
+                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 340, Ordering::Relaxed);
             }
             (false, st.play_gen, false)
         }
@@ -1229,6 +1248,7 @@ fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngine, String>
     let sr = sample_rate.clamp(8_000, 48_000);
     let shared = Box::into_raw(Box::new(Mutex::new(StreamOutShared {
         samples: VecDeque::with_capacity(sr as usize * 2),
+        sample_rate: sr,
         was_silent: true,
         silent_buffers: 0,
         running: false,
@@ -1396,6 +1416,32 @@ pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), S
         }
 
         Ok(())
+    }
+}
+
+/// Non-blocking 15ms cosine fade-out barge-in stop called directly from the real-time mic thread.
+/// Yields speaker output smoothly with zero digital click and zero lock contention.
+#[cfg(target_os = "macos")]
+pub fn stream_audio_soft_barge_in() {
+    if cfg!(test) {
+        return;
+    }
+    PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
+    PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
+    if let Ok(mut guard) = stream_out_slot().try_lock()
+        && let Some(eng) = guard.as_mut()
+        && let Ok(mut st) = unsafe { &*eng.shared }.try_lock()
+    {
+        let fade_len = ((st.sample_rate as usize) * 15 / 1000).clamp(160, 720);
+        let keep = st.samples.len().min(fade_len);
+        st.samples.truncate(keep);
+        if keep > 1 {
+            let denom = (keep - 1) as f32;
+            for (i, sample) in st.samples.iter_mut().enumerate() {
+                let gain = 0.5 * (1.0 + (std::f32::consts::PI * (i as f32 / denom)).cos());
+                *sample = ((*sample as f32) * gain) as i16;
+            }
+        }
     }
 }
 

@@ -132,13 +132,19 @@ export async function toggleVoiceprintEnrollment(): Promise<void> {
     return;
   }
   try {
+    if (!voiceprintStatus().modelReady) {
+      voiceNotice.set({
+        ok: true,
+        text: "首次使用正在准备神经声纹引擎，请稍候…",
+      });
+    }
     await Native.voiceprintEnrollStart();
     voiceprintEnrolling.set(true);
-    voiceprintCountdown.set(4);
+    voiceprintCountdown.set(5);
     playSfx("ptt_start");
     voiceNotice.set({
       ok: true,
-      text: "请清晰朗读：「你好 Halo，请记住我的声音，以后只听我的指令」",
+      text: "请自然朗读：「你好 Halo，记住我的声音，以后在嘈杂环境里也只听我说话」",
     });
     enrollTickTimer = setInterval(() => {
       const cur = voiceprintCountdown();
@@ -148,7 +154,7 @@ export async function toggleVoiceprintEnrollment(): Promise<void> {
     }, 1000);
     enrollAutoTimer = setTimeout(() => {
       void finishVoiceprintEnrollment();
-    }, 4200);
+    }, 4800);
   } catch (err) {
     clearEnrollTimers();
     voiceprintEnrolling.set(false);

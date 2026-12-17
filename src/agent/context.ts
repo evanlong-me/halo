@@ -469,6 +469,7 @@ export async function compactConversationIfNeeded(params: {
       messages: [{ role: "user", text: userInput }],
       tools: [],
       signal: params.signal,
+      thinkingLevelOverride: "minimal",
     });
     nextSummary = truncateMiddle(res.text.trim(), SUMMARY_MAX_CHARS);
     compactUsage = res.usage;
