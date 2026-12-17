@@ -1,4 +1,4 @@
-import { Image, signal, Text, View, type ImageAsset } from "nsh";
+import { cleanup, Image, signal, Text, View, type ImageAsset } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import { playSfx } from "../agent/sfx";
@@ -555,6 +555,12 @@ export function SegmentedControl<T extends string>(props: {
   onChange: (value: T) => void;
 }) {
   const innerWidth = signal(0);
+  const canAnimate = signal(false);
+  let readyTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (readyTimer) clearTimeout(readyTimer);
+  });
+
   const count = () => Math.max(1, props.options.length);
   const activeIndex = () => {
     const idx = props.options.findIndex((o) => o.value === props.value());
@@ -579,7 +585,14 @@ export function SegmentedControl<T extends string>(props: {
       <View
         onLayout={({ bounds }) => {
           const w = bounds.size.width;
-          if (w > 0 && Math.abs(w - innerWidth()) > 0.5) innerWidth.set(w);
+          if (w > 0 && Math.abs(w - innerWidth()) > 0.5) {
+            const firstMeasure = innerWidth() === 0;
+            innerWidth.set(w);
+            if (firstMeasure) {
+              if (readyTimer) clearTimeout(readyTimer);
+              readyTimer = setTimeout(() => canAnimate.set(true), 24);
+            }
+          }
         }}
         style={{
           flex: 1,
@@ -589,27 +602,26 @@ export function SegmentedControl<T extends string>(props: {
           position: "relative",
         }}
       >
-        <If when={thumbWidth() > 0}>
-          <View
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: 0,
-              width: thumbWidth(),
-              borderRadius: THEME.radiusControl,
-              borderCurve: "continuous",
-              backgroundColor: theme().bgPillActive,
-              borderWidth: 0.5,
-              borderColor: theme().borderWindow,
-              pointerEvents: "none",
-              transform: [{ translateX: activeIndex() * thumbWidth() }],
-              transitionProperty: "transform, background-color, border-color",
-              transitionDuration: "210ms",
-              transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
-            }}
-          />
-        </If>
+        <View
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: thumbWidth(),
+            borderRadius: THEME.radiusControl,
+            borderCurve: "continuous",
+            backgroundColor: theme().bgPillActive,
+            borderWidth: 0.5,
+            borderColor: theme().borderWindow,
+            opacity: thumbWidth() > 0 ? 1 : 0,
+            pointerEvents: "none",
+            transform: [{ translateX: activeIndex() * thumbWidth() }],
+            transitionProperty: canAnimate() ? "transform" : "none",
+            transitionDuration: "180ms",
+            transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
+          }}
+        />
 
         <Each of={props.options} key={(o) => o.value}>
           {(opt) => {
@@ -633,20 +645,14 @@ export function SegmentedControl<T extends string>(props: {
                   backgroundColor: fallbackActive() ? theme().bgPillActive : "transparent",
                   borderWidth: fallbackActive() ? 0.5 : 0,
                   borderColor: fallbackActive() ? theme().borderWindow : "transparent",
-                  transitionProperty: "background-color, opacity",
-                  transitionDuration: "150ms",
-                  transitionTimingFunction: "ease-out",
-                }}
-                hoverStyle={{
-                  backgroundColor: selected() ? "transparent" : theme().bgRowHover,
                 }}
               >
                 <Text
                   style={{
                     ...TEXT_BASE,
                     fontSize: 11.5,
-                    fontWeight: selected() ? "600" : "400",
-                    color: selected() ? theme().textPrimary : theme().textSecondary,
+                    fontWeight: "500",
+                    color: selected() ? theme().textPrimary : theme().textMuted,
                     transitionProperty: "color",
                     transitionDuration: "160ms",
                     transitionTimingFunction: "ease-out",
