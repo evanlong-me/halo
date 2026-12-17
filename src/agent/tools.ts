@@ -212,11 +212,21 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "get_ui_tree",
     description:
-      "Read the Accessibility (AXUIElement) hierarchy of the frontmost macOS window, including element roles, titles, values, bounding boxes (x, y, w, h), and exact logical center points (cx, cy). Pass `coordinate_space: 'logical'` when clicking coordinates from this tool.",
+      "Read the Accessibility (AXUIElement) hierarchy of the frontmost macOS window PLUS any active system floating overlays (such as the Cmd+Shift+5 `screencaptureui` screen-recording toolbar or Spotlight, which macOS hides from screenshots via NSWindowSharingNone). Returns element roles, titles, values, bounding boxes (x, y, w, h), and exact logical center points (cx, cy). Pass `coordinate_space: 'logical'` when clicking coordinates from this tool.",
     parameters: {
       type: "object",
       properties: {
         max_nodes: { type: "number", description: "Max UI nodes to collect (default 120)" },
+        include_system_overlays: {
+          type: "boolean",
+          description:
+            "Also inspect active interactive system overlay panels like screencaptureui (Cmd+Shift+5) and Spotlight (default true)",
+        },
+        target_app: {
+          type: "string",
+          description:
+            "Optional app name or bundle ID (e.g. 'screencaptureui', 'Spotlight') to inspect its AX windows directly instead of the frontmost app",
+        },
       },
     },
   },

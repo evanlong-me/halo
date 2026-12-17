@@ -30,6 +30,11 @@ unsafe extern "C" {
     ) -> *mut std::ffi::c_char;
     fn halo_capture_stream_stop();
     fn halo_frontmost_app_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
+    fn halo_active_system_overlays_json(
+        exclude_pid: i32,
+        cursor_pid: i32,
+        target_app_hint: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_char;
     #[allow(dead_code)]
     fn halo_active_ime_json() -> *mut std::ffi::c_char;
     #[allow(dead_code)]
@@ -275,6 +280,99 @@ pub struct CapturedScreen {
     pub logical_height: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemOverlayInfo {
+    pub app_name: String,
+    pub bundle_id: String,
+    pub pid: i32,
+    pub hidden_from_screenshot: bool,
+    pub window_count: usize,
+    #[serde(default)]
+    pub nodes: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOverlayMeta {
+    #[serde(default)]
+    app_name: String,
+    #[serde(default)]
+    bundle_id: String,
+    #[serde(default)]
+    pid: i32,
+    #[serde(default)]
+    hidden_from_screenshot: bool,
+    #[serde(default)]
+    window_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOverlaysEnvelope {
+    #[serde(default)]
+    overlays: Vec<RawOverlayMeta>,
+}
+
+#[cfg(target_os = "macos")]
+fn query_active_system_overlays_meta(target_app_hint: Option<&str>) -> Vec<RawOverlayMeta> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let self_pid = std::process::id() as i32;
+    let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
+    let c_hint = target_app_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| std::ffi::CString::new(s).ok());
+    let hint_ptr = c_hint.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    let Some(json) = take_bridge_string(unsafe {
+        halo_active_system_overlays_json(self_pid, cursor_pid, hint_ptr)
+    }) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<RawOverlaysEnvelope>(&json)
+        .map(|env| env.overlays)
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn hydrate_system_overlays(
+    metas: Vec<RawOverlayMeta>,
+    max_nodes_per_overlay: usize,
+    budget_ms_per_overlay: u64,
+    keep_empty: bool,
+) -> Vec<SystemOverlayInfo> {
+    let trusted = ffi::is_accessibility_trusted();
+    let mut out = Vec::new();
+    for ov in metas {
+        if ov.pid <= 0 {
+            continue;
+        }
+        let nodes = if trusted {
+            ffi::collect_ax_windows_tree(ov.pid, max_nodes_per_overlay, budget_ms_per_overlay)
+        } else {
+            Vec::new()
+        };
+        // Skip dormant background processes (e.g. screencaptureui when Cmd+Shift+5 is closed)
+        if !keep_empty && nodes.is_empty() && ov.window_count == 0 {
+            continue;
+        }
+        if !keep_empty && trusted && nodes.is_empty() {
+            continue;
+        }
+        out.push(SystemOverlayInfo {
+            app_name: ov.app_name,
+            bundle_id: ov.bundle_id,
+            pid: ov.pid,
+            hidden_from_screenshot: ov.hidden_from_screenshot,
+            window_count: ov.window_count,
+            nodes: serde_json::to_value(nodes).unwrap_or(serde_json::Value::Array(vec![])),
+        });
+    }
+    out
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HelperCaptureOutput {
@@ -300,6 +398,8 @@ struct HelperCaptureOutput {
     cursor_x: f64,
     #[serde(default)]
     cursor_y: f64,
+    #[serde(default)]
+    active_system_overlays: Vec<RawOverlayMeta>,
 }
 
 #[derive(Debug, Serialize)]
@@ -323,6 +423,7 @@ pub struct ScreenCaptureResult {
     pub recording_active: bool,
     pub excluded_window_count: usize,
     pub capture_ms: u64,
+    pub active_system_overlays: Vec<SystemOverlayInfo>,
 }
 
 #[derive(Debug, Serialize)]
@@ -510,6 +611,7 @@ pub fn capture_screen(
                         recording_active: parsed.recording_active,
                         excluded_window_count: parsed.excluded_window_count,
                         capture_ms: parsed.capture_ms,
+                        active_system_overlays: Vec::new(),
                     });
                 }
 
@@ -517,6 +619,11 @@ pub fn capture_screen(
                     && let Some(primary) = parsed.screens.first()
                 {
                     let front = get_frontmost_info();
+                    let active_system_overlays = if !parsed.active_system_overlays.is_empty() {
+                        hydrate_system_overlays(parsed.active_system_overlays, 45, 160, false)
+                    } else {
+                        Vec::new()
+                    };
                     return Ok(ScreenCaptureResult {
                         base64: primary.base64.clone(),
                         mime_type: primary.mime_type.clone(),
@@ -536,6 +643,7 @@ pub fn capture_screen(
                         recording_active: parsed.recording_active,
                         excluded_window_count: parsed.excluded_window_count,
                         capture_ms: parsed.capture_ms,
+                        active_system_overlays,
                     });
                 }
 
@@ -575,16 +683,56 @@ pub struct UiTreeResult {
     pub resolved_via_z_order: bool,
     pub ax_ms: u64,
     pub nodes: serde_json::Value,
+    pub system_overlays: Vec<SystemOverlayInfo>,
 }
 
-pub fn get_ui_tree(max_nodes: usize) -> UiTreeResult {
+pub fn get_ui_tree(
+    max_nodes: usize,
+    include_system_overlays: bool,
+    target_app: Option<&str>,
+) -> UiTreeResult {
     let t0 = Instant::now();
     let front = get_frontmost_info();
     #[cfg(target_os = "macos")]
     {
         let trusted = ffi::is_accessibility_trusted();
+        let clean_target = target_app.map(str::trim).filter(|s| !s.is_empty());
+
+        if let Some(hint) = clean_target {
+            let metas = query_active_system_overlays_meta(Some(hint));
+            if let Some(first) = metas.first() {
+                let target_nodes = if trusted {
+                    ffi::collect_ax_windows_tree(first.pid, max_nodes, 380)
+                } else {
+                    Vec::new()
+                };
+                let ax_ms = t0.elapsed().as_millis() as u64;
+                return UiTreeResult {
+                    frontmost_app: first.app_name.clone(),
+                    window_title: first.bundle_id.clone(),
+                    pid: first.pid,
+                    logical_origin_x: front.display_origin_x,
+                    logical_origin_y: front.display_origin_y,
+                    logical_width: front.display_width,
+                    logical_height: front.display_height,
+                    accessibility_trusted: trusted,
+                    resolved_via_z_order: false,
+                    ax_ms,
+                    nodes: serde_json::to_value(target_nodes)
+                        .unwrap_or(serde_json::Value::Array(vec![])),
+                    system_overlays: Vec::new(),
+                };
+            }
+        }
+
         let nodes = if trusted && front.pid > 0 {
             ffi::collect_ax_tree(front.pid, max_nodes)
+        } else {
+            Vec::new()
+        };
+        let system_overlays = if include_system_overlays {
+            let metas = query_active_system_overlays_meta(None);
+            hydrate_system_overlays(metas, 60, 180, false)
         } else {
             Vec::new()
         };
@@ -601,11 +749,12 @@ pub fn get_ui_tree(max_nodes: usize) -> UiTreeResult {
             resolved_via_z_order: front.resolved_via_z_order,
             ax_ms,
             nodes: serde_json::to_value(nodes).unwrap_or(serde_json::Value::Array(vec![])),
+            system_overlays,
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = max_nodes;
+        let _ = (max_nodes, include_system_overlays, target_app);
         UiTreeResult {
             frontmost_app: front.app_name,
             window_title: front.window_title,
@@ -618,6 +767,7 @@ pub fn get_ui_tree(max_nodes: usize) -> UiTreeResult {
             resolved_via_z_order: false,
             ax_ms: t0.elapsed().as_millis() as u64,
             nodes: serde_json::Value::Array(vec![]),
+            system_overlays: Vec::new(),
         }
     }
 }

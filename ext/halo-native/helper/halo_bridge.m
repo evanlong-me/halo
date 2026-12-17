@@ -181,9 +181,168 @@ static CGPoint currentCursorCGPoint(void) {
 
 static BOOL isAlwaysExcludedRecorderBundle(NSString *lowerBid) {
     if (lowerBid.length == 0) return NO;
-    return [lowerBid isEqualToString:@"com.apple.screencaptureui"]
-        || [lowerBid isEqualToString:@"io.github.keycastr"]
+    // Note: Do NOT force-exclude com.apple.screencaptureui here. macOS itself marks the
+    // Cmd+Shift+5 toolbar NSWindowSharingNone, while any shareable sub-menu/options popover
+    // should remain visible when the user is controlling the system recording bar.
+    return [lowerBid isEqualToString:@"io.github.keycastr"]
         || [lowerBid isEqualToString:@"com.keycastr"];
+}
+
+static BOOL isInteractiveSystemOverlayBundle(NSString *lowerBid) {
+    if (lowerBid.length == 0) return NO;
+    return [lowerBid isEqualToString:@"com.apple.screencaptureui"]
+        || [lowerBid isEqualToString:@"com.apple.controls.screenshot"]
+        || [lowerBid isEqualToString:@"com.apple.screenshot.launcher"]
+        || [lowerBid isEqualToString:@"com.apple.spotlight"];
+}
+
+static NSArray<NSDictionary *> *collectActiveSystemOverlays(
+    pid_t excludePid,
+    pid_t cursorPid,
+    NSString *targetAppHint
+) {
+    NSString *hintLower = [(targetAppHint ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    BOOL hasHint = hintLower.length > 0;
+
+    CFArrayRef cfList = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly,
+        kCGNullWindowID
+    );
+    NSArray *winList = cfList ? CFBridgingRelease(cfList) : @[];
+
+    NSMutableDictionary<NSNumber *, NSMutableDictionary *> *byPid = [NSMutableDictionary dictionary];
+    NSMutableArray<NSNumber *> *orderedPids = [NSMutableArray array];
+
+    for (NSDictionary *info in winList) {
+        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+        if (!pidNum || pidNum.intValue <= 0) continue;
+        pid_t pid = (pid_t)pidNum.intValue;
+        if ((excludePid > 0 && pid == excludePid) || (cursorPid > 0 && pid == cursorPid)) {
+            continue;
+        }
+
+        NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
+        if (alphaNum && alphaNum.doubleValue < 0.05) continue;
+
+        NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
+        CGRect rect = CGRectZero;
+        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
+            continue;
+        }
+        // Skip tiny menu-bar status icons (e.g. 24x24 recording stop icon at top edge) unless explicitly targeted
+        NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
+        NSInteger layer = layerNum ? layerNum.integerValue : 0;
+        if (!hasHint) {
+            if (layer <= 0) continue;
+            if (rect.size.width < 40.0 || rect.size.height < 24.0) continue;
+            if (rect.origin.y <= 32.0 && rect.size.height <= 30.0 && rect.size.width <= 120.0) continue;
+        } else {
+            if (rect.size.width < 20.0 || rect.size.height < 16.0) continue;
+        }
+
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid = app.bundleIdentifier ?: @"";
+        NSString *lowerBid = bid.lowercaseString;
+        NSString *ownerName = info[(NSString *)kCGWindowOwnerName];
+        NSString *appName = app.localizedName ?: ([ownerName isKindOfClass:[NSString class]] ? ownerName : @"");
+        NSString *lowerName = appName.lowercaseString;
+
+        if ([lowerBid isEqualToString:@"me.evanlong.halo"] || [lowerName isEqualToString:@"halo-cursor"]) {
+            continue;
+        }
+
+        BOOL matched = NO;
+        if (hasHint) {
+            matched = [lowerName containsString:hintLower] || [lowerBid containsString:hintLower];
+        } else {
+            matched = isInteractiveSystemOverlayBundle(lowerBid)
+                || [lowerName isEqualToString:@"screencaptureui"]
+                || [lowerName isEqualToString:@"screenshotcontrols"]
+                || [lowerName isEqualToString:@"screenshot"];
+        }
+        if (!matched) continue;
+
+        NSNumber *sharingNum = info[(NSString *)kCGWindowSharingState];
+        BOOL hiddenFromScreenshot = (sharingNum != nil && sharingNum.intValue == kCGWindowSharingNone);
+
+        NSMutableDictionary *entry = byPid[pidNum];
+        if (!entry) {
+            entry = [@{
+                @"appName": appName.length > 0 ? appName : bid,
+                @"bundleId": bid,
+                @"pid": @(pid),
+                @"hiddenFromScreenshot": @(hiddenFromScreenshot),
+                @"windowCount": @(1),
+            } mutableCopy];
+            byPid[pidNum] = entry;
+            [orderedPids addObject:pidNum];
+        } else {
+            NSInteger prevCount = [entry[@"windowCount"] integerValue];
+            entry[@"windowCount"] = @(prevCount + 1);
+            if (hiddenFromScreenshot) {
+                entry[@"hiddenFromScreenshot"] = @YES;
+            }
+        }
+    }
+
+    // Also check runningApplications when explicitly targeting a process (or for screencaptureui
+    // whose HUD window may be hosted with non-standard CGWindowList attributes on newer macOS).
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        pid_t pid = app.processIdentifier;
+        if (pid <= 0 || (excludePid > 0 && pid == excludePid) || (cursorPid > 0 && pid == cursorPid)) {
+            continue;
+        }
+        NSNumber *pidNum = @(pid);
+        if (byPid[pidNum]) continue;
+
+        NSString *bid = app.bundleIdentifier ?: @"";
+        NSString *lowerBid = bid.lowercaseString;
+        NSString *appName = app.localizedName ?: @"";
+        NSString *lowerName = appName.lowercaseString;
+        if ([lowerBid isEqualToString:@"me.evanlong.halo"] || [lowerName isEqualToString:@"halo-cursor"]) {
+            continue;
+        }
+
+        BOOL matched = NO;
+        if (hasHint) {
+            matched = [lowerName containsString:hintLower] || [lowerBid containsString:hintLower];
+        } else if ([lowerBid isEqualToString:@"com.apple.screencaptureui"]) {
+            // Only probe screencaptureui when running; AX walk will naturally yield 0 nodes if closed.
+            matched = YES;
+        }
+        if (!matched) continue;
+
+        NSMutableDictionary *entry = [@{
+            @"appName": appName.length > 0 ? appName : bid,
+            @"bundleId": bid,
+            @"pid": @(pid),
+            @"hiddenFromScreenshot": @([lowerBid isEqualToString:@"com.apple.screencaptureui"]),
+            @"windowCount": @(0),
+        } mutableCopy];
+        byPid[pidNum] = entry;
+        [orderedPids addObject:pidNum];
+    }
+
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:orderedPids.count];
+    for (NSNumber *pidNum in orderedPids) {
+        [out addObject:byPid[pidNum]];
+        if (out.count >= 4) break;
+    }
+    return out;
+}
+
+char *halo_active_system_overlays_json(int32_t exclude_pid, int32_t cursor_pid, const char *target_app_hint) {
+    @autoreleasepool {
+        NSString *hint = (target_app_hint && target_app_hint[0] != '\0')
+            ? [NSString stringWithUTF8String:target_app_hint]
+            : nil;
+        NSArray<NSDictionary *> *overlays = collectActiveSystemOverlays(
+            (pid_t)exclude_pid,
+            (pid_t)cursor_pid,
+            hint
+        );
+        return copyJsonCString(@{ @"overlays": overlays });
+    }
 }
 
 static BOOL isRecorderOverlayBundle(NSString *lowerBid) {
@@ -951,6 +1110,12 @@ char *halo_capture_screens_json(
                 });
             }
 
+            NSArray<NSDictionary *> *activeOverlays = collectActiveSystemOverlays(
+                (pid_t)exclude_pid,
+                (pid_t)cursor_pid,
+                nil
+            );
+
             return copyJsonCString(@{
                 @"ok": @YES,
                 @"unchanged": @NO,
@@ -961,6 +1126,7 @@ char *halo_capture_screens_json(
                 @"screens": captured,
                 @"cursorX": @(cursorCg.x),
                 @"cursorY": @(cursorCg.y),
+                @"activeSystemOverlays": activeOverlays,
             });
         } @finally {
             [lock unlock];
@@ -1014,10 +1180,13 @@ static BOOL isIgnoredFrontmostApp(NSRunningApplication *app, pid_t excludePid, p
         return YES;
     }
     NSString *lowerBid = [(app.bundleIdentifier ?: @"") lowercaseString];
-    if ([lowerBid isEqualToString:@"me.evanlong.halo"]) {
+    NSString *lowerName = [(app.localizedName ?: @"") lowercaseString];
+    if ([lowerBid isEqualToString:@"me.evanlong.halo"] || [lowerName isEqualToString:@"halo-cursor"]) {
         return YES;
     }
-    if (isAlwaysExcludedRecorderBundle(lowerBid)) {
+    if (isAlwaysExcludedRecorderBundle(lowerBid) ||
+        [lowerBid isEqualToString:@"com.apple.screencaptureui"] ||
+        [lowerName isEqualToString:@"screencapture"]) {
         return YES;
     }
     // Also skip lightweight recorder HUD apps if they briefly stole focus while clicking Start/Stop

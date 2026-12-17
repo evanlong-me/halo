@@ -1879,3 +1879,12 @@ test("adapts Realtime frame cadence cleanly under concurrent macOS screen record
     resolveRealtimeFrameIntervalMs("ui_change", false),
   );
 });
+
+test("exposes system overlay targeting parameters on get_ui_tree tool schema", () => {
+  const tools = getToolsForMode("control", true);
+  const uiTreeTool = tools.find((t) => t.name === "get_ui_tree");
+  expect(uiTreeTool).toBeDefined();
+  const props = (uiTreeTool?.parameters as { properties?: Record<string, unknown> })?.properties ?? {};
+  expect(Boolean(props.include_system_overlays)).toBe(true);
+  expect(Boolean(props.target_app)).toBe(true);
+});

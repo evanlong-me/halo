@@ -869,11 +869,26 @@ async function snapRealtimeClickToAxTree(
     .toLowerCase();
   if (cleaned.length < 2) return null;
 
-  const tree = await Native.getUiTree(100).catch(() => null);
-  if (!tree || !Array.isArray(tree.nodes) || tree.nodes.length === 0) return null;
+  const tree = await Native.getUiTree(100, { includeSystemOverlays: true }).catch(() => null);
+  if (!tree) return null;
+  const overlayNodes = (tree.systemOverlays ?? []).flatMap((ov) =>
+    Array.isArray(ov.nodes) ? ov.nodes : [],
+  );
+  const allNodes = [
+    ...overlayNodes.map((node) => ({ node, fromOverlay: true })),
+    ...(Array.isArray(tree.nodes) ? tree.nodes : []).map((node) => ({ node, fromOverlay: false })),
+  ];
+  if (allNodes.length === 0) return null;
 
-  const candidates: Array<{ x: number; y: number; title: string; exact: boolean; dist: number }> = [];
-  for (const node of tree.nodes) {
+  const candidates: Array<{
+    x: number;
+    y: number;
+    title: string;
+    exact: boolean;
+    fromOverlay: boolean;
+    dist: number;
+  }> = [];
+  for (const { node, fromOverlay } of allNodes) {
     if (!node || typeof node !== "object") continue;
     const role = String(node.role ?? "");
     const title = String(node.title ?? "").trim();
@@ -889,16 +904,17 @@ async function snapRealtimeClickToAxTree(
     if (!exact && !contains) continue;
 
     const dist = Math.hypot(cx - approxX, cy - approxY);
-    candidates.push({ x: cx, y: cy, title: title || val, exact, dist });
+    candidates.push({ x: cx, y: cy, title: title || val, exact, fromOverlay, dist });
   }
 
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => {
     if (a.exact !== b.exact) return a.exact ? -1 : 1;
+    if (a.fromOverlay !== b.fromOverlay) return a.fromOverlay ? -1 : 1;
     return a.dist - b.dist;
   });
   const best = candidates[0];
-  if (best.exact || candidates.length === 1 || best.dist <= 260) {
+  if (best.exact || best.fromOverlay || candidates.length === 1 || best.dist <= 260) {
     return { x: best.x, y: best.y, matchedTitle: best.title };
   }
   return null;
@@ -1290,8 +1306,15 @@ async function executeTool(
               label: sc.label,
             }))
           : [{ base64: cap.base64, mimeType: cap.mimeType }];
+      const activeSystemOverlays = Array.isArray(cap.activeSystemOverlays)
+        ? cap.activeSystemOverlays
+        : [];
       const screenSuffix = lastCaptureScreens.length > 1 ? ` · ${lastCaptureScreens.length} 屏` : "";
-      const label = `预览 ${cap.frontmostApp || "桌面"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow.slice(0, 18)}` : ""}${screenSuffix}`;
+      const overlaySuffix =
+        activeSystemOverlays.length > 0
+          ? ` + 系统浮层(${activeSystemOverlays.map((o) => o.appName).join(",")})`
+          : "";
+      const label = `预览 ${cap.frontmostApp || "桌面"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow.slice(0, 18)}` : ""}${screenSuffix}${overlaySuffix}`;
       return {
         ok: true,
         summary: label,
@@ -1314,6 +1337,14 @@ async function executeTool(
           cursorY: Math.round(cap.cursorY),
           frontmostApp: cap.frontmostApp,
           frontmostWindow: cap.frontmostWindow,
+          ...(activeSystemOverlays.length > 0
+            ? {
+                activeSystemOverlays,
+                systemOverlayNote: activeSystemOverlays.some((o) => o.hiddenFromScreenshot)
+                  ? "One or more active macOS system overlays are hidden from screenshots via NSWindowSharingNone. Click their controls directly using their exact logical (cx, cy) with coordinate_space='logical', or call get_ui_tree(target_app='screencaptureui')."
+                  : "Active macOS system overlay detected (e.g. Cmd+Shift+5 screencaptureui toolbar). Prefer its exact logical (cx, cy) coordinates with coordinate_space='logical' (0px click error), or call get_ui_tree(target_app='screencaptureui') for full controls.",
+              }
+            : {}),
         }),
         images: multiImages,
       };
@@ -1321,15 +1352,27 @@ async function executeTool(
 
     case "get_ui_tree": {
       const maxNodes = typeof args.max_nodes === "number" ? args.max_nodes : 120;
-      const tree = await Native.getUiTree(maxNodes);
-      if (tree.frontmostApp) lastFrontmostApp = tree.frontmostApp;
-      const label = `预览界面 (${tree.frontmostApp || "Desktop"}, ${tree.nodes.length} 控件)`;
+      const includeSystemOverlays =
+        typeof args.include_system_overlays === "boolean" ? args.include_system_overlays : true;
+      const targetApp = typeof args.target_app === "string" ? args.target_app.trim() : undefined;
+      const tree = await Native.getUiTree(maxNodes, {
+        includeSystemOverlays,
+        targetApp: targetApp || undefined,
+      });
+      if (tree.frontmostApp && !targetApp) lastFrontmostApp = tree.frontmostApp;
+      const overlayCount = (tree.systemOverlays ?? []).reduce(
+        (sum, ov) => sum + (Array.isArray(ov.nodes) ? ov.nodes.length : 0),
+        0,
+      );
+      const overlayNote = overlayCount > 0 ? ` + ${overlayCount} 系统浮层控件` : "";
+      const label = `预览界面 (${tree.frontmostApp || "Desktop"}, ${tree.nodes.length} 控件${overlayNote})`;
       return {
         ok: true,
         summary: label,
         content: JSON.stringify({
           coordinateSpace: "logical",
-          usageHint: "Use node (cx, cy) with coordinate_space='logical' in mouse_click / mouse_move / annotate_screen.",
+          usageHint:
+            "Use node (cx, cy) from `nodes` OR `systemOverlays[].nodes` with coordinate_space='logical' in mouse_click / mouse_move / annotate_screen.",
           ...tree,
         }),
       };
@@ -1892,6 +1935,10 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
           ? `, ${lastCaptureScreens.length} displays captured (screen 1 is cursor primary focus)`
           : "";
       turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}.`;
+      if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
+        const overlaySummary = JSON.stringify(cap.activeSystemOverlays).slice(0, 2600);
+        turnContext += `\nActive macOS system overlays (click buttons using exact logical (cx, cy) with coordinate_space='logical'): ${overlaySummary}`;
+      }
     } catch {
       const tree = await Native.getUiTree(80).catch(() => null);
       if (tree) {

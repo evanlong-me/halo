@@ -934,6 +934,53 @@ mod mac {
         out
     }
 
+    /// Collects Accessibility nodes across ALL windows (`AXWindows`) of an application PID.
+    /// Essential for `LSUIElement` system overlays like `screencaptureui` (`Cmd+Shift+5`)
+    /// whose floating toolbar panel is often separate from `AXMainWindow`/`AXFocusedWindow`.
+    pub fn collect_ax_windows_tree(pid: i32, max_nodes: usize, budget_ms: u64) -> Vec<AxNode> {
+        let mut out = Vec::new();
+        if pid <= 0 || !is_accessibility_trusted() {
+            return out;
+        }
+        let Some(root) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
+            return out;
+        };
+        set_ax_timeout(root.0, 0.15);
+        let deadline = Instant::now() + Duration::from_millis(budget_ms.clamp(60, 500));
+        let cap = max_nodes.clamp(10, 220);
+
+        if let Some(windows) = copy_ax_attr(root.0, "AXWindows") {
+            unsafe {
+                if CFGetTypeID(windows.0) == CFArrayGetTypeID() {
+                    let count = CFArrayGetCount(windows.0).min(16);
+                    for i in 0..count {
+                        if out.len() >= cap || Instant::now() >= deadline {
+                            break;
+                        }
+                        let win = CFArrayGetValueAtIndex(windows.0, i);
+                        if !win.is_null() {
+                            set_ax_timeout(win, 0.15);
+                            walk_ax(win, 0, 12, cap, deadline, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+
+        if out.is_empty() && Instant::now() < deadline {
+            if let Some(focused_win) =
+                copy_ax_attr(root.0, "AXFocusedWindow").or_else(|| copy_ax_attr(root.0, "AXMainWindow"))
+            {
+                set_ax_timeout(focused_win.0, 0.15);
+                walk_ax(focused_win.0, 0, 12, cap, deadline, &mut out);
+            }
+        }
+        if out.is_empty() && Instant::now() < deadline {
+            walk_ax(root.0, 0, 8, cap, deadline, &mut out);
+        }
+        out
+    }
+
     fn walk_ax(
         el: AXUIElementRef,
         depth: usize,

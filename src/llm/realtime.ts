@@ -115,8 +115,8 @@ function flushStreamAudioQueue(): void {
   void Native.voiceStreamStopAudio().catch(() => undefined);
 }
 
-function formatCompactUiNodes(tree: UiTreeResult, maxItems = 75): string {
-  return tree.nodes
+function formatCompactNodeList(nodes: UiTreeResult["nodes"], maxItems = 75): string {
+  return nodes
     .slice(0, maxItems)
     .map((n) => {
       const w = Math.round(n.w ?? 0);
@@ -135,11 +135,29 @@ function formatCompactUiNodes(tree: UiTreeResult, maxItems = 75): string {
     .join(" | ");
 }
 
+function formatCompactUiNodes(tree: UiTreeResult, maxItems = 75): string {
+  return formatCompactNodeList(tree.nodes, maxItems);
+}
+
+function formatCompactOverlayNodes(tree: UiTreeResult, maxPerOverlay = 35): string {
+  const overlays = tree.systemOverlays ?? [];
+  if (overlays.length === 0) return "";
+  return overlays
+    .filter((ov) => Array.isArray(ov.nodes) && ov.nodes.length > 0)
+    .map(
+      (ov) =>
+        `[${ov.appName}${ov.hiddenFromScreenshot ? " (hidden from video by macOS)" : ""}]: ${formatCompactNodeList(ov.nodes, maxPerOverlay)}`,
+    )
+    .join("\n");
+}
+
 function buildCompactUiContextText(tree: UiTreeResult, compactNodes: string): string {
+  const overlaySection = formatCompactOverlayNodes(tree, 35);
   return [
     `[Live Screen UI Context — logical display ${Math.round(tree.logicalWidth)}x${Math.round(tree.logicalHeight)}]`,
     `Frontmost app: ${tree.frontmostApp || "Desktop"} | Window: ${tree.windowTitle || "(untitled)"}`,
-    `Coordinate rules: (1) For any control listed below, pass its EXACT @(cx,cy) with coordinate_space="logical" (0px error). (2) For visual-only targets seen in the video frame, pass 0..1000 normalized coordinates (0=left/top, 1000=right/bottom) with coordinate_space="normalized".`,
+    `Coordinate rules: (1) For any control listed below (including Active System Overlays), pass its EXACT @(cx,cy) with coordinate_space="logical" (0px error). (2) For visual-only targets seen in the video frame, pass 0..1000 normalized coordinates (0=left/top, 1000=right/bottom) with coordinate_space="normalized".`,
+    ...(overlaySection ? [`Active System Overlays:\n${overlaySection.slice(0, 1600)}`] : []),
     `Controls @(cx,cy)[wxh]: ${compactNodes.slice(0, 2800)}`,
   ].join("\n");
 }
@@ -1107,7 +1125,8 @@ export async function startLiveRealtimeSession(params: {
           state.lastLogicalWidth = tree.logicalWidth;
         }
         const compactNodes = formatCompactUiNodes(tree, 75);
-        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${compactNodes.slice(0, 300)}`;
+        const overlaySig = formatCompactOverlayNodes(tree, 20).slice(0, 240);
+        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${overlaySig}|${compactNodes.slice(0, 300)}`;
         const uiCooldownOk = Date.now() - lastUiContextSentAt >= 3200;
         if (sig !== state.lastUiSignature && uiCooldownOk && !isModelCurrentlySpeaking() && activeToolCalls === 0) {
           state.lastUiSignature = sig;

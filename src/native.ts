@@ -32,6 +32,15 @@ export interface CapturedScreen {
   logicalHeight: number;
 }
 
+export interface SystemOverlayInfo {
+  appName: string;
+  bundleId: string;
+  pid: number;
+  hiddenFromScreenshot: boolean;
+  windowCount: number;
+  nodes: AxNode[];
+}
+
 export interface ScreenCaptureResult {
   base64: string;
   mimeType: string;
@@ -51,6 +60,7 @@ export interface ScreenCaptureResult {
   recordingActive?: boolean;
   excludedWindowCount?: number;
   captureMs?: number;
+  activeSystemOverlays?: SystemOverlayInfo[];
 }
 
 export interface ScreenContentProbeResult {
@@ -99,6 +109,7 @@ export interface UiTreeResult {
   resolvedViaZOrder?: boolean;
   axMs?: number;
   nodes: AxNode[];
+  systemOverlays?: SystemOverlayInfo[];
 }
 
 export interface ExecResult {
@@ -330,7 +341,15 @@ export const Native = {
       skipIfUnchanged: opts?.skipIfUnchanged ?? false,
     }),
   getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
-  getUiTree: (maxNodes = 100) => callBridge<UiTreeResult>("get_ui_tree", { maxNodes }),
+  getUiTree: (
+    maxNodes = 100,
+    opts?: { includeSystemOverlays?: boolean; targetApp?: string },
+  ) =>
+    callBridge<UiTreeResult>("get_ui_tree", {
+      maxNodes,
+      includeSystemOverlays: opts?.includeSystemOverlays ?? true,
+      targetApp: opts?.targetApp,
+    }),
   mouseAction: (args: {
     action:
       | "click"

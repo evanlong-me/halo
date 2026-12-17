@@ -91,6 +91,8 @@ struct SfxToggleArgs {
 #[serde(rename_all = "camelCase")]
 struct UiTreeArgs {
     max_nodes: Option<usize>,
+    include_system_overlays: Option<bool>,
+    target_app: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -252,7 +254,11 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "get_frontmost_info" => to_json(&mac_tools::get_frontmost_info()),
         "get_ui_tree" => {
             let args: UiTreeArgs = parse_or_default(payload)?;
-            to_json(&mac_tools::get_ui_tree(args.max_nodes.unwrap_or(100)))
+            to_json(&mac_tools::get_ui_tree(
+                args.max_nodes.unwrap_or(100),
+                args.include_system_overlays.unwrap_or(true),
+                args.target_app.as_deref(),
+            ))
         }
         "mouse_action" => {
             let args: mac_tools::MouseActionPayload =
