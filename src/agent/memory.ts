@@ -18,7 +18,7 @@
  */
 
 import { Storage, signal } from "nsh";
-import { callModel } from "../llm/client";
+import { callModel, type TokenUsage } from "../llm/client";
 import {
   saveSettings,
   settings,
@@ -183,18 +183,48 @@ const DEFAULT_SOUL_MD = `# Halo Companion Soul
 - 当用户加班、疲惫、遇到报错或做成一件漂亮的事时，先利落把事办好，再顺手给一句轻巧真实的回应。
 `;
 
-async function syncMemoryFilesToDisk(items: MemoryItem[], profile: MemoryProfile): Promise<void> {
+let diskSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let diskSyncChain: Promise<void> = Promise.resolve();
+let soulFileVerified = false;
+
+async function writeMemoryFilesNow(items: MemoryItem[], profile: MemoryProfile): Promise<void> {
   try {
     await Native.fsWriteText(MEMORIES_JSON_PATH, JSON.stringify({ profile, items }, null, 2));
     await Native.fsWriteText(PROFILE_MD_PATH, renderProfileMarkdown(profile));
     await Native.fsWriteText(MEMORY_MD_PATH, renderMemoriesMarkdown(items));
-    const soulCheck = await Native.fsReadText(SOUL_MD_PATH, 4096);
-    if (!soulCheck.exists) {
-      await Native.fsWriteText(SOUL_MD_PATH, DEFAULT_SOUL_MD);
+    if (!soulFileVerified) {
+      const soulCheck = await Native.fsReadText(SOUL_MD_PATH, 4096);
+      if (!soulCheck.exists) {
+        await Native.fsWriteText(SOUL_MD_PATH, DEFAULT_SOUL_MD);
+      }
+      soulFileVerified = true;
     }
   } catch {
     // Non-fatal in headless test environments
   }
+}
+
+function scheduleMemoryDiskSync(): void {
+  if (diskSyncTimer) clearTimeout(diskSyncTimer);
+  diskSyncTimer = setTimeout(() => {
+    diskSyncTimer = null;
+    const snapItems = memories();
+    const snapProfile = memoryProfile();
+    diskSyncChain = diskSyncChain
+      .then(() => writeMemoryFilesNow(snapItems, snapProfile))
+      .catch(() => undefined);
+  }, 400);
+}
+
+async function syncMemoryFilesToDisk(items: MemoryItem[], profile: MemoryProfile): Promise<void> {
+  if (diskSyncTimer) {
+    clearTimeout(diskSyncTimer);
+    diskSyncTimer = null;
+  }
+  diskSyncChain = diskSyncChain
+    .then(() => writeMemoryFilesNow(items, profile))
+    .catch(() => undefined);
+  await diskSyncChain;
 }
 
 async function persistMemories(items: MemoryItem[]): Promise<void> {
@@ -207,7 +237,7 @@ async function persistMemories(items: MemoryItem[]): Promise<void> {
   } catch (err) {
     console.warn("Failed to persist memories:", err);
   }
-  void syncMemoryFilesToDisk(bounded, memoryProfile());
+  scheduleMemoryDiskSync();
 }
 
 async function persistProfile(profile: MemoryProfile): Promise<void> {
@@ -217,7 +247,7 @@ async function persistProfile(profile: MemoryProfile): Promise<void> {
   } catch (err) {
     console.warn("Failed to persist memory profile:", err);
   }
-  void syncMemoryFilesToDisk(memories(), profile);
+  scheduleMemoryDiskSync();
 }
 
 export async function loadMemoryStore(): Promise<void> {
@@ -265,8 +295,22 @@ export async function loadMemoryStore(): Promise<void> {
       }
     }
 
+    // Merge with any in-memory memories saved before async disk hydration finished
+    const inMemory = memories();
+    if (inMemory.length > 0) {
+      const byId = new Map<string, MemoryItem>();
+      for (const m of items) byId.set(m.id, m);
+      for (const m of inMemory) byId.set(m.id, m);
+      items = Array.from(byId.values())
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, MAX_MEMORIES);
+    }
     memories.set(items);
-    memoryProfile.set(profile);
+    if (memoryProfile().updatedAt > profile.updatedAt) {
+      // Keep newer in-memory profile written during startup
+    } else {
+      memoryProfile.set(profile);
+    }
   } catch (err) {
     console.warn("Failed to load memory store:", err);
   } finally {
@@ -655,6 +699,7 @@ export async function consolidateMemoryFromTurn(params: {
   creds: ProviderCredentials;
   userPrompt: string;
   assistantReply: string;
+  onUsage?: (usage: TokenUsage) => void;
 }): Promise<void> {
   const s = settings();
   if (!s.memoryEnabled || !s.memoryAutoExtract) return;
@@ -697,6 +742,9 @@ export async function consolidateMemoryFromTurn(params: {
       messages: [{ role: "user", text: userText }],
       tools: [],
     });
+    if (res.usage) {
+      params.onUsage?.(res.usage);
+    }
 
     const raw = res.text.trim();
     const jsonMatch = raw.match(/\{[\s\S]*\}/);

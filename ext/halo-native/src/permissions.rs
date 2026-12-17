@@ -111,6 +111,7 @@ fn check_automation_system_events() -> String {
             Ok(None) => {
                 if start.elapsed() > Duration::from_secs(2) {
                     let _ = child.kill();
+                    let _ = child.wait();
                     return "unknown".to_string();
                 }
                 std::thread::sleep(Duration::from_millis(40));

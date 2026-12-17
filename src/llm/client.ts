@@ -112,9 +112,107 @@ export type ChatMessage =
       images?: ImageAttachment[];
     };
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cachedTokens?: number;
+  estimated?: boolean;
+}
+
 export interface ModelResponse {
   text: string;
   toolCalls: ToolCall[];
+  usage?: TokenUsage;
+}
+
+function asNonNegInt(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+export function extractOpenAITokenUsage(data: Record<string, unknown>): TokenUsage | undefined {
+  const u = data.usage as Record<string, unknown> | undefined;
+  if (!u || typeof u !== "object") return undefined;
+  const inputTokens = asNonNegInt(u.prompt_tokens ?? u.input_tokens);
+  const outputTokens = asNonNegInt(u.completion_tokens ?? u.output_tokens);
+  const totalTokens = asNonNegInt(u.total_tokens) || inputTokens + outputTokens;
+  if (totalTokens <= 0) return undefined;
+  const details = u.prompt_tokens_details as Record<string, unknown> | undefined;
+  const inDetails = u.input_token_details as Record<string, unknown> | undefined;
+  const cachedTokens = asNonNegInt(
+    details?.cached_tokens ?? inDetails?.cached_tokens ?? u.prompt_cache_hit_tokens,
+  );
+  return { inputTokens, outputTokens, totalTokens, cachedTokens };
+}
+
+export function extractAnthropicTokenUsage(data: Record<string, unknown>): TokenUsage | undefined {
+  const u = data.usage as Record<string, unknown> | undefined;
+  if (!u || typeof u !== "object") return undefined;
+  const baseIn = asNonNegInt(u.input_tokens);
+  const cacheCreate = asNonNegInt(u.cache_creation_input_tokens);
+  const cacheRead = asNonNegInt(u.cache_read_input_tokens);
+  const inputTokens = baseIn + cacheCreate + cacheRead;
+  const outputTokens = asNonNegInt(u.output_tokens);
+  const totalTokens = inputTokens + outputTokens;
+  if (totalTokens <= 0) return undefined;
+  return { inputTokens, outputTokens, totalTokens, cachedTokens: cacheRead };
+}
+
+export function extractGeminiTokenUsage(data: Record<string, unknown>): TokenUsage | undefined {
+  const m = data.usageMetadata as Record<string, unknown> | undefined;
+  if (!m || typeof m !== "object") return undefined;
+  const inputTokens = asNonNegInt(m.promptTokenCount);
+  const cand = asNonNegInt(m.candidatesTokenCount ?? m.responseTokenCount);
+  const thoughts = asNonNegInt(m.thoughtsTokenCount);
+  const outputTokens = cand + thoughts;
+  const totalTokens = asNonNegInt(m.totalTokenCount) || inputTokens + outputTokens;
+  if (totalTokens <= 0) return undefined;
+  const cachedTokens = asNonNegInt(m.cachedContentTokenCount);
+  return { inputTokens, outputTokens, totalTokens, cachedTokens };
+}
+
+function approxTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3000 && c <= 0x30ff)) cjk += 1;
+  }
+  return Math.ceil(cjk * 1.5 + (text.length - cjk) * 0.28);
+}
+
+function estimateFallbackUsage(
+  systemPrompt: string,
+  messages: ChatMessage[],
+  tools: ToolSpec[],
+  outText: string,
+  outCalls: ToolCall[],
+): TokenUsage {
+  let inputTokens = approxTokens(systemPrompt) + 32;
+  if (tools.length > 0) {
+    inputTokens += approxTokens(JSON.stringify(tools));
+  }
+  for (const m of messages) {
+    if (m.role === "user") {
+      inputTokens += approxTokens(m.text) + (m.images?.length ?? 0) * 1100;
+    } else if (m.role === "assistant") {
+      inputTokens += approxTokens(m.text);
+      if (m.toolCalls?.length) inputTokens += approxTokens(JSON.stringify(m.toolCalls));
+    } else {
+      inputTokens += approxTokens(m.content) + (m.images?.length ?? 0) * 1100;
+    }
+  }
+  let outputTokens = approxTokens(outText);
+  if (outCalls.length > 0) outputTokens += approxTokens(JSON.stringify(outCalls));
+  outputTokens = Math.max(1, outputTokens);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    cachedTokens: 0,
+    estimated: true,
+  };
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
@@ -456,6 +554,16 @@ export function formatAnthropicMessages(messages: ChatMessage[]): Record<string,
  */
 export function formatGeminiContents(messages: ChatMessage[]): Record<string, unknown>[] {
   const contents: Array<{ role: "user" | "model"; parts: Record<string, unknown>[] }> = [];
+  const callIdToGeminiId = new Map<string, string>();
+  for (const m of messages) {
+    if (m.role === "assistant") {
+      for (const tc of m.toolCalls ?? []) {
+        if (tc.geminiCallId) {
+          callIdToGeminiId.set(tc.id, tc.geminiCallId);
+        }
+      }
+    }
+  }
 
   const pushParts = (role: "user" | "model", parts: Record<string, unknown>[]) => {
     if (parts.length === 0) return;
@@ -515,12 +623,15 @@ export function formatGeminiContents(messages: ChatMessage[]): Record<string, un
       const mediaParts: Record<string, unknown>[] = [];
       while (i < messages.length && messages[i].role === "tool") {
         const tm = messages[i] as Extract<ChatMessage, { role: "tool" }>;
-        fnParts.push({
-          functionResponse: {
-            name: tm.toolName,
-            response: { result: tm.content },
-          },
-        });
+        const gemId = callIdToGeminiId.get(tm.toolCallId);
+        const fnResp: Record<string, unknown> = {
+          name: tm.toolName,
+          response: { result: tm.content },
+        };
+        if (gemId) {
+          fnResp.id = gemId;
+        }
+        fnParts.push({ functionResponse: fnResp });
         for (const img of tm.images ?? []) {
           const mime = detectImageMimeType(img.base64, img.mimeType);
           mediaParts.push({
@@ -612,7 +723,11 @@ async function callOpenAI(params: {
     };
   });
 
-  return { text, toolCalls };
+  const usage =
+    extractOpenAITokenUsage(data) ??
+    estimateFallbackUsage(params.systemPrompt, params.messages, params.tools, text, toolCalls);
+
+  return { text, toolCalls, usage };
 }
 
 async function callAnthropic(params: {
@@ -676,7 +791,12 @@ async function callAnthropic(params: {
     }
   }
 
-  return { text: texts.join("\n"), toolCalls };
+  const text = texts.join("\n");
+  const usage =
+    extractAnthropicTokenUsage(data) ??
+    estimateFallbackUsage(params.systemPrompt, params.messages, params.tools, text, toolCalls);
+
+  return { text, toolCalls, usage };
 }
 
 async function callGemini(params: {
@@ -762,7 +882,12 @@ async function callGemini(params: {
     }
   }
 
-  return { text: texts.join("\n"), toolCalls };
+  const text = texts.join("\n");
+  const usage =
+    extractGeminiTokenUsage(data) ??
+    estimateFallbackUsage(params.systemPrompt, params.messages, params.tools, text, toolCalls);
+
+  return { text, toolCalls, usage };
 }
 
 export async function callModel(params: {

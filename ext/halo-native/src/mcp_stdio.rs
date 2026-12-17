@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -150,8 +150,10 @@ impl Drop for McpStdioSession {
     }
 }
 
-fn pool() -> &'static Mutex<HashMap<String, McpStdioSession>> {
-    static POOL: OnceLock<Mutex<HashMap<String, McpStdioSession>>> = OnceLock::new();
+type SessionSlot = Arc<Mutex<Option<McpStdioSession>>>;
+
+fn pool() -> &'static Mutex<HashMap<String, SessionSlot>> {
+    static POOL: OnceLock<Mutex<HashMap<String, SessionSlot>>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -340,29 +342,39 @@ fn with_session<T, F>(cfg: &McpStdioConfig, op: F) -> Result<T, String>
 where
     F: FnOnce(&mut McpStdioSession) -> Result<T, String>,
 {
-    let mut guard = pool().lock().map_err(|_| "MCP 进程池锁异常".to_string())?;
+    // Hold the global pool map lock ONLY long enough to grab the per-server slot so a slow or
+    // hung stdio server never blocks unrelated MCP servers or `stop_all_servers`.
+    let slot = {
+        let mut guard = pool().lock().map_err(|_| "MCP 进程池锁异常".to_string())?;
+        guard
+            .entry(cfg.id.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
+            .clone()
+    };
+
+    let mut slot_guard = slot.lock().map_err(|_| "MCP 会话锁异常".to_string())?;
     let fp = compute_fingerprint(cfg);
 
-    let needs_spawn = match guard.get_mut(&cfg.id) {
+    let needs_spawn = match slot_guard.as_mut() {
         Some(existing) => existing.fingerprint != fp || !existing.is_alive(),
         None => true,
     };
 
     if needs_spawn {
-        if let Some(mut old) = guard.remove(&cfg.id) {
+        if let Some(mut old) = slot_guard.take() {
             old.kill();
         }
         let fresh = spawn_and_initialize(cfg)?;
-        guard.insert(cfg.id.clone(), fresh);
+        *slot_guard = Some(fresh);
     }
 
-    let session = guard
-        .get_mut(&cfg.id)
+    let session = slot_guard
+        .as_mut()
         .ok_or_else(|| "MCP 会话不可用".to_string())?;
 
     let res = op(session);
     if res.is_err() && !session.is_alive() {
-        if let Some(mut dead) = guard.remove(&cfg.id) {
+        if let Some(mut dead) = slot_guard.take() {
             dead.kill();
         }
     }
@@ -466,16 +478,24 @@ pub fn call_tool(
 }
 
 pub fn stop_server(id: &str) {
-    if let Ok(mut guard) = pool().lock() {
-        if let Some(mut session) = guard.remove(id) {
-            session.kill();
-        }
+    let slot = pool().lock().ok().and_then(|mut guard| guard.remove(id));
+    if let Some(slot) = slot
+        && let Ok(mut guard) = slot.lock()
+        && let Some(mut session) = guard.take()
+    {
+        session.kill();
     }
 }
 
 pub fn stop_all_servers() {
-    if let Ok(mut guard) = pool().lock() {
-        for (_, mut session) in guard.drain() {
+    let slots: Vec<SessionSlot> = pool()
+        .lock()
+        .map(|mut guard| guard.drain().map(|(_, s)| s).collect())
+        .unwrap_or_default();
+    for slot in slots {
+        if let Ok(mut guard) = slot.lock()
+            && let Some(mut session) = guard.take()
+        {
             session.kill();
         }
     }

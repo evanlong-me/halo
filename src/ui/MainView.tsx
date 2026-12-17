@@ -1,37 +1,25 @@
 import { Scroll, Text, View, type ImageAsset } from "nsh";
-import { Button, TextView } from "nsh/base";
+import { Button } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
+import cpuIcon from "../../assets/icons/cpu.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import folderIcon from "../../assets/icons/folder.svg";
-import layersIcon from "../../assets/icons/layers.svg";
 import micIcon from "../../assets/icons/mic.svg";
-import refreshIcon from "../../assets/icons/refresh.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
 import stopIcon from "../../assets/icons/stop.svg";
-import trashIcon from "../../assets/icons/trash.svg";
-import volumeIcon from "../../assets/icons/volume.svg";
 import pointerIcon from "../../assets/tray.svg";
 import {
-  activeReplayStepIndex,
   agentStatus,
   agentStatusText,
   backToAgentsHome,
-  completedReplaySteps,
-  liveTaskPlan,
-  liveTimeline,
-  openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
   realtimeLiveTranscript,
-  removeAgent,
-  replayAgentSteps,
-  replayStage,
-  resolveReplaySpokenOutcome,
   resumeTask,
   retryLastTask,
   startTask,
@@ -41,18 +29,16 @@ import {
   toggleRealtimeMute,
 } from "../agent/runner";
 import { pttPressed } from "../agent/ptt";
-import { getActiveMcpToolRoutes } from "../agent/mcp";
-import { buildCompanionGreeting, memories, recentMemoryHint } from "../agent/memory";
-import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
+import { buildCompanionGreeting, recentMemoryHint } from "../agent/memory";
+import { activeAgent, agents } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
-import { getEnabledSkills, lastSkillLoadedHint } from "../agent/skills";
+import { lastSkillLoadedHint } from "../agent/skills";
 import {
   applyPreparedUpdateNow,
   downloadAndPrepareUpdate,
   updateState,
 } from "../agent/updater";
 import {
-  speakTextIfReady,
   toggleVoiceprintEnrollment,
   voiceNotice,
   voiceRecording,
@@ -63,14 +49,18 @@ import {
 } from "../agent/voice";
 import { getActiveProvider, settings } from "../llm/providers";
 import type { PermissionItem } from "../native";
+import type { AgentSettingsTab } from "./AgentSettingsView";
+import type { AppSettingsTab } from "./AppSettingsView";
 import { SectionTitle, StatusDot, SvgIcon, VerticalDivider } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
+import { TrajectoryDetailView, TrajectoryListSection } from "./TrajectoryViews";
 
 export interface MainViewProps {
   permissions: () => PermissionItem[];
   shortcutLabel: () => string;
   onOpenPermissions: () => void;
-  onOpenSettings: (section?: "model" | "voice" | "assistant" | "update") => void;
+  onOpenAgentSettings: (tab?: AgentSettingsTab) => void;
+  onOpenAppSettings: (tab?: AppSettingsTab) => void;
 }
 
 const QUICK_PROMPTS: { label: string; hint: string; icon: ImageAsset }[] = [
@@ -105,14 +95,6 @@ export function MainView(props: MainViewProps) {
     }
     void startTask(val);
   };
-
-  const latestLiveOutcome = () => {
-    const items = liveTimeline();
-    return [...items].reverse().find((i) => i.kind === "assistant")?.title ?? "";
-  };
-
-  const liveSystemAlerts = () => liveTimeline().filter((i) => i.kind === "system");
-  const liveToolLogs = () => liveTimeline().filter((i) => i.kind === "tool");
 
   const voiceHeadline = () => {
     if (voiceprintEnrolling()) {
@@ -473,131 +455,7 @@ export function MainView(props: MainViewProps) {
         <If when={currentSession() === null}>
           <View style={{ paddingBottom: 14 }}>
             <If when={agents().length > 0}>
-              <View
-                style={{
-                  paddingBottom: 10,
-                  borderBottomWidth: 1,
-                  borderColor: theme().dividerSoft,
-                }}
-              >
-                <SectionTitle
-                  text="任务轨迹"
-                  right={`${agents().length} 条`}
-                />
-                <View style={{ paddingHorizontal: 10, gap: 3 }}>
-                  <Each of={agents()} key={(a) => a.id}>
-                    {(a) => (
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 3,
-                        }}
-                      >
-                        <Button
-                          onPress={() => {
-                            playSfx("confirm");
-                            openAgent(a().id);
-                          }}
-                          style={{
-                            flex: 1,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            paddingHorizontal: 10,
-                            paddingVertical: 9,
-                            borderRadius: THEME.radiusRow,
-                            borderCurve: "continuous",
-                            gap: 10,
-                            backgroundColor: "transparent",
-                            ...TRANSITION_FAST,
-                          }}
-                          hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                        >
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 9,
-                              flex: 1,
-                            }}
-                          >
-                            <SvgIcon src={layersIcon} size={13} color={theme().textMuted} />
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                flex: 1,
-                                fontSize: 12.5,
-                                numberOfLines: 1,
-                                color: theme().textPrimary,
-                              }}
-                            >
-                              {a().title}
-                            </Text>
-                          </View>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              fontVariant: ["tabular-nums"],
-                              color: theme().textMuted,
-                            }}
-                          >
-                            {a().stepCount > 0
-                              ? `${a().stepCount} 步 · ${formatRelativeTime(a().updatedAt)}`
-                              : formatRelativeTime(a().updatedAt)}
-                          </Text>
-                        </Button>
-
-                        <Button
-                          onPress={() => void replayAgentSteps(a().id)}
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 3,
-                            paddingHorizontal: 7,
-                            paddingVertical: 6,
-                            borderRadius: THEME.radiusControl,
-                            borderCurve: "continuous",
-                            backgroundColor: "transparent",
-                            ...TRANSITION_FAST,
-                          }}
-                          hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                        >
-                          <SvgIcon src={refreshIcon} size={11} color={theme().textSecondary} />
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              color: theme().textSecondary,
-                            }}
-                          >
-                            复用
-                          </Text>
-                        </Button>
-
-                        <Button
-                          onPress={() => {
-                            playSfx("back");
-                            removeAgent(a().id);
-                          }}
-                          style={{
-                            paddingHorizontal: 7,
-                            paddingVertical: 7,
-                            borderRadius: THEME.radiusControl,
-                            borderCurve: "continuous",
-                            backgroundColor: "transparent",
-                            ...TRANSITION_FAST,
-                          }}
-                          hoverStyle={{ backgroundColor: theme().roseBg }}
-                        >
-                          <SvgIcon src={trashIcon} size={11.5} color={theme().textFaint} />
-                        </Button>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </View>
+              <TrajectoryListSection />
             </If>
 
             <SectionTitle
@@ -723,7 +581,7 @@ export function MainView(props: MainViewProps) {
                 </If>
                 <If when={!hasKey()}>
                   <Button
-                    onPress={() => props.onOpenSettings("model")}
+                    onPress={() => props.onOpenAgentSettings("model")}
                     style={{
                       flexDirection: "row",
                       alignItems: "center",
@@ -753,430 +611,9 @@ export function MainView(props: MainViewProps) {
           </View>
         </If>
 
-        {/* Active Task Trajectory View (1. Demand -> 2. Ordered Trajectory -> 3. Voice Broadcast) */}
+        {/* Active Task Trajectory View (Hero + Telemetry -> Connected Timeline -> Voice Broadcast) */}
         <If when={currentSession() !== null}>
-          <View style={{ paddingBottom: 14 }}>
-            {/* Stage 1: Demand Header + One-Click Replay */}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: 16,
-                paddingVertical: 12,
-                borderBottomWidth: 1,
-                borderColor: theme().dividerSoft,
-                gap: 10,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-                <If when={replayStage() === "intent"}>
-                  <StatusDot color={theme().emerald} size={5.5} pulse />
-                </If>
-                <If when={replayStage() !== "intent"}>
-                  <SvgIcon src={layersIcon} size={13} color={theme().textMuted} />
-                </If>
-                <Text
-                  style={{
-                    ...TEXT_BASE,
-                    flex: 1,
-                    fontSize: 13,
-                    fontWeight: "500",
-                    color: replayStage() === "intent" ? theme().emerald : theme().textPrimary,
-                  }}
-                >
-                  {currentSession()?.prompt || currentSession()?.title || ""}
-                </Text>
-              </View>
-
-              <If when={agentStatus() !== "running"}>
-                <Button
-                  onPress={() => {
-                    const id = currentSession()?.id;
-                    if (id) void replayAgentSteps(id);
-                  }}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                    paddingHorizontal: 9,
-                    paddingVertical: 4,
-                    borderRadius: THEME.radiusControl,
-                    borderCurve: "continuous",
-                    backgroundColor: theme().bgPillSubtle,
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgPillActive }}
-                >
-                  <SvgIcon src={refreshIcon} size={11} color={theme().textPrimary} />
-                  <Text
-                    style={{
-                      ...TEXT_BASE,
-                      fontSize: 11,
-                      fontWeight: "500",
-                      color: theme().textPrimary,
-                    }}
-                  >
-                    一键复用
-                  </Text>
-                </Button>
-              </If>
-            </View>
-
-            {/* Live Multi-Step Plan Checklist (only shown when Halo builds a plan for a long task) */}
-            <If when={liveTaskPlan().length > 0}>
-              <View
-                style={{
-                  paddingBottom: 10,
-                  borderBottomWidth: 1,
-                  borderColor: theme().dividerSoft,
-                }}
-              >
-                <SectionTitle
-                  text="执行计划"
-                  right={`${liveTaskPlan().filter((s) => s.status === "done" || s.status === "skipped").length}/${liveTaskPlan().length}`}
-                />
-                <View style={{ paddingHorizontal: 16, gap: 5 }}>
-                  <Each of={liveTaskPlan()} key={(s, i) => `${i}_${s.title}`}>
-                    {(step, idx) => (
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 8,
-                          paddingVertical: 2,
-                        }}
-                      >
-                        <If when={step().status === "in_progress"}>
-                          <StatusDot color={theme().emerald} size={5} pulse />
-                        </If>
-                        <If when={step().status === "done"}>
-                          <StatusDot color={theme().emerald} size={4.5} />
-                        </If>
-                        <If when={step().status === "pending" || step().status === "skipped"}>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              fontVariant: ["tabular-nums"],
-                              color: theme().textFaint,
-                              width: 16,
-                            }}
-                          >
-                            {step().status === "skipped" ? "–" : `${idx() + 1}.`}
-                          </Text>
-                        </If>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            flex: 1,
-                            fontSize: 12,
-                            numberOfLines: 1,
-                            fontWeight: step().status === "in_progress" ? "500" : "400",
-                            color:
-                              step().status === "in_progress"
-                                ? theme().textPrimary
-                                : step().status === "done" || step().status === "skipped"
-                                  ? theme().textMuted
-                                  : theme().textSecondary,
-                          }}
-                        >
-                          {step().title}
-                        </Text>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </View>
-            </If>
-
-            {/* Stage 2: Recorded Desktop & Mouse Trajectory Steps */}
-            <View
-              style={{
-                paddingBottom: 10,
-                borderBottomWidth: 1,
-                borderColor: theme().dividerSoft,
-              }}
-            >
-              <SectionTitle
-                text="操作轨迹"
-                right={`${currentSession()?.recordedSteps.length ?? 0} 步`}
-              />
-              <If when={(currentSession()?.recordedSteps.length ?? 0) > 0}>
-                <View style={{ paddingHorizontal: 16, gap: 6 }}>
-                  <Each of={currentSession()?.recordedSteps ?? []} key={(s) => s.id}>
-                    {(step, idx) => {
-                      const isActiveStep = () => activeReplayStepIndex() === idx();
-                      const isDoneStep = () =>
-                        replayStage() !== "idle" &&
-                        !isActiveStep() &&
-                        idx() < completedReplaySteps();
-                      return (
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 8,
-                            paddingVertical: 3,
-                          }}
-                        >
-                          <If when={isActiveStep()}>
-                            <StatusDot color={theme().emerald} size={5} pulse />
-                          </If>
-                          <If when={isDoneStep()}>
-                            <StatusDot color={theme().emerald} size={4.5} />
-                          </If>
-                          <If when={!isActiveStep() && !isDoneStep()}>
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                fontSize: 10.5,
-                                fontVariant: ["tabular-nums"],
-                                color: theme().textFaint,
-                                width: 16,
-                              }}
-                            >
-                              {`${idx() + 1}.`}
-                            </Text>
-                          </If>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              flex: 1,
-                              fontSize: 12,
-                              numberOfLines: 1,
-                              fontWeight: isActiveStep() ? "500" : "400",
-                              color: isActiveStep()
-                                ? theme().emerald
-                                : isDoneStep()
-                                  ? theme().textSecondary
-                                  : theme().textPrimary,
-                            }}
-                          >
-                            {step().label}
-                          </Text>
-                        </View>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </If>
-              <If when={(currentSession()?.recordedSteps.length ?? 0) === 0}>
-                <Text
-                  style={{
-                    ...TEXT_BASE,
-                    paddingHorizontal: 16,
-                    fontSize: 11.5,
-                    color: theme().textMuted,
-                  }}
-                >
-                  {agentStatus() === "running"
-                    ? "正在执行并记录桌面操作轨迹…"
-                    : "暂无键鼠轨迹，点击「一键复用」将按原需求重新执行并播报"}
-                </Text>
-              </If>
-            </View>
-
-            {/* Live Errors / System Alerts (only when present in current run) */}
-            <If when={liveSystemAlerts().length > 0}>
-              <View style={{ borderBottomWidth: 1, borderColor: theme().dividerSoft }}>
-                <Each of={liveSystemAlerts()} key={(item) => item.id}>
-                  {(item) => (
-                    <View
-                      style={{
-                        paddingHorizontal: 16,
-                        paddingVertical: 9,
-                        gap: 2,
-                        backgroundColor: item().ok === false ? theme().roseSurface : "transparent",
-                      }}
-                    >
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 11.5,
-                          fontWeight: "500",
-                          color: item().ok === false ? theme().rose : theme().amber,
-                        }}
-                      >
-                        {item().title}
-                      </Text>
-                      <If when={Boolean(item().detail)}>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 11,
-                            lineHeight: 16,
-                            color: theme().textSecondary,
-                          }}
-                        >
-                          {item().detail ?? ""}
-                        </Text>
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-
-            {/* Live Tool Activity (only while actively running) */}
-            <If when={agentStatus() === "running" && liveToolLogs().length > 0}>
-              <View
-                style={{
-                  paddingHorizontal: 16,
-                  paddingVertical: 8,
-                  gap: 4,
-                  borderBottomWidth: 1,
-                  borderColor: theme().dividerSoft,
-                }}
-              >
-                <Each of={liveToolLogs().slice(-4)} key={(t) => t.id}>
-                  {(t) => (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <StatusDot
-                        color={t().ok === false ? theme().rose : theme().emerald}
-                        size={4.5}
-                      />
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          flex: 1,
-                          fontSize: 11,
-                          numberOfLines: 1,
-                          color: t().ok === false ? theme().rose : theme().textMuted,
-                        }}
-                      >
-                        {t().title}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-
-            {/* Stage 3: Final Voice Broadcast Outcome */}
-            <View>
-              <SectionTitle
-                text="语音播报"
-                right={replayStage() === "speak" ? "播报中…" : undefined}
-              />
-              <View
-                style={{
-                  paddingHorizontal: 16,
-                  paddingBottom: 10,
-                  flexDirection: "row",
-                  alignItems: "flex-start",
-                  gap: 8,
-                }}
-              >
-                <If when={replayStage() === "speak"}>
-                  <View style={{ paddingTop: 6 }}>
-                    <StatusDot color={theme().emerald} size={5} pulse />
-                  </View>
-                </If>
-                <View style={{ flex: 1 }}>
-                  <If
-                    when={Boolean(
-                      latestLiveOutcome() ||
-                        (agentStatus() !== "running" && currentSession()),
-                    )}
-                  >
-                    <TextView
-                      markdown={
-                        latestLiveOutcome() ||
-                        (currentSession()
-                          ? resolveReplaySpokenOutcome(
-                              currentSession()!,
-                              currentSession()!.recordedSteps.length,
-                            )
-                          : "")
-                      }
-                      selectable
-                      links="open"
-                      options={{ streaming: true }}
-                      codeBlockActions={[{ id: "copy" }]}
-                      onCodeBlockAction={() => playSfx("confirm")}
-                      styles={{
-                        root: {
-                          ...TEXT_BASE,
-                          fontSize: 12.5,
-                          lineHeight: 19,
-                          color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                        },
-                        paragraph: {
-                          ...TEXT_BASE,
-                          fontSize: 12.5,
-                          lineHeight: 19,
-                          color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                        },
-                        heading1: {
-                          ...TEXT_BASE,
-                          fontSize: 14,
-                          fontWeight: "600",
-                          color: theme().textPrimary,
-                        },
-                        heading2: {
-                          ...TEXT_BASE,
-                          fontSize: 13,
-                          fontWeight: "600",
-                          color: theme().textPrimary,
-                        },
-                        heading3: {
-                          ...TEXT_BASE,
-                          fontSize: 12.5,
-                          fontWeight: "600",
-                          color: theme().textPrimary,
-                        },
-                      }}
-                    />
-                  </If>
-                  <If when={!latestLiveOutcome() && agentStatus() === "running"}>
-                    <Text
-                      style={{
-                        ...TEXT_BASE,
-                        fontSize: 11.5,
-                        color: theme().textMuted,
-                      }}
-                    >
-                      等待执行完成并语音播报…
-                    </Text>
-                  </If>
-                </View>
-                <Button
-                  onPress={() => {
-                    const s = currentSession();
-                    const spoken =
-                      latestLiveOutcome() ||
-                      (s ? resolveReplaySpokenOutcome(s, s.recordedSteps.length) : "");
-                    if (spoken) {
-                      void speakTextIfReady(
-                        spoken,
-                        true,
-                        undefined,
-                        undefined,
-                        s?.prompt || s?.title || "",
-                        true,
-                      );
-                    }
-                  }}
-                  style={{
-                    paddingHorizontal: 6,
-                    paddingVertical: 5,
-                    borderRadius: THEME.radiusControl,
-                    borderCurve: "continuous",
-                    backgroundColor: "transparent",
-                    ...TRANSITION_FAST,
-                  }}
-                  hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                >
-                  <SvgIcon
-                    src={volumeIcon}
-                    size={12}
-                    color={replayStage() === "speak" ? theme().emerald : theme().textMuted}
-                  />
-                </Button>
-              </View>
-            </View>
-          </View>
+          <TrajectoryDetailView />
         </If>
       </Scroll>
 
@@ -1408,12 +845,12 @@ export function MainView(props: MainViewProps) {
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
           <Button
-            onPress={() => props.onOpenSettings("assistant")}
+            onPress={() => props.onOpenAgentSettings("model")}
             style={{
               flexDirection: "row",
               alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 7,
+              gap: 4.5,
+              paddingHorizontal: 8,
               paddingVertical: 4,
               borderRadius: THEME.radiusControl,
               borderCurve: "continuous",
@@ -1422,16 +859,15 @@ export function MainView(props: MainViewProps) {
             }}
             hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={sparkIcon} size={11} color={theme().textSecondary} />
+            <SvgIcon src={cpuIcon} size={11.5} color={theme().violet} />
             <Text
               style={{
                 ...TEXT_BASE,
-                fontSize: 11,
-                fontVariant: ["tabular-nums"],
+                fontSize: 11.5,
                 color: theme().textSecondary,
               }}
             >
-              {`助手 ${getEnabledSkills().length + getActiveMcpToolRoutes().length + memories().length}`}
+              Agent
             </Text>
           </Button>
 
@@ -1472,11 +908,11 @@ export function MainView(props: MainViewProps) {
           <VerticalDivider />
 
           <Button
-            onPress={() => props.onOpenSettings("model")}
+            onPress={() => props.onOpenAppSettings("controls")}
             style={{
               flexDirection: "row",
               alignItems: "center",
-              gap: 5,
+              gap: 4.5,
               paddingHorizontal: 8,
               paddingVertical: 4,
               borderRadius: THEME.radiusControl,
@@ -1486,8 +922,10 @@ export function MainView(props: MainViewProps) {
             }}
             hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
-            <SvgIcon src={slidersIcon} size={11.5} color={theme().textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>设置</Text>
+            <SvgIcon src={slidersIcon} size={11.5} color={theme().accent} />
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>
+              软件设置
+            </Text>
           </Button>
         </View>
       </View>

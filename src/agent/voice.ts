@@ -258,64 +258,6 @@ export async function deleteVoiceModel(model: "asr" | "tts"): Promise<void> {
   }
 }
 
-/**
- * Toggles voice recording using Qwen3-ASR 0.6B.
- * Strictly gated: never auto-downloads if Qwen3-ASR 0.6B is not yet installed.
- */
-export async function toggleVoiceInput(
-  onTranscript: (text: string) => void,
-  onNeedDownload?: () => void,
-): Promise<void> {
-  voiceNotice.set(null);
-
-  if (voiceTranscribing()) return;
-
-  if (!voiceRecording()) {
-    const st = await refreshVoiceStatus();
-    if (st.asr.status !== "ready") {
-      voiceNotice.set({
-        ok: false,
-        text: "请先在设置中下载 Qwen3-ASR 0.6B 后开启语音听写",
-      });
-      onNeedDownload?.();
-      return;
-    }
-
-    try {
-      await Native.voiceRecordStart();
-      voiceRecording.set(true);
-      playSfx("ptt_start");
-    } catch (err) {
-      voiceRecording.set(false);
-      voiceNotice.set({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return;
-  }
-
-  voiceRecording.set(false);
-  voiceTranscribing.set(true);
-  playSfx("ptt_stop");
-  try {
-    const res = await Native.voiceRecordStop();
-    const text = (res.text ?? "").trim();
-    if (text) {
-      onTranscript(text);
-    } else {
-      voiceNotice.set({ ok: false, text: "未检测到清晰语音" });
-    }
-  } catch (err) {
-    voiceNotice.set({
-      ok: false,
-      text: err instanceof Error ? err.message : String(err),
-    });
-  } finally {
-    voiceTranscribing.set(false);
-  }
-}
-
 /** Fixed vivid Chinese-English mixed mini-story used by the local TTS preview button in Settings. */
 export const TTS_PREVIEW_STORY =
   "深秋的夜里，老钟表匠在阁楼修好了一只停摆三十年的 vintage pocket watch。当指针重新发出滴答声，窗外的风忽然停了，整条街的 neon lights 一盏接一盏亮了起来，仿佛在轻声说：welcome back, old friend.";

@@ -212,6 +212,9 @@ export async function checkForHaloUpdates(opts?: { quiet?: boolean }): Promise<b
 
 export async function downloadAndPrepareUpdate(restartImmediately = false): Promise<boolean> {
   const st = updateState();
+  if (st.status === "downloading" || st.status === "installing") {
+    return false;
+  }
   const onProgress = (p: UpdateProgress) => {
     const total = p.total ?? st.totalBytes ?? 0;
     const progress = total > 0 ? Math.min(1, p.received / total) : 0;

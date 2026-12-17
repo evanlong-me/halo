@@ -1,7 +1,13 @@
 import { signal } from "nsh";
 import { connect as wsConnect, type WebSocketConnection } from "websocket";
 import { Native, type CapturedScreen, type UiTreeResult } from "../native";
-import { formatGeminiFunctionDeclarations, type ToolSpec } from "./client";
+import {
+  extractGeminiTokenUsage,
+  extractOpenAITokenUsage,
+  formatGeminiFunctionDeclarations,
+  type TokenUsage,
+  type ToolSpec,
+} from "./client";
 import type {
   ProviderCredentials,
   ProviderPreset,
@@ -9,17 +15,13 @@ import type {
 } from "./providers";
 
 /**
- * Native WebSocket Realtime Engine (OpenAI Realtime / Gemini Live / Qwen-Omni Realtime).
- * Supports TWO capabilities:
- *   1. Full-Duplex Live Voice Session (`startLiveRealtimeSession`):
- *      - Live streaming PCM16 microphone input (16kHz / 24kHz) -> WebSocket (started in parallel with WS handshake)
- *      - Unified adaptive screen perception:
- *        * Always syncs compact Accessibility UI tree on change (exact logical coordinates & active window)
- *        * Smartly pushes lightweight cursor-screen JPEG frames on connect, speech start, UI change, or visual-only apps
- *      - Live gapless PCM24 native audio playback via `halo-audio-out` with <10ms Server-VAD barge-in
- *      - Inline `[POINT:x,y:label]` visual cursor flight pointing + real-time function calling
- *   2. Single-Turn Text Realtime (`runRealtimeTurn`):
- *      - Persistent bidirectional socket for fast typed turns in realtime mode.
+ * Native WebSocket Full-Duplex Realtime Engine (OpenAI Realtime / Gemini Live / Qwen-Omni Realtime):
+ *   - Live streaming PCM16 microphone input (16kHz / 24kHz) -> WebSocket (started in parallel with WS handshake)
+ *   - Unified adaptive screen perception:
+ *     * Always syncs compact Accessibility UI tree on change (exact logical coordinates & active window)
+ *     * Smartly pushes lightweight cursor-screen JPEG frames on connect, speech start, UI change, or visual-only apps
+ *   - Live gapless PCM24 native audio playback with <10ms Server-VAD barge-in
+ *   - Inline `[POINT:x,y:label]` visual cursor flight pointing, real-time function calling, and live token usage tracking
  */
 
 export const realtimeConnected = signal(false);
@@ -28,22 +30,6 @@ export const realtimeLiveActive = signal(false);
 export const realtimeLiveStatus = signal<string>("未连接");
 export const realtimeLiveMuted = signal(false);
 export const realtimeLiveTranscript = signal<string>("");
-
-export interface RealtimeTurnCallbacks {
-  onTextDelta?: (delta: string, accumulated: string) => void;
-  onToolCall: (
-    name: string,
-    args: Record<string, unknown>,
-  ) => Promise<{ content: string; ok: boolean }>;
-  onScreenFrame?: (screen: CapturedScreen) => void;
-  onPointTag?: (point: ParsedPointTag, screen: CapturedScreen | null) => void;
-  onNativeAudioChunk?: (pcm24Base64: string) => void;
-}
-
-export interface RealtimeTurnResult {
-  text: string;
-  usedNativeAudio: boolean;
-}
 
 export interface LiveRealtimeCallbacks {
   onTurnStart?: () => void;
@@ -56,6 +42,7 @@ export interface LiveRealtimeCallbacks {
   ) => Promise<{ content: string; ok: boolean }>;
   onPointTag?: (point: ParsedPointTag, screen: CapturedScreen | null) => void;
   onSystemNote?: (title: string, detail?: string, ok?: boolean) => void;
+  onUsage?: (usage: TokenUsage) => void;
 }
 
 export interface ParsedPointTag {
@@ -110,16 +97,6 @@ export function parsePointTag(rawText: string): ParsedPointTag {
   };
 }
 
-interface ActiveSocket {
-  key: string;
-  protocol: RealtimeProtocolKind;
-  ws: WebSocketConnection;
-  lastImageItemId: string | null;
-  lastUiItemId: string | null;
-  itemSeq: number;
-}
-
-let activeSocket: ActiveSocket | null = null;
 let audioPlaySeq = 0;
 let audioPlayChain: Promise<void> = Promise.resolve();
 
@@ -136,15 +113,6 @@ function enqueueStreamAudioPcm(base64Pcm: string, sampleRate = 24000): void {
 function flushStreamAudioQueue(): void {
   audioPlaySeq += 1;
   void Native.voiceStreamStopAudio().catch(() => undefined);
-}
-
-function fingerprintText(input: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(36);
 }
 
 function formatCompactUiNodes(tree: UiTreeResult, maxItems = 75): string {
@@ -365,9 +333,6 @@ export async function startLiveRealtimeSession(params: {
     throw new Error(`请先在设置中配置 ${params.preset.shortName} 的 API Key`);
   }
 
-  if (activeSocket) {
-    await closeRealtimeSession();
-  }
   if (liveSession || realtimeLiveConnecting()) {
     await stopLiveRealtimeSession();
   }
@@ -850,6 +815,7 @@ export async function startLiveRealtimeSession(params: {
     let hasOutputTranscriptionThisTurn = false;
     let pointFiredThisTurn = false;
     let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
+    let lastGeminiUsage: TokenUsage | null = null;
 
     const maybeTriggerStreamingPoint = () => {
       if (pointFiredThisTurn) return;
@@ -883,6 +849,27 @@ export async function startLiveRealtimeSession(params: {
         }
 
         if (protocol === "gemini-live") {
+          const gemUsage = extractGeminiTokenUsage(msg);
+          if (gemUsage) {
+            if (lastGeminiUsage && gemUsage.totalTokens >= lastGeminiUsage.totalTokens) {
+              const deltaIn = Math.max(0, gemUsage.inputTokens - lastGeminiUsage.inputTokens);
+              const deltaOut = Math.max(0, gemUsage.outputTokens - lastGeminiUsage.outputTokens);
+              const deltaTot = Math.max(0, gemUsage.totalTokens - lastGeminiUsage.totalTokens);
+              const deltaCache = Math.max(0, (gemUsage.cachedTokens ?? 0) - (lastGeminiUsage.cachedTokens ?? 0));
+              if (deltaTot > 0) {
+                params.callbacks.onUsage?.({
+                  inputTokens: deltaIn,
+                  outputTokens: deltaOut,
+                  totalTokens: deltaTot,
+                  cachedTokens: deltaCache,
+                });
+              }
+            } else {
+              params.callbacks.onUsage?.(gemUsage);
+            }
+            lastGeminiUsage = gemUsage;
+          }
+
           const va = msg.voiceActivity as Record<string, unknown> | undefined;
           if (va?.voiceActivityType === "ACTIVITY_START") {
             params.callbacks.onTurnStart?.();
@@ -1056,6 +1043,13 @@ export async function startLiveRealtimeSession(params: {
             });
           } else if (kind === "response.done") {
             modelSpeaking = false;
+            const respObj = msg.response as Record<string, unknown> | undefined;
+            if (respObj && typeof respObj === "object") {
+              const rtUsage = extractOpenAITokenUsage(respObj);
+              if (rtUsage) {
+                params.callbacks.onUsage?.(rtUsage);
+              }
+            }
             if (assistantBuf.trim()) {
               const parsed = parsePointTag(assistantBuf);
               params.callbacks.onAssistantText?.(parsed.spokenText, true);
@@ -1097,7 +1091,7 @@ export async function startLiveRealtimeSession(params: {
                 if (calledCapture) {
                   await state.requestVisualFrame("tool_after");
                 } else if (touchedUi) {
-                  await new Promise((r) => setTimeout(r, 320));
+                  await new Promise((r) => setTimeout(r, 40));
                   await state.requestVisualFrame("tool_after");
                 }
                 for (const r of results) {
@@ -1140,505 +1134,3 @@ export async function startLiveRealtimeSession(params: {
   })();
 }
 
-export async function closeRealtimeSession(): Promise<void> {
-  const cur = activeSocket;
-  activeSocket = null;
-  if (!liveSession) {
-    realtimeConnected.set(false);
-  }
-  if (cur) {
-    try {
-      await cur.ws.close(1000, "session closed");
-    } catch {
-      // Ignore already-closed errors
-    }
-    try {
-      cur.ws.dispose();
-    } catch {
-      // Ignore
-    }
-  }
-}
-
-async function ensureRealtimeSocket(params: {
-  preset: ProviderPreset;
-  creds: ProviderCredentials;
-  systemPrompt: string;
-  tools: ToolSpec[];
-}): Promise<{ sock: ActiveSocket; reused: boolean }> {
-  const protocol = params.preset.realtimeProtocol;
-  if (!protocol) {
-    throw new Error(`${params.preset.shortName} 未配置 WebSocket 实时协议`);
-  }
-
-  const model = (
-    params.creds.realtimeModel ||
-    params.preset.defaultRealtimeModel ||
-    params.creds.model
-  ).trim();
-  if (!model) {
-    throw new Error("请先填写实时模型名称");
-  }
-  if (!params.creds.apiKey.trim() && params.preset.id !== "custom") {
-    throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
-  }
-
-  const key = [
-    params.preset.id,
-    protocol,
-    model,
-    params.creds.baseUrl,
-    fingerprintText(params.creds.apiKey.trim()),
-    fingerprintText(params.systemPrompt),
-  ].join("|");
-  if (activeSocket && activeSocket.key === key && activeSocket.ws.closeCode === null) {
-    return { sock: activeSocket, reused: true };
-  }
-
-  await closeRealtimeSession();
-
-  const url = resolveRealtimeUrl(params.preset, params.creds, model);
-  const headers = buildRealtimeHeaders(protocol, params.preset, params.creds);
-
-  const ws = await connectWebSocketWithTimeout(url, headers, 12000);
-
-  if (protocol === "gemini-live") {
-    const modelPath = model.startsWith("models/") ? model : `models/${model}`;
-    await ws.write(
-      JSON.stringify({
-        setup: {
-          model: modelPath,
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-          },
-          outputAudioTranscription: {},
-          systemInstruction: {
-            parts: [{ text: params.systemPrompt }],
-          },
-          tools:
-            params.tools.length > 0
-              ? [
-                  {
-                    functionDeclarations: formatGeminiFunctionDeclarations(params.tools),
-                  },
-                ]
-              : undefined,
-        },
-      }),
-    );
-
-    const setupFrame = await ws.read();
-    if (setupFrame === null) {
-      throw new Error("Gemini Live 握手被服务端关闭");
-    }
-  } else {
-    await ws.write(
-      JSON.stringify({
-        type: "session.update",
-        session: {
-          modalities: ["text"],
-          instructions: params.systemPrompt,
-          tools: params.tools.map((t) => ({
-            type: "function",
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          })),
-          tool_choice: "auto",
-        },
-      }),
-    );
-  }
-
-  activeSocket = { key, protocol, ws, lastImageItemId: null, lastUiItemId: null, itemSeq: 0 };
-  realtimeConnected.set(true);
-  return { sock: activeSocket, reused: false };
-}
-
-/**
- * Executes a single ultra-fast turn over the persistent Realtime WebSocket (for typed prompts).
- * Automatically reconnects once if a previously idle socket closed server-side before responding.
- */
-export async function runRealtimeTurn(
-  params: {
-    preset: ProviderPreset;
-    creds: ProviderCredentials;
-    systemPrompt: string;
-    userText: string;
-    tools: ToolSpec[];
-    signal?: AbortSignal;
-    callbacks: RealtimeTurnCallbacks;
-  },
-  allowReconnect = true,
-): Promise<RealtimeTurnResult> {
-  const { sock, reused } = await ensureRealtimeSocket({
-    preset: params.preset,
-    creds: params.creds,
-    systemPrompt: params.systemPrompt,
-    tools: params.tools,
-  });
-
-  const onAbort = () => {
-    void closeRealtimeSession();
-  };
-  params.signal?.addEventListener("abort", onAbort, { once: true });
-
-  let fullText = "";
-  let hasTurnOutputTranscription = false;
-  let usedNativeAudio = false;
-  let pointFiredThisTurn = false;
-  let lastTurnScreen: CapturedScreen | null = null;
-  let toolRounds = 0;
-  const MAX_REALTIME_TOOL_ROUNDS = 40;
-
-  const pushTurnScreenContext = async (opts?: { videoOnly?: boolean }): Promise<string> => {
-    const [tree, cap] = await Promise.all([
-      Native.getUiTree(100).catch(() => null),
-      Native.captureScreen(1440, true, { cursorOnly: true, quality: 0.82 }).catch(() => null),
-    ]);
-
-    if (cap) {
-      const frameScreen: CapturedScreen = cap.screens[0] ?? {
-        screenIndex: 1,
-        label: `screen 1 (${cap.imageWidth}x${cap.imageHeight})`,
-        isCursorScreen: true,
-        base64: cap.base64,
-        mimeType: cap.mimeType,
-        imageWidth: cap.imageWidth,
-        imageHeight: cap.imageHeight,
-        logicalOriginX: cap.logicalOriginX,
-        logicalOriginY: cap.logicalOriginY,
-        logicalWidth: cap.logicalWidth,
-        logicalHeight: cap.logicalHeight,
-      };
-      lastTurnScreen = frameScreen;
-      params.callbacks.onScreenFrame?.(frameScreen);
-
-      if (sock.protocol === "gemini-live") {
-        await sock.ws
-          .write(
-            JSON.stringify({
-              realtimeInput: {
-                video: { mimeType: "image/jpeg", data: cap.base64 },
-              },
-            }),
-          )
-          .catch(() => undefined);
-      } else if (sock.protocol === "qwen-realtime") {
-        await sock.ws
-          .write(
-            JSON.stringify({
-              type: "input_image_buffer.append",
-              image: cap.base64,
-            }),
-          )
-          .catch(() => undefined);
-      } else {
-        if (sock.lastImageItemId && sock.protocol === "openai-realtime") {
-          await sock.ws
-            .write(JSON.stringify({ type: "conversation.item.delete", item_id: sock.lastImageItemId }))
-            .catch(() => undefined);
-        }
-        const nextImgId = `halo_turn_img_${++sock.itemSeq}`;
-        sock.lastImageItemId = nextImgId;
-        await sock.ws
-          .write(
-            JSON.stringify({
-              type: "conversation.item.create",
-              item: {
-                ...(sock.protocol === "openai-realtime" ? { id: nextImgId } : {}),
-                type: "message",
-                role: "user",
-                content: [
-                  {
-                    type: "input_image",
-                    image_url: `data:image/jpeg;base64,${cap.base64}`,
-                  },
-                ],
-              },
-            }),
-          )
-          .catch(() => undefined);
-      }
-    }
-
-    let uiContextText = "";
-    if (tree) {
-      const compactNodes = formatCompactUiNodes(tree, 75);
-      uiContextText = buildCompactUiContextText(tree, compactNodes);
-      if (!opts?.videoOnly) {
-        if (sock.protocol === "gemini-live") {
-          await sock.ws
-            .write(
-              JSON.stringify({
-                clientContent: {
-                  turns: [{ role: "user", parts: [{ text: uiContextText }] }],
-                  turnComplete: false,
-                },
-              }),
-            )
-            .catch(() => undefined);
-        } else {
-          if (sock.lastUiItemId && sock.protocol === "openai-realtime") {
-            await sock.ws
-              .write(JSON.stringify({ type: "conversation.item.delete", item_id: sock.lastUiItemId }))
-              .catch(() => undefined);
-          }
-          const nextUiId = `halo_turn_ui_${++sock.itemSeq}`;
-          sock.lastUiItemId = nextUiId;
-          await sock.ws
-            .write(
-              JSON.stringify({
-                type: "conversation.item.create",
-                item: {
-                  ...(sock.protocol === "openai-realtime" ? { id: nextUiId } : {}),
-                  type: "message",
-                  role: "user",
-                  content: [{ type: "input_text", text: uiContextText }],
-                },
-              }),
-            )
-            .catch(() => undefined);
-        }
-      }
-    }
-    return uiContextText;
-  };
-
-  const maybeTriggerTurnPoint = () => {
-    if (pointFiredThisTurn) return;
-    const parsed = parsePointTag(fullText);
-    if (parsed.x !== null && parsed.y !== null) {
-      pointFiredThisTurn = true;
-      params.callbacks.onPointTag?.(parsed, lastTurnScreen);
-    }
-  };
-
-  try {
-    // Push crisp live screen frame + UI tree BEFORE userPrompt so single-turn realtime & replay can see!
-    await pushTurnScreenContext();
-
-    if (sock.protocol === "gemini-live") {
-      await sock.ws.write(
-        JSON.stringify({
-          clientContent: {
-            turns: [{ role: "user", parts: [{ text: params.userText }] }],
-            turnComplete: true,
-          },
-        }),
-      );
-
-      while (true) {
-        if (params.signal?.aborted) break;
-        const raw = await sock.ws.read();
-        if (raw === null) {
-          realtimeConnected.set(false);
-          activeSocket = null;
-          if (!params.signal?.aborted && !fullText.trim() && !usedNativeAudio && toolRounds === 0) {
-            if (reused && allowReconnect) {
-              params.signal?.removeEventListener("abort", onAbort);
-              return await runRealtimeTurn(params, false);
-            }
-            throw new Error("实时连接在回复前被服务端断开");
-          }
-          break;
-        }
-        const textFrame =
-          typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(textFrame) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-
-        const serverContent = msg.serverContent as Record<string, unknown> | undefined;
-        if (serverContent) {
-          const outTrans = serverContent.outputTranscription as Record<string, unknown> | undefined;
-          if (typeof outTrans?.text === "string" && outTrans.text) {
-            hasTurnOutputTranscription = true;
-            fullText += outTrans.text;
-            maybeTriggerTurnPoint();
-            params.callbacks.onTextDelta?.(outTrans.text, parsePointTag(fullText).spokenText);
-          }
-          const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
-          const parts = (modelTurn?.parts as Array<Record<string, unknown>> | undefined) ?? [];
-          for (const part of parts) {
-            if (typeof part.text === "string" && part.text && !hasTurnOutputTranscription) {
-              fullText += part.text;
-              maybeTriggerTurnPoint();
-              params.callbacks.onTextDelta?.(part.text, parsePointTag(fullText).spokenText);
-            }
-            const inline = part.inlineData as Record<string, unknown> | undefined;
-            if (inline && typeof inline.data === "string" && inline.data) {
-              usedNativeAudio = true;
-              params.callbacks.onNativeAudioChunk?.(inline.data);
-            }
-          }
-          if (serverContent.turnComplete === true) {
-            break;
-          }
-        }
-
-        const toolCall = msg.toolCall as Record<string, unknown> | undefined;
-        if (toolCall && Array.isArray(toolCall.functionCalls)) {
-          toolRounds += 1;
-          if (toolRounds > MAX_REALTIME_TOOL_ROUNDS) {
-            break;
-          }
-          const calls = toolCall.functionCalls as Array<Record<string, unknown>>;
-          const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
-          for (const fc of calls) {
-            if (params.signal?.aborted) break;
-            const name = String(fc.name ?? "");
-            const id = String(fc.id ?? `gem_${Date.now()}`);
-            const args = parseArgsSafe(fc.args);
-            const res = await params.callbacks.onToolCall(name, args);
-            responses.push({
-              id,
-              name,
-              response: { result: res.content },
-            });
-          }
-          const needsFreshScreen = calls.some((fc) => {
-            const n = String(fc.name ?? "");
-            return (
-              n === "capture_screen" ||
-              n === "open_app" ||
-              n === "open_url" ||
-              n === "mouse_click" ||
-              n === "mouse_drag" ||
-              n === "mouse_scroll" ||
-              n === "keyboard_type" ||
-              n === "keyboard_hotkey"
-            );
-          });
-          if (needsFreshScreen && !params.signal?.aborted) {
-            // In Gemini Live, NEVER inject `clientContent` before `toolResponse` (breaks turn state!).
-            // Send only the video frame via `realtimeInput.video` and embed fresh UI context inside `toolResponse`.
-            const freshUiCtx = await pushTurnScreenContext({ videoOnly: true });
-            if (freshUiCtx && responses.length > 0) {
-              const last = responses[responses.length - 1];
-              last.response = {
-                result: last.response.result,
-                updatedScreenContext: freshUiCtx,
-              } as { result: string };
-            }
-          }
-          if (params.signal?.aborted) break;
-          await sock.ws.write(
-            JSON.stringify({
-              toolResponse: { functionResponses: responses },
-            }),
-          );
-        }
-      }
-    } else {
-      await sock.ws.write(
-        JSON.stringify({
-          type: "conversation.item.create",
-          item: {
-            type: "message",
-            role: "user",
-            content: [{ type: "input_text", text: params.userText }],
-          },
-        }),
-      );
-      await sock.ws.write(JSON.stringify({ type: "response.create" }));
-
-      let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
-
-      while (true) {
-        if (params.signal?.aborted) break;
-        const raw = await sock.ws.read();
-        if (raw === null) {
-          realtimeConnected.set(false);
-          activeSocket = null;
-          if (!params.signal?.aborted && !fullText.trim() && !usedNativeAudio && toolRounds === 0) {
-            if (reused && allowReconnect) {
-              params.signal?.removeEventListener("abort", onAbort);
-              return await runRealtimeTurn(params, false);
-            }
-            throw new Error("实时连接在回复前被服务端断开");
-          }
-          break;
-        }
-        const textFrame =
-          typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-        let ev: Record<string, unknown>;
-        try {
-          ev = JSON.parse(textFrame) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-
-        const kind = String(ev.type ?? "");
-        if (kind === "error") {
-          const errObj = ev.error as Record<string, unknown> | undefined;
-          throw new Error(String(errObj?.message || "实时模型返回错误"));
-        }
-
-        if (kind === "response.text.delta" || kind === "response.audio_transcript.delta") {
-          const delta = typeof ev.delta === "string" ? ev.delta : "";
-          if (delta) {
-            fullText += delta;
-            maybeTriggerTurnPoint();
-            params.callbacks.onTextDelta?.(delta, parsePointTag(fullText).spokenText);
-          }
-        } else if (kind === "response.audio.delta" || kind === "response.output_audio.delta") {
-          const d = typeof ev.delta === "string" ? ev.delta : typeof ev.data === "string" ? ev.data : "";
-          if (d) {
-            usedNativeAudio = true;
-            params.callbacks.onNativeAudioChunk?.(d);
-          }
-        } else if (kind === "response.function_call_arguments.done") {
-          pendingTools.push({
-            callId: String(ev.call_id ?? `rt_${Date.now()}`),
-            name: String(ev.name ?? ""),
-            args: parseArgsSafe(ev.arguments),
-          });
-        } else if (kind === "response.done") {
-          if (pendingTools.length > 0) {
-            toolRounds += 1;
-            if (toolRounds > MAX_REALTIME_TOOL_ROUNDS) {
-              break;
-            }
-            const batch = pendingTools;
-            pendingTools = [];
-            const results: Array<{ callId: string; content: string }> = [];
-            for (const tc of batch) {
-              if (params.signal?.aborted) break;
-              const res = await params.callbacks.onToolCall(tc.name, tc.args);
-              results.push({ callId: tc.callId, content: res.content });
-            }
-            for (const r of results) {
-              await sock.ws.write(
-                JSON.stringify({
-                  type: "conversation.item.create",
-                  item: {
-                    type: "function_call_output",
-                    call_id: r.callId,
-                    output: r.content,
-                  },
-                }),
-              );
-            }
-            if (!params.signal?.aborted) {
-              await pushTurnScreenContext();
-            }
-            await sock.ws.write(JSON.stringify({ type: "response.create" }));
-            continue;
-          }
-          break;
-        }
-      }
-    }
-
-    return { text: fullText.trim(), usedNativeAudio };
-  } catch (err) {
-    await closeRealtimeSession();
-    throw err;
-  } finally {
-    params.signal?.removeEventListener("abort", onAbort);
-  }
-}

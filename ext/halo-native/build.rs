@@ -4,6 +4,7 @@ fn main() {
         // Pure-Rust in-process macOS frameworks (CoreGraphics, CoreAudio, AudioToolbox, etc.)
         for fw in [
             "AppKit",
+            "Carbon",
             "CoreGraphics",
             "CoreFoundation",
             "ApplicationServices",

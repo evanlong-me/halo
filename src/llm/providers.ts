@@ -7,6 +7,7 @@ export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
 export type CompanionStyle = "warm" | "balanced" | "concise";
+export type MouseSpeed = "fast" | "balanced" | "cinematic";
 
 // CGEventFlags constants for preset combos
 const CG_FLAG_SHIFT = 0x0002_0000;
@@ -236,6 +237,8 @@ export interface HaloSettings {
   liveToggleEnabled: boolean;
   liveToggleHotkey: PttHotkeyConfig;
   maxSteps: number;
+  mouseSpeed: MouseSpeed;
+  keyboardUseActiveIme: boolean;
   mouseTakeoverGuard: boolean;
   mouseTakeoverOptInMigrated?: boolean;
   hybridRealtimeControl: boolean;
@@ -293,6 +296,8 @@ function buildDefaultSettings(): HaloSettings {
     liveToggleEnabled: true,
     liveToggleHotkey: { ...DEFAULT_LIVE_TOGGLE_HOTKEY },
     maxSteps: 20,
+    mouseSpeed: "fast",
+    keyboardUseActiveIme: true,
     mouseTakeoverGuard: false,
     mouseTakeoverOptInMigrated: true,
     hybridRealtimeControl: true,
@@ -397,6 +402,14 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
             ? parsed.maxSteps
             : defaults.maxSteps,
+        mouseSpeed:
+          parsed.mouseSpeed === "balanced" || parsed.mouseSpeed === "cinematic"
+            ? parsed.mouseSpeed
+            : "fast",
+        keyboardUseActiveIme:
+          typeof parsed.keyboardUseActiveIme === "boolean"
+            ? parsed.keyboardUseActiveIme
+            : defaults.keyboardUseActiveIme,
         mouseTakeoverGuard:
           parsed.mouseTakeoverOptInMigrated === true && typeof parsed.mouseTakeoverGuard === "boolean"
             ? parsed.mouseTakeoverGuard
@@ -480,13 +493,19 @@ export async function loadSettings(): Promise<void> {
   }
 }
 
-export async function saveSettings(next: HaloSettings): Promise<void> {
+let settingsPersistChain: Promise<void> = Promise.resolve();
+
+export function saveSettings(next: HaloSettings): Promise<void> {
   settings.set(next);
-  try {
-    await Storage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch (err) {
-    console.warn("Failed to save settings:", err);
-  }
+  const serialized = JSON.stringify(next);
+  settingsPersistChain = settingsPersistChain
+    .then(async () => {
+      await Storage.setItem(STORAGE_KEY, serialized);
+    })
+    .catch((err) => {
+      console.warn("Failed to save settings:", err);
+    });
+  return settingsPersistChain;
 }
 
 export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
@@ -521,9 +540,14 @@ export function setActiveProviderId(id: string): void {
   void saveSettings({ ...s, activeProviderId: id });
 }
 
-export function setAgentMode(mode: AgentMode): void {
+export function setMouseSpeed(mouseSpeed: MouseSpeed): void {
   const s = settings();
-  void saveSettings({ ...s, mode });
+  void saveSettings({ ...s, mouseSpeed });
+}
+
+export function setKeyboardUseActiveIme(keyboardUseActiveIme: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, keyboardUseActiveIme });
 }
 
 export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {

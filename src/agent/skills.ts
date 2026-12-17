@@ -75,27 +75,6 @@ export function setSkillsMasterEnabled(enabled: boolean): void {
   void saveSettings({ ...s, skillsEnabled: enabled });
 }
 
-export async function addExtraSkillDir(dir: string): Promise<void> {
-  const clean = dir.trim();
-  if (!clean) return;
-  const s = settings();
-  if (s.extraSkillDirs.includes(clean)) return;
-  await saveSettings({
-    ...s,
-    extraSkillDirs: [...s.extraSkillDirs, clean],
-  });
-  await refreshSkills();
-}
-
-export async function removeExtraSkillDir(dir: string): Promise<void> {
-  const s = settings();
-  await saveSettings({
-    ...s,
-    extraSkillDirs: s.extraSkillDirs.filter((d) => d !== dir),
-  });
-  await refreshSkills();
-}
-
 export async function openHaloSkillsFolder(): Promise<void> {
   try {
     const { haloDir } = await Native.fsHomeDir();

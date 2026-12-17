@@ -17,19 +17,20 @@
 #import <math.h>
 #import <stdio.h>
 
-static const CGFloat kWindowWidth = 440.0;
+static const int64_t kHaloSyntheticEventTag = 0x48414C4F53594E54LL;
+static const CGFloat kWindowWidth = 480.0;
 static const CGFloat kWindowHeight = 112.0;
 static const CGFloat kHotspotX = 44.0;
 static const CGFloat kHotspotY = 48.0;
 
 #define MAX_RIPPLES 6
 #define MAX_TRAIL_POINTS 48
-static const NSTimeInterval kRippleDuration = 0.52;
-static const NSTimeInterval kClickPressDuration = 0.24;
-static const NSTimeInterval kTrailLifetime = 0.28;
-static const NSTimeInterval kScrollEffectDuration = 0.56;
-static const NSTimeInterval kHotkeyBadgeDuration = 0.72;
-static const NSTimeInterval kDragTrailFadeDuration = 0.48;
+static const NSTimeInterval kRippleDuration = 0.34;
+static const NSTimeInterval kClickPressDuration = 0.15;
+static const NSTimeInterval kTrailLifetime = 0.19;
+static const NSTimeInterval kScrollEffectDuration = 0.34;
+static const NSTimeInterval kHotkeyBadgeDuration = 0.56;
+static const NSTimeInterval kDragTrailFadeDuration = 0.28;
 
 typedef NS_ENUM(NSInteger, HaloVisualMode) {
     HaloVisualModePointer = 0,
@@ -407,9 +408,11 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGFloat scrollDx;
 @property(nonatomic, assign) CGFloat scrollDy;
 
-// Live typing caret & micro-pulse
+// Live typing caret, active IME tag & micro-pulse
 @property(nonatomic, assign) BOOL typingActive;
 @property(nonatomic, assign) NSTimeInterval typingPulseTime;
+@property(nonatomic, copy) NSString *imeName;
+@property(nonatomic, copy) NSString *cursorShape; // "arrow" | "ibeam" | "hand" | "grab"
 
 // Crisp hotkey keycap badge
 @property(nonatomic, assign) NSTimeInterval hotkeyBadgeStart;
@@ -450,6 +453,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _scrollDy = 0.0;
         _typingActive = NO;
         _typingPulseTime = 0.0;
+        _imeName = @"";
+        _cursorShape = @"arrow";
         _hotkeyBadgeStart = 0.0;
         _hotkeyBadgeUntil = 0.0;
     }
@@ -715,31 +720,72 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGContextRestoreGState(ctx);
         }
 
-        // Autonomous simulated clone cursor
-        CGFloat s = 11.5 * combinedScale;
-        CGFloat pointerDeg = self.useAbsoluteAngle ? self.tiltAngleDeg : (-42.0 + self.tiltAngleDeg);
-        CGPathRef ptrPath = [self createPointerPathWithOrigin:hotspot scale:s angleDeg:pointerDeg];
-
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, ptrPath);
-        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
-        CGContextFillPath(ctx);
-        CGContextRestoreGState(ctx);
-
-        CGFloat borderAlpha = lerpF(0.92, 0.28, dm);
-        if (borderAlpha > 0.01) {
+        // Autonomous simulated clone cursor (morphs to crisp I-beam when editing text)
+        BOOL isIBeam = self.typingActive || [self.cursorShape isEqualToString:@"ibeam"];
+        BOOL isHand = !isIBeam && [self.cursorShape isEqualToString:@"hand"];
+        if (isIBeam) {
+            CGFloat halfH = 8.5 * combinedScale;
+            CGFloat serifW = 4.2 * combinedScale;
+            CGFloat barW = 1.9;
+            // Subtle warm halo & dark rim for instant readability over both light/dark editors
             CGContextSaveGState(ctx);
-            CGContextAddPath(ctx, ptrPath);
-            CGFloat br = lerpF(0.07, 0.0, dm);
-            CGFloat bg = lerpF(0.07, 0.0, dm);
-            CGFloat bb = lerpF(0.09, 0.0, dm);
-            CGContextSetRGBStrokeColor(ctx, br, bg, bb, borderAlpha);
-            CGContextSetLineWidth(ctx, 1.35);
-            CGContextSetLineJoin(ctx, kCGLineJoinRound);
+            CGContextSetLineCap(ctx, kCGLineCapRound);
+            CGContextSetLineWidth(ctx, barW + 2.4);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, lerpF(0.95, 0.28, dm));
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y - halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y + halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y + halfH);
+            CGContextStrokePath(ctx);
+
+            CGContextSetLineWidth(ctx, barW);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.98);
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y - halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y + halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y + halfH);
             CGContextStrokePath(ctx);
             CGContextRestoreGState(ctx);
+        } else {
+            CGFloat s = 11.5 * combinedScale;
+            CGFloat pointerDeg = self.useAbsoluteAngle ? self.tiltAngleDeg : (-42.0 + self.tiltAngleDeg);
+            CGPathRef ptrPath = [self createPointerPathWithOrigin:hotspot scale:s angleDeg:pointerDeg];
+
+            CGContextSaveGState(ctx);
+            CGContextAddPath(ctx, ptrPath);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+            CGContextFillPath(ctx);
+            CGContextRestoreGState(ctx);
+
+            CGFloat borderAlpha = lerpF(0.92, 0.28, dm);
+            if (isHand) {
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, ptrPath);
+                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.90);
+                CGContextSetLineWidth(ctx, 1.45);
+                CGContextSetLineJoin(ctx, kCGLineJoinRound);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+            } else if (borderAlpha > 0.01) {
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, ptrPath);
+                CGFloat br = lerpF(0.07, 0.0, dm);
+                CGFloat bg = lerpF(0.07, 0.0, dm);
+                CGFloat bb = lerpF(0.09, 0.0, dm);
+                CGContextSetRGBStrokeColor(ctx, br, bg, bb, borderAlpha);
+                CGContextSetLineWidth(ctx, 1.35);
+                CGContextSetLineJoin(ctx, kCGLineJoinRound);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+            }
+            CGPathRelease(ptrPath);
         }
-        CGPathRelease(ptrPath);
     }
 
     // 3. Status label / live typing caret / hotkey keycap badge
@@ -826,22 +872,50 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             NSRect drawRect = NSMakeRect(textX - 4.0 + padX, textY, bw + 2.0, sz.height + 2.0);
             [baseText drawInRect:drawRect withAttributes:attrs];
         } else {
+            CGFloat drawTextX = textX;
+            if (self.typingActive && self.imeName.length > 0) {
+                NSFont *imeFont = [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold];
+                NSDictionary *imeAttrs = @{
+                    NSFontAttributeName: imeFont,
+                    NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:0.42 blue:0.24 alpha:0.98 * la],
+                };
+                NSSize imeSz = [self.imeName sizeWithAttributes:imeAttrs];
+                CGFloat imePadX = 5.5;
+                CGFloat imeW = fmin(imeSz.width, 72.0) + imePadX * 2.0;
+                CGFloat imeH = 17.0;
+                CGRect imeRect = CGRectMake(drawTextX, anchorY - imeH * 0.5, imeW, imeH);
+                CGPathRef imePath = CGPathCreateWithRoundedRect(imeRect, 4.5, 4.5, NULL);
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, imePath);
+                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, lerpF(0.13, 0.18, dm) * la);
+                CGContextFillPath(ctx);
+                CGContextAddPath(ctx, imePath);
+                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.36 * la);
+                CGContextSetLineWidth(ctx, 0.8);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+                CGPathRelease(imePath);
+                [self.imeName drawInRect:NSMakeRect(drawTextX + imePadX, anchorY - imeSz.height * 0.5, imeW - imePadX * 2.0, imeSz.height + 1.0)
+                          withAttributes:imeAttrs];
+                drawTextX += imeW + 6.0;
+            }
+
             NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
             NSDictionary *attrs = @{
                 NSFontAttributeName: font,
                 NSForegroundColorAttributeName: inkColor,
             };
             NSSize baseSz = [baseText sizeWithAttributes:attrs];
-            CGFloat maxTextW = kWindowWidth - kHotspotX - textOffsetX - 28.0;
+            CGFloat maxTextW = fmax(40.0, kWindowWidth - drawTextX - 28.0);
             CGFloat clampedW = fmin(baseSz.width, maxTextW);
             CGFloat textY = anchorY - baseSz.height * 0.5;
-            NSRect textRect = NSMakeRect(textX, textY, maxTextW, baseSz.height + 4.0);
+            NSRect textRect = NSMakeRect(drawTextX, textY, maxTextW, baseSz.height + 4.0);
             [baseText drawInRect:textRect withAttributes:attrs];
 
             if (self.typingActive) {
                 // Smooth pulsing hairline typing caret right at the end of live typed preview
                 CGFloat caretBlink = 0.28 + 0.72 * (0.5 + 0.5 * sin(now * 9.0));
-                CGFloat caretX = textX + clampedW + 3.0;
+                CGFloat caretX = drawTextX + clampedW + 3.0;
                 CGFloat caretH = fmax(12.0, baseSz.height - 1.0);
                 CGRect caretRect = CGRectMake(caretX, anchorY - caretH * 0.5, 1.7, caretH);
                 CGContextSaveGState(ctx);
@@ -849,7 +923,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                 CGContextFillRect(ctx, caretRect);
                 CGContextRestoreGState(ctx);
             } else if (hasEllipsis) {
-                CGFloat dotStartX = textX + clampedW + 2.0;
+                CGFloat dotStartX = drawTextX + clampedW + 2.0;
                 CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
                 for (int d = 0; d < 3; d++) {
                     CGFloat dist = cycle - (CGFloat)d * 0.48;
@@ -969,6 +1043,9 @@ static CGEventRef haloCursorMouseTapCallback(
         }
         return event;
     }
+    if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == kHaloSyntheticEventTag) {
+        return event;
+    }
     CGPoint pt = CGEventGetLocation(event);
     [controller snapFollowToCGPoint:pt];
     return event;
@@ -1067,12 +1144,8 @@ static CGEventRef haloCursorMouseTapCallback(
         _lastWinY = -1e9;
         _lastIdleRedrawTime = 0.0;
 
-        _animTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 120.0)
-                                                      target:self
-                                                    selector:@selector(tick:)
-                                                    userInfo:nil
-                                                     repeats:YES];
-        [[NSRunLoop mainRunLoop] addTimer:_animTimer forMode:NSRunLoopCommonModes];
+        // Timer starts lazily on demand and pauses whenever completely idle & hidden (0% idle CPU).
+        _animTimer = nil;
 
         // 0-lag HID-level CGEventTap on main CFRunLoop
         CGEventMask cgMask =
@@ -1111,7 +1184,27 @@ static CGEventRef haloCursorMouseTapCallback(
     return self;
 }
 
+- (void)ensureAnimTimerRunning {
+    if (!self.animTimer) {
+        self.lastTickTime = [NSDate timeIntervalSinceReferenceDate];
+        self.animTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 120.0)
+                                                          target:self
+                                                        selector:@selector(tick:)
+                                                        userInfo:nil
+                                                         repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:self.animTimer forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)pauseAnimTimer {
+    if (self.animTimer) {
+        [self.animTimer invalidate];
+        self.animTimer = nil;
+    }
+}
+
 - (void)dealloc {
+    [self pauseAnimTimer];
     [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
     if (_mouseEventTapSource) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), _mouseEventTapSource, kCFRunLoopCommonModes);
@@ -1189,8 +1282,8 @@ static CGEventRef haloCursorMouseTapCallback(
     if (!NSEqualRects(self.circleWindow.frame, f)) {
         [self.circleWindow setFrame:f display:NO];
         self.circleView.frame = NSMakeRect(0, 0, f.size.width, f.size.height);
-        self.circleView.screenOriginCG = CGPointMake(f.origin.x, primaryH - (f.origin.y + f.size.height));
     }
+    self.circleView.screenOriginCG = CGPointMake(f.origin.x, primaryH - (f.origin.y + f.size.height));
 }
 
 - (void)ensureOverlayVisibleAtCGPoint:(CGPoint)ptCG {
@@ -1242,6 +1335,8 @@ static CGEventRef haloCursorMouseTapCallback(
     self.cursorView.pillLabelStyle = NO;
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
+    self.cursorView.imeName = @"";
+    self.cursorView.cursorShape = @"arrow";
     self.cursorView.clickScale = 1.0;
     self.cursorView.flightScale = 1.0;
     self.cursorView.tiltAngleDeg = 0.0;
@@ -1325,6 +1420,7 @@ static CGEventRef haloCursorMouseTapCallback(
         if (self.circleWindow.isVisible) {
             [self.circleWindow orderOut:nil];
         }
+        [self pauseAnimTimer];
         return;
     }
 
@@ -1381,7 +1477,7 @@ static CGEventRef haloCursorMouseTapCallback(
     // 1A. Hand-Drawn Circle & Slow-Fade Prompt State Machine
     if (self.circlePhase == HaloCirclePhaseDraw) {
         NSTimeInterval elapsed = now - self.circlePhaseStart;
-        CGFloat drawDur = 0.56;
+        CGFloat drawDur = 0.32;
         CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / drawDur));
         CGFloat eased = lin < 0.5
             ? 2.0 * lin * lin
@@ -1497,7 +1593,7 @@ static CGEventRef haloCursorMouseTapCallback(
         // Pointer tip is locked to the active circle stroke above
     } else if (self.bezierActive) {
         NSTimeInterval elapsed = now - self.bezierStartTime;
-        CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / fmax(0.08, self.bezierDuration)));
+        CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / fmax(0.05, self.bezierDuration)));
         CGFloat t = easeInOutCubic(lin);
         CGFloat omt = 1.0 - t;
 
@@ -1552,7 +1648,7 @@ static CGEventRef haloCursorMouseTapCallback(
         CGFloat dx = self.targetX - self.curX;
         CGFloat dy = self.targetY - self.curY;
         if (fabs(dx) > 0.12 || fabs(dy) > 0.12 || fabs(self.velX) > 1.0 || fabs(self.velY) > 1.0) {
-            CGFloat omega = self.isDragging ? 34.0 : 20.0;
+            CGFloat omega = self.isDragging ? 90.0 : 28.0;
             CGFloat ax = omega * omega * dx - 2.0 * omega * self.velX;
             CGFloat ay = omega * omega * dy - 2.0 * omega * self.velY;
             self.velX += ax * dt;
@@ -1740,8 +1836,8 @@ static CGEventRef haloCursorMouseTapCallback(
         self.bezierEnd = endPt;
         self.bezierStartTime = now;
         self.bezierDuration = dur > 0.0
-            ? fmin(fmax(dur, 0.10), 1.20)
-            : fmin(fmax(dist / 1250.0, 0.24), 0.52);
+            ? fmin(fmax(dur, 0.05), 0.90)
+            : fmin(fmax(dist / 4200.0, 0.085), 0.19);
         self.bezierRocketMode = NO;
         self.bezierActive = YES;
         [self ensureOverlayVisibleAtCGPoint:endPt];
@@ -1769,6 +1865,8 @@ static CGEventRef haloCursorMouseTapCallback(
     NSNumber *forceFollowNum = [dict[@"forceFollow"] isKindOfClass:[NSNumber class]] ? dict[@"forceFollow"] : nil;
     NSNumber *resumeLastNum = [dict[@"resumeFromLast"] isKindOfClass:[NSNumber class]] ? dict[@"resumeFromLast"] : nil;
     NSNumber *holdNum = [dict[@"holdSeconds"] isKindOfClass:[NSNumber class]] ? dict[@"holdSeconds"] : nil;
+    NSString *shapeStr = [dict[@"shape"] isKindOfClass:[NSString class]] ? dict[@"shape"] : nil;
+    NSString *imeStr = [dict[@"ime"] isKindOfClass:[NSString class]] ? dict[@"ime"] : nil;
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
@@ -1780,6 +1878,9 @@ static CGEventRef haloCursorMouseTapCallback(
     if ([cmd isEqualToString:@"clear_all"]) {
         [self clearCircleOverlay];
         [self startDissolveHideAt:now saveResume:NO];
+        if (self.window.isVisible) {
+            [self ensureAnimTimerRunning];
+        }
         return;
     }
 
@@ -1788,6 +1889,9 @@ static CGEventRef haloCursorMouseTapCallback(
         // let any active hand-drawn circle + hint finish its slow fade!
         if (self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
             [self startDissolveHideAt:now saveResume:YES];
+            if (self.window.isVisible) {
+                [self ensureAnimTimerRunning];
+            }
         }
         return;
     }
@@ -1853,6 +1957,16 @@ static CGEventRef haloCursorMouseTapCallback(
     if (![cmd isEqualToString:@"typing"]) {
         self.cursorView.typingActive = NO;
         self.typingActiveUntil = 0.0;
+        if (![cmd isEqualToString:@"status"] && ![cmd isEqualToString:@"mode"]) {
+            self.cursorView.imeName = @"";
+        }
+    }
+    if (shapeStr != nil && shapeStr.length > 0) {
+        self.cursorView.cursorShape = shapeStr;
+    } else if ([cmd isEqualToString:@"typing"]) {
+        self.cursorView.cursorShape = @"ibeam";
+    } else if ([cmd isEqualToString:@"circle"] || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"drag_end"]) {
+        self.cursorView.cursorShape = @"arrow";
     }
     if (![cmd isEqualToString:@"hotkey"]) {
         self.cursorView.hotkeyBadgeUntil = 0.0;
@@ -1936,7 +2050,7 @@ static CGEventRef haloCursorMouseTapCallback(
 
         CGPoint penStart = haloHandDrawnPoint(center, rx, ry, 0.0);
         CGFloat dist = hypot(penStart.x - self.curX, penStart.y - self.curY);
-        NSTimeInterval dur = fmin(fmax(dist / 1200.0, 0.28), 0.62);
+        NSTimeInterval dur = fmin(fmax(dist / 4200.0, 0.14), 0.30);
         [self launchBezierToPoint:penStart duration:dur atTime:now];
         self.followMouse = NO;
         self.cursorView.followingRealCursor = NO;
@@ -1979,10 +2093,20 @@ static CGEventRef haloCursorMouseTapCallback(
             }
 
             if ([cmd isEqualToString:@"drag_move"]) {
-                // Smooth lockstep tracking during active drag (`tick:` updates `dragEndCG` at 120Hz with zero jitter)
+                // Direct 1:1 lockstep tracking during fast active drags so cursor never lags behind dragged item
                 self.bezierActive = NO;
+                CGFloat vx = (x - self.curX) * 60.0;
+                self.curX = x;
+                self.curY = y;
                 self.targetX = x;
                 self.targetY = y;
+                self.velX = vx;
+                self.velY = 0.0;
+                [self updateWindowFrame];
+                if (self.isDragging) {
+                    self.circleView.dragEndCG = CGPointMake(x, y);
+                    [self.circleView setNeedsDisplay:YES];
+                }
             } else if ([cmd isEqualToString:@"move"]) {
                 // Smooth curved Bezier glide on EVERY move (synchronized with mac_tools.rs!)
                 NSTimeInterval reqDur = durNum ? durNum.doubleValue : 0.0;
@@ -2067,7 +2191,10 @@ static CGEventRef haloCursorMouseTapCallback(
     } else if ([cmd isEqualToString:@"typing"]) {
         self.cursorView.typingActive = YES;
         self.cursorView.typingPulseTime = now;
-        self.typingActiveUntil = now + 1.5;
+        self.typingActiveUntil = now + 1.1;
+        if (imeStr != nil) {
+            self.cursorView.imeName = imeStr;
+        }
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"hotkey"]) {
         self.cursorView.hotkeyBadgeStart = now;
@@ -2077,6 +2204,7 @@ static CGEventRef haloCursorMouseTapCallback(
     }
 
     self.desiredVisible = YES;
+    [self ensureAnimTimerRunning];
     if (!self.window.isVisible) {
         [self.window orderFrontRegardless];
     }

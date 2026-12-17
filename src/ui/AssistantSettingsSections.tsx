@@ -62,98 +62,16 @@ import {
   type CompanionStyle,
   type WebSearchPresetId,
 } from "../llm/providers";
-import { HairlineProgress, StatusDot, SvgIcon } from "./primitives";
+import {
+  HairlineProgress,
+  inputBoxStyle,
+  PillToggle,
+  settingsCardStyle as cardStyle,
+  SettingsGroupHeader as SectionHeader,
+  StatusDot,
+  SvgIcon,
+} from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
-
-const cardStyle = () => ({
-  borderRadius: THEME.radiusRow + 3,
-  borderCurve: "continuous" as const,
-  backgroundColor: theme().bgSubtleSurface,
-  borderWidth: 0.5,
-  borderColor: theme().divider,
-  overflow: "hidden" as const,
-});
-
-const inputBoxStyle = () => ({
-  ...TEXT_BASE,
-  fontSize: 11.5,
-  color: theme().textPrimary,
-  backgroundColor: theme().bgPillSubtle,
-  borderRadius: THEME.radiusControl,
-  paddingHorizontal: 9,
-  paddingVertical: 6,
-});
-
-function SectionHeader(props: { title: string; right?: string; dotColor?: string }) {
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        paddingHorizontal: 4,
-        paddingBottom: 6,
-      }}
-    >
-      <Text
-        style={{
-          ...TEXT_BASE,
-          fontSize: 11,
-          fontWeight: "600",
-          color: theme().textMuted,
-        }}
-      >
-        {props.title}
-      </Text>
-      <If when={Boolean(props.right)}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <If when={Boolean(props.dotColor)}>
-            <StatusDot color={props.dotColor ?? theme().textMuted} size={4.5} />
-          </If>
-          <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-            {props.right ?? ""}
-          </Text>
-        </View>
-      </If>
-    </View>
-  );
-}
-
-function PillToggle(props: {
-  enabled: () => boolean;
-  onPress: () => void;
-  onLabel?: string;
-  offLabel?: string;
-}) {
-  return (
-    <Button
-      onPress={props.onPress}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-        paddingHorizontal: 8,
-        paddingVertical: 3.5,
-        borderRadius: THEME.radiusControl,
-        borderCurve: "continuous",
-        backgroundColor: "transparent",
-        ...TRANSITION_FAST,
-      }}
-      hoverStyle={{ backgroundColor: theme().bgRowHover }}
-    >
-      <StatusDot color={props.enabled() ? theme().emerald : theme().textMuted} size={4.5} />
-      <Text
-        style={{
-          ...TEXT_BASE,
-          fontSize: 11,
-          color: props.enabled() ? theme().textPrimary : theme().textMuted,
-        }}
-      >
-        {props.enabled() ? (props.onLabel ?? "已开启") : (props.offLabel ?? "已关闭")}
-      </Text>
-    </Button>
-  );
-}
 
 export function UpdateSettingsSection() {
   const ver = () => getCurrentVersionSummary();

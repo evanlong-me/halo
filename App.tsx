@@ -7,7 +7,12 @@ import {
   Window,
 } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
-import { initGlobalPtt, syncPttConfig } from "./src/agent/ptt";
+import {
+  cancelPttKeyCapture,
+  initGlobalPtt,
+  pttCapturing,
+  syncPttConfig,
+} from "./src/agent/ptt";
 import { loadMcpServers, syncAllEnabledMcpServers } from "./src/agent/mcp";
 import { loadMemoryStore } from "./src/agent/memory";
 import {
@@ -34,18 +39,30 @@ import {
 import { warmUpProviderTls } from "./src/llm/client";
 import { getActiveProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
+import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
+import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { MainView } from "./src/ui/MainView";
 import { PermissionsView } from "./src/ui/PermissionsView";
-import { SettingsView } from "./src/ui/SettingsView";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
 
-type ActiveTab = "main" | "permissions" | "settings";
+type ActiveTab = "main" | "permissions" | "agent-settings" | "app-settings";
 
 function HaloApp() {
   const activeTab = signal<ActiveTab>("main");
-  const settingsFocus = signal<"model" | "voice" | "assistant" | "update">("model");
+  const agentSettingsTab = signal<AgentSettingsTab>("model");
+  const appSettingsTab = signal<AppSettingsTab>("controls");
   const permissions = signal<PermissionItem[]>([]);
   const shortcutLabel = signal("Ctrl+Space");
+
+  const openAgentSettings = (tab: AgentSettingsTab = "model") => {
+    agentSettingsTab.set(tab);
+    activeTab.set("agent-settings");
+  };
+
+  const openAppSettings = (tab: AppSettingsTab = "controls") => {
+    appSettingsTab.set(tab);
+    activeTab.set("app-settings");
+  };
 
   const refreshPermissions = async () => {
     try {
@@ -95,8 +112,7 @@ function HaloApp() {
         void toggleRealtimeLiveCall();
       },
       onNeedVoiceSetup: () => {
-        settingsFocus.set("voice");
-        activeTab.set("settings");
+        openAppSettings("audio");
         Window.get("main")?.show();
         Window.get("main")?.focus();
       },
@@ -165,17 +181,22 @@ function HaloApp() {
         {
           label: "检查更新…",
           onSelect: () => {
-            settingsFocus.set("update");
-            activeTab.set("settings");
+            openAppSettings("system");
             showMainWindow();
             void checkForHaloUpdates({ quiet: false });
           },
         },
         {
-          label: "设置",
+          label: "Agent 设置",
           onSelect: () => {
-            settingsFocus.set("model");
-            activeTab.set("settings");
+            openAgentSettings("model");
+            showMainWindow();
+          },
+        },
+        {
+          label: "软件设置",
+          onSelect: () => {
+            openAppSettings("controls");
             showMainWindow();
           },
         },
@@ -205,7 +226,9 @@ function HaloApp() {
   keymap.bind(
     "escape",
     () => {
-      if (voiceRecording()) {
+      if (pttCapturing()) {
+        void cancelPttKeyCapture();
+      } else if (voiceRecording()) {
         playSfx("stop");
         stopVoiceAll();
       } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
@@ -237,8 +260,8 @@ function HaloApp() {
       level="floating"
       workspaces="all"
       backdrop="none"
-      defaultSize={{ width: 540, height: 440 }}
-      minSize={{ width: 460, height: 360 }}
+      defaultSize={{ width: 580, height: 500 }}
+      minSize={{ width: 500, height: 400 }}
       defaultPosition="center"
       resizable
       movable
@@ -283,10 +306,8 @@ function HaloApp() {
               void refreshPermissions();
               activeTab.set("permissions");
             }}
-            onOpenSettings={(section?: "model" | "voice" | "assistant" | "update") => {
-              settingsFocus.set(section ?? "model");
-              activeTab.set("settings");
-            }}
+            onOpenAgentSettings={(tab) => openAgentSettings(tab ?? "model")}
+            onOpenAppSettings={(tab) => openAppSettings(tab ?? "controls")}
           />
         </If>
         <If when={activeTab() === "permissions"}>
@@ -296,9 +317,25 @@ function HaloApp() {
             onBack={() => activeTab.set("main")}
           />
         </If>
-        <If when={activeTab() === "settings"}>
-          <SettingsView
-            focusSection={settingsFocus}
+        <If when={activeTab() === "agent-settings"}>
+          <AgentSettingsView
+            activeTab={agentSettingsTab}
+            onChangeTab={(tab) => agentSettingsTab.set(tab)}
+            onSwitchToAppSettings={() => openAppSettings("controls")}
+            onBack={() => activeTab.set("main")}
+          />
+        </If>
+        <If when={activeTab() === "app-settings"}>
+          <AppSettingsView
+            activeTab={appSettingsTab}
+            onChangeTab={(tab) => appSettingsTab.set(tab)}
+            permissions={permissions}
+            shortcutLabel={shortcutLabel}
+            onOpenPermissions={() => {
+              void refreshPermissions();
+              activeTab.set("permissions");
+            }}
+            onSwitchToAgentSettings={() => openAgentSettings("model")}
             onBack={() => activeTab.set("main")}
           />
         </If>

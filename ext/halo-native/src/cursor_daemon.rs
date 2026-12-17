@@ -36,6 +36,8 @@ pub struct VirtualCursorPayload {
     pub force_follow: Option<bool>,
     pub resume_from_last: Option<bool>,
     pub hold_seconds: Option<f64>,
+    pub shape: Option<String>, // "arrow" | "ibeam" | "hand" | "grab"
+    pub ime: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +72,10 @@ struct WireCommand<'a> {
     resume_from_last: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hold_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shape: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ime: Option<&'a str>,
 }
 
 #[cfg(target_os = "macos")]
@@ -180,6 +186,8 @@ pub fn send_ex(
         None,
         None,
         hold_seconds,
+        None,
+        None,
     )
 }
 
@@ -200,6 +208,8 @@ pub fn send_full(
     force_follow: Option<bool>,
     resume_from_last: Option<bool>,
     hold_seconds: Option<f64>,
+    shape: Option<&str>,
+    ime: Option<&str>,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -219,6 +229,8 @@ pub fn send_full(
             force_follow,
             resume_from_last,
             hold_seconds,
+            shape,
+            ime,
         );
         return Ok(());
     }
@@ -340,6 +352,8 @@ pub fn send_full(
             force_follow,
             resume_from_last,
             hold_seconds,
+            shape,
+            ime,
         };
         let mut line = serde_json::to_string(&wire)
             .map_err(|e| format!("serialize cursor command failed: {e}"))?;
@@ -372,7 +386,7 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
     send_ex(cmd, x, y, label, None, None, None, None)
 }
 
-pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>) -> Result<(), String> {
+pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>, shape: Option<&str>) -> Result<(), String> {
     send_full(
         "move",
         Some(x),
@@ -388,6 +402,21 @@ pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>) -> Resu
         None,
         None,
         None,
+        None,
+        shape,
+        None,
+    )
+}
+
+pub fn send_with_shape(
+    cmd: &str,
+    x: Option<f64>,
+    y: Option<f64>,
+    label: Option<&str>,
+    shape: Option<&str>,
+) -> Result<(), String> {
+    send_full(
+        cmd, x, y, None, None, None, None, None, label, None, None, None, None, None, None, shape,
         None,
     )
 }
@@ -415,11 +444,31 @@ pub fn send_scroll(
         None,
         None,
         None,
+        Some("arrow"),
+        None,
     )
 }
 
-pub fn send_typing(label: Option<&str>) -> Result<(), String> {
-    send("typing", None, None, label)
+pub fn send_typing(label: Option<&str>, ime: Option<&str>) -> Result<(), String> {
+    send_full(
+        "typing",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("ibeam"),
+        ime,
+    )
 }
 
 pub fn send_force_follow_mode(label: Option<&str>, mode: Option<&str>, level: Option<f64>) -> Result<(), String> {
@@ -437,6 +486,8 @@ pub fn send_force_follow_mode(label: Option<&str>, mode: Option<&str>, level: Op
         level,
         Some(true),
         Some(true),
+        None,
+        None,
         None,
         None,
     )
@@ -469,5 +520,7 @@ pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
         p.force_follow,
         p.resume_from_last,
         p.hold_seconds,
+        p.shape.as_deref(),
+        p.ime.as_deref(),
     )
 }

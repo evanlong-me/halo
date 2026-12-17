@@ -20,10 +20,18 @@ mod mac {
     const kAXErrorSuccess: i32 = 0;
     const kAXValueTypeCGPoint: u32 = 1;
     const kAXValueTypeCGSize: u32 = 2;
+    const kAXValueTypeCFRange: u32 = 4;
 
     const kCGHIDEventTap: u32 = 0;
+    const kCGEventSourceStatePrivate: i32 = -1;
     const kCGMouseEventClickState: u32 = 1;
+    const kCGEventSourceUserData: u32 = 42;
     const kCGScrollEventUnitPixel: u32 = 0;
+
+    /// Magic tag stamped into `kCGEventSourceUserData` on every synthetic Halo CGEvent so
+    /// Halo's own hotkey tap (`ptt_daemon`) and cursor overlay (`halo-cursor`) never mistake
+    /// synthetic input for real user hardware input.
+    pub const HALO_EVENT_TAG: i64 = 0x4841_4C4F_5359_4E54;
 
     // CGEventType
     const kCGEventLeftMouseDown: u32 = 1;
@@ -32,10 +40,21 @@ mod mac {
     const kCGEventRightMouseUp: u32 = 4;
     const kCGEventMouseMoved: u32 = 5;
     const kCGEventLeftMouseDragged: u32 = 6;
+    const kCGEventRightMouseDragged: u32 = 7;
+    const kCGEventOtherMouseDown: u32 = 25;
+    const kCGEventOtherMouseUp: u32 = 26;
 
     // CGMouseButton
     const kCGMouseButtonLeft: u32 = 0;
     const kCGMouseButtonRight: u32 = 1;
+    const kCGMouseButtonCenter: u32 = 2;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MouseButton {
+        Left,
+        Right,
+        Middle,
+    }
 
     // CGEventFlags
     pub const kCGEventFlagMaskShift: u64 = 0x0002_0000;
@@ -63,6 +82,13 @@ mod mac {
     pub struct CGRect {
         pub origin: CGPoint,
         pub size: CGSize,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CFRange {
+        pub location: isize,
+        pub length: isize,
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -107,7 +133,14 @@ mod mac {
 
         fn AXIsProcessTrusted() -> u8;
         fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
+        fn AXUIElementCreateSystemWide() -> AXUIElementRef;
         fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+        fn AXUIElementCopyElementAtPosition(
+            application: AXUIElementRef,
+            x: f32,
+            y: f32,
+            element: *mut AXUIElementRef,
+        ) -> i32;
         fn AXUIElementCopyAttributeValue(
             element: AXUIElementRef,
             attribute: CFStringRef,
@@ -124,7 +157,11 @@ mod mac {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
+        fn CGAssociateMouseAndMouseCursorPosition(connected: u8) -> i32;
+        fn CGGetLastMouseDelta(delta_x: *mut i32, delta_y: *mut i32);
 
+        fn CGEventSourceCreate(state_id: i32) -> *const c_void;
+        fn CGEventSourceSetLocalEventsSuppressionInterval(source: *const c_void, seconds: f64);
         fn CGEventCreate(source: *const c_void) -> CGEventRef;
         fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
         fn CGEventCreateMouseEvent(
@@ -262,110 +299,222 @@ mod mac {
         }
     }
 
-    /// Posts an authentic `kCGEventMouseMoved` at `(x, y)` (for hover menus & window edges)
-    /// and restores the user's physical cursor position.
-    pub fn mouse_move(x: f64, y: f64) {
-        let (orig_x, orig_y) = cursor_location();
-        let pt = CGPoint { x, y };
+    /// Creates a private isolated `CGEventSource` with zero local-event suppression so Halo's
+    /// synthetic mouse/keyboard events never inherit stale HID state or trigger macOS's 250ms
+    /// real-mouse freeze after `CGWarpMouseCursorPosition`.
+    fn private_event_source() -> Option<CfOwned> {
+        unsafe {
+            let src = CfOwned::new(CGEventSourceCreate(kCGEventSourceStatePrivate))?;
+            CGEventSourceSetLocalEventsSuppressionInterval(src.0, 0.0);
+            Some(src)
+        }
+    }
+
+    #[inline]
+    unsafe fn tag_event(ev: CGEventRef) {
+        unsafe {
+            CGEventSetIntegerValueField(ev, kCGEventSourceUserData, HALO_EVENT_TAG);
+        }
+    }
+
+    /// Posts a tagged `kCGEventMouseMoved` at `(x, y)` using our private event source so
+    /// macOS WindowServer immediately invokes `cursorUpdate:` for whatever window sits beneath
+    /// the user's real physical pointer (clearing any leaked I-beam/edit cursor shape!).
+    fn post_tagged_mouse_moved(src_ptr: *const c_void, x: f64, y: f64) {
         unsafe {
             if let Some(ev) = CfOwned::new(CGEventCreateMouseEvent(
-                ptr::null(),
+                src_ptr,
                 kCGEventMouseMoved,
-                pt,
+                CGPoint { x, y },
                 kCGMouseButtonLeft,
             )) {
+                tag_event(ev.0);
                 CGEventPost(kCGHIDEventTap, ev.0);
             }
         }
-        thread::sleep(Duration::from_millis(12));
-        warp_cursor(orig_x, orig_y);
     }
 
-    /// Posts authentic mouse click event(s) at `(x, y)` with a per-click callback so visual ripples
-    /// and click SFX synchronize precisely with every OS click, then restores the user's real cursor.
-    pub fn mouse_click_with_cb<F>(x: f64, y: f64, right_button: bool, clicks: u32, mut on_click: F)
-    where
+    /// Re-syncs the user's real physical cursor shape at its current location when it is
+    /// parked away from the simulated cursor's editing target.
+    pub fn refresh_real_cursor_shape_away_from(sim_x: f64, sim_y: f64) {
+        let (rx, ry) = cursor_location();
+        if (rx - sim_x).hypot(ry - sim_y) < 18.0 {
+            return;
+        }
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        post_tagged_mouse_moved(src_ptr, rx, ry);
+    }
+
+    /// RAII guard isolating the user's real physical mouse during brief synthetic injections:
+    /// - Decouples physical HID movement from the synthetic click/drag coordinate
+    /// - Accumulates any real physical mouse delta via `CGGetLastMouseDelta`
+    /// - On drop, warps back to `(orig + delta)`, re-associates immediately, and posts a tagged
+    ///   `MouseMoved` so the real cursor's visual shape reverts out of any leaked I-beam state.
+    struct RealCursorIsolationGuard {
+        orig_x: f64,
+        orig_y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        src_ptr: *const c_void,
+    }
+
+    impl RealCursorIsolationGuard {
+        fn enter(src_ptr: *const c_void) -> Self {
+            let (orig_x, orig_y) = cursor_location();
+            unsafe {
+                let _ = CGAssociateMouseAndMouseCursorPosition(0);
+                let (mut dx, mut dy) = (0_i32, 0_i32);
+                CGGetLastMouseDelta(&raw mut dx, &raw mut dy);
+            }
+            Self {
+                orig_x,
+                orig_y,
+                delta_x: 0.0,
+                delta_y: 0.0,
+                src_ptr,
+            }
+        }
+
+        fn pump_physical_delta(&mut self) {
+            unsafe {
+                let (mut dx, mut dy) = (0_i32, 0_i32);
+                CGGetLastMouseDelta(&raw mut dx, &raw mut dy);
+                self.delta_x += dx as f64;
+                self.delta_y += dy as f64;
+            }
+        }
+
+        fn restored_point(&self) -> (f64, f64) {
+            (self.orig_x + self.delta_x, self.orig_y + self.delta_y)
+        }
+    }
+
+    impl Drop for RealCursorIsolationGuard {
+        fn drop(&mut self) {
+            self.pump_physical_delta();
+            let (rx, ry) = self.restored_point();
+            unsafe {
+                let _ = CGWarpMouseCursorPosition(CGPoint { x: rx, y: ry });
+                let _ = CGAssociateMouseAndMouseCursorPosition(1);
+            }
+            post_tagged_mouse_moved(self.src_ptr, rx, ry);
+        }
+    }
+
+    /// Posts an authentic `kCGEventMouseMoved` at `(x, y)` (for hover menus & window edges)
+    /// and immediately restores the user's physical cursor position and cursor shape.
+    pub fn mouse_move(x: f64, y: f64) {
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let _guard = RealCursorIsolationGuard::enter(src_ptr);
+        post_tagged_mouse_moved(src_ptr, x, y);
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    /// Posts authentic mouse click event(s) at `(x, y)` (left / right / middle + optional modifiers)
+    /// with a per-click callback so visual ripples and click SFX synchronize precisely with every
+    /// OS click, then immediately restores the user's real cursor position & visual shape.
+    pub fn mouse_click_with_cb<F>(
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        clicks: u32,
+        modifiers: u64,
+        mut on_click: F,
+    ) where
         F: FnMut(u32),
     {
-        let (orig_x, orig_y) = cursor_location();
-        let (down_type, up_type, btn) = if right_button {
-            (kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight)
-        } else {
-            (kCGEventLeftMouseDown, kCGEventLeftMouseUp, kCGMouseButtonLeft)
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let _guard = RealCursorIsolationGuard::enter(src_ptr);
+        let (down_type, up_type, btn) = match button {
+            MouseButton::Right => (kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight),
+            MouseButton::Middle => (kCGEventOtherMouseDown, kCGEventOtherMouseUp, kCGMouseButtonCenter),
+            MouseButton::Left => (kCGEventLeftMouseDown, kCGEventLeftMouseUp, kCGMouseButtonLeft),
         };
         let pt = CGPoint { x, y };
         let count = clicks.clamp(1, 3);
         unsafe {
-            // Move hover event onto target first so apps register hover/focus cleanly
-            if let Some(mv) = CfOwned::new(CGEventCreateMouseEvent(
-                ptr::null(),
-                kCGEventMouseMoved,
-                pt,
-                kCGMouseButtonLeft,
-            )) {
-                CGEventPost(kCGHIDEventTap, mv.0);
-            }
-            thread::sleep(Duration::from_millis(10));
+            post_tagged_mouse_moved(src_ptr, x, y);
+            thread::sleep(Duration::from_millis(2));
             for state in 1..=count {
                 on_click(state);
-                if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(ptr::null(), down_type, pt, btn)) {
+                if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, pt, btn)) {
+                    tag_event(down.0);
+                    CGEventSetFlags(down.0, modifiers);
                     CGEventSetIntegerValueField(down.0, kCGMouseEventClickState, state as i64);
                     CGEventPost(kCGHIDEventTap, down.0);
                 }
-                thread::sleep(Duration::from_millis(20));
-                if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(ptr::null(), up_type, pt, btn)) {
+                thread::sleep(Duration::from_millis(6));
+                if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, pt, btn)) {
+                    tag_event(up.0);
+                    CGEventSetFlags(up.0, modifiers);
                     CGEventSetIntegerValueField(up.0, kCGMouseEventClickState, state as i64);
                     CGEventPost(kCGHIDEventTap, up.0);
                 }
                 if state < count {
-                    thread::sleep(Duration::from_millis(76));
+                    thread::sleep(Duration::from_millis(34));
                 }
             }
         }
-        thread::sleep(Duration::from_millis(10));
-        warp_cursor(orig_x, orig_y);
+        thread::sleep(Duration::from_millis(2));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn mouse_drag<F, C>(
         from_x: f64,
         from_y: f64,
         to_x: f64,
         to_y: f64,
+        right_button: bool,
+        modifiers: u64,
+        speed_scale: f64,
         mut on_step: F,
         mut is_cancelled: C,
     ) where
         F: FnMut(f64, f64),
         C: FnMut() -> bool,
     {
-        let (orig_x, orig_y) = cursor_location();
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+        let (down_type, drag_type, up_type, btn) = if right_button {
+            (
+                kCGEventRightMouseDown,
+                kCGEventRightMouseDragged,
+                kCGEventRightMouseUp,
+                kCGMouseButtonRight,
+            )
+        } else {
+            (
+                kCGEventLeftMouseDown,
+                kCGEventLeftMouseDragged,
+                kCGEventLeftMouseUp,
+                kCGMouseButtonLeft,
+            )
+        };
         let start = CGPoint { x: from_x, y: from_y };
         let mut last_pt = start;
         let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-        let steps = (dist / 16.0).clamp(18.0, 36.0).round() as usize;
+        let scale = speed_scale.clamp(0.7, 2.2);
+        let steps = ((dist / 28.0) * scale).clamp(10.0, 26.0).round() as usize;
+        let step_ms = (8.0 * scale).clamp(6.0, 14.0).round() as u64;
         unsafe {
-            if let Some(mv) = CfOwned::new(CGEventCreateMouseEvent(
-                ptr::null(),
-                kCGEventMouseMoved,
-                start,
-                kCGMouseButtonLeft,
-            )) {
-                CGEventPost(kCGHIDEventTap, mv.0);
-            }
-            thread::sleep(Duration::from_millis(10));
-            if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(
-                ptr::null(),
-                kCGEventLeftMouseDown,
-                start,
-                kCGMouseButtonLeft,
-            )) {
+            post_tagged_mouse_moved(src_ptr, from_x, from_y);
+            thread::sleep(Duration::from_millis(2));
+            if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, start, btn)) {
+                tag_event(down.0);
+                CGEventSetFlags(down.0, modifiers);
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            // Brief tactile press hold before moving so apps reliably enter drag/selection mode
-            thread::sleep(Duration::from_millis(45));
+            // Minimal press hold so macOS apps reliably enter drag/selection mode
+            thread::sleep(Duration::from_millis(12));
             for i in 1..=steps {
                 if is_cancelled() {
                     break;
                 }
+                guard.pump_physical_delta();
                 let lin = i as f64 / steps as f64;
                 // Smooth cubic ease-in-out drag motion so user can clearly follow the drag
                 let t = if lin < 0.5 {
@@ -378,38 +527,32 @@ mod mac {
                 let pt = CGPoint { x: px, y: py };
                 last_pt = pt;
                 on_step(px, py);
-                if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(
-                    ptr::null(),
-                    kCGEventLeftMouseDragged,
-                    pt,
-                    kCGMouseButtonLeft,
-                )) {
+                if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, drag_type, pt, btn)) {
+                    tag_event(drag.0);
+                    CGEventSetFlags(drag.0, modifiers);
                     CGEventPost(kCGHIDEventTap, drag.0);
                 }
-                thread::sleep(Duration::from_millis(16));
+                thread::sleep(Duration::from_millis(step_ms));
             }
-            thread::sleep(Duration::from_millis(24));
+            thread::sleep(Duration::from_millis(6));
             // Always release mouse button cleanly even if cancelled mid-drag!
-            if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(
-                ptr::null(),
-                kCGEventLeftMouseUp,
-                last_pt,
-                kCGMouseButtonLeft,
-            )) {
+            if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, last_pt, btn)) {
+                tag_event(up.0);
+                CGEventSetFlags(up.0, modifiers);
                 CGEventPost(kCGHIDEventTap, up.0);
             }
         }
-        thread::sleep(Duration::from_millis(12));
-        warp_cursor(orig_x, orig_y);
     }
 
     pub fn mouse_scroll<C>(x: f64, y: f64, dx: i32, dy: i32, mut is_cancelled: C)
     where
         C: FnMut() -> bool,
     {
-        let (orig_x, orig_y) = cursor_location();
-        // Smooth eased trackpad-like multi-step scroll preserving exact integer total (dx, dy)
-        const WEIGHTS: [f64; 7] = [0.08, 0.14, 0.20, 0.22, 0.18, 0.12, 0.06];
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+        // Snappy eased 5-step trackpad-like scroll preserving exact integer total (dx, dy)
+        const WEIGHTS: [f64; 5] = [0.12, 0.24, 0.28, 0.22, 0.14];
         let mut rem_x = dx;
         let mut rem_y = dy;
         for (idx, &w) in WEIGHTS.iter().enumerate() {
@@ -434,43 +577,69 @@ mod mac {
             if step_x == 0 && step_y == 0 {
                 continue;
             }
+            guard.pump_physical_delta();
             warp_cursor(x, y);
             unsafe {
                 if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
-                    ptr::null(),
+                    src_ptr,
                     kCGScrollEventUnitPixel,
                     2,
                     step_y,
                     step_x,
                 )) {
+                    tag_event(ev.0);
                     CGEventPost(kCGHIDEventTap, ev.0);
                 }
             }
-            thread::sleep(Duration::from_millis(2));
-            warp_cursor(orig_x, orig_y);
+            let (rx, ry) = guard.restored_point();
+            warp_cursor(rx, ry);
             if !is_last {
-                thread::sleep(Duration::from_millis(22));
+                thread::sleep(Duration::from_millis(8));
             }
         }
     }
 
     pub fn keyboard_hotkey(keycode: u16, flags: u64) {
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
         unsafe {
-            if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), keycode, 1)) {
+            if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, keycode, 1)) {
+                tag_event(down.0);
                 CGEventSetFlags(down.0, flags);
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            thread::sleep(Duration::from_millis(22));
-            if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), keycode, 0)) {
+            thread::sleep(Duration::from_millis(8));
+            if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, keycode, 0)) {
+                tag_event(up.0);
                 CGEventSetFlags(up.0, flags);
                 CGEventPost(kCGHIDEventTap, up.0);
             }
         }
     }
 
-    /// Types a single Unicode character cleanly as an authentic keystroke event (supporting ASCII,
-    /// CJK/Chinese, and Emoji surrogate pairs) with zero stray modifier flags.
-    pub fn keyboard_type_char(ch: char) {
+    /// Taps a genuine macOS virtual keycode WITHOUT attaching a forced Unicode override so the
+    /// keystroke flows directly through the user's currently active system keyboard layout / IME.
+    pub fn keyboard_key_tap(keycode: u16, flags: u64) {
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        unsafe {
+            if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, keycode, 1)) {
+                tag_event(down.0);
+                CGEventSetFlags(down.0, flags);
+                CGEventPost(kCGHIDEventTap, down.0);
+            }
+            thread::sleep(Duration::from_millis(2));
+            if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, keycode, 0)) {
+                tag_event(up.0);
+                CGEventSetFlags(up.0, flags);
+                CGEventPost(kCGHIDEventTap, up.0);
+            }
+        }
+    }
+
+    /// Types a single Unicode character using a private tagged keystroke event with an optional
+    /// real virtual keycode hint (avoiding stray modifier flags and hardcoded keycode `0`).
+    pub fn keyboard_type_unicode_char(ch: char, hint_keycode: u16) {
         if ch == '\r' {
             return;
         }
@@ -485,19 +654,112 @@ mod mac {
         }
         let mut buf = [0u16; 2];
         let encoded = ch.encode_utf16(&mut buf);
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
         unsafe {
-            if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), 0, 1)) {
+            if let Some(down) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, hint_keycode, 1)) {
+                tag_event(down.0);
                 CGEventSetFlags(down.0, 0);
                 CGEventKeyboardSetUnicodeString(down.0, encoded.len(), encoded.as_ptr());
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            thread::sleep(Duration::from_millis(6));
-            if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(ptr::null(), 0, 0)) {
+            thread::sleep(Duration::from_millis(2));
+            if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, hint_keycode, 0)) {
+                tag_event(up.0);
                 CGEventSetFlags(up.0, 0);
                 CGEventKeyboardSetUnicodeString(up.0, encoded.len(), encoded.as_ptr());
                 CGEventPost(kCGHIDEventTap, up.0);
             }
         }
+    }
+
+    /// Probes the Accessibility element beneath `(x, y)` to choose the virtual cursor's shape
+    /// (`"ibeam"`, `"hand"`, or `"arrow"`) without touching the user's real hardware cursor.
+    pub fn probe_cursor_shape_at(x: f64, y: f64) -> &'static str {
+        if !is_accessibility_trusted() {
+            return "arrow";
+        }
+        let Some(sys) = (unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }) else {
+            return "arrow";
+        };
+        let mut el_ptr: AXUIElementRef = ptr::null();
+        let err = unsafe { AXUIElementCopyElementAtPosition(sys.0, x as f32, y as f32, &raw mut el_ptr) };
+        if err != kAXErrorSuccess {
+            return "arrow";
+        }
+        let Some(el) = (unsafe { CfOwned::new(el_ptr) }) else {
+            return "arrow";
+        };
+        let role = copy_ax_attr(el.0, "AXRole")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .unwrap_or_default();
+        match role.as_str() {
+            "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox" => "ibeam",
+            "AXButton" | "AXLink" | "AXMenuItem" | "AXTab" | "AXPopUpButton" | "AXCheckBox"
+            | "AXRadioButton" => "hand",
+            _ => "arrow",
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct FocusedTextState {
+        pub value: String,
+        pub selected_location: usize,
+        pub selected_length: usize,
+        pub marked_length: usize,
+    }
+
+    fn read_ax_range(el: AXUIElementRef, attr: &str) -> Option<(usize, usize)> {
+        let val = copy_ax_attr(el, attr)?;
+        let mut r = CFRange::default();
+        let ok = unsafe { AXValueGetValue(val.0, kAXValueTypeCFRange, (&raw mut r).cast::<c_void>()) };
+        if ok != 0 && r.location >= 0 && r.length >= 0 {
+            Some((r.location as usize, r.length as usize))
+        } else {
+            None
+        }
+    }
+
+    /// Reads the currently focused editable control's text, selection, and IME marked range
+    /// (in UTF-16 code units). Returns `None` for secure fields, unreadable apps, or huge buffers
+    /// (>16k chars) so live IME typing falls back safely to exact Unicode input.
+    pub fn read_focused_text_state() -> Option<FocusedTextState> {
+        if !is_accessibility_trusted() {
+            return None;
+        }
+        let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
+        let focused = copy_ax_attr(sys.0, "AXFocusedUIElement")?;
+        let role = copy_ax_attr(focused.0, "AXRole")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .unwrap_or_default();
+        if role == "AXSecureTextField" {
+            return None;
+        }
+        let subrole = copy_ax_attr(focused.0, "AXSubrole")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .unwrap_or_default();
+        if subrole == "AXSecureTextField" {
+            return None;
+        }
+        if !matches!(
+            role.as_str(),
+            "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+        ) {
+            return None;
+        }
+        let val_cf = copy_ax_attr(focused.0, "AXValue")?;
+        let value = cf_string_to_rust(val_cf.0)?;
+        if value.len() > 16_384 {
+            return None;
+        }
+        let (sel_loc, sel_len) = read_ax_range(focused.0, "AXSelectedTextRange")?;
+        let marked_len = read_ax_range(focused.0, "AXMarkedTextRange").map_or(0, |(_, l)| l);
+        Some(FocusedTextState {
+            value,
+            selected_location: sel_loc,
+            selected_length: sel_len,
+            marked_length: marked_len,
+        })
     }
 
     #[derive(Debug, Clone, serde::Serialize)]

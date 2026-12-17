@@ -1,4 +1,5 @@
 import { Storage, signal } from "nsh";
+import type { TokenUsage } from "../llm/client";
 import type { AgentMode } from "../llm/providers";
 
 export interface TimelineItem {
@@ -39,9 +40,20 @@ export interface RecordedStep {
   timestamp: number;
 }
 
+export interface SessionTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  calls: number;
+  estimated: boolean;
+  model?: string;
+}
+
 /**
  * A persisted reusable task trajectory (NOT a chat transcript).
  * Captures only the original user intent (`prompt`), the ordered desktop/mouse trajectory (`recordedSteps`),
+ * per-session token usage (`tokenUsage`), execution duration (`lastDurationMs`),
  * and a concise summary of the latest outcome (`lastOutcome`).
  */
 export interface AgentSession {
@@ -56,6 +68,10 @@ export interface AgentSession {
   recordedSteps: RecordedStep[];
   /** Concise summary of the most recent run result (not a multi-turn chat log). */
   lastOutcome: string;
+  /** Aggregated token usage recorded across all model calls for this trajectory session. */
+  tokenUsage?: SessionTokenUsage;
+  /** Wall-clock execution duration (ms) of the latest run. */
+  lastDurationMs?: number;
 }
 
 export const TRAJECTORY_TOOLS = new Set([
@@ -121,6 +137,26 @@ function filterTrajectorySteps(raw: unknown): RecordedStep[] {
   );
 }
 
+function sanitizeTokenUsage(raw: unknown): SessionTokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const inputTokens = Math.max(0, Math.round(Number(obj.inputTokens ?? 0) || 0));
+  const outputTokens = Math.max(0, Math.round(Number(obj.outputTokens ?? 0) || 0));
+  const totalTokens = Math.max(0, Math.round(Number(obj.totalTokens ?? 0) || 0)) || inputTokens + outputTokens;
+  const cachedTokens = Math.max(0, Math.round(Number(obj.cachedTokens ?? 0) || 0));
+  const calls = Math.max(0, Math.round(Number(obj.calls ?? 0) || 0));
+  if (totalTokens <= 0 && calls <= 0) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    cachedTokens,
+    calls: Math.max(1, calls),
+    estimated: Boolean(obj.estimated),
+    model: typeof obj.model === "string" && obj.model.trim() ? obj.model.trim().slice(0, 80) : undefined,
+  };
+}
+
 function prepareForDisk(list: AgentSession[]): AgentSession[] {
   const trimmed = list.slice(0, MAX_SAVED_AGENTS).map((a) => {
     const steps = a.recordedSteps.slice(-MAX_RECORDED_STEPS_PER_AGENT);
@@ -134,6 +170,10 @@ function prepareForDisk(list: AgentSession[]): AgentSession[] {
       stepCount: steps.length,
       recordedSteps: steps,
       lastOutcome: a.lastOutcome.slice(0, 600),
+      ...(a.tokenUsage ? { tokenUsage: sanitizeTokenUsage(a.tokenUsage) } : {}),
+      ...(typeof a.lastDurationMs === "number" && a.lastDurationMs > 0
+        ? { lastDurationMs: Math.round(a.lastDurationMs) }
+        : {}),
     };
   });
 
@@ -192,6 +232,11 @@ export async function loadAgents(): Promise<void> {
               }
             }
             if (!prompt) prompt = title;
+            const tokenUsage = sanitizeTokenUsage(item.tokenUsage);
+            const lastDurationMs =
+              typeof item.lastDurationMs === "number" && Number.isFinite(item.lastDurationMs) && item.lastDurationMs > 0
+                ? Math.round(item.lastDurationMs)
+                : undefined;
             return {
               id: String(item.id),
               title,
@@ -202,6 +247,8 @@ export async function loadAgents(): Promise<void> {
               recordedSteps: steps,
               stepCount: steps.length,
               lastOutcome,
+              ...(tokenUsage ? { tokenUsage } : {}),
+              ...(lastDurationMs ? { lastDurationMs } : {}),
             };
           })
           // Drop legacy empty placeholder "实时语音对话" sessions that recorded zero steps
@@ -295,6 +342,81 @@ export function deleteAgent(id: string): void {
     activeAgentId.set(null);
   }
   void persistAgents(next);
+}
+
+export function resetSessionTokenUsage(id: string): void {
+  updateAgent(id, (s) => ({
+    ...s,
+    tokenUsage: undefined,
+    lastDurationMs: undefined,
+  }));
+}
+
+export function recordSessionTokenUsage(
+  id: string | null | undefined,
+  usage: TokenUsage | undefined,
+  model?: string,
+): void {
+  if (!id || !usage || usage.totalTokens <= 0) return;
+  updateAgent(id, (s) => {
+    const prev = s.tokenUsage;
+    const prevCalls = prev?.calls ?? 0;
+    const nextInput = (prev?.inputTokens ?? 0) + Math.max(0, Math.round(usage.inputTokens));
+    const nextOutput = (prev?.outputTokens ?? 0) + Math.max(0, Math.round(usage.outputTokens));
+    const nextTotal = (prev?.totalTokens ?? 0) + Math.max(0, Math.round(usage.totalTokens));
+    const nextCached = (prev?.cachedTokens ?? 0) + Math.max(0, Math.round(usage.cachedTokens ?? 0));
+    return {
+      ...s,
+      updatedAt: Date.now(),
+      tokenUsage: {
+        inputTokens: nextInput,
+        outputTokens: nextOutput,
+        totalTokens: nextTotal || nextInput + nextOutput,
+        cachedTokens: nextCached,
+        calls: prevCalls + 1,
+        estimated: prevCalls === 0 ? Boolean(usage.estimated) : Boolean(prev?.estimated || usage.estimated),
+        model: model?.trim() || prev?.model,
+      },
+    };
+  });
+}
+
+export function setSessionDuration(id: string | null | undefined, durationMs: number): void {
+  if (!id || !Number.isFinite(durationMs) || durationMs <= 0) return;
+  const cleanMs = Math.round(durationMs);
+  updateAgent(id, (s) => ({
+    ...s,
+    lastDurationMs: cleanMs,
+  }));
+}
+
+export function getTotalHistoryTokens(): number {
+  let sum = 0;
+  for (const a of agents()) {
+    sum += a.tokenUsage?.totalTokens ?? 0;
+  }
+  return sum;
+}
+
+export function formatTokenCount(count: number): string {
+  const n = Math.max(0, Math.round(count || 0));
+  if (n < 1_000) return String(n);
+  if (n < 100_000) {
+    const k = n / 1_000;
+    return `${k >= 10 ? k.toFixed(1).replace(/\.0$/, "") : k.toFixed(1)}k`;
+  }
+  if (n < 1_000_000) return `${Math.round(n / 1_000)}k`;
+  return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  if (ms < 1_000) return `${Math.max(1, Math.round(ms))}ms`;
+  const sec = ms / 1_000;
+  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem > 0 ? `${min}m${rem}s` : `${min}m`;
 }
 
 function formatSemanticStepNote(step: RecordedStep): string {

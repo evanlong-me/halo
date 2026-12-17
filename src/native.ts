@@ -289,7 +289,16 @@ export const Native = {
   getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
   getUiTree: (maxNodes = 100) => callBridge<UiTreeResult>("get_ui_tree", { maxNodes }),
   mouseAction: (args: {
-    action: "click" | "double_click" | "triple_click" | "right_click" | "move" | "drag" | "scroll";
+    action:
+      | "click"
+      | "double_click"
+      | "triple_click"
+      | "right_click"
+      | "middle_click"
+      | "move"
+      | "drag"
+      | "right_drag"
+      | "scroll";
     x: number;
     y: number;
     x2?: number;
@@ -304,6 +313,8 @@ export const Native = {
     dx?: number;
     dy?: number;
     label?: string;
+    modifiers?: string[];
+    speed?: "fast" | "balanced" | "cinematic";
   }) => callBridge<MouseActionResult>("mouse_action", args),
   virtualCursor: (args: {
     cmd:
@@ -337,6 +348,8 @@ export const Native = {
     forceFollow?: boolean;
     resumeFromLast?: boolean;
     holdSeconds?: number;
+    shape?: "arrow" | "ibeam" | "hand" | "grab";
+    ime?: string;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
   voiceDownload: (model: "asr" | "tts") =>
@@ -395,11 +408,18 @@ export const Native = {
   checkHumanTakeover: (thresholdPx = 65) =>
     callBridge<HumanTakeoverResult>("check_human_takeover", { thresholdPx }),
   resetCursorTracking: () => callBridge<{ ok: boolean }>("reset_cursor_tracking"),
-  keyboardType: (text: string, pressEnter = false) =>
-    callBridge<{ ok: boolean }>("keyboard_type", { text, pressEnter }),
+  keyboardType: (
+    text: string,
+    pressEnter = false,
+    opts?: { useActiveIme?: boolean; speed?: "fast" | "balanced" | "cinematic" },
+  ) =>
+    callBridge<{ ok: boolean }>("keyboard_type", {
+      text,
+      pressEnter,
+      useActiveIme: opts?.useActiveIme ?? true,
+      speed: opts?.speed ?? "fast",
+    }),
   keyboardHotkey: (keys: string[]) => callBridge<{ ok: boolean }>("keyboard_hotkey", { keys }),
-  runAppleScript: (script: string, language: "applescript" | "javascript" = "applescript", timeoutMs = 15000) =>
-    callBridge<ExecResult>("run_applescript", { script, language, timeoutMs }),
   runShell: (command: string, cwd?: string, timeoutMs = 30000) =>
     callBridge<ExecResult>("run_shell", { command, cwd, timeoutMs }),
   openTarget: (args: { app?: string; url?: string; path?: string }) =>

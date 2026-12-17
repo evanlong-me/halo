@@ -8,6 +8,8 @@ export interface ThemePalette {
   bgPillActive: string;
   bgPillSubtle: string;
   bgSubtleSurface: string;
+  bgCard: string;
+  bgCardHover: string;
   bgPopup: string;
 
   // Concentric radius tokens (window 16 = inset 8 + inner 8)
@@ -42,11 +44,22 @@ export interface ThemePalette {
   overlayBadgeBg: string;
   overlayBadgeBorder: string;
 
+  // Signature cursor accent & semantic accents
+  accent: string;
+  accentSoft: string;
+  accentBorder: string;
+  sky: string;
+  skySoft: string;
+  violet: string;
+  violetSoft: string;
+
   // Ultra-restrained semantic dots & states
   dotActive: string;
   dotGuide: string;
   emerald: string;
+  emeraldSoft: string;
   amber: string;
+  amberSoft: string;
   rose: string;
   roseBg: string;
   roseBgHover: string;
@@ -70,6 +83,8 @@ export const DARK_THEME: ThemePalette = {
   bgPillActive: "rgba(255, 255, 255, 0.13)",
   bgPillSubtle: "rgba(255, 255, 255, 0.065)",
   bgSubtleSurface: "rgba(255, 255, 255, 0.025)",
+  bgCard: "rgba(255, 255, 255, 0.042)",
+  bgCardHover: "rgba(255, 255, 255, 0.072)",
   bgPopup: "rgba(22, 22, 26, 0.96)",
 
   borderWindow: "rgba(255, 255, 255, 0.13)",
@@ -92,10 +107,20 @@ export const DARK_THEME: ThemePalette = {
   overlayBadgeBg: "rgba(15, 15, 18, 0.90)",
   overlayBadgeBorder: "rgba(255, 255, 255, 0.14)",
 
+  accent: "#FF6B42",
+  accentSoft: "rgba(255, 107, 66, 0.14)",
+  accentBorder: "rgba(255, 107, 66, 0.34)",
+  sky: "#38BDF8",
+  skySoft: "rgba(56, 189, 248, 0.14)",
+  violet: "#A78BFA",
+  violetSoft: "rgba(167, 139, 250, 0.15)",
+
   dotActive: "#F5F5F7",
   dotGuide: "#A1A1AA",
   emerald: "#34D399",
+  emeraldSoft: "rgba(52, 211, 153, 0.14)",
   amber: "#FBBF24",
+  amberSoft: "rgba(251, 191, 36, 0.15)",
   rose: "#F87171",
   roseBg: "rgba(248, 113, 113, 0.14)",
   roseBgHover: "rgba(248, 113, 113, 0.24)",
@@ -112,6 +137,8 @@ export const LIGHT_THEME: ThemePalette = {
   bgPillActive: "rgba(0, 0, 0, 0.10)",
   bgPillSubtle: "rgba(0, 0, 0, 0.052)",
   bgSubtleSurface: "rgba(0, 0, 0, 0.028)",
+  bgCard: "rgba(255, 255, 255, 0.62)",
+  bgCardHover: "rgba(255, 255, 255, 0.86)",
   bgPopup: "rgba(248, 248, 250, 0.96)",
 
   borderWindow: "rgba(0, 0, 0, 0.11)",
@@ -134,10 +161,20 @@ export const LIGHT_THEME: ThemePalette = {
   overlayBadgeBg: "rgba(248, 248, 250, 0.94)",
   overlayBadgeBorder: "rgba(0, 0, 0, 0.12)",
 
+  accent: "#E85024",
+  accentSoft: "rgba(232, 80, 36, 0.11)",
+  accentBorder: "rgba(232, 80, 36, 0.28)",
+  sky: "#0284C7",
+  skySoft: "rgba(2, 132, 199, 0.11)",
+  violet: "#7C3AED",
+  violetSoft: "rgba(124, 58, 237, 0.11)",
+
   dotActive: "#18181B",
   dotGuide: "#71717A",
   emerald: "#059669",
+  emeraldSoft: "rgba(5, 150, 105, 0.11)",
   amber: "#D97706",
+  amberSoft: "rgba(217, 119, 6, 0.12)",
   rose: "#DC2626",
   roseBg: "rgba(220, 38, 38, 0.10)",
   roseBgHover: "rgba(220, 38, 38, 0.17)",

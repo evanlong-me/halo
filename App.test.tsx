@@ -17,8 +17,18 @@ import {
   resolveTargetCoords,
 } from "./src/agent/runner";
 import {
+  agents,
   appendSessionPrompt,
   buildReplayPrompt,
+  closeActiveAgent,
+  createAgent,
+  deleteAgent,
+  formatDurationMs,
+  formatTokenCount,
+  getTotalHistoryTokens,
+  recordSessionTokenUsage,
+  resetSessionTokenUsage,
+  setSessionDuration,
   TRAJECTORY_TOOLS,
   type AgentSession,
 } from "./src/agent/sessions";
@@ -51,6 +61,9 @@ import {
 } from "./src/agent/voice";
 import {
   detectImageMimeType,
+  extractAnthropicTokenUsage,
+  extractGeminiTokenUsage,
+  extractOpenAITokenUsage,
   formatAnthropicMessages,
   formatGeminiContents,
   formatGeminiFunctionDeclarations,
@@ -89,22 +102,20 @@ test("renders unified voice-first Halo HUD with minimalist dual shortcut hints",
   expect(app.texts()).not.toContain("macOS 权限中心");
 });
 
-test("opens settings exclusively and switches overseas/domestic providers", async () => {
+test("opens Agent settings and App settings as separate views and switches providers", async () => {
   const app = await open("./App.tsx");
-  await app.press("设置");
-  expect(app.texts()).toContain("本地语音模型（中英混合）");
-  expect(app.texts()).toContain("Qwen3-ASR 0.6B");
-  expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
+  expect(app.texts()).toContain("Agent");
+  expect(app.texts()).toContain("软件设置");
+
+  // 1. Agent Settings (model / memory / capabilities)
+  await app.press("Agent");
+  expect(app.texts()).toContain("Agent 设置");
+  expect(app.texts()).toContain("模型与服务商");
   expect(app.texts()).toContain("gpt-realtime-2.1");
-  expect(app.texts()).toContain("语音快捷键");
-  expect(app.texts()).toContain("实时对话开关");
-  expect(app.texts()).toContain("Option + Space");
-  expect(app.texts()).toContain("按住说话");
-  expect(app.texts()).toContain("右侧 Option");
-  expect(app.texts()).toContain("录制自定义按键");
-  expect(app.texts()).not.toContain("无感画面流 (1 FPS)");
-  expect(app.texts()).not.toContain("严格零像素 UI 树");
-  expect(app.texts()).toContain("交互与操作音效");
+  expect(app.texts()).toContain("实时语音协同控制");
+  expect(app.texts()).not.toContain("语音快捷键");
+  expect(app.texts()).not.toContain("模拟鼠标执行速度");
+  expect(app.texts()).not.toContain("交互与操作音效");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("快捷指令");
   expect(app.texts()).toContain("海外主流厂家");
@@ -118,7 +129,6 @@ test("opens settings exclusively and switches overseas/domestic providers", asyn
   expect(app.texts()).toContain("豆包");
   expect(app.texts()).toContain("MiniMax");
 
-  await app.press("OpenAI");
   expect(app.texts()).toContain("gpt-6.2-sol");
 
   await app.press("Claude");
@@ -131,6 +141,47 @@ test("opens settings exclusively and switches overseas/domestic providers", asyn
 
   await app.press("DeepSeek");
   expect(app.texts()).toContain("deepseek-flash");
+
+  await app.press("OpenAI");
+  expect(app.texts()).toContain("gpt-6.2-sol");
+
+  await app.press("记忆");
+  expect(app.texts()).not.toContain("海外主流厂家");
+
+  await app.press("能力");
+  expect(app.texts()).toContain("Agent 网络搜索引擎");
+
+  // 2. Quick-switch to separate App Settings (controls / audio / system)
+  await app.press("软件设置");
+  expect(app.texts()).toContain("软件设置");
+  expect(app.texts()).toContain("模拟鼠标与输入法");
+  expect(app.texts()).toContain("极速");
+  expect(app.texts()).toContain("流畅");
+  expect(app.texts()).toContain("演示");
+  expect(app.texts()).toContain("跟随当前系统输入法打字");
+  expect(app.texts()).toContain("真实鼠标状态隔离");
+  expect(app.texts()).toContain("语音快捷键");
+  expect(app.texts()).toContain("实时对话开关");
+  expect(app.texts()).toContain("Option + Space");
+  expect(app.texts()).toContain("按住说话");
+  expect(app.texts()).toContain("右侧 Option");
+  expect(app.texts()).toContain("录制自定义按键");
+  expect(app.texts()).not.toContain("模型与服务商");
+  expect(app.texts()).not.toContain("海外主流厂家");
+  expect(app.texts()).not.toContain("无感画面流 (1 FPS)");
+  expect(app.texts()).not.toContain("严格零像素 UI 树");
+  expect(app.texts()).not.toContain("最大步数");
+  expect(app.texts()).not.toContain("快捷指令");
+
+  await app.press("语音与音效");
+  expect(app.texts()).toContain("交互与操作音效");
+  expect(app.texts()).toContain("本地语音模型（中英混合）");
+  expect(app.texts()).toContain("Qwen3-ASR 0.6B");
+  expect(app.texts()).toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
+
+  await app.press("更新与系统");
+  expect(app.texts()).toContain("macOS 权限中心");
+  expect(app.texts()).toContain("快捷键速查");
 });
 
 test("opens macOS permissions center exclusively and shows core permissions", async () => {
@@ -759,4 +810,198 @@ test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly"
   expect(tools.some((t) => t.name === "memory_forget")).toBe(true);
   expect(tools.some((t) => t.name === "memory_update_profile")).toBe(true);
   discoveredSkills.set([]);
+});
+
+test("extracts, formats, and tracks per-session token usage, Gemini call IDs, and new mouse/IME defaults", () => {
+  // OpenAI usage (Chat Completions + Responses API shapes)
+  expect(
+    extractOpenAITokenUsage({
+      usage: {
+        prompt_tokens: 1200,
+        completion_tokens: 340,
+        total_tokens: 1540,
+        prompt_tokens_details: { cached_tokens: 400 },
+      },
+    }),
+  ).toEqual({ inputTokens: 1200, outputTokens: 340, totalTokens: 1540, cachedTokens: 400 });
+
+  expect(
+    extractOpenAITokenUsage({
+      usage: { input_tokens: 500, output_tokens: 100 },
+    }),
+  ).toEqual({ inputTokens: 500, outputTokens: 100, totalTokens: 600, cachedTokens: 0 });
+
+  // Anthropic usage
+  expect(
+    extractAnthropicTokenUsage({
+      usage: {
+        input_tokens: 200,
+        cache_creation_input_tokens: 100,
+        cache_read_input_tokens: 800,
+        output_tokens: 150,
+      },
+    }),
+  ).toEqual({ inputTokens: 1100, outputTokens: 150, totalTokens: 1250, cachedTokens: 800 });
+
+  // Gemini usage
+  expect(
+    extractGeminiTokenUsage({
+      usageMetadata: {
+        promptTokenCount: 900,
+        candidatesTokenCount: 120,
+        thoughtsTokenCount: 80,
+        totalTokenCount: 1100,
+        cachedContentTokenCount: 300,
+      },
+    }),
+  ).toEqual({ inputTokens: 900, outputTokens: 200, totalTokens: 1100, cachedTokens: 300 });
+
+  expect(extractOpenAITokenUsage({})).toBeUndefined();
+
+  // Formatters
+  expect(formatTokenCount(0)).toBe("0");
+  expect(formatTokenCount(420)).toBe("420");
+  expect(formatTokenCount(1250)).toBe("1.3k");
+  expect(formatTokenCount(12000)).toBe("12k");
+  expect(formatTokenCount(150000)).toBe("150k");
+  expect(formatTokenCount(1250000)).toBe("1.25M");
+
+  expect(formatDurationMs(450)).toBe("450ms");
+  expect(formatDurationMs(2400)).toBe("2.4s");
+  expect(formatDurationMs(15000)).toBe("15s");
+  expect(formatDurationMs(75000)).toBe("1m15s");
+
+  // Gemini functionResponse preserves matching geminiCallId
+  const gemWithId = formatGeminiContents([
+    { role: "user", text: "截图" },
+    {
+      role: "assistant",
+      text: "",
+      toolCalls: [{ id: "local_1", geminiCallId: "gem_call_42", name: "capture_screen", arguments: {} }],
+    },
+    { role: "tool", toolCallId: "local_1", toolName: "capture_screen", content: '{"ok":true}' },
+  ]);
+  const modelPart = (gemWithId[1].parts as Array<Record<string, unknown>>)[0];
+  const respPart = (gemWithId[2].parts as Array<Record<string, unknown>>)[0];
+  expect((modelPart.functionCall as Record<string, unknown>).id).toBe("gem_call_42");
+  expect((respPart.functionResponse as Record<string, unknown>).id).toBe("gem_call_42");
+
+  // New defaults & expanded mouse tool schema
+  expect(settings().mouseSpeed).toBe("fast");
+  expect(settings().keyboardUseActiveIme).toBe(true);
+  const tools = getToolsForMode("control", true);
+  const clickProps = (tools.find((t) => t.name === "mouse_click")?.parameters.properties ??
+    {}) as Record<string, Record<string, unknown>>;
+  expect(clickProps.button?.enum).toContain("middle");
+  expect(Boolean(clickProps.modifiers)).toBe(true);
+  const dragProps = (tools.find((t) => t.name === "mouse_drag")?.parameters.properties ??
+    {}) as Record<string, Record<string, unknown>>;
+  expect(dragProps.button?.enum).toContain("right");
+  expect(Boolean(dragProps.modifiers)).toBe(true);
+
+  // Per-session aggregation & reset
+  const baseline = getTotalHistoryTokens();
+  const s = createAgent("测试 Token 统计会话", "control");
+  try {
+    recordSessionTokenUsage(
+      s.id,
+      { inputTokens: 1000, outputTokens: 250, totalTokens: 1250, cachedTokens: 200 },
+      "gpt-6.2-sol",
+    );
+    recordSessionTokenUsage(
+      s.id,
+      { inputTokens: 500, outputTokens: 150, totalTokens: 650, cachedTokens: 0, estimated: true },
+      "gpt-6.2-sol",
+    );
+    setSessionDuration(s.id, 3200);
+    const updated = agents().find((a) => a.id === s.id);
+    expect(updated?.tokenUsage).toEqual({
+      inputTokens: 1500,
+      outputTokens: 400,
+      totalTokens: 1900,
+      cachedTokens: 200,
+      calls: 2,
+      estimated: true,
+      model: "gpt-6.2-sol",
+    });
+    expect(updated?.lastDurationMs).toBe(3200);
+    expect(getTotalHistoryTokens()).toBe(baseline + 1900);
+
+    resetSessionTokenUsage(s.id);
+    const reset = agents().find((a) => a.id === s.id);
+    expect(reset?.tokenUsage).toBeUndefined();
+    expect(reset?.lastDurationMs).toBeUndefined();
+  } finally {
+    deleteAgent(s.id);
+    closeActiveAgent();
+  }
+});
+
+test("displays per-session token badges and timeline telemetry in redesigned trajectory UI", async () => {
+  const now = Date.now();
+  const seeded: AgentSession[] = [
+    {
+      id: "agent_seeded_tok",
+      title: "打开 Safari 搜索 Halo",
+      prompt: "打开 Safari 搜索 Halo",
+      mode: "control",
+      createdAt: now - 3000,
+      updatedAt: now,
+      stepCount: 2,
+      lastOutcome: "已在 Safari 中完成搜索。",
+      lastDurationMs: 2400,
+      tokenUsage: {
+        inputTokens: 1200,
+        outputTokens: 350,
+        totalTokens: 1550,
+        cachedTokens: 200,
+        calls: 1,
+        estimated: false,
+        model: "gpt-6.2-sol",
+      },
+      recordedSteps: [
+        {
+          id: "st_click",
+          kind: "click",
+          label: "点击地址栏",
+          tool: "mouse_click",
+          args: { button: "left" },
+          logicalX: 480,
+          logicalY: 64,
+          app: "Safari",
+          timestamp: now - 2000,
+        },
+        {
+          id: "st_type",
+          kind: "type",
+          label: "输入 Halo",
+          tool: "keyboard_type",
+          args: { text: "Halo", press_enter: true },
+          app: "Safari",
+          timestamp: now - 1000,
+        },
+      ],
+    },
+  ];
+
+  const app = await open("./App.tsx", {
+    storage: { "halo.agents.v1": JSON.stringify(seeded) },
+  });
+  await app.waitFor("打开 Safari 搜索 Halo", { timeout: 3000 });
+  expect(app.texts()).toContain("1.6k tok");
+  expect(app.texts()).toContain("累计 1.6k tok");
+  expect(app.texts()).toContain("2 步");
+  expect(app.texts()).toContain("2.4s");
+
+  await app.press("打开 Safari 搜索 Halo");
+  await app.waitFor("Token 消耗", { timeout: 3000 });
+  expect(app.texts()).toContain("Token 消耗");
+  expect(app.texts()).toContain("1.6k tok");
+  expect(app.texts()).toContain("操作步数");
+  expect(app.texts()).toContain("执行耗时");
+  expect(app.texts()).toContain("1 次请求");
+  expect(app.texts()).toContain("操作轨迹");
+  expect(app.texts()).toContain("点击地址栏");
+  expect(app.texts()).toContain("输入 Halo");
+  expect(app.texts()).toContain("Safari");
 });

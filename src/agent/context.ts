@@ -1,4 +1,4 @@
-import { callModel, type ChatMessage } from "../llm/client";
+import { callModel, type ChatMessage, type TokenUsage } from "../llm/client";
 import type { ProviderCredentials, ProviderPreset } from "../llm/providers";
 
 /**
@@ -137,28 +137,6 @@ export function sanitizeMessageHistory(messages: ChatMessage[]): ChatMessage[] {
   }
 
   return out;
-}
-
-/**
- * Strips heavy raw base64 screenshots from persisted messages so trajectories remain
- * lightweight in local Storage while retaining all textual metadata & tool records.
- */
-export function stripImagesForStorage(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map((m) => {
-    if (m.role === "user" && m.images && m.images.length > 0) {
-      const note = m.text.includes("[截图已归档]") ? m.text : `${m.text}\n[截图已归档]`;
-      return { role: "user", text: note };
-    }
-    if (m.role === "tool" && m.images && m.images.length > 0) {
-      return {
-        role: "tool",
-        toolCallId: m.toolCallId,
-        toolName: m.toolName,
-        content: m.content,
-      };
-    }
-    return m;
-  });
 }
 
 function truncateMiddle(text: string, maxChars: number): string {
@@ -402,6 +380,7 @@ export interface CompactResult {
   messages: ChatMessage[];
   memorySummary: string;
   compactedCount: number;
+  usage?: TokenUsage;
 }
 
 /**
@@ -459,6 +438,7 @@ export async function compactConversationIfNeeded(params: {
   const transcript = serializeTurnsForSummary(toArchive);
 
   let nextSummary = "";
+  let compactUsage: TokenUsage | undefined;
   try {
     const compactionPrompt = [
       "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",
@@ -491,6 +471,7 @@ export async function compactConversationIfNeeded(params: {
       signal: params.signal,
     });
     nextSummary = truncateMiddle(res.text.trim(), SUMMARY_MAX_CHARS);
+    compactUsage = res.usage;
   } catch {
     nextSummary = "";
   }
@@ -517,5 +498,6 @@ export async function compactConversationIfNeeded(params: {
     messages: normalizedTail,
     memorySummary: nextSummary,
     compactedCount: params.compactedCount + toArchive.length,
+    usage: compactUsage,
   };
 }

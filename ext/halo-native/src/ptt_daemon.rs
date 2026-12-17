@@ -223,6 +223,7 @@ mod cg {
 
     pub const K_CG_KEYBOARD_EVENT_AUTOREPEAT: u32 = 8;
     pub const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+    pub const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 
     pub const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
     pub const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
@@ -818,6 +819,12 @@ extern "C" fn event_tap_callback(
                 cg::CGEventTapEnable(tap, true);
             }
         }
+        return event;
+    }
+
+    // Ignore synthetic events injected by Halo itself so simulated typing/hotkeys never self-trigger voice triggers.
+    let user_data = unsafe { cg::CGEventGetIntegerValueField(event, cg::K_CG_EVENT_SOURCE_USER_DATA) };
+    if user_data == crate::ffi::HALO_EVENT_TAG {
         return event;
     }
 

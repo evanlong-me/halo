@@ -37,10 +37,16 @@ export function PermissionsView(props: PermissionsViewProps) {
   const identity = signal<RuntimeIdentity | null>(null);
   const feedback = signal<{ ok: boolean; text: string } | null>(null);
 
-  void Native.runtimeIdentity().then((id) => identity.set(id)).catch(() => undefined);
+  let disposed = false;
+
+  void Native.runtimeIdentity()
+    .then((id) => {
+      if (!disposed) identity.set(id);
+    })
+    .catch(() => undefined);
 
   const advanceAutoGuideIfNeeded = async () => {
-    if (!autoGuide() || busy()) return;
+    if (disposed || !autoGuide() || busy()) return;
     const core = props.permissions().filter((p) => p.category === "core");
     const pending = core.find((p) => p.status !== "granted");
     if (!pending) {
@@ -64,16 +70,21 @@ export function PermissionsView(props: PermissionsViewProps) {
 
   let pollInFlight = false;
   const timer = setInterval(() => {
-    if (pollInFlight) return;
+    if (disposed || pollInFlight) return;
     pollInFlight = true;
     void props
       .onRefresh()
-      .then(() => advanceAutoGuideIfNeeded())
+      .then(() => {
+        if (!disposed) return advanceAutoGuideIfNeeded();
+      })
       .finally(() => {
         pollInFlight = false;
       });
   }, 1500);
-  cleanup(() => clearInterval(timer));
+  cleanup(() => {
+    disposed = true;
+    clearInterval(timer);
+  });
 
   const requestAllCore = async () => {
     if (autoGuide()) {
@@ -95,7 +106,9 @@ export function PermissionsView(props: PermissionsViewProps) {
       }
       promptedIds.update((prev) => ({ ...prev, [firstPending.id]: true }));
       await Native.requestAllCorePermissions();
+      if (disposed) return;
       await props.onRefresh();
+      if (disposed) return;
       const refreshed = props.permissions().filter((p) => p.category === "core");
       const granted = refreshed.filter((p) => p.status === "granted").length;
       const pending = refreshed.find((p) => p.status !== "granted");
@@ -115,12 +128,14 @@ export function PermissionsView(props: PermissionsViewProps) {
         });
       }
     } catch (err) {
-      feedback.set({
-        ok: false,
-        text: `请求失败：${err instanceof Error ? err.message : String(err)}`,
-      });
+      if (!disposed) {
+        feedback.set({
+          ok: false,
+          text: `请求失败：${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     } finally {
-      busy.set(false);
+      if (!disposed) busy.set(false);
     }
   };
 
@@ -131,12 +146,14 @@ export function PermissionsView(props: PermissionsViewProps) {
     try {
       if (item.status === "granted") {
         await Native.openSystemSettings(item.settingsUrl);
-        feedback.set({ ok: true, text: `已打开「${item.name}」系统设置` });
+        if (!disposed) feedback.set({ ok: true, text: `已打开「${item.name}」系统设置` });
         return;
       }
       promptedIds.update((prev) => ({ ...prev, [item.id]: true }));
       await Native.requestPermission(item.id);
+      if (disposed) return;
       await props.onRefresh();
+      if (disposed) return;
       feedback.set({
         ok: true,
         text: alreadyPrompted
@@ -144,12 +161,14 @@ export function PermissionsView(props: PermissionsViewProps) {
           : `已弹出「${item.name}」请求，在弹窗点「打开系统设置」或「允许」即可`,
       });
     } catch (err) {
-      feedback.set({
-        ok: false,
-        text: `操作失败：${err instanceof Error ? err.message : String(err)}`,
-      });
+      if (!disposed) {
+        feedback.set({
+          ok: false,
+          text: `操作失败：${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     } finally {
-      busy.set(false);
+      if (!disposed) busy.set(false);
     }
   };
 

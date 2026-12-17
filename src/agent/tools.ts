@@ -210,8 +210,13 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "number",
           description: "1-based display index when using coordinate_space='image' (default 1)",
         },
-        button: { type: "string", enum: ["left", "right"], description: "Mouse button (default left)" },
+        button: { type: "string", enum: ["left", "right", "middle"], description: "Mouse button (default left)" },
         clicks: { type: "number", description: "1 for single, 2 for double, 3 for triple" },
+        modifiers: {
+          type: "array",
+          items: { type: "string", enum: ["cmd", "shift", "opt", "ctrl"] },
+          description: "Optional modifier keys held during click (e.g. ['cmd'] to open link in new tab, ['shift'] for range select)",
+        },
         label: { type: "string", description: "Short label of what is being clicked" },
       },
       required: ["x", "y"],
@@ -236,6 +241,12 @@ export const ALL_TOOLS: ToolSpec[] = [
         screen: {
           type: "number",
           description: "1-based display index when using coordinate_space='image' (default 1)",
+        },
+        button: { type: "string", enum: ["left", "right"], description: "Mouse button for dragging (default left)" },
+        modifiers: {
+          type: "array",
+          items: { type: "string", enum: ["cmd", "shift", "opt", "ctrl"] },
+          description: "Optional modifier keys held during drag (e.g. ['opt'] to duplicate)",
         },
       },
       required: ["from_x", "from_y", "to_x", "to_y"],
@@ -381,11 +392,12 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
   {
     name: "wait",
-    description: "Wait for a short duration in milliseconds (100 - 5000ms) for animations, page loads, or app launches.",
+    description:
+      "Wait briefly (50 - 1500ms). AVOID calling this tool unless a genuinely slow page load or transition is still incomplete; Halo executes clicks, drags, and typing synchronously with visible motion already.",
     parameters: {
       type: "object",
       properties: {
-        ms: { type: "number" },
+        ms: { type: "number", description: "Duration in milliseconds (50 - 1500)" },
       },
       required: ["ms"],
     },

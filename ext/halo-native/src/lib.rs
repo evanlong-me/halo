@@ -106,20 +106,14 @@ struct TakeoverArgs {
 struct KeyboardTypeArgs {
     text: String,
     press_enter: Option<bool>,
+    use_active_ime: Option<bool>,
+    speed: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HotkeyArgs {
     keys: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppleScriptArgs {
-    script: String,
-    language: Option<String>,
-    timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -256,7 +250,12 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "keyboard_type" => {
             let args: KeyboardTypeArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            mac_tools::keyboard_type(&args.text, args.press_enter.unwrap_or(false))?;
+            mac_tools::keyboard_type(
+                &args.text,
+                args.press_enter.unwrap_or(false),
+                args.use_active_ime.unwrap_or(true),
+                args.speed.as_deref(),
+            )?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "keyboard_hotkey" => {
@@ -264,16 +263,6 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
             mac_tools::keyboard_hotkey(&args.keys)?;
             Ok(r#"{"ok":true}"#.to_string())
-        }
-        "run_applescript" => {
-            let args: AppleScriptArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            let res = mac_tools::run_applescript(
-                &args.script,
-                args.language.as_deref().unwrap_or("applescript"),
-                args.timeout_ms.unwrap_or(15_000),
-            )?;
-            to_json(&res)
         }
         "run_shell" => {
             let args: ShellArgs =
@@ -599,12 +588,14 @@ mod tests {
 
     #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
-        // Near-zero move stays crisp; cross-screen move stays eye-trackable (240..=520ms)
-        assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 70);
+        // Near-zero move has zero wait; cross-screen move stays snappy & eye-trackable (85..=190ms)
+        assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
         let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
-        assert!((240..=520).contains(&mid));
+        assert!((85..=190).contains(&mid));
         let far = mac_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
-        assert_eq!(far, 520);
+        assert_eq!(far, 190);
+        let slow_far = mac_tools::compute_glide_duration_with_speed(0.0, 0.0, 1600.0, 900.0, Some("cinematic"));
+        assert!(slow_far > far);
 
         // Typing cadence slows slightly on punctuation and adapts for long texts
         let short_letter = mac_tools::compute_typing_delay_ms(20, 'a', 1);
@@ -612,6 +603,31 @@ mod tests {
         assert!(short_punct > short_letter);
         let long_letter = mac_tools::compute_typing_delay_ms(300, 'a', 1);
         assert!(long_letter < short_letter);
+
+        // IME segmentation, UTF-16 replacement, and ASCII keycode mapping
+        let segs = mac_tools::split_ime_segments("你好Halo世界！");
+        assert_eq!(
+            segs,
+            vec![
+                mac_tools::ImeSegment::Hanzi("你好".into()),
+                mac_tools::ImeSegment::Other("Halo".into()),
+                mac_tools::ImeSegment::Hanzi("世界".into()),
+                mac_tools::ImeSegment::Other("！".into()),
+            ]
+        );
+        assert_eq!(mac_tools::apply_utf16_replacement("ab👋cd", 4, 1, "你好"), "ab👋你好d");
+        assert_eq!(mac_tools::ascii_to_keycode_and_shift('A'), Some((0x00, true)));
+        assert_eq!(mac_tools::ascii_to_keycode_and_shift('a'), Some((0x00, false)));
+        assert_eq!(mac_tools::format_ime_badge("简体拼音 (SCIM)"), Some("简体拼音".into()));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(mac_tools::hanzi_to_pinyin("你好").as_deref(), Some("nihao"));
+            assert_eq!(mac_tools::hanzi_to_pinyin("绿色").as_deref(), Some("lvse"));
+        }
+
+        // Modifier flag parser
+        assert_ne!(mac_tools::parse_modifier_flags(Some(&["cmd".into(), "shift".into()])), 0);
+        assert_eq!(mac_tools::parse_modifier_flags(None), 0);
 
         // Hotkey formatting & rolling typing preview
         assert_eq!(
