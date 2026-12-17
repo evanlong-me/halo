@@ -585,15 +585,15 @@ export function ModesStage() {
               <span className="truncate">
                 {isRealtime
                   ? isEn
-                    ? "Live voice call · Watches screen seamlessly"
-                    : "实时语音通话 · 边看屏边自然对话与操作"
+                    ? "Live call · Sees your screen while you talk"
+                    : "实时通话 · 边看屏边聊边办"
                   : isCircle
                     ? isEn
-                      ? "Click any button to preview hand-drawn circle guidance"
-                      : "点击下方目标，体验不挡点击的手绘圆圈指路"
+                      ? "Click any target to preview circle guidance"
+                      : "点下方目标，试试手绘圆圈指路"
                     : isEn
-                      ? "Click anywhere below to test smooth mouse control"
-                      : "点击下方任意区域，体验独立模拟鼠标的丝滑操控"}
+                      ? "Click anywhere below to test the cursor"
+                      : "点下方任意区域，试试模拟光标操作"}
               </span>
             </span>
 
@@ -645,8 +645,8 @@ export function ModesStage() {
                 <span className="halo-dot-pulse h-1.5 w-1.5 rounded-full bg-[#34d399]" />
                 <span>
                   {isEn
-                    ? "Live call active · Watching screen · Interrupt anytime"
-                    : "实时通话中 · 实时看屏 · 随时开口打断"}
+                    ? "Live call · Interrupt anytime"
+                    : "实时通话中 · 随时开口打断"}
                 </span>
               </div>
             ) : null}
@@ -725,7 +725,7 @@ export function ModesStage() {
                       : "留存步骤与用量记录 · 下次一键重跑"}
               </span>
             </span>
-            <span className="font-mono">Esc</span>
+            <span className="font-mono">⎋</span>
           </div>
         </div>
       </div>

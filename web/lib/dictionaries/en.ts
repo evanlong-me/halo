@@ -4,7 +4,7 @@ export const en: Dictionary = {
   meta: {
     defaultTitle: "Halo · Your Native Mac Desktop Assistant",
     defaultDescription:
-      "A calm, responsive native Mac assistant. Hold to speak a task or start a live voice call—Halo acts or guides right on screen. Join for priority macOS beta access; first 100 receive a single-use, never-expiring 50% universal voucher.",
+      "A calm, responsive Mac assistant. Hold to speak a task or start a live call—Halo acts or guides on screen. First 100 waitlist members get a never-expiring 50% voucher.",
     ogAlt: "Halo native Mac desktop assistant",
   },
   nav: {
@@ -16,7 +16,7 @@ export const en: Dictionary = {
   },
   hero: {
     headline: "Your Mac, in one line",
-    subheadline: "Hold to speak a task, or start a live voice call—Halo acts or guides right on screen.",
+    subheadline: "Hold to speak a task, or start a live call—Halo acts or guides on screen.",
     emailPlaceholder: "Enter email for beta access",
     submitLabel: "Join waitlist",
     submittingLabel: "Sending…",
@@ -28,41 +28,40 @@ export const en: Dictionary = {
   },
   modesSection: {
     heading: "Two ways to talk, one assistant",
-    body: "Hold to speak for quick actions or circle guides; start a live call to talk naturally while Halo sees your screen.",
+    body: "Hold to speak for quick tasks, or start a live call to work together.",
     controlTab: "Push to talk",
     realtimeTab: "Live call",
     controlTitle: "Say it once—Halo acts or circles where to click",
-    controlDesc:
-      "A visible virtual cursor works smoothly alongside yours and types with your active input method—or draws gentle circles when you ask how.",
+    controlDesc: "A visible cursor acts smoothly and types with your current input method.",
     controlPoints: [
-      "Visible isolated cursor with selectable speed across apps, monitors & desktop phone windows",
-      "Types using your active system input method, or draws click-through guiding circles",
-      "Tracks clean steps, duration, and usage per task—replay recurring flows in one click",
+      "Visible cursor with 3 speeds across apps, displays & phone windows",
+      "Types with your current input method, or circles where to click",
+      "Logs steps, time, and usage—replay routine tasks in one click",
     ],
     realtimeTitle: "Talk live while Halo sees your screen",
-    realtimeDesc: "Tap one hotkey to talk naturally—when clicks or forms are needed, Halo steps in accurately.",
+    realtimeDesc: "Tap one key to talk naturally—Halo steps in whenever clicks are needed.",
     realtimePoints: [
-      "Understands your screen in real time with crisp, natural replies",
-      "Interrupt anytime by voice or hotkey—you stay in control",
-      "Acts on screen or circles elements right inside the call",
+      "Sees your screen in real time with natural replies",
+      "Interrupt anytime by voice or hotkey",
+      "Clicks, fills forms, or circles buttons right inside the call",
     ],
-    guardCaption: "Press Esc to stop · Optional pause on mouse move",
+    guardCaption: "Press ⎋ to stop · Optional pause on mouse move",
   },
   bentoSection: {
     heading: "Quietly fast, always in control",
     body: "Lives in your menu bar, out of the way.",
-    nativeTitle: "If it's on your screen, Halo can operate it",
+    nativeTitle: "If it's on screen, Halo can operate it",
     nativeDesc:
-      "A visible isolated cursor and active input-method typing—no extensions, across web, Mac apps, monitors, and desktop phone windows.",
-    safetyTitle: "Two hotkeys to speak, remembers your style",
+      "No extensions—a visible cursor and your current input method across web, apps, displays, and phone windows.",
+    safetyTitle: "Two hotkeys, remembers your style",
     safetyDesc:
-      "Hold Right Option to speak or press Option + Space for a live call, both customizable—with built-in memory, optional offline bilingual speech, and voiceprint lock.",
-    permissionsTitle: "Just 4 permissions, kept across updates",
+      "Hold Right ⌥ to speak or press ⌥ Space for a live call—with memory, optional offline voice, and voiceprint lock.",
+    permissionsTitle: "Just 4 permissions, kept on update",
     permissionsDesc:
-      "No browser extensions and clean separation between Agent and app settings. Subtle sound cues, light/dark glass, and automatic updates that keep your permissions intact.",
-    trajectoriesTitle: "Clear usage, replay in one click",
+      "No browser extensions and a clean, calm interface—automatic updates keep all permissions intact.",
+    trajectoriesTitle: "Clear usage, 1-click replay",
     trajectoriesDesc:
-      "Saves clean steps alongside per-task usage and duration so nothing is a mystery—rerun tax filings or routine forms in one click.",
+      "Tracks steps, duration, and usage per task—rerun tax filings or forms in one click.",
   },
   modelsSection: {
     heading: "Direct to your models",
@@ -77,7 +76,7 @@ export const en: Dictionary = {
   },
   closingSection: {
     heading: "Reserve priority beta",
-    body: "Priority macOS beta invites by queue—first 100 receive a 50% universal voucher (single-use, never expires).",
+    body: "Priority macOS beta invites by queue—first 100 get a never-expiring 50% universal voucher.",
   },
   waitlist: {
     dialogTitle: "Verify your email to lock your spot",

@@ -13,15 +13,15 @@ export async function GET(request: Request): Promise<NextResponse> {
   const providerLines = HALO_PROVIDERS.map((p) => {
     const cap = p.supportsRealtime
       ? isEn
-        ? "multimodal & live voice"
-        : "多模态与实时语音"
+        ? "screen actions & live call"
+        : "看屏操作与实时通话"
       : p.region === "local"
         ? isEn
-          ? "local & custom endpoints"
-          : "本地与自定义服务"
+          ? "local & custom models"
+          : "本地与自定义模型"
         : isEn
-          ? "multimodal"
-          : "多模态";
+          ? "screen actions & chat"
+          : "看屏操作与问答";
     return `- **${p.name}** (${cap})`;
   }).join("\n");
 
@@ -42,10 +42,10 @@ Built by [Evan Long](https://evanlong.me/en).
 
 ## Everyday Use Cases & Highlights
 
-- **Two Ways to Talk, One Assistant**: Hold **Right Option** (push-to-talk) to run a task across your Mac or draw gentle click-through circles when you ask where/how. Press **Option + Space** to start a live voice call that understands your screen in real time, supports natural interruption, and steps in automatically when clicks or forms are needed.
-- **Visible Isolated Cursor & Active Input Method**: Choose between three cursor speeds and type using your active system input method—no browser extensions needed. Handles online tax filing, multi-page forms, native Mac apps, multiple monitors, and cloud phone, iPhone Mirroring, or emulator windows open on your Mac.
-- **Clear Usage & 1-Click Replay**: Saves clean task steps alongside per-task usage and duration locally so recurring flows like monthly filings replay in one click with a spoken summary.
-- **Memory, Voice & Permission-Preserving Updates**: Customizable global hotkeys, built-in memory that remembers your preferences, web search, optional offline bilingual speech and voiceprint lock, clean separation between Agent and app settings, and only 4 Mac permissions kept intact across automatic updates.
+- **Two Ways to Talk, One Assistant**: Hold **Right ⌥** to run a task or draw gentle circles when you ask where/how. Press **⌥ Space** to start a live call that sees your screen and steps in when clicks are needed.
+- **Visible Cursor & Current Input Method**: Choose from 3 cursor speeds and type with your current input method—no extensions needed, across web, Mac apps, displays, and desktop phone windows.
+- **Clear Usage & 1-Click Replay**: Saves clean steps, duration, and usage per task so recurring flows replay in one click.
+- **Memory, Voice & Seamless Updates**: Customizable hotkeys, built-in memory, optional offline voice & voiceprint lock, and 4 permissions kept intact across updates.
 
 ## Supported Models (Your Own Keys)
 
@@ -67,10 +67,10 @@ ${providerLines}
 
 ## 核心体验与使用场景
 
-- **两种说话方式，同一位助手**：按住**右 Option** 即可直接交代任务，问「在哪 / 怎么弄」时会自动手绘柔和圆圈指路（穿透不挡点击）；按下 **Option + Space** 开启实时通话，边看屏边自然聊天、随时打断，需要点击或填表时自动接手。
-- **独立模拟光标与输入法直输**：肉眼可见的独立模拟光标支持极速、流畅、演示三档速度，并跟随当前系统输入法自然打字；免装浏览器插件，覆盖网页报税填表、本地文档邮件、多块外接显示器，以及电脑里打开的云手机、iPhone 镜像与模拟器窗口。
-- **用量清晰可见，教一次一键复用**：只留存干净的操作步骤与播报结果，并清晰记录每次任务的耗时与用量；周期性填表报税下次一键重跑。
-- **记忆、语音与免重授更新**：双热键均可自由录制，内置长期记忆与联网搜索，支持可选离线中英双语语音与声纹锁定；Agent 与软件设置清晰分离，仅需 4 项基础权限且自动更新保留权限。
+- **两种说话方式，同一位助手**：按住 **右 ⌥** 交代任务，问「在哪」时画柔和圆圈指路；按 **⌥ Space** 开启实时通话，边看屏边聊，需要点击或填表时自动接手。
+- **可见模拟光标与当前输入法**：三档光标速度可选，跟随当前输入法直接打字；免装插件，覆盖网页、桌面软件、多屏与电脑里的手机窗口。
+- **用量一目了然，教一次一键重跑**：记录每次任务的步骤、耗时与用量，常用流程一键复用。
+- **记忆、语音与免重授更新**：双热键均可自定义，支持长期记忆、可选离线双语语音与声纹锁定；仅需 4 项基础权限，自动更新保留权限。
 
 ## 支持的模型服务（自带密钥）
 

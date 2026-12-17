@@ -86,7 +86,7 @@ export const HALO_PROVIDERS: readonly HaloProviderInfo[] = [
   },
   {
     id: "custom",
-    name: "Ollama / Custom",
+    name: "Local / Custom",
     shortName: "Local",
     region: "local",
     protocol: "OpenAI",

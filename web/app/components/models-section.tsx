@@ -189,15 +189,15 @@ export function ModelsSection() {
                   <span className="max-w-[46%] shrink-0 truncate text-[13px] text-ink-muted">
                     {provider.supportsRealtime
                       ? isEn
-                        ? "Vision · Live voice"
-                        : "看屏 · 实时语音"
+                        ? "Screen · Live call"
+                        : "看屏 · 实时通话"
                       : provider.region === "local"
                         ? isEn
                           ? "Local · Custom"
                           : "本地 · 自定义"
                         : isEn
-                          ? "Multimodal"
-                          : "多模态看屏"}
+                          ? "Screen & chat"
+                          : "看屏操作"}
                   </span>
                 </button>
               );
@@ -260,15 +260,15 @@ export function ModelsSection() {
                 <span>
                   {selected.supportsRealtime
                     ? isEn
-                      ? "Screen view + Live voice"
-                      : "看屏 + 实时语音"
+                      ? "Screen · Live call"
+                      : "看屏 · 实时通话"
                     : selected.region === "local"
                       ? isEn
                         ? "Local & custom"
                         : "本地与自定义"
                       : isEn
-                        ? "Multimodal view"
-                        : "多模态看屏"}
+                        ? "Screen & chat"
+                        : "看屏操作"}
                 </span>
               </span>
             </div>
@@ -279,8 +279,8 @@ export function ModelsSection() {
                 <dd className={selected.supportsRealtime ? "text-[#236c4e]" : "text-ink"}>
                   {selected.supportsRealtime
                     ? isEn
-                      ? "Screen actions & live voice"
-                      : "看屏操作 + 实时语音"
+                      ? "Screen actions & live call"
+                      : "看屏操作 · 实时通话"
                     : isEn
                       ? "Screen actions & Q&A"
                       : "看屏操作与问答"}
@@ -291,8 +291,8 @@ export function ModelsSection() {
                 <dd className="text-ink">
                   {selected.region === "local"
                     ? isEn
-                      ? "Local or custom service"
-                      : "本地模型与自定义服务"
+                      ? "Local or custom model"
+                      : "本地或自定义模型"
                     : isEn
                       ? "Any model on your key"
                       : "自由切换该平台任意模型"}

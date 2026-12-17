@@ -164,15 +164,15 @@ export function BentoSection({ locale }: { locale: Locale }) {
 
             <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[12.5px] text-ink">
               <span>
-                {isEn ? "Right ⌥" : "右 Option"}{" "}
+                {isEn ? "Right ⌥" : "右 ⌥"}{" "}
                 <span className="font-sans text-ink-muted">{isEn ? "Hold" : "按住说"}</span>
               </span>
               <span>
-                {isEn ? "⌥ + Space" : "Option + Space"}{" "}
+                ⌥ Space{" "}
                 <span className="font-sans text-ink-muted">{isEn ? "Live" : "实时聊"}</span>
               </span>
               <span>
-                Esc{" "}
+                ⎋{" "}
                 <span className="font-sans text-ink-muted">{isEn ? "Stop" : "停手"}</span>
               </span>
             </div>

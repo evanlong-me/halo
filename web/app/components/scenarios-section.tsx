@@ -83,8 +83,8 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
     id: "phones",
     tabZh: "电脑里的手机窗口",
     tabEn: "Phone windows on Mac",
-    cueZh: "Mac 屏幕上打开的云手机、iPhone 镜像与模拟器窗口，都能直接操作",
-    cueEn: "Operates cloud phones, iPhone Mirroring & emulators open on your Mac",
+    cueZh: "电脑里打开的云手机、iPhone 镜像窗口，都能直接操作",
+    cueEn: "Operates cloud phones & iPhone Mirroring windows open on your Mac",
     cards: [
       {
         id: "multi-phone-ops",
@@ -175,7 +175,7 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleZh: "纪要整理成周报",
         titleEn: "Notes to weekly update",
         badgeZh: "输入法直输",
-        badgeEn: "Active IME",
+        badgeEn: "Current input",
         promptZh: "“把零散会议记录整理成周报，排进 Notion 或飞书。”",
         promptEn: "“Turn rough notes into a clean weekly update inside Notion.”",
         modeZh: "用量清晰可见",
@@ -229,8 +229,8 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         titleEn: "Hands-free file tidy",
         badgeZh: "自定义热键",
         badgeEn: "Custom hotkey",
-        promptZh: "“按住右 Option 随口说：把下载里的截屏和 PDF 按项目分类。”",
-        promptEn: "“Hold Right Option: sort screenshots and PDFs in Downloads into folders.”",
+        promptZh: "“按住右 ⌥ 随口说：把下载里的截屏和 PDF 按项目分类。”",
+        promptEn: "“Hold Right ⌥: sort screenshots and PDFs in Downloads into folders.”",
         modeZh: "离线中英语音",
         modeEn: "Offline voice",
       },
@@ -267,12 +267,12 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
       },
       {
         id: "settings",
-        titleZh: "系统与后台逐步配置",
-        titleEn: "System & DNS setup",
+        titleZh: "系统与设置逐步引导",
+        titleEn: "System & app setup",
         badgeZh: "穿透点击",
         badgeEn: "Click-through",
-        promptZh: "“带我配好域名与权限开关，我点完一步再圈下一步。”",
-        promptEn: "“Walk me through DNS and Mac settings, one circle at a time.”",
+        promptZh: "“带我配好系统设置与权限开关，我点完一步再圈下一步。”",
+        promptEn: "“Walk me through Mac settings, one circle at a time.”",
         modeZh: "不挡操作",
         modeEn: "Non-blocking",
       },
@@ -328,8 +328,8 @@ export function ScenariosSection() {
         </h2>
         <p className="mt-3.5 text-[15.5px] leading-[1.7] text-ink-secondary sm:text-[16px]">
           {isEn
-            ? "Browser tax filing, Mac apps, extra monitors—even cloud phone and iPhone Mirroring windows open on your Mac."
-            : "浏览器报税填表、桌面软件与多块外接屏，连电脑里打开的云手机和镜像窗口都能直接操作。"}
+            ? "Tax forms, Mac apps, extra displays, and even phone windows open on your Mac."
+            : "报税填表、桌面软件、外接多屏，连电脑里的手机窗口也能一起办。"}
         </p>
       </div>
 
