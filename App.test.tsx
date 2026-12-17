@@ -47,13 +47,16 @@ import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, settings } from "./src/
 import { parsePointTag } from "./src/llm/realtime";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
-test("renders unified voice-first Halo HUD without text input or mode toggles", async () => {
+test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
   const app = await open("./App.tsx");
   expect(app.texts()).toContain("Halo");
   expect(app.texts()).toContain("随时开口，交给我");
+  expect(app.texts()).toContain("按住说话");
+  expect(app.texts()).toContain("右侧 Option");
   expect(app.texts()).toContain("实时对话");
-  expect(app.texts()).toContain("说话");
+  expect(app.texts()).toContain("Option + Space");
   expect(app.texts()).toContain("快捷指令");
+  expect(app.texts()).not.toContain("说话");
   expect(app.texts()).not.toContain("发送");
   expect(app.texts()).not.toContain("操控");
   expect(app.texts()).not.toContain("实时");

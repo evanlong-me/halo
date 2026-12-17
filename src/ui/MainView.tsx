@@ -44,9 +44,7 @@ import { pttPressed } from "../agent/ptt";
 import { activeAgent, agents, formatRelativeTime } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
 import {
-  isAsrReady,
   speakTextIfReady,
-  toggleVoiceInput,
   toggleVoiceprintEnrollment,
   voiceNotice,
   voiceRecording,
@@ -108,17 +106,6 @@ export function MainView(props: MainViewProps) {
   const liveSystemAlerts = () => liveTimeline().filter((i) => i.kind === "system");
   const liveToolLogs = () => liveTimeline().filter((i) => i.kind === "tool");
 
-  const handleMicPress = () => {
-    void toggleVoiceInput(
-      (transcript) => {
-        submitVoicePrompt(transcript);
-      },
-      () => {
-        props.onOpenSettings("voice");
-      },
-    );
-  };
-
   const voiceHeadline = () => {
     if (voiceprintEnrolling()) {
       const sec = voiceprintCountdown();
@@ -144,22 +131,12 @@ export function MainView(props: MainViewProps) {
       return realtimeLiveStatus();
     }
     if (voiceRecording()) {
-      return pttPressed() ? `松开 ${settings().pttHotkey.label} 执行` : "说完点击「完成」";
+      return pttPressed() ? `松开 ${settings().pttHotkey.label} 发送` : "";
     }
     if (voiceTranscribing()) return "正在理解你的指令";
     if (voiceNotice()?.text) return voiceNotice()!.text;
     if (agentStatus() === "running") return agentStatusText();
-    if (supportsRealtime()) {
-      const parts: string[] = [];
-      if (settings().pttEnabled) parts.push(`按住 ${settings().pttHotkey.label} 说话`);
-      if (settings().liveToggleEnabled) {
-        parts.push(`按 ${settings().liveToggleHotkey.label} 开关实时对话`);
-      }
-      return parts.length > 0 ? parts.join(" · ") : "点击右侧开始语音对话";
-    }
-    return settings().pttEnabled
-      ? `按住 ${settings().pttHotkey.label} 开始说话`
-      : "点击右侧开始说话";
+    return "";
   };
 
   const headlineColor = () => {
@@ -261,24 +238,26 @@ export function MainView(props: MainViewProps) {
               {voiceHeadline()}
             </Text>
           </View>
-          <Text
-            style={{
-              ...TEXT_BASE,
-              fontSize: 11,
-              numberOfLines: 1,
-              color:
-                voiceTranscribing() || realtimeLiveConnecting()
-                  ? theme().amber
-                  : voiceNotice() && !voiceNotice()?.ok
+          <If when={Boolean(voiceSubline())}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                numberOfLines: 1,
+                color:
+                  voiceTranscribing() || realtimeLiveConnecting()
                     ? theme().amber
-                    : theme().textMuted,
-            }}
-          >
-            {voiceSubline()}
-          </Text>
+                    : voiceNotice() && !voiceNotice()?.ok
+                      ? theme().amber
+                      : theme().textMuted,
+              }}
+            >
+              {voiceSubline()}
+            </Text>
+          </If>
         </View>
 
-        {/* Right Primary Voice Actions */}
+        {/* Right Status Action (active states only) or Two Minimalist Shortcut Hints (idle) */}
         <If when={voiceprintEnrolling()}>
           <Button
             onPress={() => void toggleVoiceprintEnrollment()}
@@ -325,7 +304,13 @@ export function MainView(props: MainViewProps) {
           </Button>
         </If>
 
-        <If when={!voiceprintEnrolling() && agentStatus() !== "running"}>
+        <If
+          when={
+            !voiceprintEnrolling() &&
+            agentStatus() !== "running" &&
+            (realtimeLiveActive() || realtimeLiveConnecting())
+          }
+        >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <If when={realtimeLiveActive()}>
               <Button
@@ -335,7 +320,7 @@ export function MainView(props: MainViewProps) {
                 }}
                 style={{
                   paddingHorizontal: 9,
-                  paddingVertical: 6,
+                  paddingVertical: 5,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
                   backgroundColor: realtimeLiveMuted() ? theme().roseBg : theme().bgPillSubtle,
@@ -358,116 +343,113 @@ export function MainView(props: MainViewProps) {
               </Button>
             </If>
 
-            <If when={!realtimeLiveActive() && !realtimeLiveConnecting()}>
-              <Button
-                disabled={voiceTranscribing()}
-                onPress={handleMicPress}
+            <Button
+              onPress={() => void toggleRealtimeLiveCall()}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+                backgroundColor: realtimeLiveActive() ? theme().roseBg : theme().bgPillSubtle,
+                ...TRANSITION_FAST,
+              }}
+              hoverStyle={{
+                backgroundColor: realtimeLiveActive() ? theme().roseBgHover : theme().bgPillActive,
+              }}
+            >
+              <StatusDot
+                color={realtimeLiveActive() ? theme().rose : theme().amber}
+                size={5}
+                pulse
+              />
+              <Text
                 style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: THEME.radiusControl,
-                  borderCurve: "continuous",
-                  backgroundColor: voiceRecording() ? theme().bgPillActive : theme().bgPillSubtle,
-                  opacity: voiceTranscribing() ? 0.55 : 1,
-                  ...TRANSITION_FAST,
+                  ...TEXT_BASE,
+                  fontSize: 11,
+                  fontWeight: "500",
+                  color: realtimeLiveActive() ? theme().rose : theme().amber,
                 }}
-                hoverStyle={{ backgroundColor: theme().bgPillActive }}
               >
-                <If when={voiceRecording()}>
-                  <StatusDot color={theme().emerald} size={5} pulse />
-                </If>
-                <SvgIcon
-                  src={micIcon}
-                  size={12}
-                  color={
-                    voiceTranscribing()
-                      ? theme().amber
-                      : voiceRecording()
-                        ? theme().emerald
-                        : isAsrReady()
-                          ? theme().textPrimary
-                          : theme().textMuted
-                  }
-                />
-                <Text
+                {realtimeLiveConnecting() ? "连接中…" : "结束"}
+              </Text>
+            </Button>
+          </View>
+        </If>
+
+        <If
+          when={
+            !voiceprintEnrolling() &&
+            agentStatus() !== "running" &&
+            !realtimeLiveActive() &&
+            !realtimeLiveConnecting()
+          }
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <If when={settings().pttEnabled}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                  按住说话
+                </Text>
+                <View
                   style={{
-                    ...TEXT_BASE,
-                    fontSize: 11.5,
-                    fontWeight: "500",
-                    color: voiceTranscribing()
-                      ? theme().amber
-                      : voiceRecording()
-                        ? theme().emerald
-                        : theme().textPrimary,
+                    paddingHorizontal: 6,
+                    paddingVertical: 2.5,
+                    borderRadius: 5,
+                    borderCurve: "continuous",
+                    backgroundColor: theme().bgSubtleSurface,
+                    borderWidth: 0.5,
+                    borderColor: theme().divider,
                   }}
                 >
-                  {voiceRecording() ? "完成" : "说话"}
-                </Text>
-              </Button>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 10.5,
+                      fontWeight: "500",
+                      color: theme().textSecondary,
+                    }}
+                  >
+                    {settings().pttHotkey.label}
+                  </Text>
+                </View>
+              </View>
             </If>
 
-            <If when={supportsRealtime() || realtimeLiveActive() || realtimeLiveConnecting()}>
-              <Button
-                onPress={() => void toggleRealtimeLiveCall()}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingHorizontal: 11,
-                  paddingVertical: 6,
-                  borderRadius: THEME.radiusControl,
-                  borderCurve: "continuous",
-                  backgroundColor:
-                    realtimeLiveActive()
-                      ? theme().roseBg
-                      : realtimeLiveConnecting()
-                        ? theme().bgPillSubtle
-                        : theme().ctaBg,
-                  ...TRANSITION_FAST,
-                }}
-                hoverStyle={{
-                  backgroundColor:
-                    realtimeLiveActive()
-                      ? theme().roseBgHover
-                      : realtimeLiveConnecting()
-                        ? theme().bgPillActive
-                        : theme().ctaBgHover,
-                }}
-              >
-                <StatusDot
-                  color={
-                    realtimeLiveActive()
-                      ? theme().rose
-                      : realtimeLiveConnecting()
-                        ? theme().amber
-                        : theme().emerald
-                  }
-                  size={5}
-                  pulse={realtimeLiveActive() || realtimeLiveConnecting()}
-                />
-                <Text
+            <If when={settings().pttEnabled && settings().liveToggleEnabled && supportsRealtime()}>
+              <VerticalDivider height={11} />
+            </If>
+
+            <If when={settings().liveToggleEnabled && supportsRealtime()}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                  实时对话
+                </Text>
+                <View
                   style={{
-                    ...TEXT_BASE,
-                    fontSize: 11.5,
-                    fontWeight: "600",
-                    color:
-                      realtimeLiveActive()
-                        ? theme().rose
-                        : realtimeLiveConnecting()
-                          ? theme().amber
-                          : theme().ctaText,
+                    paddingHorizontal: 6,
+                    paddingVertical: 2.5,
+                    borderRadius: 5,
+                    borderCurve: "continuous",
+                    backgroundColor: theme().bgSubtleSurface,
+                    borderWidth: 0.5,
+                    borderColor: theme().divider,
                   }}
                 >
-                  {realtimeLiveConnecting()
-                    ? "连接中…"
-                    : realtimeLiveActive()
-                      ? "结束通话"
-                      : "实时对话"}
-                </Text>
-              </Button>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 10.5,
+                      fontWeight: "500",
+                      color: theme().textSecondary,
+                    }}
+                  >
+                    {settings().liveToggleHotkey.label}
+                  </Text>
+                </View>
+              </View>
             </If>
           </View>
         </If>
