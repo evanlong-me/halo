@@ -335,7 +335,8 @@ mod mac {
     }
 
     /// Re-syncs the user's real physical cursor shape at its current location when it is
-    /// parked away from the simulated cursor's editing target.
+    /// parked away from the simulated cursor's editing target. Uses a sub-pixel MouseMoved
+    /// pair so WindowServer always refreshes cursor rects instead of deduplicating a 0-delta move.
     pub fn refresh_real_cursor_shape_away_from(sim_x: f64, sim_y: f64) {
         let (rx, ry) = cursor_location();
         if (rx - sim_x).hypot(ry - sim_y) < 18.0 {
@@ -343,6 +344,7 @@ mod mac {
         }
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        post_tagged_mouse_moved(src_ptr, rx + 0.5, ry);
         post_tagged_mouse_moved(src_ptr, rx, ry);
     }
 
@@ -398,6 +400,7 @@ mod mac {
                 let _ = CGWarpMouseCursorPosition(CGPoint { x: rx, y: ry });
                 let _ = CGAssociateMouseAndMouseCursorPosition(1);
             }
+            post_tagged_mouse_moved(self.src_ptr, rx + 0.5, ry);
             post_tagged_mouse_moved(self.src_ptr, rx, ry);
         }
     }
@@ -469,7 +472,6 @@ mod mac {
         to_y: f64,
         right_button: bool,
         modifiers: u64,
-        speed_scale: f64,
         mut on_step: F,
         mut is_cancelled: C,
     ) where
@@ -497,9 +499,9 @@ mod mac {
         let start = CGPoint { x: from_x, y: from_y };
         let mut last_pt = start;
         let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-        let scale = speed_scale.clamp(0.7, 2.2);
-        let steps = ((dist / 28.0) * scale).clamp(10.0, 26.0).round() as usize;
-        let step_ms = (8.0 * scale).clamp(6.0, 14.0).round() as u64;
+        // Zero-lag adaptive drag: crisp 4ms cadence so macOS reliably registers drags while staying visibly smooth
+        let steps = (dist / 42.0).clamp(8.0, 18.0).round() as usize;
+        let step_ms: u64 = 4;
         unsafe {
             post_tagged_mouse_moved(src_ptr, from_x, from_y);
             thread::sleep(Duration::from_millis(2));
@@ -509,7 +511,7 @@ mod mac {
                 CGEventPost(kCGHIDEventTap, down.0);
             }
             // Minimal press hold so macOS apps reliably enter drag/selection mode
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(8));
             for i in 1..=steps {
                 if is_cancelled() {
                     break;
@@ -693,12 +695,27 @@ mod mac {
         let role = copy_ax_attr(el.0, "AXRole")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
-        match role.as_str() {
-            "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox" => "ibeam",
-            "AXButton" | "AXLink" | "AXMenuItem" | "AXTab" | "AXPopUpButton" | "AXCheckBox"
-            | "AXRadioButton" => "hand",
-            _ => "arrow",
+        let classify_role = |r: &str| -> Option<&'static str> {
+            match r {
+                "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox" => {
+                    Some("ibeam")
+                }
+                "AXButton" | "AXLink" | "AXMenuItem" | "AXTab" | "AXPopUpButton" | "AXCheckBox"
+                | "AXRadioButton" => Some("hand"),
+                _ => None,
+            }
+        };
+        if let Some(kind) = classify_role(&role) {
+            return kind;
         }
+        // In browsers/Electron/WebKit, hit-testing an editable field often lands on inner AXStaticText/AXGroup
+        if let Some(parent) = copy_ax_attr(el.0, "AXParent")
+            && let Some(parent_role) = copy_ax_attr(parent.0, "AXRole").and_then(|v| cf_string_to_rust(v.0))
+            && let Some(kind) = classify_role(&parent_role)
+        {
+            return kind;
+        }
+        "arrow"
     }
 
     #[derive(Debug, Clone)]

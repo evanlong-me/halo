@@ -124,9 +124,9 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("常用模型");
   expect(app.texts()).toContain("语音模型");
   expect(app.texts()).toContain("接口地址");
-  expect(app.texts()).toContain("屏幕识图");
   expect(app.texts()).toContain("gpt-realtime-2.1");
-  expect(app.texts()).toContain("通话时协同操作");
+  expect(app.texts()).not.toContain("屏幕识图");
+  expect(app.texts()).not.toContain("通话时协同操作");
   expect(app.texts()).not.toContain("语音快捷键");
   expect(app.texts()).not.toContain("操作速度");
   expect(app.texts()).not.toContain("操作音效");
@@ -162,6 +162,8 @@ test("opens Agent settings and App settings as separate views and switches provi
 
   await app.press("记忆");
   expect(app.texts()).toContain("记忆与偏好");
+  expect(app.texts()).toContain("记住我的偏好");
+  expect(app.texts()).not.toContain("对话后自动整理记忆");
   expect(app.texts()).not.toContain("海外");
 
   await app.press("能力");
@@ -173,13 +175,13 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 2. Quick-switch to separate App Settings (controls / audio / system)
   await app.press("软件设置");
   expect(app.texts()).toContain("软件设置");
-  expect(app.texts()).toContain("鼠标与输入");
-  expect(app.texts()).toContain("操作速度");
-  expect(app.texts()).toContain("极速");
-  expect(app.texts()).toContain("流畅");
-  expect(app.texts()).toContain("演示");
-  expect(app.texts()).toContain("跟随当前输入法打字");
+  expect(app.texts()).toContain("行为");
   expect(app.texts()).toContain("移动鼠标自动暂停");
+  expect(app.texts()).not.toContain("操作速度");
+  expect(app.texts()).not.toContain("极速");
+  expect(app.texts()).not.toContain("流畅");
+  expect(app.texts()).not.toContain("演示");
+  expect(app.texts()).not.toContain("跟随当前输入法打字");
   expect(app.texts()).not.toContain("独立模拟光标");
   expect(app.texts()).not.toContain("更新后会自动保留全部系统权限");
   expect(app.texts()).toContain("语音快捷键");

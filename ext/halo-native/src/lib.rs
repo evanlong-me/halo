@@ -588,14 +588,12 @@ mod tests {
 
     #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
-        // Near-zero move has zero wait; cross-screen move stays snappy & eye-trackable (85..=190ms)
+        // Near-zero move has zero visual glide; cross-screen visual glide adapts cleanly (65..=155ms)
         assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
         let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
-        assert!((85..=190).contains(&mid));
+        assert!((65..=155).contains(&mid));
         let far = mac_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
-        assert_eq!(far, 190);
-        let slow_far = mac_tools::compute_glide_duration_with_speed(0.0, 0.0, 1600.0, 900.0, Some("cinematic"));
-        assert!(slow_far > far);
+        assert_eq!(far, 155);
 
         // Typing cadence slows slightly on punctuation and adapts for long texts
         let short_letter = mac_tools::compute_typing_delay_ms(20, 'a', 1);

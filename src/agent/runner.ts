@@ -1406,8 +1406,7 @@ async function executeTool(
       const text = String(args.text ?? "");
       const pressEnter = Boolean(args.press_enter);
       await Native.keyboardType(text, pressEnter, {
-        useActiveIme: s.keyboardUseActiveIme,
-        speed: s.mouseSpeed,
+        useActiveIme: true,
       });
       const label = `输入 "${text.slice(0, 24)}${text.length > 24 ? "…" : ""}"`;
       return {
@@ -2210,7 +2209,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   // Unified engine: live voice call ALWAYS starts with Realtime Voice + Specialist Control delegation
   // (using the configured Control Model for pixel-accurate clicking/typing/multi-step GUI ops).
   const s = settings();
-  const hybridEnabled = s.hybridRealtimeControl;
+  const hybridEnabled = true;
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
   const realtimeModelName =
     (creds.realtimeModel || preset.defaultRealtimeModel || "").trim() || controlModelName;

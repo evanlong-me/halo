@@ -451,23 +451,14 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
             ? parsed.maxSteps
             : defaults.maxSteps,
-        mouseSpeed:
-          parsed.mouseSpeed === "balanced" || parsed.mouseSpeed === "cinematic"
-            ? parsed.mouseSpeed
-            : "fast",
-        keyboardUseActiveIme:
-          typeof parsed.keyboardUseActiveIme === "boolean"
-            ? parsed.keyboardUseActiveIme
-            : defaults.keyboardUseActiveIme,
+        mouseSpeed: "fast",
+        keyboardUseActiveIme: true,
         mouseTakeoverGuard:
           parsed.mouseTakeoverOptInMigrated === true && typeof parsed.mouseTakeoverGuard === "boolean"
             ? parsed.mouseTakeoverGuard
             : false,
         mouseTakeoverOptInMigrated: true,
-        hybridRealtimeControl:
-          typeof parsed.hybridRealtimeControl === "boolean"
-            ? parsed.hybridRealtimeControl
-            : defaults.hybridRealtimeControl,
+        hybridRealtimeControl: true,
         voiceNoiseSuppression:
           typeof parsed.voiceNoiseSuppression === "boolean"
             ? parsed.voiceNoiseSuppression

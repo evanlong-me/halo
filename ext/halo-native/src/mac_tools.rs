@@ -77,14 +77,6 @@ fn sleep_cancellable(ms: u64, my_gen: u64) -> bool {
     INPUT_CANCEL_GEN.load(Ordering::SeqCst) == my_gen
 }
 
-pub fn speed_multiplier(speed: Option<&str>) -> f64 {
-    match speed.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("cinematic") => 1.85,
-        Some("balanced") => 1.35,
-        _ => 1.0,
-    }
-}
-
 /// Maps image pixel coordinates `(x, y)` from a screenshot of size `(img_w, img_h)`
 /// onto macOS logical screen points `(logical_w, logical_h)`.
 pub fn scale_point(
@@ -553,6 +545,7 @@ pub struct MouseActionPayload {
     pub dy: Option<i32>,
     pub label: Option<String>,
     pub modifiers: Option<Vec<String>>,
+    #[allow(dead_code)]
     pub speed: Option<String>,
 }
 
@@ -564,61 +557,32 @@ pub struct MouseActionResult {
     pub logical_y: f64,
 }
 
-/// Computes a snappy, eye-trackable smooth Bezier glide duration (in milliseconds) proportional
-/// to screen travel distance (~10–23 frames at 120Hz in default fast mode, zero wait under 8px).
-pub fn compute_glide_duration_with_speed(
-    from_x: f64,
-    from_y: f64,
-    to_x: f64,
-    to_y: f64,
-    speed: Option<&str>,
-) -> u64 {
+/// Computes adaptive visual glide duration (in ms) for the decoupled 120Hz virtual cursor.
+/// Execution itself never blocks on this duration (0ms wait); the cursor smoothly glides visually.
+pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> u64 {
     let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-    if dist < 8.0 {
+    if dist < 6.0 {
         return 0;
     }
-    let scale = speed_multiplier(speed);
-    let base = ((dist / 4200.0) * 1000.0).clamp(85.0, 190.0);
-    (base * scale).clamp(60.0, 420.0).round() as u64
+    ((dist / 6800.0) * 1000.0).clamp(65.0, 155.0).round() as u64
 }
 
-#[cfg(test)]
-pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> u64 {
-    compute_glide_duration_with_speed(from_x, from_y, to_x, to_y, None)
-}
-
-/// Computes brisk, visibly streaming per-character cadence (in milliseconds) for typing,
-/// staying crisp on long text while keeping a subtle punctuation rhythm.
-pub fn compute_typing_delay_with_speed(
-    total_chars: usize,
-    ch: char,
-    index: usize,
-    speed: Option<&str>,
-) -> u64 {
+/// Computes ultra-snappy, adaptive per-character streaming cadence (in milliseconds) for typing.
+pub fn compute_typing_delay_ms(total_chars: usize, ch: char, index: usize) -> u64 {
     let base: f64 = if total_chars <= 45 {
-        8.0
-    } else if total_chars <= 120 {
-        5.0
-    } else if total_chars <= 260 {
-        3.0
+        4.0
+    } else if total_chars <= 140 {
+        2.5
     } else {
-        2.0
+        1.5
     };
     let rhythm: f64 = match ch {
-        '\n' => 12.0,
-        '.' | ',' | '!' | '?' | ';' | ':' | '。' | '，' | '！' | '？' | '；' | '：' | '、' => 6.0,
-        ' ' => 2.0,
+        '\n' => 6.0,
+        '.' | ',' | '!' | '?' | ';' | ':' | '。' | '，' | '！' | '？' | '；' | '：' | '、' => 3.0,
         _ => 0.0,
     };
-    let jitter: f64 = ((index.wrapping_mul(7) % 3) as f64) - 1.0;
-    let raw = (base + rhythm + jitter).clamp(2.0, 24.0);
-    let scale = speed_multiplier(speed);
-    (raw * scale).clamp(2.0, 48.0).round() as u64
-}
-
-#[cfg(test)]
-pub fn compute_typing_delay_ms(total_chars: usize, ch: char, index: usize) -> u64 {
-    compute_typing_delay_with_speed(total_chars, ch, index, None)
+    let jitter: f64 = ((index.wrapping_mul(7) % 3) as f64) * 0.5;
+    (base + rhythm + jitter).clamp(1.0, 12.0).round() as u64
 }
 
 /// Formats a shortcut key array into a clean canonical macOS keycap badge label (e.g. `⇧⌘C`, `⌘Space`).
@@ -737,11 +701,9 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         };
 
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
-        let speed_ref = p.speed.as_deref();
-        let speed_scale = speed_multiplier(speed_ref);
         let mod_flags = parse_modifier_flags(p.modifiers.as_deref());
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
-        let glide_ms = compute_glide_duration_with_speed(anchor_x, anchor_y, lx, ly, speed_ref);
+        let glide_ms = compute_glide_duration_ms(anchor_x, anchor_y, lx, ly);
         let glide_sec = glide_ms as f64 / 1000.0;
         let shape = if p.action == "scroll" {
             "arrow"
@@ -749,13 +711,13 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             ffi::probe_cursor_shape_at(lx, ly)
         };
 
+        // Zero-delay execution: OS actions run immediately with 0ms artificial pre-wait,
+        // while the 120Hz virtual cursor glides smoothly on its own Bezier curve & triggers
+        // tactile click/scroll feedback cleanly upon arrival.
         match p.action.as_str() {
             "move" => {
                 let lbl = p.label.as_deref().unwrap_or("移动中…");
                 let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some(shape));
-                if !sleep_cancellable(glide_ms, my_gen) {
-                    return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
-                }
                 ffi::mouse_move(lx, ly);
             }
             "click" | "double_click" | "triple_click" | "right_click" | "middle_click" => {
@@ -777,10 +739,6 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     _ => "点击",
                 };
                 let lbl = p.label.as_deref().unwrap_or(default_lbl);
-                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some(shape));
-                if !sleep_cancellable(glide_ms, my_gen) {
-                    return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
-                }
                 let click_cmd = if button == ffi::MouseButton::Right {
                     "right_click"
                 } else {
@@ -802,10 +760,6 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 let lx2 = lx2_opt.unwrap_or(lx);
                 let ly2 = ly2_opt.unwrap_or(ly);
                 let lbl = p.label.as_deref().unwrap_or(if right_button { "右键拖拽" } else { "拖拽" });
-                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some("grab"));
-                if !sleep_cancellable(glide_ms, my_gen) {
-                    return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
-                }
                 let _ = cursor_daemon::send_with_shape("drag_start", Some(lx), Some(ly), Some(lbl), Some("grab"));
                 let _ = crate::sfx_daemon::play("click");
                 ffi::mouse_drag(
@@ -815,7 +769,6 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     ly2,
                     right_button,
                     mod_flags,
-                    speed_scale,
                     |sx, sy| {
                         let _ = cursor_daemon::send_with_shape("drag_move", Some(sx), Some(sy), Some(lbl), Some("grab"));
                     },
@@ -837,10 +790,6 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     "向右滚动"
                 };
                 let lbl = p.label.as_deref().unwrap_or(default_lbl);
-                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some("arrow"));
-                if !sleep_cancellable(glide_ms, my_gen) {
-                    return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
-                }
                 let _ = cursor_daemon::send_scroll(lx, ly, dx as f64, dy as f64, Some(lbl));
                 ffi::mouse_scroll(lx, ly, dx, dy, || {
                     INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen
@@ -1272,12 +1221,12 @@ pub fn keyboard_type(
             play_key_sfx_throttled(last_sfx, ch);
         }
 
+        let _ = speed;
         let is_plain_layout = active_ime.as_ref().is_some_and(|i| i.is_layout);
         let can_try_pinyin = use_active_ime
             && total <= 80
             && active_ime.as_ref().is_some_and(|i| i.is_pinyin);
         let mut pinyin_english_submode = false;
-        let speed_scale = speed_multiplier(speed);
 
         if total > 0 {
             let _ = cursor_daemon::send_typing(Some("输入中"), ime_badge.as_deref());
@@ -1297,7 +1246,7 @@ pub fn keyboard_type(
                         && before.marked_length == 0
                         && let Some(pinyin) = hanzi_to_pinyin(&phrase)
                     {
-                        let key_delay_ms = (12.0 * speed_scale).clamp(8.0, 28.0).round() as u64;
+                        let key_delay_ms: u64 = 7;
                         let mut aborted = false;
                         for (pi, pch) in pinyin.chars().enumerate() {
                             if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
@@ -1420,7 +1369,7 @@ pub fn keyboard_type(
                                 char_idx,
                                 false,
                             );
-                            let delay = compute_typing_delay_with_speed(total, ch, char_idx, speed);
+                            let delay = compute_typing_delay_ms(total, ch, char_idx);
                             char_idx += 1;
                             if !sleep_cancellable(delay, my_gen) {
                                 return Ok(());
@@ -1457,7 +1406,7 @@ pub fn keyboard_type(
                             char_idx,
                             false,
                         );
-                        let delay = compute_typing_delay_with_speed(total, ch, char_idx, speed);
+                        let delay = compute_typing_delay_ms(total, ch, char_idx);
                         char_idx += 1;
                         if !sleep_cancellable(delay, my_gen) {
                             return Ok(());

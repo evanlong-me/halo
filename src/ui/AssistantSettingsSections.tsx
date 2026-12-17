@@ -32,7 +32,6 @@ import {
   openMemoryFolder,
   saveMemory,
   setCompanionStyle,
-  setMemoryAutoExtract,
   setMemoryEnabled,
   updateMemoryProfile,
 } from "../agent/memory";
@@ -308,29 +307,6 @@ export function MemoryCompanionSettingsSection() {
             enabled={() => settings().memoryEnabled}
             onPress={() => {
               setMemoryEnabled(!settings().memoryEnabled);
-              playSfx("confirm");
-            }}
-          />
-        </View>
-
-        <View
-          style={{
-            minHeight: 44,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: 14,
-            borderBottomWidth: 1,
-            borderColor: theme().dividerSoft,
-          }}
-        >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-            对话后自动整理记忆
-          </Text>
-          <PillToggle
-            enabled={() => settings().memoryAutoExtract}
-            onPress={() => {
-              setMemoryAutoExtract(!settings().memoryAutoExtract);
               playSfx("confirm");
             }}
           />

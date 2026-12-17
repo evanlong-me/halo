@@ -7,7 +7,6 @@ import {
   getActiveProvider,
   isVisionModel,
   PROVIDERS,
-  saveSettings,
   setActiveProviderId,
   settings,
   updateActiveCredentials,
@@ -22,7 +21,6 @@ import {
   ChoiceChip,
   footerBarStyle,
   PageHeader,
-  PillToggle,
   SegmentedControl,
   settingsCardStyle,
   SettingsGroupHeader,
@@ -229,7 +227,12 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     </Text>
                     <Input
                       value={active().creds.model}
-                      onChange={({ value }) => updateActiveCredentials({ model: value })}
+                      onChange={({ value }) =>
+                        updateActiveCredentials({
+                          model: value,
+                          visionEnabled: isVisionModel(value),
+                        })
+                      }
                       placeholder={active().preset.defaultModel || "输入模型名称"}
                       style={inlineInputStyle()}
                     />
@@ -306,8 +309,6 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     alignItems: "center",
                     paddingHorizontal: 14,
                     gap: 10,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
                   }}
                 >
                   <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
@@ -320,58 +321,6 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
                   />
                 </View>
-
-                {/* Vision Toggle */}
-                <View
-                  style={{
-                    minHeight: 44,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 14,
-                    borderBottomWidth: active().preset.realtimeProtocol ? 1 : 0,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                    屏幕识图
-                  </Text>
-                  <PillToggle
-                    enabled={() => active().creds.visionEnabled}
-                    onPress={() => {
-                      playSfx("confirm");
-                      updateActiveCredentials({ visionEnabled: !active().creds.visionEnabled });
-                    }}
-                  />
-                </View>
-
-                {/* Hybrid realtime control delegation */}
-                <If when={Boolean(active().preset.realtimeProtocol)}>
-                  <View
-                    style={{
-                      minHeight: 44,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      gap: 12,
-                    }}
-                  >
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                      通话时协同操作
-                    </Text>
-                    <PillToggle
-                      enabled={() => settings().hybridRealtimeControl}
-                      onPress={() => {
-                        playSfx("confirm");
-                        void saveSettings({
-                          ...settings(),
-                          hybridRealtimeControl: !settings().hybridRealtimeControl,
-                        });
-                      }}
-                    />
-                  </View>
-                </If>
               </View>
             </View>
           </If>

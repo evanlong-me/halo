@@ -38,13 +38,10 @@ import {
 import {
   formatHotkeySymbol,
   saveSettings,
-  setKeyboardUseActiveIme,
   setLiveToggleEnabled,
-  setMouseSpeed,
   setPttEnabled,
   setSoundEffectsEnabled,
   settings,
-  type MouseSpeed,
 } from "../llm/providers";
 import type { PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget } from "../native";
 import { UpdateSettingsSection } from "./AssistantSettingsSections";
@@ -74,12 +71,6 @@ export interface AppSettingsViewProps {
   onSwitchToAgentSettings: () => void;
   onBack: () => void;
 }
-
-const SPEED_OPTIONS: Array<{ value: MouseSpeed; label: string }> = [
-  { value: "fast", label: "极速" },
-  { value: "balanced", label: "流畅" },
-  { value: "cinematic", label: "演示" },
-];
 
 export function AppSettingsView(props: AppSettingsViewProps) {
   void refreshVoiceStatus();
@@ -195,56 +186,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "controls"}>
             <View style={{ gap: 16 }}>
               <View>
-                <SettingsGroupHeader title="鼠标与输入" icon={slidersIcon} />
+                <SettingsGroupHeader title="行为" icon={slidersIcon} />
                 <View style={settingsCardStyle()}>
-                  <View
-                    style={{
-                      minHeight: 46,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      gap: 12,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                      操作速度
-                    </Text>
-                    <View style={{ width: 176 }}>
-                      <SegmentedControl<MouseSpeed>
-                        options={SPEED_OPTIONS}
-                        value={() => settings().mouseSpeed}
-                        onChange={(val) => setMouseSpeed(val)}
-                      />
-                    </View>
-                  </View>
-
-                  <View
-                    style={{
-                      minHeight: 44,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      gap: 12,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                      跟随当前输入法打字
-                    </Text>
-                    <PillToggle
-                      enabled={() => settings().keyboardUseActiveIme}
-                      onPress={() => {
-                        setKeyboardUseActiveIme(!settings().keyboardUseActiveIme);
-                        playSfx("confirm");
-                      }}
-                    />
-                  </View>
-
                   <View
                     style={{
                       minHeight: 44,

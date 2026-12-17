@@ -703,13 +703,15 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     CGFloat combinedScale = fmax(0.01, self.popScale * self.clickScale * self.flightScale * typeScale);
     CGPoint hotspot = CGPointMake(kHotspotX + scrollNudgeX, kHotspotY + self.popOffsetY + scrollNudgeY);
-    CGFloat anchorY = self.followingRealCursor ? hotspot.y : (hotspot.y + 9.5 * combinedScale);
-    CGFloat textOffsetX = 22.0;
+    BOOL isIBeam = !self.followingRealCursor && (self.typingActive || [self.cursorShape isEqualToString:@"ibeam"]);
+    BOOL isHand = !self.followingRealCursor && !isIBeam && [self.cursorShape isEqualToString:@"hand"];
+    CGFloat anchorY = self.followingRealCursor
+        ? hotspot.y
+        : (isIBeam ? hotspot.y : (hotspot.y + 9.5 * combinedScale));
+    CGFloat textOffsetX = self.followingRealCursor ? 2.0 : (isIBeam ? 13.0 : 22.0);
     BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
 
-    if (self.followingRealCursor) {
-        textOffsetX = 2.0;
-    } else {
+    if (!self.followingRealCursor) {
         // Active drag grab contact dot right beneath the tip
         if (self.isDragging) {
             CGFloat gr = 4.2;
@@ -720,18 +722,25 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGContextRestoreGState(ctx);
         }
 
-        // Autonomous simulated clone cursor (morphs to crisp I-beam when editing text)
-        BOOL isIBeam = self.typingActive || [self.cursorShape isEqualToString:@"ibeam"];
-        BOOL isHand = !isIBeam && [self.cursorShape isEqualToString:@"hand"];
+        // Autonomous simulated clone cursor (morphs to crisp monochrome macOS I-beam when editing)
         if (isIBeam) {
             CGFloat halfH = 8.5 * combinedScale;
-            CGFloat serifW = 4.2 * combinedScale;
-            CGFloat barW = 1.9;
-            // Subtle warm halo & dark rim for instant readability over both light/dark editors
+            CGFloat serifW = 3.8 * combinedScale;
+            CGFloat stemW = 1.5;
+            CGFloat caretBreath = self.typingActive ? (0.80 + 0.20 * sin(now * 6.5)) : 1.0;
+
+            // High-contrast monochrome outline matching the pointer arrow's Light/Dark polarity
+            CGFloat outR = lerpF(1.0, 0.06, dm);
+            CGFloat outG = lerpF(1.0, 0.06, dm);
+            CGFloat outB = lerpF(1.0, 0.08, dm);
+            CGFloat fgR = lerpF(0.08, 0.98, dm);
+            CGFloat fgG = lerpF(0.08, 0.98, dm);
+            CGFloat fgB = lerpF(0.11, 1.00, dm);
+
             CGContextSaveGState(ctx);
             CGContextSetLineCap(ctx, kCGLineCapRound);
-            CGContextSetLineWidth(ctx, barW + 2.4);
-            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, lerpF(0.95, 0.28, dm));
+            CGContextSetLineWidth(ctx, stemW + 2.0);
+            CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.92 * caretBreath);
             CGContextBeginPath(ctx);
             CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
             CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
@@ -741,8 +750,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y + halfH);
             CGContextStrokePath(ctx);
 
-            CGContextSetLineWidth(ctx, barW);
-            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.98);
+            CGContextSetLineWidth(ctx, stemW);
+            CGContextSetRGBStrokeColor(ctx, fgR, fgG, fgB, 0.98 * caretBreath);
             CGContextBeginPath(ctx);
             CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
             CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
@@ -992,7 +1001,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGPoint returnStart;
 @property(nonatomic, assign) CGFloat returnArcH;
 
-// Bezier flight state
+// Bezier flight state & decoupled zero-delay arrival effects
 @property(nonatomic, assign) BOOL bezierActive;
 @property(nonatomic, assign) NSTimeInterval bezierStartTime;
 @property(nonatomic, assign) NSTimeInterval bezierDuration;
@@ -1000,6 +1009,10 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGPoint bezierControl;
 @property(nonatomic, assign) CGPoint bezierEnd;
 @property(nonatomic, assign) BOOL bezierRocketMode;
+@property(nonatomic, copy) NSString *pendingArrivalShape;
+@property(nonatomic, copy) NSString *pendingArrivalAction;
+@property(nonatomic, assign) CGFloat pendingScrollDx;
+@property(nonatomic, assign) CGFloat pendingScrollDy;
 
 // Drag trail state
 @property(nonatomic, assign) BOOL isDragging;
@@ -1337,6 +1350,8 @@ static CGEventRef haloCursorMouseTapCallback(
     self.cursorView.typingActive = NO;
     self.cursorView.imeName = @"";
     self.cursorView.cursorShape = @"arrow";
+    self.pendingArrivalShape = nil;
+    self.pendingArrivalAction = nil;
     self.cursorView.clickScale = 1.0;
     self.cursorView.flightScale = 1.0;
     self.cursorView.tiltAngleDeg = 0.0;
@@ -1351,6 +1366,10 @@ static CGEventRef haloCursorMouseTapCallback(
     self.isDragging = NO;
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
+    self.cursorView.imeName = @"";
+    self.cursorView.cursorShape = @"arrow";
+    self.pendingArrivalShape = nil;
+    self.pendingArrivalAction = nil;
     self.typingActiveUntil = 0.0;
 
     if (saveResume && self.detachedForTask && self.initializedPos) {
@@ -1450,10 +1469,12 @@ static CGEventRef haloCursorMouseTapCallback(
         needsRedraw = YES;
     }
 
-    // Auto-expire typing caret after brief inactivity
+    // Auto-expire typing caret & revert I-beam cleanly after brief inactivity
     if (self.cursorView.typingActive && self.typingActiveUntil > 0.0 && now >= self.typingActiveUntil) {
         self.cursorView.typingActive = NO;
         self.typingActiveUntil = 0.0;
+        self.cursorView.imeName = @"";
+        self.cursorView.cursorShape = @"arrow";
         needsRedraw = YES;
     }
 
@@ -1630,6 +1651,30 @@ static CGEventRef haloCursorMouseTapCallback(
             self.cursorView.tiltAngleDeg = 0.0;
             self.cursorView.flightScale = 1.0;
             [self updateWindowFrame];
+
+            if (self.pendingArrivalShape.length > 0) {
+                self.cursorView.cursorShape = self.pendingArrivalShape;
+                self.pendingArrivalShape = nil;
+                needsRedraw = YES;
+            }
+            if (self.pendingArrivalAction.length > 0) {
+                NSString *act = self.pendingArrivalAction;
+                self.pendingArrivalAction = nil;
+                if ([act isEqualToString:@"click"]) {
+                    self.clickStartTime = now;
+                    [self.cursorView triggerRippleAt:now style:HaloRippleStyleLeft];
+                    needsRedraw = YES;
+                } else if ([act isEqualToString:@"right_click"]) {
+                    self.clickStartTime = now;
+                    [self.cursorView triggerRippleAt:now style:HaloRippleStyleRight];
+                    needsRedraw = YES;
+                } else if ([act isEqualToString:@"scroll"]) {
+                    self.cursorView.scrollStartTime = now;
+                    self.cursorView.scrollDx = self.pendingScrollDx;
+                    self.cursorView.scrollDy = self.pendingScrollDy;
+                    needsRedraw = YES;
+                }
+            }
 
             if (self.circlePhase == HaloCirclePhaseSwoop) {
                 self.circlePhase = HaloCirclePhaseDraw;
@@ -1836,8 +1881,8 @@ static CGEventRef haloCursorMouseTapCallback(
         self.bezierEnd = endPt;
         self.bezierStartTime = now;
         self.bezierDuration = dur > 0.0
-            ? fmin(fmax(dur, 0.05), 0.90)
-            : fmin(fmax(dist / 4200.0, 0.085), 0.19);
+            ? fmin(fmax(dur, 0.055), 0.32)
+            : fmin(fmax(dist / 6800.0, 0.065), 0.155);
         self.bezierRocketMode = NO;
         self.bezierActive = YES;
         [self ensureOverlayVisibleAtCGPoint:endPt];
@@ -1961,12 +2006,21 @@ static CGEventRef haloCursorMouseTapCallback(
             self.cursorView.imeName = @"";
         }
     }
-    if (shapeStr != nil && shapeStr.length > 0) {
-        self.cursorView.cursorShape = shapeStr;
-    } else if ([cmd isEqualToString:@"typing"]) {
-        self.cursorView.cursorShape = @"ibeam";
-    } else if ([cmd isEqualToString:@"circle"] || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"drag_end"]) {
+    if ([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"]
+        || [cmd isEqualToString:@"hotkey"] || [cmd isEqualToString:@"circle"]
+        || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"drag_end"]) {
         self.cursorView.cursorShape = @"arrow";
+        self.pendingArrivalShape = nil;
+        self.pendingArrivalAction = nil;
+    } else if ([cmd isEqualToString:@"typing"]) {
+        if (self.bezierActive) {
+            self.pendingArrivalShape = @"ibeam";
+        } else {
+            self.cursorView.cursorShape = @"ibeam";
+        }
+    } else if ([cmd isEqualToString:@"drag_start"] || [cmd isEqualToString:@"drag_move"]) {
+        self.cursorView.cursorShape = shapeStr.length > 0 ? shapeStr : @"grab";
+        self.pendingArrivalShape = nil;
     }
     if (![cmd isEqualToString:@"hotkey"]) {
         self.cursorView.hotkeyBadgeUntil = 0.0;
@@ -2107,15 +2161,26 @@ static CGEventRef haloCursorMouseTapCallback(
                     self.circleView.dragEndCG = CGPointMake(x, y);
                     [self.circleView setNeedsDisplay:YES];
                 }
-            } else if ([cmd isEqualToString:@"move"]) {
-                // Smooth curved Bezier glide on EVERY move (synchronized with mac_tools.rs!)
-                NSTimeInterval reqDur = durNum ? durNum.doubleValue : 0.0;
-                [self launchBezierToPoint:CGPointMake(x, y) duration:reqDur atTime:now];
-            } else {
-                // Click / right_click / drag_start / drag_end / scroll at exact target
+            } else if ([cmd isEqualToString:@"move"] || [cmd isEqualToString:@"click"]
+                       || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]
+                       || [cmd isEqualToString:@"drag_start"]) {
+                // Zero-delay execution + always-smooth 120Hz Bezier glide:
+                // Fly as crisp arrow and morph shape + fire click/scroll visuals right on touchdown!
                 CGFloat dist = hypot(x - self.curX, y - self.curY);
-                if (detachClone && dist > 10.0) {
+                NSString *targetShape = shapeStr.length > 0
+                    ? shapeStr
+                    : ([cmd isEqualToString:@"drag_start"] ? @"grab" : @"arrow");
+                if (dist > 6.0) {
                     NSTimeInterval reqDur = durNum ? durNum.doubleValue : 0.0;
+                    self.cursorView.cursorShape = @"arrow";
+                    self.pendingArrivalShape = targetShape;
+                    if ([cmd isEqualToString:@"click"] || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]) {
+                        self.pendingArrivalAction = cmd;
+                        self.pendingScrollDx = ndx ? ndx.doubleValue : 0.0;
+                        self.pendingScrollDy = ndy ? ndy.doubleValue : -240.0;
+                    } else {
+                        self.pendingArrivalAction = nil;
+                    }
                     [self launchBezierToPoint:CGPointMake(x, y) duration:reqDur atTime:now];
                 } else {
                     self.bezierActive = NO;
@@ -2127,8 +2192,25 @@ static CGEventRef haloCursorMouseTapCallback(
                     self.velY = 0.0;
                     self.cursorView.tiltAngleDeg = 0.0;
                     self.cursorView.flightScale = 1.0;
+                    self.cursorView.cursorShape = targetShape;
+                    self.pendingArrivalShape = nil;
+                    self.pendingArrivalAction = nil;
                     [self updateWindowFrame];
                 }
+            } else {
+                // drag_end or other terminal spatial command at exact target
+                self.bezierActive = NO;
+                self.curX = x;
+                self.curY = y;
+                self.targetX = x;
+                self.targetY = y;
+                self.velX = 0.0;
+                self.velY = 0.0;
+                self.cursorView.tiltAngleDeg = 0.0;
+                self.cursorView.flightScale = 1.0;
+                self.pendingArrivalShape = nil;
+                self.pendingArrivalAction = nil;
+                [self updateWindowFrame];
             }
         }
     }
@@ -2153,12 +2235,13 @@ static CGEventRef haloCursorMouseTapCallback(
         [self.cursorView setNeedsDisplay:YES];
     }
 
-    // Action-specific tactile visuals
-    if ([cmd isEqualToString:@"click"]) {
+    // Action-specific tactile visuals (deferred to touchdown automatically when gliding)
+    BOOL deferredToArrival = (self.bezierActive && self.pendingArrivalAction.length > 0);
+    if ([cmd isEqualToString:@"click"] && !deferredToArrival) {
         self.clickStartTime = now;
         [self.cursorView triggerRippleAt:now style:HaloRippleStyleLeft];
         [self.cursorView setNeedsDisplay:YES];
-    } else if ([cmd isEqualToString:@"right_click"]) {
+    } else if ([cmd isEqualToString:@"right_click"] && !deferredToArrival) {
         self.clickStartTime = now;
         [self.cursorView triggerRippleAt:now style:HaloRippleStyleRight];
         [self.cursorView setNeedsDisplay:YES];
@@ -2183,7 +2266,7 @@ static CGEventRef haloCursorMouseTapCallback(
         [self.cursorView triggerRippleAt:now style:HaloRippleStyleDrop];
         [self.circleView setNeedsDisplay:YES];
         [self.cursorView setNeedsDisplay:YES];
-    } else if ([cmd isEqualToString:@"scroll"]) {
+    } else if ([cmd isEqualToString:@"scroll"] && !deferredToArrival) {
         self.cursorView.scrollStartTime = now;
         self.cursorView.scrollDx = ndx ? ndx.doubleValue : 0.0;
         self.cursorView.scrollDy = ndy ? ndy.doubleValue : -240.0;

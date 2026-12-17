@@ -702,7 +702,7 @@ export async function consolidateMemoryFromTurn(params: {
   onUsage?: (usage: TokenUsage) => void;
 }): Promise<void> {
   const s = settings();
-  if (!s.memoryEnabled || !s.memoryAutoExtract) return;
+  if (!s.memoryEnabled) return;
   const prompt = params.userPrompt.trim();
   const reply = params.assistantReply.trim();
   if (prompt.length < 4 || !reply) return;
