@@ -187,7 +187,8 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("⌥ Space");
   expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右 ⌥");
-  expect(app.texts()).toContain("录制按键");
+  expect(app.texts()).toContain("自定义按键");
+  expect(app.texts()).not.toContain("已就绪");
   expect(app.texts()).not.toContain("模型与服务");
   expect(app.texts()).not.toContain("海外");
   expect(app.texts()).not.toContain("无感画面流 (1 FPS)");

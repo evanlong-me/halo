@@ -8,7 +8,6 @@ import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import {
   cancelPttKeyCapture,
-  pttActive,
   pttCapturingTarget,
   startPttKeyCapture,
   syncPttConfig,
@@ -38,16 +37,11 @@ import {
 } from "../agent/voice";
 import {
   formatHotkeySymbol,
-  isSameHotkey,
-  LIVE_TOGGLE_HOTKEY_PRESETS,
-  PTT_HOTKEY_PRESETS,
   saveSettings,
   setKeyboardUseActiveIme,
   setLiveToggleEnabled,
-  setLiveToggleHotkey,
   setMouseSpeed,
   setPttEnabled,
-  setPttHotkey,
   setSoundEffectsEnabled,
   settings,
   type MouseSpeed,
@@ -55,7 +49,6 @@ import {
 import type { PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget } from "../native";
 import { UpdateSettingsSection } from "./AssistantSettingsSections";
 import {
-  ChoiceChip,
   footerBarStyle,
   HairlineProgress,
   IconButton,
@@ -96,43 +89,24 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const coreTotal = () => corePerms().length || 4;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
 
-  const applyPresetHotkey = (target: VoiceHotkeyTarget, preset: PttHotkeyConfig) => {
-    const sym = formatHotkeySymbol(preset.label);
-    const other = target === "live_toggle" ? settings().pttHotkey : settings().liveToggleHotkey;
-    if (isSameHotkey(preset, other)) {
-      playSfx("error");
-      voiceNotice.set({ ok: false, text: `「${sym}」已被另一项快捷键占用` });
-      return;
-    }
-    const normalized = { ...preset, label: sym };
-    if (target === "live_toggle") {
-      setLiveToggleHotkey(normalized);
-      void syncPttConfig({ liveToggleHotkey: normalized });
-      voiceNotice.set({ ok: true, text: `实时对话已设为 ${sym}` });
-    } else {
-      setPttHotkey(normalized);
-      void syncPttConfig({ pttHotkey: normalized });
-      voiceNotice.set({ ok: true, text: `按住说话已设为 ${sym}` });
-    }
-    playSfx("confirm");
-  };
-
   const renderHotkeySlot = (opts: {
     target: VoiceHotkeyTarget;
     title: string;
     enabled: () => boolean;
     onToggleEnabled: () => void;
     current: () => PttHotkeyConfig;
-    presets: PttHotkeyConfig[];
     borderedBottom?: boolean;
   }) => {
     const isCapturing = () => pttCapturingTarget() === opts.target;
     return (
       <View
         style={{
+          minHeight: 46,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
           paddingHorizontal: 14,
-          paddingVertical: 11,
-          gap: 9,
+          gap: 10,
           borderBottomWidth: opts.borderedBottom ? 1 : 0,
           borderColor: theme().dividerSoft,
           opacity: opts.enabled() ? 1 : 0.6,
@@ -141,18 +115,10 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           transitionTimingFunction: "ease-out",
         }}
       >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
           <Text
             style={{
               ...TEXT_BASE,
-              flex: 1,
               fontSize: 12,
               fontWeight: "500",
               color: theme().textPrimary,
@@ -160,47 +126,36 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           >
             {opts.title}
           </Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Keycap label={opts.current().label} />
-            <UIButton
-              label={isCapturing() ? "请按键…" : "录制按键"}
-              variant="secondary"
-              size="md"
-              active={isCapturing}
-              tone={() => (isCapturing() ? "amber" : "default")}
-              onPress={() => {
-                if (isCapturing()) {
-                  void cancelPttKeyCapture();
-                } else {
-                  void startPttKeyCapture(opts.target, (spec, tgt) => {
-                    const name = tgt === "live_toggle" ? "实时对话" : "按住说话";
-                    voiceNotice.set({
-                      ok: true,
-                      text: `${name}已设为 ${formatHotkeySymbol(spec.label)}`,
-                    });
-                  });
-                }
-              }}
-            />
-            <PillToggle
-              enabled={opts.enabled}
-              onPress={opts.onToggleEnabled}
-              onLabel="开启"
-              offLabel="关闭"
-            />
-          </View>
+          <Keycap label={opts.current().label} />
         </View>
 
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={opts.presets} key={(p) => p.label}>
-            {(p) => (
-              <ChoiceChip
-                label={formatHotkeySymbol(p().label)}
-                selected={() => isSameHotkey(opts.current(), p())}
-                onPress={() => applyPresetHotkey(opts.target, p())}
-              />
-            )}
-          </Each>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <UIButton
+            label={isCapturing() ? "请按键…" : "自定义按键"}
+            variant="secondary"
+            size="md"
+            active={isCapturing}
+            tone={() => (isCapturing() ? "amber" : "default")}
+            onPress={() => {
+              if (isCapturing()) {
+                void cancelPttKeyCapture();
+              } else {
+                void startPttKeyCapture(opts.target, (spec, tgt) => {
+                  const name = tgt === "live_toggle" ? "实时对话" : "按住说话";
+                  voiceNotice.set({
+                    ok: true,
+                    text: `${name}已设为 ${formatHotkeySymbol(spec.label)}`,
+                  });
+                });
+              }
+            }}
+          />
+          <PillToggle
+            enabled={opts.enabled}
+            onPress={opts.onToggleEnabled}
+            onLabel="开启"
+            offLabel="关闭"
+          />
         </View>
       </View>
     );
@@ -318,12 +273,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
 
               <View>
-                <SettingsGroupHeader
-                  title="语音快捷键"
-                  icon={keyboardIcon}
-                  right={pttActive() ? "已就绪" : "需开启权限"}
-                  dotColor={pttActive() ? theme().emerald : theme().amber}
-                />
+                <SettingsGroupHeader title="语音快捷键" icon={keyboardIcon} />
                 <View style={settingsCardStyle()}>
                   {renderHotkeySlot({
                     target: "live_toggle",
@@ -336,7 +286,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       void syncPttConfig({ liveToggleEnabled: next });
                     },
                     current: () => settings().liveToggleHotkey,
-                    presets: LIVE_TOGGLE_HOTKEY_PRESETS,
                     borderedBottom: true,
                   })}
                   {renderHotkeySlot({
@@ -350,7 +299,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       void syncPttConfig({ pttEnabled: next });
                     },
                     current: () => settings().pttHotkey,
-                    presets: PTT_HOTKEY_PRESETS,
                     borderedBottom: false,
                   })}
                 </View>
