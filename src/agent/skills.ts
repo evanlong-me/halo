@@ -12,9 +12,103 @@
  * and full `SKILL.md` / reference files are loaded on demand via `load_skill`.
  */
 
-import { signal } from "nsh";
+import { Storage, signal } from "nsh";
 import { saveSettings, settings } from "../llm/providers";
 import { Native, type DiscoveredSkillFile, type ReadSkillContentResult } from "../native";
+
+const SKILL_USAGE_STORAGE_KEY = "halo.skills.usage.v1";
+const ARCHIVE_SKILLS_DIR = "~/.halo/archive/skills";
+
+export const skillUseCounts = signal<Record<string, number>>({});
+
+export async function loadSkillUsageCounts(): Promise<void> {
+  try {
+    const raw = await Storage.getItem(SKILL_USAGE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        skillUseCounts.set(parsed as Record<string, number>);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function recordSkillUsage(skillId: string): void {
+  const key = skillId.trim().toLowerCase();
+  if (!key) return;
+  const prev = skillUseCounts();
+  const next = { ...prev, [key]: (prev[key] ?? 0) + 1 };
+  skillUseCounts.set(next);
+  void Storage.setItem(SKILL_USAGE_STORAGE_KEY, JSON.stringify(next)).catch(() => undefined);
+}
+
+/**
+ * Code-enforced protection lock for skills:
+ * All user-authored / external skills (non-`auto-*`) and frequently used auto-skills (`useCount >= 3`)
+ * are protected from automated removal or destructive overwrite.
+ */
+export function isProtectedSkill(skill: { id: string; source?: string }): boolean {
+  const id = skill.id.trim().toLowerCase();
+  if (!id.startsWith("auto-")) return true;
+  if (skill.source && skill.source !== "halo") return true;
+  return (skillUseCounts()[id] ?? 0) >= 3;
+}
+
+/**
+ * Creates or revises an auto-crystallized standard `SKILL.md` under `~/.halo/skills/auto-<slug>/SKILL.md`.
+ * Always snapshots any previous version into `~/.halo/archive/skills/` before updating.
+ */
+export async function upsertAutoSkill(params: {
+  slug: string;
+  name: string;
+  description: string;
+  bodyMarkdown: string;
+}): Promise<{ ok: boolean; skillId: string; path: string; archivePath?: string }> {
+  const rawSlug = params.slug
+    .trim()
+    .toLowerCase()
+    .replace(/^auto-+/, "")
+    .replace(/[^a-z0-9\u4e00-\u9fff-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const safeSlug = rawSlug || `workflow-${Date.now().toString(36)}`;
+  const skillId = `auto-${safeSlug}`;
+  const mdPath = `~/.halo/skills/${skillId}/SKILL.md`;
+  let archivePath: string | undefined;
+
+  try {
+    const existing = await Native.fsReadText(mdPath, 64 * 1024);
+    if (existing.ok && existing.exists && existing.content.trim()) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      archivePath = `${ARCHIVE_SKILLS_DIR}/${skillId}-${stamp}.md`;
+      await Native.fsWriteText(archivePath, existing.content);
+    }
+  } catch {
+    // Headless fallback
+  }
+
+  const fullContent = [
+    "---",
+    `name: ${JSON.stringify(params.name.trim().slice(0, 60) || skillId)}`,
+    `description: ${JSON.stringify(params.description.trim().slice(0, 180))}`,
+    "auto_generated: true",
+    `updated_at: ${JSON.stringify(new Date().toISOString())}`,
+    "---",
+    "",
+    params.bodyMarkdown.trim(),
+    "",
+  ].join("\n");
+
+  try {
+    await Native.fsWriteText(mdPath, fullContent);
+    await refreshSkills();
+    return { ok: true, skillId, path: mdPath, archivePath };
+  } catch {
+    return { ok: false, skillId, path: mdPath, archivePath };
+  }
+}
 
 export interface LoadedSkillItem extends DiscoveredSkillFile {
   enabled: boolean;
@@ -139,6 +233,7 @@ export async function loadSkillByName(
   const res = await Native.skillsRead(match.skillMdPath, relativeFile);
   if (res.ok) {
     lastSkillLoadedHint.set(`已激活技能：${match.name}`);
+    recordSkillUsage(match.id);
   }
   return {
     ...res,

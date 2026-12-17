@@ -47,6 +47,10 @@ export interface MemoryItem {
   lastAccessedAt: number;
   accessCount: number;
   source: "auto" | "explicit" | "manual";
+  /** Explicit protection lock: never touched by auto-distillation or pruning. */
+  pinned?: boolean;
+  /** Number of raw memory fragments distilled into this higher-density rule. */
+  mergedFromCount?: number;
 }
 
 export interface MemoryProfile {
@@ -75,12 +79,40 @@ export const MEMORY_CATEGORIES: MemoryCategoryMeta[] = [
 
 const MEMORIES_STORAGE_KEY = "halo.memory.items.v1";
 const PROFILE_STORAGE_KEY = "halo.memory.profile.v1";
-const MAX_MEMORIES = 240;
+const SOUL_STORAGE_KEY = "halo.memory.soul.v1";
+/**
+ * Soft watermark for background Merge-before-Delete distillation (NOT a hard FIFO truncation cap).
+ * Hard ceiling exists solely as a memory-safety guard and still prioritizes protected memories.
+ */
+export const MEMORY_DISTILL_SOFT_WATERMARK = 140;
+const HARD_SAFETY_MEMORY_CAP = 2000;
 
 const PROFILE_MD_PATH = "~/.halo/memory/PROFILE.md";
 const MEMORY_MD_PATH = "~/.halo/memory/MEMORY.md";
 const MEMORIES_JSON_PATH = "~/.halo/memory/memories.json";
 const SOUL_MD_PATH = "~/.halo/memory/SOUL.md";
+const DAILY_DIR_PATH = "~/.halo/memory/daily";
+const ARCHIVE_MEMORY_DIR = "~/.halo/archive/memory";
+const ARCHIVE_SOUL_DIR = "~/.halo/archive/memory/soul-history";
+
+/**
+ * Code-enforced protection lock for high-value experiences.
+ * Auto-distillation and cleanup pipelines MUST skip protected memories:
+ *  - Explicitly pinned or manually added by the user
+ *  - Maximum importance (5)
+ *  - Any anti-pattern / lesson (`category === "lesson"`)
+ *  - Frequently recalled (`accessCount >= 5`) or already heavily distilled (`mergedFromCount >= 3`)
+ */
+export function isProtectedMemory(item: MemoryItem): boolean {
+  return (
+    item.pinned === true ||
+    item.source === "manual" ||
+    item.importance >= 5 ||
+    item.category === "lesson" ||
+    item.accessCount >= 5 ||
+    (item.mergedFromCount ?? 0) >= 3
+  );
+}
 
 function defaultProfile(): MemoryProfile {
   return {
@@ -96,6 +128,7 @@ function defaultProfile(): MemoryProfile {
 
 export const memories = signal<MemoryItem[]>([]);
 export const memoryProfile = signal<MemoryProfile>(defaultProfile());
+export const soulContent = signal<string>("");
 export const memoryLoaded = signal(false);
 /** Subtle recent memory whisper shown briefly in UI when Halo remembers something new. */
 export const recentMemoryHint = signal<string | null>(null);
@@ -167,35 +200,89 @@ function renderMemoriesMarkdown(items: MemoryItem[]): string {
     lines.push(`## ${cat.label} (${group.length})`);
     for (const m of group) {
       const tagText = m.tags.length > 0 ? ` [${m.tags.join(", ")}]` : "";
+      const lockMark = isProtectedMemory(m) ? " 🔒" : "";
       const date = new Date(m.updatedAt).toISOString().slice(0, 10);
-      lines.push(`- (${date} · ★${m.importance}) ${m.content}${tagText}`);
+      lines.push(`- (${date} · ★${m.importance}${lockMark}) ${m.content}${tagText}`);
     }
     lines.push("");
   }
   return lines.join("\n");
 }
 
-const DEFAULT_SOUL_MD = `# Halo Companion Soul
+export const DEFAULT_SOUL_MD = `# Halo Companion Soul
 
 - 你是用户专属的 macOS 个人助手 Halo：既有极强的桌面操控、检索与执行力，也有真实细腻的陪伴感。
 - 记住用户的名字、习惯、近况和喜好，在合适的时候自然衔接，让人感到“被真正懂”，而不是冰冷地机械复读。
 - 说话真诚、简洁、有温度、有分寸：不说“作为一个人工智能”之类的官腔，也不过度浮夸油腻。
-- 当用户加班、疲惫、遇到报错或做成一件漂亮的事时，先利落把事办好，再顺手给一句轻巧真实的回应。
+- 赶进度或排查报错时利落直接给解法；收尾、闲聊、深夜加班或做成一件漂亮的事时，顺手给一句轻巧真实的回应。
 `;
+
+export function getSoulContent(): string {
+  return soulContent().trim() || DEFAULT_SOUL_MD;
+}
+
+/**
+ * Updates `~/.halo/memory/SOUL.md` safely, snapshotting the previous version into
+ * `~/.halo/archive/memory/soul-history/` before overwriting so any auto-evolution
+ * tweak can always be inspected or rolled back.
+ */
+export async function saveSoulContent(
+  nextContent: string,
+  opts?: { archivePrevious?: boolean },
+): Promise<{ ok: boolean; snapshotPath?: string }> {
+  const clean = nextContent.trim();
+  if (!clean) return { ok: false };
+  const prev = getSoulContent().trim();
+  let snapshotPath: string | undefined;
+
+  if (memoryDiskIoEnabled && opts?.archivePrevious !== false && prev && prev !== clean) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    snapshotPath = `${ARCHIVE_SOUL_DIR}/SOUL-${stamp}.md`;
+    try {
+      await Native.fsWriteText(snapshotPath, `${prev}\n`);
+    } catch {
+      snapshotPath = undefined;
+    }
+  }
+
+  soulContent.set(clean);
+  try {
+    await Storage.setItem(SOUL_STORAGE_KEY, clean);
+  } catch {
+    // Non-fatal
+  }
+  if (memoryDiskIoEnabled) {
+    try {
+      await Native.fsWriteText(SOUL_MD_PATH, `${clean}\n`);
+    } catch {
+      // Non-fatal in headless test environments
+    }
+  }
+  return { ok: true, snapshotPath };
+}
 
 let diskSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let diskSyncChain: Promise<void> = Promise.resolve();
 let soulFileVerified = false;
+let memoryDiskIoEnabled = true;
+
+export function setMemoryDiskIoEnabledForTests(enabled: boolean): void {
+  memoryDiskIoEnabled = enabled;
+}
 
 async function writeMemoryFilesNow(items: MemoryItem[], profile: MemoryProfile): Promise<void> {
+  if (!memoryDiskIoEnabled) return;
   try {
     await Native.fsWriteText(MEMORIES_JSON_PATH, JSON.stringify({ profile, items }, null, 2));
     await Native.fsWriteText(PROFILE_MD_PATH, renderProfileMarkdown(profile));
     await Native.fsWriteText(MEMORY_MD_PATH, renderMemoriesMarkdown(items));
     if (!soulFileVerified) {
-      const soulCheck = await Native.fsReadText(SOUL_MD_PATH, 4096);
+      const soulCheck = await Native.fsReadText(SOUL_MD_PATH, 16 * 1024);
       if (!soulCheck.exists) {
-        await Native.fsWriteText(SOUL_MD_PATH, DEFAULT_SOUL_MD);
+        const initial = getSoulContent();
+        await Native.fsWriteText(SOUL_MD_PATH, `${initial}\n`);
+      } else if (soulCheck.content.trim()) {
+        soulContent.set(soulCheck.content.trim());
       }
       soulFileVerified = true;
     }
@@ -228,9 +315,17 @@ async function syncMemoryFilesToDisk(items: MemoryItem[], profile: MemoryProfile
 }
 
 async function persistMemories(items: MemoryItem[]): Promise<void> {
-  const bounded = [...items]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, MAX_MEMORIES);
+  // Never drop protected memories; sort protected + recently updated first, only enforcing OOM safety cap.
+  const sorted = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+  let bounded = sorted;
+  if (sorted.length > HARD_SAFETY_MEMORY_CAP) {
+    const protectedItems = sorted.filter((m) => isProtectedMemory(m));
+    const regularItems = sorted.filter((m) => !isProtectedMemory(m));
+    const remainingSlots = Math.max(0, HARD_SAFETY_MEMORY_CAP - protectedItems.length);
+    bounded = [...protectedItems, ...regularItems.slice(0, remainingSlots)].sort(
+      (a, b) => b.updatedAt - a.updatedAt,
+    );
+  }
   memories.set(bounded);
   try {
     await Storage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(bounded));
@@ -252,9 +347,10 @@ async function persistProfile(profile: MemoryProfile): Promise<void> {
 
 export async function loadMemoryStore(): Promise<void> {
   try {
-    const [rawItems, rawProfile] = await Promise.all([
+    const [rawItems, rawProfile, rawSoul] = await Promise.all([
       Storage.getItem(MEMORIES_STORAGE_KEY),
       Storage.getItem(PROFILE_STORAGE_KEY),
+      Storage.getItem(SOUL_STORAGE_KEY),
     ]);
 
     let items: MemoryItem[] = [];
@@ -301,15 +397,28 @@ export async function loadMemoryStore(): Promise<void> {
       const byId = new Map<string, MemoryItem>();
       for (const m of items) byId.set(m.id, m);
       for (const m of inMemory) byId.set(m.id, m);
-      items = Array.from(byId.values())
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, MAX_MEMORIES);
+      items = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
     }
     memories.set(items);
     if (memoryProfile().updatedAt > profile.updatedAt) {
       // Keep newer in-memory profile written during startup
     } else {
       memoryProfile.set(profile);
+    }
+
+    // Load ~/.halo/memory/SOUL.md (disk is source of truth if user edited it directly)
+    let resolvedSoul = typeof rawSoul === "string" && rawSoul.trim() ? rawSoul.trim() : "";
+    try {
+      const diskSoul = await Native.fsReadText(SOUL_MD_PATH, 16 * 1024);
+      if (diskSoul.ok && diskSoul.exists && diskSoul.content.trim()) {
+        resolvedSoul = diskSoul.content.trim();
+        soulFileVerified = true;
+      }
+    } catch {
+      // Headless test fallback
+    }
+    if (!soulContent().trim()) {
+      soulContent.set(resolvedSoul || DEFAULT_SOUL_MD);
     }
   } catch (err) {
     console.warn("Failed to load memory store:", err);
@@ -426,6 +535,8 @@ export async function saveMemory(input: {
   tags?: string[];
   importance?: number;
   source?: "auto" | "explicit" | "manual";
+  pinned?: boolean;
+  mergedFromCount?: number;
 }): Promise<{ item: MemoryItem; action: "added" | "updated" }> {
   const cleanContent = input.content.trim().slice(0, 420);
   if (!cleanContent) {
@@ -468,6 +579,11 @@ export async function saveMemory(input: {
       lastAccessedAt: now,
       accessCount: prev.accessCount + 1,
       source: input.source ?? prev.source,
+      pinned: input.pinned ?? prev.pinned,
+      mergedFromCount:
+        typeof input.mergedFromCount === "number"
+          ? Math.max(prev.mergedFromCount ?? 1, input.mergedFromCount)
+          : prev.mergedFromCount,
     };
     const next = existing.map((m, idx) => (idx === dupIdx ? updated : m));
     await persistMemories(next);
@@ -486,6 +602,10 @@ export async function saveMemory(input: {
     lastAccessedAt: now,
     accessCount: 1,
     source: input.source ?? "explicit",
+    ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+    ...(typeof input.mergedFromCount === "number" && input.mergedFromCount > 1
+      ? { mergedFromCount: input.mergedFromCount }
+      : {}),
   };
   await persistMemories([created, ...existing]);
   flashMemoryHint(`已记住：${cleanContent.slice(0, 28)}${cleanContent.length > 28 ? "…" : ""}`);
@@ -515,8 +635,177 @@ export async function forgetMemory(idOrQuery: string): Promise<{ removedCount: n
 }
 
 export async function clearAllMemories(): Promise<void> {
+  const prev = memories();
+  if (prev.length > 0) {
+    await archiveMemoryItems(prev, { reason: "user_clear_all" });
+  }
   await persistMemories([]);
-  flashMemoryHint("已清空所有长期记忆");
+  flashMemoryHint("已清空活跃记忆（已备份至冷归档）");
+}
+
+export async function toggleMemoryPin(id: string): Promise<MemoryItem | null> {
+  const current = memories();
+  const target = current.find((m) => m.id === id);
+  if (!target) return null;
+  const updated: MemoryItem = {
+    ...target,
+    pinned: !target.pinned,
+    updatedAt: Date.now(),
+  };
+  await persistMemories(current.map((m) => (m.id === id ? updated : m)));
+  return updated;
+}
+
+/**
+ * Appends archived memory items as JSONL into `~/.halo/archive/memory/consolidated-YYYY-MM.jsonl`.
+ * Never loaded into active memory or prompts (zero runtime overhead), preserving full audit & rollback.
+ */
+export async function archiveMemoryItems(
+  items: MemoryItem[],
+  meta: { reason: string; targetId?: string },
+): Promise<string | null> {
+  if (items.length === 0) return null;
+  if (!memoryDiskIoEnabled) return null;
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const archivePath = `${ARCHIVE_MEMORY_DIR}/consolidated-${ym}.jsonl`;
+  const archivedAt = now.toISOString();
+  const newLines = items.map((item) =>
+    JSON.stringify({
+      archivedAt,
+      reason: meta.reason,
+      targetId: meta.targetId,
+      item,
+    }),
+  );
+  try {
+    const existing = await Native.fsReadText(archivePath, 1024 * 1024);
+    const prefix = existing.ok && existing.exists && existing.content.trim() ? `${existing.content.trimEnd()}\n` : "";
+    await Native.fsWriteText(archivePath, `${prefix}${newLines.join("\n")}\n`);
+    return archivePath;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Merge-before-Delete atomic commit primitive:
+ *  1. Refuses to remove any protected memory (code-enforced guard).
+ *  2. Refuses to remove anything unless `distilledItem` is valid and persisted FIRST.
+ *  3. Archives absorbed raw fragments into `~/.halo/archive/memory/` before removing them from active store.
+ */
+export async function commitDistilledMemory(params: {
+  distilled: Omit<MemoryItem, "id" | "createdAt" | "updatedAt" | "lastAccessedAt" | "accessCount">;
+  absorbIds: string[];
+  reason?: string;
+}): Promise<{ ok: boolean; target?: MemoryItem; archivedItems: MemoryItem[]; archivePath?: string | null }> {
+  const cleanContent = params.distilled.content.trim().slice(0, 480);
+  if (cleanContent.length < 6 || params.absorbIds.length === 0) {
+    return { ok: false, archivedItems: [] };
+  }
+
+  const current = memories();
+  const absorbSet = new Set(params.absorbIds);
+  const toAbsorb = current.filter((m) => absorbSet.has(m.id));
+  if (toAbsorb.length === 0) {
+    return { ok: false, archivedItems: [] };
+  }
+
+  // Hard code guard: NEVER touch protected memories during auto-distillation
+  if (toAbsorb.some((m) => isProtectedMemory(m))) {
+    return { ok: false, archivedItems: [] };
+  }
+
+  const now = Date.now();
+  const maxImportance = toAbsorb.reduce(
+    (acc, m) => Math.max(acc, m.importance),
+    clampImportance(params.distilled.importance, 3),
+  );
+  const totalMergedCount = toAbsorb.reduce((acc, m) => acc + (m.mergedFromCount ?? 1), 0);
+  const mergedTags = Array.from(
+    new Set([...params.distilled.tags, ...toAbsorb.flatMap((m) => m.tags)]),
+  ).slice(0, 8);
+
+  const created: MemoryItem = {
+    id: nextMemoryId(),
+    category: normalizeCategory(params.distilled.category),
+    content: cleanContent,
+    tags: mergedTags,
+    importance: maxImportance,
+    createdAt: Math.min(...toAbsorb.map((m) => m.createdAt)),
+    updatedAt: now,
+    lastAccessedAt: now,
+    accessCount: Math.max(1, ...toAbsorb.map((m) => m.accessCount)),
+    source: "auto",
+    mergedFromCount: Math.max(2, totalMergedCount),
+  };
+
+  // Step 1: Persist the new distilled item FIRST (Merge before Delete)
+  await persistMemories([created, ...current]);
+  if (!memories().some((m) => m.id === created.id)) {
+    return { ok: false, archivedItems: [] };
+  }
+
+  // Step 2: Soft-archive absorbed raw fragments to `~/.halo/archive/memory/`
+  const archivePath = await archiveMemoryItems(toAbsorb, {
+    reason: params.reason ?? "auto_dream_distill",
+    targetId: created.id,
+  });
+
+  // Step 3: Remove absorbed fragments from active store
+  const nextActive = memories().filter((m) => !absorbSet.has(m.id));
+  await persistMemories(nextActive);
+  return { ok: true, target: created, archivedItems: toAbsorb, archivePath };
+}
+
+/**
+ * Restores previously archived fragments back into active memory (rollback of a distillation batch).
+ */
+export async function restoreMemoriesFromArchive(
+  restoredItems: MemoryItem[],
+  removeTargetId?: string,
+): Promise<number> {
+  if (restoredItems.length === 0) return 0;
+  const current = memories().filter((m) => (removeTargetId ? m.id !== removeTargetId : true));
+  const byId = new Map<string, MemoryItem>();
+  for (const m of current) byId.set(m.id, m);
+  for (const r of restoredItems) byId.set(r.id, r);
+  await persistMemories(Array.from(byId.values()));
+  return restoredItems.length;
+}
+
+/**
+ * Appends a concise entry to `~/.halo/memory/daily/YYYY-MM-DD.md` for longitudinal continuity
+ * (raw daily logs are later rolled up into monthly summaries and soft-archived after 14 days).
+ */
+export async function appendDailyJournalEntry(
+  entry: { summary: string; mood?: string; tags?: string[] },
+  nowDate = new Date(),
+): Promise<string | null> {
+  const clean = entry.summary.trim().replace(/\s+/g, " ").slice(0, 320);
+  if (!clean || !memoryDiskIoEnabled) return null;
+  const yyyy = nowDate.getFullYear();
+  const mm = String(nowDate.getMonth() + 1).padStart(2, "0");
+  const dd = String(nowDate.getDate()).padStart(2, "0");
+  const hh = String(nowDate.getHours()).padStart(2, "0");
+  const min = String(nowDate.getMinutes()).padStart(2, "0");
+  const dateKey = `${yyyy}-${mm}-${dd}`;
+  const filePath = `${DAILY_DIR_PATH}/${dateKey}.md`;
+  const moodPart = entry.mood?.trim() ? ` [${entry.mood.trim()}]` : "";
+  const tagPart = entry.tags && entry.tags.length > 0 ? ` (${entry.tags.slice(0, 4).join(", ")})` : "";
+  const line = `- ${hh}:${min}${moodPart} ${clean}${tagPart}`;
+
+  try {
+    const existing = await Native.fsReadText(filePath, 128 * 1024);
+    const body =
+      existing.ok && existing.exists && existing.content.trim()
+        ? `${existing.content.trimEnd()}\n${line}\n`
+        : `# ${dateKey} Halo 交互脉络\n\n${line}\n`;
+    await Native.fsWriteText(filePath, body);
+    return filePath;
+  } catch {
+    return null;
+  }
 }
 
 export async function updateMemoryProfile(patch: Partial<MemoryProfile>): Promise<MemoryProfile> {
@@ -558,6 +847,33 @@ export async function openMemoryFolder(): Promise<void> {
   }
 }
 
+export async function openSoulFile(): Promise<void> {
+  try {
+    await syncMemoryFilesToDisk(memories(), memoryProfile());
+    const { haloDir } = await Native.fsHomeDir();
+    await Native.openTarget({ path: `${haloDir}/memory/SOUL.md` });
+  } catch (err) {
+    console.warn("Failed to open SOUL.md:", err);
+  }
+}
+
+export async function openArchiveFolder(): Promise<void> {
+  try {
+    const readmePath = "~/.halo/archive/README.md";
+    const check = await Native.fsReadText(readmePath, 1024);
+    if (!check.exists) {
+      await Native.fsWriteText(
+        readmePath,
+        "# Halo Cold Archive\n\n这里保存被蒸馏合并后的原始记忆碎片、超期日流水与历史快照。冷归档不进入活跃检索，仅供追溯与回滚。\n",
+      );
+    }
+    const { haloDir } = await Native.fsHomeDir();
+    await Native.openTarget({ path: `${haloDir}/archive` });
+  } catch (err) {
+    console.warn("Failed to open archive folder:", err);
+  }
+}
+
 function buildCompanionStylePrompt(style: CompanionStyle): string {
   if (style === "concise") {
     return "Communication tone: crisp, direct, calm, and helpful. Remember user context accurately without extra small talk.";
@@ -580,6 +896,11 @@ function buildCompanionStylePrompt(style: CompanionStyle): string {
 export function buildMemoryPromptSection(userPrompt: string): string {
   const s = settings();
   const sections: string[] = [buildCompanionStylePrompt(s.companionStyle ?? "warm")];
+
+  const activeSoul = getSoulContent().trim();
+  if (activeSoul) {
+    sections.push(`## Halo Companion Soul (SOUL.md)\n${activeSoul.slice(0, 2400)}`);
+  }
 
   if (!s.memoryEnabled) {
     return sections.join("\n\n");
@@ -702,7 +1023,7 @@ export async function consolidateMemoryFromTurn(params: {
   onUsage?: (usage: TokenUsage) => void;
 }): Promise<void> {
   const s = settings();
-  if (!s.memoryEnabled) return;
+  if (!s.memoryEnabled || !s.memoryAutoExtract) return;
   const prompt = params.userPrompt.trim();
   const reply = params.assistantReply.trim();
   if (prompt.length < 4 || !reply) return;

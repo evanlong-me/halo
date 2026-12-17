@@ -72,6 +72,12 @@ export interface AgentSession {
   tokenUsage?: SessionTokenUsage;
   /** Wall-clock execution duration (ms) of the latest run. */
   lastDurationMs?: number;
+  /** Number of successful one-click replays (used for automatic skill crystallization). */
+  replayCount?: number;
+  /** Slug of the auto-generated SKILL.md crystallized from this trajectory (if any). */
+  autoSkillSlug?: string;
+  /** Whether the user steered or manually intervened during this session. */
+  hadUserCorrection?: boolean;
 }
 
 export const TRAJECTORY_TOOLS = new Set([
@@ -174,6 +180,13 @@ function prepareForDisk(list: AgentSession[]): AgentSession[] {
       ...(typeof a.lastDurationMs === "number" && a.lastDurationMs > 0
         ? { lastDurationMs: Math.round(a.lastDurationMs) }
         : {}),
+      ...(typeof a.replayCount === "number" && a.replayCount > 0
+        ? { replayCount: Math.round(a.replayCount) }
+        : {}),
+      ...(typeof a.autoSkillSlug === "string" && a.autoSkillSlug.trim()
+        ? { autoSkillSlug: a.autoSkillSlug.trim().slice(0, 80) }
+        : {}),
+      ...(a.hadUserCorrection ? { hadUserCorrection: true } : {}),
     };
   });
 
@@ -249,6 +262,13 @@ export async function loadAgents(): Promise<void> {
               lastOutcome,
               ...(tokenUsage ? { tokenUsage } : {}),
               ...(lastDurationMs ? { lastDurationMs } : {}),
+              ...(typeof item.replayCount === "number" && item.replayCount > 0
+                ? { replayCount: Math.round(item.replayCount) }
+                : {}),
+              ...(typeof item.autoSkillSlug === "string" && item.autoSkillSlug.trim()
+                ? { autoSkillSlug: item.autoSkillSlug.trim().slice(0, 80) }
+                : {}),
+              ...(item.hadUserCorrection === true ? { hadUserCorrection: true } : {}),
             };
           })
           // Drop legacy empty placeholder "实时语音对话" sessions that recorded zero steps

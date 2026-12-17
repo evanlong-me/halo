@@ -14,7 +14,15 @@ import {
   syncPttConfig,
 } from "./src/agent/ptt";
 import { loadMcpServers, syncAllEnabledMcpServers } from "./src/agent/mcp";
+import { loadEvolutionState, startAutoDreamMonitor } from "./src/agent/evolution";
+import { loadKnowledgeStore } from "./src/agent/knowledge";
 import { loadMemoryStore } from "./src/agent/memory";
+import {
+  loadProactiveBudget,
+  markUserInteraction,
+  refreshPullSuggestions,
+  startProactiveMonitor,
+} from "./src/agent/proactive";
 import {
   agentStatus,
   backToAgentsHome,
@@ -27,7 +35,7 @@ import {
 } from "./src/agent/runner";
 import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
-import { refreshSkills } from "./src/agent/skills";
+import { loadSkillUsageCounts, refreshSkills } from "./src/agent/skills";
 import { checkForHaloUpdates, startBackgroundUpdateChecks } from "./src/agent/updater";
 import {
   refreshVoiceStatus,
@@ -84,10 +92,21 @@ function HaloApp() {
     syncSfxEnabled(settings().soundEffectsEnabled);
     void syncVoiceFrontEndConfig();
     void syncPttConfig();
+    void loadSkillUsageCounts();
     void refreshSkills();
+    void loadKnowledgeStore();
+    void loadProactiveBudget();
+    void loadEvolutionState();
     void loadMcpServers().then(() => syncAllEnabledMcpServers());
     if (desktopAvailable) {
       startBackgroundUpdateChecks();
+      const isBusy = () =>
+        agentStatus() === "running" ||
+        agentStatus() === "paused" ||
+        realtimeLiveActive() ||
+        realtimeLiveConnecting();
+      startProactiveMonitor(isBusy);
+      startAutoDreamMonitor(isBusy);
     }
   });
   void loadAgents();
@@ -126,6 +145,8 @@ function HaloApp() {
     const win = Window.get("main");
     if (!win) return;
     lastShownAt = Date.now();
+    markUserInteraction(lastShownAt);
+    void refreshPullSuggestions();
     const st = win.state();
     if (!st?.visible) {
       win.show();
@@ -271,6 +292,8 @@ function HaloApp() {
       onFocusChange={({ focused }) => {
         if (focused) {
           lastShownAt = Date.now();
+          markUserInteraction(lastShownAt);
+          void refreshPullSuggestions();
           return;
         }
         if (activeTab() === "main" && Date.now() - lastShownAt > 350) {

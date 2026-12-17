@@ -59,8 +59,18 @@ import {
 import { getToolsForMode } from "./tools";
 import { executeMcpTool, isMcpToolName } from "./mcp";
 import {
+  buildKnowledgePromptSection,
+  readKnowledgeNote,
+  saveKnowledgeNote,
+  searchKnowledge,
+} from "./knowledge";
+import {
+  schedulePostTaskEvolution,
+  scheduleRealtimeCallEvolution,
+} from "./evolution";
+import { markUserInteraction } from "./proactive";
+import {
   buildMemoryPromptSection,
-  consolidateMemoryFromTurn,
   forgetMemory,
   saveMemory,
   searchMemories,
@@ -102,6 +112,92 @@ export const replayStage = signal<ReplayStage>("idle");
 /** Count of trajectory steps already completed in the current replay run. */
 export const completedReplaySteps = signal<number>(0);
 
+export interface PendingActionGuard {
+  id: string;
+  toolName: string;
+  title: string;
+  detail: string;
+}
+
+/** High-risk tool action awaiting one-click user confirmation (Action Guard). */
+export const pendingActionGuard = signal<PendingActionGuard | null>(null);
+
+let actionGuardResolver: ((approved: boolean) => void) | null = null;
+
+const HIGH_RISK_SHELL_RE =
+  /(^|[;&|]\s*)(sudo\b|rm\s+-[^\s]*r|rm\s+-[^\s]*f|chmod\s+-R|chown\s+-R|mkfs\b|dd\s+if=|diskutil\s+erase|killall\b|shutdown\b|reboot\b|launchctl\s+(unload|remove|bootout)|defaults\s+delete|git\s+push\s+[^\n]*(--force|-f)\b|git\s+reset\s+--hard)/i;
+
+const HIGH_RISK_MCP_TOOL_RE =
+  /(^|_)(delete|remove|destroy|drop|purge|send|publish|post|pay|transfer|charge|purchase|order|submit)(_|$)/i;
+
+/**
+ * Classifies whether a tool call touches destructive system operations or external send/write
+ * actions that require explicit one-click user confirmation before execution.
+ */
+export function assessToolRisk(
+  toolName: string,
+  args: Record<string, unknown>,
+): { requiresConfirmation: boolean; title: string; detail: string } {
+  if (toolName === "run_shell") {
+    const command = String(args.command ?? "").trim();
+    if (command && HIGH_RISK_SHELL_RE.test(command)) {
+      return {
+        requiresConfirmation: true,
+        title: "高风险终端命令，确认执行？",
+        detail: command.slice(0, 120),
+      };
+    }
+  }
+  if (isMcpToolName(toolName)) {
+    const parts = toolName.split("__");
+    const rawTool = parts[parts.length - 1] ?? toolName;
+    if (HIGH_RISK_MCP_TOOL_RE.test(rawTool)) {
+      return {
+        requiresConfirmation: true,
+        title: `外部扩展敏感操作 (${rawTool})，确认执行？`,
+        detail: JSON.stringify(args).slice(0, 120),
+      };
+    }
+  }
+  return { requiresConfirmation: false, title: "", detail: "" };
+}
+
+export function resolveActionGuard(approved: boolean): void {
+  const resolver = actionGuardResolver;
+  actionGuardResolver = null;
+  pendingActionGuard.set(null);
+  resolver?.(approved);
+}
+
+async function requestActionConfirmation(
+  toolName: string,
+  title: string,
+  detail: string,
+  signalRef?: AbortSignal,
+): Promise<boolean> {
+  if (signalRef?.aborted) return false;
+  const id = nextId("guard");
+  pendingActionGuard.set({ id, toolName, title, detail });
+  agentStatusText.set("等待确认关键操作…");
+  setCursorStatus("等待确认…");
+  playSfx("confirm");
+
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      if (actionGuardResolver) {
+        actionGuardResolver = null;
+        pendingActionGuard.set(null);
+      }
+      resolve(false);
+    };
+    signalRef?.addEventListener("abort", onAbort, { once: true });
+    actionGuardResolver = (approved) => {
+      signalRef?.removeEventListener("abort", onAbort);
+      resolve(approved);
+    };
+  });
+}
+
 export function timeline(): TimelineItem[] {
   return liveTimeline();
 }
@@ -132,6 +228,9 @@ let liveCompactedCount = 0;
 let liveOriginalGoal = "";
 let livePendingSteers: string[] = [];
 let lastFailedTaskPrompt = "";
+let liveCorrectionNotes: string[] = [];
+let liveHadUserCorrection = false;
+let liveRealtimeTranscriptBuffer: Array<{ role: "user" | "assistant"; text: string }> = [];
 
 function resetLiveSessionMemory(): void {
   liveMessages = [];
@@ -139,6 +238,8 @@ function resetLiveSessionMemory(): void {
   liveCompactedCount = 0;
   liveOriginalGoal = "";
   livePendingSteers = [];
+  liveCorrectionNotes = [];
+  liveHadUserCorrection = false;
   pendingSteerCount.set(0);
   liveTaskPlan.set([]);
 }
@@ -454,6 +555,7 @@ function friendlyToolStatus(name: string): string {
       return "处理中…";
     default:
       if (name.startsWith("memory_")) return "整理记忆…";
+      if (name.startsWith("kb_")) return "查阅知识库…";
       if (name.startsWith("mcp__")) return "调用扩展工具…";
       return "执行操作…";
   }
@@ -544,6 +646,7 @@ const AGENT_RESEARCH_TOOLS_RULE = [
   "- Use `web_fetch(url)` (Jina Reader Markdown extraction) to read the full content of any webpage or API endpoint before answering or summarizing.",
   "- Use `load_skill(name)` whenever an installed `.agents` / Halo skill matches the user's request, and use any connected `mcp__*` tools directly when appropriate.",
   "- Use `memory_save`, `memory_search`, `memory_forget`, and `memory_update_profile` to actively remember user preferences, names, projects, and life details.",
+  "- Use `kb_search`, `kb_read`, and `kb_save` to consult or update the user's local Markdown personal knowledge base (`~/.halo/knowledge/` and mounted read-only note vaults).",
   "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and `run_shell` whenever needed to inspect or manipulate non-GUI state accurately.",
 ].join("\n");
 
@@ -553,6 +656,7 @@ function buildLiveRealtimeSystemPrompt(
   userPromptHint = "",
 ): string {
   const memorySection = buildMemoryPromptSection(userPromptHint);
+  const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
   const hybridRule = hybridControlEnabled
     ? [
@@ -576,6 +680,7 @@ function buildLiveRealtimeSystemPrompt(
   return [
     "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
     memorySection,
+    knowledgeSection,
     skillsSection,
     hybridRule,
     visionRule,
@@ -596,12 +701,14 @@ function buildSystemPrompt(
   userPromptHint = "",
 ): string {
   const memorySection = buildMemoryPromptSection(userPromptHint);
+  const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
 
   if (mode === "realtime") {
     return [
       "You are Halo in REALTIME MODE (ultra-fast macOS desktop & personal assistant).",
       memorySection,
+      knowledgeSection,
       skillsSection,
       "Inspect fast via Accessibility UI tree (`get_ui_tree`) or `capture_screen` when visual inspection is needed, and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
       AGENT_RESEARCH_TOOLS_RULE,
@@ -629,6 +736,7 @@ function buildSystemPrompt(
   return [
     "You are Halo, a warm, minimalist, fast, reliable macOS personal desktop assistant with long-term memory, Agent Skills, and MCP tools—capable of effortlessly completing both instant actions and complex multi-step one-sentence long tasks.",
     memorySection,
+    knowledgeSection,
     skillsSection,
     modeDesc,
     AGENT_RESEARCH_TOOLS_RULE,
@@ -663,6 +771,11 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "检索记忆中…";
     case "memory_forget":
       return "整理记忆中…";
+    case "kb_search":
+    case "kb_read":
+      return "查阅知识库…";
+    case "kb_save":
+      return "沉淀知识中…";
     case "capture_screen":
       return "观察屏幕…";
     case "get_ui_tree":
@@ -1103,6 +1216,56 @@ async function executeTool(
       };
     }
 
+    case "kb_search": {
+      const query = String(args.query ?? "").trim();
+      const limit = typeof args.limit === "number" ? args.limit : 6;
+      const hits = searchKnowledge(query, { limit });
+      return {
+        ok: true,
+        summary: `检索知识库 (${hits.length} 篇)`,
+        content: JSON.stringify({
+          ok: true,
+          count: hits.length,
+          notes: hits.map((n) => ({
+            slug: n.slug,
+            title: n.title,
+            summary: n.summary,
+            tags: n.tags,
+            origin: n.origin,
+            filePath: n.filePath,
+            updatedAt: new Date(n.updatedAt).toISOString().slice(0, 10),
+          })),
+        }),
+      };
+    }
+
+    case "kb_read": {
+      const slugOrPath = String(args.slug_or_path ?? "").trim();
+      const res = await readKnowledgeNote(slugOrPath);
+      return {
+        ok: res.ok,
+        summary: res.ok
+          ? `读取笔记「${res.meta?.title || slugOrPath}」`
+          : `未找到笔记: ${slugOrPath.slice(0, 24)}`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "kb_save": {
+      const title = String(args.title ?? "").trim();
+      const content = String(args.content ?? "").trim();
+      const summary = typeof args.summary === "string" ? args.summary.trim() : undefined;
+      const tags = Array.isArray(args.tags) ? args.tags.map(String) : [];
+      const source = typeof args.source === "string" ? args.source.trim() : undefined;
+      const mode = args.mode === "replace" ? "replace" : "merge";
+      const res = await saveKnowledgeNote({ title, content, summary, tags, source, mode });
+      return {
+        ok: true,
+        summary: `${res.action === "merged" ? "更新" : "存入"}知识库「${res.meta.title.slice(0, 18)}」`,
+        content: JSON.stringify({ ok: true, action: res.action, slug: res.meta.slug, path: res.meta.filePath }),
+      };
+    }
+
     case "capture_screen": {
       const { preset } = getActiveProvider();
       const cap: ScreenCaptureResult = await Native.captureScreen(1280, true, {
@@ -1470,6 +1633,25 @@ async function executeTool(
           }),
         };
       }
+      const risk = assessToolRisk("run_shell", args);
+      if (risk.requiresConfirmation) {
+        const approved = await requestActionConfirmation(
+          "run_shell",
+          risk.title,
+          risk.detail,
+          signalRef,
+        );
+        if (!approved) {
+          return {
+            ok: false,
+            summary: "用户已取消高风险命令",
+            content: JSON.stringify({
+              cancelled: true,
+              note: "User declined confirmation for this high-risk shell command. Do not retry it without explicit instruction.",
+            }),
+          };
+        }
+      }
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
       const res = await Native.runShell(command, cwd);
       const summary = `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`;
@@ -1634,6 +1816,20 @@ async function executeTool(
 
     default:
       if (isMcpToolName(name)) {
+        const risk = assessToolRisk(name, args);
+        if (risk.requiresConfirmation) {
+          const approved = await requestActionConfirmation(name, risk.title, risk.detail, signalRef);
+          if (!approved) {
+            return {
+              ok: false,
+              summary: `用户已取消 ${name}`,
+              content: JSON.stringify({
+                cancelled: true,
+                note: "User declined confirmation for this sensitive external MCP action.",
+              }),
+            };
+          }
+        }
         const mcpRes = await executeMcpTool(name, args);
         return {
           ok: mcpRes.ok,
@@ -1755,6 +1951,10 @@ async function runLoop(
   } | null = null;
   let spokeInPreviousToolTurn = false;
   let turnCount = 0;
+  let runUsedWebSearch = false;
+  let runUsedWebFetch = false;
+  let runHadToolFailure = false;
+  const runFetchedSources: Array<{ title: string; url: string; content: string }> = [];
   const runStartedAt = Date.now();
   const activeModelName = (creds.model || preset.defaultModel || "").trim();
 
@@ -1928,11 +2128,16 @@ async function runLoop(
         }
         if (displayText) {
           saveSessionOutcome(sessionId, displayText);
-          void consolidateMemoryFromTurn({
-            preset,
-            creds,
+          schedulePostTaskEvolution({
+            session: activeAgent(),
             userPrompt: liveOriginalGoal || activeAgent()?.prompt || "",
             assistantReply: displayText,
+            usedWebSearch: runUsedWebSearch,
+            usedWebFetch: runUsedWebFetch,
+            fetchedSources: runFetchedSources,
+            hadUserCorrection: liveHadUserCorrection,
+            correctionNotes: [...liveCorrectionNotes],
+            recoveredFromErrors: runHadToolFailure,
             onUsage: (u) => recordSessionTokenUsage(sessionId, u, activeModelName),
           });
         }
@@ -2026,6 +2231,31 @@ async function runLoop(
           const result = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId);
           if (runId !== activeRunId) return;
 
+          if (tc.name === "web_search" && result.ok) {
+            runUsedWebSearch = true;
+          } else if (tc.name === "web_fetch" && result.ok) {
+            runUsedWebFetch = true;
+            try {
+              const parsedFetch = JSON.parse(result.content) as {
+                title?: string;
+                url?: string;
+                content?: string;
+              };
+              if (parsedFetch.url && parsedFetch.content && runFetchedSources.length < 3) {
+                runFetchedSources.push({
+                  title: parsedFetch.title || parsedFetch.url,
+                  url: parsedFetch.url,
+                  content: parsedFetch.content.slice(0, 12_000),
+                });
+              }
+            } catch {
+              // Ignore non-JSON fetch output
+            }
+          }
+          if (!result.ok) {
+            runHadToolFailure = true;
+          }
+
           if (tc.name === "annotate_screen" && result.ok) {
             pointedToTarget = true;
             if (result.annotatedTarget) {
@@ -2108,6 +2338,8 @@ async function runLoop(
           });
         } catch (err) {
           if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
+            liveHadUserCorrection = true;
+            updateAgent(sessionId, (prev) => ({ ...prev, hadUserCorrection: true }));
             // Synthesize clean tool responses for this and all remaining calls so Resume never hits HTTP 400!
             appendMissingToolPlaceholders(
               response.toolCalls.slice(tcIdx),
@@ -2230,6 +2462,8 @@ export async function startRealtimeLiveCall(): Promise<void> {
   // Keep ONE single long trajectory session for the ENTIRE realtime live call (until call ends).
   // Lazily created on the first desktop action so casual Q&A / web-search-only calls don't pollute history.
   const callStartedAt = Date.now();
+  markUserInteraction(callStartedAt);
+  liveRealtimeTranscriptBuffer = [];
   const pendingUsage: Array<{ usage: TokenUsage; model: string }> = [];
   let lastSpokenPrompt = "";
   let callSessionId: string | null = null;
@@ -2307,6 +2541,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
           const cleanPrompt = text.trim();
           if (!cleanPrompt) return;
           lastSpokenPrompt = cleanPrompt;
+          liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
           if (callSessionId && turnActionExecuted && !turnIntentMerged) {
             mergeTurnPromptIntoCallSession(callSessionId, cleanPrompt);
             turnIntentMerged = true;
@@ -2325,6 +2560,11 @@ export async function startRealtimeLiveCall(): Promise<void> {
             updateTimelineTitle(streamingAssistantId, clean);
           }
           if (isFinal) {
+            liveRealtimeTranscriptBuffer.push({ role: "assistant", text: clean });
+            if (liveRealtimeTranscriptBuffer.length >= 12) {
+              const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
+              scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
+            }
             if (callSessionId) {
               saveSessionOutcome(callSessionId, clean);
               setSessionDuration(callSessionId, Date.now() - callStartedAt);
@@ -2418,6 +2658,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
 export async function stopRealtimeLiveCall(): Promise<void> {
   const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
   await stopLiveRealtimeSession();
+  if (liveRealtimeTranscriptBuffer.length > 0) {
+    const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
+    scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
+  }
   if (wasActive) {
     playSfx("call_end");
   }
@@ -2444,6 +2688,8 @@ export function steerTask(instruction: string): boolean {
   const status = agentStatus();
   if (status === "running") {
     livePendingSteers.push(trimmed);
+    liveCorrectionNotes.push(trimmed);
+    liveHadUserCorrection = true;
     pendingSteerCount.set(livePendingSteers.length);
     liveOriginalGoal = liveOriginalGoal
       ? appendSessionPrompt(liveOriginalGoal, trimmed)
@@ -2453,6 +2699,7 @@ export function steerTask(instruction: string): boolean {
       updateAgent(session.id, (prev) => ({
         ...prev,
         prompt: appendSessionPrompt(prev.prompt, trimmed),
+        hadUserCorrection: true,
         updatedAt: Date.now(),
       }));
     }
@@ -2484,6 +2731,7 @@ export async function startTask(
 ): Promise<void> {
   const trimmed = prompt.trim();
   if (!trimmed) return;
+  markUserInteraction();
 
   if (agentStatus() === "running") {
     if (opts?.allowBargeIn) {
@@ -2695,6 +2943,10 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
   stopVoiceAll();
 
   selectAgent(source.id);
+  updateAgent(source.id, (prev) => ({
+    ...prev,
+    replayCount: (prev.replayCount ?? 0) + 1,
+  }));
   const originalIntent = source.prompt || source.title;
   const semanticPlaybook = buildReplayPrompt(source);
 
@@ -2745,6 +2997,7 @@ export async function resumeTask(followUpNote?: string): Promise<void> {
 export function stopTask(): void {
   const wasRunning = agentStatus() === "running" || realtimeLiveActive();
   activeRunId += 1;
+  resolveActionGuard(false);
   if (currentAbort) {
     currentAbort.abort();
     currentAbort = null;

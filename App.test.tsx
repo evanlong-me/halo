@@ -10,6 +10,7 @@ import {
   sanitizeMessageHistory,
 } from "./src/agent/context";
 import {
+  assessToolRisk,
   extractSpokenSummary,
   getReplayableCachedSteps,
   isForbiddenGuiShellCommand,
@@ -39,12 +40,47 @@ import {
   buildMemoryPromptSection,
   clearAllMemories,
   forgetMemory,
+  isProtectedMemory,
+  memories,
   saveMemory,
+  saveSoulContent,
   searchMemories,
+  setMemoryDiskIoEnabledForTests,
+  toggleMemoryPin,
   tokenizeForMemory,
   updateMemoryProfile,
 } from "./src/agent/memory";
-import { buildSkillsPromptSection, discoveredSkills } from "./src/agent/skills";
+import {
+  archiveExpiredRawClips,
+  buildKnowledgePromptSection,
+  clearKnowledgeCacheForTests,
+  isProtectedKnowledgeNote,
+  readKnowledgeNote,
+  saveKnowledgeNote,
+  saveRawKnowledgeClip,
+  searchKnowledge,
+  setKnowledgeDiskIoEnabledForTests,
+} from "./src/agent/knowledge";
+import {
+  ambientCard,
+  buildContextualSuggestions,
+  canEmitAmbientKind,
+  dismissAmbientCard,
+  resetProactiveStateForTests,
+} from "./src/agent/proactive";
+import {
+  distillMemoryClusterAtomically,
+  resetEvolutionStateForTests,
+  rollbackEvolutionEntry,
+  selectDistillationCandidateCluster,
+  setEvolutionDiskIoEnabledForTests,
+} from "./src/agent/evolution";
+import {
+  buildSkillsPromptSection,
+  discoveredSkills,
+  isProtectedSkill,
+  recordSkillUsage,
+} from "./src/agent/skills";
 import {
   decodeEntities,
   parseBingRssXml,
@@ -77,7 +113,9 @@ import {
   DEFAULT_LIVE_TOGGLE_HOTKEY,
   DEFAULT_PTT_HOTKEY,
   formatHotkeySymbol,
+  getBackgroundProvider,
   settings,
+  updateActiveCredentials,
 } from "./src/llm/providers";
 import { isGeminiInteractionsLiveModel, parsePointTag } from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
@@ -1324,4 +1362,253 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     pulse: false,
     detailTone: "default",
   });
+});
+
+test("injects custom SOUL.md into prompt and enforces memory protection locks", async () => {
+  setMemoryDiskIoEnabledForTests(false);
+  await clearAllMemories();
+  await saveSoulContent("# Custom Halo Soul\n- 排查报错时直接给结论，不要多余寒暄。", {
+    archivePrevious: false,
+  });
+
+  const prompt = buildMemoryPromptSection("帮我看下报错");
+  expect(prompt).toContain("Halo Companion Soul (SOUL.md)");
+  expect(prompt).toContain("排查报错时直接给结论");
+
+  const regular = await saveMemory({
+    content: "今天试了一下新款机械键盘",
+    category: "fact",
+    importance: 2,
+    source: "auto",
+  });
+  expect(isProtectedMemory(regular.item)).toBe(false);
+
+  const pinned = await toggleMemoryPin(regular.item.id);
+  expect(pinned?.pinned).toBe(true);
+  expect(isProtectedMemory(pinned!)).toBe(true);
+
+  const lesson = await saveMemory({
+    content: "整理下载目录时不要删除 .dmg 安装包",
+    category: "lesson",
+    importance: 3,
+    source: "auto",
+  });
+  expect(isProtectedMemory(lesson.item)).toBe(true);
+
+  const manual = await saveMemory({
+    content: "周末早上九点前不要打扰",
+    category: "preference",
+    importance: 3,
+    source: "manual",
+  });
+  expect(isProtectedMemory(manual.item)).toBe(true);
+
+  await clearAllMemories();
+});
+
+test("manages local LLM Wiki knowledge base with incremental merge, BM25 search, and raw TTL archival", async () => {
+  setKnowledgeDiskIoEnabledForTests(false);
+  clearKnowledgeCacheForTests();
+
+  const first = await saveKnowledgeNote({
+    title: "Cloudflare Workers 部署手册",
+    content: "使用 pnpm run deploy 发布到 Workers，注意不要误用 pnpm deploy。",
+    tags: ["cloudflare", "deploy"],
+    source: "https://developers.cloudflare.com",
+  });
+  expect(first.action).toBe("created");
+  expect(isProtectedKnowledgeNote(first.meta)).toBe(false);
+
+  const merged = await saveKnowledgeNote({
+    title: "Cloudflare Workers 部署手册",
+    content: "生产环境绑定 R2 存储桶用于静态更新分发。",
+    tags: ["r2"],
+    mode: "merge",
+  });
+  expect(merged.action).toBe("merged");
+  expect(merged.meta.tags).toContain("cloudflare");
+  expect(merged.meta.tags).toContain("r2");
+
+  const hits = searchKnowledge("Workers R2 部署");
+  expect(hits.length).toBe(1);
+  expect(hits[0].slug).toBe(first.meta.slug);
+
+  const readRes = await readKnowledgeNote(first.meta.slug);
+  expect(readRes.ok).toBe(true);
+  expect(readRes.content).toContain("pnpm run deploy");
+  expect(readRes.content).toContain("R2 存储桶");
+
+  const hint = buildKnowledgePromptSection("Workers 部署");
+  expect(hint).toContain("kb_search");
+  expect(hint).toContain("Cloudflare Workers 部署手册");
+
+  // Raw clip TTL archival: only archives clips >30d whose compiled note still exists
+  const clip = await saveRawKnowledgeClip({
+    title: "Cloudflare Raw Doc",
+    content: "Raw captured webpage content for Cloudflare Workers deployment.",
+    compiledIntoSlug: first.meta.slug,
+  });
+  expect(clip).not.toBeNull();
+  const futureMs = Date.now() + 35 * 24 * 60 * 60 * 1000;
+  const archived = await archiveExpiredRawClips(30, futureMs);
+  expect(archived.archivedCount).toBe(1);
+
+  clearKnowledgeCacheForTests();
+});
+
+test("generates zero-LLM L1 contextual suggestions and enforces L2 silence budget backoff", () => {
+  resetProactiveStateForTests();
+
+  const errSuggestions = buildContextualSuggestions({
+    frontmostApp: "Cursor",
+    clipboardText: "TypeError: Cannot read properties of undefined (reading 'slug')\n  at runner.ts:42:10",
+    currentFocus: "优化 Halo Agent",
+    hour: 14,
+  });
+  expect(errSuggestions.length).toBe(3);
+  expect(errSuggestions[0].hint).toBe("排错");
+  expect(errSuggestions[1].hint).toBe("开发");
+  expect(errSuggestions[2].hint).toBe("近况");
+
+  const urlSuggestions = buildContextualSuggestions({
+    frontmostApp: "Safari",
+    clipboardText: "https://example.com/articles/llm-wiki-architecture",
+    hour: 10,
+  });
+  expect(urlSuggestions[0].hint).toBe("阅读");
+  expect(urlSuggestions[1].hint).toBe("网页");
+
+  // Silence budget: 2h cooldown initially, backs off to 12h after 2 consecutive ignores
+  const t0 = 1_700_000_000_000;
+  expect(canEmitAmbientKind("clipboard_error", t0)).toBe(true);
+
+  ambientCard.set({
+    id: "c1",
+    kind: "clipboard_error",
+    title: "报错",
+    draft: "空指针",
+    actionPrompt: "排查",
+    createdAt: t0,
+    expiresAt: t0 + 60_000,
+  });
+  dismissAmbientCard(true, t0);
+  expect(canEmitAmbientKind("clipboard_error", t0 + 60 * 60 * 1000)).toBe(false);
+  expect(canEmitAmbientKind("clipboard_error", t0 + 3 * 60 * 60 * 1000)).toBe(true);
+
+  // Second ignore triggers 12h backoff
+  ambientCard.set({
+    id: "c2",
+    kind: "clipboard_error",
+    title: "报错",
+    draft: "空指针",
+    actionPrompt: "排查",
+    createdAt: t0 + 3 * 60 * 60 * 1000,
+    expiresAt: t0 + 3 * 60 * 60 * 1000 + 60_000,
+  });
+  dismissAmbientCard(true, t0 + 3 * 60 * 60 * 1000);
+  expect(canEmitAmbientKind("clipboard_error", t0 + 8 * 60 * 60 * 1000)).toBe(false);
+  expect(canEmitAmbientKind("clipboard_error", t0 + 16 * 60 * 60 * 1000)).toBe(true);
+
+  resetProactiveStateForTests();
+});
+
+test("enforces atomic Merge-before-Delete distillation, protection locks, failure safety, and rollback", async () => {
+  setMemoryDiskIoEnabledForTests(false);
+  setEvolutionDiskIoEnabledForTests(false);
+  await clearAllMemories();
+  resetEvolutionStateForTests();
+
+  const m1 = await saveMemory({
+    content: "写技术文档时喜欢简洁直接的列表结构",
+    category: "preference",
+    tags: ["写作", "文档"],
+    importance: 3,
+    source: "auto",
+  });
+  const m2 = await saveMemory({
+    content: "写技术文档偏好用中文加少量准确英文术语",
+    category: "preference",
+    tags: ["写作", "文档"],
+    importance: 3,
+    source: "auto",
+  });
+  const m3 = await saveMemory({
+    content: "写技术文档不需要多余的客套开头语",
+    category: "preference",
+    tags: ["写作", "文档"],
+    importance: 3,
+    source: "auto",
+  });
+  const protectedLesson = await saveMemory({
+    content: "绝不要自动覆盖用户的手写文档配置",
+    category: "lesson",
+    tags: ["写作", "文档"],
+    importance: 4,
+    source: "auto",
+  });
+
+  // Protected lesson MUST be excluded from candidate cluster
+  const cluster = selectDistillationCandidateCluster(memories());
+  expect(cluster.length).toBe(3);
+  expect(cluster.some((m) => m.id === protectedLesson.item.id)).toBe(false);
+
+  // 1. Simulate LLM failure -> ZERO deletions
+  const failed = await distillMemoryClusterAtomically(cluster, async () => {
+    throw new Error("network timeout");
+  });
+  expect(failed.ok).toBe(false);
+  expect(memories().length).toBe(4);
+
+  // 2. Valid distillation -> merges 3 fragments into 1 high-density rule while keeping protected lesson intact
+  const okRes = await distillMemoryClusterAtomically(cluster, async (items) => ({
+    mergedContent: "写技术文档偏好中文配准确英文术语，采用简洁直接的列表结构且省略客套开头。",
+    tags: ["写作", "文档"],
+    importance: 4,
+    absorbedIds: items.map((i) => i.id),
+  }));
+  expect(okRes.ok).toBe(true);
+  expect(okRes.absorbedCount).toBe(3);
+  expect(okRes.target?.mergedFromCount).toBe(3);
+  expect(memories().length).toBe(2); // 1 distilled + 1 protected lesson
+  expect(memories().some((m) => m.id === protectedLesson.item.id)).toBe(true);
+
+  // 3. One-click rollback restores all 3 original fragments and removes the merged target
+  const rb = await rollbackEvolutionEntry(okRes.logEntry!.id);
+  expect(rb.ok).toBe(true);
+  expect(memories().length).toBe(4);
+  expect(memories().some((m) => m.id === m1.item.id)).toBe(true);
+  expect(memories().some((m) => m.id === m2.item.id)).toBe(true);
+  expect(memories().some((m) => m.id === m3.item.id)).toBe(true);
+
+  await clearAllMemories();
+  resetEvolutionStateForTests();
+});
+
+test("classifies high-risk Action Guard tools, protects skills, and routes background fast model", () => {
+  expect(assessToolRisk("run_shell", { command: "ls -la ~/Desktop" }).requiresConfirmation).toBe(false);
+  expect(assessToolRisk("run_shell", { command: "rm -rf ~/Downloads/old" }).requiresConfirmation).toBe(true);
+  expect(assessToolRisk("run_shell", { command: "git push origin main --force" }).requiresConfirmation).toBe(true);
+  expect(assessToolRisk("mcp__gmail__search_messages", { q: "invoice" }).requiresConfirmation).toBe(false);
+  expect(assessToolRisk("mcp__gmail__send_email", { to: "a@b.com" }).requiresConfirmation).toBe(true);
+
+  // Skill protection locks: external/manual skills always protected; auto skills protected after 3 uses
+  expect(isProtectedSkill({ id: "my-manual-skill", source: "halo" })).toBe(true);
+  expect(isProtectedSkill({ id: "auto-weekly-report", source: "halo" })).toBe(false);
+  recordSkillUsage("auto-weekly-report");
+  recordSkillUsage("auto-weekly-report");
+  recordSkillUsage("auto-weekly-report");
+  expect(isProtectedSkill({ id: "auto-weekly-report", source: "halo" })).toBe(true);
+
+  // Background model slot falls back to main model when blank, uses explicit model when set
+  updateActiveCredentials({ model: "gpt-5", backgroundModel: "" });
+  expect(getBackgroundProvider().creds.model).toBe("gpt-5");
+  updateActiveCredentials({ backgroundModel: "gpt-4.1-mini" });
+  expect(getBackgroundProvider().creds.model).toBe("gpt-4.1-mini");
+  updateActiveCredentials({ backgroundModel: "" });
+
+  // Built-in knowledge tools are exposed in both control and realtime modes
+  const controlNames = getToolsForMode("control", true).map((t) => t.name);
+  expect(controlNames).toContain("kb_search");
+  expect(controlNames).toContain("kb_read");
+  expect(controlNames).toContain("kb_save");
 });

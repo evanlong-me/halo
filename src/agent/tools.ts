@@ -146,6 +146,59 @@ export const ALL_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "kb_search",
+    description:
+      "Search Halo's local Markdown Personal Knowledge Base (`~/.halo/knowledge/` + any mounted read-only Obsidian/note vaults) for saved research, project docs, guides, or reference notes. (Knowledge tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords or topic to search in the personal knowledge base" },
+        limit: { type: "number", description: "Max matching notes to return (default 6)" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "kb_read",
+    description:
+      "Read the full Markdown content of a specific note from Halo's local Personal Knowledge Base or a mounted read-only vault by its slug, title, or file path. (Knowledge tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        slug_or_path: {
+          type: "string",
+          description: "Note slug, title, or file path returned by kb_search",
+        },
+      },
+      required: ["slug_or_path"],
+    },
+  },
+  {
+    name: "kb_save",
+    description:
+      "Create or incrementally merge a compiled Markdown topic note in Halo's local Personal Knowledge Base (`~/.halo/knowledge/notes/`). Automatically updates `_index.md`. (Knowledge tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Concise topic title (reuse existing title to merge incrementally)" },
+        content: { type: "string", description: "Structured Markdown content for the knowledge note" },
+        summary: { type: "string", description: "Optional 1-sentence summary for the index" },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional topic tags",
+        },
+        source: { type: "string", description: "Optional source URL or reference" },
+        mode: {
+          type: "string",
+          enum: ["merge", "replace"],
+          description: "Whether to merge into an existing note (default 'merge') or replace its body",
+        },
+      },
+      required: ["title", "content"],
+    },
+  },
+  {
     name: "capture_screen",
     description:
       "Capture a fresh screenshot of the user's macOS screen(s). Returns image pixel dimensions and logical screen dimensions for each display (screen 1 is cursor focus).",

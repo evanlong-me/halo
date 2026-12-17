@@ -14,6 +14,7 @@ import {
   type ProviderPreset,
 } from "../llm/providers";
 import {
+  KnowledgeAndProactiveSettingsSection,
   MemoryCompanionSettingsSection,
   SkillsAndMcpSettingsSection,
   WebSearchSettingsSection,
@@ -235,6 +236,33 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                   />
                 </View>
 
+                {/* Background Fast Model */}
+                <View
+                  style={{
+                    minHeight: 42,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingHorizontal: 14,
+                    gap: 10,
+                    borderBottomWidth: 1,
+                    borderColor: theme().dividerSoft,
+                  }}
+                >
+                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
+                    后台模型
+                  </Text>
+                  <Input
+                    value={active().creds.backgroundModel}
+                    onChange={({ value }) => updateActiveCredentials({ backgroundModel: value })}
+                    placeholder={
+                      active().preset.defaultBackgroundModel
+                        ? `可选，如 ${active().preset.defaultBackgroundModel}`
+                        : "可选，留空复用常用模型"
+                    }
+                    style={inlineInputStyle()}
+                  />
+                </View>
+
                 {/* Realtime Model */}
                 <If when={Boolean(active().preset.realtimeProtocol)}>
                   <View
@@ -319,7 +347,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           </If>
 
           <If when={props.activeTab() === "memory"}>
-            <MemoryCompanionSettingsSection />
+            <View style={{ gap: 16 }}>
+              <MemoryCompanionSettingsSection />
+              <KnowledgeAndProactiveSettingsSection />
+            </View>
           </If>
 
           <If when={props.activeTab() === "capabilities"}>

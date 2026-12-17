@@ -7,15 +7,23 @@ import sparkIcon from "../../assets/icons/spark.svg";
 import zapIcon from "../../assets/icons/zap.svg";
 import pointerIcon from "../../assets/tray.svg";
 import { recentMemoryHint } from "../agent/memory";
+import {
+  acceptAmbientCard,
+  ambientCard,
+  dismissAmbientCard,
+  pullSuggestions,
+} from "../agent/proactive";
 import { pttPressed } from "../agent/ptt";
 import {
   agentStatus,
   agentStatusText,
   backToAgentsHome,
+  pendingActionGuard,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
+  resolveActionGuard,
   resumeTask,
   retryLastTask,
   startTask,
@@ -64,12 +72,6 @@ export interface MainViewProps {
   onOpenAgentSettings: (tab?: AgentSettingsTab) => void;
   onOpenAppSettings: (tab?: AppSettingsTab) => void;
 }
-
-const QUICK_PROMPTS: { label: string; hint: string }[] = [
-  { label: "查看当前系统资源占用与最耗电应用", hint: "系统" },
-  { label: "总结我当前屏幕上打开的内容", hint: "总结" },
-  { label: "整理桌面上的截屏与临时文件", hint: "整理" },
-];
 
 export interface HeaderStatusInput {
   voiceprintEnrolling: boolean;
@@ -433,6 +435,80 @@ export function MainView(props: MainViewProps) {
       <Scroll style={{ flex: 1 }}>
         <If when={currentSession() === null}>
           <View style={{ paddingBottom: 14 }}>
+            <If when={ambientCard() !== null}>
+              <View
+                style={{
+                  marginHorizontal: 12,
+                  marginTop: 10,
+                  marginBottom: 4,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  borderRadius: THEME.radiusCard,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgSubtleSurface,
+                  borderWidth: 0.5,
+                  borderColor: theme().divider,
+                  gap: 6,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                    <StatusDot color={theme().emerald} size={4.5} />
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11.5,
+                        fontWeight: "600",
+                        color: theme().textPrimary,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {ambientCard()?.title ?? ""}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <UIButton
+                      label="交给我办"
+                      variant="primary"
+                      size="sm"
+                      onPress={() => {
+                        const card = acceptAmbientCard();
+                        if (card) {
+                          submitVoicePrompt(card.actionPrompt);
+                        }
+                      }}
+                    />
+                    <UIButton
+                      label="忽略"
+                      variant="ghost"
+                      size="sm"
+                      onPress={() => {
+                        playSfx("back");
+                        dismissAmbientCard(true);
+                      }}
+                    />
+                  </View>
+                </View>
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11.5,
+                    color: theme().textSecondary,
+                    numberOfLines: 2,
+                  }}
+                >
+                  {ambientCard()?.draft ?? ""}
+                </Text>
+              </View>
+            </If>
+
             <If when={agents().length > 0}>
               <TrajectoryListSection />
             </If>
@@ -440,10 +516,10 @@ export function MainView(props: MainViewProps) {
             <SectionTitle text="快捷指令" icon={zapIcon} />
 
             <View style={{ paddingHorizontal: 10, gap: 2 }}>
-              <Each of={QUICK_PROMPTS} key={(p) => p.label}>
+              <Each of={pullSuggestions()} key={(p) => p.label}>
                 {(p) => (
                   <Button
-                    onPress={() => submitVoicePrompt(p().label)}
+                    onPress={() => submitVoicePrompt(p().prompt ?? p().label)}
                     style={{
                       height: 36,
                       flexDirection: "row",
@@ -581,6 +657,71 @@ export function MainView(props: MainViewProps) {
           <TrajectoryDetailView />
         </If>
       </Scroll>
+
+      {/* Action Guard Confirmation Strip */}
+      <If when={pendingActionGuard() !== null}>
+        <View
+          style={{
+            minHeight: 44,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            backgroundColor: theme().bgSubtleSurface,
+            borderTopWidth: 1,
+            borderColor: theme().divider,
+            gap: 10,
+          }}
+        >
+          <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <StatusDot color={theme().amber} size={5} pulse />
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 11.5,
+                  fontWeight: "600",
+                  color: theme().textPrimary,
+                  numberOfLines: 1,
+                }}
+              >
+                {pendingActionGuard()?.title ?? "确认执行关键操作"}
+              </Text>
+            </View>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                color: theme().textMuted,
+                numberOfLines: 1,
+              }}
+            >
+              {pendingActionGuard()?.detail ?? ""}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", gap: 6, flexShrink: 0 }}>
+            <UIButton
+              label="确认执行"
+              variant="primary"
+              size="sm"
+              onPress={() => {
+                playSfx("confirm");
+                resolveActionGuard(true);
+              }}
+            />
+            <UIButton
+              label="跳过"
+              variant="danger"
+              size="sm"
+              onPress={() => {
+                playSfx("stop");
+                resolveActionGuard(false);
+              }}
+            />
+          </View>
+        </View>
+      </If>
 
       {/* Auto-Update Strip */}
       <If

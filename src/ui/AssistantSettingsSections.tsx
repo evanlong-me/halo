@@ -24,15 +24,31 @@ import {
   type McpTransport,
 } from "../agent/mcp";
 import {
+  evolutionLog,
+  rollbackEvolutionEntry,
+} from "../agent/evolution";
+import {
+  externalKnowledgeNotes,
+  knowledgeNotes,
+  knowledgeScanningExternal,
+  openKnowledgeFolder,
+  scanExternalKnowledgeDirs,
+} from "../agent/knowledge";
+import {
   MEMORY_CATEGORIES,
   clearAllMemories,
   forgetMemory,
+  isProtectedMemory,
   memories,
   memoryProfile,
+  openArchiveFolder,
   openMemoryFolder,
+  openSoulFile,
   saveMemory,
   setCompanionStyle,
+  setMemoryAutoExtract,
   setMemoryEnabled,
+  toggleMemoryPin,
   updateMemoryProfile,
 } from "../agent/memory";
 import { playSfx } from "../agent/sfx";
@@ -56,8 +72,13 @@ import {
 import { WEB_SEARCH_PRESETS } from "../agent/web";
 import {
   saveSettings,
+  setAutoEvolutionEnabled,
+  setKnowledgeEnabled,
+  setKnowledgeExternalDirs,
+  setProactiveLevel,
   settings,
   type CompanionStyle,
+  type ProactiveLevel,
   type WebSearchPresetId,
 } from "../llm/providers";
 import {
@@ -265,6 +286,7 @@ export function WebSearchSettingsSection() {
 export function MemoryCompanionSettingsSection() {
   const newMemoryDraft = signal("");
   const showAllMemories = signal(false);
+  const rollbackNotice = signal<string | null>(null);
 
   const toneOptions: { id: CompanionStyle; label: string }[] = [
     { id: "warm", label: "温暖" },
@@ -281,6 +303,10 @@ export function MemoryCompanionSettingsSection() {
   };
 
   const visibleMemories = () => (showAllMemories() ? memories() : memories().slice(0, 6));
+  const recentRollbackable = () =>
+    evolutionLog().find(
+      (e) => !e.rolledBack && (e.kind === "memory_distill" || e.kind === "soul_update"),
+    ) ?? null;
 
   return (
     <View>
@@ -307,6 +333,31 @@ export function MemoryCompanionSettingsSection() {
             enabled={() => settings().memoryEnabled}
             onPress={() => {
               setMemoryEnabled(!settings().memoryEnabled);
+              playSfx("confirm");
+            }}
+          />
+        </View>
+
+        <View
+          style={{
+            minHeight: 44,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            borderBottomWidth: 1,
+            borderColor: theme().dividerSoft,
+          }}
+        >
+          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+            静默进化与自动蒸馏
+          </Text>
+          <PillToggle
+            enabled={() => settings().autoEvolutionEnabled && settings().memoryAutoExtract}
+            onPress={() => {
+              const next = !(settings().autoEvolutionEnabled && settings().memoryAutoExtract);
+              setAutoEvolutionEnabled(next);
+              setMemoryAutoExtract(next);
               playSfx("confirm");
             }}
           />
@@ -430,9 +481,17 @@ export function MemoryCompanionSettingsSection() {
                           {item().content}
                         </Text>
                         <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                          {catLabel()}
+                          {isProtectedMemory(item()) ? `${catLabel()} · 已保护` : catLabel()}
                         </Text>
                       </View>
+                      <ChoiceChip
+                        label={item().pinned ? "已锁定" : "固定"}
+                        selected={() => Boolean(item().pinned)}
+                        onPress={() => {
+                          playSfx("confirm");
+                          void toggleMemoryPin(item().id);
+                        }}
+                      />
                       <IconButton
                         icon={trashIcon}
                         size="sm"
@@ -449,19 +508,74 @@ export function MemoryCompanionSettingsSection() {
             </View>
           </If>
 
+          <If when={recentRollbackable() !== null || Boolean(rollbackNotice())}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                paddingVertical: 6,
+                paddingHorizontal: 10,
+                borderRadius: THEME.radiusControl,
+                backgroundColor: theme().bgSubtleSurface,
+              }}
+            >
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  flex: 1,
+                  fontSize: 10.5,
+                  color: theme().textSecondary,
+                  numberOfLines: 1,
+                }}
+              >
+                {rollbackNotice() || recentRollbackable()?.summary || ""}
+              </Text>
+              <If when={recentRollbackable() !== null}>
+                <UIButton
+                  label="撤回"
+                  variant="ghost"
+                  size="sm"
+                  onPress={async () => {
+                    const target = recentRollbackable();
+                    if (!target) return;
+                    const res = await rollbackEvolutionEntry(target.id);
+                    rollbackNotice.set(res.message);
+                    playSfx(res.ok ? "confirm" : "error");
+                  }}
+                />
+              </If>
+            </View>
+          </If>
+
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 6,
             }}
           >
-            <View style={{ flexDirection: "row", gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <UIButton
                 label="打开目录"
                 variant="secondary"
                 size="md"
                 onPress={() => void openMemoryFolder()}
+              />
+              <UIButton
+                label="灵魂档案"
+                variant="secondary"
+                size="md"
+                onPress={() => void openSoulFile()}
+              />
+              <UIButton
+                label="冷归档"
+                variant="secondary"
+                size="md"
+                onPress={() => void openArchiveFolder()}
               />
               <If when={memories().length > 6}>
                 <UIButton
@@ -484,6 +598,185 @@ export function MemoryCompanionSettingsSection() {
                 }}
               />
             </If>
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+export function KnowledgeAndProactiveSettingsSection() {
+  const newDirDraft = signal("");
+  const proactiveOptions: { id: ProactiveLevel; label: string }[] = [
+    { id: "off", label: "关闭" },
+    { id: "pull", label: "唤起建议" },
+    { id: "ambient", label: "静默分忧" },
+  ];
+
+  const totalNotes = () => knowledgeNotes().length + externalKnowledgeNotes().length;
+
+  const handleAddExternalDir = () => {
+    const dir = newDirDraft().trim();
+    if (!dir) return;
+    const next = [...settings().knowledgeExternalDirs, dir];
+    setKnowledgeExternalDirs(next);
+    newDirDraft.set("");
+    void scanExternalKnowledgeDirs(next);
+    playSfx("confirm");
+  };
+
+  const handleRemoveExternalDir = (dir: string) => {
+    const next = settings().knowledgeExternalDirs.filter((d) => d !== dir);
+    setKnowledgeExternalDirs(next);
+    void scanExternalKnowledgeDirs(next);
+    playSfx("confirm");
+  };
+
+  return (
+    <View style={{ gap: 16 }}>
+      {/* Personal Knowledge Base */}
+      <View>
+        <SettingsGroupHeader
+          title="个人知识库"
+          icon={layersIcon}
+          right={`${totalNotes()} 篇`}
+          dotColor={settings().knowledgeEnabled ? theme().emerald : undefined}
+        />
+        <View style={settingsCardStyle()}>
+          <View
+            style={{
+              minHeight: 44,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 14,
+              borderBottomWidth: 1,
+              borderColor: theme().dividerSoft,
+            }}
+          >
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              启用本地知识库
+            </Text>
+            <PillToggle
+              enabled={() => settings().knowledgeEnabled}
+              onPress={() => {
+                setKnowledgeEnabled(!settings().knowledgeEnabled);
+                playSfx("confirm");
+              }}
+            />
+          </View>
+
+          <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 10 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <UIButton
+                label="打开目录"
+                variant="secondary"
+                size="md"
+                onPress={() => void openKnowledgeFolder()}
+              />
+              <If when={settings().knowledgeExternalDirs.length > 0}>
+                <UIButton
+                  label={knowledgeScanningExternal() ? "扫描中…" : "重新扫描"}
+                  variant="secondary"
+                  size="md"
+                  onPress={() => {
+                    playSfx("confirm");
+                    void scanExternalKnowledgeDirs(settings().knowledgeExternalDirs);
+                  }}
+                />
+              </If>
+            </View>
+
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Input
+                value={newDirDraft()}
+                placeholder="只读挂载本地笔记目录（如 ~/Documents/Obsidian）"
+                onChange={({ value }) => newDirDraft.set(value)}
+                onSubmit={handleAddExternalDir}
+                style={{ ...inputBoxStyle(), flex: 1 }}
+              />
+              <UIButton
+                label="挂载"
+                variant="secondary"
+                size="input"
+                onPress={handleAddExternalDir}
+              />
+            </View>
+
+            <If when={settings().knowledgeExternalDirs.length > 0}>
+              <View style={{ borderTopWidth: 0.5, borderColor: theme().dividerSoft }}>
+                <Each of={settings().knowledgeExternalDirs} key={(d) => d}>
+                  {(dir) => (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        paddingVertical: 7,
+                        borderBottomWidth: 0.5,
+                        borderColor: theme().dividerSoft,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          flex: 1,
+                          fontSize: 11,
+                          color: theme().textSecondary,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {`${dir()} (只读)`}
+                      </Text>
+                      <IconButton
+                        icon={trashIcon}
+                        size="sm"
+                        danger
+                        onPress={() => handleRemoveExternalDir(dir())}
+                      />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </View>
+        </View>
+      </View>
+
+      {/* Semi-Proactive Assistance */}
+      <View>
+        <SettingsGroupHeader
+          title="半主动分忧"
+          icon={sparkIcon}
+          dotColor={settings().proactiveLevel !== "off" ? theme().emerald : undefined}
+        />
+        <View style={settingsCardStyle()}>
+          <View
+            style={{
+              minHeight: 44,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 14,
+              gap: 10,
+            }}
+          >
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>分忧模式</Text>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <Each of={proactiveOptions} key={(opt) => opt.id}>
+                {(opt) => (
+                  <ChoiceChip
+                    label={opt().label}
+                    selected={() => settings().proactiveLevel === opt().id}
+                    onPress={() => {
+                      setProactiveLevel(opt().id);
+                      playSfx("confirm");
+                    }}
+                  />
+                )}
+              </Each>
+            </View>
           </View>
         </View>
       </View>

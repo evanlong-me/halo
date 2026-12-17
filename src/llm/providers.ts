@@ -7,6 +7,7 @@ export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
 export type CompanionStyle = "warm" | "balanced" | "concise";
+export type ProactiveLevel = "off" | "pull" | "ambient";
 export type MouseSpeed = "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
 
@@ -121,6 +122,7 @@ export interface ProviderPreset {
   protocol: ProtocolKind;
   defaultBaseUrl: string;
   defaultModel: string;
+  defaultBackgroundModel?: string;
   models: string[];
   supportsVision: boolean;
   keyHint: string;
@@ -146,6 +148,7 @@ export const PROVIDERS: ProviderPreset[] = [
     protocol: "openai",
     defaultBaseUrl: "https://api.openai.com/v1",
     defaultModel: "",
+    defaultBackgroundModel: "gpt-4.1-mini",
     models: [],
     supportsVision: true,
     keyHint: "sk-...",
@@ -162,6 +165,7 @@ export const PROVIDERS: ProviderPreset[] = [
     protocol: "anthropic",
     defaultBaseUrl: "https://api.anthropic.com/v1",
     defaultModel: "",
+    defaultBackgroundModel: "claude-haiku-4-5",
     models: [],
     supportsVision: true,
     keyHint: "sk-ant-...",
@@ -174,6 +178,7 @@ export const PROVIDERS: ProviderPreset[] = [
     protocol: "gemini",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModel: "",
+    defaultBackgroundModel: "gemini-2.5-flash-lite",
     models: [],
     supportsVision: true,
     keyHint: "AIza...",
@@ -192,6 +197,7 @@ export const PROVIDERS: ProviderPreset[] = [
     protocol: "openai",
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     defaultModel: "",
+    defaultBackgroundModel: "qwen-turbo",
     models: [],
     supportsVision: true,
     keyHint: "sk-...",
@@ -208,6 +214,7 @@ export const PROVIDERS: ProviderPreset[] = [
     protocol: "openai",
     defaultBaseUrl: "https://api.deepseek.com/v1",
     defaultModel: "",
+    defaultBackgroundModel: "deepseek-chat",
     models: [],
     supportsVision: true,
     keyHint: "sk-...",
@@ -220,6 +227,7 @@ export const PROVIDERS: ProviderPreset[] = [
     protocol: "openai",
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
     defaultModel: "",
+    defaultBackgroundModel: "glm-4-flash",
     models: [],
     supportsVision: true,
     keyHint: "id.secret",
@@ -280,6 +288,7 @@ export const PROVIDERS: ProviderPreset[] = [
 export interface ProviderCredentials {
   apiKey: string;
   model: string;
+  backgroundModel: string;
   realtimeModel: string;
   baseUrl: string;
   visionEnabled: boolean;
@@ -313,6 +322,10 @@ export interface HaloSettings {
   memoryEnabled: boolean;
   memoryAutoExtract: boolean;
   companionStyle: CompanionStyle;
+  knowledgeEnabled: boolean;
+  knowledgeExternalDirs: string[];
+  proactiveLevel: ProactiveLevel;
+  autoEvolutionEnabled: boolean;
   skillsEnabled: boolean;
   disabledSkillIds: string[];
   extraSkillDirs: string[];
@@ -333,6 +346,7 @@ function buildDefaultSettings(): HaloSettings {
     providers[p.id] = {
       apiKey: "",
       model: p.defaultModel,
+      backgroundModel: "",
       realtimeModel: p.defaultRealtimeModel ?? "",
       baseUrl: p.defaultBaseUrl,
       visionEnabled: p.supportsVision,
@@ -366,6 +380,10 @@ function buildDefaultSettings(): HaloSettings {
     memoryEnabled: true,
     memoryAutoExtract: true,
     companionStyle: "warm",
+    knowledgeEnabled: true,
+    knowledgeExternalDirs: [],
+    proactiveLevel: "ambient",
+    autoEvolutionEnabled: true,
     skillsEnabled: true,
     disabledSkillIds: [],
     extraSkillDirs: [],
@@ -399,6 +417,8 @@ export async function loadSettings(): Promise<void> {
             mergedProviders[id] = {
               ...mergedProviders[id],
               ...creds,
+              backgroundModel:
+                typeof creds.backgroundModel === "string" ? creds.backgroundModel : "",
               realtimeModel: migratedRealtime,
               baseUrl: migratedUrl,
               visionEnabled: isVisionModel(creds.model || ""),
@@ -515,6 +535,23 @@ export async function loadSettings(): Promise<void> {
           parsed.companionStyle === "balanced" || parsed.companionStyle === "concise"
             ? parsed.companionStyle
             : "warm",
+        knowledgeEnabled:
+          typeof parsed.knowledgeEnabled === "boolean"
+            ? parsed.knowledgeEnabled
+            : defaults.knowledgeEnabled,
+        knowledgeExternalDirs: Array.isArray(parsed.knowledgeExternalDirs)
+          ? parsed.knowledgeExternalDirs.filter((x): x is string => typeof x === "string")
+          : [],
+        proactiveLevel:
+          parsed.proactiveLevel === "off" ||
+          parsed.proactiveLevel === "pull" ||
+          parsed.proactiveLevel === "ambient"
+            ? parsed.proactiveLevel
+            : defaults.proactiveLevel,
+        autoEvolutionEnabled:
+          typeof parsed.autoEvolutionEnabled === "boolean"
+            ? parsed.autoEvolutionEnabled
+            : defaults.autoEvolutionEnabled,
         skillsEnabled:
           typeof parsed.skillsEnabled === "boolean"
             ? parsed.skillsEnabled
@@ -561,12 +598,32 @@ export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCr
   const creds = s.providers[preset.id] ?? {
     apiKey: "",
     model: preset.defaultModel,
+    backgroundModel: "",
     realtimeModel: preset.defaultRealtimeModel ?? "",
     baseUrl: preset.defaultBaseUrl,
     visionEnabled: preset.supportsVision,
     thinkingLevel: "minimal",
   };
   return { preset, creds };
+}
+
+/**
+ * Returns credentials for lightweight silent background tasks (memory consolidation,
+ * Auto-Dream distillation, knowledge compilation, skill crystallization, and L2 silent prep).
+ * Uses `creds.backgroundModel` when explicitly configured, falling back safely to the main model.
+ */
+export function getBackgroundProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
+  const { preset, creds } = getActiveProvider();
+  const bgModel = creds.backgroundModel.trim() || creds.model.trim() || preset.defaultModel;
+  return {
+    preset,
+    creds: {
+      ...creds,
+      model: bgModel,
+      visionEnabled: false,
+      thinkingLevel: "minimal",
+    },
+  };
 }
 
 export function updateActiveCredentials(patch: Partial<ProviderCredentials>): void {
@@ -621,4 +678,27 @@ export function setLiveToggleEnabled(liveToggleEnabled: boolean): void {
 export function setSoundEffectsEnabled(soundEffectsEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, soundEffectsEnabled });
+}
+
+export function setKnowledgeEnabled(knowledgeEnabled: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, knowledgeEnabled });
+}
+
+export function setKnowledgeExternalDirs(knowledgeExternalDirs: string[]): void {
+  const s = settings();
+  const deduped = Array.from(
+    new Set(knowledgeExternalDirs.map((d) => d.trim()).filter(Boolean)),
+  ).slice(0, 12);
+  void saveSettings({ ...s, knowledgeExternalDirs: deduped });
+}
+
+export function setProactiveLevel(proactiveLevel: ProactiveLevel): void {
+  const s = settings();
+  void saveSettings({ ...s, proactiveLevel });
+}
+
+export function setAutoEvolutionEnabled(autoEvolutionEnabled: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, autoEvolutionEnabled });
 }
