@@ -130,6 +130,7 @@ import {
   inferContextVoiceInstruct,
   isPrematureCompletionClaim,
   LOCAL_VOICE_PROFILES,
+  normalizeMarkdownForDisplay,
   parsePointTag,
   parseVoiceToneTag,
   StreamingSpeechChunker,
@@ -2752,4 +2753,44 @@ test("live screen-share mode omits capture_screen tool and autoSpeakOutcome defa
   expect(liveSharedTools.includes("keyboard_type")).toBe(true);
   expect(liveSharedTools.includes("get_ui_tree")).toBe(true);
   expect(settings().autoSpeakOutcome).toBe(true);
+});
+
+test("parseVoiceToneTag/parsePointTag preserve Markdown newlines and extractSpokenSummary stays concise without stopping on '如下：'", () => {
+  const md = [
+    "[TONE:轻松自然]兄弟，你当前屏幕上主要开着 Antigravity，正在看 Halo 项目的开发收尾总结，整体布局如下：",
+    "",
+    "### 1. 主窗口：Antigravity",
+    "",
+    "- 自动续推优化：在 `runLoop` 统一加了保护。",
+    "  - `local-live.ts`：松绑全双工实时说话。",
+    "  - `runner.ts`：修好了打断静音 Bug。",
+    "",
+    "### 2. 屏幕周边顺带能看到的",
+    "- 左侧边栏缩着一个 Chrome 窗口。",
+  ].join("\n");
+
+  const parsedTone = parseVoiceToneTag(md);
+  expect(parsedTone.toneInstruct).toBe("轻松自然");
+  expect(parsedTone.cleanText.includes("\n\n### 1. 主窗口")).toBe(true);
+  expect(parsedTone.cleanText.includes("\n  - `local-live.ts`")).toBe(true);
+
+  const parsedPoint = parsePointTag(`${parsedTone.cleanText}\n[POINT:100,200:设置]`);
+  expect(parsedPoint.spokenText.includes("\n\n### 2. 屏幕周边")).toBe(true);
+
+  // Legacy flattened text repair for old trajectory cards
+  const legacyFlattened =
+    "整体布局如下： ### 1. 主窗口：Antigravity 说话： - local-live.ts: 改动完成。 ### 2. 屏幕周边";
+  const repaired = normalizeMarkdownForDisplay(legacyFlattened);
+  expect(repaired.includes("整体布局如下：\n\n### 1. 主窗口")).toBe(true);
+  expect(repaired.includes("说话：\n- local-live.ts:")).toBe(true);
+  expect(repaired.includes("。\n\n### 2. 屏幕周边")).toBe(true);
+
+  // Spoken summary must be short, never cut off at "如下：" or "1.", and finish cleanly
+  const spoken = extractSpokenSummary(parsedTone.cleanText);
+  expect(spoken.length).toBeGreaterThan(15);
+  expect(spoken.length).toBeLessThanOrEqual(100);
+  expect(spoken.endsWith("如下：")).toBe(false);
+  expect(spoken.endsWith("如下。")).toBe(false);
+  expect(spoken.includes("如下")).toBe(false);
+  expect(spoken.includes("Antigravity")).toBe(true);
 });

@@ -21,6 +21,7 @@ import {
   agentStatus,
   agentStatusText,
   backToAgentsHome,
+  extractSpokenSummary,
   injectRealtimeTextTurn,
   liveTimeline,
   pendingActionGuard,
@@ -502,7 +503,7 @@ export function MainView(props: MainViewProps) {
                             ?.title?.trim() ?? "";
                         if (!latestReply) return;
                         playSfx("confirm");
-                        void toggleSpeakOutcome(latestReply);
+                        void toggleSpeakOutcome(extractSpokenSummary(latestReply) || latestReply);
                       }}
                     />
                   </If>

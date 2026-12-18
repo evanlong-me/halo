@@ -768,39 +768,130 @@ function buildPlanProgressLabel(fallback: string): string {
   return fallback;
 }
 
+const CLIFFHANGER_INTRO_RE =
+  /[，,、\s]*(?:整体布局|具体布局|具体内容|主要内容|主要情况|详细内容|详细信息|详细情况|详情|具体|结果|重点|情况|信息)?(?:如下|如下所示|以下|如下几点|如下内容)[：:]?\s*$/;
+
 /**
- * Extracts a crisp, natural spoken summary for TTS when a long-task final response contains
- * structured details or multiple lines, so the HUD keeps the rich summary while TTS stays
- * effortless and conversational.
+ * Extracts a crisp, short spoken summary for TTS (~1-2 sentences, <= 95 chars) when a response
+ * contains structured Markdown or multiple sections, so TTS never drags on for minutes and never
+ * cuts off on a cliffhanger like "如下：" or a numbered list dot like "1.".
  */
 export function extractSpokenSummary(raw: string): string {
-  const clean = raw
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/^\s*[-*•]\s+/gm, "")
+  // Strip fenced code blocks and normalize Markdown syntax line-by-line
+  const withoutCode = raw.replace(/```[\s\S]*?```/g, "\n");
+  const lines = withoutCode
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^\s*#{1,6}\s+/, "")
+        .replace(/^\s*[-*•>]\s+/, "")
+        .replace(/^\s*\d+[.)、]\s+/, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\s*#{1,6}\s+\d+[.)、]\s*/g, "。")
+        .replace(/\s*#{1,6}\s+/g, "。")
+        .replace(/\s+-\s+/g, "；")
+        .replace(/[ \t]+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+
+  if (lines.length === 0) return "";
+
+  const joined = lines
+    .map((line, idx) => {
+      let cleanLine = line;
+      if (idx < lines.length - 1 && CLIFFHANGER_INTRO_RE.test(cleanLine)) {
+        const stripped = cleanLine.replace(CLIFFHANGER_INTRO_RE, "").trim();
+        cleanLine = stripped ? (/[。！？!?]$/.test(stripped) ? stripped : `${stripped}。`) : "";
+      }
+      if (!cleanLine) return "";
+      if (idx === lines.length - 1) return cleanLine;
+      return /[。！？!?：:，,；;]$/.test(cleanLine) ? cleanLine : `${cleanLine}。`;
+    })
+    .filter(Boolean)
+    .join(" ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!clean) return "";
-  if (clean.length <= 140) return clean;
-  // Speak the opening 1-2 natural sentences and invite reading details on screen
-  const sentences = clean.split(/(?<=[。！？!?\.])\s*/).filter(Boolean);
+
+  if (!joined) return "";
+  if (joined.length <= 95) {
+    return joined.replace(CLIFFHANGER_INTRO_RE, "。").replace(/。{2,}/g, "。");
+  }
+
+  // Split ONLY on true sentence boundaries — never on numbered dots ("1."), versions ("v0.1.12"), or filenames ("app.ts")
+  const rawSentences = joined
+    .split(/(?<=[。！？!?])\s*|(?<![\dA-Za-z])\.(?=\s|$)\s*/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const MAX_SPOKEN_CHARS = 92;
   let acc = "";
-  for (const s of sentences) {
+  let truncated = false;
+
+  for (let i = 0; i < rawSentences.length; i++) {
+    let seg = rawSentences[i];
+    // If a sentence ends with a cliffhanger colon like "整体布局如下：", strip the cliffhanger lead-in
+    // so we don't awkwardly stop right after "如下："!
+    if (CLIFFHANGER_INTRO_RE.test(seg)) {
+      const stripped = seg.replace(CLIFFHANGER_INTRO_RE, "").trim();
+      if (stripped.length >= 10) {
+        seg = /[。！？!?]$/.test(stripped) ? stripped : `${stripped}。`;
+      } else {
+        continue;
+      }
+    }
     if (!acc) {
-      acc = s;
-    } else if (acc.length + s.length <= 130) {
-      acc += s;
+      acc = seg;
+      if (acc.length >= 42) {
+        truncated = i < rawSentences.length - 1;
+        break;
+      }
+    } else if (acc.length + seg.length <= MAX_SPOKEN_CHARS) {
+      acc += seg;
     } else {
+      truncated = true;
       break;
     }
   }
-  if (acc.length > 140) {
-    acc = `${acc.slice(0, 130)}。`;
+
+  if (!acc) {
+    acc = joined.slice(0, MAX_SPOKEN_CHARS);
+    truncated = true;
+  }
+
+  if (acc.length > MAX_SPOKEN_CHARS) {
+    const sub = acc.slice(0, MAX_SPOKEN_CHARS);
+    const lastPause = Math.max(
+      sub.lastIndexOf("。"),
+      sub.lastIndexOf("！"),
+      sub.lastIndexOf("？"),
+      sub.lastIndexOf("，"),
+      sub.lastIndexOf("；"),
+    );
+    acc = lastPause >= 24 ? sub.slice(0, lastPause).replace(/[，；：:]+$/, "") : sub;
+    truncated = true;
+  }
+
+  acc = acc
+    .replace(CLIFFHANGER_INTRO_RE, "")
+    .replace(/[，、；：:\s]+$/, "")
+    .trim();
+  if (!acc) return "";
+  if (!/[。！？!?]$/.test(acc)) {
+    acc += "。";
+  }
+  if (truncated && acc.length <= 76) {
+    acc += "细节可以看卡片。";
   }
   return acc;
 }
+
+const CONCISE_FINAL_REPLY_RULE =
+  "CONCISE CLOSING REPLY: Keep final answers crisp, direct, and easy to scan or listen to—default to 1-3 short natural sentences (~30-90 Chinese chars) stating the key conclusion directly. Avoid bloated multi-level Markdown headings (`### 1.`), nested bullet essays, or filler lead-ins like '整体布局如下：' unless the user explicitly asks for a detailed report, full list, or code breakdown.";
 
 const SPOKEN_OUTPUT_NOTE =
   "Output plain spoken prose matching the user's language, without markdown, emojis, or bracket tags.";
@@ -872,6 +963,7 @@ function buildSystemPrompt(
     boardSection,
     workingEchoSection,
     modeDesc,
+    CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
     BOARD_USAGE_RULE,
     PURE_MOUSE_KEYBOARD_RULE,

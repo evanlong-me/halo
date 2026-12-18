@@ -11,6 +11,7 @@ import {
   activeReplayStepIndex,
   agentStatus,
   completedReplaySteps,
+  extractSpokenSummary,
   liveTaskPlan,
   liveTimeline,
   openAgent,
@@ -33,7 +34,12 @@ import {
   type SessionTokenUsage,
 } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
-import { outcomeSpeaking, toggleSpeakOutcome, voiceStatus } from "../agent/voice";
+import {
+  normalizeMarkdownForDisplay,
+  outcomeSpeaking,
+  toggleSpeakOutcome,
+  voiceStatus,
+} from "../agent/voice";
 import { formatHotkeySymbol } from "../llm/providers";
 import {
   HairlineProgress,
@@ -1048,7 +1054,8 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                 const text = displayOutcome();
                 if (!text) return;
                 playSfx("confirm");
-                void toggleSpeakOutcome(text, currentSession()?.prompt ?? "");
+                const spoken = extractSpokenSummary(text) || text;
+                void toggleSpeakOutcome(spoken, currentSession()?.prompt ?? "");
               }}
             />
           </If>
@@ -1066,10 +1073,10 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
           <View style={{ flex: 1 }}>
             <If when={Boolean(displayOutcome())}>
               <TextView
-                markdown={displayOutcome()}
+                markdown={normalizeMarkdownForDisplay(displayOutcome())}
                 selectable
                 links="open"
-                options={{ streaming: true }}
+                options={{ streaming: agentStatus() === "running" }}
                 codeBlockActions={[{ id: "copy" }]}
                 onCodeBlockAction={() => playSfx("confirm")}
                 styles={{
@@ -1083,25 +1090,39 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                     ...TEXT_BASE,
                     fontSize: 12.5,
                     lineHeight: 19,
+                    marginBottom: 6,
                     color: replayStage() === "speak" ? theme().emerald : theme().textBody,
                   },
                   heading1: {
                     ...TEXT_BASE,
                     fontSize: 13.5,
                     fontWeight: "600",
+                    marginTop: 6,
+                    marginBottom: 4,
                     color: theme().textPrimary,
                   },
                   heading2: {
                     ...TEXT_BASE,
                     fontSize: 13,
                     fontWeight: "600",
+                    marginTop: 6,
+                    marginBottom: 4,
                     color: theme().textPrimary,
                   },
                   heading3: {
                     ...TEXT_BASE,
                     fontSize: 12.5,
                     fontWeight: "600",
+                    marginTop: 6,
+                    marginBottom: 3,
                     color: theme().textPrimary,
+                  },
+                  listItem: {
+                    ...TEXT_BASE,
+                    fontSize: 12.5,
+                    lineHeight: 19,
+                    marginBottom: 3,
+                    color: replayStage() === "speak" ? theme().emerald : theme().textBody,
                   },
                 }}
               />

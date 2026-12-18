@@ -286,7 +286,10 @@ export function parseVoiceToneTag(raw: string): ParsedVoiceTone {
       if (t) toneInstruct = t;
       return "";
     })
-    .replace(/\s{2,}/g, " ")
+    // Collapse horizontal duplicate spaces left by stripped tags WITHOUT destroying Markdown newlines or list indentation!
+    .replace(/([^\n\r])[ \t]{2,}/g, "$1 ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
   return { cleanText, toneInstruct };
 }
@@ -318,7 +321,9 @@ export function parsePointTag(rawText: string): ParsedPointTag {
   }
   const spokenText = `${rawText.slice(0, match.index)}${rawText.slice(match.index + match[0].length)}`
     .replace(/\[POINT:[^\]]*$/i, "")
-    .replace(/\s{2,}/g, " ")
+    .replace(/([^\n\r])[ \t]{2,}/g, "$1 ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
   if (!match[1] || !match[2]) {
     return {
@@ -593,6 +598,30 @@ export async function speakTextIfReady(
     });
     return false;
   }
+}
+
+/**
+ * Normalizes Markdown text before rendering in `<TextView markdown={...}>`:
+ * - Preserves fenced code blocks verbatim
+ * - Restores line breaks before inline headings (`### 1. ...`) or flattened bullet items (`： - ...`)
+ *   so both fresh responses and legacy flattened trajectory records render cleanly.
+ */
+export function normalizeMarkdownForDisplay(raw: string): string {
+  const text = raw.replace(/\r\n/g, "\n").trim();
+  if (!text) return "";
+
+  const segments = text.split(/(```[\s\S]*?```)/g);
+  const repaired = segments.map((seg, idx) => {
+    // Keep fenced code blocks untouched
+    if (idx % 2 === 1) return seg;
+    return seg
+      // Restore headings accidentally glued onto the same line ("如下： ### 1. 主窗口" -> "\n\n### 1. 主窗口")
+      .replace(/([^\n])[ \t]+(#{1,6}[ \t]+\S)/g, "$1\n\n$2")
+      // Restore flattened bullets glued right after sentence/colon punctuation ("说话： - local-live.ts:")
+      .replace(/([：:。！？!?])[ \t]+(-[ \t]+[^\s-])/g, "$1\n$2")
+      .replace(/\n{3,}/g, "\n\n");
+  });
+  return repaired.join("").trim();
 }
 
 export async function toggleSpeakOutcome(text: string, contextHint?: string): Promise<void> {
