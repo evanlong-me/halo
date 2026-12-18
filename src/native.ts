@@ -320,6 +320,8 @@ export const Native = {
       useStreamCache?: boolean;
       prevFrameHash?: string;
       skipIfUnchanged?: boolean;
+      requireFreshAfterAction?: boolean;
+      freshWaitBudgetMs?: number;
     },
   ) =>
     callBridge<ScreenCaptureResult>("capture_screen", {
@@ -331,6 +333,8 @@ export const Native = {
       useStreamCache: opts?.useStreamCache ?? false,
       prevFrameHash: opts?.prevFrameHash,
       skipIfUnchanged: opts?.skipIfUnchanged ?? false,
+      requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
+      freshWaitBudgetMs: opts?.freshWaitBudgetMs,
     }),
   getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
   getUiTree: (
@@ -464,7 +468,7 @@ export const Native = {
   clipboardWrite: (
     arg: string | { text?: string; imagePath?: string; filePaths?: string[] },
   ) =>
-    callBridge<{ ok: boolean }>(
+    callBridge<{ ok: boolean; verified?: boolean; length?: number }>(
       "clipboard_write",
       typeof arg === "string" ? { text: arg } : arg,
     ),

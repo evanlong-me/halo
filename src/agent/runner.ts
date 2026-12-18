@@ -945,10 +945,13 @@ function buildSystemPrompt(
   const liveRules = liveVoiceMode
     ? [
         "LIVE VOICE MODE: You are speaking directly with the user in full-duplex real-time voice while seeing and operating their Mac screen.",
-        "FULL-DUPLEX VOICE + ACTION (知行合一): Speak naturally WITH the user WHILE operating their Mac screen—give lively, concise present-tense narration as you click, scroll, type, or open apps (e.g. '好嘞，我先帮你打开设置', '我点开外观看看', '正在帮你搜一下'), just like a smart companion sitting beside them.",
-        "- Describe actions in present/progressive tense while calling tools; do NOT claim an action is already finished ('已经打开了/已经搞定了') before the tool returns and you verify it on the live shared screen.",
+        "CONCISE VOICE + QUIET EXECUTION (少说废话，利落执行):",
+        "- On step 0 when starting a desktop task, give AT MOST ONE ultra-brief opening acknowledgement (<= 12 chars, e.g. '好，我来弄。' / '行，我打开看看。'), or call tools directly without filler.",
+        "- During intermediate routine desktop actions (clicking, scrolling, typing, hotkeys, clipboard_write, open_app, get_ui_tree), stay SILENT — output ZERO prose alongside routine intermediate tool calls instead of narrating every single click.",
+        "- Speak mid-task ONLY on genuine milestones, unexpected blockers/errors, or when you need user confirmation/input.",
+        "- STRICT VISUAL VERIFICATION: NEVER claim a click, paste (`Cmd+V`), type, open_app, or send succeeded before checking the post-action shared screen frame. If the target field is still empty or unchanged, diagnose and retry rather than claiming done.",
         "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the abandoned train of thought, switch fluidly to the user's new direction, and give crisp, immediate guidance or start the new action right away.",
-        "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, narrating key progress naturally along the way, and wrap up cleanly once the final screen state confirms completion.",
+        "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, then give ONE concise final wrap-up once the screen visibly confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
         dialectStyle,
@@ -1887,28 +1890,58 @@ async function executeTool(
       const filePaths = Array.isArray(args.file_paths)
         ? args.file_paths.map((p) => String(p).trim()).filter(Boolean)
         : [];
-      const text = typeof args.text === "string" ? args.text : "";
+      const text =
+        typeof args.text === "string"
+          ? args.text
+          : typeof args.content === "string"
+            ? args.content
+            : "";
       if (imagePath) {
-        await Native.clipboardWrite({ imagePath });
+        const res = await Native.clipboardWrite({ imagePath });
         return {
           ok: true,
           summary: "已复制图片到剪贴板",
-          content: JSON.stringify({ ok: true, kind: "image", imagePath }),
+          content: JSON.stringify({
+            ok: true,
+            verified: res.verified ?? true,
+            kind: "image",
+            imagePath,
+          }),
         };
       }
       if (filePaths.length > 0) {
-        await Native.clipboardWrite({ filePaths });
+        const res = await Native.clipboardWrite({ filePaths });
         return {
           ok: true,
           summary: `已复制 ${filePaths.length} 个文件到剪贴板`,
-          content: JSON.stringify({ ok: true, kind: "files", count: filePaths.length }),
+          content: JSON.stringify({
+            ok: true,
+            verified: res.verified ?? true,
+            kind: "files",
+            count: filePaths.length,
+          }),
         };
       }
-      await Native.clipboardWrite(text);
+      if (!text) {
+        return {
+          ok: false,
+          summary: "剪贴板写入内容为空",
+          content: JSON.stringify({
+            ok: false,
+            error: "Provide non-empty text, image_path, or file_paths",
+          }),
+        };
+      }
+      const res = await Native.clipboardWrite(text);
       return {
         ok: true,
         summary: "写入剪贴板",
-        content: JSON.stringify({ ok: true }),
+        content: JSON.stringify({
+          ok: true,
+          verified: res.verified ?? true,
+          kind: "text",
+          length: res.length ?? text.length,
+        }),
         recordedStep: {
           kind: "clipboard",
           label: "写入剪贴板",
@@ -2702,11 +2735,17 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "open_path",
 ]);
 
+const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
+
 /**
  * Grabs the latest frame directly from Halo's persistent SCStream screen-share cache
- * (~2-8ms, zero one-shot screenshot flash/overhead) for real-time voice mode.
+ * (~2-8ms idle; event-driven freshness barrier after GUI mutations so stale pre-action
+ * frames are never returned to the model).
  */
-async function grabLiveSharedScreenFrame(): Promise<{
+async function grabLiveSharedScreenFrame(opts?: {
+  requireFreshAfterAction?: boolean;
+  freshWaitBudgetMs?: number;
+}): Promise<{
   images: ImageAttachment[];
   metaLine: string;
 } | null> {
@@ -2718,6 +2757,8 @@ async function grabLiveSharedScreenFrame(): Promise<{
       useStreamCache: true,
       quality: 0.65,
       aspectAlign: preset.protocol === "anthropic",
+      requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
+      freshWaitBudgetMs: opts?.freshWaitBudgetMs,
     });
     if (!cap.base64 && (!Array.isArray(cap.screens) || cap.screens.length === 0)) {
       return null;
@@ -3033,6 +3074,8 @@ export async function startRealtimeSession(
             stepIndex: step,
             contextHint: spokenText,
             deferPrematureCompletion: tools.length > 0,
+            deferIntermediateUntilNoToolCalls: step >= 1 && tools.length > 0,
+            maxToolStepClauses: step === 0 ? 1 : 0,
             isSpeakerActive: isLocalSpeakerActive,
             onDisplayText: (display) => {
               if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -3245,6 +3288,7 @@ export async function startRealtimeSession(
         realtimeActionRunning.set(true);
         realtimeActionLabel.set(friendlyToolStatus(response.toolCalls[0]?.name || "操作中…"));
         let ranGuiMutation = false;
+        let ranAppLaunchTool = false;
 
         for (let i = 0; i < response.toolCalls.length; i++) {
           const tc = response.toolCalls[i];
@@ -3283,6 +3327,9 @@ export async function startRealtimeSession(
             );
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
+              if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
+                ranAppLaunchTool = true;
+              }
             }
             if (tc.name.startsWith("mouse_") || tc.name === "annotate_screen") {
               turnUsedSpatialMouse = true;
@@ -3370,28 +3417,34 @@ export async function startRealtimeSession(
           }
         }
 
-        // Automatically attach the fresh SCStream shared-screen frame onto the last tool result
-        // (~2-8ms) so the next LLM step immediately verifies screen state with ZERO screenshot calls!
+        // Event-driven post-action freshness barrier (zero hardcoded fixed sleep!):
+        // Immediately returns as soon as ScreenCaptureKit paints a post-action visual change
+        // (or takes an authoritative fresh one-shot frame if screen didn't visibly change).
         if (
           ranGuiMutation &&
           effectiveVision &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          await sleepAbortable(45, turnAbort.signal);
-          if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
-            const freshFrame = await grabLiveSharedScreenFrame();
-            if (freshFrame && liveConversation.length > 0) {
-              const lastIdx = liveConversation.length - 1;
-              const lastMsg = liveConversation[lastIdx];
-              if (lastMsg && lastMsg.role === "tool") {
-                liveConversation[lastIdx] = {
-                  ...lastMsg,
-                  content: `${lastMsg.content}\n[Live shared screen updated: ${freshFrame.metaLine}]`,
-                  images: freshFrame.images,
-                };
-                pruneOldScreenImages();
-              }
+          const freshFrame = await grabLiveSharedScreenFrame({
+            requireFreshAfterAction: true,
+            freshWaitBudgetMs: ranAppLaunchTool ? 650 : 260,
+          });
+          if (
+            freshFrame &&
+            !turnAbort.signal.aborted &&
+            activeTurnRunId === myTurnRunId &&
+            liveConversation.length > 0
+          ) {
+            const lastIdx = liveConversation.length - 1;
+            const lastMsg = liveConversation[lastIdx];
+            if (lastMsg && lastMsg.role === "tool") {
+              liveConversation[lastIdx] = {
+                ...lastMsg,
+                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified): ${freshFrame.metaLine}]`,
+                images: freshFrame.images,
+              };
+              pruneOldScreenImages();
             }
           }
         }

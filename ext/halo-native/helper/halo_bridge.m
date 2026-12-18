@@ -555,10 +555,44 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.colorSpaceName = kCGColorSpaceSRGB;
     if (forContinuousStream) {
-        cfg.minimumFrameInterval = CMTimeMake(1, 2); // <= 2 FPS damage-driven
-        cfg.queueDepth = 2;
+        // Damage-driven up to 20 FPS (50ms min interval): static screens emit 0 frames (0% CPU),
+        // while clicks, typing, menus, and window switches surface within 16-50ms instead of 500ms!
+        cfg.minimumFrameInterval = CMTimeMake(1, 20);
+        cfg.queueDepth = 3;
     }
     return cfg;
+}
+
+// Fast 64-bit quantized perceptual fingerprint directly over a 32x18 grid sampled from a BGRA
+// CVPixelBuffer (<0.05ms, zero CGImage allocation) for event-driven post-action freshness checks.
+static uint64_t computeBGRAPixelBufferHash(CVPixelBufferRef pixelBuffer) {
+    if (!pixelBuffer) return 0;
+    if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return 0;
+    }
+    size_t width = CVPixelBufferGetWidth(pixelBuffer);
+    size_t height = CVPixelBufferGetHeight(pixelBuffer);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pixelBuffer);
+    const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
+    uint64_t h = 14695981039346656037ULL;
+    if (base && width > 0 && height > 0 && bpr >= width * 4) {
+        enum { kGridW = 32, kGridH = 18 };
+        for (size_t gy = 0; gy < kGridH; gy++) {
+            size_t py = (gy * height) / kGridH;
+            const uint8_t *row = base + py * bpr;
+            for (size_t gx = 0; gx < kGridW; gx++) {
+                size_t px = (gx * width) / kGridW;
+                const uint8_t *p = row + px * 4;
+                // BGRA -> fast integer luminance quantized to 5-bit bins (ignores sub-pixel jitter)
+                uint32_t lum = ((uint32_t)p[0] * 29u + (uint32_t)p[1] * 150u + (uint32_t)p[2] * 77u) >> 8;
+                uint8_t q = (uint8_t)(lum >> 3);
+                h ^= (uint64_t)q;
+                h *= 1099511628211ULL;
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+    return h == 0 ? 1 : h;
 }
 
 static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuffer) {
@@ -608,7 +642,7 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 // Lightweight persistent SCStream frame cache used by Realtime live perception so we avoid
 // repeatedly spinning up and tearing down SCScreenshotManager sessions during concurrent recording.
 @interface HaloStreamFrameCache : NSObject <SCStreamOutput, SCStreamDelegate> {
-    os_unfair_lock _bufLock;
+    NSCondition *_frameCond;
     CVPixelBufferRef _latestBuffer;
 }
 @property(nonatomic, strong) SCStream *stream;
@@ -619,10 +653,18 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 @property(nonatomic, assign) BOOL showCursor;
 @property(nonatomic, assign) BOOL running;
 @property(nonatomic, assign) uint64_t latestSeq;
+@property(nonatomic, assign) uint64_t latestHash;
 @property(nonatomic, assign) uint64_t lastReadSeq;
 @property(nonatomic, assign) CFAbsoluteTime latestFrameAt;
 @property(nonatomic, assign) CFAbsoluteTime lastFilterUpdateAt;
 @end
+
+static os_unfair_lock sActionEpochLock = OS_UNFAIR_LOCK_INIT;
+static uint64_t sActionStartSeq = 0;
+static uint64_t sActionStartHash = 0;
+static CFAbsoluteTime sActionStartAt = 0.0;
+static CFAbsoluteTime sActionEndAt = 0.0;
+static int32_t sActionExpectWindowChange = 0;
 
 @implementation HaloStreamFrameCache
 
@@ -638,7 +680,7 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _bufLock = OS_UNFAIR_LOCK_INIT;
+        _frameCond = [[NSCondition alloc] init];
         _latestBuffer = NULL;
         _sampleQueue = dispatch_queue_create("me.evanlong.halo.sck.stream", DISPATCH_QUEUE_SERIAL);
     }
@@ -646,24 +688,33 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 }
 
 - (void)dealloc {
-    os_unfair_lock_lock(&_bufLock);
+    [_frameCond lock];
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
         _latestBuffer = NULL;
     }
-    os_unfair_lock_unlock(&_bufLock);
+    [_frameCond unlock];
 }
 
 - (void)clearBufferedFrame {
-    os_unfair_lock_lock(&_bufLock);
+    [_frameCond lock];
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
         _latestBuffer = NULL;
     }
     _latestSeq = 0;
+    _latestHash = 0;
     _lastReadSeq = 0;
     _latestFrameAt = 0.0;
-    os_unfair_lock_unlock(&_bufLock);
+    [_frameCond broadcast];
+    [_frameCond unlock];
+}
+
+- (void)snapshotSeq:(uint64_t *)outSeq hash:(uint64_t *)outHash {
+    [_frameCond lock];
+    if (outSeq) *outSeq = _latestSeq;
+    if (outHash) *outHash = _latestHash;
+    [_frameCond unlock];
 }
 
 - (void)stopStream {
@@ -744,19 +795,81 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 - (CGImageRef)copyLatestImageWithSeq:(uint64_t *)outSeq
                    unchangedSinceSeq:(uint64_t)expectedSeq
                      outWasUnchanged:(BOOL *)outWasUnchanged {
-    os_unfair_lock_lock(&_bufLock);
+    [_frameCond lock];
     uint64_t seq = _latestSeq;
     if (expectedSeq > 0 && seq > 0 && seq == expectedSeq && _latestBuffer != NULL) {
-        os_unfair_lock_unlock(&_bufLock);
+        [_frameCond unlock];
         if (outSeq) *outSeq = seq;
         if (outWasUnchanged) *outWasUnchanged = YES;
         return NULL;
     }
     CVPixelBufferRef retained = _latestBuffer ? CVPixelBufferRetain(_latestBuffer) : NULL;
-    os_unfair_lock_unlock(&_bufLock);
+    [_frameCond unlock];
 
     if (outSeq) *outSeq = seq;
     if (outWasUnchanged) *outWasUnchanged = NO;
+    if (!retained) return NULL;
+
+    CGImageRef img = createSRGBCGImageFromBGRAPixelBuffer(retained);
+    CVPixelBufferRelease(retained);
+    return img;
+}
+
+// Event-driven post-action freshness barrier: wakes IMMEDIATELY the millisecond ScreenCaptureKit
+// delivers a new damage frame whose perceptual hash differs from the pre-action frame (often 16-50ms).
+// Never returns a stale pre-action buffer; returns NULL on timeout so caller takes an authoritative
+// one-shot SCScreenshotManager snapshot.
+- (CGImageRef)copyFreshImageAfterActionWithBudgetMs:(int32_t)budgetMs outSeq:(uint64_t *)outSeq {
+    os_unfair_lock_lock(&sActionEpochLock);
+    uint64_t startSeq = sActionStartSeq;
+    uint64_t startHash = sActionStartHash;
+    CFAbsoluteTime startAt = sActionStartAt;
+    CFAbsoluteTime endAt = sActionEndAt;
+    int32_t expectWin = sActionExpectWindowChange;
+    os_unfair_lock_unlock(&sActionEpochLock);
+
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (startAt <= 0.0 || (now - startAt) > 10.0) {
+        startAt = now - 0.01;
+    }
+    if (endAt < startAt) {
+        endAt = now;
+    }
+    // For clicks/keys/scrolls, require frames composited AFTER mouse-up/key-up (endAt) so we never
+    // return a mid-click frame; for open_app/open_url, window paint may finish right before endAt.
+    CFAbsoluteTime minFrameAt = (expectWin != 0) ? startAt : endAt;
+    double budgetSec = (double)(budgetMs > 40 ? (budgetMs < 1500 ? budgetMs : 1500) : 240) / 1000.0;
+    CFAbsoluteTime deadline = now + budgetSec;
+
+    CVPixelBufferRef retained = NULL;
+    uint64_t pickedSeq = 0;
+
+    [_frameCond lock];
+    while (self.running) {
+        BOOL hasNewerSeq = (_latestBuffer != NULL && _latestSeq > startSeq && _latestFrameAt >= minFrameAt);
+        BOOL hashChanged = (startHash != 0 && _latestHash != 0 && _latestHash != startHash);
+        // Immediate wake when a genuine post-action visual change arrives (0 wasted delay!)
+        if (hasNewerSeq && hashChanged) {
+            retained = CVPixelBufferRetain(_latestBuffer);
+            pickedSeq = _latestSeq;
+            break;
+        }
+        // If we had no pre-action hash (stream just started), accept any frame arriving after action end
+        if (hasNewerSeq && startHash == 0 && _latestFrameAt >= endAt) {
+            retained = CVPixelBufferRetain(_latestBuffer);
+            pickedSeq = _latestSeq;
+            break;
+        }
+        CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
+        if (cur >= deadline) {
+            break;
+        }
+        NSDate *waitUntil = [NSDate dateWithTimeIntervalSinceReferenceDate:deadline];
+        [_frameCond waitUntilDate:waitUntil];
+    }
+    [_frameCond unlock];
+
+    if (outSeq) *outSeq = pickedSeq;
     if (!retained) return NULL;
 
     CGImageRef img = createSRGBCGImageFromBGRAPixelBuffer(retained);
@@ -784,24 +897,57 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
     CVPixelBufferRef pix = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (!pix) return;
     CVPixelBufferRetain(pix);
+    uint64_t frameHash = computeBGRAPixelBufferHash(pix);
 
-    os_unfair_lock_lock(&_bufLock);
+    [_frameCond lock];
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
     }
     _latestBuffer = pix;
     _latestSeq += 1;
+    _latestHash = frameHash;
     _latestFrameAt = CFAbsoluteTimeGetCurrent();
-    os_unfair_lock_unlock(&_bufLock);
+    [_frameCond broadcast];
+    [_frameCond unlock];
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
     (void)error;
+    [_frameCond lock];
     self.running = NO;
+    [_frameCond broadcast];
+    [_frameCond unlock];
 }
 
 @end
+
+void halo_capture_mark_action_start(int32_t expect_window_change) {
+    @autoreleasepool {
+        uint64_t seq = 0;
+        uint64_t hash = 0;
+        [[HaloStreamFrameCache shared] snapshotSeq:&seq hash:&hash];
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        os_unfair_lock_lock(&sActionEpochLock);
+        sActionStartSeq = seq;
+        sActionStartHash = hash;
+        sActionStartAt = now;
+        sActionEndAt = 0.0;
+        sActionExpectWindowChange = expect_window_change;
+        os_unfair_lock_unlock(&sActionEpochLock);
+    }
+}
+
+void halo_capture_mark_action_end(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    os_unfair_lock_lock(&sActionEpochLock);
+    sActionEndAt = now;
+    int32_t expectWin = sActionExpectWindowChange;
+    os_unfair_lock_unlock(&sActionEpochLock);
+    if (expectWin != 0) {
+        sCachedContentAt = 0.0;
+    }
+}
 
 static CGImageRef captureOneShotImage(
     SCContentFilter *filter,
@@ -914,7 +1060,9 @@ char *halo_capture_screens_json(
     int32_t cursor_pid,
     int32_t use_stream_cache,
     uint64_t prev_frame_hash,
-    int32_t skip_if_unchanged
+    int32_t skip_if_unchanged,
+    int32_t require_fresh_after_action,
+    int32_t fresh_wait_budget_ms
 ) {
     @autoreleasepool {
         CFAbsoluteTime tStart = CFAbsoluteTimeGetCurrent();
@@ -930,7 +1078,13 @@ char *halo_capture_screens_json(
         @try {
             NSError *contentErr = nil;
             BOOL contentTimedOut = NO;
-            SCShareableContent *content = fetchShareableContentCached(NO, &contentErr, &contentTimedOut);
+            BOOL forceRefreshContent = NO;
+            if (require_fresh_after_action != 0) {
+                os_unfair_lock_lock(&sActionEpochLock);
+                forceRefreshContent = (sActionExpectWindowChange != 0);
+                os_unfair_lock_unlock(&sActionEpochLock);
+            }
+            SCShareableContent *content = fetchShareableContentCached(forceRefreshContent, &contentErr, &contentTimedOut);
             if (!content || content.displays.count == 0) {
                 double elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0;
                 return copyJsonCString(@{
@@ -1000,27 +1154,38 @@ char *halo_capture_screens_json(
                                                                 error:&streamErr];
                     if (streamReady) {
                         uint64_t seq = 0;
-                        BOOL streamUnchanged = NO;
-                        uint64_t checkSeq = (skip_if_unchanged != 0 && prev_frame_hash != 0) ? cache.lastReadSeq : 0;
-                        capturedImg = [cache copyLatestImageWithSeq:&seq
-                                                  unchangedSinceSeq:checkSeq
-                                                    outWasUnchanged:&streamUnchanged];
-                        if (streamUnchanged) {
-                            double elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0;
-                            return copyJsonCString(@{
-                                @"ok": @YES,
-                                @"unchanged": @YES,
-                                @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)prev_frame_hash],
-                                @"recordingActive": @(recordingActive),
-                                @"excludedWindowCount": @(excluded.count),
-                                @"captureMs": @((NSInteger)llround(elapsedMs)),
-                                @"cursorX": @(cursorCg.x),
-                                @"cursorY": @(cursorCg.y),
-                                @"screens": @[],
-                            });
-                        }
-                        if (capturedImg) {
-                            cache.lastReadSeq = seq;
+                        if (require_fresh_after_action != 0) {
+                            // Post-action freshness barrier: wait event-driven for a genuine post-action
+                            // damage frame (0 wasted sleep when screen paints fast); if none arrives within
+                            // budget, fall through to authoritative one-shot SCScreenshotManager capture.
+                            capturedImg = [cache copyFreshImageAfterActionWithBudgetMs:fresh_wait_budget_ms
+                                                                                outSeq:&seq];
+                            if (capturedImg) {
+                                cache.lastReadSeq = seq;
+                            }
+                        } else {
+                            BOOL streamUnchanged = NO;
+                            uint64_t checkSeq = (skip_if_unchanged != 0 && prev_frame_hash != 0) ? cache.lastReadSeq : 0;
+                            capturedImg = [cache copyLatestImageWithSeq:&seq
+                                                      unchangedSinceSeq:checkSeq
+                                                        outWasUnchanged:&streamUnchanged];
+                            if (streamUnchanged) {
+                                double elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0;
+                                return copyJsonCString(@{
+                                    @"ok": @YES,
+                                    @"unchanged": @YES,
+                                    @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)prev_frame_hash],
+                                    @"recordingActive": @(recordingActive),
+                                    @"excludedWindowCount": @(excluded.count),
+                                    @"captureMs": @((NSInteger)llround(elapsedMs)),
+                                    @"cursorX": @(cursorCg.x),
+                                    @"cursorY": @(cursorCg.y),
+                                    @"screens": @[],
+                                });
+                            }
+                            if (capturedImg) {
+                                cache.lastReadSeq = seq;
+                            }
                         }
                     } else if (streamErr) {
                         lastCapErr = streamErr;
@@ -1047,7 +1212,8 @@ char *halo_capture_screens_json(
                 // Perceptual frame dedup BEFORE JPEG & Base64 encoding (cuts idle Realtime CPU to near zero)
                 if (idx == 0) {
                     primaryFrameHash = computeCGImageFrameHash(capturedImg);
-                    if (skip_if_unchanged != 0 &&
+                    if (require_fresh_after_action == 0 &&
+                        skip_if_unchanged != 0 &&
                         cursor_only != 0 &&
                         prev_frame_hash != 0 &&
                         primaryFrameHash == prev_frame_hash) {
@@ -1544,14 +1710,6 @@ static NSString *haloExpandPath(const char *rawPath) {
     return [str stringByExpandingTildeInPath];
 }
 
-static void haloRunOnMainSync(void (^block)(void)) {
-    if ([NSThread isMainThread]) {
-        block();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), block);
-    }
-}
-
 void halo_bridge_free_bytes(uint8_t *ptr) {
     if (ptr) free(ptr);
 }
@@ -1572,7 +1730,58 @@ static NSData *haloEncodeCGImageToPng(CGImageRef cgImage) {
     return ok ? data : nil;
 }
 
-/// Writes an image (PNG + TIFF + FileURL) or a JSON array of file paths to NSPasteboard.
+/// Direct in-process UTF-8 NSPasteboard text read (immune to GUI-app LC_CTYPE=C `pbpaste` bugs).
+char *halo_clipboard_read_text(void) {
+    @autoreleasepool {
+        NSLock *lock = haloPasteboardLock();
+        [lock lock];
+        @try {
+            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            NSString *str = [pb stringForType:NSPasteboardTypeString];
+            if (!str) {
+                return strdup("");
+            }
+            const char *utf8 = [str UTF8String];
+            return strdup(utf8 ? utf8 : "");
+        } @finally {
+            [lock unlock];
+        }
+    }
+}
+
+/// Direct in-process UTF-8 NSPasteboard text write with mandatory read-back verification.
+/// Immune to macOS GUI-app `pbcopy` LC_CTYPE=C truncation/empty-write failures.
+int32_t halo_clipboard_write_text(const char *utf8_text) {
+    @autoreleasepool {
+        if (!utf8_text) return 0;
+        NSString *text = [NSString stringWithUTF8String:utf8_text];
+        if (!text) return 0;
+
+        NSLock *lock = haloPasteboardLock();
+        [lock lock];
+        @try {
+            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            [pb clearContents];
+            BOOL ok = [pb setString:text forType:NSPasteboardTypeString];
+            NSString *verify = [pb stringForType:NSPasteboardTypeString];
+            if (ok && verify && [verify isEqualToString:text]) {
+                return 1;
+            }
+            // Retry once via explicit NSPasteboardItem object write
+            [pb clearContents];
+            NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+            [item setString:text forType:NSPasteboardTypeString];
+            BOOL wroteObj = [pb writeObjects:@[item]];
+            NSString *verify2 = [pb stringForType:NSPasteboardTypeString];
+            return (wroteObj && verify2 && [verify2 isEqualToString:text]) ? 1 : 0;
+        } @finally {
+            [lock unlock];
+        }
+    }
+}
+
+/// Writes an image (PNG + TIFF + FileURL) or a JSON array of file paths to NSPasteboard,
+/// verifying read-back presence before returning success.
 int32_t halo_clipboard_write_media(const char *image_path, const char *file_paths_json) {
     @autoreleasepool {
         NSString *imgPath = image_path ? haloExpandPath(image_path) : @"";
@@ -1593,7 +1802,6 @@ int32_t halo_clipboard_write_media(const char *image_path, const char *file_path
             }
         }
 
-        __block BOOL success = NO;
         if (imgPath.length > 0) {
             if (![[NSFileManager defaultManager] fileExistsAtPath:imgPath]) {
                 return 0;
@@ -1607,46 +1815,51 @@ int32_t halo_clipboard_write_media(const char *image_path, const char *file_path
             NSData *tiffData = [image TIFFRepresentation];
             NSURL *fileUrl = [NSURL fileURLWithPath:imgPath];
 
-            haloRunOnMainSync(^{
-                NSLock *lock = haloPasteboardLock();
-                [lock lock];
-                @try {
-                    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-                    [pb clearContents];
-                    NSMutableArray<id<NSPasteboardWriting>> *objs = [NSMutableArray array];
-                    NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
-                    if (pngData) {
-                        [item setData:pngData forType:NSPasteboardTypePNG];
-                    }
-                    if (tiffData) {
-                        [item setData:tiffData forType:NSPasteboardTypeTIFF];
-                    }
-                    NSString *urlStr = fileUrl.absoluteString;
-                    if (urlStr.length > 0) {
-                        [item setString:urlStr forType:NSPasteboardTypeFileURL];
-                    }
-                    [objs addObject:item];
-                    success = [pb writeObjects:objs];
-                } @finally {
-                    [lock unlock];
+            BOOL verified = NO;
+            NSLock *lock = haloPasteboardLock();
+            [lock lock];
+            @try {
+                NSPasteboard *pb = [NSPasteboard generalPasteboard];
+                NSInteger beforeCount = pb.changeCount;
+                [pb clearContents];
+                NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+                if (pngData) {
+                    [item setData:pngData forType:NSPasteboardTypePNG];
                 }
-            });
-            return success ? 1 : 0;
+                if (tiffData) {
+                    [item setData:tiffData forType:NSPasteboardTypeTIFF];
+                }
+                NSString *urlStr = fileUrl.absoluteString;
+                if (urlStr.length > 0) {
+                    [item setString:urlStr forType:NSPasteboardTypeFileURL];
+                }
+                BOOL wrote = [pb writeObjects:@[item]];
+                BOOL hasPayload = ([pb dataForType:NSPasteboardTypePNG] != nil)
+                    || ([pb dataForType:NSPasteboardTypeTIFF] != nil)
+                    || ([pb stringForType:NSPasteboardTypeFileURL].length > 0);
+                verified = wrote && (pb.changeCount != beforeCount) && hasPayload;
+            } @finally {
+                [lock unlock];
+            }
+            return verified ? 1 : 0;
         }
 
         if (fileUrls.count > 0) {
-            haloRunOnMainSync(^{
-                NSLock *lock = haloPasteboardLock();
-                [lock lock];
-                @try {
-                    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-                    [pb clearContents];
-                    success = [pb writeObjects:fileUrls];
-                } @finally {
-                    [lock unlock];
-                }
-            });
-            return success ? 1 : 0;
+            BOOL verified = NO;
+            NSLock *lock = haloPasteboardLock();
+            [lock lock];
+            @try {
+                NSPasteboard *pb = [NSPasteboard generalPasteboard];
+                NSInteger beforeCount = pb.changeCount;
+                [pb clearContents];
+                BOOL wrote = [pb writeObjects:fileUrls];
+                BOOL hasUrls = ([pb stringForType:NSPasteboardTypeFileURL].length > 0)
+                    || ([pb readObjectsForClasses:@[[NSURL class]] options:nil].count > 0);
+                verified = wrote && (pb.changeCount != beforeCount) && hasUrls;
+            } @finally {
+                [lock unlock];
+            }
+            return verified ? 1 : 0;
         }
 
         return 0;

@@ -27,8 +27,12 @@ unsafe extern "C" {
         use_stream_cache: i32,
         prev_frame_hash: u64,
         skip_if_unchanged: i32,
+        require_fresh_after_action: i32,
+        fresh_wait_budget_ms: i32,
     ) -> *mut std::ffi::c_char;
     fn halo_capture_stream_stop();
+    fn halo_capture_mark_action_start(expect_window_change: i32);
+    fn halo_capture_mark_action_end();
     fn halo_frontmost_app_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
     fn halo_active_system_overlays_json(
         exclude_pid: i32,
@@ -40,6 +44,8 @@ unsafe extern "C" {
     #[allow(dead_code)]
     fn halo_hanzi_to_pinyin_utf8(utf8: *const std::ffi::c_char) -> *mut std::ffi::c_char;
     fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
+    fn halo_clipboard_read_text() -> *mut std::ffi::c_char;
+    fn halo_clipboard_write_text(utf8_text: *const std::ffi::c_char) -> i32;
     fn halo_clipboard_write_media(
         image_path: *const std::ffi::c_char,
         file_paths_json: *const std::ffi::c_char,
@@ -532,6 +538,32 @@ pub fn probe_screen_content() -> ScreenContentProbeResult {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct GuiActionEpochGuard;
+
+#[cfg(target_os = "macos")]
+impl GuiActionEpochGuard {
+    fn begin(expect_window_change: bool) -> Self {
+        if !cfg!(test) {
+            unsafe {
+                halo_capture_mark_action_start(i32::from(expect_window_change));
+            }
+        }
+        Self
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for GuiActionEpochGuard {
+    fn drop(&mut self) {
+        if !cfg!(test) {
+            unsafe {
+                halo_capture_mark_action_end();
+            }
+        }
+    }
+}
+
 pub fn capture_screen(
     max_width: u32,
     show_cursor: bool,
@@ -541,6 +573,8 @@ pub fn capture_screen(
     use_stream_cache: bool,
     prev_frame_hash: Option<u64>,
     skip_if_unchanged: bool,
+    require_fresh_after_action: bool,
+    fresh_wait_budget_ms: Option<u32>,
 ) -> Result<ScreenCaptureResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -553,6 +587,8 @@ pub fn capture_screen(
             use_stream_cache,
             prev_frame_hash,
             skip_if_unchanged,
+            require_fresh_after_action,
+            fresh_wait_budget_ms,
         );
         return Err("capture_screen is only supported on macOS".into());
     }
@@ -567,6 +603,7 @@ pub fn capture_screen(
         let pid = std::process::id() as i32;
         let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
         let prev_hash = prev_frame_hash.unwrap_or(0);
+        let fresh_budget = fresh_wait_budget_ms.unwrap_or(260).clamp(60, 1500) as i32;
 
         let mut last_err = String::from("ScreenCaptureKit returned empty response");
         let mut last_code = String::from("empty");
@@ -583,7 +620,9 @@ pub fn capture_screen(
                     cursor_pid,
                     i32::from(use_stream_cache && attempt == 0),
                     prev_hash,
-                    i32::from(skip_if_unchanged),
+                    i32::from(skip_if_unchanged && !require_fresh_after_action),
+                    i32::from(require_fresh_after_action && attempt == 0),
+                    fresh_budget,
                 )
             });
 
@@ -1004,6 +1043,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         } else {
             ffi::probe_cursor_shape_at(lx, ly)
         };
+        let _action_epoch = GuiActionEpochGuard::begin(false);
 
         // Zero-delay execution: OS actions run immediately with 0ms artificial pre-wait,
         // while the 120Hz virtual cursor glides smoothly on its own Bezier curve & triggers
@@ -1476,6 +1516,7 @@ pub fn keyboard_hotkey(keys: &[String]) -> Result<(), String> {
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
+        let _action_epoch = GuiActionEpochGuard::begin(false);
         let badge = format_hotkey_label(keys);
         if !badge.is_empty() {
             let _ = cursor_daemon::send_hotkey(Some(&badge));
@@ -1516,6 +1557,7 @@ pub fn keyboard_type(
         if total == 0 && !press_enter {
             return Ok(());
         }
+        let _action_epoch = GuiActionEpochGuard::begin(false);
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
 
@@ -1748,7 +1790,46 @@ pub fn run_shell(command: &str, cwd: Option<&str>, timeout_ms: u64) -> Result<Ex
     run_command_with_timeout(cmd, timeout_ms)
 }
 
+pub fn app_hint_matches_frontmost(requested: &str, front: &FrontmostInfo) -> bool {
+    let req = requested
+        .trim()
+        .trim_end_matches(".app")
+        .to_ascii_lowercase();
+    if req.is_empty() || front.pid <= 0 {
+        return false;
+    }
+    let app = front.app_name.trim().to_ascii_lowercase();
+    let bid = front.bundle_id.trim().to_ascii_lowercase();
+    if (!app.is_empty() && (app.contains(&req) || req.contains(&app)))
+        || (!bid.is_empty() && bid.contains(&req))
+    {
+        return true;
+    }
+    // Common bilingual macOS app aliases
+    let alias_hit = |a: &str, b: &str| {
+        (req.contains(a) && (app.contains(b) || bid.contains(b)))
+            || (req.contains(b) && (app.contains(a) || bid.contains(a)))
+    };
+    alias_hit("微信", "wechat")
+        || alias_hit("备忘录", "notes")
+        || alias_hit("系统设置", "systemsettings")
+        || alias_hit("访达", "finder")
+        || alias_hit("终端", "terminal")
+        || alias_hit("日历", "calendar")
+        || alias_hit("提醒事项", "reminders")
+        || alias_hit("信息", "messages")
+        || alias_hit("邮件", "mail")
+        || alias_hit("音乐", "music")
+        || alias_hit("飞书", "lark")
+        || alias_hit("钉钉", "dingtalk")
+}
+
 pub fn open_target(app: Option<&str>, url: Option<&str>, path: Option<&str>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let pre_front = get_frontmost_info();
+    #[cfg(target_os = "macos")]
+    let _action_epoch = GuiActionEpochGuard::begin(true);
+
     let mut cmd = Command::new("/usr/bin/open");
     if let Some(a) = app {
         cmd.args(["-a", a]);
@@ -1760,41 +1841,90 @@ pub fn open_target(app: Option<&str>, url: Option<&str>, path: Option<&str>) -> 
         return Err("Provide app, url, or path".into());
     }
     let out = cmd.output().map_err(|e| format!("open failed: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
+    if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if err.is_empty() {
-            Err("open command returned non-zero status".into())
+        return Err(if err.is_empty() {
+            "open command returned non-zero status".into()
         } else {
-            Err(err)
+            err
+        });
+    }
+
+    // Event-driven window activation confirmation (returns immediately as soon as the target
+    // app/window becomes frontmost — zero hardcoded fixed delay when already running/fast).
+    #[cfg(target_os = "macos")]
+    if !cfg!(test) {
+        let already_active = app.is_some_and(|a| app_hint_matches_frontmost(a, &pre_front));
+        if !already_active {
+            let deadline = Instant::now() + Duration::from_millis(850);
+            while Instant::now() < deadline {
+                let cur = get_frontmost_info();
+                let switched_pid = cur.pid > 0 && cur.pid != pre_front.pid;
+                let matched_app = app.is_some_and(|a| app_hint_matches_frontmost(a, &cur));
+                if matched_app || (app.is_none() && switched_pid) || (switched_pid && cur.app_name != pre_front.app_name) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
+
+    Ok(())
 }
 
 pub fn clipboard_read() -> Result<String, String> {
-    let out = Command::new("/usr/bin/pbpaste")
-        .output()
-        .map_err(|e| format!("pbpaste failed: {e}"))?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(text) = take_bridge_string(unsafe { halo_clipboard_read_text() }) {
+            return Ok(text);
+        }
+        return Err("Failed to read macOS NSPasteboard".into());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let out = Command::new("/usr/bin/pbpaste")
+            .env("LC_CTYPE", "UTF-8")
+            .output()
+            .map_err(|e| format!("pbpaste failed: {e}"))?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
 }
 
 pub fn clipboard_write(text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let mut child = Command::new("/usr/bin/pbcopy")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("pbcopy failed: {e}"))?;
-    if let Some(ref mut stdin) = child.stdin {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("pbcopy write failed: {e}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        let sanitized = if text.contains('\0') {
+            text.replace('\0', "")
+        } else {
+            text.to_string()
+        };
+        let cstr = std::ffi::CString::new(sanitized)
+            .map_err(|_| "Clipboard text contains invalid NUL byte".to_string())?;
+        let ok = unsafe { halo_clipboard_write_text(cstr.as_ptr()) };
+        if ok == 1 {
+            return Ok(());
+        }
+        return Err("Failed to write or verify text on macOS NSPasteboard".into());
     }
-    let status = child.wait().map_err(|e| format!("pbcopy wait failed: {e}"))?;
-    if !status.success() {
-        return Err(format!("pbcopy exited with status {status}"));
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::io::Write;
+        let mut child = Command::new("/usr/bin/pbcopy")
+            .env("LC_CTYPE", "UTF-8")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("pbcopy failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("pbcopy write failed: {e}"))?;
+        }
+        let status = child.wait().map_err(|e| format!("pbcopy wait failed: {e}"))?;
+        if !status.success() {
+            return Err(format!("pbcopy exited with status {status}"));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 pub fn clipboard_write_media(

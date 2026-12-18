@@ -53,6 +53,7 @@ import {
 } from "./src/agent/sessions";
 import {
   buildLiveCursorPayload,
+  isCriticalMidActionSpeech,
   isLikelyNoiseTranscript,
   isLiveActionCancelIntent,
   isLivePivotOrInterruptIntent,
@@ -3040,4 +3041,75 @@ test("live interruption pivot detection, noise transcript filtering, speech sync
   expect(oai.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
   expect(String(oai[1].content)).toContain("第一句");
   expect(String(oai[1].content)).toContain("第二句补充");
+});
+
+test("quiet live voice mode silences routine intermediate tool steps while speaking opening ack, blockers, and completion", async () => {
+  expect(isCriticalMidActionSpeech("这里需要你先扫码登录一下。")).toBe(true);
+  expect(isCriticalMidActionSpeech("没找到目标按钮，请问要点哪一个？")).toBe(true);
+  expect(isCriticalMidActionSpeech("我再帮你点开设置看看。")).toBe(false);
+  expect(isCriticalMidActionSpeech("接下来往下滚动页面。")).toBe(false);
+
+  const spoken: string[] = [];
+  const sink = async (_gen: number, clause: string) => {
+    spoken.push(clause);
+  };
+
+  // Step 0 with maxToolStepClauses=1 speaks ONE concise opening ack and suppresses extra filler
+  const step0 = new LocalSpeechPipeline({
+    turnGen: 700,
+    stepIndex: 0,
+    deferPrematureCompletion: true,
+    maxToolStepClauses: 1,
+    enqueueSink: sink,
+  });
+  step0.pushDelta("好，我来帮你弄。");
+  step0.markToolCallStarted("open_app");
+  step0.pushDelta("我先点一下这里再看看。");
+  await step0.finish(true);
+  expect(spoken).toEqual(["好，我来帮你弄。"]);
+
+  // Step 1 routine desktop action with deferIntermediateUntilNoToolCalls=true stays 100% SILENT
+  const step1Routine = new LocalSpeechPipeline({
+    turnGen: 700,
+    stepIndex: 1,
+    deferPrematureCompletion: true,
+    deferIntermediateUntilNoToolCalls: true,
+    maxToolStepClauses: 0,
+    enqueueSink: sink,
+  });
+  step1Routine.pushDelta("我再点一下输入框，然后粘贴进去。");
+  step1Routine.markToolCallStarted("mouse_click");
+  await step1Routine.finish(true);
+  expect(spoken).toEqual(["好，我来帮你弄。"]);
+
+  // Step 2 critical blocker mid-task STILL speaks so the user knows attention is needed
+  const step2Blocker = new LocalSpeechPipeline({
+    turnGen: 700,
+    stepIndex: 2,
+    deferPrematureCompletion: true,
+    deferIntermediateUntilNoToolCalls: true,
+    maxToolStepClauses: 0,
+    enqueueSink: sink,
+  });
+  step2Blocker.pushDelta("这里需要你先扫码登录一下。");
+  step2Blocker.markToolCallStarted("wait");
+  await step2Blocker.finish(true);
+  expect(spoken).toEqual(["好，我来帮你弄。", "这里需要你先扫码登录一下。"]);
+
+  // Step 3 final completion (no tool calls) flushes cleanly
+  const step3Final = new LocalSpeechPipeline({
+    turnGen: 700,
+    stepIndex: 3,
+    deferPrematureCompletion: true,
+    deferIntermediateUntilNoToolCalls: true,
+    maxToolStepClauses: 0,
+    enqueueSink: sink,
+  });
+  step3Final.pushDelta("已经帮你粘贴并发送好了。");
+  await step3Final.finish(false);
+  expect(spoken).toEqual([
+    "好，我来帮你弄。",
+    "这里需要你先扫码登录一下。",
+    "已经帮你粘贴并发送好了。",
+  ]);
 });

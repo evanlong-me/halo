@@ -46,6 +46,8 @@ struct CaptureArgs {
     use_stream_cache: Option<bool>,
     prev_frame_hash: Option<String>,
     skip_if_unchanged: Option<bool>,
+    require_fresh_after_action: Option<bool>,
+    fresh_wait_budget_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -280,6 +282,8 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                 args.use_stream_cache.unwrap_or(false),
                 prev_hash,
                 args.skip_if_unchanged.unwrap_or(false),
+                args.require_fresh_after_action.unwrap_or(false),
+                args.fresh_wait_budget_ms,
             )?;
             to_json(&res)
         }
@@ -477,12 +481,20 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                     args.image_path.as_deref(),
                     args.file_paths.as_deref(),
                 )?;
+                Ok(r#"{"ok":true,"verified":true}"#.to_string())
             } else if let Some(text) = args.text {
+                if text.is_empty() {
+                    return Err("Clipboard text cannot be empty".into());
+                }
                 mac_tools::clipboard_write(&text)?;
+                to_json(&serde_json::json!({
+                    "ok": true,
+                    "verified": true,
+                    "length": text.chars().count(),
+                }))
             } else {
-                return Err("Provide text, imagePath, or filePaths".into());
+                Err("Provide text, imagePath, or filePaths".into())
             }
-            Ok(r#"{"ok":true}"#.to_string())
         }
         "board_server_info" => to_json(&board_server::server_info()?),
         "board_register_file" => {
@@ -757,6 +769,26 @@ mod tests {
         let (h_steps, _) = mac_tools::plan_smooth_scroll_steps(210, -145);
         assert_eq!(h_steps.iter().map(|s| s.0).sum::<i32>(), 210);
         assert_eq!(h_steps.iter().map(|s| s.1).sum::<i32>(), -145);
+
+        // Bilingual frontmost app matcher used by event-driven open_app confirmation
+        let front_wechat = mac_tools::FrontmostInfo {
+            app_name: "WeChat".into(),
+            bundle_id: "com.tencent.xinWeChat".into(),
+            pid: 1234,
+            window_title: String::new(),
+            display_origin_x: 0.0,
+            display_origin_y: 0.0,
+            display_width: 1440.0,
+            display_height: 900.0,
+            resolved_via_z_order: false,
+        };
+        assert!(mac_tools::app_hint_matches_frontmost("微信", &front_wechat));
+        assert!(mac_tools::app_hint_matches_frontmost("WeChat.app", &front_wechat));
+        assert!(!mac_tools::app_hint_matches_frontmost("Safari", &front_wechat));
+
+        // clipboard_write strictly rejects empty text instead of falsely returning ok:true
+        assert!(dispatch("clipboard_write", r#"{"text":""}"#).is_err());
+        assert!(dispatch("clipboard_write", r#"{}"#).is_err());
     }
 
     #[test]

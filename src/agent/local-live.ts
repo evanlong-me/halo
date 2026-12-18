@@ -148,6 +148,19 @@ export function isLocalSpeakerActive(): boolean {
   return latestSpeakerActive;
 }
 
+const CRITICAL_MID_ACTION_SPEECH_RE =
+  /(?:[?？]\s*$|需要你|请你|请先|请确认|扫码|登录|验证码|密码|权限|授权|失败|出错|报错|异常|没找到|找不到|打不开|无法|卡住|被拦截|要不要|哪一个|哪种|\b(?:error|failed|unable|please\s+(?:confirm|log\s*in|sign\s*in|choose)|which\s+one)\b)/i;
+
+/**
+ * Returns true if a mid-action spoken clause conveys a genuine blocker, error, or question
+ * requiring user attention (as opposed to redundant play-by-play click narration).
+ */
+export function isCriticalMidActionSpeech(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  return CRITICAL_MID_ACTION_SPEECH_RE.test(clean);
+}
+
 export interface LocalSpeechPipelineOptions {
   /** Shared turn generation ID across multi-step actions within one user turn (prevents step-to-step audio cutoff). */
   turnGen?: number;
@@ -156,6 +169,14 @@ export interface LocalSpeechPipelineOptions {
   contextHint?: string;
   /** When true, holds premature "already done!" claims until finish(false) confirms no tool call is pending. */
   deferPrematureCompletion?: boolean;
+  /**
+   * When true (used for intermediate steps >= 1 in live voice mode), holds streamed text until
+   * we know whether this step emits tool calls: routine tool steps stay silent (unless speech is
+   * a critical blocker/question), while final replies (!hasToolCalls) speak cleanly.
+   */
+  deferIntermediateUntilNoToolCalls?: boolean;
+  /** Optional explicit cap on clauses spoken during a step that emits tool calls. */
+  maxToolStepClauses?: number;
   /** Live CoreAudio speaking probe used to avoid queueing redundant intermediate narration while previous speech is still playing. */
   isSpeakerActive?: () => boolean;
   onDisplayText?: (text: string) => void;
@@ -179,6 +200,8 @@ export class LocalSpeechPipeline {
   readonly turnGen: number;
   private readonly stepIndex: number;
   private readonly deferPrematureCompletion: boolean;
+  private readonly deferIntermediateUntilNoToolCalls: boolean;
+  private readonly maxToolStepClauses?: number;
   private readonly isSpeakerActiveProbe?: () => boolean;
   private readonly enqueueSink: (
     turnGen: number,
@@ -202,6 +225,8 @@ export class LocalSpeechPipeline {
     this.turnGen = opts.turnGen ?? nextLocalTurnGen();
     this.stepIndex = opts.stepIndex ?? 0;
     this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
+    this.deferIntermediateUntilNoToolCalls = opts.deferIntermediateUntilNoToolCalls ?? false;
+    this.maxToolStepClauses = opts.maxToolStepClauses;
     this.isSpeakerActiveProbe = opts.isSpeakerActive;
     this.enqueueSink =
       opts.enqueueSink ??
@@ -275,6 +300,21 @@ export class LocalSpeechPipeline {
   ): void {
     if (this.cancelled || !clause.trim()) return;
 
+    // Quiet intermediate-step gate: on step >= 1 when enabled, hold streamed text until we know
+    // whether this step invokes routine tools (stay silent) vs. finishes the task (speak cleanly).
+    if (this.deferIntermediateUntilNoToolCalls) {
+      if (this.toolCallStarted) {
+        if (isCriticalMidActionSpeech(clause) && this.emittedClauseCount < 1) {
+          this.enqueueNow(clause, toneInstruct);
+        }
+        return;
+      }
+      if (!isFinalFlush) {
+        this.heldClauses.push({ clause, toneInstruct });
+        return;
+      }
+    }
+
     // Lightweight premature-completion guard:
     // Allow natural full-duplex narration/chat WHILE operating the mouse & keyboard freely,
     // and only hold/skip explicit "already done!" completion claims when tool calls are pending.
@@ -289,11 +329,14 @@ export class LocalSpeechPipeline {
     }
 
     // Action-synced backlog cap: prevent intermediate multi-step tool narration from queueing
-    // a multi-second audio backlog behind fast cursor actions (step >= 1 while already speaking
-    // caps at 1 concise update; initial step / quiet steps allow up to 2 crisp clauses).
+    // a multi-second audio backlog behind fast cursor actions.
     if (this.toolCallStarted) {
       const maxClauses =
-        this.stepIndex >= 1 && this.isSpeakerActiveProbe?.() ? 1 : 2;
+        this.maxToolStepClauses !== undefined
+          ? this.maxToolStepClauses
+          : this.stepIndex >= 1 && this.isSpeakerActiveProbe?.()
+            ? 1
+            : 2;
       if (this.emittedClauseCount >= maxClauses) {
         return;
       }
@@ -306,6 +349,15 @@ export class LocalSpeechPipeline {
   markToolCallStarted(_toolName?: string): void {
     if (this.toolCallStarted) return;
     this.toolCallStarted = true;
+    if (this.deferIntermediateUntilNoToolCalls && this.heldClauses.length > 0) {
+      const pending = this.heldClauses.splice(0, this.heldClauses.length);
+      for (const item of pending) {
+        if (isCriticalMidActionSpeech(item.clause) && this.emittedClauseCount < 1) {
+          this.enqueueNow(item.clause, item.toneInstruct);
+        }
+      }
+      return;
+    }
     // Discard only premature completion claims held before tool execution began;
     // normal live narration continues flowing smoothly alongside the action.
     this.heldClauses = [];
