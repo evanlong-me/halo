@@ -50,9 +50,11 @@ export interface SessionTokenUsage {
   model?: string;
 }
 
+export type ActionSessionKind = "desktop" | "deep" | "realtime";
+
 /**
- * A persisted reusable task trajectory (NOT a chat transcript).
- * Captures only the original user intent (`prompt`), the ordered desktop/mouse trajectory (`recordedSteps`),
+ * A persisted reusable desktop workflow or substantive action record (NOT a chat transcript).
+ * Captures the original user intent (`prompt`), ordered desktop/mouse trajectory (`recordedSteps`),
  * per-session token usage (`tokenUsage`), execution duration (`lastDurationMs`),
  * and a concise summary of the latest outcome (`lastOutcome`).
  */
@@ -61,6 +63,8 @@ export interface AgentSession {
   title: string;
   prompt: string;
   mode: AgentMode;
+  /** Semantic category for persisted action records (`desktop` workflow, `deep` tool/research deliverable, or `realtime` call). */
+  actionKind?: ActionSessionKind;
   createdAt: number;
   updatedAt: number;
   /** Number of executable desktop/mouse/keyboard/circle trajectory steps. */
@@ -104,11 +108,28 @@ const LARGE_PERSIST_DEBOUNCE_MS = 200;
 export const agents = signal<AgentSession[]>([]);
 export const activeAgentId = signal<string | null>(null);
 export const agentsLoaded = signal(false);
+/**
+ * In-memory draft session for a task currently executing (or recently completed) that has NOT
+ * yet been promoted into the persistent Action Trajectory library. Keeps live HUD feedback
+ * rich while preventing casual 0-step Q&A from polluting persisted trajectories.
+ */
+export const ephemeralSession = signal<AgentSession | null>(null);
+
+export function findAgentById(id: string | null | undefined): AgentSession | null {
+  if (!id) return null;
+  const persisted = agents().find((a) => a.id === id);
+  if (persisted) return persisted;
+  const draft = ephemeralSession();
+  return draft && draft.id === id ? draft : null;
+}
+
+export function isSessionPersisted(id: string | null | undefined): boolean {
+  if (!id) return false;
+  return agents().some((a) => a.id === id);
+}
 
 export function activeAgent(): AgentSession | null {
-  const id = activeAgentId();
-  if (!id) return null;
-  return agents().find((a) => a.id === id) ?? null;
+  return findAgentById(activeAgentId());
 }
 
 function nextAgentId(): string {
@@ -173,6 +194,7 @@ function prepareForDisk(list: AgentSession[]): AgentSession[] {
       title: a.title,
       prompt: a.prompt,
       mode: a.mode,
+      ...(a.actionKind ? { actionKind: a.actionKind } : {}),
       createdAt: a.createdAt,
       updatedAt: a.updatedAt,
       stepCount: steps.length,
@@ -287,6 +309,11 @@ export async function loadAgents(): Promise<void> {
               title,
               prompt,
               mode: (item.mode === "realtime" ? "realtime" : "control") as AgentMode,
+              ...(item.actionKind === "desktop" ||
+              item.actionKind === "deep" ||
+              item.actionKind === "realtime"
+                ? { actionKind: item.actionKind as ActionSessionKind }
+                : {}),
               createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
               updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
               recordedSteps: steps,
@@ -303,8 +330,12 @@ export async function loadAgents(): Promise<void> {
               ...(item.hadUserCorrection === true ? { hadUserCorrection: true } : {}),
             };
           })
-          // Drop legacy empty placeholder "实时语音对话" sessions that recorded zero steps
-          .filter((s) => !(s.title === "实时语音对话" && s.recordedSteps.length === 0));
+          // Drop legacy empty placeholder sessions that recorded zero steps and no outcome
+          .filter(
+            (s) =>
+              !(s.title === "实时语音对话" && s.recordedSteps.length === 0) &&
+              !(s.recordedSteps.length === 0 && !s.lastOutcome.trim()),
+          );
 
         // Merge with any in-memory sessions created before async disk load finished
         const inMemory = agents();
@@ -328,25 +359,92 @@ export async function loadAgents(): Promise<void> {
   }
 }
 
-export function createAgent(prompt: string, mode: AgentMode): AgentSession {
+function buildNewSession(
+  prompt: string,
+  mode: AgentMode,
+  actionKind?: ActionSessionKind,
+): AgentSession {
   const now = Date.now();
   const cleanPrompt = prompt.trim();
-  const session: AgentSession = {
+  return {
     id: nextAgentId(),
     title: makeTitle(cleanPrompt),
     prompt: cleanPrompt,
     mode,
+    ...(actionKind ? { actionKind } : {}),
     createdAt: now,
     updatedAt: now,
     stepCount: 0,
     recordedSteps: [],
     lastOutcome: "",
   };
+}
+
+export function createAgent(
+  prompt: string,
+  mode: AgentMode,
+  actionKind?: ActionSessionKind,
+): AgentSession {
+  const session = buildNewSession(prompt, mode, actionKind);
   const next = [session, ...agents()].slice(0, MAX_SAVED_AGENTS);
   agents.set(next);
   activeAgentId.set(session.id);
   void persistAgents(next);
   return session;
+}
+
+/**
+ * Starts an in-memory ephemeral execution card without persisting to disk.
+ * Promoted to `agents()` via `promoteEphemeralAgent()` only when substantive desktop steps,
+ * heavy tools, or deep deliverables occur.
+ */
+export function createEphemeralAgent(prompt: string, mode: AgentMode): AgentSession {
+  const session = buildNewSession(prompt, mode);
+  ephemeralSession.set(session);
+  activeAgentId.set(session.id);
+  return session;
+}
+
+export function promoteEphemeralAgent(
+  id: string,
+  actionKind?: ActionSessionKind,
+): AgentSession | null {
+  const existing = agents().find((a) => a.id === id);
+  if (existing) {
+    if (actionKind && existing.actionKind !== actionKind) {
+      return updateAgent(id, (prev) => ({
+        ...prev,
+        actionKind: prev.stepCount > 0 ? "desktop" : actionKind,
+      }));
+    }
+    return existing;
+  }
+
+  const draft = ephemeralSession();
+  if (!draft || draft.id !== id) return null;
+
+  const promoted: AgentSession = {
+    ...draft,
+    actionKind:
+      draft.recordedSteps.length > 0
+        ? "desktop"
+        : actionKind ?? (draft.mode === "realtime" ? "realtime" : "deep"),
+  };
+  ephemeralSession.set(null);
+  const next = [promoted, ...agents()].slice(0, MAX_SAVED_AGENTS);
+  agents.set(next);
+  void persistAgents(next);
+  return promoted;
+}
+
+export function clearEphemeralAgent(id?: string | null): void {
+  const draft = ephemeralSession();
+  if (!draft) return;
+  if (id && draft.id !== id) return;
+  ephemeralSession.set(null);
+  if (activeAgentId() === draft.id) {
+    activeAgentId.set(null);
+  }
 }
 
 export function updateAgent(
@@ -355,7 +453,19 @@ export function updateAgent(
 ): AgentSession | null {
   const current = agents();
   const idx = current.findIndex((s) => s.id === id);
-  if (idx < 0) return null;
+  if (idx < 0) {
+    const draft = ephemeralSession();
+    if (!draft || draft.id !== id) return null;
+    const res = updater(draft);
+    const filtered = filterTrajectorySteps(res.recordedSteps);
+    const updated: AgentSession = {
+      ...res,
+      recordedSteps: filtered,
+      stepCount: filtered.length,
+    };
+    ephemeralSession.set(updated);
+    return updated;
+  }
 
   const prev = current[idx]!;
   const res = updater(prev);
@@ -385,7 +495,7 @@ export function updateAgent(
 }
 
 export function selectAgent(id: string): AgentSession | null {
-  const found = agents().find((a) => a.id === id) ?? null;
+  const found = findAgentById(id);
   if (found) {
     activeAgentId.set(found.id);
   }
@@ -397,6 +507,10 @@ export function closeActiveAgent(): void {
 }
 
 export function deleteAgent(id: string): void {
+  const draft = ephemeralSession();
+  if (draft && draft.id === id) {
+    ephemeralSession.set(null);
+  }
   const next = agents().filter((a) => a.id !== id);
   agents.set(next);
   if (activeAgentId() === id) {

@@ -38,7 +38,7 @@ import {
   TrajectorySessionCard,
 } from "./TrajectoryViews";
 
-export type TrajectoryFilter = "all" | "desktop" | "realtime" | "chat";
+export type TrajectoryFilter = "all" | "desktop" | "deep" | "realtime";
 
 export interface TrajectoriesViewProps {
   detailOpen: () => boolean;
@@ -90,7 +90,7 @@ function getIndexedTrajectory(session: AgentSession): IndexedTrajectory {
   if (cached) return cached;
 
   const category: Exclude<TrajectoryFilter, "all"> =
-    session.mode === "realtime" ? "realtime" : session.stepCount > 0 ? "desktop" : "chat";
+    session.mode === "realtime" ? "realtime" : session.stepCount > 0 ? "desktop" : "deep";
 
   const parts: string[] = [session.title, session.prompt, session.lastOutcome];
   if (session.tokenUsage?.model) {
@@ -515,9 +515,9 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
             }}
             options={[
               { value: "all", label: "全部" },
-              { value: "desktop", label: "桌面操作" },
-              { value: "realtime", label: "实时对话" },
-              { value: "chat", label: "对话" },
+              { value: "desktop", label: "桌面流程" },
+              { value: "deep", label: "深度执行" },
+              { value: "realtime", label: "实时协作" },
             ]}
           />
         </View>
@@ -566,7 +566,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
                       textAlign: "center",
                     }}
                   >
-                    按住说话或在主页运行指令后，每次执行步骤与耗时都会记录在这里
+                    执行桌面操作或深度任务后，可复用的流程与行动记录会保存在这里
                   </Text>
                 </View>
               </If>

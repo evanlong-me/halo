@@ -1,7 +1,8 @@
-import { Text, View } from "nsh";
+import { cleanup, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
 import clockIcon from "../../assets/icons/clock.svg";
+import copyIcon from "../../assets/icons/copy.svg";
 import layersIcon from "../../assets/icons/layers.svg";
 import refreshIcon from "../../assets/icons/refresh.svg";
 import trashIcon from "../../assets/icons/trash.svg";
@@ -17,7 +18,9 @@ import {
   replayAgentSteps,
   replayStage,
   resolveReplaySpokenOutcome,
+  selectHomeReusableWorkflows,
 } from "../agent/runner";
+import { Native } from "../native";
 import {
   activeAgent,
   agents,
@@ -75,9 +78,9 @@ function stepKindLabel(kind: RecordedStep["kind"]): string {
 export const HOME_TRAJECTORY_LIMIT = 3;
 
 export function sessionModeLabel(session: AgentSession): string {
-  if (session.mode === "realtime") return "实时对话";
-  if (session.stepCount > 0) return "桌面操作";
-  return "对话";
+  if (session.mode === "realtime") return "实时协作";
+  if (session.stepCount > 0) return "桌面流程";
+  return "深度执行";
 }
 
 export function formatTokenBadge(usage: SessionTokenUsage): string {
@@ -330,25 +333,46 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
 
 export interface TrajectoryListSectionProps {
   maxItems?: number;
+  reusableOnly?: boolean;
   onOpenAll?: () => void;
 }
 
 export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
   const totalTokens = () => getTotalHistoryTokens();
-  const visibleAgents = () =>
-    typeof props.maxItems === "number" ? agents().slice(0, props.maxItems) : agents();
-  const summaryRight = () =>
-    totalTokens() > 0
+  const reusableCount = () => agents().filter((a) => a.stepCount > 0).length;
+  const visibleAgents = () => {
+    const limit = typeof props.maxItems === "number" ? props.maxItems : agents().length;
+    if (props.reusableOnly) {
+      return selectHomeReusableWorkflows(agents(), limit);
+    }
+    return typeof props.maxItems === "number" ? agents().slice(0, props.maxItems) : agents();
+  };
+  const sectionLabel = () => (props.reusableOnly ? "常用流程" : "任务轨迹");
+  const summaryRight = () => {
+    if (props.reusableOnly) {
+      return `${reusableCount()} 个流程`;
+    }
+    return totalTokens() > 0
       ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
       : `${agents().length} 条`;
+  };
 
   return (
     <View
-      style={{
-        paddingBottom: 12,
-        borderBottomWidth: 1,
-        borderColor: theme().dividerSoft,
-      }}
+      style={
+        props.reusableOnly
+          ? {
+              marginTop: 8,
+              paddingBottom: 4,
+              borderTopWidth: 1,
+              borderColor: theme().dividerSoft,
+            }
+          : {
+              paddingBottom: 12,
+              borderBottomWidth: 1,
+              borderColor: theme().dividerSoft,
+            }
+      }
     >
       <If when={Boolean(props.onOpenAll)}>
         <View
@@ -357,7 +381,7 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 18,
-            paddingTop: 14,
+            paddingTop: 12,
             paddingBottom: 6,
             gap: 8,
           }}
@@ -372,7 +396,7 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
                 color: theme().textMuted,
               }}
             >
-              任务轨迹
+              {sectionLabel()}
             </Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -444,6 +468,15 @@ export interface TrajectoryDetailViewProps {
 }
 
 export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
+  const copied = signal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (copyTimer) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
+
   const currentSession = () => activeAgent();
   const latestLiveOutcome = () => {
     const items = liveTimeline();
@@ -524,21 +557,44 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
             </Text>
           </View>
           <If when={agentStatus() !== "running"}>
-            <UIButton
-              label="一键复用"
-              icon={refreshIcon}
-              variant="primary"
-              size="md"
-              onPress={() => {
-                const id = currentSession()?.id;
-                if (!id) return;
-                if (props.onReplay) {
-                  props.onReplay(id);
-                } else {
-                  void replayAgentSteps(id);
-                }
-              }}
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <If when={steps().length === 0 && Boolean(displayOutcome())}>
+                <UIButton
+                  label={copied() ? "已复制" : "复制结果"}
+                  icon={copyIcon}
+                  variant="secondary"
+                  size="md"
+                  tone={() => (copied() ? "emerald" : "default")}
+                  onPress={() => {
+                    const text = displayOutcome();
+                    if (!text) return;
+                    void Native.clipboardWrite(text).catch(() => undefined);
+                    playSfx("confirm");
+                    copied.set(true);
+                    if (copyTimer) clearTimeout(copyTimer);
+                    copyTimer = setTimeout(() => {
+                      copied.set(false);
+                      copyTimer = null;
+                    }, 1800);
+                  }}
+                />
+              </If>
+              <UIButton
+                label={steps().length > 0 ? "一键复用" : "重新执行"}
+                icon={refreshIcon}
+                variant={steps().length > 0 ? "primary" : "secondary"}
+                size="md"
+                onPress={() => {
+                  const id = currentSession()?.id;
+                  if (!id) return;
+                  if (props.onReplay) {
+                    props.onReplay(id);
+                  } else {
+                    void replayAgentSteps(id);
+                  }
+                }}
+              />
+            </View>
           </If>
         </View>
 
@@ -799,120 +855,122 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
         </View>
       </If>
 
-      {/* Monochrome Connected Step Timeline */}
-      <View>
-        <SettingsGroupHeader title="操作轨迹" icon={activityIcon} right={`${steps().length} 步`} />
-        <If when={steps().length > 0}>
-          <View style={settingsCardStyle()}>
-            <Each of={steps()} key={(s) => s.id}>
-              {(step, idx) => {
-                const isActive = () => activeReplayStepIndex() === idx();
-                const isDone = () =>
-                  replayStage() !== "idle" && !isActive() && idx() < completedReplaySteps();
-                const isLast = () => idx() === steps().length - 1;
-                const detail = () => formatStepDetail(step());
-                const metaText = () =>
-                  [stepKindLabel(step().kind), step().app ?? ""].filter(Boolean).join(" · ");
+      {/* Monochrome Connected Step Timeline (shown when desktop steps exist or while running) */}
+      <If when={steps().length > 0 || agentStatus() === "running"}>
+        <View>
+          <SettingsGroupHeader title="操作轨迹" icon={activityIcon} right={`${steps().length} 步`} />
+          <If when={steps().length > 0}>
+            <View style={settingsCardStyle()}>
+              <Each of={steps()} key={(s) => s.id}>
+                {(step, idx) => {
+                  const isActive = () => activeReplayStepIndex() === idx();
+                  const isDone = () =>
+                    replayStage() !== "idle" && !isActive() && idx() < completedReplaySteps();
+                  const isLast = () => idx() === steps().length - 1;
+                  const detail = () => formatStepDetail(step());
+                  const metaText = () =>
+                    [stepKindLabel(step().kind), step().app ?? ""].filter(Boolean).join(" · ");
 
-                return (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "stretch",
-                      paddingHorizontal: 14,
-                      paddingVertical: 9,
-                      gap: 10,
-                      borderBottomWidth: isLast() ? 0 : 0.5,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <View style={{ width: 18, alignItems: "center", paddingTop: 2 }}>
-                      <If when={isActive()}>
-                        <StatusDot color={theme().emerald} size={5.5} pulse />
-                      </If>
-                      <If when={!isActive()}>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 10.5,
-                            fontVariant: ["tabular-nums"],
-                            color: isDone() ? theme().emerald : theme().textFaint,
-                          }}
-                        >
-                          {String(idx() + 1)}
-                        </Text>
-                      </If>
-                    </View>
-
-                    <View style={{ flex: 1, gap: 4 }}>
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 10,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            flex: 1,
-                            fontSize: 12,
-                            fontWeight: isActive() ? "600" : "400",
-                            color: isActive()
-                              ? theme().emerald
-                              : isDone()
-                                ? theme().textSecondary
-                                : theme().textPrimary,
-                          }}
-                        >
-                          {step().label}
-                        </Text>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 10.5,
-                            color: theme().textFaint,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {metaText()}
-                        </Text>
+                  return (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "stretch",
+                        paddingHorizontal: 14,
+                        paddingVertical: 9,
+                        gap: 10,
+                        borderBottomWidth: isLast() ? 0 : 0.5,
+                        borderColor: theme().dividerSoft,
+                      }}
+                    >
+                      <View style={{ width: 18, alignItems: "center", paddingTop: 2 }}>
+                        <If when={isActive()}>
+                          <StatusDot color={theme().emerald} size={5.5} pulse />
+                        </If>
+                        <If when={!isActive()}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              fontVariant: ["tabular-nums"],
+                              color: isDone() ? theme().emerald : theme().textFaint,
+                            }}
+                          >
+                            {String(idx() + 1)}
+                          </Text>
+                        </If>
                       </View>
 
-                      <If when={detail().mode === "keys"}>
-                        <View style={{ flexDirection: "row" }}>
-                          <Keycap label={detail().text} />
-                        </View>
-                      </If>
-
-                      <If when={detail().mode === "typed" || detail().mode === "url"}>
-                        <Text
+                      <View style={{ flex: 1, gap: 4 }}>
+                        <View
                           style={{
-                            ...TEXT_BASE,
-                            fontSize: 10.5,
-                            numberOfLines: detail().mode === "url" ? 1 : 2,
-                            color: theme().textMuted,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
                           }}
                         >
-                          {detail().text}
-                        </Text>
-                      </If>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              flex: 1,
+                              fontSize: 12,
+                              fontWeight: isActive() ? "600" : "400",
+                              color: isActive()
+                                ? theme().emerald
+                                : isDone()
+                                  ? theme().textSecondary
+                                  : theme().textPrimary,
+                            }}
+                          >
+                            {step().label}
+                          </Text>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              color: theme().textFaint,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {metaText()}
+                          </Text>
+                        </View>
+
+                        <If when={detail().mode === "keys"}>
+                          <View style={{ flexDirection: "row" }}>
+                            <Keycap label={detail().text} />
+                          </View>
+                        </If>
+
+                        <If when={detail().mode === "typed" || detail().mode === "url"}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              numberOfLines: detail().mode === "url" ? 1 : 2,
+                              color: theme().textMuted,
+                            }}
+                          >
+                            {detail().text}
+                          </Text>
+                        </If>
+                      </View>
                     </View>
-                  </View>
-                );
-              }}
-            </Each>
-          </View>
-        </If>
-        <If when={steps().length === 0}>
-          <View style={{ ...settingsCardStyle(), paddingHorizontal: 14, paddingVertical: 11 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
-              {agentStatus() === "running" ? "正在执行并记录步骤…" : "暂无操作步骤"}
-            </Text>
-          </View>
-        </If>
-      </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
+          <If when={steps().length === 0}>
+            <View style={{ ...settingsCardStyle(), paddingHorizontal: 14, paddingVertical: 11 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
+                正在执行并记录步骤…
+              </Text>
+            </View>
+          </If>
+        </View>
+      </If>
 
       {/* Live Tool Activity (only while running) */}
       <If when={agentStatus() === "running" && liveToolLogs().length > 0}>
@@ -941,10 +999,10 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
         </View>
       </If>
 
-      {/* Voice Broadcast Outcome */}
+      {/* Action Outcome & Voice Readout */}
       <View>
         <SettingsGroupHeader
-          title="语音播报"
+          title="执行结果"
           icon={volumeIcon}
           right={replayStage() === "speak" ? "播报中…" : undefined}
           dotColor={replayStage() === "speak" ? theme().emerald : undefined}

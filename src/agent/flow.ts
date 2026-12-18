@@ -291,3 +291,70 @@ export function shouldReturnHomeOnWake(input: {
   if (input.lastCompletedAt <= 0) return true;
   return input.nowMs - input.lastCompletedAt > HUD_WAKE_HOME_IDLE_MS;
 }
+
+export const SUBSTANTIVE_ACTION_TOOLS = new Set([
+  "run_shell",
+  "web_fetch",
+  "kb_save",
+  "update_plan",
+  "open_path",
+]);
+
+export function isSubstantiveActionTool(toolName: string): boolean {
+  return SUBSTANTIVE_ACTION_TOOLS.has(toolName) || toolName.startsWith("mcp__");
+}
+
+export interface TaskPersistenceInput {
+  recordedStepCount: number;
+  usedSubstantiveTool: boolean;
+  usedWebSearch: boolean;
+  planStepCount: number;
+  turnCount: number;
+  outcomeText: string;
+}
+
+/**
+ * Classifies whether a task produced a substantive desktop workflow, tool action, or deep
+ * deliverable worth persisting into the Action Trajectory library (as opposed to an ephemeral
+ * quick Q&A that belongs solely in WorkingMemoryEcho + Long-Term Memory).
+ */
+export function shouldPersistTaskAsAction(input: TaskPersistenceInput): boolean {
+  if (input.recordedStepCount > 0) return true;
+  if (input.usedSubstantiveTool) return true;
+  if (input.planStepCount >= 2) return true;
+
+  const cleanOutcome = input.outcomeText.trim();
+  if (cleanOutcome.length >= 180) return true;
+  if (
+    cleanOutcome.length >= 70 &&
+    (/```/.test(cleanOutcome) || /(^|\n)\s*(?:[-*•]|\d+\.)\s+/.test(cleanOutcome))
+  ) {
+    return true;
+  }
+  if (input.usedWebSearch && cleanOutcome.length >= 70) return true;
+  if (input.turnCount >= 3 && cleanOutcome.length >= 70) return true;
+  return false;
+}
+
+/**
+ * Picks the top reusable desktop workflows (`stepCount > 0`) for the Home "常用流程" strip,
+ * prioritizing workflows the user has actually replayed while breaking ties by recency.
+ */
+export function selectHomeReusableWorkflows<
+  T extends { stepCount: number; replayCount?: number; updatedAt: number },
+>(sessions: readonly T[], limit: number): T[] {
+  if (limit <= 0) return [];
+  return sessions
+    .filter((s) => s.stepCount > 0)
+    .sort((a, b) => {
+      const aReplayed = (a.replayCount ?? 0) > 0 ? 1 : 0;
+      const bReplayed = (b.replayCount ?? 0) > 0 ? 1 : 0;
+      if (aReplayed !== bReplayed) return bReplayed - aReplayed;
+      if ((a.replayCount ?? 0) !== (b.replayCount ?? 0)) {
+        return (b.replayCount ?? 0) - (a.replayCount ?? 0);
+      }
+      return b.updatedAt - a.updatedAt;
+    })
+    .slice(0, limit);
+}
+

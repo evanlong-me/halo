@@ -16,26 +16,34 @@ import {
   extractSpokenSummary,
   getReplayableCachedSteps,
   isForbiddenGuiShellCommand,
+  isSubstantiveActionTool,
   openAgent,
   parseSoftResetIntent,
   resetFlowStateForTests,
   resolveReplaySpokenOutcome,
   resolveTargetCoords,
+  selectHomeReusableWorkflows,
+  shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   startTask,
   upsertWorkingMemoryEcho,
   type WorkingMemoryEcho,
 } from "./src/agent/runner";
 import {
+  activeAgent,
   agents,
   appendSessionPrompt,
   buildReplayPrompt,
   closeActiveAgent,
   createAgent,
+  createEphemeralAgent,
   deleteAgent,
+  ephemeralSession,
   formatDurationMs,
   formatTokenCount,
   getTotalHistoryTokens,
+  isSessionPersisted,
+  promoteEphemeralAgent,
   recordSessionTokenUsage,
   resetSessionTokenUsage,
   setSessionDuration,
@@ -300,20 +308,20 @@ test("opens permissions view exclusively and shows core permissions", async () =
   expect(app.texts()).not.toContain("扩展权限");
 });
 
-test("creates a persistent Agent trajectory and returns to history list", async () => {
+test("opens an ephemeral execution card on quick prompt and returns cleanly to Home without polluting history", async () => {
   const app = await open("./App.tsx");
   await app.press("查看当前系统资源占用与最耗电应用");
-  await app.waitFor("列表", { timeout: 3000 });
-  expect(app.texts()).toContain("列表");
+  await app.waitFor("返回", { timeout: 3000 });
+  expect(app.texts()).toContain("返回");
   expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
-  expect(app.texts()).toContain("操作轨迹");
-  expect(app.texts()).toContain("语音播报");
-  expect(app.texts()).toContain("一键复用");
+  expect(app.texts()).toContain("执行结果");
+  expect(app.texts()).toContain("重新执行");
 
-  await app.press("列表");
-  await app.waitFor("任务轨迹", { timeout: 3000 });
-  expect(app.texts()).toContain("任务轨迹");
-  expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
+  await app.press("返回");
+  await app.waitFor("快捷指令", { timeout: 3000 });
+  expect(app.texts()).toContain("快捷指令");
+  // Unpromoted 0-step quick run must NOT pollute the Home "常用流程" section
+  expect(app.texts()).not.toContain("常用流程");
 });
 
 test("rolling context compaction keeps tool pairs intact and detects overflow", () => {
@@ -1091,8 +1099,9 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
     storage: { "halo.agents.v1": JSON.stringify(seeded) },
   });
   await app.waitFor("打开 Safari 搜索 Halo", { timeout: 3000 });
+  expect(app.texts()).toContain("常用流程");
+  expect(app.texts()).toContain("1 个流程");
   expect(app.texts()).toContain("1.6k tok");
-  expect(app.texts()).toContain("1 条 · 累计 1.6k tok");
   expect(app.texts()).toContain("2 步");
   expect(app.texts()).toContain("2.4s");
 
@@ -1719,14 +1728,14 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
     },
   ];
 
-  // Unit-check filter helper across categories, multi-keyword search, and keyword chips
+  // Unit-check filter helper across action categories (no "chat" filter), multi-keyword search, and keyword chips
   expect(filterTrajectorySessions(seeded, "all", "").length).toBe(5);
   expect(filterTrajectorySessions(seeded, "desktop", "").map((s) => s.id)).toEqual([
     "traj_1",
     "traj_4",
   ]);
   expect(filterTrajectorySessions(seeded, "realtime", "").map((s) => s.id)).toEqual(["traj_2"]);
-  expect(filterTrajectorySessions(seeded, "chat", "").map((s) => s.id)).toEqual([
+  expect(filterTrajectorySessions(seeded, "deep", "").map((s) => s.id)).toEqual([
     "traj_3",
     "traj_5",
   ]);
@@ -1744,11 +1753,13 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   });
   await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });
 
-  // Home shows ONLY the latest 3 trajectories and uses top-right "查看更多" (no redundant bottom button)
+  // Home prioritizes 快捷指令 first, then shows ONLY reusable desktop workflows (stepCount > 0) under "常用流程"
+  expect(app.texts()).toContain("快捷指令");
+  expect(app.texts()).toContain("常用流程");
   expect(app.texts()).toContain("最新任务一：打开 Safari");
-  expect(app.texts()).toContain("最新任务二：实时语音聊天");
-  expect(app.texts()).toContain("最新任务三：查询汇率");
-  expect(app.texts()).not.toContain("较早任务四：整理微信文件");
+  expect(app.texts()).toContain("较早任务四：整理微信文件");
+  expect(app.texts()).not.toContain("最新任务二：实时语音聊天");
+  expect(app.texts()).not.toContain("最新任务三：查询汇率");
   expect(app.texts()).not.toContain("较早任务五：备份笔记");
   expect(app.texts()).toContain("查看更多");
   expect(app.texts()).not.toContain("查看全部 5 条任务轨迹");
@@ -1758,6 +1769,10 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   await app.press("查看更多");
   await app.waitFor("清空全部", { timeout: 3000 });
   expect(app.texts()).toContain("任务轨迹");
+  expect(app.texts()).toContain("桌面流程");
+  expect(app.texts()).toContain("深度执行");
+  expect(app.texts()).toContain("实时协作");
+  expect(app.texts()).not.toContain("对话");
   expect(app.texts()).toContain("Safari");
   expect(app.texts()).toContain("WeChat");
   expect(app.texts()).not.toContain("快捷指令");
@@ -1773,8 +1788,8 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   await app.press("WeChat");
   await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });
 
-  // Filter by 桌面操作
-  await app.press("桌面操作");
+  // Filter by 桌面流程
+  await app.press("桌面流程");
   expect(app.texts()).toContain("最新任务一：打开 Safari");
   expect(app.texts()).toContain("较早任务四：整理微信文件");
   expect(app.texts()).not.toContain("最新任务二：实时语音聊天");
@@ -1786,6 +1801,7 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   expect(app.texts()).toContain("任务详情");
   expect(app.texts()).toContain("打开微信下载目录并整理");
   expect(app.texts()).toContain("点击文件列表");
+  expect(app.texts()).toContain("一键复用");
 
   await app.press("返回轨迹列表");
   await app.waitFor("清空全部", { timeout: 3000 });
@@ -1795,7 +1811,7 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   await app.press("返回");
   await app.waitFor("快捷指令", { timeout: 3000 });
   expect(app.texts()).toContain("最新任务一：打开 Safari");
-  expect(app.texts()).not.toContain("较早任务四：整理微信文件");
+  expect(app.texts()).toContain("较早任务四：整理微信文件");
 
   // Also open dedicated page from footer "轨迹" button and test two-step clear all
   await app.press("轨迹");
@@ -1852,15 +1868,17 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
   expect(wechatDesktop.length).toBeGreaterThan(1000);
   expect(elapsedMs).toBeLessThan(250);
 
-  // Verify end-to-end 10,000-item load + Home 3-item cap + virtualized <List> rendering
+  // Verify end-to-end 10,000-item load + Home 3-item reusable workflow cap + virtualized <List> rendering
   const app = await open("./App.tsx", {
     storage: { "halo.agents.v1": JSON.stringify(bigList) },
   });
-  await app.waitFor("批量轨迹 #0 - Safari", { timeout: 5000 });
-  // Home still only displays latest 3
-  expect(app.texts()).toContain("批量轨迹 #0 - Safari");
+  await app.waitFor("批量轨迹 #1 - WeChat", { timeout: 5000 });
+  // Home displays ONLY top 3 reusable desktop workflows (skipping 0-step #0 and #3)
+  expect(app.texts()).toContain("常用流程");
+  expect(app.texts()).not.toContain("批量轨迹 #0 - Safari");
   expect(app.texts()).toContain("批量轨迹 #1 - WeChat");
   expect(app.texts()).toContain("批量轨迹 #2 - Terminal");
+  expect(app.texts()).toContain("批量轨迹 #4 - Notes");
   expect(app.texts()).not.toContain("批量轨迹 #3 - Finder");
   expect(app.texts()).toContain("查看更多");
 
@@ -2193,16 +2211,102 @@ test("read-only trajectory inspection does not hijack subsequent startTask execu
     // Simulate read-only inspection of yesterday's trajectory
     openAgent(oldSession.id);
 
-    // Next voice/task command must create a brand-new trajectory, NOT append onto `oldSession`
+    // Next voice/task command starts a fresh ephemeral execution card, NOT appending onto `oldSession`
     await startTask("查看今天杭州天气");
     const refreshedOld = agents().find((a) => a.id === oldSession.id);
     expect(refreshedOld?.prompt).toBe("昨天整理的发票任务");
-    expect(agents().some((a) => a.id !== oldSession.id && a.prompt === "查看今天杭州天气")).toBe(
-      true,
-    );
+    expect(activeAgent()?.id).not.toBe(oldSession.id);
+    expect(activeAgent()?.prompt).toBe("查看今天杭州天气");
+    // Casual unpromoted run stays ephemeral until substantive desktop steps or deep deliverables occur
+    expect(isSessionPersisted(activeAgent()?.id)).toBe(false);
   } finally {
     resetFlowStateForTests();
     closeActiveAgent();
     agents.set(prevAgents);
   }
+});
+
+test("lazy action persistence filters casual Q&A while promoting desktop workflows and deep deliverables", () => {
+  // 1. Casual quick Q&A -> stays ephemeral (never pollutes Action Trajectories)
+  expect(
+    shouldPersistTaskAsAction({
+      recordedStepCount: 0,
+      usedSubstantiveTool: false,
+      usedWebSearch: false,
+      planStepCount: 0,
+      turnCount: 1,
+      outcomeText: "杭州今天多云，18到24度。",
+    }),
+  ).toBe(false);
+
+  // 2. Desktop GUI workflow -> persisted
+  expect(
+    shouldPersistTaskAsAction({
+      recordedStepCount: 1,
+      usedSubstantiveTool: false,
+      usedWebSearch: false,
+      planStepCount: 0,
+      turnCount: 1,
+      outcomeText: "已点击发送。",
+    }),
+  ).toBe(true);
+
+  // 3. Substantive non-GUI tool (run_shell / web_fetch / mcp / kb_save) -> persisted
+  expect(isSubstantiveActionTool("run_shell")).toBe(true);
+  expect(isSubstantiveActionTool("web_fetch")).toBe(true);
+  expect(isSubstantiveActionTool("mcp__linear__create_issue")).toBe(true);
+  expect(isSubstantiveActionTool("capture_screen")).toBe(false);
+  expect(
+    shouldPersistTaskAsAction({
+      recordedStepCount: 0,
+      usedSubstantiveTool: true,
+      usedWebSearch: false,
+      planStepCount: 0,
+      turnCount: 2,
+      outcomeText: "已整理 200 个文件。",
+    }),
+  ).toBe(true);
+
+  // 4. Structured long research report -> persisted
+  expect(
+    shouldPersistTaskAsAction({
+      recordedStepCount: 0,
+      usedSubstantiveTool: false,
+      usedWebSearch: true,
+      planStepCount: 0,
+      turnCount: 2,
+      outcomeText:
+        "1. 方案 A：零延迟本地分流，覆盖 85% 场景。\n2. 方案 B：短期工作记忆余温兜底，覆盖跨任务指代。\n3. 方案 C：高频流程自动结晶为 SKILL.md，形成完整复用闭环。",
+    }),
+  ).toBe(true);
+
+  // 5. Ephemeral lifecycle -> stays out of `agents()` until explicitly promoted
+  const prevAgents = agents();
+  try {
+    const draft = createEphemeralAgent("今天杭州天气怎么样", "control");
+    expect(ephemeralSession()?.id).toBe(draft.id);
+    expect(activeAgent()?.id).toBe(draft.id);
+    expect(isSessionPersisted(draft.id)).toBe(false);
+
+    const promoted = promoteEphemeralAgent(draft.id, "deep");
+    expect(promoted?.actionKind).toBe("deep");
+    expect(ephemeralSession()).toBe(null);
+    expect(isSessionPersisted(draft.id)).toBe(true);
+  } finally {
+    resetFlowStateForTests();
+    closeActiveAgent();
+    agents.set(prevAgents);
+  }
+
+  // 6. Home reusable workflow selector prioritizes replayed workflows and excludes 0-step items
+  const picked = selectHomeReusableWorkflows(
+    [
+      { id: "a", stepCount: 0, replayCount: 5, updatedAt: 500 },
+      { id: "b", stepCount: 3, replayCount: 0, updatedAt: 400 },
+      { id: "c", stepCount: 2, replayCount: 2, updatedAt: 200 },
+      { id: "d", stepCount: 4, replayCount: 1, updatedAt: 300 },
+    ],
+    2,
+  );
+  expect(picked.map((x) => x.id)).toEqual(["c", "d"]);
 });

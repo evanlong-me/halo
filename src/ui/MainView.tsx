@@ -304,7 +304,7 @@ export function MainView(props: MainViewProps) {
             hoverStyle={{ backgroundColor: theme().bgRowHover }}
           >
             <SvgIcon src={chevronLeftIcon} size={13} color={theme().textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>列表</Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>返回</Text>
           </Button>
         </If>
 
@@ -518,13 +518,6 @@ export function MainView(props: MainViewProps) {
               </View>
             </If>
 
-            <If when={agents().length > 0}>
-              <TrajectoryListSection
-                maxItems={HOME_TRAJECTORY_LIMIT}
-                onOpenAll={props.onOpenTrajectories}
-              />
-            </If>
-
             <SectionTitle text="快捷指令" icon={zapIcon} />
 
             <View style={{ paddingHorizontal: 10, gap: 2 }}>
@@ -564,6 +557,14 @@ export function MainView(props: MainViewProps) {
                 )}
               </Each>
             </View>
+
+            <If when={agents().some((a) => a.stepCount > 0)}>
+              <TrajectoryListSection
+                reusableOnly
+                maxItems={HOME_TRAJECTORY_LIMIT}
+                onOpenAll={props.onOpenTrajectories}
+              />
+            </If>
 
             <If
               when={

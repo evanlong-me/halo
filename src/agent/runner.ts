@@ -45,9 +45,14 @@ import {
   appendSessionPrompt,
   buildReplayPrompt,
   clearAllAgents,
+  clearEphemeralAgent,
   closeActiveAgent,
   createAgent,
+  createEphemeralAgent,
   deleteAgent,
+  findAgentById,
+  isSessionPersisted,
+  promoteEphemeralAgent,
   recordSessionTokenUsage,
   resetSessionTokenUsage,
   selectAgent,
@@ -81,9 +86,13 @@ import {
 import {
   buildWorkingMemoryEchoSection,
   decideTaskRouting,
+  isSubstantiveActionTool,
   parseSoftResetIntent,
+  selectHomeReusableWorkflows,
+  shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   upsertWorkingMemoryEcho,
+  type TaskPersistenceInput,
   type TaskRoutingDecision,
   type TaskRoutingInput,
   type WorkingMemoryEcho,
@@ -98,9 +107,13 @@ export type { PlanStepStatus, TaskPlanStep } from "./context";
 export {
   buildWorkingMemoryEchoSection,
   decideTaskRouting,
+  isSubstantiveActionTool,
   parseSoftResetIntent,
+  selectHomeReusableWorkflows,
+  shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   upsertWorkingMemoryEcho,
+  type TaskPersistenceInput,
   type TaskRoutingDecision,
   type TaskRoutingInput,
   type WorkingMemoryEcho,
@@ -266,8 +279,7 @@ let liveHadUserCorrection = false;
 let liveRealtimeTranscriptBuffer: Array<{ role: "user" | "assistant"; text: string }> = [];
 
 function getLiveContextSession() {
-  if (!liveContextSessionId) return null;
-  return agents().find((a) => a.id === liveContextSessionId) ?? null;
+  return findAgentById(liveContextSessionId);
 }
 
 function recordTaskEcho(entry: WorkingMemoryEcho): void {
@@ -320,6 +332,7 @@ export function resetFlowStateForTests(): void {
   recentTaskEchoes = [];
   lastRealtimeCallPrompt = "";
   lastRealtimeCallOutcome = "";
+  clearEphemeralAgent();
   resetLiveSessionMemory({ clearVisualCache: true });
 }
 
@@ -562,6 +575,8 @@ function appendRecordedStep(
   step: Omit<RecordedStep, "id" | "timestamp">,
 ): void {
   if (!TRAJECTORY_TOOLS.has(step.tool)) return;
+  // Promote ephemeral draft into the persistent Action Trajectory library on first desktop step
+  promoteEphemeralAgent(sessionId, "desktop");
   const entry: RecordedStep = {
     ...step,
     id: nextId("step"),
@@ -573,6 +588,7 @@ function appendRecordedStep(
   }
   updateAgent(sessionId, (s) => ({
     ...s,
+    actionKind: "desktop",
     updatedAt: Date.now(),
     recordedSteps: shouldReplace ? [entry] : [...s.recordedSteps, entry],
   }));
@@ -2058,7 +2074,7 @@ async function runLoop(
   const { preset, creds } = getActiveProvider();
   const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode("control", effectiveVision);
-  const runSessionObj = () => agents().find((a) => a.id === sessionId) ?? activeAgent();
+  const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
   const baseSystemPrompt = buildSystemPrompt(
     "control",
     effectiveVision,
@@ -2091,6 +2107,7 @@ async function runLoop(
   let turnCount = 0;
   let runUsedWebSearch = false;
   let runUsedWebFetch = false;
+  let runUsedSubstantiveTool = false;
   let runHadToolFailure = false;
   const runFetchedSources: Array<{ title: string; url: string; content: string }> = [];
   const runStartedAt = Date.now();
@@ -2266,9 +2283,26 @@ async function runLoop(
         }
         if (displayText) {
           saveSessionOutcome(sessionId, displayText);
+        }
+        const prePromoteSession = runSessionObj();
+        const recordedStepCount = prePromoteSession?.recordedSteps.length ?? 0;
+        const shouldPersist =
+          isSessionPersisted(sessionId) ||
+          shouldPersistTaskAsAction({
+            recordedStepCount,
+            usedSubstantiveTool: runUsedSubstantiveTool,
+            usedWebSearch: runUsedWebSearch,
+            planStepCount: liveTaskPlan().length,
+            turnCount,
+            outcomeText: displayText || prePromoteSession?.lastOutcome || "",
+          });
+        if (shouldPersist) {
+          promoteEphemeralAgent(sessionId, recordedStepCount > 0 ? "desktop" : "deep");
+        }
+        if (displayText) {
           const completedSession = runSessionObj();
           schedulePostTaskEvolution({
-            session: completedSession,
+            session: isSessionPersisted(sessionId) ? completedSession : null,
             userPrompt: liveOriginalGoal || completedSession?.prompt || "",
             assistantReply: displayText,
             usedWebSearch: runUsedWebSearch,
@@ -2381,6 +2415,10 @@ async function runLoop(
           const result = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId);
           if (runId !== activeRunId) return;
 
+          if (isSubstantiveActionTool(tc.name)) {
+            runUsedSubstantiveTool = true;
+            promoteEphemeralAgent(sessionId, "deep");
+          }
           if (tc.name === "web_search" && result.ok) {
             runUsedWebSearch = true;
           } else if (tc.name === "web_fetch" && result.ok) {
@@ -2648,7 +2686,7 @@ export async function startRealtimeLiveCall(): Promise<void> {
   const ensureVoiceTrajectory = (): string => {
     turnActionExecuted = true;
     if (!callSessionId) {
-      const created = createAgent(lastSpokenPrompt || "实时语音任务", "realtime");
+      const created = createAgent(lastSpokenPrompt || "实时语音任务", "realtime", "realtime");
       callSessionId = created.id;
       turnIntentMerged = Boolean(lastSpokenPrompt.trim());
       if (pendingUsage.length > 0) {
@@ -2938,6 +2976,7 @@ export function resetWorkingContext(opts?: {
   if (opts?.clearEchoes !== false) {
     recentTaskEchoes = [];
   }
+  clearEphemeralAgent();
   closeActiveAgent();
   resetLiveSessionMemory({ clearVisualCache: true });
   liveTimeline.set([]);
@@ -3087,7 +3126,8 @@ export async function startTask(
       clearVirtualCursorAll();
       liveOriginalGoal = trimmed;
       pendingReplaceStepsSessionId = null;
-      session = createAgent(trimmed, s.mode);
+      // Lazily keep in memory until substantive desktop steps, heavy tools, or deep deliverables occur
+      session = createEphemeralAgent(trimmed, s.mode);
       liveContextSessionId = session.id;
     }
   }
@@ -3225,7 +3265,7 @@ async function waitForSpeechPlaybackFinish(signalRef: AbortSignal, maxMs = 30_00
  */
 export async function replayAgentSteps(sessionId: string): Promise<void> {
   if (agentStatus() === "running") return;
-  const source = agents().find((a) => a.id === sessionId);
+  const source = findAgentById(sessionId);
   if (!source) return;
 
   if (realtimeLiveActive() || realtimeLiveConnecting()) {
@@ -3329,7 +3369,11 @@ export function openAgent(id: string): void {
 }
 
 export function closeTrajectoryPreview(): void {
+  const currentId = activeAgentId();
   closeActiveAgent();
+  if (currentId && currentId !== liveContextSessionId && !isSessionPersisted(currentId)) {
+    clearEphemeralAgent(currentId);
+  }
 }
 
 export function backToAgentsHome(): void {
@@ -3343,6 +3387,7 @@ export function backToAgentsHome(): void {
   liveContextSessionId = null;
   lastCompletedAt = 0;
   lastCompletedApp = "";
+  clearEphemeralAgent();
   closeActiveAgent();
   resetLiveSessionMemory({ clearVisualCache: true });
   liveTimeline.set([]);
