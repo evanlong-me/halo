@@ -133,6 +133,7 @@ import {
   formatHotkeySymbol,
   getBackgroundProvider,
   getControlProvider,
+  getEffectiveControlProviderForRealtime,
   getRealtimeProvider,
   loadSettings,
   saveSettings,
@@ -142,7 +143,9 @@ import {
 } from "./src/llm/providers";
 import {
   buildRealtimeSessionSetupPayload,
+  extractInteractionFunctionCall,
   isGeminiInteractionsLiveModel,
+  isOpenAiLiveModel,
   parsePointTag,
   resolveRealtimeFrameIntervalMs,
 } from "./src/llm/realtime";
@@ -199,7 +202,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("操控思考");
   expect(app.texts()).toContain("最低");
   expect(app.texts()).toContain("厂家凭证");
-  expect(app.texts()).toContain("OpenAI · gpt-realtime-2.1");
+  expect(app.texts()).toContain("OpenAI · gpt-live-1.1");
   expect(app.texts()).toContain("OpenAI · gpt-6.1-terra");
   expect(app.texts()).toContain("OpenAI · gpt-6-luna");
   expect(app.texts()).not.toContain("支持实时对话");
@@ -222,11 +225,11 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("豆包");
   expect(app.texts()).toContain("MiniMax");
 
-  // Expand Realtime slot two-pane picker: unsupported providers & non-realtime models are disabled
+  // Expand Realtime slot two-pane picker: unsupported providers & non-full-duplex models are disabled
   await app.press("实时对话");
   expect(app.texts()).toContain("刷新模型");
   expect(app.texts()).toContain("不支持");
-  expect(app.texts()).toContain("非实时语音");
+  expect(app.texts()).toContain("非全双工");
   await app.press("Claude");
   expect(settings().modelSlots.realtime.providerId).toBe("openai");
   let terraThrew = false;
@@ -236,7 +239,7 @@ test("opens Agent settings and App settings as separate views and switches provi
     terraThrew = true;
   }
   expect(terraThrew).toBe(true);
-  expect(settings().modelSlots.realtime.model).toBe("gpt-realtime-2.1");
+  expect(settings().modelSlots.realtime.model).toBe("gpt-live-1.1");
   await app.press("实时对话");
 
   await app.press("Claude");
@@ -1320,6 +1323,22 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
       ...base,
       realtimeLiveActive: true,
       realtimeSessionMode: "live",
+      realtimeLiveStatus: "对话中",
+    }),
+  ).toEqual({
+    primary: "实时对话",
+    detail: "对话中",
+    dotTone: "emerald",
+    pulse: true,
+    detailTone: "default",
+    showShortcuts: false,
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeSessionMode: "live",
       realtimeLiveStatus: "说话中…",
     }),
   ).toEqual({
@@ -2364,34 +2383,58 @@ test("lazy action persistence filters casual Q&A while promoting desktop workflo
 test("defaults modelSlots to OpenAI strongest models and supports capability matrix & cross-provider pairing", async () => {
   const prev = settings();
   try {
-    expect(DEFAULT_REALTIME_MODEL_ID).toBe("gpt-realtime-2.1");
+    expect(DEFAULT_REALTIME_MODEL_ID).toBe("gpt-live-1.1");
     expect(DEFAULT_CONTROL_MODEL_ID).toBe("gpt-6.1-terra");
     expect(DEFAULT_BACKGROUND_MODEL_ID).toBe("gpt-6-luna");
 
-    expect(prev.modelSlots.realtime).toEqual({ providerId: "openai", model: "gpt-realtime-2.1" });
+    expect(prev.modelSlots.realtime).toEqual({ providerId: "openai", model: "gpt-live-1.1" });
     expect(prev.modelSlots.control).toEqual({ providerId: "openai", model: "gpt-6.1-terra" });
     expect(prev.modelSlots.background).toEqual({ providerId: "openai", model: "gpt-6-luna" });
 
     const openai = PROVIDERS.find((p) => p.id === "openai")!;
     const anthropic = PROVIDERS.find((p) => p.id === "anthropic")!;
+    const gemini = PROVIDERS.find((p) => p.id === "gemini")!;
     const qwen = PROVIDERS.find((p) => p.id === "qwen")!;
 
     expect(evaluateProviderForRole(openai, "realtime")).toEqual({ supported: true });
+    expect(evaluateProviderForRole(gemini, "realtime")).toEqual({ supported: true });
+    expect(evaluateProviderForRole(qwen, "realtime")).toEqual({ supported: true });
     expect(evaluateProviderForRole(anthropic, "realtime")).toEqual({
       supported: false,
-      reason: "不支持实时语音",
+      reason: "不支持全双工",
     });
 
-    const rtModel = openai.catalogModels.find((m) => m.id === "gpt-realtime-2.1")!;
+    const liveModel = openai.catalogModels.find((m) => m.id === "gpt-live-1.1")!;
+    const livePrevModel = openai.catalogModels.find((m) => m.id === "gpt-live-1")!;
+    const halfDuplexOpenAi = openai.catalogModels.find((m) => m.id === "gpt-realtime-2.1")!;
+    const geminiDuplex = gemini.catalogModels.find((m) => m.id === "gemini-live-duplex-1")!;
+    const geminiHalfDuplex = gemini.catalogModels.find((m) => m.id === "gemini-live-1")!;
+    const qwenDuplex = qwen.catalogModels.find((m) => m.id === "qwen3.8-omni-flash-realtime")!;
+    const qwenHalfDuplex = qwen.catalogModels.find((m) => m.id === "qwen3.5-omni-flash-realtime")!;
     const ctrlModel = openai.catalogModels.find((m) => m.id === "gpt-6.1-terra")!;
     const qwenTurbo = qwen.catalogModels.find((m) => m.id === "qwen-turbo")!;
 
-    expect(evaluateModelForRole(openai, rtModel, "realtime").supported).toBe(true);
+    expect(evaluateModelForRole(openai, liveModel, "realtime").supported).toBe(true);
+    expect(evaluateModelForRole(openai, livePrevModel, "realtime").supported).toBe(true);
+    expect(evaluateModelForRole(openai, halfDuplexOpenAi, "realtime")).toEqual({
+      supported: false,
+      reason: "非全双工",
+    });
+    expect(evaluateModelForRole(gemini, geminiDuplex, "realtime").supported).toBe(true);
+    expect(evaluateModelForRole(gemini, geminiHalfDuplex, "realtime")).toEqual({
+      supported: false,
+      reason: "非全双工",
+    });
+    expect(evaluateModelForRole(qwen, qwenDuplex, "realtime").supported).toBe(true);
+    expect(evaluateModelForRole(qwen, qwenHalfDuplex, "realtime")).toEqual({
+      supported: false,
+      reason: "非全双工",
+    });
     expect(evaluateModelForRole(openai, ctrlModel, "realtime")).toEqual({
       supported: false,
-      reason: "非实时语音",
+      reason: "非全双工",
     });
-    expect(evaluateModelForRole(openai, rtModel, "control")).toEqual({
+    expect(evaluateModelForRole(openai, liveModel, "control")).toEqual({
       supported: false,
       reason: "仅实时语音",
     });
@@ -2413,12 +2456,61 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
     expect(getBackgroundProvider().preset.id).toBe("openai");
     expect(getBackgroundProvider().creds.model).toBe("gpt-6-luna");
     expect(getBackgroundProvider().creds.visionEnabled).toBe(false);
+
+    // Effective control provider falls back to realtime provider's key when control slot lacks a key
+    await updateActiveCredentials({ apiKey: "sk-rt-test" });
+    setModelSlot("realtime", { providerId: "openai", model: "gpt-live-1.1" });
+    setModelSlot("control", { providerId: "anthropic", model: "claude-sonnet-5-5" });
+    const fallbackCtrl = getEffectiveControlProviderForRealtime();
+    expect(fallbackCtrl.preset.id).toBe("openai");
+    expect(fallbackCtrl.creds.apiKey).toBe("sk-rt-test");
+    expect(fallbackCtrl.model).toBe(openai.defaultModel);
   } finally {
     await saveSettings(prev);
   }
 });
 
-test("builds unified realtime session setup payloads for both live VAD and manual PTT modes", () => {
+test("builds unified realtime session setup payloads for OpenAI Live, Realtime, and Gemini", () => {
+  expect(isOpenAiLiveModel("gpt-live-1.1")).toBe(true);
+  expect(isOpenAiLiveModel("gpt-live-1")).toBe(true);
+  expect(isOpenAiLiveModel("gpt-realtime-2.1")).toBe(false);
+
+  const openaiLiveSessionStart = buildRealtimeSessionSetupPayload({
+    protocol: "openai-realtime",
+    model: "gpt-live-1.1",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "live",
+    voice: "coral",
+  });
+  expect(openaiLiveSessionStart.type).toBe("session.start");
+  const liveSess = openaiLiveSessionStart.session as Record<string, unknown>;
+  expect(liveSess.model).toBe("gpt-live-1.1");
+  expect((liveSess.delegation as Record<string, unknown>).type).toBe("client");
+  expect(((liveSess.audio as Record<string, unknown>).format as Record<string, unknown>).rate).toBe(24000);
+
+  const parsedArgsObj = extractInteractionFunctionCall({
+    call_id: "call_1",
+    name: "delegate_desktop_task",
+    args: { instruction: "打开 Safari" },
+  });
+  expect(parsedArgsObj).toEqual({
+    callId: "call_1",
+    name: "delegate_desktop_task",
+    args: { instruction: "打开 Safari" },
+  });
+
+  const parsedArgsJson = extractInteractionFunctionCall({
+    id: "call_2",
+    name: "delegate_desktop_task",
+    arguments: '{"instruction":"点击设置"}',
+  });
+  expect(parsedArgsJson).toEqual({
+    callId: "call_2",
+    name: "delegate_desktop_task",
+    args: { instruction: "点击设置" },
+  });
+
   const openaiPtt = buildRealtimeSessionSetupPayload({
     protocol: "openai-realtime",
     model: "gpt-realtime-2.1",

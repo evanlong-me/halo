@@ -50,7 +50,7 @@ export interface AgentSettingsViewProps {
 }
 
 const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
-  { id: "realtime", title: "实时对话", subtitle: "按住说话与实时语音共用" },
+  { id: "realtime", title: "实时对话", subtitle: "全双工实时通话与按住说话共用" },
   { id: "control", title: "桌面操控", subtitle: "看屏定位与复杂多步执行" },
   { id: "background", title: "后台记忆", subtitle: "静默整理记忆与知识库" },
 ];
@@ -74,6 +74,17 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const pickerProviderId = signal<string>("openai");
   const searchQuery = signal<string>("");
   const fetchingModels = signal(false);
+  const autoFetchedProviders = new Set<string>();
+
+  const maybeAutoFetchProvider = (providerId: string) => {
+    if (autoFetchedProviders.has(providerId)) return;
+    const { preset, creds } = getProviderCreds(providerId);
+    if (!creds.apiKey.trim()) return;
+    autoFetchedProviders.add(providerId);
+    void fetchProviderModels(preset, creds).catch(() => {
+      autoFetchedProviders.delete(providerId);
+    });
+  };
 
   const overseas = () => PROVIDERS.filter((p) => p.region === "overseas");
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
@@ -94,6 +105,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     pickerProviderId.set(slot.preset.id);
     searchQuery.set("");
     expandedRole.set(role);
+    maybeAutoFetchProvider(slot.preset.id);
     playSfx("confirm");
   };
 
@@ -136,6 +148,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       const { preset, creds } = active();
       const res = await testConnection(preset, creds);
       playSfx(res.ok ? "done" : "error");
+      if (res.ok) {
+        autoFetchedProviders.delete(preset.id);
+        maybeAutoFetchProvider(preset.id);
+      }
       testResult.set({
         ok: res.ok,
         text: res.ok ? `连接成功 (${res.latencyMs}ms)` : res.message,
@@ -306,6 +322,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         onPress={() => {
                           if (!evalProv().supported) return;
                           pickerProviderId.set(p().id);
+                          maybeAutoFetchProvider(p().id);
                           playSfx("confirm");
                         }}
                         style={{

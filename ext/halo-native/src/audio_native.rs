@@ -1011,7 +1011,7 @@ extern "C" fn stream_out_callback(
                 sum_sq += v * v;
             }
             let out_rms = (sum_sq / (n.max(1) as f32)).sqrt();
-            if out_rms > 0.004 {
+            if out_rms > 0.006 {
                 let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
                 let smoothed = prev * 0.55 + out_rms * 0.45;
                 PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
@@ -1151,7 +1151,9 @@ pub fn stream_audio_is_active() -> bool {
         let Ok(st) = unsafe { &*eng.shared }.lock() else {
             return false;
         };
-        st.running && (!st.samples.is_empty() || st.silent_buffers < 6)
+        let tail_until = PLAYBACK_TAIL_UNTIL_MS.load(Ordering::Relaxed);
+        let now = now_epoch_ms();
+        st.running && tail_until > now
     }
 }
 

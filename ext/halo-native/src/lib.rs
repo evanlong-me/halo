@@ -670,6 +670,7 @@ mod tests {
         assert!(s_unmute.contains("true"));
         let s_stop = dispatch("voice_stream_stop", "{}").unwrap();
         assert!(s_stop.contains("true"));
+        assert!(!audio_native::stream_audio_is_active());
         let sfx_off = dispatch("sfx_set_enabled", r#"{"enabled":false}"#).unwrap();
         assert!(sfx_off.contains("true"));
         assert!(!sfx_daemon::is_enabled());

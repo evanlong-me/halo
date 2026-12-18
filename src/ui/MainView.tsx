@@ -130,9 +130,10 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
   }
   if (input.realtimeLiveActive && !(input.realtimeSessionMode === "ptt" && input.realtimePttStandby)) {
     const liveText =
-      input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "聆听中…");
+      input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "对话中");
     const muted = input.realtimeLiveMuted || liveText === "已静音";
-    const busyThinking = !muted && liveText !== "聆听中…" && liveText !== "说话中…";
+    const busyThinking =
+      !muted && liveText !== "对话中" && liveText !== "聆听中…" && liveText !== "说话中…";
     return {
       primary: modeTitle,
       detail: liveText,

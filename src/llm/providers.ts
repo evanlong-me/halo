@@ -14,6 +14,7 @@ export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
 
 export interface ModelCapabilities {
   realtime: boolean;
+  fullDuplex: boolean;
   vision: boolean;
   tools: boolean;
   background: boolean;
@@ -39,7 +40,7 @@ export interface ModelSlotsConfig {
   background: ModelSlotSelection;
 }
 
-export const DEFAULT_REALTIME_MODEL_ID = "gpt-realtime-2.1";
+export const DEFAULT_REALTIME_MODEL_ID = "gpt-live-1.1";
 export const DEFAULT_CONTROL_MODEL_ID = "gpt-6.1-terra";
 export const DEFAULT_BACKGROUND_MODEL_ID = "gpt-6-luna";
 
@@ -214,48 +215,60 @@ export const PROVIDERS: ProviderPreset[] = [
     ],
     catalogModels: [
       {
-        id: "gpt-realtime-2.1",
-        note: "原生实时音视频 · 默认推荐",
+        id: "gpt-live-1.1",
+        note: "OpenAI 真全双工 · 默认推荐",
         recommended: true,
-        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        capabilities: { realtime: true, fullDuplex: true, vision: false, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "gpt-live-1",
+        note: "OpenAI 全双工语音",
+        capabilities: { realtime: true, fullDuplex: true, vision: false, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "gpt-realtime-2.1",
+        note: "半双工实时接口",
+        capabilities: { realtime: true, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "gpt-realtime-2.1-mini",
-        note: "轻量低成本实时语音",
-        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        note: "半双工轻量实时接口",
+        capabilities: { realtime: true, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "gpt-6.1-terra",
         note: "Skydive 同源 · 超高速桌面操控",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-6.3-astra",
         note: "旗舰推理 · 复杂多步任务",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-6.2-sol",
         note: "均衡主力 · 速度与精度兼顾",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-6-luna",
         note: "高速轻量 · 后台记忆默认",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-4.1-mini",
         note: "经典轻量",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -263,8 +276,8 @@ export const PROVIDERS: ProviderPreset[] = [
     keyHint: "sk-...",
     realtimeProtocol: "openai-realtime",
     defaultRealtimeModel: DEFAULT_REALTIME_MODEL_ID,
-    realtimeModels: ["gpt-realtime-2.1", "gpt-realtime-2.1-mini"],
-    realtimeWsUrl: "wss://api.openai.com/v1/realtime",
+    realtimeModels: ["gpt-live-1.1", "gpt-live-1"],
+    realtimeWsUrl: "wss://api.openai.com/v1/live/sessions",
   },
   {
     id: "anthropic",
@@ -281,26 +294,26 @@ export const PROVIDERS: ProviderPreset[] = [
         id: "claude-sonnet-5-5",
         note: "速度与桌面操控精度均衡",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "claude-opus-5-5",
         note: "旗舰深度推理",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "claude-fable-5-2",
         note: "长程多步任务专精",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "claude-haiku-5-5",
         note: "超低延迟轻量后台",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -326,47 +339,47 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "gemini-live-duplex-1",
-        note: "全双工音视频实时交互",
+        note: "原生音视频真全双工",
         recommended: true,
-        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        capabilities: { realtime: true, fullDuplex: true, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "gemini-live-1",
-        note: "稳定多步工具实时语音",
-        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        note: "半双工实时语音",
+        capabilities: { realtime: true, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "gemini-4-hydrogen",
         note: "日常桌面操控主力",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-4-neon",
         note: "高速高精度分析与代码",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-4-carbon",
         note: "旗舰深度推理",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-3.8-flash",
         note: "高速轻量 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-2.5-flash-lite",
         note: "极速低成本文本整理",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -391,41 +404,41 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "qwen3.8-omni-flash-realtime",
-        note: "原生实时全模态语音",
+        note: "千问全模态真全双工",
         recommended: true,
-        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        capabilities: { realtime: true, fullDuplex: true, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "qwen3.5-omni-flash-realtime",
-        note: "经典实时全模态语音",
-        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        note: "早期半双工全模态",
+        capabilities: { realtime: true, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "qwen3.6-plus",
         note: "多模态均衡操控",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "qwen3.7-max",
         note: "旗舰多模态推理",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "qwen3-vl-max",
         note: "视觉定位专精",
-        capabilities: { realtime: false, vision: true, tools: true, background: false },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "qwen-turbo",
         note: "纯文本轻量 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -451,20 +464,20 @@ export const PROVIDERS: ProviderPreset[] = [
         id: "deepseek-v4",
         note: "原生多模态推理",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "deepseek-v4-pro",
         note: "纯文本高阶推理",
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "deepseek-chat",
         note: "高性价比轻量 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -486,20 +499,20 @@ export const PROVIDERS: ProviderPreset[] = [
         id: "glm-4.6v",
         note: "视觉理解与桌面操控",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: false },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "glm-4.6",
         note: "纯文本通用推理",
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "glm-4-flash",
         note: "免费高速 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -521,14 +534,14 @@ export const PROVIDERS: ProviderPreset[] = [
         id: "kimi-k2.5",
         note: "长上下文多模态 Agent",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "kimi-k2-turbo-preview",
         note: "纯文本高速 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -550,20 +563,20 @@ export const PROVIDERS: ProviderPreset[] = [
         id: "doubao-1-5-ui-tars",
         note: "GUI 桌面定位专精",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: false },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "doubao-1-5-vision-pro",
         note: "通用多模态视觉",
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "doubao-1-5-lite",
         note: "纯文本轻量 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -585,14 +598,14 @@ export const PROVIDERS: ProviderPreset[] = [
         id: "MiniMax-M2.5",
         note: "多模态 Agent 旗舰",
         recommended: true,
-        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "MiniMax-Text-01",
         note: "纯文本长上下文 · 后台推荐",
         recommended: true,
-        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        capabilities: { realtime: false, fullDuplex: false, vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -664,8 +677,13 @@ export interface HaloSettings {
 const STORAGE_KEY = "halo.settings.v1";
 
 const LEGACY_REALTIME_MODEL_MIGRATIONS: Record<string, string> = {
+  "gpt-realtime-2.1": "gpt-live-1.1",
+  "gpt-realtime-2.1-mini": "gpt-live-1.1",
+  "gpt-realtime": "gpt-live-1.1",
   "gemini-4-live": "gemini-live-duplex-1",
   "gemini-3.8-live": "gemini-live-duplex-1",
+  "gemini-live-1": "gemini-live-duplex-1",
+  "qwen3.5-omni-flash-realtime": "qwen3.8-omni-flash-realtime",
 };
 
 export const fetchedProviderModels = signal<Record<string, ModelCatalogEntry[]>>({});
@@ -686,15 +704,29 @@ export function inferModelCapabilities(
   const low = clean.toLowerCase();
   const methods = (supportedMethods ?? []).map((m) => m.toLowerCase());
 
+  const isGeminiDuplex = low.includes("duplex");
   const isGeminiBidi =
     methods.includes("bidigeneratecontent") ||
     low.includes("live") ||
-    low.includes("duplex");
+    isGeminiDuplex;
+  const isOpenAiLive = low.startsWith("gpt-live");
+  const isOpenAiHalfDuplex = !isOpenAiLive && low.includes("realtime");
+  const isQwenFullDuplex = /qwen(3\.8|4).*omni.*realtime/i.test(clean);
+  const isQwenHalfDuplex = !isQwenFullDuplex && low.includes("omni") && low.includes("realtime");
+
   const isRealtime =
+    isOpenAiLive ||
+    isOpenAiHalfDuplex ||
     isGeminiBidi ||
-    low.includes("realtime") ||
-    low.includes("omni-flash") ||
-    low.includes("gpt-live");
+    isQwenFullDuplex ||
+    isQwenHalfDuplex ||
+    (providerId === "custom" && (low.includes("live") || low.includes("duplex") || low.includes("realtime")));
+
+  const isFullDuplex =
+    isOpenAiLive ||
+    isGeminiDuplex ||
+    isQwenFullDuplex ||
+    (providerId === "custom" && (low.includes("live") || low.includes("duplex") || low.includes("realtime")));
 
   const isTextOnly =
     TEXT_ONLY_MODELS.has(clean) ||
@@ -726,6 +758,7 @@ export function inferModelCapabilities(
     id: clean,
     capabilities: {
       realtime: isRealtime,
+      fullDuplex: isFullDuplex,
       vision: isVision,
       tools: true,
       background: isBackground,
@@ -752,7 +785,7 @@ export function evaluateProviderForRole(
   if (role === "realtime") {
     return preset.realtimeProtocol
       ? { supported: true }
-      : { supported: false, reason: "不支持实时语音" };
+      : { supported: false, reason: "不支持全双工" };
   }
   return { supported: true };
 }
@@ -764,13 +797,10 @@ export function evaluateModelForRole(
 ): { supported: boolean; reason?: string } {
   if (role === "realtime") {
     if (!preset.realtimeProtocol) {
-      return { supported: false, reason: "不支持实时语音" };
+      return { supported: false, reason: "不支持全双工" };
     }
-    if (preset.id === "openai" && entry.id.toLowerCase().startsWith("gpt-live-")) {
-      return { supported: false, reason: "需 Live 端点" };
-    }
-    if (!entry.capabilities.realtime) {
-      return { supported: false, reason: "非实时语音" };
+    if (!entry.capabilities.fullDuplex) {
+      return { supported: false, reason: "非全双工" };
     }
     return { supported: true };
   }
@@ -870,7 +900,11 @@ function sanitizeSlot(
   if (role === "realtime" && !preset.realtimeProtocol) {
     return fallback;
   }
-  const model = typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim() : fallback.model;
+  const rawModel = typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim() : fallback.model;
+  const model =
+    role === "realtime"
+      ? (LEGACY_REALTIME_MODEL_MIGRATIONS[rawModel] ?? rawModel)
+      : rawModel;
   return { providerId: preset.id, model };
 }
 
@@ -1216,6 +1250,41 @@ export function getControlProvider(): {
   model: string;
 } {
   return getProviderForRole("control");
+}
+
+/**
+ * Resolves the Specialist Control Model for Realtime `delegate_desktop_task` handoffs.
+ * Uses the configured Control slot when authenticated; if the user only configured the
+ * Realtime provider's API key (e.g. Gemini-only or Qwen-only setup), automatically falls
+ * back to that provider's default visual Control model so desktop control never silently disables.
+ */
+export function getEffectiveControlProviderForRealtime(): {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  model: string;
+} {
+  const control = getControlProvider();
+  const controlHasAuth = Boolean(control.creds.apiKey.trim()) || control.preset.id === "custom";
+  if (controlHasAuth && control.model.trim()) {
+    return control;
+  }
+  const rt = getRealtimeProvider();
+  const rtHasAuth = Boolean(rt.creds.apiKey.trim()) || rt.preset.id === "custom";
+  if (rtHasAuth) {
+    const fallbackModel = (rt.creds.model || rt.preset.defaultModel || "").trim();
+    if (fallbackModel) {
+      return {
+        preset: rt.preset,
+        creds: {
+          ...rt.creds,
+          model: fallbackModel,
+          visionEnabled: isVisionModel(fallbackModel),
+        },
+        model: fallbackModel,
+      };
+    }
+  }
+  return control;
 }
 
 export function getBackgroundProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {

@@ -10,6 +10,7 @@ import {
 } from "../llm/client";
 import {
   getControlProvider,
+  getEffectiveControlProviderForRealtime,
   getRealtimeProvider,
   settings,
   type AgentMode,
@@ -19,6 +20,7 @@ import {
   cancelRealtimePttTurn,
   commitRealtimePttRelease,
   interruptRealtimeSpeech,
+  isOpenAiLiveModel,
   parsePointTag,
   realtimeConnected,
   realtimeLiveActive,
@@ -757,28 +759,37 @@ function buildLiveRealtimeSystemPrompt(
   hybridControlEnabled = false,
   controlModelName = "",
   userPromptHint = "",
+  openAiLiveMode = false,
 ): string {
   // Keep Realtime voice instructions lean (~350 words) so native audio models stay fast,
   // natural, and reliable at tool calling instead of getting drowned in desktop-agent boilerplate.
   const memorySection = buildMemoryPromptSection(userPromptHint).slice(0, 1200);
   const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes).slice(0, 600);
 
-  const coreRole = hybridControlEnabled
+  const coreRole = openAiLiveMode
     ? [
-        `You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE paired with a specialist Control Model (${controlModelName || "control"}).`,
-        "You continuously see the user's live Mac screen frames as you talk.",
-        "TOOL RULES (CRITICAL):",
-        "- For ANY Mac operation (clicking UI, typing, scrolling, dragging, filling forms, managing files, running terminal commands, checking local notes/skills/MCP, or multi-step desktop tasks): call `delegate_desktop_task(instruction)` immediately with a clear, complete instruction.",
-        "- Use fast direct tools ONLY when a single instant call is enough: `open_app`, `open_url`, `web_search`, `web_fetch`, `clipboard_read`, `memory_save`, `memory_search`, or `annotate_screen` (using 0..1000 normalized coordinates where 0=left/top and 1000=right/bottom) to circle something on screen without clicking it.",
-        "- NEVER claim you clicked, typed, opened, or completed an action unless you ACTUALLY called the tool and received `ok: true`. Call the tool first, wait for the result, then confirm concisely once.",
+        `You are Halo, a warm, sharp macOS voice & desktop companion in LIVE FULL-DUPLEX VOICE MODE backed by a specialist vision/control agent (${controlModelName || "gpt-6.1-terra"}).`,
+        "ACTION-FIRST DELEGATION RULES (CRITICAL):",
+        "- Whenever the user asks about ANYTHING on their screen, asks where something is, or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web: IMMEDIATELY trigger client delegation (say a brief natural acknowledgement like '好，我看看' / '马上帮你弄' and hand off to the client).",
+        "- NEVER say you cannot see the screen or cannot control the Mac — your client delegation agent sees full-resolution Mac screenshots and drives the virtual mouse/keyboard.",
       ].join("\n")
-    : [
-        "You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE.",
-        "You continuously see the user's live Mac screen frames as you talk.",
-        "TOOL RULES (CRITICAL):",
-        "- Call your tools immediately when the user asks for Mac actions or web lookups; use `coordinate_space: 'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual targets or `get_ui_tree` + `'logical'` for native controls.",
-        "- NEVER claim you completed an action before calling the tool and receiving `ok: true`.",
-      ].join("\n");
+    : hybridControlEnabled
+      ? [
+          `You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE paired with a specialist Control Model (${controlModelName || "control"}).`,
+          "You continuously see the user's live Mac screen frames as you talk.",
+          "ACTION-FIRST TOOL RULES (CRITICAL):",
+          "- DO NOT just talk or give verbal directions when the user asks you to do something on their Mac! For ANY Mac operation (clicking UI, typing, scrolling, dragging, filling forms, managing files, running terminal commands, checking local notes/skills/MCP, or multi-step desktop tasks): call `delegate_desktop_task(instruction)` IMMEDIATELY so Halo's simulated mouse actually moves and executes.",
+          "- When the user asks 'where is X' or wants you to point something out on screen, IMMEDIATELY call `annotate_screen(x, y, label)` (0..1000 normalized coordinates) so the simulated cursor flies there and circles it.",
+          "- Use fast direct tools ONLY when a single instant call is enough: `open_app`, `open_url`, `web_search`, `web_fetch`, `clipboard_read`, `memory_save`, `memory_search`, or `annotate_screen`.",
+          "- NEVER claim you clicked, typed, opened, or completed an action unless you ACTUALLY called the tool and received `ok: true`. Call the tool first, wait for the result, then confirm concisely once.",
+        ].join("\n")
+      : [
+          "You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE.",
+          "You continuously see the user's live Mac screen frames as you talk.",
+          "ACTION-FIRST TOOL RULES (CRITICAL):",
+          "- Call your tools immediately when the user asks for Mac actions or web lookups; use `coordinate_space: 'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual targets or `get_ui_tree` + `'logical'` for native controls.",
+          "- NEVER claim you completed an action before calling the tool and receiving `ok: true`.",
+        ].join("\n");
 
   const voiceStyle = [
     "SPEAKING STYLE (NATURAL HUMAN CONVERSATION):",
@@ -1039,7 +1050,7 @@ async function runDelegatedControlSubtask(
   stepsExecuted: number;
   recordedSteps: Array<Omit<RecordedStep, "id" | "timestamp">>;
 }> {
-  const { preset, creds } = getControlProvider();
+  const { preset, creds } = getEffectiveControlProviderForRealtime();
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
   const effectiveVision = creds.visionEnabled;
   const controlTools = getToolsForMode("control", effectiveVision);
@@ -2007,7 +2018,7 @@ function appendMissingToolPlaceholders(
 }
 
 async function captureObservationMessage(promptPrefix: string): Promise<ChatMessage> {
-  const { preset, creds } = getControlProvider();
+  const { preset, creds } = getEffectiveControlProviderForRealtime();
   let turnContext = promptPrefix;
   const images: ImageAttachment[] = [];
 
@@ -2070,7 +2081,7 @@ async function runLoop(
   if (runId !== activeRunId) return;
 
   const s = settings();
-  const { preset, creds } = getControlProvider();
+  const { preset, creds } = getEffectiveControlProviderForRealtime();
   const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode("control", effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
@@ -2572,7 +2583,7 @@ export async function startRealtimeSession(
   if (realtimeLiveActive() || realtimeLiveConnecting()) return;
 
   const { preset, creds, model: realtimeModelName } = getRealtimeProvider();
-  const controlSlot = getControlProvider();
+  const controlSlot = getEffectiveControlProviderForRealtime();
   warmUpProviderTls(preset, creds, true);
   warmUpProviderTls(controlSlot.preset, controlSlot.creds, false);
   voiceNotice.set(null);
@@ -2614,8 +2625,15 @@ export async function startRealtimeSession(
   const hybridEnabled = Boolean(controlModelName && controlHasAuth);
   const effectiveRealtimeModel =
     realtimeModelName || (creds.realtimeModel || preset.defaultRealtimeModel || "").trim();
+  const openAiLiveMode =
+    preset.realtimeProtocol === "openai-realtime" && isOpenAiLiveModel(effectiveRealtimeModel);
   const tools = getToolsForMode("realtime", false, hybridEnabled);
-  const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName, "");
+  const systemPrompt = buildLiveRealtimeSystemPrompt(
+    hybridEnabled,
+    controlModelName,
+    "",
+    openAiLiveMode,
+  );
 
   // Keep ONE single long trajectory session for the ENTIRE realtime live call (until call ends).
   // Lazily created on the first desktop action so casual Q&A / web-search-only calls don't pollute history.
@@ -3045,7 +3063,7 @@ export async function startTask(
   }
 
   const s = settings();
-  const { preset, creds } = getControlProvider();
+  const { preset, creds } = getEffectiveControlProviderForRealtime();
   warmUpProviderTls(preset, creds, false);
 
   // Unified voice-control architecture:
