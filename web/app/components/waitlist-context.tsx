@@ -61,16 +61,17 @@ export function WaitlistProvider({
   useEffect(() => {
     let active = true;
     fetch("/api/waitlist", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            ok?: boolean;
-            joined?: boolean;
-            totalCount?: number;
-            member?: WaitlistMemberClient;
-          } | null,
-        ) => {
+      .then((res) =>
+        res.ok
+          ? (res.json() as Promise<{
+              ok?: boolean;
+              joined?: boolean;
+              totalCount?: number;
+              member?: WaitlistMemberClient;
+            }>)
+          : null,
+      )
+      .then((data) => {
           if (!active || !data?.ok) return;
           if (typeof data.totalCount === "number") {
             setTotalCount(data.totalCount);

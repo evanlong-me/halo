@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "halo-evanlong-me",
-  "main": ".open-next/worker.js",
+  "main": "./worker.ts",
   "compatibility_date": "2026-11-13",
   "compatibility_flags": [
     "nodejs_compat",
@@ -37,6 +37,22 @@
       "binding": "UPDATES_BUCKET",
       "bucket_name": "halo-updates",
       "remote": true
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "UPDATE_HUB",
+        "class_name": "UpdateBroadcastHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "UpdateBroadcastHub"
+      ]
     }
   ],
   "send_email": [

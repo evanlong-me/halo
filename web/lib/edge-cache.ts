@@ -62,11 +62,21 @@ export interface R2BucketLike {
   get(key: string, options?: R2GetOptionsLike): Promise<R2ObjectLike | null>;
 }
 
+export interface DurableObjectStubLike {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface DurableObjectNamespaceLike {
+  getByName(name: string): DurableObjectStubLike;
+}
+
 export interface CloudflareEnvLike {
   CACHE_KV?: KVNamespaceLike;
   DB?: D1DatabaseLike;
   EMAIL?: EmailBindingLike;
   UPDATES_BUCKET?: R2BucketLike;
+  UPDATE_HUB?: DurableObjectNamespaceLike;
+  UPDATE_WEBHOOK_SECRET?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_HALO_COUPON_ID?: string;
 }
@@ -159,6 +169,23 @@ export async function getUpdatesBucketBindingAsync(): Promise<R2BucketLike | nul
   return bucket && typeof bucket.get === "function" && typeof bucket.head === "function"
     ? bucket
     : null;
+}
+
+export async function getUpdateHubBindingAsync(): Promise<DurableObjectNamespaceLike | null> {
+  const syncHub = getCloudflareContext()?.env?.UPDATE_HUB;
+  if (syncHub && typeof syncHub.getByName === "function") return syncHub;
+  const env = await getCloudflareEnvAsync();
+  const hub = env?.UPDATE_HUB;
+  return hub && typeof hub.getByName === "function" ? hub : null;
+}
+
+export async function getUpdateWebhookSecretAsync(): Promise<string | null> {
+  const env = await getCloudflareEnvAsync();
+  const secret =
+    (typeof env?.UPDATE_WEBHOOK_SECRET === "string" && env.UPDATE_WEBHOOK_SECRET.trim()) ||
+    (typeof process !== "undefined" && process.env?.UPDATE_WEBHOOK_SECRET?.trim()) ||
+    null;
+  return secret;
 }
 
 export async function getStripeConfigAsync(): Promise<{
