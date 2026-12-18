@@ -788,6 +788,7 @@ export function buildLiveRealtimeSystemPrompt(
   controlModelName = "",
   userPromptHint = "",
   openAiLiveMode = false,
+  directMouseEnabled = false,
 ): string {
   const memorySection = buildMemoryPromptSection(userPromptHint).slice(0, 1200);
   const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes).slice(0, 600);
@@ -796,19 +797,30 @@ export function buildLiveRealtimeSystemPrompt(
   const coreRole = openAiLiveMode
     ? [
         `You are Halo, a macOS desktop assistant in full-duplex live voice mode backed by a desktop control agent (${controlModelName || "gpt-6.1-terra"}).`,
-        "ACTION-FIRST: Whenever the user asks about anything on screen or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web, acknowledge briefly and delegate to the client immediately. NEVER say you cannot see the screen or cannot control the Mac, and NEVER give manual click instructions instead of delegating.",
-        "HONESTY: Never claim an action is finished or succeeded before receiving the delegation result. Before completion, only say you are checking/operating or relay the live progress updates. If stopped or failed, report it honestly.",
+        "LIVE SCREEN PERCEPTION IS ALREADY ACTIVE via your desktop agent. NEVER say screen sharing is off or ask the user to share their screen.",
+        "ACT-FIRST: Whenever the user asks about anything on screen or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web, say at most 2-6 characters (e.g. '好，我看下' / '马上弄') and delegate to the client immediately — never give a long spoken preamble before or during execution, and never give manual click instructions.",
+        "HONESTY: Never claim an action is finished before receiving the delegation result. Before completion, only say you are checking/operating or relay the live progress updates. If stopped or failed, report it honestly.",
       ].join("\n")
-    : hybridControlEnabled
+    : hybridControlEnabled && directMouseEnabled
       ? [
           `You are Halo, a macOS desktop assistant in full-duplex live voice mode paired with a desktop control agent (${controlModelName || "control"}).`,
-          "ACTION-FIRST: For Mac operations (clicking, typing, scrolling, dragging, files, terminal, or multi-step tasks), call `delegate_desktop_task(instruction)` immediately — never just talk the user through manual clicks.",
-          "To point out something on screen, call `annotate_screen(x, y, label)` (0..1000 normalized coordinates). NEVER claim an action succeeded before its tool returns `ok: true`; if stopped or failed, report it honestly.",
+          "LIVE SCREEN SHARE IS ALREADY ACTIVE: You continuously receive live video frames of the user's Mac screen. NEVER tell the user screen sharing is off or ask them to share their screen.",
+          "DIRECT INSTANT CONTROL: For single-step actions (`mouse_click` with a short target `label` & `0..1000` `normalized` coordinates, `mouse_move`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, `open_url`, `annotate_screen`), call the tool DIRECTLY with ZERO preamble so the mouse/keyboard moves immediately.",
+          "COMPLEX DELEGATION: Use `delegate_desktop_task(instruction)` for multi-step workflows, form filling, dense tiny targets needing high-res zoom, terminal/file ops, or skills/MCP.",
+          "ACT-FIRST: Trigger tools BEFORE speaking (or keep acknowledgement <= 4 chars). Only give a concise 1-sentence confirmation AFTER the tool returns `ok: true`; if stopped or failed, report honestly.",
         ].join("\n")
-      : [
-          "You are Halo, a macOS desktop assistant in full-duplex live voice mode.",
-          "ACTION-FIRST: Call tools directly when the user asks for Mac actions or lookups (`logical` for `get_ui_tree`, `normalized` 0..1000 for visual targets). NEVER claim an action succeeded before its tool returns `ok: true`.",
-        ].join("\n");
+      : hybridControlEnabled
+        ? [
+            `You are Halo, a macOS desktop assistant in full-duplex live voice mode paired with a desktop control agent (${controlModelName || "control"}).`,
+            "LIVE SCREEN SHARE IS ALREADY ACTIVE: Screen frames/context are already streaming. NEVER say screen sharing is off or ask the user to share their screen.",
+            "ACT-FIRST: For Mac operations (clicking, typing, scrolling, dragging, files, terminal, or multi-step tasks), call `delegate_desktop_task(instruction)` IMMEDIATELY with at most 2-6 chars of acknowledgement — never talk through manual clicks.",
+            "To point out something on screen, call `annotate_screen(x, y, label)` (0..1000 normalized coordinates). NEVER claim an action succeeded before its tool returns `ok: true`; if stopped or failed, report honestly.",
+          ].join("\n")
+        : [
+            "You are Halo, a macOS desktop assistant in full-duplex live voice mode.",
+            "LIVE SCREEN SHARE IS ALREADY ACTIVE: You continuously receive live video frames of the user's Mac screen. NEVER say screen sharing is off or ask the user to share their screen.",
+            "ACT-FIRST: Trigger tools directly BEFORE speaking when the user asks for Mac actions or lookups (`logical` for `get_ui_tree`, `normalized` 0..1000 for visual targets). NEVER claim an action succeeded before its tool returns `ok: true`.",
+          ].join("\n");
 
   return [coreRole, SPOKEN_OUTPUT_NOTE, BOARD_USAGE_RULE, boardSection, memorySection, workingEchoSection]
     .filter(Boolean)
@@ -1590,17 +1602,22 @@ async function executeTool(
       });
       const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
       const cursorLabel = rawLabel || "移动中…";
+      let snappedAx: { x: number; y: number; matchedTitle: string } | null = null;
+      if (mode === "realtime" && target.coordinateSpace !== "logical" && rawLabel) {
+        snappedAx = await snapRealtimeClickToAxTree(rawLabel, target.logicalX, target.logicalY);
+      }
+      const useLogical = Boolean(snappedAx) || target.coordinateSpace !== "image";
       const res = await Native.mouseAction({
         action: "move",
-        x: target.coordinateSpace === "image" ? x : target.logicalX,
-        y: target.coordinateSpace === "image" ? y : target.logicalY,
-        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
-        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
-        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
-        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
-        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
-        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
-        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
+        x: snappedAx ? snappedAx.x : target.coordinateSpace === "image" ? x : target.logicalX,
+        y: snappedAx ? snappedAx.y : target.coordinateSpace === "image" ? y : target.logicalY,
+        coordinateSpace: useLogical ? "logical" : "image",
+        imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
+        imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
+        logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
+        logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
+        logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
+        logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
         label: cursorLabel,
         speed: s.mouseSpeed,
       });
@@ -2823,12 +2840,18 @@ export async function startRealtimeSession(
     realtimeModelName || (creds.realtimeModel || preset.defaultRealtimeModel || "").trim();
   const openAiLiveMode =
     preset.realtimeProtocol === "openai-realtime" && isOpenAiLiveModel(effectiveRealtimeModel);
-  const tools = getToolsForMode("realtime", false, hybridEnabled);
+  const realtimeHasNativeVision =
+    !openAiLiveMode &&
+    (preset.realtimeProtocol === "gemini-live" ||
+      preset.realtimeProtocol === "qwen-realtime" ||
+      preset.supportsVision);
+  const tools = getToolsForMode("realtime", realtimeHasNativeVision, hybridEnabled);
   const systemPrompt = buildLiveRealtimeSystemPrompt(
     hybridEnabled,
     controlModelName,
     "",
     openAiLiveMode,
+    realtimeHasNativeVision,
   );
 
   // Keep ONE single long trajectory session for the ENTIRE realtime live call (until call ends).

@@ -588,7 +588,7 @@ export const ALL_TOOLS: ToolSpec[] = [
 export const DELEGATE_DESKTOP_TASK_TOOL: ToolSpec = {
   name: "delegate_desktop_task",
   description:
-    "Delegate any desktop operation (clicking buttons/links/icons/menus, typing, scrolling, dragging, filling forms, managing files/terminal, running skills/MCP tools, or multi-step Mac workflows) to Halo's specialist Control Model. The Control Model inspects full-resolution screenshots + Accessibility trees, executes with pixel accuracy, verifies completion, and returns a concise summary for you to speak aloud.",
+    "Delegate complex or multi-step desktop workflows (form filling, dense tiny icons needing full-resolution inspection, file/terminal ops, skills/MCP, or multi-step Mac tasks) to Halo's specialist Control Model. (When direct mouse/keyboard tools are available, prefer calling them directly for instant single-step clicks, scrolls, typing, or hotkeys.)",
   parameters: {
     type: "object",
     properties: {
@@ -626,6 +626,14 @@ const REALTIME_HYBRID_TOOL_NAMES = new Set([
   "memory_search",
 ]);
 
+const REALTIME_DIRECT_ACTION_TOOL_NAMES = new Set([
+  "mouse_click",
+  "mouse_move",
+  "mouse_scroll",
+  "keyboard_type",
+  "keyboard_hotkey",
+]);
+
 export function getToolsForMode(
   mode: AgentMode,
   visionEnabled: boolean,
@@ -634,7 +642,11 @@ export function getToolsForMode(
   const mcpTools = getActiveMcpToolSpecs();
   if (mode === "realtime") {
     if (hybridRealtimeControl) {
-      const fastDirect = ALL_TOOLS.filter((t) => REALTIME_HYBRID_TOOL_NAMES.has(t.name));
+      const fastDirect = ALL_TOOLS.filter(
+        (t) =>
+          REALTIME_HYBRID_TOOL_NAMES.has(t.name) ||
+          (visionEnabled && REALTIME_DIRECT_ACTION_TOOL_NAMES.has(t.name)),
+      );
       return [DELEGATE_DESKTOP_TASK_TOOL, ...fastDirect];
     }
     const base = ALL_TOOLS.filter((t) => t.name !== "wait");

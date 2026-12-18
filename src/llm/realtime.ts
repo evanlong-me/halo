@@ -208,6 +208,20 @@ export function resolveRealtimeFrameIntervalMs(
   return recordingActive ? 5000 : 3200;
 }
 
+export function shouldRefreshStaticVideoFrame(params: {
+  reason: RealtimeFrameReason;
+  nowMs: number;
+  lastVideoUploadedAt: number;
+  recordingActive: boolean;
+}): boolean {
+  if (params.reason === "init" || params.reason === "tool_after") return true;
+  const elapsed = params.nowMs - params.lastVideoUploadedAt;
+  if (params.reason === "speech") {
+    return elapsed >= 1100;
+  }
+  return elapsed >= (params.recordingActive ? 6000 : 4000);
+}
+
 interface LiveSessionState {
   id: number;
   protocol: RealtimeProtocolKind;
@@ -224,6 +238,7 @@ interface LiveSessionState {
   lastUiSignature: string;
   lastFrameScreen: CapturedScreen | null;
   lastFrameSentAt: number;
+  lastVideoUploadedAt: number;
   lastFrameHash: string;
   recordingActive: boolean;
   lastLogicalWidth: number;
@@ -994,6 +1009,76 @@ export async function startLiveRealtimeSession(params: {
     throw err;
   }
 
+  const uploadVisualBase64 = async (base64: string) => {
+    if (!base64 || state.stopped || useOpenAiLive) return;
+    state.lastVideoUploadedAt = Date.now();
+    if (useGeminiInteractions) {
+      await state.ws
+        .write(
+          JSON.stringify({
+            event_type: "input.video.append",
+            data: base64,
+            mime_type: "image/jpeg",
+          }),
+        )
+        .catch(() => undefined);
+    } else if (protocol === "gemini-live") {
+      await state.ws
+        .write(
+          JSON.stringify({
+            realtimeInput: {
+              video: {
+                mimeType: "image/jpeg",
+                data: base64,
+              },
+            },
+          }),
+        )
+        .catch(() => undefined);
+    } else if (protocol === "qwen-realtime") {
+      await state.ws
+        .write(
+          JSON.stringify({
+            type: "input_image_buffer.append",
+            image: base64,
+          }),
+        )
+        .catch(() => undefined);
+    } else {
+      const prevImgId = state.lastOpenAiImageItemId;
+      const nextImgId = `halo_img_${++state.openAiItemSeq}`;
+      if (prevImgId) {
+        await state.ws
+          .write(
+            JSON.stringify({
+              type: "conversation.item.delete",
+              item_id: prevImgId,
+            }),
+          )
+          .catch(() => undefined);
+      }
+      state.lastOpenAiImageItemId = nextImgId;
+      await state.ws
+        .write(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: {
+              id: nextImgId,
+              type: "message",
+              role: "user",
+              content: [
+                {
+                  type: "input_image",
+                  image_url: `data:image/jpeg;base64,${base64}`,
+                },
+              ],
+            },
+          }),
+        )
+        .catch(() => undefined);
+    }
+  };
+
   let frameBusy = false;
   const pushVisualFrame = async (reason: RealtimeFrameReason) => {
     if (state.stopped || frameBusy || liveSession?.id !== sessionId) return;
@@ -1046,9 +1131,23 @@ export async function startLiveRealtimeSession(params: {
         state.lastFrameHash = cap.frameHash;
       }
 
-      // Skip uploading identical frames to preserve CPU/GPU & bandwidth during screen recording
+      // Skip JPEG re-encoding on static screens, but still push a lightweight heartbeat from cached
+      // base64 so continuous video streams (Gemini Duplex / Qwen) never think screen sharing stopped.
       if (cap.unchanged) {
-        state.lastFrameSentAt = Date.now();
+        const nowUnchanged = Date.now();
+        state.lastFrameSentAt = nowUnchanged;
+        if (
+          !useOpenAiLive &&
+          state.lastFrameScreen?.base64 &&
+          shouldRefreshStaticVideoFrame({
+            reason,
+            nowMs: nowUnchanged,
+            lastVideoUploadedAt: state.lastVideoUploadedAt,
+            recordingActive: state.recordingActive,
+          })
+        ) {
+          await uploadVisualBase64(state.lastFrameScreen.base64);
+        }
         return;
       }
 
@@ -1073,71 +1172,7 @@ export async function startLiveRealtimeSession(params: {
         return;
       }
 
-      if (useGeminiInteractions) {
-        await state.ws
-          .write(
-            JSON.stringify({
-              event_type: "input.video.append",
-              data: cap.base64,
-              mime_type: "image/jpeg",
-            }),
-          )
-          .catch(() => undefined);
-      } else if (protocol === "gemini-live") {
-        await state.ws
-          .write(
-            JSON.stringify({
-              realtimeInput: {
-                video: {
-                  mimeType: "image/jpeg",
-                  data: cap.base64,
-                },
-              },
-            }),
-          )
-          .catch(() => undefined);
-      } else if (protocol === "qwen-realtime") {
-        await state.ws
-          .write(
-            JSON.stringify({
-              type: "input_image_buffer.append",
-              image: cap.base64,
-            }),
-          )
-          .catch(() => undefined);
-      } else {
-        const prevImgId = state.lastOpenAiImageItemId;
-        const nextImgId = `halo_img_${++state.openAiItemSeq}`;
-        if (prevImgId) {
-          await state.ws
-            .write(
-              JSON.stringify({
-                type: "conversation.item.delete",
-                item_id: prevImgId,
-              }),
-            )
-            .catch(() => undefined);
-        }
-        state.lastOpenAiImageItemId = nextImgId;
-        await state.ws
-          .write(
-            JSON.stringify({
-              type: "conversation.item.create",
-              item: {
-                id: nextImgId,
-                type: "message",
-                role: "user",
-                content: [
-                  {
-                    type: "input_image",
-                    image_url: `data:image/jpeg;base64,${cap.base64}`,
-                  },
-                ],
-              },
-            }),
-          )
-          .catch(() => undefined);
-      }
+      await uploadVisualBase64(cap.base64);
     } finally {
       frameBusy = false;
     }
@@ -1487,6 +1522,7 @@ export async function startLiveRealtimeSession(params: {
     lastUiSignature: "",
     lastFrameScreen: null,
     lastFrameSentAt: 0,
+    lastVideoUploadedAt: 0,
     lastFrameHash: "",
     recordingActive: false,
     lastLogicalWidth: 0,
@@ -1664,7 +1700,7 @@ export async function startLiveRealtimeSession(params: {
         }
       }
     }
-    const content = `当前前台窗口: ${f.appName}${titlePart}${controlsHint}`.slice(0, 420);
+    const content = `[屏幕共享已开启] 当前前台窗口: ${f.appName}${titlePart}${controlsHint}`.slice(0, 420);
     await state.ws
       .write(
         JSON.stringify({
@@ -1770,7 +1806,41 @@ export async function startLiveRealtimeSession(params: {
     let assistantBuf = "";
     let hasOutputTranscriptionThisTurn = false;
     let pointFiredThisTurn = false;
-    let pendingTools: Array<{ callId: string; name: string; args: Record<string, unknown> }> = [];
+    let inFlightTools: Array<{
+      callId: string;
+      name: string;
+      promise: Promise<LiveToolCallResult>;
+    }> = [];
+    const startRealtimeToolEagerly = (
+      callId: string,
+      name: string,
+      args: Record<string, unknown>,
+    ) => {
+      if (!name || state.stopped || liveSession?.id !== sessionId) return;
+      if (inFlightTools.some((tc) => tc.callId === callId)) return;
+      activeToolCalls += 1;
+      activeToolLabel = friendlyLiveToolLabel(name);
+      waitingForModelReply = false;
+      thinkingUntilMs = 0;
+      syncLiveStatus(true);
+      const promise = params.callbacks
+        .onToolCall(name, args, {
+          callId,
+          onProgress: (note) => {
+            if (state.stopped || liveSession?.id !== sessionId) return;
+            const cleanNote = note.trim().slice(0, 18);
+            if (cleanNote) {
+              activeToolLabel = cleanNote;
+              syncLiveStatus();
+            }
+          },
+        })
+        .catch((err): LiveToolCallResult => ({
+          content: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+          ok: false,
+        }));
+      inFlightTools.push({ callId, name, promise });
+    };
     let lastGeminiUsage: TokenUsage | null = null;
     const interactionTranscriptSources = new Map<string, string>();
     let interactionOutputRate = 24000;
@@ -1927,7 +1997,7 @@ export async function startLiveRealtimeSession(params: {
                   (inputTranscriptInFlight ||
                     (!userTranscriptBuf.trim() && lastNonEmptyUserUtterance === lastDelegationTranscript))
                 ) {
-                  await waitForInputTranscriptSettle(380);
+                  await waitForInputTranscriptSettle(180);
                 }
                 if (state.stopped || liveSession?.id !== sessionId) return;
                 const currentTranscript = userTranscriptBuf.trim();
@@ -1994,6 +2064,11 @@ export async function startLiveRealtimeSession(params: {
                 }
                 const concise = summaryText.replace(/\s+/g, " ").trim().slice(0, 450) || "已完成桌面操作";
                 if (delegationId) {
+                  if (localAudioPlaying) {
+                    flushStreamAudioQueue();
+                    beginNewAssistantAudioTurn();
+                    localAudioPlaying = false;
+                  }
                   await state.ws
                     .write(
                       JSON.stringify({
@@ -2226,6 +2301,11 @@ export async function startLiveRealtimeSession(params: {
                   const front = await Native.getFrontmostInfo().catch(() => null);
                   if (front) {
                     updatedScreenContext = `Frontmost app: ${front.appName || "Desktop"} | Window: ${front.windowTitle || "(untitled)"}`;
+                  }
+                  if (localAudioPlaying) {
+                    flushStreamAudioQueue();
+                    beginNewAssistantAudioTurn();
+                    localAudioPlaying = false;
                   }
                 }
                 await state.ws
@@ -2558,24 +2638,17 @@ export async function startLiveRealtimeSession(params: {
             syncLiveStatus();
           } else if (kind === "response.function_call_arguments.done") {
             const callId = String(msg.call_id ?? `rt_${Date.now()}`);
-            if (!pendingTools.some((tc) => tc.callId === callId)) {
-              pendingTools.push({
-                callId,
-                name: String(msg.name ?? ""),
-                args: parseArgsSafe(msg.arguments),
-              });
+            const name = String(msg.name ?? "").trim();
+            if (name) {
+              startRealtimeToolEagerly(callId, name, parseArgsSafe(msg.arguments));
             }
           } else if (kind === "response.output_item.done") {
             const item = msg.item as Record<string, unknown> | undefined;
             if (item?.type === "function_call") {
               const callId = String(item.call_id ?? item.id ?? `rt_${Date.now()}`);
               const name = String(item.name ?? "").trim();
-              if (name && !pendingTools.some((tc) => tc.callId === callId)) {
-                pendingTools.push({
-                  callId,
-                  name,
-                  args: parseArgsSafe(item.arguments),
-                });
+              if (name) {
+                startRealtimeToolEagerly(callId, name, parseArgsSafe(item.arguments));
               }
             }
           } else if (kind === "response.done") {
@@ -2602,11 +2675,9 @@ export async function startLiveRealtimeSession(params: {
             assistantBuf = "";
             pointFiredThisTurn = false;
 
-            if (pendingTools.length > 0 && !state.stopped) {
-              const batch = pendingTools;
-              pendingTools = [];
-              activeToolCalls += 1;
-              activeToolLabel = friendlyLiveToolLabel(batch[0]?.name ?? "");
+            if (inFlightTools.length > 0 && !state.stopped) {
+              const batch = inFlightTools;
+              inFlightTools = [];
               syncLiveStatus(true);
               void (async () => {
                 let calledCircle = false;
@@ -2614,20 +2685,7 @@ export async function startLiveRealtimeSession(params: {
                 try {
                   const results: Array<{ callId: string; content: string }> = [];
                   for (const tc of batch) {
-                    if (state.stopped || liveSession?.id !== sessionId) break;
-                    activeToolLabel = friendlyLiveToolLabel(tc.name);
-                    syncLiveStatus();
-                    const res = await params.callbacks.onToolCall(tc.name, tc.args, {
-                      callId: tc.callId,
-                      onProgress: (note) => {
-                        if (state.stopped || liveSession?.id !== sessionId) return;
-                        const cleanNote = note.trim().slice(0, 18);
-                        if (cleanNote) {
-                          activeToolLabel = cleanNote;
-                          syncLiveStatus();
-                        }
-                      },
-                    });
+                    const res = await tc.promise;
                     if (!res.stale) {
                       hasActiveResult = true;
                     }
@@ -2648,6 +2706,11 @@ export async function startLiveRealtimeSession(params: {
                         "keyboard_hotkey",
                       ].includes(tc.name),
                     );
+                    if (useQwenFullDuplex && localAudioPlaying && touchedUi && hasActiveResult) {
+                      flushStreamAudioQueue();
+                      beginNewAssistantAudioTurn();
+                      localAudioPlaying = false;
+                    }
                     if (calledCapture) {
                       await state.requestVisualFrame("tool_after");
                     } else if (touchedUi && hasActiveResult) {
@@ -2673,7 +2736,7 @@ export async function startLiveRealtimeSession(params: {
                     }
                   }
                 } finally {
-                  activeToolCalls = Math.max(0, activeToolCalls - 1);
+                  activeToolCalls = Math.max(0, activeToolCalls - batch.length);
                   if (activeToolCalls === 0) {
                     activeToolLabel = "";
                     if (!calledCircle && hasActiveResult) {

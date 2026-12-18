@@ -179,6 +179,7 @@ import {
   resolveQwenRealtimeVoice,
   resolveRealtimeFrameIntervalMs,
   resolveRealtimeUrl,
+  shouldRefreshStaticVideoFrame,
 } from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
 import {
@@ -2950,12 +2951,94 @@ test("Full-duplex protocol helpers align OpenAI, Gemini, and Qwen", () => {
 });
 
 test("buildLiveRealtimeSystemPrompt enforces action-first and anti-hallucination rules", () => {
-  const openAiPrompt = buildLiveRealtimeSystemPrompt(true, "gpt-6.1-terra", "", true);
-  expect(openAiPrompt.includes("ACTION-FIRST")).toBe(true);
+  const openAiPrompt = buildLiveRealtimeSystemPrompt(true, "gpt-6.1-terra", "", true, false);
+  expect(openAiPrompt.includes("ACT-FIRST")).toBe(true);
   expect(openAiPrompt.includes("HONESTY")).toBe(true);
+  expect(openAiPrompt.includes("LIVE SCREEN PERCEPTION IS ALREADY ACTIVE")).toBe(true);
   expect(openAiPrompt.includes("Never claim an action is finished")).toBe(true);
 
-  const hybridPrompt = buildLiveRealtimeSystemPrompt(true, "gemini-4-hydrogen", "", false);
-  expect(hybridPrompt.includes("delegate_desktop_task")).toBe(true);
-  expect(hybridPrompt.includes("NEVER claim an action succeeded")).toBe(true);
+  const directHybridPrompt = buildLiveRealtimeSystemPrompt(true, "gemini-4-hydrogen", "", false, true);
+  expect(directHybridPrompt.includes("LIVE SCREEN SHARE IS ALREADY ACTIVE")).toBe(true);
+  expect(directHybridPrompt.includes("DIRECT INSTANT CONTROL")).toBe(true);
+  expect(directHybridPrompt.includes("mouse_click")).toBe(true);
+  expect(directHybridPrompt.includes("delegate_desktop_task")).toBe(true);
+  expect(directHybridPrompt.includes("AFTER the tool returns")).toBe(true);
+
+  const nonVisionHybridPrompt = buildLiveRealtimeSystemPrompt(true, "gemini-4-hydrogen", "", false, false);
+  expect(nonVisionHybridPrompt.includes("delegate_desktop_task")).toBe(true);
+  expect(nonVisionHybridPrompt.includes("LIVE SCREEN SHARE IS ALREADY ACTIVE")).toBe(true);
+});
+
+test("Realtime native-vision exposes L1 direct mouse/keyboard tools and static-screen video heartbeat", () => {
+  const visionHybrid = getToolsForMode("realtime", true, true);
+  const visionNames = new Set(visionHybrid.map((t) => t.name));
+  expect(visionNames.has("delegate_desktop_task")).toBe(true);
+  expect(visionNames.has("mouse_click")).toBe(true);
+  expect(visionNames.has("mouse_move")).toBe(true);
+  expect(visionNames.has("mouse_scroll")).toBe(true);
+  expect(visionNames.has("keyboard_type")).toBe(true);
+  expect(visionNames.has("keyboard_hotkey")).toBe(true);
+
+  const nonVisionHybrid = getToolsForMode("realtime", false, true);
+  const nonVisionNames = new Set(nonVisionHybrid.map((t) => t.name));
+  expect(nonVisionNames.has("delegate_desktop_task")).toBe(true);
+  expect(nonVisionNames.has("mouse_click")).toBe(false);
+
+  const now = 100_000;
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "init",
+      nowMs: now,
+      lastVideoUploadedAt: now - 100,
+      recordingActive: false,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "tool_after",
+      nowMs: now,
+      lastVideoUploadedAt: now - 100,
+      recordingActive: false,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "speech",
+      nowMs: now,
+      lastVideoUploadedAt: now - 500,
+      recordingActive: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "speech",
+      nowMs: now,
+      lastVideoUploadedAt: now - 1200,
+      recordingActive: false,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "periodic",
+      nowMs: now,
+      lastVideoUploadedAt: now - 4200,
+      recordingActive: false,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "periodic",
+      nowMs: now,
+      lastVideoUploadedAt: now - 4200,
+      recordingActive: true,
+    }),
+  ).toBe(false);
+  expect(
+    shouldRefreshStaticVideoFrame({
+      reason: "periodic",
+      nowMs: now,
+      lastVideoUploadedAt: now - 6200,
+      recordingActive: true,
+    }),
+  ).toBe(true);
 });
