@@ -53,7 +53,9 @@ import {
 } from "./src/agent/sessions";
 import {
   buildLiveCursorPayload,
+  isLikelyNoiseTranscript,
   isLiveActionCancelIntent,
+  isLivePivotOrInterruptIntent,
   LocalSpeechPipeline,
 } from "./src/agent/local-live";
 import { getToolsForMode } from "./src/agent/tools";
@@ -2970,4 +2972,72 @@ test("buildLiveCursorPayload keeps simulated cursor hidden when AI is only speak
 
   // PTT standby hides cleanly
   expect(buildLiveCursorPayload("ptt_standby")).toEqual({ cmd: "hide" });
+});
+
+test("live interruption pivot detection, noise transcript filtering, speech sync, and long-dialog OpenAI hygiene", async () => {
+  // 1. Topic pivot vs pure cancel vs minor refinement
+  expect(isLivePivotOrInterruptIntent("先别弄这个了，帮我看看日历")).toBe(true);
+  expect(isLivePivotOrInterruptIntent("换个话题，我想问一下明天的天气")).toBe(true);
+  expect(isLivePivotOrInterruptIntent("等等，我是想搜 React 文档")).toBe(true);
+  expect(isLivePivotOrInterruptIntent("Wait, actually check my emails instead")).toBe(true);
+  expect(isLivePivotOrInterruptIntent("停一下")).toBe(false); // pure cancel handled separately
+  expect(isLivePivotOrInterruptIntent("再往下滚一点")).toBe(false); // mid-action refinement
+
+  // 2. Ambient noise / ASR hallucination filtering preserves real short commands
+  expect(isLikelyNoiseTranscript("")).toBe(true);
+  expect(isLikelyNoiseTranscript("。。。")).toBe(true);
+  expect(isLikelyNoiseTranscript("[音乐]")).toBe(true);
+  expect(isLikelyNoiseTranscript("嗯。")).toBe(true);
+  expect(isLikelyNoiseTranscript("谢谢观看")).toBe(true);
+  expect(isLikelyNoiseTranscript("停")).toBe(false);
+  expect(isLikelyNoiseTranscript("好")).toBe(false);
+  expect(isLikelyNoiseTranscript("继续")).toBe(false);
+  expect(isLikelyNoiseTranscript("打开系统设置")).toBe(false);
+
+  // 3. LocalSpeechPipeline tracks spoken text on interruption & caps redundant intermediate backlog
+  const emitted: string[] = [];
+  let speakingNow = false;
+  const pipe = new LocalSpeechPipeline({
+    turnGen: 601,
+    stepIndex: 0,
+    isSpeakerActive: () => speakingNow,
+    enqueueSink: async (_gen, clause) => {
+      emitted.push(clause);
+      speakingNow = true;
+    },
+  });
+  pipe.pushDelta("好嘞，我先帮你打开系统设置。");
+  const started = await pipe.waitForAudioStart(200);
+  expect(started).toBe(true);
+  expect(pipe.getSpokenText()).toBe("好嘞，我先帮你打开系统设置。");
+  pipe.cancel();
+  expect(pipe.wasInterrupted()).toBe(true);
+
+  const step1Backlog: string[] = [];
+  const step1Pipe = new LocalSpeechPipeline({
+    turnGen: 601,
+    stepIndex: 1,
+    isSpeakerActive: () => true,
+    enqueueSink: async (_gen, clause) => {
+      step1Backlog.push(clause);
+    },
+  });
+  step1Pipe.markToolCallStarted("mouse_click");
+  step1Pipe.pushDelta("第一句短播报。第二句会被限流避免积压。第三句也不会排队。");
+  await step1Pipe.finish(true);
+  expect(step1Backlog.length).toBe(1);
+
+  // 4. Long-conversation sanitization strips empty assistant turns & merges consecutive OpenAI user turns
+  const messyHistory: ChatMessage[] = [
+    { role: "user", text: "第一句" },
+    { role: "assistant", text: "   " },
+    { role: "user", text: "第二句补充" },
+    { role: "assistant", text: "收到，我来帮你处理。" },
+  ];
+  const cleaned = sanitizeMessageHistory(messyHistory);
+  expect(cleaned.length).toBe(3);
+  const oai = formatOpenAIMessages("SYS", cleaned);
+  expect(oai.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
+  expect(String(oai[1].content)).toContain("第一句");
+  expect(String(oai[1].content)).toContain("第二句补充");
 });

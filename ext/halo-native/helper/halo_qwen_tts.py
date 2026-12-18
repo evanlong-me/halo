@@ -176,10 +176,15 @@ def synthesize_stream(
             break
         lang = detect_language(seg)
         token_cap = min(1280, max(160, len(seg) * 18))
-        # Benchmarked on Apple Silicon: 1.8s chunk interval eliminates redundant speech_tokenizer
-        # decoder overlap overhead (RTF jumps from 0.94x -> 1.13x with 0 underruns!).
-        # Short <= 35-char conversational replies use 1.1s for crisp ~1s response.
-        interval = 1.8 if len(seg) > 35 else 1.1
+        # Short conversational lead-ins use crisp 0.55s streaming chunks for minimal Time-To-First-Audio
+        # so spoken guidance starts in sync with desktop cursor actions; longer prose uses wider chunks
+        # to eliminate redundant speech_tokenizer decoder overlap overhead.
+        if len(seg) <= 28:
+            interval = 0.55
+        elif len(seg) <= 60:
+            interval = 0.95
+        else:
+            interval = 1.60
         gen = _make_generator(
             model=model,
             text=seg,
@@ -363,13 +368,28 @@ def main():
     reader_thread = threading.Thread(target=stdin_reader, daemon=True)
     reader_thread.start()
 
+    completed_since_gc = 0
     while True:
         with state_cond:
             while not pending_req and not should_quit:
+                if completed_since_gc >= 4:
+                    completed_since_gc = 0
+                    try:
+                        import mlx.core as mx
+
+                        if hasattr(mx, "clear_cache"):
+                            mx.clear_cache()
+                        elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+                            mx.metal.clear_cache()
+                    except Exception:
+                        pass
                 state_cond.wait()
             if should_quit and not pending_req:
                 break
             req = pending_req.pop(0)
+            req_turn = int(req.get("turnId", 0) or 0) if req is not None else -1
+            if req is not None and active_turn_id > 0 and req_turn > 0 and req_turn != active_turn_id:
+                continue
             if req is not None:
                 cancel_event.clear()
 
@@ -408,6 +428,8 @@ def main():
             sys.stderr.write(traceback.format_exc() + "\n")
             sys.stderr.flush()
             emit({"reqId": req_id, "turnId": turn_id, "ok": False, "error": str(exc)})
+        finally:
+            completed_since_gc += 1
 
 
 if __name__ == "__main__":

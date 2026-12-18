@@ -922,6 +922,34 @@ export function formatOpenAIMessages(
     { role: "system", content: systemPrompt },
   ];
 
+  const pushUserMessage = (content: string | Record<string, unknown>[]) => {
+    const prev = apiMessages[apiMessages.length - 1];
+    if (prev && prev.role === "user") {
+      const prevContent = prev.content;
+      if (typeof prevContent === "string" && typeof content === "string") {
+        prev.content = prevContent && content ? `${prevContent}\n\n${content}` : prevContent || content;
+        return;
+      }
+      const prevParts: Record<string, unknown>[] =
+        typeof prevContent === "string"
+          ? prevContent
+            ? [{ type: "text", text: prevContent }]
+            : []
+          : Array.isArray(prevContent)
+            ? [...(prevContent as Record<string, unknown>[])]
+            : [];
+      const nextParts: Record<string, unknown>[] =
+        typeof content === "string"
+          ? content
+            ? [{ type: "text", text: content }]
+            : []
+          : content;
+      prev.content = [...prevParts, ...nextParts];
+      return;
+    }
+    apiMessages.push({ role: "user", content });
+  };
+
   let pendingToolImages: Array<{ toolName: string; img: ImageAttachment }> = [];
   const flushPendingToolImages = () => {
     if (pendingToolImages.length === 0) return;
@@ -939,7 +967,7 @@ export function formatOpenAIMessages(
         image_url: { url: `data:${mime};base64,${entry.img.base64}`, detail: "high" },
       });
     }
-    apiMessages.push({ role: "user", content: parts });
+    pushUserMessage(parts);
     pendingToolImages = [];
   };
 
@@ -961,16 +989,20 @@ export function formatOpenAIMessages(
             image_url: { url: `data:${mime};base64,${img.base64}`, detail: "high" },
           });
         }
-        apiMessages.push({ role: "user", content: parts });
+        pushUserMessage(parts);
       } else {
-        apiMessages.push({ role: "user", content: m.text });
+        pushUserMessage(m.text);
       }
     } else if (m.role === "assistant") {
+      const hasTools = Boolean(m.toolCalls && m.toolCalls.length > 0);
+      if (!m.text.trim() && !hasTools) {
+        continue;
+      }
       const msg: Record<string, unknown> = {
         role: "assistant",
         content: m.text || null,
       };
-      if (m.toolCalls && m.toolCalls.length > 0) {
+      if (hasTools && m.toolCalls) {
         msg.tool_calls = m.toolCalls.map((tc) => ({
           id: tc.id,
           type: "function",

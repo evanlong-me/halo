@@ -96,40 +96,47 @@ export function sanitizeMessageHistory(messages: ChatMessage[]): ChatMessage[] {
       continue;
     }
 
-    if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
-      out.push(m);
-      const expected = m.toolCalls;
-      const expectedIds = new Set(expected.map((tc) => tc.id));
-      const collected = new Map<string, Extract<ChatMessage, { role: "tool" }>>();
+    if (m.role === "assistant") {
+      if (m.toolCalls && m.toolCalls.length > 0) {
+        out.push(m);
+        const expected = m.toolCalls;
+        const expectedIds = new Set(expected.map((tc) => tc.id));
+        const collected = new Map<string, Extract<ChatMessage, { role: "tool" }>>();
 
-      let j = i + 1;
-      while (j < messages.length && messages[j].role === "tool") {
-        const tm = messages[j] as Extract<ChatMessage, { role: "tool" }>;
-        if (expectedIds.has(tm.toolCallId) && !collected.has(tm.toolCallId)) {
-          collected.set(tm.toolCallId, tm);
+        let j = i + 1;
+        while (j < messages.length && messages[j].role === "tool") {
+          const tm = messages[j] as Extract<ChatMessage, { role: "tool" }>;
+          if (expectedIds.has(tm.toolCallId) && !collected.has(tm.toolCallId)) {
+            collected.set(tm.toolCallId, tm);
+          }
+          j += 1;
         }
-        j += 1;
-      }
 
-      // Emit matching tool responses in the exact order of toolCalls, synthesizing any missing ones
-      for (const tc of expected) {
-        const existing = collected.get(tc.id);
-        if (existing) {
-          out.push(existing);
-        } else {
-          out.push({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
-            content: JSON.stringify({
-              interrupted: true,
-              note: "This tool call was interrupted or paused before execution.",
-            }),
-          });
+        // Emit matching tool responses in the exact order of toolCalls, synthesizing any missing ones
+        for (const tc of expected) {
+          const existing = collected.get(tc.id);
+          if (existing) {
+            out.push(existing);
+          } else {
+            out.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: JSON.stringify({
+                interrupted: true,
+                note: "This tool call was interrupted or paused before execution.",
+              }),
+            });
+          }
         }
+        i = j;
+        continue;
       }
-      i = j;
-      continue;
+      // Drop empty assistant messages with neither text nor toolCalls (prevents HTTP 400 after aborts)
+      if (!m.text.trim()) {
+        i += 1;
+        continue;
+      }
     }
 
     out.push(m);
@@ -399,6 +406,8 @@ export async function compactConversationIfNeeded(params: {
   plan?: TaskPlanStep[];
   signal?: AbortSignal;
   force?: boolean;
+  /** Optional timeout cap for LLM compaction call (falls back cleanly to deterministic summary). */
+  compactionTimeoutMs?: number;
 }): Promise<CompactResult> {
   const sanitized = sanitizeMessageHistory(params.messages);
   const pruned = pruneEphemeralPayloads(sanitized, { aggressive: Boolean(params.force) });
@@ -439,6 +448,9 @@ export async function compactConversationIfNeeded(params: {
 
   let nextSummary = "";
   let compactUsage: TokenUsage | undefined;
+  let compactTimeout: ReturnType<typeof setTimeout> | null = null;
+  let compactCtrl: AbortController | null = null;
+  let onParentAbort: (() => void) | null = null;
   try {
     const compactionPrompt = [
       "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",
@@ -462,18 +474,34 @@ export async function compactConversationIfNeeded(params: {
       .filter(Boolean)
       .join("\n\n");
 
+    let effectiveSignal = params.signal;
+    if (params.compactionTimeoutMs && params.compactionTimeoutMs > 0) {
+      compactCtrl = new AbortController();
+      if (params.signal?.aborted) {
+        compactCtrl.abort(params.signal.reason);
+      } else if (params.signal) {
+        onParentAbort = () => compactCtrl?.abort(params.signal?.reason);
+        params.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
+      compactTimeout = setTimeout(() => compactCtrl?.abort("compaction_timeout"), params.compactionTimeoutMs);
+      effectiveSignal = compactCtrl.signal;
+    }
+
     const res = await callModel({
       preset: params.preset,
       creds: params.creds,
       systemPrompt: compactionPrompt,
       messages: [{ role: "user", text: userInput }],
       tools: [],
-      signal: params.signal,
+      signal: effectiveSignal,
     });
     nextSummary = truncateMiddle(res.text.trim(), SUMMARY_MAX_CHARS);
     compactUsage = res.usage;
   } catch {
     nextSummary = "";
+  } finally {
+    if (compactTimeout) clearTimeout(compactTimeout);
+    if (onParentAbort) params.signal?.removeEventListener("abort", onParentAbort);
   }
 
   if (!nextSummary) {

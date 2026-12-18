@@ -116,6 +116,32 @@ fn frame_rms_f32(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f32).sqrt()
 }
 
+/// Checks whether a 10ms frame has human-speech-like acoustic texture rather than an impulsive
+/// click/knock/keyboard clack or broadband high-frequency hiss/fan noise.
+fn is_vocal_texture(samples: &[f32], rms: f32) -> bool {
+    if samples.len() < 4 || rms <= 1e-5 {
+        return false;
+    }
+    let mut peak = 0.0_f32;
+    let mut crossings = 0usize;
+    let mut prev = samples[0];
+    for &s in samples {
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+        }
+        if (s >= 0.0 && prev < 0.0) || (s < 0.0 && prev >= 0.0) {
+            crossings += 1;
+        }
+        prev = s;
+    }
+    let zcr = crossings as f32 / (samples.len() - 1) as f32;
+    let crest = peak / rms;
+    // Human voiced speech sits in ~100Hz-2500Hz (ZCR 0.010..0.32 @ 16kHz) with moderate crest factor;
+    // rejects DC/desk thumps (zcr < 0.010), clicks/hiss (zcr > 0.32), and sharp impulses (crest > 5.5).
+    (0.010..=0.32).contains(&zcr) && crest <= 5.5
+}
+
 // ============================================================================
 // Global Render Reference Queue (Speaker Playback -> WebRTC AEC3)
 // ============================================================================
@@ -199,11 +225,11 @@ fn build_aec_pipeline() -> Option<SendAecPipeline> {
     let fmt = AudioFormat::ten_ms(WORK_SR, 1);
     aec_linear::builder(fmt, fmt)
         .enable_high_pass_filter(true)
-        // Gentle 6 dB WebRTC noise suppression analyzed on linear AEC output preserves natural
-        // voice harmonics, Chinese tones, sibilants, and soft speech without RNNoise artifacts.
+        // Moderate 12 dB WebRTC noise suppression analyzed on linear AEC output suppresses
+        // AC/fan/office background noise cleanly while preserving Mandarin tones and voice formants.
         .enable_noise_suppression(true)
         .noise_suppression_config(NsConfig {
-            target_level: SuppressionLevel::K6dB,
+            target_level: SuppressionLevel::K12dB,
             analyze_linear_aec_output_when_available: true,
         })
         // Disable AGC2 to avoid pumping room noise during quiet pauses; Realtime models handle
@@ -264,11 +290,27 @@ impl VoiceFrontEnd {
         }
     }
 
+    #[allow(dead_code)]
     pub fn process_chunk(
         &mut self,
         raw_pcm_bytes: &[u8],
         sample_rate: u32,
         playback_rms: f32,
+    ) -> ProcessedMicChunk {
+        self.process_chunk_with_speaking(
+            raw_pcm_bytes,
+            sample_rate,
+            playback_rms,
+            playback_rms > 0.003,
+        )
+    }
+
+    pub fn process_chunk_with_speaking(
+        &mut self,
+        raw_pcm_bytes: &[u8],
+        sample_rate: u32,
+        playback_rms: f32,
+        tts_active: bool,
     ) -> ProcessedMicChunk {
         let sr = sample_rate.clamp(8_000, 48_000);
         if self.sample_rate != sr {
@@ -295,7 +337,7 @@ impl VoiceFrontEnd {
         let available_10ms = self.capture_16k_accum.len() / AEC_FRAME_10MS;
         let mut out_16k: Vec<f32> = Vec::with_capacity(available_10ms * AEC_FRAME_10MS);
         let mut peak_rms = 0.0_f32;
-        let ai_speaking = playback_rms > 0.004;
+        let ai_speaking = tts_active || playback_rms > 0.003;
         let silent_render = [0.0_f32; AEC_FRAME_10MS];
         let mut triggered_barge_in = false;
 
@@ -331,23 +373,30 @@ impl VoiceFrontEnd {
 
             let rms = frame_rms_f32(&clean_10ms);
             peak_rms = peak_rms.max(rms);
+            let vocal_ok = is_vocal_texture(&clean_10ms, rms);
 
-            let energy_thresh = (self.noise_floor * 2.2)
-                .max(if ai_speaking { 0.020 } else { 0.0085 });
-            let vad_prob_thresh = if ai_speaking { 0.55 } else { 0.35 };
-            // While AI is speaking, require neural VAD confirmation (or very strong sustained
-            // near-field vocal energy >= 0.18 RMS for 120ms+) so keyboard taps, mouse clicks,
-            // and residual speaker echoes never false-barge-in.
+            // While AI is speaking (or in inter-clause synthesis gap), enforce strict echo-adaptive
+            // + noise-floor-adaptive energy, vocal acoustic texture, AND high-confidence neural VAD
+            // sustained for >= 180ms so room noise, keyboard clicks, coughs, and residual speaker
+            // echoes never false-barge-in and kill AI playback.
             let is_voiced = if ai_speaking {
-                rms >= energy_thresh && (self.last_earshot_prob >= vad_prob_thresh || rms >= 0.18)
+                let energy_thresh = (self.noise_floor * 3.8)
+                    .max(0.032)
+                    .max(playback_rms * 0.24);
+                let strong_nearfield = energy_thresh.max(0.20).max(playback_rms * 0.65);
+                vocal_ok
+                    && rms >= energy_thresh
+                    && (self.last_earshot_prob >= 0.72 || rms >= strong_nearfield)
             } else {
-                rms >= energy_thresh
-                    && (self.last_earshot_prob >= vad_prob_thresh || rms >= energy_thresh * 2.6)
+                let energy_thresh = (self.noise_floor * 2.8).max(0.012);
+                vocal_ok
+                    && rms >= energy_thresh
+                    && (self.last_earshot_prob >= 0.48 || rms >= (energy_thresh * 3.5).max(0.08))
             };
 
             if is_voiced {
                 self.speech_onset_10ms = self.speech_onset_10ms.saturating_add(1);
-                let required_onset = if ai_speaking { 12 } else { 3 };
+                let required_onset = if ai_speaking { 18 } else { 3 };
                 if self.speech_active || self.speech_onset_10ms >= required_onset {
                     if !self.speech_active && ai_speaking {
                         triggered_barge_in = true;
@@ -356,7 +405,10 @@ impl VoiceFrontEnd {
                     self.speech_hangover_10ms = 48; // 480 ms natural pause hangover
                 }
             } else {
-                self.speech_onset_10ms = 0;
+                // Leaky onset decay: tolerates a single 10ms consonant dip in continuous human speech
+                // while rejecting sporadic room-noise spikes quickly.
+                let decay = if ai_speaking { 2 } else { 1 };
+                self.speech_onset_10ms = self.speech_onset_10ms.saturating_sub(decay);
                 if self.speech_hangover_10ms > 0 {
                     self.speech_hangover_10ms -= 1;
                     if self.speech_hangover_10ms == 0 {
@@ -368,9 +420,9 @@ impl VoiceFrontEnd {
             }
 
             if !self.speech_active && !ai_speaking {
-                let alpha = if rms < self.noise_floor { 0.10 } else { 0.015 };
+                let alpha = if rms < self.noise_floor { 0.10 } else { 0.020 };
                 self.noise_floor = (self.noise_floor * (1.0 - alpha) + rms * alpha)
-                    .clamp(0.0015, 0.030);
+                    .clamp(0.0015, 0.040);
             }
 
             // Always stream continuous, unbroken PCM
@@ -436,16 +488,31 @@ pub fn release_stream_state() {
     }
 }
 
+#[allow(dead_code)]
 pub fn process_live_mic_chunk(
     raw_pcm_bytes: &[u8],
     sample_rate: u32,
     playback_rms: f32,
 ) -> ProcessedMicChunk {
+    process_live_mic_chunk_with_speaking(
+        raw_pcm_bytes,
+        sample_rate,
+        playback_rms,
+        playback_rms > 0.003,
+    )
+}
+
+pub fn process_live_mic_chunk_with_speaking(
+    raw_pcm_bytes: &[u8],
+    sample_rate: u32,
+    playback_rms: f32,
+    tts_active: bool,
+) -> ProcessedMicChunk {
     if let Ok(mut g) = global_dsp().lock() {
         let fe = g
             .front_end
             .get_or_insert_with(|| VoiceFrontEnd::new(sample_rate));
-        fe.process_chunk(raw_pcm_bytes, sample_rate, playback_rms)
+        fe.process_chunk_with_speaking(raw_pcm_bytes, sample_rate, playback_rms, tts_active)
     } else {
         ProcessedMicChunk {
             pcm_bytes: raw_pcm_bytes.to_vec(),

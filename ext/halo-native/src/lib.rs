@@ -736,6 +736,27 @@ mod tests {
             "第一行比较长的内容用于测试换行路由策略是否会启用无痕粘贴\n第二行内容继续在这里",
             false
         ));
+
+        // Smooth eased scroll planner preserves exact pixel totals and tapers smoothly
+        let (empty_steps, empty_ms) = mac_tools::plan_smooth_scroll_steps(0, 0);
+        assert!(empty_steps.is_empty());
+        assert_eq!(empty_ms, 0);
+
+        let (v_steps, v_ms) = mac_tools::plan_smooth_scroll_steps(0, -320);
+        assert!(v_steps.len() >= 16 && v_steps.len() <= 34);
+        assert_eq!(v_ms, 8);
+        let sum_vx: i32 = v_steps.iter().map(|s| s.0).sum();
+        let sum_vy: i32 = v_steps.iter().map(|s| s.1).sum();
+        assert_eq!(sum_vx, 0);
+        assert_eq!(sum_vy, -320);
+        // Deceleration tail must be gentler than peak mid-scroll velocity
+        let max_abs_step = v_steps.iter().map(|s| s.1.abs()).max().unwrap_or(0);
+        let last_abs_step = v_steps.last().map(|s| s.1.abs()).unwrap_or(999);
+        assert!(last_abs_step < max_abs_step, "scroll should decelerate smoothly at the tail");
+
+        let (h_steps, _) = mac_tools::plan_smooth_scroll_steps(210, -145);
+        assert_eq!(h_steps.iter().map(|s| s.0).sum::<i32>(), 210);
+        assert_eq!(h_steps.iter().map(|s| s.1).sum::<i32>(), -145);
     }
 
     #[test]
@@ -855,8 +876,8 @@ mod tests {
         }
         assert_eq!(total_aec_bytes, far_end.len() * 2);
 
-        // 4. Short non-speech transient during AI playback must NOT false-barge-in,
-        //    while sustained near-end speech MUST open VAD gate & trigger barge_in.
+        // 4. Short non-speech transient, high-freq hiss, and residual speaker echo during AI
+        //    playback must NOT false-barge-in, while sustained near-end speech MUST trigger barge_in.
         let mut fe_barge = voice_dsp::VoiceFrontEnd::new(16_000);
         let short_click: Vec<i16> = (0..480) // 30ms click burst
             .map(|i| if i % 2 == 0 { 10_000 } else { -10_000 })
@@ -864,13 +885,41 @@ mod tests {
         let r_click = fe_barge.process_chunk(&to_bytes(&short_click), 16_000, 0.05);
         assert!(!r_click.barge_in, "short transient noise must not false-trigger barge_in");
 
+        // Sustained 250ms high-frequency hiss / fan noise (ZCR > 0.32) must NOT false-barge-in
+        let hiss_250ms: Vec<i16> = (0..4000)
+            .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
+            .collect();
+        let r_hiss = fe_barge.process_chunk_with_speaking(&to_bytes(&hiss_250ms), 16_000, 0.10, true);
+        assert!(!r_hiss.barge_in, "high-frequency hiss/clack must not false-trigger barge_in");
+
+        // Soft residual echo (~0.025 RMS) while AI speaker is loud (0.25 RMS) must NOT false-barge-in
+        let residual_echo: Vec<i16> = (0..4000)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                ((2.0 * std::f32::consts::PI * 240.0 * t).sin() * 0.035 * 32767.0) as i16
+            })
+            .collect();
+        let r_echo = fe_barge.process_chunk_with_speaking(&to_bytes(&residual_echo), 16_000, 0.25, true);
+        assert!(!r_echo.barge_in, "residual speaker echo must not false-trigger barge_in");
+
+        // Inter-clause TTS active window (playback_rms == 0, tts_active == true) still rejects brief 100ms noise
+        let brief_100ms: Vec<i16> = (0..1600)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                ((2.0 * std::f32::consts::PI * 240.0 * t).sin() * 0.30 * 32767.0) as i16
+            })
+            .collect();
+        let r_brief = fe_barge.process_chunk_with_speaking(&to_bytes(&brief_100ms), 16_000, 0.0, true);
+        assert!(!r_brief.barge_in, "brief 100ms burst during inter-clause TTS gap must not false-barge-in");
+
+        let mut fe_barge_ok = voice_dsp::VoiceFrontEnd::new(16_000);
         let loud_speech: Vec<i16> = (0..3200) // 200ms @ 16kHz
             .map(|i| {
                 let t = i as f32 / 16_000.0;
                 ((2.0 * std::f32::consts::PI * 240.0 * t).sin() * 0.45 * 32767.0) as i16
             })
             .collect();
-        let r_barge = fe_barge.process_chunk(&to_bytes(&loud_speech), 16_000, 0.05);
+        let r_barge = fe_barge_ok.process_chunk(&to_bytes(&loud_speech), 16_000, 0.05);
         assert!(r_barge.gate_open, "sustained near-end speech should open VAD gate");
         assert!(r_barge.barge_in, "sustained near-end speech during playback should trigger barge_in");
     }

@@ -474,6 +474,7 @@ pub fn send_scroll(
     y: f64,
     dx: f64,
     dy: f64,
+    duration_sec: Option<f64>,
     label: Option<&str>,
 ) -> Result<(), String> {
     send_full(
@@ -484,7 +485,7 @@ pub fn send_scroll(
         None,
         Some(dx),
         Some(dy),
-        None,
+        duration_sec,
         label,
         None,
         None,

@@ -819,6 +819,47 @@ pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64)
     ((dist / 6800.0) * 1000.0).clamp(65.0, 155.0).round() as u64
 }
 
+/// Plans a high-frequency (~125Hz), naturally eased trackpad-like scroll sequence whose integer
+/// deltas sum EXACTLY to `(dx, dy)` with zero rounding loss.
+/// Uses a smooth asymmetric S-curve (gentle responsive attack + silky cubic deceleration tail).
+pub fn plan_smooth_scroll_steps(dx: i32, dy: i32) -> (Vec<(i32, i32)>, u64) {
+    if dx == 0 && dy == 0 {
+        return (Vec::new(), 0);
+    }
+    const STEP_MS: u64 = 8;
+    let mag = ((dx as f64).powi(2) + (dy as f64).powi(2)).sqrt();
+    let steps = (mag / 16.0).clamp(16.0, 34.0).round() as usize;
+    let mut out = Vec::with_capacity(steps);
+    let mut emitted_x = 0_i32;
+    let mut emitted_y = 0_i32;
+
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        let ease_in_out = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+        };
+        let ease_out = 1.0 - (1.0 - t).powi(3);
+        let cdf = 0.65 * ease_in_out + 0.35 * ease_out;
+
+        let target_x = if i == steps {
+            dx
+        } else {
+            ((dx as f64) * cdf).round() as i32
+        };
+        let target_y = if i == steps {
+            dy
+        } else {
+            ((dy as f64) * cdf).round() as i32
+        };
+        out.push((target_x - emitted_x, target_y - emitted_y));
+        emitted_x = target_x;
+        emitted_y = target_y;
+    }
+    (out, STEP_MS)
+}
+
 /// Computes ultra-snappy, adaptive per-character streaming cadence (in milliseconds) for typing.
 pub fn compute_typing_delay_ms(total_chars: usize, ch: char, index: usize) -> u64 {
     let base: f64 = if total_chars <= 45 {
@@ -1042,8 +1083,33 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 } else {
                     "向右滚动"
                 };
-                let lbl = p.label.as_deref().unwrap_or(default_lbl);
-                let _ = cursor_daemon::send_scroll(lx, ly, dx as f64, dy as f64, Some(lbl));
+                let lbl = p
+                    .label
+                    .as_deref()
+                    .filter(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != "滚动"
+                    })
+                    .unwrap_or(default_lbl);
+                // Anchor the virtual cursor cleanly at (lx, ly) BEFORE posting OS scroll events
+                // so the pointer never glides across the screen concurrently while the page scrolls.
+                if glide_ms > 0 {
+                    let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some("arrow"));
+                    if !sleep_cancellable(glide_ms.min(130), my_gen) {
+                        return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
+                    }
+                }
+                let (planned_steps, step_ms) = plan_smooth_scroll_steps(dx, dy);
+                let scroll_dur_sec =
+                    ((planned_steps.len() as f64) * (step_ms as f64) / 1000.0).clamp(0.16, 0.45);
+                let _ = cursor_daemon::send_scroll(
+                    lx,
+                    ly,
+                    dx as f64,
+                    dy as f64,
+                    Some(scroll_dur_sec),
+                    Some(lbl),
+                );
                 ffi::mouse_scroll(lx, ly, dx, dy, || {
                     INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen
                 });

@@ -27,6 +27,13 @@ mod mac {
     const kCGMouseEventClickState: u32 = 1;
     const kCGEventSourceUserData: u32 = 42;
     const kCGScrollEventUnitPixel: u32 = 0;
+    const kCGScrollWheelEventIsContinuous: u32 = 88;
+    const kCGScrollWheelEventScrollPhase: u32 = 99;
+    const kCGScrollWheelEventMomentumPhase: u32 = 123;
+    const kCGScrollPhaseBegan: i64 = 1;
+    const kCGScrollPhaseChanged: i64 = 2;
+    const kCGScrollPhaseEnded: i64 = 4;
+    const kCGScrollPhaseCancelled: i64 = 8;
 
     /// Magic tag stamped into `kCGEventSourceUserData` on every synthetic Halo CGEvent so
     /// Halo's own hotkey tap (`ptt_daemon`) and cursor overlay (`halo-cursor`) never mistake
@@ -169,6 +176,7 @@ mod mac {
         fn CGEventSourceSetLocalEventsSuppressionInterval(source: *const c_void, seconds: f64);
         fn CGEventCreate(source: *const c_void) -> CGEventRef;
         fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+        fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
         fn CGEventCreateMouseEvent(
             source: *const c_void,
             mouse_type: u32,
@@ -555,60 +563,77 @@ mod mac {
         }
     }
 
+    fn post_continuous_scroll_event(
+        src_ptr: *const c_void,
+        pt: CGPoint,
+        step_x: i32,
+        step_y: i32,
+        phase: i64,
+    ) {
+        unsafe {
+            if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
+                src_ptr,
+                kCGScrollEventUnitPixel,
+                2,
+                step_y,
+                step_x,
+            )) {
+                tag_event(ev.0);
+                CGEventSetLocation(ev.0, pt);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventIsContinuous, 1);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventScrollPhase, phase);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventMomentumPhase, 0);
+                CGEventPost(kCGHIDEventTap, ev.0);
+            }
+        }
+    }
+
     pub fn mouse_scroll<C>(x: f64, y: f64, dx: i32, dy: i32, mut is_cancelled: C)
     where
         C: FnMut() -> bool,
     {
+        let (steps, step_ms) = crate::mac_tools::plan_smooth_scroll_steps(dx, dy);
+        if steps.is_empty() {
+            return;
+        }
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
         let mut guard = RealCursorIsolationGuard::enter(src_ptr);
-        // Snappy eased 5-step trackpad-like scroll preserving exact integer total (dx, dy)
-        const WEIGHTS: [f64; 5] = [0.12, 0.24, 0.28, 0.22, 0.14];
-        let mut rem_x = dx;
-        let mut rem_y = dy;
-        // Warp once before the eased scroll burst (instead of warping back and forth on every step)
-        // so screen-recording auto-zoom cameras (Screen Studio / Loom) never jitter during scrolls;
+        let pt = CGPoint { x, y };
+        // Warp once before the eased trackpad-like scroll gesture so macOS routes every event
+        // cleanly to the scroll view under (x, y) while keeping the pointer anchored;
         // `RealCursorIsolationGuard::drop` restores the user's physical cursor cleanly once at the end.
         warp_cursor(x, y);
-        for (idx, &w) in WEIGHTS.iter().enumerate() {
+        post_continuous_scroll_event(src_ptr, pt, 0, 0, kCGScrollPhaseBegan);
+        thread::sleep(Duration::from_millis(2));
+
+        let mut cancelled = false;
+        let total = steps.len();
+        for (idx, &(step_x, step_y)) in steps.iter().enumerate() {
             if is_cancelled() {
+                cancelled = true;
                 break;
             }
-            let is_last = idx + 1 == WEIGHTS.len();
-            let step_x = if is_last {
-                rem_x
-            } else {
-                let s = ((dx as f64) * w).round() as i32;
-                rem_x -= s;
-                s
-            };
-            let step_y = if is_last {
-                rem_y
-            } else {
-                let s = ((dy as f64) * w).round() as i32;
-                rem_y -= s;
-                s
-            };
-            if step_x == 0 && step_y == 0 {
-                continue;
-            }
             guard.pump_physical_delta();
-            unsafe {
-                if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
-                    src_ptr,
-                    kCGScrollEventUnitPixel,
-                    2,
-                    step_y,
-                    step_x,
-                )) {
-                    tag_event(ev.0);
-                    CGEventPost(kCGHIDEventTap, ev.0);
-                }
+            if step_x != 0 || step_y != 0 {
+                post_continuous_scroll_event(src_ptr, pt, step_x, step_y, kCGScrollPhaseChanged);
             }
-            if !is_last {
-                thread::sleep(Duration::from_millis(8));
+            if idx + 1 < total {
+                thread::sleep(Duration::from_millis(step_ms));
             }
         }
+
+        post_continuous_scroll_event(
+            src_ptr,
+            pt,
+            0,
+            0,
+            if cancelled {
+                kCGScrollPhaseCancelled
+            } else {
+                kCGScrollPhaseEnded
+            },
+        );
     }
 
     pub fn keyboard_hotkey(keycode: u16, flags: u64) {

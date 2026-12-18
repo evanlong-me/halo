@@ -616,6 +616,11 @@ fn model_state(which: &str) -> VoiceModelState {
     }
 }
 
+pub fn is_tts_in_flight() -> bool {
+    SYSTEM_SAY_ACTIVE.load(Ordering::Relaxed)
+        || TTS_SYNTH_IN_FLIGHT.load(Ordering::Relaxed) > 0
+}
+
 fn refresh_speaking_state() -> bool {
     let mut afplay_active = false;
     if let Ok(mut guard) = speaking_slot().lock() {
@@ -1944,7 +1949,13 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
                         let is_done = parsed.get("done").and_then(|v| v.as_bool()) == Some(true)
                             || parsed.get("ok").and_then(|v| v.as_bool()) == Some(false);
                         let active_turn = CURRENT_TTS_TURN.load(Ordering::SeqCst);
-                        if turn_id == 0 || turn_id != active_turn {
+                        if turn_id == 0 {
+                            if is_done {
+                                dec_tts_synth_in_flight();
+                            }
+                            continue;
+                        }
+                        if turn_id != active_turn {
                             continue;
                         }
                         if let Some(chunk_b64) = parsed.get("chunk").and_then(|v| v.as_str()) {
@@ -2065,53 +2076,57 @@ fn dispatch_tts_enqueue_with_audio_gen(
     let req_id = TTS_REQ_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let instruct_owned = instruct.map(|s| s.to_string());
 
-    let mut slot = tts_daemon_slot()
-        .lock()
-        .map_err(|_| {
+    for attempt in 0..2 {
+        let mut slot = tts_daemon_slot().lock().map_err(|_| {
             dec_tts_synth_in_flight();
             "tts daemon lock poisoned".to_string()
         })?;
-    let daemon = match ensure_warm_tts_daemon(&mut slot) {
-        Ok(d) => d,
-        Err(e) => {
+        let daemon = match ensure_warm_tts_daemon(&mut slot) {
+            Ok(d) => d,
+            Err(e) => {
+                dec_tts_synth_in_flight();
+                return Err(e);
+            }
+        };
+        if CURRENT_TTS_TURN.load(Ordering::SeqCst) != audio_gen {
             dec_tts_synth_in_flight();
-            return Err(e);
+            return Ok(());
         }
-    };
-    if CURRENT_TTS_TURN.load(Ordering::SeqCst) != audio_gen {
-        dec_tts_synth_in_flight();
-        return Ok(());
-    }
 
-    let req_json = serde_json::json!({
-        "cmd": "enqueue",
-        "reqId": req_id,
-        "turnId": audio_gen,
-        "text": cleaned,
-        "voice": speaker,
-        "stream": true,
-        "instruct": instruct_owned,
-    });
-    let line = format!("{req_json}\n");
-    let write_res = {
-        let mut stdin = daemon
-            .stdin
-            .lock()
-            .map_err(|_| {
+        let req_json = serde_json::json!({
+            "cmd": "enqueue",
+            "reqId": req_id,
+            "turnId": audio_gen,
+            "text": cleaned,
+            "voice": speaker,
+            "stream": true,
+            "instruct": instruct_owned,
+        });
+        let line = format!("{req_json}\n");
+        let write_res = {
+            let mut stdin = daemon.stdin.lock().map_err(|_| {
                 dec_tts_synth_in_flight();
                 "tts stdin lock poisoned".to_string()
             })?;
-        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
-    };
-    if let Err(e) = write_res {
-        dec_tts_synth_in_flight();
-        *slot = None;
-        if let Ok(mut c) = tts_cancel_stdin_slot().lock() {
-            *c = None;
+            stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
+        };
+        match write_res {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                *slot = None;
+                if let Ok(mut c) = tts_cancel_stdin_slot().lock() {
+                    *c = None;
+                }
+                if attempt == 0 {
+                    continue;
+                }
+                dec_tts_synth_in_flight();
+                return Err(format!("发送流式语音请求失败: {e}"));
+            }
         }
-        return Err(format!("发送流式语音请求失败: {e}"));
     }
-    Ok(())
+    dec_tts_synth_in_flight();
+    Err("发送流式语音请求失败".to_string())
 }
 
 pub fn tts_stream_enqueue(

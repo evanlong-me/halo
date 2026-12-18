@@ -29,6 +29,17 @@ const CN_CANCEL_INTENT_RE =
 const EN_CANCEL_INTENT_RE =
   /^(?:please\s+)?(?:stop|stop it|stop that|cancel|cancel that|abort|never\s*mind|hold on|wait)(?:[!.,?\s]*)$/i;
 
+const CN_PIVOT_INTENT_RE =
+  /^(?:等等|等一下|慢着|先别|别管|不用管|先不管|算了|不用了|换个|换一(?:个|种)|不是(?:这个|那个)|不对|改(?:成|做|看|用)|我(?:想问|要问|是说|是想)|先帮我|另外|顺便问一下|停一下)[，,、\s]*.+/;
+
+const EN_PIVOT_INTENT_RE =
+  /^(?:wait|hold on|actually|never\s*mind|scratch that|instead|forget that|switch to|let'?s\s+(?:do|check|try)|no,?\s+i\s+(?:mean|want))\b.+/i;
+
+const NOISE_ONLY_PUNCT_RE = /^[\s\p{P}\p{S}♪♫🎵🎶]+$/u;
+const NOISE_BRACKET_TAG_RE = /^(?:[\[(（【]\s*(?:音乐|掌声|笑声|咳嗽|噪音|杂音|背景音|静音|空白|music|applause|laughter|noise|silence)\s*[\])）】]\s*)+$/i;
+const NOISE_HALLUCINATION_RE =
+  /^(?:嗯+|呃+|啊+|哦+|噢+|额+|哼+|嘶+|哈+|喂+|字幕(?:由.*提供)?|感谢观看|谢谢观看|请不吝点赞|订阅.*频道|thanks?\s+for\s+watching|subscribe|uh+|um+|ah+|mm+|hmm+)$/i;
+
 /**
  * Returns true ONLY for short, unambiguous stop/cancel interjections during active desktop
  * execution. Longer task sentences that merely contain words like "取消" or "停止"
@@ -41,6 +52,35 @@ export function isLiveActionCancelIntent(text: string): boolean {
     return clean.length <= 14;
   }
   return EN_CANCEL_INTENT_RE.test(clean);
+}
+
+/**
+ * Returns true when the user is interrupting an ongoing live turn/task to pivot thoughts,
+ * change direction, or switch to a different request instead of merely refining the current click.
+ */
+export function isLivePivotOrInterruptIntent(text: string): boolean {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || isLiveActionCancelIntent(clean)) return false;
+  if (CN_PIVOT_INTENT_RE.test(clean) || EN_PIVOT_INTENT_RE.test(clean)) {
+    return true;
+  }
+  return /(?:先别(?:弄|做|查|找|管|点)了|不用(?:弄|做|查|找|管)这个|换个(?:话题|思路|方向)|别管这个了|先不管这个)/.test(
+    clean,
+  );
+}
+
+/**
+ * Filters pure ambient noise / ASR phantom artifacts (e.g. standalone filler grunts, bracketed
+ * music tags, YouTube subtitle hallucinations) while preserving valid short commands ("停/好/对/是/行/继续").
+ */
+export function isLikelyNoiseTranscript(text: string): boolean {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return true;
+  if (NOISE_ONLY_PUNCT_RE.test(clean)) return true;
+  if (NOISE_BRACKET_TAG_RE.test(clean)) return true;
+  const stripped = clean.replace(/[。，、！？!?,.\s]+$/g, "").trim();
+  if (!stripped) return true;
+  return NOISE_HALLUCINATION_RE.test(stripped);
 }
 
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -137,7 +177,9 @@ export interface LocalSpeechPipelineOptions {
  */
 export class LocalSpeechPipeline {
   readonly turnGen: number;
+  private readonly stepIndex: number;
   private readonly deferPrematureCompletion: boolean;
+  private readonly isSpeakerActiveProbe?: () => boolean;
   private readonly enqueueSink: (
     turnGen: number,
     clause: string,
@@ -145,8 +187,10 @@ export class LocalSpeechPipeline {
     instruct: string,
   ) => Promise<void>;
   private cancelled = false;
+  private interrupted = false;
   private toolCallStarted = false;
   private emittedClauseCount = 0;
+  private spokenClauses: string[] = [];
   private heldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private chunker: StreamingSpeechChunker;
   private contextHint: string;
@@ -156,7 +200,9 @@ export class LocalSpeechPipeline {
 
   constructor(opts: LocalSpeechPipelineOptions) {
     this.turnGen = opts.turnGen ?? nextLocalTurnGen();
+    this.stepIndex = opts.stepIndex ?? 0;
     this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
+    this.isSpeakerActiveProbe = opts.isSpeakerActive;
     this.enqueueSink =
       opts.enqueueSink ??
       (async (turnGen, clause, voice, instruct) => {
@@ -175,9 +221,41 @@ export class LocalSpeechPipeline {
     });
   }
 
+  hasEnqueuedSpeech(): boolean {
+    return this.emittedClauseCount > 0;
+  }
+
+  getSpokenText(): string {
+    return this.spokenClauses.join("").trim();
+  }
+
+  wasInterrupted(): boolean {
+    return this.interrupted;
+  }
+
+  /**
+   * Waits briefly for CoreAudio speech playback to begin after enqueueing a lead-in clause,
+   * keeping spoken narration tightly synchronized ahead of GUI cursor actions without ever
+   * blocking longer than `maxWaitMs`.
+   */
+  async waitForAudioStart(maxWaitMs = 520, signal?: AbortSignal): Promise<boolean> {
+    if (this.cancelled || this.emittedClauseCount === 0) return false;
+    await this.enqueueChain;
+    if (this.cancelled || signal?.aborted) return false;
+    const probe = this.isSpeakerActiveProbe ?? isLocalSpeakerActive;
+    if (probe()) return true;
+    const deadline = Date.now() + Math.max(40, maxWaitMs);
+    while (!this.cancelled && !signal?.aborted && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 24));
+      if (probe()) return true;
+    }
+    return probe();
+  }
+
   private enqueueNow(clause: string, toneInstruct: string | null): void {
     if (this.cancelled || !clause.trim()) return;
     this.emittedClauseCount += 1;
+    this.spokenClauses.push(clause.trim());
     const voice = settings().localTtsVoice || "Vivian";
     const instruct =
       toneInstruct || inferContextVoiceInstruct(clause, this.contextHint, voice);
@@ -210,10 +288,15 @@ export class LocalSpeechPipeline {
       }
     }
 
-    // Soft per-step cap during active tool execution: permit fluent live narration (up to 3 clauses
-    // per intermediate action step) without letting a single click queue an entire multi-paragraph essay.
-    if (this.toolCallStarted && this.emittedClauseCount >= 3) {
-      return;
+    // Action-synced backlog cap: prevent intermediate multi-step tool narration from queueing
+    // a multi-second audio backlog behind fast cursor actions (step >= 1 while already speaking
+    // caps at 1 concise update; initial step / quiet steps allow up to 2 crisp clauses).
+    if (this.toolCallStarted) {
+      const maxClauses =
+        this.stepIndex >= 1 && this.isSpeakerActiveProbe?.() ? 1 : 2;
+      if (this.emittedClauseCount >= maxClauses) {
+        return;
+      }
     }
 
     this.enqueueNow(clause, toneInstruct);
@@ -257,6 +340,7 @@ export class LocalSpeechPipeline {
 
   cancel(): void {
     this.cancelled = true;
+    this.interrupted = true;
     this.heldClauses = [];
     void Native.voiceStopSpeak().catch(() => undefined);
   }
@@ -649,7 +733,7 @@ export async function startLocalLiveSession(params: {
           const res = await Native.voiceTranscribePcm(b64, 16000);
           const text = (res.text ?? "").trim();
           if (state.stopped || activeSession?.id !== sessionId) return;
-          if (text) {
+          if (text && !isLikelyNoiseTranscript(text)) {
             realtimeLiveTranscript.set(text);
             state.callbacks.onUserUtterance(text);
           } else if (!params.isAssistantBusy() && !latestSpeakerActive) {
@@ -710,13 +794,20 @@ export async function startLocalLiveSession(params: {
 
     // Run full-duplex polling loop asynchronously so callers resolve as soon as the mic is live
     void (async () => {
+      let consecutivePollFailures = 0;
       try {
         while (!state.stopped && activeSession?.id === sessionId) {
           await new Promise((r) => setTimeout(r, 30));
           if (state.stopped || activeSession?.id !== sessionId) break;
 
           const poll = await Native.voiceStreamPoll().catch(() => null);
-          if (!poll || state.stopped) break;
+          if (state.stopped) break;
+          if (!poll) {
+            consecutivePollFailures += 1;
+            if (consecutivePollFailures >= 5) break;
+            continue;
+          }
+          consecutivePollFailures = 0;
 
           const rawChunks = (poll.chunks ?? []).map(base64ToBytes).filter((c) => c.byteLength > 0);
           const gateOpen = Boolean(poll.gateOpen);
@@ -765,9 +856,10 @@ export async function startLocalLiveSession(params: {
           // Live Full-Duplex mode
           if (!realtimeLiveMuted()) {
             const toolsRunning = Boolean(params.isExecutingTools?.());
-            // Only barge-in to silence AI's outgoing voice when AI is actually speaking.
-            // Never abort an active multi-step desktop task on a brief cough/noise while AI is silently thinking!
-            if (bargeIn || (!prevGateOpen && gateOpen && speakerActive)) {
+            // Trust ONLY verified Rust DSP bargeIn (AEC3 + vocal texture + sustained >=180ms
+            // high-confidence neural VAD) so ambient noise, clicks, or inter-clause gaps never
+            // falsely cut off AI speech mid-sentence.
+            if (bargeIn) {
               interruptLocalSpeech();
               state.callbacks.onBargeIn?.();
             }

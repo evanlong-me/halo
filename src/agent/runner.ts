@@ -18,6 +18,7 @@ import {
   commitLocalPttRelease,
   interruptLocalSpeech,
   isLiveActionCancelIntent,
+  isLivePivotOrInterruptIntent,
   isLocalSpeakerActive,
   LocalSpeechPipeline,
   nextLocalTurnGen,
@@ -946,6 +947,7 @@ function buildSystemPrompt(
         "LIVE VOICE MODE: You are speaking directly with the user in full-duplex real-time voice while seeing and operating their Mac screen.",
         "FULL-DUPLEX VOICE + ACTION (知行合一): Speak naturally WITH the user WHILE operating their Mac screen—give lively, concise present-tense narration as you click, scroll, type, or open apps (e.g. '好嘞，我先帮你打开设置', '我点开外观看看', '正在帮你搜一下'), just like a smart companion sitting beside them.",
         "- Describe actions in present/progressive tense while calling tools; do NOT claim an action is already finished ('已经打开了/已经搞定了') before the tool returns and you verify it on the live shared screen.",
+        "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the abandoned train of thought, switch fluidly to the user's new direction, and give crisp, immediate guidance or start the new action right away.",
         "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, narrating key progress naturally along the way, and wrap up cleanly once the final screen state confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
@@ -1666,6 +1668,14 @@ async function executeTool(
         coordinateSpace: args.coordinate_space,
         screen: args.screen,
       });
+      const scrollDirLabel =
+        Math.abs(dy) >= Math.abs(dx)
+          ? dy <= 0
+            ? "向下滚动"
+            : "向上滚动"
+          : dx >= 0
+            ? "向左滚动"
+            : "向右滚动";
       const res = await Native.mouseAction({
         action: "scroll",
         x: target.coordinateSpace === "image" ? x : target.logicalX,
@@ -1679,7 +1689,7 @@ async function executeTool(
         logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
         logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
         logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
-        label: "滚动",
+        label: scrollDirLabel,
         speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
       });
       return {
@@ -2810,9 +2820,13 @@ export async function startRealtimeSession(
   let activeSharedTurnGen = nextLocalTurnGen();
   let isTurnBusy = false;
   let isExecutingTools = false;
+  let turnHasSpokenOrActed = false;
   let activeStepIndex = 0;
   let turnRunSeq = 0;
   let activeTurnRunId = 0;
+  let lastInterruptedAssistantSnippet: string | null = null;
+  let lastUserInputAtMs = 0;
+  let lastPendingUserText = "";
   let turnExecutionChain: Promise<void> = Promise.resolve();
   const liveTurnSteers: string[] = [];
   const sessionAbort = new AbortController();
@@ -2871,7 +2885,11 @@ export async function startRealtimeSession(
     }
   };
 
-  const runVoiceTurn = async (spokenText: string, myTurnRunId: number) => {
+  const runVoiceTurn = async (
+    spokenText: string,
+    myTurnRunId: number,
+    turnOpts?: { interruptedPivot?: boolean },
+  ) => {
     if (sessionAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
     const turnStartedAt = Date.now();
@@ -2895,6 +2913,7 @@ export async function startRealtimeSession(
 
     isTurnBusy = true;
     isExecutingTools = false;
+    turnHasSpokenOrActed = false;
     activeStepIndex = 0;
     liveTurnSteers.length = 0;
     realtimeLiveStatus.set("思考中…");
@@ -2919,7 +2938,19 @@ export async function startRealtimeSession(
     };
 
     try {
-      const obsMsg = await captureLiveSharedScreenMessage(`User says (voice): ${spokenText}`);
+      const interruptedSnippet = lastInterruptedAssistantSnippet;
+      lastInterruptedAssistantSnippet = null;
+      if (interruptedSnippet) {
+        liveConversation.push({
+          role: "assistant",
+          text: `${interruptedSnippet}… [说到这里被用户打断，未说完内容已作废]`,
+        });
+      }
+      const promptPrefix =
+        turnOpts?.interruptedPivot || interruptedSnippet
+          ? `User interrupted you and switched direction (voice): ${spokenText}`
+          : `User says (voice): ${spokenText}`;
+      const obsMsg = await captureLiveSharedScreenMessage(promptPrefix);
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       liveConversation.push(obsMsg);
       pruneOldScreenImages();
@@ -2937,7 +2968,7 @@ export async function startRealtimeSession(
           activeSharedTurnGen = nextLocalTurnGen();
           const mergedSteer = liveTurnSteers.splice(0, liveTurnSteers.length).join("\n");
           const steerObs = await captureLiveSharedScreenMessage(
-            `[用户通话中实时补充/纠偏]: ${mergedSteer}`,
+            `[用户通话中实时打断/调整思路]: ${mergedSteer}`,
           );
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
           liveConversation.push(steerObs);
@@ -2963,6 +2994,7 @@ export async function startRealtimeSession(
           originalGoal: liveVoiceOriginalGoal,
           plan: liveTaskPlan(),
           signal: turnAbort.signal,
+          compactionTimeoutMs: 7_000,
         });
         if (compacted.usage) {
           if (callSessionId) {
@@ -3019,6 +3051,7 @@ export async function startRealtimeSession(
             },
             onSpeakingStart: () => {
               if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+                turnHasSpokenOrActed = true;
                 realtimeLiveStatus.set("说话中…");
                 if (!isExecutingTools) {
                   syncLiveCursorState("speaking");
@@ -3071,6 +3104,7 @@ export async function startRealtimeSession(
               plan: liveTaskPlan(),
               signal: turnAbort.signal,
               force: true,
+              compactionTimeoutMs: 7_000,
             });
             if (forced.usage) {
               if (callSessionId) {
@@ -3186,7 +3220,27 @@ export async function startRealtimeSession(
           break;
         }
 
+        // Voice-Action Timing Sync (知行合一): if this step emitted a spoken lead-in phrase
+        // right before a GUI mutation (while the speaker wasn't already talking), briefly wait
+        // (<= 520ms) for CoreAudio playback to start so the user hears the lead-in BEFORE/AS the
+        // cursor moves instead of after the click already finished.
+        const hasGuiMutationTool = response.toolCalls.some((tc) =>
+          LIVE_GUI_MUTATION_TOOLS.has(tc.name),
+        );
+        if (
+          step === 0 &&
+          hasGuiMutationTool &&
+          speech.hasEnqueuedSpeech() &&
+          !isLocalSpeakerActive() &&
+          !turnAbort.signal.aborted &&
+          activeTurnRunId === myTurnRunId
+        ) {
+          await speech.waitForAudioStart(520, turnAbort.signal);
+          if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+        }
+
         isExecutingTools = true;
+        turnHasSpokenOrActed = true;
         resetLiveCursorStateCache();
         realtimeActionRunning.set(true);
         realtimeActionLabel.set(friendlyToolStatus(response.toolCalls[0]?.name || "操作中…"));
@@ -3197,6 +3251,15 @@ export async function startRealtimeSession(
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
             pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
             return;
+          }
+          // If the user spoke a live steering instruction while an earlier tool in this batch ran,
+          // stop running obsolete remaining tools in the batch so Halo reacts immediately!
+          if (i > 0 && liveTurnSteers.length > 0) {
+            pushMissingToolPlaceholders(response.toolCalls.slice(i), {
+              skipped: true,
+              note: "User gave a live steering update; skipped remaining batched tools to respond immediately.",
+            });
+            break;
           }
           if (!tc.name || tc.parseError) {
             liveConversation.push({
@@ -3390,18 +3453,28 @@ export async function startRealtimeSession(
     }
   };
 
-  const scheduleVoiceTurn = (effectiveSpoken: string) => {
+  const scheduleVoiceTurn = (
+    effectiveSpoken: string,
+    opts?: { interruptedPivot?: boolean },
+  ) => {
     const myTurnRunId = ++turnRunSeq;
     activeTurnRunId = myTurnRunId;
+    lastUserInputAtMs = Date.now();
+    lastPendingUserText = effectiveSpoken;
     if (isTurnBusy) {
+      const partial = activeSpeech?.getSpokenText().trim() ?? "";
+      if (partial && !lastInterruptedAssistantSnippet) {
+        lastInterruptedAssistantSnippet = partial;
+      }
       activeSpeech?.cancel();
+      activeSpeech = null;
       activeTurnAbort?.abort("preempted");
     }
     // Strictly serialize turn execution so an aborted previous turn always finishes its
     // missing-tool placeholder cleanup BEFORE the next turn mutates `liveConversation`.
     turnExecutionChain = turnExecutionChain
       .catch(() => undefined)
-      .then(() => runVoiceTurn(effectiveSpoken, myTurnRunId));
+      .then(() => runVoiceTurn(effectiveSpoken, myTurnRunId, opts));
   };
 
   const cancelLiveActionOnly = (): boolean => {
@@ -3431,16 +3504,60 @@ export async function startRealtimeSession(
     const cleanPrompt = text.trim();
     if (!cleanPrompt) return;
 
+    const nowMs = Date.now();
+
+    // Short unambiguous cancel/stop command always halts ongoing speech or desktop actions cleanly
+    if ((isTurnBusy || isExecutingTools || isLocalSpeakerActive()) && isLiveActionCancelIntent(cleanPrompt)) {
+      liveTurnSteers.length = 0;
+      liveTaskPlan.set([]);
+      lastInterruptedAssistantSnippet = null;
+      if (isTurnBusy || isExecutingTools) {
+        cancelLiveActionOnly();
+      } else {
+        interruptLocalSpeech();
+      }
+      void speakTextIfReady("好，先停下，你说。", true);
+      return;
+    }
+
+    // Coalesce rapid split speech fragments (e.g. user paused 500ms mid-sentence before AI spoke
+    // or ran any tool) into one unified intent so Halo never replies mechanically twice ("对念").
+    if (
+      isTurnBusy &&
+      !turnHasSpokenOrActed &&
+      !isExecutingTools &&
+      activeStepIndex === 0 &&
+      lastPendingUserText &&
+      nowMs - lastUserInputAtMs <= 1600 &&
+      !parseSoftResetIntent(cleanPrompt).isReset
+    ) {
+      const merged = `${lastPendingUserText}，${cleanPrompt}`;
+      lastSpokenPrompt = merged;
+      lastRealtimeCallPrompt = merged;
+      appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
+      scheduleVoiceTurn(merged, { interruptedPivot: Boolean(lastInterruptedAssistantSnippet) });
+      return;
+    }
+
     const multiStepTaskInProgress =
       isTurnBusy && (isExecutingTools || activeStepIndex > 0 || liveTaskPlan().length > 0);
     if (multiStepTaskInProgress) {
-      if (isLiveActionCancelIntent(cleanPrompt)) {
-        cancelLiveActionOnly();
-        void speakTextIfReady("好，停下来了。", true);
+      // If user explicitly switches topic/direction OR we are not mid-click/type, preempt the
+      // stale train of thought immediately instead of queueing behind old steps!
+      if (isLivePivotOrInterruptIntent(cleanPrompt) || !isExecutingTools) {
+        liveTurnSteers.length = 0;
+        liveTaskPlan.set([]);
+        clearVirtualCursorCircleOnly();
+        turnIntentMerged = false;
+        lastSpokenPrompt = cleanPrompt;
+        lastRealtimeCallPrompt = cleanPrompt;
+        liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
+        appendTimeline({ kind: "user", title: cleanPrompt });
+        scheduleVoiceTurn(cleanPrompt, { interruptedPivot: true });
         return;
       }
-      // Seamlessly inject live speech into the running multi-step task so long tasks never break
-      // mid-way and AI can talk back while adapting its next action!
+      // Mid-click short refinement: inject immediately so the tool loop aborts remaining batched
+      // tools and adapts right after the current atomic action!
       liveTurnSteers.push(cleanPrompt);
       appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
       return;
@@ -3529,7 +3646,9 @@ export async function startRealtimeSession(
     lastRealtimeCallPrompt = effectiveSpoken;
     liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
     appendTimeline({ kind: "user", title: effectiveSpoken });
-    scheduleVoiceTurn(effectiveSpoken);
+    scheduleVoiceTurn(effectiveSpoken, {
+      interruptedPivot: Boolean(lastInterruptedAssistantSnippet),
+    });
   };
 
   activeLiveActionCancelHook = cancelLiveActionOnly;
@@ -3546,11 +3665,20 @@ export async function startRealtimeSession(
       isExecutingTools: () => isExecutingTools,
       callbacks: {
         onBargeIn: () => {
-          // Only silence AI's outgoing TTS voice and advance turnGen for subsequent replies;
-          // NEVER blindly abort a running multi-step task before ASR confirms user intent!
+          // Immediately silence AI's outgoing TTS, record only what was actually spoken so the
+          // model never mechanically resumes unsaid prose, and abort any non-tool LLM stream so
+          // stale replies/tool-calls stop cold before the user's new utterance finishes ASR.
+          const partial = activeSpeech?.getSpokenText().trim() ?? "";
+          if (partial) {
+            lastInterruptedAssistantSnippet = partial;
+          }
           activeSpeech?.cancel();
           activeSpeech = null;
           activeSharedTurnGen = nextLocalTurnGen();
+          if (isTurnBusy && !isExecutingTools) {
+            activeTurnRunId = ++turnRunSeq;
+            activeTurnAbort?.abort("user_barge_in");
+          }
         },
         onUserUtterance: handleIncomingUserInput,
         onSystemNote: (title, detail, ok) => {

@@ -28,7 +28,7 @@ static const CGFloat kHotspotY = 48.0;
 static const NSTimeInterval kRippleDuration = 0.34;
 static const NSTimeInterval kClickPressDuration = 0.15;
 static const NSTimeInterval kTrailLifetime = 0.19;
-static const NSTimeInterval kScrollEffectDuration = 0.34;
+static const NSTimeInterval kScrollEffectDuration = 0.44;
 static const NSTimeInterval kDragTrailFadeDuration = 0.28;
 
 typedef NS_ENUM(NSInteger, HaloVisualMode) {
@@ -457,8 +457,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) BOOL followingRealCursor;
 @property(nonatomic, assign) BOOL isDragging;
 
-// Scroll chevron animation
+// Scroll indicator animation
 @property(nonatomic, assign) NSTimeInterval scrollStartTime;
+@property(nonatomic, assign) NSTimeInterval scrollDuration;
 @property(nonatomic, assign) CGFloat scrollDx;
 @property(nonatomic, assign) CGFloat scrollDy;
 
@@ -501,6 +502,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _followingRealCursor = NO;
         _isDragging = NO;
         _scrollStartTime = 0.0;
+        _scrollDuration = kScrollEffectDuration;
         _scrollDx = 0.0;
         _scrollDy = 0.0;
         _typingActive = NO;
@@ -550,7 +552,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
 - (BOOL)hasActiveScrollAt:(NSTimeInterval)now {
     if (self.scrollStartTime <= 0.0) return NO;
-    if (now - self.scrollStartTime >= kScrollEffectDuration) {
+    NSTimeInterval dur = fmax(0.28, self.scrollDuration);
+    if (now - self.scrollStartTime >= dur) {
         self.scrollStartTime = 0.0;
         return NO;
     }
@@ -700,41 +703,28 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         }
     }
 
-    // 2. Animated directional scroll chevrons beside the cursor hotspot
-    CGFloat scrollNudgeX = 0.0;
-    CGFloat scrollNudgeY = 0.0;
+    // 2. Scroll state check (keep pointer strictly anchored at hotspot — ZERO drift/nudge!)
+    BOOL scrollActive = NO;
+    NSTimeInterval scrollElapsed = 0.0;
+    CGFloat scrollEnv = 0.0;
+    CGFloat scrollDirX = 0.0;
+    CGFloat scrollDirY = 0.0;
+    BOOL scrollVertical = YES;
     if (self.scrollStartTime > 0.0) {
-        NSTimeInterval selapsed = now - self.scrollStartTime;
-        if (selapsed >= 0.0 && selapsed < kScrollEffectDuration) {
-            CGFloat st = (CGFloat)(selapsed / kScrollEffectDuration);
-            // macOS CG scroll: dy < 0 scrolls down (content moves up, user wheel/finger scrolls down)
-            CGFloat dirX = 0.0;
-            CGFloat dirY = 0.0;
+        NSTimeInterval dur = fmax(0.28, self.scrollDuration);
+        scrollElapsed = now - self.scrollStartTime;
+        if (scrollElapsed >= 0.0 && scrollElapsed < dur) {
+            scrollActive = YES;
+            CGFloat fadeIn = (CGFloat)fmin(1.0, scrollElapsed / 0.05);
+            CGFloat fadeOut = (CGFloat)fmin(1.0, (dur - scrollElapsed) / 0.14);
+            scrollEnv = fadeIn * fadeOut;
+            // macOS CG scroll: dy < 0 scrolls down (content moves up, wheel/trackpad scrolls down)
             if (fabs(self.scrollDy) >= fabs(self.scrollDx)) {
-                dirY = (self.scrollDy <= 0.0) ? 1.0 : -1.0;
+                scrollVertical = YES;
+                scrollDirY = (self.scrollDy <= 0.0) ? 1.0 : -1.0;
             } else {
-                dirX = (self.scrollDx >= 0.0) ? -1.0 : 1.0;
-            }
-            CGFloat angleRad = atan2(dirY, dirX);
-            CGFloat env = sin(st * M_PI);
-            scrollNudgeX = dirX * 2.4 * env;
-            scrollNudgeY = dirY * 2.4 * env;
-
-            // Render 2 cascading chevrons gliding smoothly in the scroll direction
-            CGPoint base = CGPointMake(kHotspotX - 10.0, kHotspotY + 12.0);
-            for (int c = 0; c < 2; c++) {
-                CGFloat phase = fmod(st * 1.45 + (CGFloat)c * 0.42, 1.0);
-                CGFloat travel = -5.0 + 14.0 * phase;
-                CGFloat chevAlpha = sin(phase * M_PI) * (1.0 - st * 0.35) * 0.90;
-                CGPoint pos = CGPointMake(base.x + dirX * travel, base.y + dirY * travel);
-                [self drawChevronInContext:ctx
-                                    center:pos
-                                      size:7.5
-                                  angleRad:angleRad
-                                     alpha:chevAlpha
-                                         r:inkR
-                                         g:inkG
-                                         b:inkB];
+                scrollVertical = NO;
+                scrollDirX = (self.scrollDx >= 0.0) ? -1.0 : 1.0;
             }
         }
     }
@@ -749,16 +739,30 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     }
 
     CGFloat combinedScale = fmax(0.01, self.popScale * self.clickScale * self.flightScale * typeScale);
-    CGPoint hotspot = CGPointMake(kHotspotX + scrollNudgeX, kHotspotY + self.popOffsetY + scrollNudgeY);
+    CGPoint hotspot = CGPointMake(kHotspotX, kHotspotY + self.popOffsetY);
     BOOL isIBeam = !self.followingRealCursor && (self.typingActive || [self.cursorShape isEqualToString:@"ibeam"]);
     BOOL isHand = !self.followingRealCursor && !isIBeam && [self.cursorShape isEqualToString:@"hand"];
     CGFloat anchorY = self.followingRealCursor
         ? hotspot.y
         : (isIBeam ? hotspot.y : (hotspot.y + 9.5 * combinedScale));
-    CGFloat textOffsetX = self.followingRealCursor ? 2.0 : (isIBeam ? 13.0 : 22.0);
+    BOOL showScrollBadge = scrollActive && !self.followingRealCursor && !isIBeam;
+    CGFloat textOffsetX = self.followingRealCursor
+        ? 2.0
+        : (isIBeam ? 10.5 : (showScrollBadge ? (scrollVertical ? 42.0 : 48.0) : 22.0));
     BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
 
     if (!self.followingRealCursor) {
+        // Stationary anchor halo ring during scroll so the scroll origin stays visually locked
+        if (showScrollBadge) {
+            CGFloat anchorR = 5.5 + 1.2 * sin(scrollElapsed * 10.0);
+            CGRect ringRect = CGRectMake(hotspot.x - anchorR, hotspot.y - anchorR, anchorR * 2.0, anchorR * 2.0);
+            CGContextSaveGState(ctx);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.45 * scrollEnv);
+            CGContextSetLineWidth(ctx, 1.25);
+            CGContextStrokeEllipseInRect(ctx, ringRect);
+            CGContextRestoreGState(ctx);
+        }
+
         // Active drag grab contact dot right beneath the tip
         if (self.isDragging) {
             CGFloat gr = 4.2;
@@ -769,14 +773,14 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGContextRestoreGState(ctx);
         }
 
-        // Autonomous simulated clone cursor (morphs to crisp monochrome macOS I-beam when editing)
+        // Autonomous simulated clone cursor (morphs to slim, delicate macOS I-beam when editing)
         if (isIBeam) {
-            CGFloat halfH = 8.5 * combinedScale;
-            CGFloat serifW = 3.8 * combinedScale;
-            CGFloat stemW = 1.5;
-            CGFloat caretBreath = self.typingActive ? (0.80 + 0.20 * sin(now * 6.5)) : 1.0;
+            CGFloat halfH = 6.2 * combinedScale;
+            CGFloat serifW = 2.3 * combinedScale;
+            CGFloat stemW = 1.0;
+            CGFloat caretBreath = self.typingActive ? (0.82 + 0.18 * sin(now * 6.5)) : 1.0;
 
-            // High-contrast monochrome outline matching the pointer arrow's Light/Dark polarity
+            // Crisp hairline contrast halo matching Light/Dark polarity without bloated strokes
             CGFloat outR = lerpF(1.0, 0.06, dm);
             CGFloat outG = lerpF(1.0, 0.06, dm);
             CGFloat outB = lerpF(1.0, 0.08, dm);
@@ -785,16 +789,16 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGFloat fgB = lerpF(0.11, 1.00, dm);
 
             CGContextSaveGState(ctx);
-            CGContextSetLineCap(ctx, kCGLineCapRound);
-            CGContextSetLineWidth(ctx, stemW + 2.0);
-            CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.92 * caretBreath);
+            CGContextSetLineCap(ctx, kCGLineCapButt);
+            CGContextSetLineWidth(ctx, stemW + 1.0);
+            CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.78 * caretBreath);
             CGContextBeginPath(ctx);
-            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
-            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y - halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y - halfH);
-            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y + halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y + halfH);
+            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH - 0.5);
+            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH + 0.5);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW - 0.5, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW + 0.5, hotspot.y - halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW - 0.5, hotspot.y + halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW + 0.5, hotspot.y + halfH);
             CGContextStrokePath(ctx);
 
             CGContextSetLineWidth(ctx, stemW);
@@ -841,6 +845,65 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                 CGContextRestoreGState(ctx);
             }
             CGPathRelease(ptrPath);
+        }
+
+        // 2B. Crisp inline Scroll Status Icon (mouse-wheel capsule + animated wheel bead + directional arrows)
+        if (showScrollBadge) {
+            CGFloat badgeCx = kHotspotX + (scrollVertical ? 26.5 : 30.0);
+            CGFloat badgeCy = anchorY;
+            CGFloat capW = scrollVertical ? 11.0 : 18.0;
+            CGFloat capH = scrollVertical ? 18.0 : 11.0;
+            CGFloat capR = 5.5;
+            CGRect capRect = CGRectMake(badgeCx - capW * 0.5, badgeCy - capH * 0.5, capW, capH);
+            CGPathRef capPath = CGPathCreateWithRoundedRect(capRect, capR, capR, NULL);
+
+            CGFloat bgR = lerpF(1.0, 0.12, dm);
+            CGFloat bgG = lerpF(1.0, 0.12, dm);
+            CGFloat bgB = lerpF(1.0, 0.15, dm);
+            CGFloat rimR = lerpF(0.10, 0.94, dm);
+            CGFloat rimG = lerpF(0.10, 0.94, dm);
+            CGFloat rimB = lerpF(0.13, 0.97, dm);
+
+            CGContextSaveGState(ctx);
+            CGContextAddPath(ctx, capPath);
+            CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, 0.92 * scrollEnv);
+            CGContextFillPath(ctx);
+            CGContextAddPath(ctx, capPath);
+            CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.72 * scrollEnv);
+            CGContextSetLineWidth(ctx, 1.25);
+            CGContextStrokePath(ctx);
+            CGContextRestoreGState(ctx);
+            CGPathRelease(capPath);
+
+            // Animated inner wheel bead gliding smoothly along the scroll direction
+            CGFloat beadPhase = (CGFloat)fmod(scrollElapsed * 2.5, 1.0);
+            CGFloat beadTravel = lerpF(-4.2, 4.2, beadPhase);
+            CGFloat beadAlpha = (0.35 + 0.65 * sin(beadPhase * M_PI)) * scrollEnv;
+            CGFloat beadX = badgeCx + (scrollVertical ? 0.0 : scrollDirX * beadTravel);
+            CGFloat beadY = badgeCy + (scrollVertical ? scrollDirY * beadTravel : 0.0);
+            CGFloat beadR = 2.0;
+            CGContextSaveGState(ctx);
+            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, beadAlpha);
+            CGContextFillEllipseInRect(ctx, CGRectMake(beadX - beadR, beadY - beadR, beadR * 2.0, beadR * 2.0));
+            CGContextRestoreGState(ctx);
+
+            // Two cascading directional chevrons just outside the capsule pointing in the scroll direction
+            CGFloat angleRad = atan2(scrollDirY, scrollDirX);
+            CGFloat baseOffset = (scrollVertical ? capH * 0.5 : capW * 0.5) + 4.0;
+            for (int c = 0; c < 2; c++) {
+                CGFloat ph = (CGFloat)fmod(scrollElapsed * 2.5 + (CGFloat)c * 0.45, 1.0);
+                CGFloat dist = baseOffset + 5.0 * ph;
+                CGFloat ca = sin(ph * M_PI) * 0.95 * scrollEnv;
+                CGPoint pos = CGPointMake(badgeCx + scrollDirX * dist, badgeCy + scrollDirY * dist);
+                [self drawChevronInContext:ctx
+                                    center:pos
+                                      size:5.6
+                                  angleRad:angleRad
+                                     alpha:ca
+                                         r:1.0
+                                         g:0.40
+                                         b:0.22];
+            }
         }
     }
 
@@ -982,9 +1045,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             if (self.typingActive) {
                 // Smooth pulsing hairline typing caret right at the end of live typed preview
                 CGFloat caretBlink = 0.28 + 0.72 * (0.5 + 0.5 * sin(now * 9.0));
-                CGFloat caretX = drawTextX + clampedW + 3.0;
-                CGFloat caretH = fmax(12.0, baseSz.height - 1.0);
-                CGRect caretRect = CGRectMake(caretX, anchorY - caretH * 0.5, 1.7, caretH);
+                CGFloat caretX = drawTextX + clampedW + 2.5;
+                CGFloat caretH = fmax(10.5, baseSz.height - 2.5);
+                CGRect caretRect = CGRectMake(caretX, anchorY - caretH * 0.5, 1.2, caretH);
                 CGContextSaveGState(ctx);
                 CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, caretBlink * la);
                 CGContextFillRect(ctx, caretRect);
@@ -1071,6 +1134,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, copy) NSString *pendingArrivalAction;
 @property(nonatomic, assign) CGFloat pendingScrollDx;
 @property(nonatomic, assign) CGFloat pendingScrollDy;
+@property(nonatomic, assign) NSTimeInterval pendingScrollDuration;
 
 // Drag trail state
 @property(nonatomic, assign) BOOL isDragging;
@@ -1757,6 +1821,9 @@ static CGEventRef haloCursorMouseTapCallback(
                     needsRedraw = YES;
                 } else if ([act isEqualToString:@"scroll"]) {
                     self.cursorView.scrollStartTime = now;
+                    self.cursorView.scrollDuration = self.pendingScrollDuration > 0.0
+                        ? self.pendingScrollDuration
+                        : kScrollEffectDuration;
                     self.cursorView.scrollDx = self.pendingScrollDx;
                     self.cursorView.scrollDy = self.pendingScrollDy;
                     needsRedraw = YES;
@@ -2302,6 +2369,9 @@ static CGEventRef haloCursorMouseTapCallback(
                         self.pendingArrivalAction = cmd;
                         self.pendingScrollDx = ndx ? ndx.doubleValue : 0.0;
                         self.pendingScrollDy = ndy ? ndy.doubleValue : -240.0;
+                        self.pendingScrollDuration = durNum
+                            ? fmax(0.42, durNum.doubleValue + 0.18)
+                            : kScrollEffectDuration;
                     } else {
                         self.pendingArrivalAction = nil;
                     }
@@ -2401,6 +2471,9 @@ static CGEventRef haloCursorMouseTapCallback(
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"scroll"] && !deferredToArrival) {
         self.cursorView.scrollStartTime = now;
+        self.cursorView.scrollDuration = durNum
+            ? fmax(0.42, durNum.doubleValue + 0.18)
+            : kScrollEffectDuration;
         self.cursorView.scrollDx = ndx ? ndx.doubleValue : 0.0;
         self.cursorView.scrollDy = ndy ? ndy.doubleValue : -240.0;
         [self.cursorView setNeedsDisplay:YES];

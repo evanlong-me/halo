@@ -643,8 +643,13 @@ extern "C" fn stream_input_callback(
         } else {
             let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
             let echo_rms = current_playback_echo_rms();
-            let processed =
-                crate::voice_dsp::process_live_mic_chunk(slice, state.sample_rate, echo_rms);
+            let tts_active = stream_audio_is_active() || crate::voice::is_tts_in_flight();
+            let processed = crate::voice_dsp::process_live_mic_chunk_with_speaking(
+                slice,
+                state.sample_rate,
+                echo_rms,
+                tts_active,
+            );
 
             if processed.barge_in {
                 stream_audio_soft_barge_in();
@@ -812,7 +817,7 @@ pub fn stream_mic_set_muted(muted: bool) {
 }
 
 pub fn stream_mic_poll() -> StreamMicPollResult {
-    let speaking = stream_audio_is_active();
+    let speaking = stream_audio_is_active() || crate::voice::is_tts_in_flight();
     #[cfg(target_os = "macos")]
     {
         if let Ok(mut st) = stream_mic_shared().lock() {
@@ -1153,7 +1158,7 @@ pub fn stream_audio_is_active() -> bool {
         };
         let tail_until = PLAYBACK_TAIL_UNTIL_MS.load(Ordering::Relaxed);
         let now = now_epoch_ms();
-        st.running && tail_until > now
+        st.running && (!st.samples.is_empty() || tail_until > now)
     }
 }
 
