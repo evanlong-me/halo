@@ -16,6 +16,7 @@ import {
   extractSpokenSummary,
   getReplayableCachedSteps,
   isForbiddenGuiShellCommand,
+  isGuiStateMutationTool,
   isSubstantiveActionTool,
   openAgent,
   parseSoftResetIntent,
@@ -24,6 +25,7 @@ import {
   resolveTargetCoords,
   selectHomeReusableWorkflows,
   shouldAutoContinueUnfinishedPlan,
+  shouldDeferGuiBatchTool,
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   startTask,
@@ -3112,4 +3114,40 @@ test("quiet live voice mode silences routine intermediate tool steps while speak
     "这里需要你先扫码登录一下。",
     "已经帮你粘贴并发送好了。",
   ]);
+});
+
+test("single-step GUI guard blocks blind multi-step UI mutations while allowing non-UI prep and observations", () => {
+  // UI-mutating desktop tools are classified accurately
+  for (const t of [
+    "mouse_click",
+    "mouse_drag",
+    "mouse_scroll",
+    "keyboard_type",
+    "keyboard_hotkey",
+    "open_app",
+    "open_url",
+    "open_path",
+  ]) {
+    expect(isGuiStateMutationTool(t)).toBe(true);
+  }
+  for (const t of ["clipboard_write", "clipboard_read", "update_plan", "capture_screen", "get_ui_tree", "wait"]) {
+    expect(isGuiStateMutationTool(t)).toBe(false);
+  }
+
+  // Safe prep before the first GUI action (e.g. clipboard_write -> Cmd+V, update_plan -> open_app) is NOT deferred
+  expect(shouldDeferGuiBatchTool(false, "mouse_click")).toBe(false);
+  expect(shouldDeferGuiBatchTool(false, "keyboard_hotkey")).toBe(false);
+  expect(shouldDeferGuiBatchTool(false, "open_app")).toBe(false);
+
+  // Once ONE GUI mutation has executed (e.g. clicking a song in Soda Music), a second blind
+  // GUI action in the same turn (e.g. clicking play/pause or typing) MUST be deferred!
+  expect(shouldDeferGuiBatchTool(true, "mouse_click")).toBe(true);
+  expect(shouldDeferGuiBatchTool(true, "keyboard_type")).toBe(true);
+  expect(shouldDeferGuiBatchTool(true, "keyboard_hotkey")).toBe(true);
+  expect(shouldDeferGuiBatchTool(true, "open_app")).toBe(true);
+
+  // Post-action observation / bookkeeping after a GUI mutation remains allowed
+  expect(shouldDeferGuiBatchTool(true, "capture_screen")).toBe(false);
+  expect(shouldDeferGuiBatchTool(true, "get_ui_tree")).toBe(false);
+  expect(shouldDeferGuiBatchTool(true, "update_plan")).toBe(false);
 });

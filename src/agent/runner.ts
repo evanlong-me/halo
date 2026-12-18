@@ -901,8 +901,10 @@ const PURE_MOUSE_KEYBOARD_RULE =
   "Execute GUI interactions via simulated mouse/keyboard tools (not AppleScript or shell GUI scripts), and use `run_shell` directly for file, git, code, or CLI tasks.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
-  "For 3+ step requests, track progress with `update_plan` and verify UI changes via `capture_screen` or `get_ui_tree` before continuing.",
-  "Use `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)` or `'normalized'` (0..1000) / `'image'` for screenshot coordinates. Only confirm an action after its tool returns `ok: true`.",
+  "STRICT SINGLE-STEP GUI EXECUTION: Emit AT MOST ONE UI-mutating desktop action (`mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, `open_url`, `open_path`) per turn. NEVER blindly batch two UI-mutating actions in one turn (e.g., never click a song AND click the play button together, or open an app AND click inside it before seeing the new screen). Always observe the post-action screen first before deciding the next step. (Non-UI prep like `clipboard_write` before `keyboard_hotkey(Cmd+V)` or `update_plan` before a single GUI action is allowed.)",
+  "TOGGLE & STATE VERIFICATION (防误切状态): Before clicking ANY toggle control (play/pause ▶/⏸, mute, switch, checkbox, like, dark/light mode), ALWAYS inspect the current screen's actual icon/indicator to check if the target state is ALREADY achieved. For example, in music/video players (e.g. 汽水音乐, QQ音乐, 网易云, Spotify, YouTube), if clicking a track already started playback and the player bar shows a Pause icon (`||` / `⏸`) or playing progress/waveform, DO NOT click the play/pause button again or you will toggle it back to paused! Judge completion STRICTLY from the latest post-action screen's real visual state; never claim success when the latest frame shows the opposite or unchanged state.",
+  "For 3+ step requests, track progress with `update_plan` and verify UI changes via the post-action screen or `get_ui_tree` before continuing.",
+  "Use `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)` or `'normalized'` (0..1000) / `'image'` for screenshot coordinates. Only confirm an action after both its tool returns `ok: true` AND the updated screen visibly confirms the target state.",
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE =
@@ -949,7 +951,7 @@ function buildSystemPrompt(
         "- On step 0 when starting a desktop task, give AT MOST ONE ultra-brief opening acknowledgement (<= 12 chars, e.g. '好，我来弄。' / '行，我打开看看。'), or call tools directly without filler.",
         "- During intermediate routine desktop actions (clicking, scrolling, typing, hotkeys, clipboard_write, open_app, get_ui_tree), stay SILENT — output ZERO prose alongside routine intermediate tool calls instead of narrating every single click.",
         "- Speak mid-task ONLY on genuine milestones, unexpected blockers/errors, or when you need user confirmation/input.",
-        "- STRICT VISUAL VERIFICATION: NEVER claim a click, paste (`Cmd+V`), type, open_app, or send succeeded before checking the post-action shared screen frame. If the target field is still empty or unchanged, diagnose and retry rather than claiming done.",
+        "- STRICT SINGLE-STEP & VISUAL VERIFICATION: Emit AT MOST ONE UI-mutating desktop action per turn, then inspect the automatically attached post-action screen before taking the next step. Before clicking any toggle (such as play/pause ▶/⏸, mute, switch, checkbox), verify whether the target state is ALREADY active (e.g., if a song is already playing and showing a pause icon `||`, do NOT click play/pause again!). NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send succeeded before the latest post-action screen visibly confirms it.",
         "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the abandoned train of thought, switch fluidly to the user's new direction, and give crisp, immediate guidance or start the new action right away.",
         "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, then give ONE concise final wrap-up once the screen visibly confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
@@ -2514,6 +2516,9 @@ async function runLoop(
 
       // Reset per-turn simultaneous-speech guard whenever a new tool batch begins
       spokeInPreviousToolTurn = false;
+      let ranGuiMutationInBatch = false;
+      let ranAppLaunchInBatch = false;
+      let capturedScreenAfterGuiMutation = false;
 
       for (let tcIdx = 0; tcIdx < response.toolCalls.length; tcIdx++) {
         const tc = response.toolCalls[tcIdx];
@@ -2527,6 +2532,21 @@ async function runLoop(
             agentStatusText.set("已停止");
           }
           return;
+        }
+
+        // Single-step visual verification barrier: after one UI-mutating GUI action executes,
+        // refuse to blindly run additional UI-mutating actions in the same batch before the model
+        // inspects the actual post-action screen state (prevents e.g. double-toggling play/pause).
+        if (shouldDeferGuiBatchTool(ranGuiMutationInBatch, tc.name)) {
+          for (const rem of response.toolCalls.slice(tcIdx)) {
+            liveMessages.push({
+              role: "tool",
+              toolCallId: rem.id,
+              toolName: rem.name || "unknown",
+              content: JSON.stringify(SINGLE_STEP_DEFER_PAYLOAD),
+            });
+          }
+          break;
         }
 
         if (!tc.name || tc.parseError) {
@@ -2556,6 +2576,16 @@ async function runLoop(
         try {
           const result = await executeTool(tc.name, tc.arguments, signalRef, sessionId);
           if (runId !== activeRunId) return;
+
+          if (result.ok && isGuiStateMutationTool(tc.name)) {
+            ranGuiMutationInBatch = true;
+            capturedScreenAfterGuiMutation = false;
+            if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
+              ranAppLaunchInBatch = true;
+            }
+          } else if (tc.name === "capture_screen" && result.ok && ranGuiMutationInBatch) {
+            capturedScreenAfterGuiMutation = true;
+          }
 
           if (isSubstantiveActionTool(tc.name)) {
             runUsedSubstantiveTool = true;
@@ -2687,6 +2717,33 @@ async function runLoop(
           });
         }
       }
+
+      // Attach a fresh post-action verification frame automatically after any GUI mutation in
+      // Control mode when the model didn't already call `capture_screen`, so the next LLM turn
+      // ALWAYS inspects real post-action icons/toggle states before acting again.
+      if (
+        ranGuiMutationInBatch &&
+        !capturedScreenAfterGuiMutation &&
+        effectiveVision &&
+        !signalRef.aborted &&
+        runId === activeRunId
+      ) {
+        const freshFrame = await grabLiveSharedScreenFrame({
+          requireFreshAfterAction: true,
+          freshWaitBudgetMs: ranAppLaunchInBatch ? 650 : 260,
+        });
+        if (freshFrame && !signalRef.aborted && runId === activeRunId && liveMessages.length > 0) {
+          const lastIdx = liveMessages.length - 1;
+          const lastMsg = liveMessages[lastIdx];
+          if (lastMsg && lastMsg.role === "tool") {
+            liveMessages[lastIdx] = {
+              ...lastMsg,
+              content: `${lastMsg.content}\n[Post-action verified screen — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]`,
+              images: freshFrame.images,
+            };
+          }
+        }
+      }
     }
   } catch (err) {
     if (runId !== activeRunId) return;
@@ -2736,6 +2793,30 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
 ]);
 
 const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
+
+const SINGLE_STEP_DEFER_PAYLOAD = {
+  deferred: true,
+  reason: "single_step_visual_verification_required",
+  note: "Stopped blind chained GUI execution after the previous UI-mutating step. Inspect the latest post-action screen first to verify whether the prior action succeeded or already achieved the target state (especially toggle buttons like play/pause ▶/⏸, switches, or selections) before deciding whether to run another action.",
+} as const;
+
+/** Returns true if a tool mutates desktop GUI state and requires post-action visual verification. */
+export function isGuiStateMutationTool(toolName: string): boolean {
+  return LIVE_GUI_MUTATION_TOOLS.has(toolName);
+}
+
+/**
+ * Hard single-step execution guard: once ONE UI-mutating desktop tool has run in a batch,
+ * any subsequent UI-mutating tool in the same batch MUST be deferred until the model observes
+ * the fresh post-action screen (while permitting safe non-UI prep like `clipboard_write` before
+ * `keyboard_hotkey(Cmd+V)` or observation tools like `capture_screen` / `get_ui_tree`).
+ */
+export function shouldDeferGuiBatchTool(
+  hasExecutedGuiMutation: boolean,
+  nextToolName: string,
+): boolean {
+  return hasExecutedGuiMutation && isGuiStateMutationTool(nextToolName);
+}
 
 /**
  * Grabs the latest frame directly from Halo's persistent SCStream screen-share cache
@@ -3305,6 +3386,12 @@ export async function startRealtimeSession(
             });
             break;
           }
+          // Hard single-step visual verification barrier: never blindly execute a second UI-mutating
+          // action in the same turn before inspecting the real post-action screen frame!
+          if (shouldDeferGuiBatchTool(ranGuiMutation, tc.name)) {
+            pushMissingToolPlaceholders(response.toolCalls.slice(i), SINGLE_STEP_DEFER_PAYLOAD);
+            break;
+          }
           if (!tc.name || tc.parseError) {
             liveConversation.push({
               role: "tool",
@@ -3441,7 +3528,7 @@ export async function startRealtimeSession(
             if (lastMsg && lastMsg.role === "tool") {
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified): ${freshFrame.metaLine}]`,
+                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]`,
                 images: freshFrame.images,
               };
               pruneOldScreenImages();
