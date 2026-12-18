@@ -24,6 +24,9 @@ import {
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
+  realtimePttHolding,
+  realtimePttStandby,
+  realtimeSessionMode,
   resolveActionGuard,
   resumeTask,
   retryLastTask,
@@ -41,12 +44,13 @@ import {
   downloadAndPrepareUpdate,
   updateState,
 } from "../agent/updater";
+import { voiceNotice } from "../agent/voice";
 import {
-  voiceNotice,
-  voiceRecording,
-  voiceTranscribing,
-} from "../agent/voice";
-import { formatHotkeySymbol, getActiveProvider, settings } from "../llm/providers";
+  formatHotkeySymbol,
+  getControlProvider,
+  getRealtimeProvider,
+  settings,
+} from "../llm/providers";
 import type { PermissionItem } from "../native";
 import type { AgentSettingsTab } from "./AgentSettingsView";
 import type { AppSettingsTab } from "./AppSettingsView";
@@ -80,10 +84,11 @@ export interface HeaderStatusInput {
   realtimeLiveActive: boolean;
   realtimeLiveStatus: string;
   realtimeLiveMuted: boolean;
-  voiceRecording: boolean;
+  realtimeSessionMode?: "idle" | "live" | "ptt";
+  realtimePttHolding?: boolean;
+  realtimePttStandby?: boolean;
   pttPressed: boolean;
   pttHotkeyLabel: string;
-  voiceTranscribing: boolean;
   agentStatus: "idle" | "running" | "paused" | "error";
   agentStatusText: string;
   voiceNotice: { ok: boolean; text: string } | null;
@@ -102,31 +107,8 @@ export interface ResolvedHeaderStatus {
 }
 
 export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeaderStatus {
-  if (input.realtimeLiveConnecting) {
-    return {
-      primary: "实时对话",
-      detail: "连接中…",
-      dotTone: "amber",
-      pulse: true,
-      detailTone: "default",
-      showShortcuts: false,
-    };
-  }
-  if (input.realtimeLiveActive) {
-    const liveText =
-      input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "聆听中…");
-    const muted = input.realtimeLiveMuted || liveText === "已静音";
-    const busyThinking = !muted && liveText !== "聆听中…" && liveText !== "说话中…";
-    return {
-      primary: "实时对话",
-      detail: liveText,
-      dotTone: muted || busyThinking ? "amber" : "emerald",
-      pulse: !muted,
-      detailTone: muted ? "amber" : "default",
-      showShortcuts: false,
-    };
-  }
-  if (input.voiceRecording) {
+  const modeTitle = input.realtimeSessionMode === "ptt" ? "按住对话" : "实时对话";
+  if (input.realtimePttHolding) {
     return {
       primary: "聆听中…",
       detail: input.pttPressed ? `松开 ${formatHotkeySymbol(input.pttHotkeyLabel)} 发送` : "",
@@ -136,13 +118,27 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       showShortcuts: false,
     };
   }
-  if (input.voiceTranscribing) {
+  if (input.realtimeLiveConnecting) {
     return {
-      primary: "识别中…",
-      detail: "正在理解你的指令",
+      primary: modeTitle,
+      detail: "连接中…",
       dotTone: "amber",
       pulse: true,
       detailTone: "default",
+      showShortcuts: false,
+    };
+  }
+  if (input.realtimeLiveActive && !(input.realtimeSessionMode === "ptt" && input.realtimePttStandby)) {
+    const liveText =
+      input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "聆听中…");
+    const muted = input.realtimeLiveMuted || liveText === "已静音";
+    const busyThinking = !muted && liveText !== "聆听中…" && liveText !== "说话中…";
+    return {
+      primary: modeTitle,
+      detail: liveText,
+      dotTone: muted || busyThinking ? "amber" : "emerald",
+      pulse: !muted,
+      detailTone: muted ? "amber" : "default",
       showShortcuts: false,
     };
   }
@@ -193,12 +189,15 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
 }
 
 export function MainView(props: MainViewProps) {
-  const active = () => getActiveProvider();
-  const hasKey = () =>
-    Boolean(active().creds.apiKey.trim()) || active().preset.id === "custom";
-  const supportsRealtime = () => Boolean(active().preset.realtimeProtocol);
-  const controlModelName = () =>
-    (active().creds.model || active().preset.defaultModel || active().preset.shortName).trim();
+  const realtimeSlot = () => getRealtimeProvider();
+  const controlSlot = () => getControlProvider();
+  const hasRealtimeKey = () =>
+    Boolean(realtimeSlot().creds.apiKey.trim()) || realtimeSlot().preset.id === "custom";
+  const hasControlKey = () =>
+    Boolean(controlSlot().creds.apiKey.trim()) || controlSlot().preset.id === "custom";
+  const hasKey = () => hasRealtimeKey() && hasControlKey();
+  const footerModelSummary = () =>
+    `${realtimeSlot().model || realtimeSlot().preset.shortName} · ${controlSlot().model || controlSlot().preset.shortName}`;
   const currentSession = () => activeAgent();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
@@ -223,10 +222,11 @@ export function MainView(props: MainViewProps) {
       realtimeLiveActive: realtimeLiveActive(),
       realtimeLiveStatus: realtimeLiveStatus(),
       realtimeLiveMuted: realtimeLiveMuted(),
-      voiceRecording: voiceRecording(),
+      realtimeSessionMode: realtimeSessionMode(),
+      realtimePttHolding: realtimePttHolding(),
+      realtimePttStandby: realtimePttStandby(),
       pttPressed: pttPressed(),
       pttHotkeyLabel: settings().pttHotkey.label,
-      voiceTranscribing: voiceTranscribing(),
       agentStatus: agentStatus(),
       agentStatusText: agentStatusText(),
       voiceNotice: voiceNotice(),
@@ -358,11 +358,12 @@ export function MainView(props: MainViewProps) {
         <If
           when={
             agentStatus() !== "running" &&
-            (realtimeLiveActive() || realtimeLiveConnecting())
+            (realtimeLiveConnecting() ||
+              (realtimeLiveActive() && !(realtimeSessionMode() === "ptt" && realtimePttStandby())))
           }
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <If when={realtimeLiveActive()}>
+            <If when={realtimeLiveActive() && realtimeSessionMode() === "live"}>
               <UIButton
                 label={realtimeLiveMuted() ? "取消静音" : "静音"}
                 variant={realtimeLiveMuted() ? "danger" : "secondary"}
@@ -393,11 +394,11 @@ export function MainView(props: MainViewProps) {
               </View>
             </If>
 
-            <If when={settings().pttEnabled && settings().liveToggleEnabled && supportsRealtime()}>
+            <If when={settings().pttEnabled && settings().liveToggleEnabled}>
               <VerticalDivider height={11} />
             </If>
 
-            <If when={settings().liveToggleEnabled && supportsRealtime()}>
+            <If when={settings().liveToggleEnabled}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
                   实时对话
@@ -833,7 +834,7 @@ export function MainView(props: MainViewProps) {
               color: theme().textMuted,
             }}
           >
-            {controlModelName()}
+            {footerModelSummary()}
           </Text>
         </View>
 

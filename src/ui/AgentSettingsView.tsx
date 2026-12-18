@@ -1,16 +1,25 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import cpuIcon from "../../assets/icons/cpu.svg";
 import { playSfx } from "../agent/sfx";
-import { testConnection, warmUpProviderTls } from "../llm/client";
+import { fetchProviderModels, testConnection, warmUpProviderTls } from "../llm/client";
 import {
+  evaluateModelForRole,
+  evaluateProviderForRole,
   getActiveProvider,
-  isVisionModel,
+  getControlProvider,
+  getMergedCatalogForProvider,
+  getProviderCreds,
+  getProviderForRole,
   PROVIDERS,
   setActiveProviderId,
+  setModelSlot,
   settings,
   THINKING_LEVEL_OPTIONS,
   updateActiveCredentials,
+  updateProviderCredentials,
+  type ModelCatalogEntry,
+  type ModelRoleId,
   type ProviderPreset,
 } from "../llm/providers";
 import {
@@ -26,9 +35,10 @@ import {
   SegmentedControl,
   settingsCardStyle,
   SettingsGroupHeader,
+  StatusDot,
   UIButton,
 } from "./primitives";
-import { TEXT_BASE, THEME, theme } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 export type AgentSettingsTab = "model" | "memory" | "capabilities";
 
@@ -38,6 +48,12 @@ export interface AgentSettingsViewProps {
   onBack: () => void;
   onSwitchToAppSettings: () => void;
 }
+
+const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
+  { id: "realtime", title: "实时对话", subtitle: "按住说话与实时语音共用" },
+  { id: "control", title: "桌面操控", subtitle: "看屏定位与复杂多步执行" },
+  { id: "background", title: "后台记忆", subtitle: "静默整理记忆与知识库" },
+];
 
 const inlineInputStyle = () => ({
   ...TEXT_BASE,
@@ -54,12 +70,57 @@ const inlineInputStyle = () => ({
 export function AgentSettingsView(props: AgentSettingsViewProps) {
   const testing = signal(false);
   const testResult = signal<{ ok: boolean; text: string } | null>(null);
+  const expandedRole = signal<ModelRoleId | null>(null);
+  const pickerProviderId = signal<string>("openai");
+  const searchQuery = signal<string>("");
+  const fetchingModels = signal(false);
 
   const overseas = () => PROVIDERS.filter((p) => p.region === "overseas");
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
   const active = () => getActiveProvider();
+  const controlSlot = () => getControlProvider();
 
-  const selectProvider = (p: ProviderPreset) => {
+  const hasAuth = (providerId: string) => {
+    if (providerId === "custom") return true;
+    return Boolean(settings().providers[providerId]?.apiKey.trim());
+  };
+
+  const toggleRolePicker = (role: ModelRoleId) => {
+    if (expandedRole() === role) {
+      expandedRole.set(null);
+      return;
+    }
+    const slot = getProviderForRole(role);
+    pickerProviderId.set(slot.preset.id);
+    searchQuery.set("");
+    expandedRole.set(role);
+    playSfx("confirm");
+  };
+
+  const refreshModelsForPicker = async () => {
+    const pid = pickerProviderId();
+    const { preset, creds } = getProviderCreds(pid);
+    fetchingModels.set(true);
+    testResult.set(null);
+    try {
+      const list = await fetchProviderModels(preset, creds);
+      playSfx("done");
+      testResult.set({
+        ok: true,
+        text: `已同步 ${preset.shortName} 的 ${list.length} 个可用模型`,
+      });
+    } catch (err) {
+      playSfx("error");
+      testResult.set({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      fetchingModels.set(false);
+    }
+  };
+
+  const selectProviderForCreds = (p: ProviderPreset) => {
     setActiveProviderId(p.id);
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds, Boolean(preset.realtimeProtocol));
@@ -89,9 +150,408 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       label={p().shortName}
       selected={() => settings().activeProviderId === p().id}
       dotColor={() => (settings().providers[p().id]?.apiKey.trim() ? theme().emerald : null)}
-      onPress={() => selectProvider(p())}
+      onPress={() => selectProviderForCreds(p())}
     />
   );
+
+  const getFilteredProviders = (role: ModelRoleId): ProviderPreset[] => {
+    const supported: ProviderPreset[] = [];
+    const unsupported: ProviderPreset[] = [];
+    for (const p of PROVIDERS) {
+      if (evaluateProviderForRole(p, role).supported) {
+        supported.push(p);
+      } else {
+        unsupported.push(p);
+      }
+    }
+    return [...supported, ...unsupported];
+  };
+
+  const getFilteredModels = (
+    providerId: string,
+    role: ModelRoleId,
+  ): Array<{ entry: ModelCatalogEntry; supported: boolean; reason?: string }> => {
+    const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+    const q = searchQuery().trim().toLowerCase();
+    const merged = getMergedCatalogForProvider(providerId);
+    const matched = q
+      ? merged.filter(
+          (m) =>
+            m.id.toLowerCase().includes(q) ||
+            (m.note ?? "").toLowerCase().includes(q) ||
+            (m.label ?? "").toLowerCase().includes(q) ||
+            preset.shortName.toLowerCase().includes(q) ||
+            preset.name.toLowerCase().includes(q),
+        )
+      : merged;
+
+    const mapped = matched.map((entry) => {
+      const evalRes = evaluateModelForRole(preset, entry, role);
+      return { entry, supported: evalRes.supported, reason: evalRes.reason };
+    });
+
+    mapped.sort((a, b) => {
+      if (a.supported !== b.supported) return a.supported ? -1 : 1;
+      if (Boolean(a.entry.recommended) !== Boolean(b.entry.recommended)) {
+        return a.entry.recommended ? -1 : 1;
+      }
+      return 0;
+    });
+    return mapped;
+  };
+
+  const countMatchingSupported = (providerId: string, role: ModelRoleId): number => {
+    const q = searchQuery().trim().toLowerCase();
+    if (!q) return 0;
+    return getFilteredModels(providerId, role).filter((m) => m.supported).length;
+  };
+
+  const renderRolePicker = (role: ModelRoleId) => {
+    const currentSlot = () => getProviderForRole(role);
+    const currentPid = () => pickerProviderId();
+    const currentPreset = () => PROVIDERS.find((p) => p.id === currentPid()) ?? PROVIDERS[0];
+    const providerList = () => getFilteredProviders(role);
+    const modelRows = () => getFilteredModels(currentPid(), role);
+    const customQuery = () => searchQuery().trim();
+    const showCustomAdd = () => {
+      const q = customQuery();
+      if (!q || currentPid() !== "custom") return false;
+      return !modelRows().some((r) => r.entry.id.toLowerCase() === q.toLowerCase());
+    };
+
+    return (
+      <View
+        style={{
+          backgroundColor: theme().bgSubtleSurface,
+          borderBottomWidth: 1,
+          borderColor: theme().dividerSoft,
+          padding: 10,
+          gap: 8,
+        }}
+      >
+        {/* Top Search + Sync Bar */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View
+            style={{
+              flex: 1,
+              height: 30,
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 9,
+              borderRadius: THEME.radiusControl,
+              borderCurve: "continuous",
+              backgroundColor: theme().bgPillSubtle,
+              borderWidth: 0.5,
+              borderColor: theme().dividerSoft,
+            }}
+          >
+            <Input
+              value={searchQuery()}
+              onChange={({ value }) => searchQuery.set(value)}
+              placeholder={`搜索 ${currentPreset().shortName} 或其他厂家模型…`}
+              style={{
+                ...TEXT_BASE,
+                flex: 1,
+                height: 28,
+                fontSize: 11.5,
+                color: theme().textPrimary,
+                placeholderColor: theme().textFaint,
+                caretColor: theme().textPrimary,
+                backgroundColor: "transparent",
+                paddingVertical: 0,
+              }}
+            />
+          </View>
+          <UIButton
+            label={fetchingModels() ? "同步中…" : "刷新模型"}
+            variant="secondary"
+            size="sm"
+            disabled={() => fetchingModels()}
+            onPress={() => void refreshModelsForPicker()}
+          />
+        </View>
+
+        {/* Two-Pane Picker: Unified Providers (Left) | Provider Models (Right) */}
+        <View
+          style={{
+            height: 216,
+            flexDirection: "row",
+            borderRadius: THEME.radiusControl,
+            borderCurve: "continuous",
+            borderWidth: 0.5,
+            borderColor: theme().dividerSoft,
+            backgroundColor: theme().bgCard,
+            overflow: "hidden",
+          }}
+        >
+          {/* Left: Unified Provider List */}
+          <View
+            style={{
+              width: 136,
+              borderRightWidth: 1,
+              borderColor: theme().dividerSoft,
+            }}
+          >
+            <Scroll style={{ flex: 1 }}>
+              <View style={{ padding: 4, gap: 2 }}>
+                <Each of={providerList()} key={(p) => p.id}>
+                  {(p) => {
+                    const evalProv = () => evaluateProviderForRole(p(), role);
+                    const selected = () => currentPid() === p().id;
+                    const matchCount = () =>
+                      evalProv().supported ? countMatchingSupported(p().id, role) : 0;
+                    return (
+                      <Button
+                        disabled={!evalProv().supported}
+                        onPress={() => {
+                          if (!evalProv().supported) return;
+                          pickerProviderId.set(p().id);
+                          playSfx("confirm");
+                        }}
+                        style={{
+                          height: 30,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          paddingHorizontal: 8,
+                          borderRadius: THEME.radiusControl,
+                          borderCurve: "continuous",
+                          gap: 6,
+                          opacity: evalProv().supported ? 1 : 0.42,
+                          backgroundColor: selected()
+                            ? theme().bgPillActive
+                            : "transparent",
+                          ...TRANSITION_FAST,
+                        }}
+                        hoverStyle={
+                          evalProv().supported
+                            ? { backgroundColor: theme().bgRowHover }
+                            : undefined
+                        }
+                      >
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 5,
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          <StatusDot
+                            color={
+                              hasAuth(p().id) ? theme().emerald : theme().textFaint
+                            }
+                            size={4.5}
+                          />
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 11.5,
+                              fontWeight: selected() ? "600" : "400",
+                              numberOfLines: 1,
+                              color: selected()
+                                ? theme().textPrimary
+                                : theme().textSecondary,
+                            }}
+                          >
+                            {p().shortName}
+                          </Text>
+                        </View>
+                        <If when={!evalProv().supported}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 9.5,
+                              color: theme().textFaint,
+                            }}
+                          >
+                            不支持
+                          </Text>
+                        </If>
+                        <If when={evalProv().supported && matchCount() > 0}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10,
+                              fontVariant: ["tabular-nums"],
+                              color: theme().textMuted,
+                            }}
+                          >
+                            {String(matchCount())}
+                          </Text>
+                        </If>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            </Scroll>
+          </View>
+
+          {/* Right: Models for Highlighted Provider */}
+          <View style={{ flex: 1 }}>
+            <Scroll style={{ flex: 1 }}>
+              <View style={{ padding: 4, gap: 2 }}>
+                <If when={showCustomAdd()}>
+                  <Button
+                    onPress={() => {
+                      setModelSlot(role, { providerId: "custom", model: customQuery() });
+                      playSfx("confirm");
+                    }}
+                    style={{
+                      minHeight: 34,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      borderRadius: THEME.radiusControl,
+                      borderCurve: "continuous",
+                      backgroundColor: theme().bgPillSubtle,
+                      ...TRANSITION_FAST,
+                    }}
+                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                  >
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11.5,
+                        color: theme().textPrimary,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {`使用自定义模型：${customQuery()}`}
+                    </Text>
+                  </Button>
+                </If>
+
+                <Each of={modelRows()} key={(r) => `${currentPid()}_${r.entry.id}`}>
+                  {(row) => {
+                    const isPicked = () =>
+                      currentSlot().preset.id === currentPid() &&
+                      currentSlot().model === row().entry.id;
+                    return (
+                      <Button
+                        disabled={!row().supported}
+                        onPress={() => {
+                          if (!row().supported) return;
+                          setModelSlot(role, {
+                            providerId: currentPid(),
+                            model: row().entry.id,
+                          });
+                          playSfx("confirm");
+                        }}
+                        style={{
+                          minHeight: 36,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: THEME.radiusControl,
+                          borderCurve: "continuous",
+                          gap: 8,
+                          opacity: row().supported ? 1 : 0.42,
+                          backgroundColor: isPicked()
+                            ? theme().bgPillActive
+                            : "transparent",
+                          ...TRANSITION_FAST,
+                        }}
+                        hoverStyle={
+                          row().supported
+                            ? { backgroundColor: theme().bgRowHover }
+                            : undefined
+                        }
+                      >
+                        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 6,
+                            }}
+                          >
+                            <If when={isPicked()}>
+                              <StatusDot color={theme().emerald} size={4.5} />
+                            </If>
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 11.5,
+                                fontWeight: isPicked() ? "600" : "500",
+                                numberOfLines: 1,
+                                color: theme().textPrimary,
+                              }}
+                            >
+                              {row().entry.id}
+                            </Text>
+                            <If when={Boolean(row().entry.recommended && row().supported)}>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 9.5,
+                                  color: theme().emerald,
+                                }}
+                              >
+                                推荐
+                              </Text>
+                            </If>
+                          </View>
+                          <If when={Boolean(row().entry.note || row().entry.label)}>
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 10,
+                                numberOfLines: 1,
+                                color: theme().textMuted,
+                              }}
+                            >
+                              {row().entry.note || row().entry.label || ""}
+                            </Text>
+                          </If>
+                        </View>
+
+                        <If when={!row().supported && Boolean(row().reason)}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 9.5,
+                              color: theme().textFaint,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {row().reason ?? "不支持"}
+                          </Text>
+                        </If>
+                      </Button>
+                    );
+                  }}
+                </Each>
+
+                <If when={modelRows().length === 0 && !showCustomAdd()}>
+                  <View
+                    style={{
+                      paddingVertical: 28,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 4,
+                    }}
+                  >
+                    <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
+                      {currentPid() === "custom"
+                        ? "在上方输入模型 ID 或点击「刷新模型」"
+                        : "未找到匹配的模型"}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+            </Scroll>
+          </View>
+        </View>
+      </View>
+    );
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
@@ -124,147 +584,205 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       <Scroll style={{ flex: 1 }}>
         <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 16 }}>
           <If when={props.activeTab() === "model"}>
-            <View>
-              <SettingsGroupHeader title="模型与服务" icon={cpuIcon} />
-              <View style={settingsCardStyle()}>
-                {/* Provider Selector */}
-                <View
-                  style={{
-                    paddingHorizontal: 14,
-                    paddingVertical: 12,
-                    gap: 10,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <View style={{ gap: 6 }}>
-                    <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                      海外
-                    </Text>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      <Each of={overseas()} key={(p) => p.id}>
-                        {(p) => renderProviderChip(p)}
-                      </Each>
-                    </View>
-                  </View>
+            <View style={{ gap: 16 }}>
+              {/* Section 1: Mode-First Model Slots */}
+              <View>
+                <SettingsGroupHeader
+                  title="模式模型"
+                  icon={cpuIcon}
+                  right="按能力匹配 · 跨厂家组合"
+                />
+                <View style={settingsCardStyle()}>
+                  <Each of={ROLE_META} key={(r) => r.id}>
+                    {(roleMeta) => {
+                      const slot = () => getProviderForRole(roleMeta().id);
+                      const isExpanded = () => expandedRole() === roleMeta().id;
+                      const slotAuthed = () => hasAuth(slot().preset.id);
+                      return (
+                        <View>
+                          <Button
+                            onPress={() => toggleRolePicker(roleMeta().id)}
+                            style={{
+                              minHeight: 46,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              paddingHorizontal: 14,
+                              paddingVertical: 8,
+                              gap: 10,
+                              borderBottomWidth: 1,
+                              borderColor: theme().dividerSoft,
+                              backgroundColor: isExpanded()
+                                ? theme().bgSubtleSurface
+                                : "transparent",
+                              ...TRANSITION_FAST,
+                            }}
+                            hoverStyle={{ backgroundColor: theme().bgRowHover }}
+                          >
+                            <View style={{ gap: 1, flexShrink: 0 }}>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 12,
+                                  fontWeight: "500",
+                                  color: theme().textPrimary,
+                                }}
+                              >
+                                {roleMeta().title}
+                              </Text>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 10,
+                                  color: theme().textFaint,
+                                }}
+                              >
+                                {roleMeta().subtitle}
+                              </Text>
+                            </View>
 
-                  <View style={{ gap: 6 }}>
-                    <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                      国内与自定义
-                    </Text>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      <Each of={domestic()} key={(p) => p.id}>
-                        {(p) => renderProviderChip(p)}
-                      </Each>
-                    </View>
-                  </View>
-                </View>
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: 6,
+                                flex: 1,
+                                justifyContent: "flex-end",
+                                minWidth: 0,
+                              }}
+                            >
+                              <StatusDot
+                                color={slotAuthed() ? theme().emerald : theme().amber}
+                                size={4.5}
+                              />
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 11.5,
+                                  numberOfLines: 1,
+                                  color: theme().textSecondary,
+                                }}
+                              >
+                                {`${slot().preset.shortName} · ${slot().model}`}
+                              </Text>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 10,
+                                  color: theme().textFaint,
+                                }}
+                              >
+                                {isExpanded() ? "▴" : "▾"}
+                              </Text>
+                            </View>
+                          </Button>
 
-                {/* Active Provider */}
-                <View
-                  style={{
-                    height: 40,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 14,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <Text
+                          <If when={isExpanded()}>{renderRolePicker(roleMeta().id)}</If>
+                        </View>
+                      );
+                    }}
+                  </Each>
+
+                  {/* Thinking Level for Control Model */}
+                  <View
                     style={{
-                      ...TEXT_BASE,
-                      fontSize: 12.5,
-                      fontWeight: "600",
-                      color: theme().textPrimary,
+                      minHeight: 42,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      paddingHorizontal: 14,
+                      paddingVertical: 7,
+                      gap: 10,
                     }}
                   >
-                    {active().preset.name}
-                  </Text>
+                    <Text
+                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                    >
+                      操控思考
+                    </Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
+                      <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
+                        {(opt) => (
+                          <ChoiceChip
+                            label={opt().label}
+                            selected={() =>
+                              (controlSlot().creds.thinkingLevel || "minimal") === opt().value
+                            }
+                            onPress={() => {
+                              updateProviderCredentials(controlSlot().preset.id, {
+                                thinkingLevel: opt().value,
+                              });
+                              playSfx("confirm");
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </View>
                 </View>
+              </View>
 
-                {/* API Key */}
-                <View
-                  style={{
-                    minHeight: 42,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 14,
-                    gap: 10,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
-                    API 密钥
-                  </Text>
-                  <Input
-                    masked
-                    value={active().creds.apiKey}
-                    onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
-                    placeholder={active().preset.keyHint}
-                    style={inlineInputStyle()}
-                  />
-                </View>
+              {/* Section 2: Unified Provider Credentials */}
+              <View>
+                <SettingsGroupHeader title="厂家凭证" />
+                <View style={settingsCardStyle()}>
+                  <View
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 12,
+                      gap: 10,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <View style={{ gap: 6 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                        海外
+                      </Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        <Each of={overseas()} key={(p) => p.id}>
+                          {(p) => renderProviderChip(p)}
+                        </Each>
+                      </View>
+                    </View>
 
-                {/* Control Model */}
-                <View
-                  style={{
-                    minHeight: 42,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 14,
-                    gap: 10,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
-                    常用模型
-                  </Text>
-                  <Input
-                    value={active().creds.model}
-                    onChange={({ value }) =>
-                      updateActiveCredentials({
-                        model: value,
-                        visionEnabled: isVisionModel(value),
-                      })
-                    }
-                    placeholder="输入模型名称"
-                    style={inlineInputStyle()}
-                  />
-                </View>
+                    <View style={{ gap: 6 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                        国内与自定义
+                      </Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        <Each of={domestic()} key={(p) => p.id}>
+                          {(p) => renderProviderChip(p)}
+                        </Each>
+                      </View>
+                    </View>
+                  </View>
 
-                {/* Background Fast Model */}
-                <View
-                  style={{
-                    minHeight: 42,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 14,
-                    gap: 10,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
-                    后台模型
-                  </Text>
-                  <Input
-                    value={active().creds.backgroundModel}
-                    onChange={({ value }) => updateActiveCredentials({ backgroundModel: value })}
-                    placeholder={
-                      active().preset.defaultBackgroundModel
-                        ? `可选，如 ${active().preset.defaultBackgroundModel}`
-                        : "可选，留空复用常用模型"
-                    }
-                    style={inlineInputStyle()}
-                  />
-                </View>
+                  <View
+                    style={{
+                      height: 38,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 12,
+                        fontWeight: "600",
+                        color: theme().textPrimary,
+                      }}
+                    >
+                      {active().preset.name}
+                    </Text>
+                    <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                      {active().preset.realtimeProtocol ? "支持实时语音" : "仅操控/后台"}
+                    </Text>
+                  </View>
 
-                {/* Realtime Model */}
-                <If when={Boolean(active().preset.realtimeProtocol)}>
                   <View
                     style={{
                       minHeight: 42,
@@ -279,68 +797,38 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     <Text
                       style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                     >
-                      语音模型
+                      API 密钥
                     </Text>
                     <Input
-                      value={active().creds.realtimeModel}
-                      onChange={({ value }) => updateActiveCredentials({ realtimeModel: value })}
-                      placeholder={active().preset.defaultRealtimeModel || "输入实时语音模型"}
+                      masked
+                      value={active().creds.apiKey}
+                      onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
+                      placeholder={active().preset.keyHint}
                       style={inlineInputStyle()}
                     />
                   </View>
-                </If>
 
-                {/* Thinking Level */}
-                <View
-                  style={{
-                    minHeight: 42,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 14,
-                    paddingVertical: 7,
-                    gap: 10,
-                    borderBottomWidth: 1,
-                    borderColor: theme().dividerSoft,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
-                    思考等级
-                  </Text>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
-                    <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
-                      {(opt) => (
-                        <ChoiceChip
-                          label={opt().label}
-                          selected={() => (active().creds.thinkingLevel || "minimal") === opt().value}
-                          onPress={() => {
-                            updateActiveCredentials({ thinkingLevel: opt().value });
-                            playSfx("confirm");
-                          }}
-                        />
-                      )}
-                    </Each>
+                  <View
+                    style={{
+                      minHeight: 42,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      paddingHorizontal: 14,
+                      gap: 10,
+                    }}
+                  >
+                    <Text
+                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                    >
+                      接口地址
+                    </Text>
+                    <Input
+                      value={active().creds.baseUrl}
+                      onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
+                      placeholder={active().preset.defaultBaseUrl}
+                      style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
+                    />
                   </View>
-                </View>
-
-                {/* Endpoint */}
-                <View
-                  style={{
-                    minHeight: 42,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 14,
-                    gap: 10,
-                  }}
-                >
-                  <Text style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}>
-                    接口地址
-                  </Text>
-                  <Input
-                    value={active().creds.baseUrl}
-                    onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
-                    placeholder={active().preset.defaultBaseUrl}
-                    style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
-                  />
                 </View>
               </View>
             </View>

@@ -33,7 +33,6 @@ import {
   type SessionTokenUsage,
 } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
-import { speakTextIfReady } from "../agent/voice";
 import { formatHotkeySymbol } from "../llm/providers";
 import {
   HairlineProgress,
@@ -1070,27 +1069,6 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
               </Text>
             </If>
           </View>
-          <If when={Boolean(displayOutcome())}>
-            <IconButton
-              icon={volumeIcon}
-              tooltip="朗读播报"
-              color={() => (replayStage() === "speak" ? theme().emerald : theme().textSecondary)}
-              onPress={() => {
-                const spoken = displayOutcome();
-                const s = currentSession();
-                if (spoken) {
-                  void speakTextIfReady(
-                    spoken,
-                    true,
-                    undefined,
-                    undefined,
-                    s?.prompt || s?.title || "",
-                    true,
-                  );
-                }
-              }}
-            />
-          </If>
         </View>
       </View>
     </View>

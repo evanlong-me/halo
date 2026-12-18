@@ -159,7 +159,7 @@ pub fn check_all_permissions() -> Vec<PermissionItem> {
         } else {
             "denied"
         };
-        let mic = crate::voice::check_microphone_auth();
+        let mic = crate::audio_native::check_microphone_auth();
         let automation = check_automation_system_events(false);
 
         vec![
@@ -276,11 +276,11 @@ pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
                 }
             }
             "microphone" => {
-                let status = crate::voice::check_microphone_auth();
+                let status = crate::audio_native::check_microphone_auth();
                 if status != "granted" {
                     if status == "unknown" && !mark_and_check_already_prompted("microphone") {
                         std::thread::spawn(|| {
-                            crate::voice::request_microphone_auth();
+                            crate::audio_native::request_microphone_auth();
                         });
                     } else {
                         open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Microphone"))?;

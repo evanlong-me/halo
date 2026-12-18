@@ -5,11 +5,56 @@ export type ProtocolKind = "openai" | "anthropic" | "gemini";
 export type RealtimeProtocolKind = "openai-realtime" | "gemini-live" | "qwen-realtime";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
+export type ModelRoleId = "realtime" | "control" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
 export type CompanionStyle = "warm" | "balanced" | "concise";
 export type ProactiveLevel = "off" | "pull" | "ambient";
 export type MouseSpeed = "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
+
+export interface ModelCapabilities {
+  realtime: boolean;
+  vision: boolean;
+  tools: boolean;
+  background: boolean;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  label?: string;
+  note?: string;
+  recommended?: boolean;
+  capabilities: ModelCapabilities;
+  source?: "builtin" | "fetched";
+}
+
+export interface ModelSlotSelection {
+  providerId: string;
+  model: string;
+}
+
+export interface ModelSlotsConfig {
+  realtime: ModelSlotSelection;
+  control: ModelSlotSelection;
+  background: ModelSlotSelection;
+}
+
+export const DEFAULT_REALTIME_MODEL_ID = "gpt-realtime-2.1";
+export const DEFAULT_CONTROL_MODEL_ID = "gpt-6.1-terra";
+export const DEFAULT_BACKGROUND_MODEL_ID = "gpt-6-luna";
+
+export const REALTIME_VOICE_OPTIONS: Array<{ id: string; label: string; note: string }> = [
+  { id: "coral", label: "Coral", note: "温暖自然 · 默认" },
+  { id: "marin", label: "Marin", note: "清晰松弛 · 女声" },
+  { id: "cedar", label: "Cedar", note: "沉稳温和 · 男声" },
+  { id: "alloy", label: "Alloy", note: "中性平衡" },
+  { id: "ash", label: "Ash", note: "干脆利落" },
+  { id: "ballad", label: "Ballad", note: "柔和故事感" },
+  { id: "echo", label: "Echo", note: "清朗男声" },
+  { id: "sage", label: "Sage", note: "知性舒缓" },
+  { id: "shimmer", label: "Shimmer", note: "轻快明朗" },
+  { id: "verse", label: "Verse", note: "富有表现力" },
+];
 
 export const THINKING_LEVEL_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
   { value: "minimal", label: "最低" },
@@ -124,6 +169,7 @@ export interface ProviderPreset {
   defaultModel: string;
   defaultBackgroundModel?: string;
   models: string[];
+  catalogModels: ModelCatalogEntry[];
   supportsVision: boolean;
   keyHint: string;
   realtimeProtocol?: RealtimeProtocolKind;
@@ -132,14 +178,24 @@ export interface ProviderPreset {
   realtimeWsUrl?: string;
 }
 
-export const TEXT_ONLY_MODELS = new Set(["deepseek-v4-pro"]);
+export const TEXT_ONLY_MODELS = new Set([
+  "deepseek-v4-pro",
+  "deepseek-chat",
+  "qwen-turbo",
+  "glm-4.6",
+  "glm-4-flash",
+  "kimi-k2-turbo-preview",
+  "doubao-1-5-lite",
+  "MiniMax-Text-01",
+]);
 
 export function isVisionModel(model: string): boolean {
-  return !TEXT_ONLY_MODELS.has(model.trim());
+  const clean = model.trim();
+  if (!clean) return true;
+  return !TEXT_ONLY_MODELS.has(clean);
 }
 
 export const PROVIDERS: ProviderPreset[] = [
-  // 海外 3 大主流厂家
   {
     id: "openai",
     name: "OpenAI",
@@ -147,14 +203,67 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "openai",
     defaultBaseUrl: "https://api.openai.com/v1",
-    defaultModel: "",
-    defaultBackgroundModel: "gpt-4.1-mini",
-    models: [],
+    defaultModel: DEFAULT_CONTROL_MODEL_ID,
+    defaultBackgroundModel: DEFAULT_BACKGROUND_MODEL_ID,
+    models: [
+      DEFAULT_CONTROL_MODEL_ID,
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      DEFAULT_BACKGROUND_MODEL_ID,
+      "gpt-4.1-mini",
+    ],
+    catalogModels: [
+      {
+        id: "gpt-realtime-2.1",
+        note: "原生实时音视频 · 默认推荐",
+        recommended: true,
+        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "gpt-realtime-2.1-mini",
+        note: "轻量低成本实时语音",
+        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6.1-terra",
+        note: "Skydive 同源 · 超高速桌面操控",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6.3-astra",
+        note: "旗舰推理 · 复杂多步任务",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6.2-sol",
+        note: "均衡主力 · 速度与精度兼顾",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6-luna",
+        note: "高速轻量 · 后台记忆默认",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-4.1-mini",
+        note: "经典轻量",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "sk-...",
     realtimeProtocol: "openai-realtime",
-    defaultRealtimeModel: "",
-    realtimeModels: [],
+    defaultRealtimeModel: DEFAULT_REALTIME_MODEL_ID,
+    realtimeModels: ["gpt-realtime-2.1", "gpt-realtime-2.1-mini"],
     realtimeWsUrl: "wss://api.openai.com/v1/realtime",
   },
   {
@@ -164,9 +273,37 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "anthropic",
     defaultBaseUrl: "https://api.anthropic.com/v1",
-    defaultModel: "",
-    defaultBackgroundModel: "claude-haiku-4-5",
-    models: [],
+    defaultModel: "claude-sonnet-5-5",
+    defaultBackgroundModel: "claude-haiku-5-5",
+    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5"],
+    catalogModels: [
+      {
+        id: "claude-sonnet-5-5",
+        note: "速度与桌面操控精度均衡",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-opus-5-5",
+        note: "旗舰深度推理",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-fable-5-2",
+        note: "长程多步任务专精",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-haiku-5-5",
+        note: "超低延迟轻量后台",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "sk-ant-...",
   },
@@ -177,18 +314,70 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "gemini",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    defaultModel: "",
-    defaultBackgroundModel: "gemini-2.5-flash-lite",
-    models: [],
+    defaultModel: "gemini-4-hydrogen",
+    defaultBackgroundModel: "gemini-3.8-flash",
+    models: [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash-lite",
+    ],
+    catalogModels: [
+      {
+        id: "gemini-live-duplex-1",
+        note: "全双工音视频实时交互",
+        recommended: true,
+        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "gemini-live-1",
+        note: "稳定多步工具实时语音",
+        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "gemini-4-hydrogen",
+        note: "日常桌面操控主力",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gemini-4-neon",
+        note: "高速高精度分析与代码",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gemini-4-carbon",
+        note: "旗舰深度推理",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gemini-3.8-flash",
+        note: "高速轻量 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gemini-2.5-flash-lite",
+        note: "极速低成本文本整理",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "AIza...",
     realtimeProtocol: "gemini-live",
     defaultRealtimeModel: "gemini-live-duplex-1",
-    realtimeModels: [],
+    realtimeModels: ["gemini-live-duplex-1", "gemini-live-1"],
     realtimeWsUrl:
       "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
   },
-  // 国内主流厂家
   {
     id: "qwen",
     name: "通义千问 (Qwen)",
@@ -196,14 +385,55 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    defaultModel: "",
+    defaultModel: "qwen3.6-plus",
     defaultBackgroundModel: "qwen-turbo",
-    models: [],
+    models: ["qwen3.6-plus", "qwen3.7-max", "qwen3-vl-max", "qwen-turbo"],
+    catalogModels: [
+      {
+        id: "qwen3.8-omni-flash-realtime",
+        note: "原生实时全模态语音",
+        recommended: true,
+        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "qwen3.5-omni-flash-realtime",
+        note: "经典实时全模态语音",
+        capabilities: { realtime: true, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "qwen3.6-plus",
+        note: "多模态均衡操控",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen3.7-max",
+        note: "旗舰多模态推理",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen3-vl-max",
+        note: "视觉定位专精",
+        capabilities: { realtime: false, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "qwen-turbo",
+        note: "纯文本轻量 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "sk-...",
     realtimeProtocol: "qwen-realtime",
-    defaultRealtimeModel: "",
-    realtimeModels: [],
+    defaultRealtimeModel: "qwen3.8-omni-flash-realtime",
+    realtimeModels: ["qwen3.8-omni-flash-realtime", "qwen3.5-omni-flash-realtime"],
     realtimeWsUrl: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
   },
   {
@@ -213,9 +443,31 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "",
+    defaultModel: "deepseek-v4",
     defaultBackgroundModel: "deepseek-chat",
-    models: [],
+    models: ["deepseek-v4", "deepseek-v4-pro", "deepseek-chat"],
+    catalogModels: [
+      {
+        id: "deepseek-v4",
+        note: "原生多模态推理",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "deepseek-v4-pro",
+        note: "纯文本高阶推理",
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "deepseek-chat",
+        note: "高性价比轻量 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "sk-...",
   },
@@ -226,9 +478,31 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    defaultModel: "",
+    defaultModel: "glm-4.6v",
     defaultBackgroundModel: "glm-4-flash",
-    models: [],
+    models: ["glm-4.6v", "glm-4.6", "glm-4-flash"],
+    catalogModels: [
+      {
+        id: "glm-4.6v",
+        note: "视觉理解与桌面操控",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "glm-4.6",
+        note: "纯文本通用推理",
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "glm-4-flash",
+        note: "免费高速 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "id.secret",
   },
@@ -239,8 +513,25 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.moonshot.cn/v1",
-    defaultModel: "",
-    models: [],
+    defaultModel: "kimi-k2.5",
+    defaultBackgroundModel: "kimi-k2-turbo-preview",
+    models: ["kimi-k2.5", "kimi-k2-turbo-preview"],
+    catalogModels: [
+      {
+        id: "kimi-k2.5",
+        note: "长上下文多模态 Agent",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "kimi-k2-turbo-preview",
+        note: "纯文本高速 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "sk-...",
   },
@@ -251,8 +542,31 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-    defaultModel: "",
-    models: [],
+    defaultModel: "doubao-1-5-ui-tars",
+    defaultBackgroundModel: "doubao-1-5-lite",
+    models: ["doubao-1-5-ui-tars", "doubao-1-5-vision-pro", "doubao-1-5-lite"],
+    catalogModels: [
+      {
+        id: "doubao-1-5-ui-tars",
+        note: "GUI 桌面定位专精",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: false },
+        source: "builtin",
+      },
+      {
+        id: "doubao-1-5-vision-pro",
+        note: "通用多模态视觉",
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "doubao-1-5-lite",
+        note: "纯文本轻量 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "Ark API Key",
   },
@@ -263,8 +577,25 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.minimaxi.com/v1",
-    defaultModel: "",
-    models: [],
+    defaultModel: "MiniMax-M2.5",
+    defaultBackgroundModel: "MiniMax-Text-01",
+    models: ["MiniMax-M2.5", "MiniMax-Text-01"],
+    catalogModels: [
+      {
+        id: "MiniMax-M2.5",
+        note: "多模态 Agent 旗舰",
+        recommended: true,
+        capabilities: { realtime: false, vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "MiniMax-Text-01",
+        note: "纯文本长上下文 · 后台推荐",
+        recommended: true,
+        capabilities: { realtime: false, vision: false, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
     supportsVision: true,
     keyHint: "eyJ...",
   },
@@ -277,6 +608,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "http://127.0.0.1:11434/v1",
     defaultModel: "",
     models: [],
+    catalogModels: [],
     supportsVision: true,
     keyHint: "可选 / 本地模型留空或填 ollama",
     realtimeProtocol: "openai-realtime",
@@ -298,6 +630,8 @@ export interface ProviderCredentials {
 export interface HaloSettings {
   activeProviderId: string;
   providers: Record<string, ProviderCredentials>;
+  modelSlots: ModelSlotsConfig;
+  realtimeVoice: string;
   mode: AgentMode;
   pttEnabled: boolean;
   pttHotkey: PttHotkeyConfig;
@@ -309,9 +643,7 @@ export interface HaloSettings {
   mouseTakeoverGuard: boolean;
   mouseTakeoverOptInMigrated?: boolean;
   hybridRealtimeControl: boolean;
-  voiceAutoSpeak: boolean;
   soundEffectsEnabled: boolean;
-  ttsVoice: string;
   webSearchPreset: WebSearchPresetId;
   webSearchApiKey: string;
   webSearchEndpoint: string;
@@ -336,13 +668,151 @@ const LEGACY_REALTIME_MODEL_MIGRATIONS: Record<string, string> = {
   "gemini-3.8-live": "gemini-live-duplex-1",
 };
 
+export const fetchedProviderModels = signal<Record<string, ModelCatalogEntry[]>>({});
+
+export function setFetchedProviderModels(providerId: string, models: ModelCatalogEntry[]): void {
+  fetchedProviderModels.update((prev) => ({
+    ...prev,
+    [providerId]: models,
+  }));
+}
+
+export function inferModelCapabilities(
+  providerId: string,
+  modelId: string,
+  supportedMethods?: string[],
+): ModelCatalogEntry {
+  const clean = modelId.trim();
+  const low = clean.toLowerCase();
+  const methods = (supportedMethods ?? []).map((m) => m.toLowerCase());
+
+  const isGeminiBidi =
+    methods.includes("bidigeneratecontent") ||
+    low.includes("live") ||
+    low.includes("duplex");
+  const isRealtime =
+    isGeminiBidi ||
+    low.includes("realtime") ||
+    low.includes("omni-flash") ||
+    low.includes("gpt-live");
+
+  const isTextOnly =
+    TEXT_ONLY_MODELS.has(clean) ||
+    low.includes("deepseek-chat") ||
+    low.includes("deepseek-reasoner") ||
+    low.includes("text-01") ||
+    low.includes("qwen-turbo") ||
+    low.includes("glm-4-flash") ||
+    (providerId === "zhipu" && low === "glm-4.6") ||
+    low.includes("-lite");
+
+  const isVision = isRealtime || !isTextOnly;
+  const isBackground =
+    !isRealtime &&
+    (low.includes("mini") ||
+      low.includes("flash") ||
+      low.includes("lite") ||
+      low.includes("haiku") ||
+      low.includes("luna") ||
+      low.includes("turbo") ||
+      low.includes("chat") ||
+      low.includes("hydrogen") ||
+      low.includes("terra") ||
+      low.includes("sol") ||
+      low.includes("sonnet") ||
+      !low.includes("vl-max"));
+
+  return {
+    id: clean,
+    capabilities: {
+      realtime: isRealtime,
+      vision: isVision,
+      tools: true,
+      background: isBackground,
+    },
+    source: "fetched",
+  };
+}
+
+export function getMergedCatalogForProvider(providerId: string): ModelCatalogEntry[] {
+  const preset = PROVIDERS.find((p) => p.id === providerId);
+  const builtin = preset?.catalogModels ?? [];
+  const fetched = fetchedProviderModels()[providerId] ?? [];
+  if (fetched.length === 0) return builtin;
+
+  const seen = new Set(builtin.map((m) => m.id.toLowerCase()));
+  const extra = fetched.filter((m) => !seen.has(m.id.toLowerCase()));
+  return [...builtin, ...extra];
+}
+
+export function evaluateProviderForRole(
+  preset: ProviderPreset,
+  role: ModelRoleId,
+): { supported: boolean; reason?: string } {
+  if (role === "realtime") {
+    return preset.realtimeProtocol
+      ? { supported: true }
+      : { supported: false, reason: "不支持实时语音" };
+  }
+  return { supported: true };
+}
+
+export function evaluateModelForRole(
+  preset: ProviderPreset,
+  entry: ModelCatalogEntry,
+  role: ModelRoleId,
+): { supported: boolean; reason?: string } {
+  if (role === "realtime") {
+    if (!preset.realtimeProtocol) {
+      return { supported: false, reason: "不支持实时语音" };
+    }
+    if (preset.id === "openai" && entry.id.toLowerCase().startsWith("gpt-live-")) {
+      return { supported: false, reason: "需 Live 端点" };
+    }
+    if (!entry.capabilities.realtime) {
+      return { supported: false, reason: "非实时语音" };
+    }
+    return { supported: true };
+  }
+
+  if (role === "control") {
+    if (entry.capabilities.realtime) {
+      return { supported: false, reason: "仅实时语音" };
+    }
+    if (!entry.capabilities.vision) {
+      return { supported: false, reason: "无视觉能力" };
+    }
+    if (!entry.capabilities.tools) {
+      return { supported: false, reason: "不支持工具调用" };
+    }
+    return { supported: true };
+  }
+
+  // background
+  if (entry.capabilities.realtime) {
+    return { supported: false, reason: "仅实时语音" };
+  }
+  if (!entry.capabilities.background) {
+    return { supported: false, reason: "不适合后台任务" };
+  }
+  return { supported: true };
+}
+
+function buildDefaultModelSlots(): ModelSlotsConfig {
+  return {
+    realtime: { providerId: "openai", model: DEFAULT_REALTIME_MODEL_ID },
+    control: { providerId: "openai", model: DEFAULT_CONTROL_MODEL_ID },
+    background: { providerId: "openai", model: DEFAULT_BACKGROUND_MODEL_ID },
+  };
+}
+
 function buildDefaultSettings(): HaloSettings {
   const providers: Record<string, ProviderCredentials> = {};
   for (const p of PROVIDERS) {
     providers[p.id] = {
       apiKey: "",
       model: p.defaultModel,
-      backgroundModel: "",
+      backgroundModel: p.defaultBackgroundModel ?? "",
       realtimeModel: p.defaultRealtimeModel ?? "",
       baseUrl: p.defaultBaseUrl,
       visionEnabled: p.supportsVision,
@@ -352,6 +822,8 @@ function buildDefaultSettings(): HaloSettings {
   return {
     activeProviderId: "openai",
     providers,
+    modelSlots: buildDefaultModelSlots(),
+    realtimeVoice: "coral",
     mode: "control",
     pttEnabled: true,
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
@@ -363,9 +835,7 @@ function buildDefaultSettings(): HaloSettings {
     mouseTakeoverGuard: false,
     mouseTakeoverOptInMigrated: true,
     hybridRealtimeControl: true,
-    voiceAutoSpeak: true,
     soundEffectsEnabled: true,
-    ttsVoice: "Vivian",
     webSearchPreset: "auto",
     webSearchApiKey: "",
     webSearchEndpoint: "",
@@ -387,6 +857,70 @@ function buildDefaultSettings(): HaloSettings {
 export const settings = signal<HaloSettings>(buildDefaultSettings());
 export const settingsLoaded = signal(false);
 
+function sanitizeSlot(
+  raw: Partial<ModelSlotSelection> | undefined,
+  fallback: ModelSlotSelection,
+  role: ModelRoleId,
+): ModelSlotSelection {
+  const providerId =
+    raw?.providerId && PROVIDERS.some((p) => p.id === raw.providerId)
+      ? raw.providerId
+      : fallback.providerId;
+  const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+  if (role === "realtime" && !preset.realtimeProtocol) {
+    return fallback;
+  }
+  const model = typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim() : fallback.model;
+  return { providerId: preset.id, model };
+}
+
+function migrateLegacyModelSlots(
+  activeId: string,
+  providers: Record<string, ProviderCredentials>,
+): ModelSlotsConfig {
+  const defaults = buildDefaultModelSlots();
+  const activePreset = PROVIDERS.find((p) => p.id === activeId);
+  const activeCreds = providers[activeId];
+  const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || activeId === "custom";
+
+  let control = defaults.control;
+  if (activePreset && hasActiveAuth && activeCreds?.model.trim()) {
+    control = { providerId: activeId, model: activeCreds.model.trim() };
+  }
+
+  let realtime = defaults.realtime;
+  if (activePreset?.realtimeProtocol && hasActiveAuth) {
+    const rtModel =
+      activeCreds?.realtimeModel.trim() ||
+      activePreset.defaultRealtimeModel ||
+      DEFAULT_REALTIME_MODEL_ID;
+    realtime = { providerId: activeId, model: rtModel };
+  } else {
+    const rtCandidate = PROVIDERS.find(
+      (p) => p.realtimeProtocol && providers[p.id]?.apiKey.trim(),
+    );
+    if (rtCandidate) {
+      const c = providers[rtCandidate.id];
+      realtime = {
+        providerId: rtCandidate.id,
+        model: c.realtimeModel.trim() || rtCandidate.defaultRealtimeModel || DEFAULT_REALTIME_MODEL_ID,
+      };
+    }
+  }
+
+  let background = defaults.background;
+  if (activePreset && hasActiveAuth) {
+    const bgModel =
+      activeCreds?.backgroundModel.trim() ||
+      activePreset.defaultBackgroundModel ||
+      activeCreds?.model.trim() ||
+      DEFAULT_BACKGROUND_MODEL_ID;
+    background = { providerId: activeId, model: bgModel };
+  }
+
+  return { realtime, control, background };
+}
+
 export async function loadSettings(): Promise<void> {
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
@@ -397,34 +931,66 @@ export async function loadSettings(): Promise<void> {
       if (parsed.providers) {
         for (const [id, creds] of Object.entries(parsed.providers)) {
           if (mergedProviders[id]) {
+            const preset = PROVIDERS.find((p) => p.id === id);
             const migratedRealtime =
               id === "gemini"
                 ? (LEGACY_REALTIME_MODEL_MIGRATIONS[creds.realtimeModel] ??
-                  (creds.realtimeModel || "gemini-live-duplex-1"))
-                : creds.realtimeModel;
+                  (creds.realtimeModel || preset?.defaultRealtimeModel || "gemini-live-duplex-1"))
+                : creds.realtimeModel || preset?.defaultRealtimeModel || "";
             const migratedUrl =
               id === "minimax" && creds.baseUrl === "https://api.minimax.chat/v1"
                 ? "https://api.minimaxi.com/v1"
-                : creds.baseUrl;
+                : creds.baseUrl || preset?.defaultBaseUrl || "";
+            const migratedModel =
+              typeof creds.model === "string" && creds.model.trim()
+                ? creds.model.trim()
+                : preset?.defaultModel ?? "";
+            const migratedBg =
+              typeof creds.backgroundModel === "string" && creds.backgroundModel.trim()
+                ? creds.backgroundModel.trim()
+                : preset?.defaultBackgroundModel ?? "";
             mergedProviders[id] = {
               ...mergedProviders[id],
               ...creds,
-              backgroundModel:
-                typeof creds.backgroundModel === "string" ? creds.backgroundModel : "",
+              model: migratedModel,
+              backgroundModel: migratedBg,
               realtimeModel: migratedRealtime,
               baseUrl: migratedUrl,
-              visionEnabled: isVisionModel(creds.model || ""),
+              visionEnabled: isVisionModel(migratedModel),
               thinkingLevel: normalizeThinkingLevel(creds.thinkingLevel),
             };
           }
         }
       }
+
+      const activeProviderId =
+        parsed.activeProviderId && mergedProviders[parsed.activeProviderId]
+          ? parsed.activeProviderId
+          : defaults.activeProviderId;
+
+      const modelSlots: ModelSlotsConfig = parsed.modelSlots
+        ? {
+            realtime: sanitizeSlot(parsed.modelSlots.realtime, defaults.modelSlots.realtime, "realtime"),
+            control: sanitizeSlot(parsed.modelSlots.control, defaults.modelSlots.control, "control"),
+            background: sanitizeSlot(
+              parsed.modelSlots.background,
+              defaults.modelSlots.background,
+              "background",
+            ),
+          }
+        : migrateLegacyModelSlots(activeProviderId, mergedProviders);
+
+      const validVoice =
+        typeof parsed.realtimeVoice === "string" &&
+        REALTIME_VOICE_OPTIONS.some((v) => v.id === parsed.realtimeVoice)
+          ? parsed.realtimeVoice
+          : defaults.realtimeVoice;
+
       settings.set({
-        activeProviderId:
-          parsed.activeProviderId && mergedProviders[parsed.activeProviderId]
-            ? parsed.activeProviderId
-            : defaults.activeProviderId,
+        activeProviderId,
         providers: mergedProviders,
+        modelSlots,
+        realtimeVoice: validVoice,
         mode: parsed.mode === "realtime" ? "realtime" : "control",
         pttEnabled:
           typeof parsed.pttEnabled === "boolean" ? parsed.pttEnabled : defaults.pttEnabled,
@@ -478,18 +1044,10 @@ export async function loadSettings(): Promise<void> {
             : false,
         mouseTakeoverOptInMigrated: true,
         hybridRealtimeControl: true,
-        voiceAutoSpeak:
-          typeof parsed.voiceAutoSpeak === "boolean"
-            ? parsed.voiceAutoSpeak
-            : defaults.voiceAutoSpeak,
         soundEffectsEnabled:
           typeof parsed.soundEffectsEnabled === "boolean"
             ? parsed.soundEffectsEnabled
             : defaults.soundEffectsEnabled,
-        ttsVoice:
-          typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
-            ? parsed.ttsVoice.trim()
-            : defaults.ttsVoice,
         webSearchPreset:
           parsed.webSearchPreset === "exa" ||
           parsed.webSearchPreset === "tavily" ||
@@ -571,13 +1129,16 @@ export function saveSettings(next: HaloSettings): Promise<void> {
   return settingsPersistChain;
 }
 
-export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
+export function getProviderCreds(providerId: string): {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+} {
   const s = settings();
-  const preset = PROVIDERS.find((p) => p.id === s.activeProviderId) ?? PROVIDERS[0];
+  const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
   const creds = s.providers[preset.id] ?? {
     apiKey: "",
     model: preset.defaultModel,
-    backgroundModel: "",
+    backgroundModel: preset.defaultBackgroundModel ?? "",
     realtimeModel: preset.defaultRealtimeModel ?? "",
     baseUrl: preset.defaultBaseUrl,
     visionEnabled: preset.supportsVision,
@@ -586,42 +1147,141 @@ export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCr
   return { preset, creds };
 }
 
-/**
- * Returns credentials for lightweight silent background tasks (memory consolidation,
- * Auto-Dream distillation, knowledge compilation, skill crystallization, and L2 silent prep).
- * Uses `creds.backgroundModel` when explicitly configured, falling back safely to the main model.
- */
-export function getBackgroundProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
-  const { preset, creds } = getActiveProvider();
-  const bgModel = creds.backgroundModel.trim() || creds.model.trim() || preset.defaultModel;
+export function getActiveProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
+  return getProviderCreds(settings().activeProviderId);
+}
+
+export function getProviderForRole(role: ModelRoleId): {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  model: string;
+} {
+  const s = settings();
+  const slot = s.modelSlots?.[role];
+  const fallbackPreset = PROVIDERS[0];
+  const targetProviderId = slot?.providerId || s.activeProviderId || fallbackPreset.id;
+  const { preset, creds } = getProviderCreds(targetProviderId);
+
+  if (role === "realtime") {
+    const model = (slot?.model || creds.realtimeModel || preset.defaultRealtimeModel || "").trim();
+    return {
+      preset,
+      creds: { ...creds, realtimeModel: model },
+      model,
+    };
+  }
+  if (role === "background") {
+    const model = (
+      slot?.model ||
+      creds.backgroundModel ||
+      preset.defaultBackgroundModel ||
+      creds.model ||
+      preset.defaultModel
+    ).trim();
+    return {
+      preset,
+      creds: {
+        ...creds,
+        model,
+        visionEnabled: false,
+        thinkingLevel: "minimal",
+      },
+      model,
+    };
+  }
+
+  const model = (slot?.model || creds.model || preset.defaultModel).trim();
   return {
     preset,
     creds: {
       ...creds,
-      model: bgModel,
-      visionEnabled: false,
-      thinkingLevel: "minimal",
+      model,
+      visionEnabled: isVisionModel(model),
     },
+    model,
   };
 }
 
-export function updateActiveCredentials(patch: Partial<ProviderCredentials>): void {
+export function getRealtimeProvider(): {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  model: string;
+} {
+  return getProviderForRole("realtime");
+}
+
+export function getControlProvider(): {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  model: string;
+} {
+  return getProviderForRole("control");
+}
+
+export function getBackgroundProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
+  const { preset, creds } = getProviderForRole("background");
+  return { preset, creds };
+}
+
+export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): void {
   const s = settings();
-  const id = s.activeProviderId;
-  const current = s.providers[id] ?? getActiveProvider().creds;
+  const preset = PROVIDERS.find((p) => p.id === selection.providerId);
+  if (!preset) return;
+  if (role === "realtime" && !preset.realtimeProtocol) return;
+
+  const cleanModel = selection.model.trim();
+  if (!cleanModel) return;
+
+  const curCreds = s.providers[preset.id] ?? getProviderCreds(preset.id).creds;
+  const credPatch: Partial<ProviderCredentials> =
+    role === "realtime"
+      ? { realtimeModel: cleanModel }
+      : role === "background"
+        ? { backgroundModel: cleanModel }
+        : { model: cleanModel, visionEnabled: isVisionModel(cleanModel) };
+
+  void saveSettings({
+    ...s,
+    modelSlots: {
+      ...s.modelSlots,
+      [role]: { providerId: preset.id, model: cleanModel },
+    },
+    providers: {
+      ...s.providers,
+      [preset.id]: { ...curCreds, ...credPatch },
+    },
+  });
+}
+
+export function updateProviderCredentials(
+  providerId: string,
+  patch: Partial<ProviderCredentials>,
+): void {
+  const s = settings();
+  const current = s.providers[providerId] ?? getProviderCreds(providerId).creds;
   void saveSettings({
     ...s,
     providers: {
       ...s.providers,
-      [id]: { ...current, ...patch },
+      [providerId]: { ...current, ...patch },
     },
   });
+}
+
+export function updateActiveCredentials(patch: Partial<ProviderCredentials>): void {
+  updateProviderCredentials(settings().activeProviderId, patch);
 }
 
 export function setActiveProviderId(id: string): void {
   const s = settings();
   if (!PROVIDERS.some((p) => p.id === id)) return;
   void saveSettings({ ...s, activeProviderId: id });
+}
+
+export function setRealtimeVoice(realtimeVoice: string): void {
+  const s = settings();
+  if (!REALTIME_VOICE_OPTIONS.some((v) => v.id === realtimeVoice)) return;
+  void saveSettings({ ...s, realtimeVoice });
 }
 
 export function setMouseSpeed(mouseSpeed: MouseSpeed): void {

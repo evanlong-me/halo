@@ -9,11 +9,15 @@ import {
   type ToolCall,
 } from "../llm/client";
 import {
-  getActiveProvider,
+  getControlProvider,
+  getRealtimeProvider,
   settings,
   type AgentMode,
 } from "../llm/providers";
 import {
+  beginRealtimePttPress,
+  cancelRealtimePttTurn,
+  commitRealtimePttRelease,
   interruptRealtimeSpeech,
   parsePointTag,
   realtimeConnected,
@@ -22,12 +26,16 @@ import {
   realtimeLiveMuted,
   realtimeLiveStatus,
   realtimeLiveTranscript,
+  realtimePttHolding,
+  realtimePttStandby,
+  realtimeSessionMode,
   setRealtimeLiveToolStatus,
   startLiveRealtimeSession,
   stopLiveRealtimeSession,
   supportsNativeRealtime,
   toggleRealtimeMute,
   type ParsedPointTag,
+  type RealtimeInteractionMode,
 } from "../llm/realtime";
 import { Native, type CapturedScreen, type ScreenCaptureResult } from "../native";
 import {
@@ -99,7 +107,7 @@ import {
 } from "./flow";
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
-import { parseVoiceToneTag, speakTextIfReady, stopVoiceAll, voiceNotice } from "./voice";
+import { parseVoiceToneTag, voiceNotice } from "./voice";
 import { webFetch, webSearch } from "./web";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
@@ -126,6 +134,9 @@ export {
   realtimeLiveMuted,
   realtimeLiveStatus,
   realtimeLiveTranscript,
+  realtimePttHolding,
+  realtimePttStandby,
+  realtimeSessionMode,
   toggleRealtimeMute,
 };
 export type AgentStatus = "idle" | "running" | "paused" | "error";
@@ -714,9 +725,6 @@ const SPOKEN_VOICE_STYLE_RULES = [
   "- Adapt emotional tone naturally to context (light & upbeat when something works, calm & reassuring on errors, crisp & direct when guiding steps, warm & vivid when telling a story).",
 ].join("\n");
 
-const LOCAL_TTS_TONE_HINT =
-  "Optional prosody hint: you may append a short `[TONE:语气描述]` tag (e.g. `[TONE:轻松带笑意]`, `[TONE:沉稳安抚]`, `[TONE:干脆利落]`) before any `[POINT:...]` tag; Halo strips it before showing text and uses it to guide local voice emotion.";
-
 const PURE_MOUSE_KEYBOARD_RULE = [
   "Tool division & strict GUI execution rule:",
   "- EVERY GUI interaction — moving/hovering, clicking, double-clicking, triple-clicking, right/middle-clicking, modifier-clicking (cmd/shift/opt/ctrl), dragging, drawing selection boxes, moving/resizing/zooming windows, scrolling, typing, and pressing shortcuts — MUST be executed exclusively via simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`) and keyboard (`keyboard_type`, `keyboard_hotkey`).",
@@ -841,7 +849,7 @@ function buildSystemPrompt(
     obsHint,
     "When calling `mouse_click` or `mouse_move`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that moves alongside Halo's simulated cursor clone and gets saved into the cached mouse/keyboard replay trajectory.",
     spokenStyle
-      ? `${SPOKEN_VOICE_STYLE_RULES}\n${LOCAL_TTS_TONE_HINT}`
+      ? SPOKEN_VOICE_STYLE_RULES
       : "Be concise, warm, natural, and direct in your final response (avoid stiff AI clichés; reply in Chinese if the user writes in Chinese).",
   ]
     .filter(Boolean)
@@ -1031,7 +1039,7 @@ async function runDelegatedControlSubtask(
   stepsExecuted: number;
   recordedSteps: Array<Omit<RecordedStep, "id" | "timestamp">>;
 }> {
-  const { preset, creds } = getActiveProvider();
+  const { preset, creds } = getControlProvider();
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
   const effectiveVision = creds.visionEnabled;
   const controlTools = getToolsForMode("control", effectiveVision);
@@ -1379,7 +1387,7 @@ async function executeTool(
     }
 
     case "capture_screen": {
-      const { preset } = getActiveProvider();
+      const { preset } = getControlProvider();
       const cap: ScreenCaptureResult = await Native.captureScreen(1280, true, {
         aspectAlign: preset.protocol === "anthropic",
       });
@@ -1999,7 +2007,7 @@ function appendMissingToolPlaceholders(
 }
 
 async function captureObservationMessage(promptPrefix: string): Promise<ChatMessage> {
-  const { preset, creds } = getActiveProvider();
+  const { preset, creds } = getControlProvider();
   let turnContext = promptPrefix;
   const images: ImageAttachment[] = [];
 
@@ -2062,14 +2070,14 @@ async function runLoop(
   if (runId !== activeRunId) return;
 
   const s = settings();
-  const { preset, creds } = getActiveProvider();
+  const { preset, creds } = getControlProvider();
   const effectiveVision = creds.visionEnabled;
   const tools = getToolsForMode("control", effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
   const baseSystemPrompt = buildSystemPrompt(
     "control",
     effectiveVision,
-    s.voiceAutoSpeak,
+    false,
     liveOriginalGoal || runSessionObj()?.prompt || "",
     sessionId,
   );
@@ -2332,24 +2340,6 @@ async function runLoop(
               5.6,
             );
           }
-          if (forceSpeakOutcome || replayStage() !== "idle") {
-            replayStage.set("speak");
-            agentStatusText.set("语音播报中…");
-          }
-          const spokenPayload = extractSpokenSummary(displayText);
-          handoffToSpeech = await speakTextIfReady(
-            spokenPayload,
-            forceSpeakOutcome,
-            undefined,
-            parsedTone.toneInstruct ?? undefined,
-            lastUserText,
-            forceSpeakOutcome,
-          );
-          if (handoffToSpeech && (forceSpeakOutcome || replayStage() === "speak")) {
-            await waitForSpeechPlaybackFinish(signalRef);
-          }
-        } else if (spokeInPreviousToolTurn && (forceSpeakOutcome || replayStage() === "speak")) {
-          await waitForSpeechPlaybackFinish(signalRef);
         }
         if (runId === activeRunId) {
           replayStage.set("idle");
@@ -2441,29 +2431,11 @@ async function runLoop(
               lastAnnotatedTarget = result.annotatedTarget;
             }
             if (result.spokenText) {
-              const lastUserText =
-                liveOriginalGoal ||
-                ([...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "");
               saveSessionOutcome(sessionId, result.spokenText);
               appendTimeline({
                 kind: "assistant",
                 title: result.spokenText,
               });
-              if (forceSpeakOutcome || replayStage() !== "idle") {
-                replayStage.set("speak");
-              }
-              const started = await speakTextIfReady(
-                result.spokenText,
-                forceSpeakOutcome || settings().voiceAutoSpeak,
-                undefined,
-                undefined,
-                lastUserText,
-                forceSpeakOutcome,
-              );
-              if (started) {
-                handoffToSpeech = true;
-                spokeInPreviousToolTurn = true;
-              }
             }
           }
           appendTimeline({
@@ -2594,17 +2566,21 @@ async function runLoop(
  * (Gemini Live / Qwen-Omni-Realtime / OpenAI Realtime) with unified adaptive screen perception
  * (Accessibility UI tree + smart on-demand visual frames).
  */
-export async function startRealtimeLiveCall(): Promise<void> {
+export async function startRealtimeSession(
+  interactionMode: RealtimeInteractionMode = "live",
+): Promise<void> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) return;
 
-  const { preset, creds } = getActiveProvider();
-  warmUpProviderTls(preset, creds);
+  const { preset, creds, model: realtimeModelName } = getRealtimeProvider();
+  const controlSlot = getControlProvider();
+  warmUpProviderTls(preset, creds, true);
+  warmUpProviderTls(controlSlot.preset, controlSlot.creds, false);
   voiceNotice.set(null);
   liveTimeline.set([]);
   liveTaskPlan.set([]);
 
   if (!supportsNativeRealtime(preset)) {
-    const detail = "请在 Agent 设置中切换为 OpenAI、Google Gemini 或通义千问（Qwen）以开启全双工实时说话。";
+    const detail = "请在 Agent 设置的「实时对话」槽位选择 OpenAI、Google Gemini 或通义千问（Qwen）。";
     voiceNotice.set({ ok: false, text: `${preset.shortName} 暂不支持原生实时语音` });
     appendTimeline({
       kind: "system",
@@ -2631,11 +2607,13 @@ export async function startRealtimeLiveCall(): Promise<void> {
   }
 
   // Unified engine: pair Realtime Voice with Specialist Control delegation whenever a Control Model
-  // is configured (keeping the voice model's toolset focused and reliable).
-  const controlModelName = (creds.model || preset.defaultModel || "").trim();
-  const hybridEnabled = Boolean(controlModelName);
-  const realtimeModelName =
-    (creds.realtimeModel || preset.defaultRealtimeModel || "").trim() || controlModelName;
+  // with valid credentials is configured (supports cross-provider pairing!).
+  const controlModelName = controlSlot.model.trim();
+  const controlHasAuth =
+    Boolean(controlSlot.creds.apiKey.trim()) || controlSlot.preset.id === "custom";
+  const hybridEnabled = Boolean(controlModelName && controlHasAuth);
+  const effectiveRealtimeModel =
+    realtimeModelName || (creds.realtimeModel || preset.defaultRealtimeModel || "").trim();
   const tools = getToolsForMode("realtime", false, hybridEnabled);
   const systemPrompt = buildLiveRealtimeSystemPrompt(hybridEnabled, controlModelName, "");
 
@@ -2694,14 +2672,18 @@ export async function startRealtimeLiveCall(): Promise<void> {
   };
 
   let streamingAssistantId: string | null = null;
-  playSfx("ptt_start");
+  if (interactionMode === "live") {
+    playSfx("ptt_start");
+  }
 
   try {
     await startLiveRealtimeSession({
       preset,
-      creds,
+      creds: { ...creds, realtimeModel: effectiveRealtimeModel },
       systemPrompt,
       tools,
+      interactionMode,
+      voice: settings().realtimeVoice || "coral",
       callbacks: {
         onTurnStart: () => {
           lastSpokenPrompt = "";
@@ -2791,9 +2773,9 @@ export async function startRealtimeLiveCall(): Promise<void> {
         },
         onUsage: (usage) => {
           if (callSessionId) {
-            recordSessionTokenUsage(callSessionId, usage, realtimeModelName);
+            recordSessionTokenUsage(callSessionId, usage, effectiveRealtimeModel);
           } else {
-            pendingUsage.push({ usage, model: realtimeModelName });
+            pendingUsage.push({ usage, model: effectiveRealtimeModel });
             if (pendingUsage.length > 64) {
               pendingUsage.shift();
             }
@@ -2858,7 +2840,9 @@ export async function startRealtimeLiveCall(): Promise<void> {
         },
       },
     });
-    playSfx("call_start");
+    if (interactionMode === "live") {
+      playSfx("call_start");
+    }
   } catch (err) {
     const msg = formatFriendlyError(err);
     playSfx("error");
@@ -2870,6 +2854,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
       ok: false,
     });
   }
+}
+
+export async function startRealtimeLiveCall(): Promise<void> {
+  await startRealtimeSession("live");
 }
 
 export async function stopRealtimeLiveCall(): Promise<void> {
@@ -2897,10 +2885,33 @@ export async function stopRealtimeLiveCall(): Promise<void> {
 
 export async function toggleRealtimeLiveCall(): Promise<void> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) {
+    const curMode = realtimeSessionMode();
     await stopRealtimeLiveCall();
+    if (curMode === "ptt") {
+      await startRealtimeSession("live");
+    }
   } else {
-    await startRealtimeLiveCall();
+    await startRealtimeSession("live");
   }
+}
+
+export function handleRealtimePttPress(): void {
+  if (agentStatus() === "running") {
+    stopTask();
+  }
+  if (realtimeLiveActive() || realtimeLiveConnecting()) {
+    beginRealtimePttPress();
+    return;
+  }
+  void startRealtimeSession("ptt");
+}
+
+export function handleRealtimePttRelease(_heldMs: number, cancelledShortTap: boolean): void {
+  if (cancelledShortTap) {
+    cancelRealtimePttTurn();
+    return;
+  }
+  void commitRealtimePttRelease();
 }
 
 /**
@@ -3034,8 +3045,8 @@ export async function startTask(
   }
 
   const s = settings();
-  const { preset, creds } = getActiveProvider();
-  warmUpProviderTls(preset, creds, Boolean(preset.realtimeProtocol));
+  const { preset, creds } = getControlProvider();
+  warmUpProviderTls(preset, creds, false);
 
   // Unified voice-control architecture:
   // - One-shot commands (PTT / Tap-to-Talk / Quick Prompt / Replay) ALWAYS execute on the
@@ -3229,30 +3240,6 @@ export function resolveReplaySpokenOutcome(
     : `搞定了，${cleanDemand}已经处理好了。`;
 }
 
-async function waitForSpeechPlaybackFinish(signalRef: AbortSignal, maxMs = 30_000): Promise<void> {
-  const deadline = Date.now() + maxMs;
-  while (Date.now() < deadline) {
-    if (signalRef.aborted) return;
-    await sleepAbortable(180, signalRef);
-    if (signalRef.aborted) return;
-    try {
-      const st = await Native.voiceStatus();
-      if (!st.speaking) return;
-    } catch {
-      return;
-    }
-  }
-}
-
-/**
- * One-click end-to-end semantic replay of a saved task trajectory:
- *   1. Demand kick-off (`intent`): show original prompt + floating cursor intent pill
- *   2. Live Agent execution (`steps`): re-observe the CURRENT screen/apps and follow the saved
- *      semantic step SOP (never relying on brittle historical pixel coordinates!)
- *   3. Final voice broadcast (`speak`): speak the conclusion aloud (simultaneously with circling
- *      whenever visual pointing is performed)
- * Strictly runs in-place on `sessionId` and NEVER creates extra history sessions.
- */
 export async function replayAgentSteps(sessionId: string): Promise<void> {
   if (agentStatus() === "running") return;
   const source = findAgentById(sessionId);
@@ -3261,7 +3248,6 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) {
     await stopLiveRealtimeSession();
   }
-  stopVoiceAll();
 
   selectAgent(source.id);
   updateAgent(source.id, (prev) => ({
@@ -3330,7 +3316,6 @@ export function stopTask(): void {
   livePendingSteers = [];
   pendingSteerCount.set(0);
   void stopLiveRealtimeSession();
-  stopVoiceAll();
   clearVirtualCursorCircleOnly();
   hideVirtualCursor();
   activeReplayStepIndex.set(-1);

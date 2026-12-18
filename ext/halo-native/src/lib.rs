@@ -8,7 +8,6 @@ mod mcp_stdio;
 mod permissions;
 mod ptt_daemon;
 mod sfx_daemon;
-mod voice;
 mod voice_dsp;
 mod workspace_fs;
 
@@ -66,6 +65,14 @@ struct PttCaptureArgs {
 #[serde(rename_all = "camelCase")]
 struct StreamMicArgs {
     sample_rate: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayPcmArgs {
+    base64_pcm: String,
+    sample_rate: Option<u32>,
+    turn_gen: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,73 +322,26 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             cursor_daemon::handle_payload(args)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
-        "voice_status" => to_json(&voice::get_status()),
-        "voice_download" => {
-            let args: voice::VoiceModelArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            to_json(&voice::start_download(&args.model)?)
-        }
-        "voice_cancel_download" => {
-            let args: voice::VoiceModelArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            to_json(&voice::cancel_download(&args.model)?)
-        }
-        "voice_delete_model" => {
-            let args: voice::VoiceModelArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            to_json(&voice::delete_model(&args.model)?)
-        }
-        "voice_record_start" => {
-            voice::record_start()?;
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "voice_record_cancel" => {
-            voice::record_cancel()?;
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "voice_record_stop" => to_json(&voice::record_stop_and_transcribe()?),
-        "voice_speak" => {
-            let args: voice::VoiceSpeakArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::speak(
-                &args.text,
-                args.voice.as_deref(),
-                args.instruct.as_deref(),
-                args.allow_system_fallback.unwrap_or(false),
-            )?;
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "voice_play_pcm" => {
-            let args: voice::PlayPcmArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::play_pcm_base64(&args.base64_pcm, args.sample_rate.unwrap_or(24_000))?;
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "voice_stop_speak" => {
-            voice::stop_speaking();
-            voice::stream_audio_stop();
-            Ok(r#"{"ok":true}"#.to_string())
-        }
         "voice_stream_start" => {
             let args: StreamMicArgs = parse_or_default(payload)?;
-            voice::stream_mic_start(args.sample_rate.unwrap_or(16_000))?;
+            audio_native::stream_mic_start(args.sample_rate.unwrap_or(16_000))?;
             Ok(r#"{"ok":true}"#.to_string())
         }
-        "voice_stream_poll" => to_json(&voice::stream_mic_poll()),
+        "voice_stream_poll" => to_json(&audio_native::stream_mic_poll()),
         "voice_stream_set_muted" => {
             let args: StreamMicMuteArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::stream_mic_set_muted(args.muted);
+            audio_native::stream_mic_set_muted(args.muted);
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stream_stop" => {
-            voice::stream_mic_stop()?;
+            audio_native::stream_mic_stop()?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stream_play_pcm" => {
-            let args: voice::PlayPcmArgs =
+            let args: PlayPcmArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::stream_audio_play_with_gen(
+            audio_native::stream_audio_play_base64_with_gen(
                 &args.base64_pcm,
                 args.sample_rate.unwrap_or(24_000),
                 args.turn_gen.unwrap_or(0),
@@ -389,7 +349,7 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stream_stop_audio" => {
-            voice::stream_audio_stop();
+            audio_native::stream_audio_stop();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "ptt_start" => {
@@ -667,36 +627,6 @@ mod tests {
             "第一行比较长的内容用于测试换行路由策略是否会启用无痕粘贴\n第二行内容继续在这里",
             false
         ));
-    }
-
-    #[test]
-    fn voice_status_reports_both_models_without_auto_download() {
-        let raw = dispatch("voice_status", "{}").unwrap();
-        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(val["asr"]["name"], "Qwen3-ASR 0.6B");
-        assert_eq!(val["tts"]["name"], "Qwen3-TTS 1.7B CustomVoice 8-bit");
-        assert_ne!(val["asr"]["status"], "downloading");
-        assert_ne!(val["tts"]["status"], "downloading");
-        let voices = val["voices"].as_array().unwrap();
-        if val["tts"]["status"] == "ready" {
-            assert!(!voices.is_empty());
-        } else {
-            assert!(voices.is_empty());
-        }
-    }
-
-    #[test]
-    fn clean_text_for_speech_strips_markdown() {
-        let cleaned = voice::clean_text_for_speech("### 完成\n- **PR** 已 `review`\n```bash\necho hi\n```");
-        assert!(cleaned.contains("完成"));
-        assert!(cleaned.contains("PR 已 review"));
-        assert!(!cleaned.contains("echo hi"));
-    }
-
-    #[test]
-    fn parses_content_range_total_for_chunked_acceleration() {
-        let headers = "HTTP/1.1 302 Found\r\nContent-Length: 374\r\n\r\nHTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-0/2393308931\r\n";
-        assert_eq!(voice::parse_content_range_total(headers), Some(2_393_308_931));
     }
 
     #[test]

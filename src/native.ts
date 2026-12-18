@@ -132,38 +132,6 @@ export interface HumanTakeoverResult {
   cursorY: number;
 }
 
-export interface VoicePresetOption {
-  id: string;
-  label: string;
-  note: string;
-}
-
-export interface VoiceModelState {
-  id: "asr" | "tts";
-  name: string;
-  status: "not_downloaded" | "downloading" | "ready" | "error";
-  downloadedBytes: number;
-  totalBytes: number;
-  progress: number;
-  speedBytesPerSec: number;
-  sourceLabel: string;
-  currentFile: string;
-  error?: string | null;
-}
-
-export interface VoiceStatusResult {
-  asr: VoiceModelState;
-  tts: VoiceModelState;
-  recording: boolean;
-  speaking: boolean;
-  voices: VoicePresetOption[];
-}
-
-export interface TranscribeResult {
-  ok: boolean;
-  text: string;
-}
-
 export interface StreamMicPollResult {
   active: boolean;
   level: number;
@@ -384,31 +352,6 @@ export const Native = {
     shape?: "arrow" | "ibeam" | "hand" | "grab";
     ime?: string;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
-  voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
-  voiceDownload: (model: "asr" | "tts") =>
-    callBridge<VoiceStatusResult>("voice_download", { model }),
-  voiceCancelDownload: (model: "asr" | "tts") =>
-    callBridge<VoiceStatusResult>("voice_cancel_download", { model }),
-  voiceDeleteModel: (model: "asr" | "tts") =>
-    callBridge<VoiceStatusResult>("voice_delete_model", { model }),
-  voiceRecordStart: () => callBridge<{ ok: boolean }>("voice_record_start"),
-  voiceRecordCancel: () => callBridge<{ ok: boolean }>("voice_record_cancel"),
-  voiceRecordStop: () => callBridge<TranscribeResult>("voice_record_stop"),
-  voiceSpeak: (
-    text: string,
-    voice?: string,
-    instruct?: string,
-    allowSystemFallback = false,
-  ) =>
-    callBridge<{ ok: boolean }>("voice_speak", {
-      text,
-      voice,
-      instruct,
-      allowSystemFallback,
-    }),
-  voicePlayPcm: (base64Pcm: string, sampleRate = 24000) =>
-    callBridge<{ ok: boolean }>("voice_play_pcm", { base64Pcm, sampleRate }),
-  voiceStopSpeak: () => callBridge<{ ok: boolean }>("voice_stop_speak"),
   voiceStreamStart: (sampleRate = 16000) =>
     callBridge<{ ok: boolean }>("voice_stream_start", { sampleRate }),
   voiceStreamPoll: () => callBridge<StreamMicPollResult>("voice_stream_poll"),

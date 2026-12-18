@@ -6,23 +6,15 @@ import {
   setPttHotkey,
   settings,
 } from "../llm/providers";
-import { interruptRealtimeSpeech, realtimeLiveActive } from "../llm/realtime";
 import { Native, type PttHotkeyConfig, type VoiceHotkeyTarget } from "../native";
 import { playSfx } from "./sfx";
-import {
-  isAsrReady,
-  refreshVoiceStatus,
-  stopVoiceAll,
-  voiceNotice,
-  voiceRecording,
-  voiceTranscribing,
-} from "./voice";
+import { voiceNotice } from "./voice";
 
 /**
  * Unified Global Voice Hotkey Controller backed by Halo's listen-only CGEventTap (`ptt_daemon`).
- * Hosts BOTH voice ergonomics on the same unified conversation engine:
+ * Hosts BOTH voice ergonomics on the SAME Realtime Voice engine:
  * 1. Live Call Toggle (`liveToggleHotkey`, default Option + Space): tap once to start live voice call, tap again to end.
- * 2. Hold-to-Talk (`pttHotkey`, default Right Option): hold continuously to speak, release to run (or instant barge-in during live call).
+ * 2. Hold-to-Talk (`pttHotkey`, default Right Option): hold continuously to speak into the Realtime engine, release to send (or instant barge-in during live call).
  */
 
 export const pttActive = signal(false);
@@ -35,14 +27,11 @@ const MIN_SINGLE_MODIFIER_HOLD_MS = 220;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollBusy = false;
 let retryCounter = 0;
-let pressSeq = 0;
 let pressedAtMs = 0;
-let recordingStartedForSeq = 0;
 let handlers: {
-  onTranscript: (text: string) => void;
-  onBargeIn: () => void;
-  onToggleLiveCall?: () => void;
-  onNeedVoiceSetup: () => void;
+  onPttPress: () => void;
+  onPttRelease: (heldMs: number, cancelledShortTap: boolean) => void;
+  onToggleLiveCall: () => void;
   onCaptured?: (spec: PttHotkeyConfig, target: VoiceHotkeyTarget) => void;
 } | null = null;
 
@@ -94,125 +83,41 @@ export async function cancelPttKeyCapture(): Promise<void> {
   await Native.pttCaptureCancel().catch(() => undefined);
 }
 
-async function cancelInFlightPttQuietly(): Promise<void> {
-  if (!pttPressed() && !voiceRecording()) return;
-  pressSeq += 1;
-  pttPressed.set(false);
-  voiceRecording.set(false);
-  await Native.voiceRecordCancel().catch(() => undefined);
-}
-
-async function handleLiveToggle(): Promise<void> {
+function handleLiveToggle(): void {
   if (!settings().liveToggleEnabled) return;
-  // Cancel any brief accidental PTT press (e.g. pressing Right Option + Space)
-  await cancelInFlightPttQuietly();
-  handlers?.onToggleLiveCall?.();
+  if (pttPressed()) {
+    pttPressed.set(false);
+    handlers?.onPttRelease(0, true);
+  }
+  handlers?.onToggleLiveCall();
 }
 
-async function handlePttPressed(): Promise<void> {
+function handlePttPressed(): void {
   if (!settings().pttEnabled) return;
-
-  // In an active Full-Duplex Realtime Live call, pressing Hold-to-Talk triggers instant Barge-in
-  if (realtimeLiveActive()) {
-    interruptRealtimeSpeech();
-    return;
-  }
-
-  const seq = ++pressSeq;
   pressedAtMs = Date.now();
   pttPressed.set(true);
   voiceNotice.set(null);
-
-  // Instant Barge-in: stop running agent turn & TTS immediately
-  handlers?.onBargeIn();
-
-  // Fast-path: skip IPC status probe when ASR is already known ready in memory
-  if (!isAsrReady()) {
-    const st = await refreshVoiceStatus();
-    if (pressSeq !== seq || !pttPressed()) {
-      return;
-    }
-
-    if (st.asr.status !== "ready" && !isAsrReady()) {
-      pttPressed.set(false);
-      voiceNotice.set({
-        ok: false,
-        text: "请先在软件设置中下载「语音听写」离线语音包",
-      });
-      handlers?.onNeedVoiceSetup();
-      return;
-    }
-  }
-
-  try {
-    await Native.voiceRecordStart();
-    if (pressSeq !== seq || !pttPressed()) {
-      await Native.voiceRecordCancel().catch(() => undefined);
-      return;
-    }
-    recordingStartedForSeq = seq;
-    voiceRecording.set(true);
-    playSfx("ptt_start");
-  } catch (err) {
-    if (pressSeq === seq) {
-      pttPressed.set(false);
-      voiceRecording.set(false);
-      voiceNotice.set({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
+  playSfx("ptt_start");
+  handlers?.onPttPress();
 }
 
-async function handlePttReleased(durationMs?: number): Promise<void> {
+function handlePttReleased(durationMs?: number): void {
   if (!pttPressed()) return;
-  const seq = pressSeq;
   const heldMs = typeof durationMs === "number" ? durationMs : Date.now() - pressedAtMs;
   pttPressed.set(false);
 
-  if (recordingStartedForSeq !== seq) {
-    pressSeq += 1;
-    await Native.voiceRecordCancel().catch(() => undefined);
-    voiceRecording.set(false);
-    return;
-  }
-
-  voiceRecording.set(false);
-
-  // Guard against accidental brief taps when using a single modifier key (e.g. Right Option)
   const isSingleMod = settings().pttHotkey.mode === "single_modifier";
-  if (isSingleMod && heldMs < MIN_SINGLE_MODIFIER_HOLD_MS) {
-    await Native.voiceRecordCancel().catch(() => undefined);
-    return;
+  const cancelledShortTap = isSingleMod && heldMs < MIN_SINGLE_MODIFIER_HOLD_MS;
+  if (!cancelledShortTap) {
+    playSfx("ptt_stop");
   }
-
-  voiceTranscribing.set(true);
-  playSfx("ptt_stop");
-  try {
-    const res = await Native.voiceRecordStop();
-    const text = (res.text ?? "").trim();
-    if (text) {
-      handlers?.onTranscript(text);
-    } else {
-      await Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
-    }
-  } catch (err) {
-    voiceNotice.set({
-      ok: false,
-      text: err instanceof Error ? err.message : String(err),
-    });
-    await Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
-  } finally {
-    voiceTranscribing.set(false);
-  }
+  handlers?.onPttRelease(heldMs, cancelledShortTap);
 }
 
 export function initGlobalPtt(opts: {
-  onTranscript: (text: string) => void;
-  onBargeIn: () => void;
-  onToggleLiveCall?: () => void;
-  onNeedVoiceSetup: () => void;
+  onPttPress: () => void;
+  onPttRelease: (heldMs: number, cancelledShortTap: boolean) => void;
+  onToggleLiveCall: () => void;
 }): () => void {
   handlers = opts;
   void syncPttConfig();
@@ -242,11 +147,11 @@ export function initGlobalPtt(opts: {
 
         for (const ev of res.events) {
           if (ev.event === "live_toggle") {
-            await handleLiveToggle();
+            handleLiveToggle();
           } else if (ev.event === "pressed") {
-            await handlePttPressed();
+            handlePttPressed();
           } else if (ev.event === "released") {
-            await handlePttReleased(ev.durationMs);
+            handlePttReleased(ev.durationMs);
           } else if (ev.event === "captured" && ev.spec) {
             const target: VoiceHotkeyTarget =
               ev.target === "live_toggle" ? "live_toggle" : "ptt";
@@ -294,6 +199,5 @@ export function initGlobalPtt(opts: {
       clearInterval(pollTimer);
       pollTimer = null;
     }
-    stopVoiceAll();
   };
 }

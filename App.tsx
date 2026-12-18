@@ -27,6 +27,8 @@ import {
   agentStatus,
   backToAgentsHome,
   closeTrajectoryPreview,
+  handleRealtimePttPress,
+  handleRealtimePttRelease,
   openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
@@ -41,13 +43,8 @@ import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
 import { loadSkillUsageCounts, refreshSkills } from "./src/agent/skills";
 import { checkForHaloUpdates, startBackgroundUpdateChecks } from "./src/agent/updater";
-import {
-  refreshVoiceStatus,
-  stopVoiceAll,
-  voiceRecording,
-} from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
-import { getActiveProvider, loadSettings, settings } from "./src/llm/providers";
+import { getControlProvider, getRealtimeProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
@@ -101,8 +98,10 @@ function HaloApp() {
   };
 
   void loadSettings().then(() => {
-    const { preset, creds } = getActiveProvider();
-    warmUpProviderTls(preset, creds, settings().mode === "realtime");
+    const rt = getRealtimeProvider();
+    const ctrl = getControlProvider();
+    warmUpProviderTls(rt.preset, rt.creds, true);
+    warmUpProviderTls(ctrl.preset, ctrl.creds, false);
     syncSfxEnabled(settings().soundEffectsEnabled);
     void syncPttConfig();
     void loadSkillUsageCounts();
@@ -125,27 +124,17 @@ function HaloApp() {
   void loadAgents();
   void loadMemoryStore();
   void refreshPermissions();
-  void refreshVoiceStatus();
 
   if (desktopAvailable) {
     initGlobalPtt({
-      onTranscript: (transcript) => {
-        void startTask(transcript, { allowBargeIn: true });
+      onPttPress: () => {
+        handleRealtimePttPress();
       },
-      onBargeIn: () => {
-        if (agentStatus() === "running") {
-          stopTask();
-        } else {
-          stopVoiceAll();
-        }
+      onPttRelease: (heldMs, cancelledShortTap) => {
+        handleRealtimePttRelease(heldMs, cancelledShortTap);
       },
       onToggleLiveCall: () => {
         void toggleRealtimeLiveCall();
-      },
-      onNeedVoiceSetup: () => {
-        openAppSettings("audio");
-        Window.get("main")?.show();
-        Window.get("main")?.focus();
       },
     });
   }
@@ -272,9 +261,6 @@ function HaloApp() {
     () => {
       if (pttCapturing()) {
         void cancelPttKeyCapture();
-      } else if (voiceRecording()) {
-        playSfx("stop");
-        stopVoiceAll();
       } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
         void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {
@@ -291,7 +277,6 @@ function HaloApp() {
         playSfx("back");
         backToAgentsHome();
       } else {
-        stopVoiceAll();
         Window.get("main")?.hide();
       }
     },

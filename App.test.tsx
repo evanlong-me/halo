@@ -106,12 +106,7 @@ import {
   stripHtmlToText,
   WEB_SEARCH_PRESETS,
 } from "./src/agent/web";
-import {
-  TTS_PREVIEW_INSTRUCT,
-  TTS_PREVIEW_STORY,
-  inferContextVoiceInstruct,
-  parseVoiceToneTag,
-} from "./src/agent/voice";
+import { parseVoiceToneTag } from "./src/agent/voice";
 import {
   buildThinkingPatch,
   detectImageMimeType,
@@ -127,14 +122,26 @@ import {
   type ChatMessage,
 } from "./src/llm/client";
 import {
+  DEFAULT_BACKGROUND_MODEL_ID,
+  DEFAULT_CONTROL_MODEL_ID,
   DEFAULT_LIVE_TOGGLE_HOTKEY,
   DEFAULT_PTT_HOTKEY,
+  DEFAULT_REALTIME_MODEL_ID,
+  PROVIDERS,
+  evaluateModelForRole,
+  evaluateProviderForRole,
   formatHotkeySymbol,
   getBackgroundProvider,
+  getControlProvider,
+  getRealtimeProvider,
+  loadSettings,
+  saveSettings,
+  setModelSlot,
   settings,
   updateActiveCredentials,
 } from "./src/llm/providers";
 import {
+  buildRealtimeSessionSetupPayload,
   isGeminiInteractionsLiveModel,
   parsePointTag,
   resolveRealtimeFrameIntervalMs,
@@ -185,14 +192,16 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 1. Agent Settings (model / memory / capabilities)
   await app.press("Agent");
   expect(app.texts()).toContain("Agent 设置");
-  expect(app.texts()).toContain("模型与服务");
-  expect(app.texts()).toContain("常用模型");
-  expect(app.texts()).toContain("语音模型");
-  expect(app.texts()).toContain("思考等级");
+  expect(app.texts()).toContain("模式模型");
+  expect(app.texts()).toContain("实时对话");
+  expect(app.texts()).toContain("桌面操控");
+  expect(app.texts()).toContain("后台记忆");
+  expect(app.texts()).toContain("操控思考");
   expect(app.texts()).toContain("最低");
-  expect(app.texts()).toContain("接口地址");
-  expect(app.texts()).not.toContain("gpt-realtime-2.1");
-  expect(app.texts()).not.toContain("gpt-6.2-sol");
+  expect(app.texts()).toContain("厂家凭证");
+  expect(app.texts()).toContain("OpenAI · gpt-realtime-2.1");
+  expect(app.texts()).toContain("OpenAI · gpt-6.1-terra");
+  expect(app.texts()).toContain("OpenAI · gpt-6-luna");
   expect(app.texts()).not.toContain("支持实时对话");
   expect(app.texts()).not.toContain("屏幕识图");
   expect(app.texts()).not.toContain("通话时协同操作");
@@ -213,9 +222,25 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("豆包");
   expect(app.texts()).toContain("MiniMax");
 
+  // Expand Realtime slot two-pane picker: unsupported providers & non-realtime models are disabled
+  await app.press("实时对话");
+  expect(app.texts()).toContain("刷新模型");
+  expect(app.texts()).toContain("不支持");
+  expect(app.texts()).toContain("非实时语音");
+  await app.press("Claude");
+  expect(settings().modelSlots.realtime.providerId).toBe("openai");
+  let terraThrew = false;
+  try {
+    await app.press("gpt-6.1-terra");
+  } catch {
+    terraThrew = true;
+  }
+  expect(terraThrew).toBe(true);
+  expect(settings().modelSlots.realtime.model).toBe("gpt-realtime-2.1");
+  await app.press("实时对话");
+
   await app.press("Claude");
   expect(app.texts()).toContain("Anthropic (Claude)");
-  expect(app.texts()).not.toContain("claude-sonnet-5-5");
 
   await app.press("Gemini");
   expect(app.texts()).toContain("Google Gemini");
@@ -225,7 +250,6 @@ test("opens Agent settings and App settings as separate views and switches provi
 
   await app.press("千问");
   expect(app.texts()).toContain("通义千问 (Qwen)");
-  expect(app.texts()).not.toContain("qwen3.6-plus");
 
   await app.press("DeepSeek");
   expect(app.texts()).not.toContain("deepseek-flash");
@@ -271,14 +295,16 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("快捷指令");
 
   await app.press("语音");
-  expect(app.texts()).toContain("声音");
+  expect(app.texts()).toContain("声音与音色");
+  expect(app.texts()).toContain("实时音色");
+  expect(app.texts()).toContain("Coral");
   expect(app.texts()).toContain("操作音效");
   expect(app.texts()).not.toContain("声纹锁定");
   expect(app.texts()).not.toContain("录入声纹");
-  expect(app.texts()).toContain("自动朗读结果");
-  expect(app.texts()).toContain("离线语音包");
-  expect(app.texts()).toContain("语音听写");
-  expect(app.texts()).toContain("语音朗读");
+  expect(app.texts()).not.toContain("自动朗读结果");
+  expect(app.texts()).not.toContain("离线语音包");
+  expect(app.texts()).not.toContain("语音听写");
+  expect(app.texts()).not.toContain("语音朗读");
   expect(app.texts()).not.toContain("Qwen3-ASR 0.6B");
   expect(app.texts()).not.toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
 
@@ -525,19 +551,10 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
   expect(formatHotkeySymbol("CMD + SHIFT + 3")).toBe("⌘ ⇧ 3");
 });
 
-test("supports story TTS preview, context-aware voice tone, and cache-first trajectory replay", () => {
-  expect(TTS_PREVIEW_STORY).toContain("vintage pocket watch");
-  expect(TTS_PREVIEW_STORY).toContain("welcome back");
-  expect(TTS_PREVIEW_INSTRUCT).toContain("讲故事");
-
+test("parses voice tone tags and supports cache-first trajectory replay", () => {
   const parsed = parseVoiceToneTag("搞定，已经帮你打开了。[TONE:轻松带点笑意]");
   expect(parsed.cleanText).toBe("搞定，已经帮你打开了。");
   expect(parsed.toneInstruct).toBe("轻松带点笑意");
-
-  expect(inferContextVoiceInstruct("报错了，没找到对应文件")).toContain("沉稳");
-  expect(inferContextVoiceInstruct("点右上角那个按钮就行")).toContain("指路");
-  expect(inferContextVoiceInstruct("搞定，发过去了！")).toContain("轻松");
-  expect(inferContextVoiceInstruct("从前有座山，山里有个老钟表匠")).toContain("讲故事");
 
   const cached = getReplayableCachedSteps([
     {
@@ -1267,10 +1284,11 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     realtimeLiveActive: false,
     realtimeLiveStatus: "未连接",
     realtimeLiveMuted: false,
-    voiceRecording: false,
+    realtimeSessionMode: "idle",
+    realtimePttHolding: false,
+    realtimePttStandby: false,
     pttPressed: false,
     pttHotkeyLabel: "右 ⌥",
-    voiceTranscribing: false,
     agentStatus: "idle",
     agentStatusText: "就绪",
     voiceNotice: null,
@@ -1288,7 +1306,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     showShortcuts: true,
   });
 
-  expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true })).toEqual({
+  expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true, realtimeSessionMode: "live" })).toEqual({
     primary: "实时对话",
     detail: "连接中…",
     dotTone: "amber",
@@ -1301,6 +1319,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     resolveMainHeaderStatus({
       ...base,
       realtimeLiveActive: true,
+      realtimeSessionMode: "live",
       realtimeLiveStatus: "说话中…",
     }),
   ).toEqual({
@@ -1316,6 +1335,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     resolveMainHeaderStatus({
       ...base,
       realtimeLiveActive: true,
+      realtimeSessionMode: "live",
       realtimeLiveStatus: "思考中…",
     }),
   ).toEqual({
@@ -1331,6 +1351,7 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     resolveMainHeaderStatus({
       ...base,
       realtimeLiveActive: true,
+      realtimeSessionMode: "live",
       realtimeLiveMuted: true,
       realtimeLiveStatus: "已静音",
     }),
@@ -1346,7 +1367,9 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
   expect(
     resolveMainHeaderStatus({
       ...base,
-      voiceRecording: true,
+      realtimeLiveActive: true,
+      realtimeSessionMode: "ptt",
+      realtimePttHolding: true,
       pttPressed: true,
     }),
   ).toEqual({
@@ -1356,6 +1379,40 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     pulse: true,
     detailTone: "default",
     showShortcuts: false,
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeSessionMode: "ptt",
+      realtimePttStandby: false,
+      realtimeLiveStatus: "说话中…",
+    }),
+  ).toEqual({
+    primary: "按住对话",
+    detail: "说话中…",
+    dotTone: "emerald",
+    pulse: true,
+    detailTone: "default",
+    showShortcuts: false,
+  });
+
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeSessionMode: "ptt",
+      realtimePttStandby: true,
+      realtimeLiveStatus: "待命中",
+    }),
+  ).toEqual({
+    primary: "Halo",
+    detail: "",
+    dotTone: "none",
+    pulse: false,
+    detailTone: "default",
+    showShortcuts: true,
   });
 
   expect(
@@ -1623,12 +1680,11 @@ test("classifies high-risk Action Guard tools, protects skills, and routes backg
   recordSkillUsage("auto-weekly-report");
   expect(isProtectedSkill({ id: "auto-weekly-report", source: "halo" })).toBe(true);
 
-  // Background model slot falls back to main model when blank, uses explicit model when set
-  updateActiveCredentials({ model: "gpt-5", backgroundModel: "" });
-  expect(getBackgroundProvider().creds.model).toBe("gpt-5");
-  updateActiveCredentials({ backgroundModel: "gpt-4.1-mini" });
+  // Background model slot routes independently via modelSlots.background
+  expect(getBackgroundProvider().creds.model).toBe("gpt-6-luna");
+  setModelSlot("background", { providerId: "openai", model: "gpt-4.1-mini" });
   expect(getBackgroundProvider().creds.model).toBe("gpt-4.1-mini");
-  updateActiveCredentials({ backgroundModel: "" });
+  setModelSlot("background", { providerId: "openai", model: "gpt-6-luna" });
 
   // Built-in knowledge tools are exposed in both control and realtime modes
   const controlNames = getToolsForMode("control", true).map((t) => t.name);
@@ -1915,15 +1971,16 @@ test("exposes system overlay targeting parameters on get_ui_tree tool schema", (
 });
 
 test("keeps header shortcut hints consistent and predictable across all status states", () => {
-  const base = {
+  const base: HeaderStatusInput = {
     realtimeLiveConnecting: false,
     realtimeLiveActive: false,
     realtimeLiveStatus: "",
     realtimeLiveMuted: false,
-    voiceRecording: false,
+    realtimeSessionMode: "idle",
+    realtimePttHolding: false,
+    realtimePttStandby: false,
     pttPressed: false,
-    pttHotkeyLabel: "右侧 Option",
-    voiceTranscribing: false,
+    pttHotkeyLabel: "右 ⌥",
     agentStatus: "idle" as const,
     agentStatusText: "",
     voiceNotice: null as { ok: boolean; text: string } | null,
@@ -1935,12 +1992,19 @@ test("keeps header shortcut hints consistent and predictable across all status s
   // Clean idle (Home & Task Detail) -> ALWAYS shows right-side shortcuts
   expect(resolveMainHeaderStatus(base).showShortcuts).toBe(true);
   expect(resolveMainHeaderStatus({ ...base, hasCurrentSession: true }).showShortcuts).toBe(true);
+  expect(
+    resolveMainHeaderStatus({
+      ...base,
+      realtimeLiveActive: true,
+      realtimeSessionMode: "ptt",
+      realtimePttStandby: true,
+    }).showShortcuts,
+  ).toBe(true);
 
   // Any active voice / realtime / agent / error / paused / notice state -> hides right-side shortcuts consistently
-  expect(resolveMainHeaderStatus({ ...base, voiceRecording: true, pttPressed: true }).showShortcuts).toBe(false);
-  expect(resolveMainHeaderStatus({ ...base, voiceTranscribing: true }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, realtimePttHolding: true, pttPressed: true }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true }).showShortcuts).toBe(false);
-  expect(resolveMainHeaderStatus({ ...base, realtimeLiveActive: true, realtimeLiveStatus: "说话中…" }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, realtimeLiveActive: true, realtimeSessionMode: "live", realtimeLiveStatus: "说话中…" }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, agentStatus: "running", agentStatusText: "点击按钮" }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, agentStatus: "paused", agentStatusText: "等待确认" }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, agentStatus: "error", voiceNotice: { ok: false, text: "网络超时" } }).showShortcuts).toBe(false);
@@ -2295,4 +2359,99 @@ test("lazy action persistence filters casual Q&A while promoting desktop workflo
     2,
   );
   expect(picked.map((x) => x.id)).toEqual(["c", "d"]);
+});
+
+test("defaults modelSlots to OpenAI strongest models and supports capability matrix & cross-provider pairing", async () => {
+  const prev = settings();
+  try {
+    expect(DEFAULT_REALTIME_MODEL_ID).toBe("gpt-realtime-2.1");
+    expect(DEFAULT_CONTROL_MODEL_ID).toBe("gpt-6.1-terra");
+    expect(DEFAULT_BACKGROUND_MODEL_ID).toBe("gpt-6-luna");
+
+    expect(prev.modelSlots.realtime).toEqual({ providerId: "openai", model: "gpt-realtime-2.1" });
+    expect(prev.modelSlots.control).toEqual({ providerId: "openai", model: "gpt-6.1-terra" });
+    expect(prev.modelSlots.background).toEqual({ providerId: "openai", model: "gpt-6-luna" });
+
+    const openai = PROVIDERS.find((p) => p.id === "openai")!;
+    const anthropic = PROVIDERS.find((p) => p.id === "anthropic")!;
+    const qwen = PROVIDERS.find((p) => p.id === "qwen")!;
+
+    expect(evaluateProviderForRole(openai, "realtime")).toEqual({ supported: true });
+    expect(evaluateProviderForRole(anthropic, "realtime")).toEqual({
+      supported: false,
+      reason: "不支持实时语音",
+    });
+
+    const rtModel = openai.catalogModels.find((m) => m.id === "gpt-realtime-2.1")!;
+    const ctrlModel = openai.catalogModels.find((m) => m.id === "gpt-6.1-terra")!;
+    const qwenTurbo = qwen.catalogModels.find((m) => m.id === "qwen-turbo")!;
+
+    expect(evaluateModelForRole(openai, rtModel, "realtime").supported).toBe(true);
+    expect(evaluateModelForRole(openai, ctrlModel, "realtime")).toEqual({
+      supported: false,
+      reason: "非实时语音",
+    });
+    expect(evaluateModelForRole(openai, rtModel, "control")).toEqual({
+      supported: false,
+      reason: "仅实时语音",
+    });
+    expect(evaluateModelForRole(qwen, qwenTurbo, "control")).toEqual({
+      supported: false,
+      reason: "无视觉能力",
+    });
+    expect(evaluateModelForRole(qwen, qwenTurbo, "background").supported).toBe(true);
+
+    // Cross-provider slot assignment works independently
+    setModelSlot("realtime", { providerId: "gemini", model: "gemini-live-duplex-1" });
+    setModelSlot("control", { providerId: "anthropic", model: "claude-sonnet-5-5" });
+    setModelSlot("background", { providerId: "openai", model: "gpt-6-luna" });
+
+    expect(getRealtimeProvider().preset.id).toBe("gemini");
+    expect(getRealtimeProvider().model).toBe("gemini-live-duplex-1");
+    expect(getControlProvider().preset.id).toBe("anthropic");
+    expect(getControlProvider().model).toBe("claude-sonnet-5-5");
+    expect(getBackgroundProvider().preset.id).toBe("openai");
+    expect(getBackgroundProvider().creds.model).toBe("gpt-6-luna");
+    expect(getBackgroundProvider().creds.visionEnabled).toBe(false);
+  } finally {
+    await saveSettings(prev);
+  }
+});
+
+test("builds unified realtime session setup payloads for both live VAD and manual PTT modes", () => {
+  const openaiPtt = buildRealtimeSessionSetupPayload({
+    protocol: "openai-realtime",
+    model: "gpt-realtime-2.1",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "ptt",
+    voice: "coral",
+  });
+  expect(openaiPtt.type).toBe("session.update");
+  const openaiPttSession = openaiPtt.session as Record<string, unknown>;
+  expect(openaiPttSession.voice).toBe("coral");
+  expect(openaiPttSession.turn_detection).toBeNull();
+
+  const openaiLive = buildRealtimeSessionSetupPayload({
+    protocol: "openai-realtime",
+    model: "gpt-realtime-2.1",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "live",
+    voice: "marin",
+  });
+  const openaiLiveSession = openaiLive.session as Record<string, unknown>;
+  expect(openaiLiveSession.voice).toBe("marin");
+  expect((openaiLiveSession.turn_detection as Record<string, unknown>).type).toBe("server_vad");
+
+  const geminiPtt = buildRealtimeSessionSetupPayload({
+    protocol: "gemini-live",
+    model: "gemini-live-1",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "ptt",
+  });
+  const geminiSetup = geminiPtt.setup as Record<string, unknown>;
+  const rtInputCfg = geminiSetup.realtimeInputConfig as Record<string, unknown>;
+  expect((rtInputCfg.automaticActivityDetection as Record<string, unknown>).disabled).toBe(true);
 });

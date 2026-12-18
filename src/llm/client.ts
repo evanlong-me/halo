@@ -1,5 +1,8 @@
 import {
+  inferModelCapabilities,
   normalizeThinkingLevel,
+  setFetchedProviderModels,
+  type ModelCatalogEntry,
   type ProviderCredentials,
   type ProviderPreset,
   type ThinkingLevel,
@@ -1510,21 +1513,146 @@ export async function callModel(params: {
   });
 }
 
+const NON_CHAT_MODEL_RE =
+  /(embedding|whisper|tts-|dall-e|moderation|imagen|veo|babbage|davinci|\baqa\b|text-embedding|audio-preview|transcribe)/i;
+
+/**
+ * Fetches available models from the provider's official `/models` endpoint and normalizes
+ * them into `ModelCatalogEntry` items with inferred capabilities.
+ */
+export async function fetchProviderModels(
+  preset: ProviderPreset,
+  creds: ProviderCredentials,
+  signal?: AbortSignal,
+): Promise<ModelCatalogEntry[]> {
+  const baseUrl = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
+  const apiKey = creds.apiKey.trim();
+  if (!apiKey && preset.id !== "custom") {
+    throw new Error(`请先填写 ${preset.shortName} 的 API 密钥`);
+  }
+
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => ctrl.abort(), 15_000);
+
+  try {
+    if (preset.protocol === "gemini") {
+      const url = `${baseUrl}/models?key=${encodeURIComponent(apiKey)}&pageSize=200`;
+      const resp = await fetch(url, { method: "GET", signal: ctrl.signal });
+      const data = (await resp.json().catch(() => ({}))) as {
+        models?: Array<{
+          name?: string;
+          displayName?: string;
+          supportedGenerationMethods?: string[];
+        }>;
+        error?: { message?: string };
+      };
+      if (!resp.ok) {
+        throw new Error(data.error?.message || `HTTP ${resp.status}`);
+      }
+      const list: ModelCatalogEntry[] = [];
+      for (const item of data.models ?? []) {
+        const rawName = String(item.name ?? "").replace(/^models\//i, "").trim();
+        if (!rawName || NON_CHAT_MODEL_RE.test(rawName)) continue;
+        const entry = inferModelCapabilities(
+          preset.id,
+          rawName,
+          item.supportedGenerationMethods,
+        );
+        if (item.displayName && item.displayName.trim() && item.displayName !== rawName) {
+          entry.label = item.displayName.trim();
+        }
+        list.push(entry);
+      }
+      setFetchedProviderModels(preset.id, list);
+      return list;
+    }
+
+    if (preset.protocol === "anthropic") {
+      const resp = await fetch(`${baseUrl}/models`, {
+        method: "GET",
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        signal: ctrl.signal,
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        data?: Array<{ id?: string; display_name?: string }>;
+        error?: { message?: string };
+      };
+      if (!resp.ok) {
+        throw new Error(data.error?.message || `HTTP ${resp.status}`);
+      }
+      const list: ModelCatalogEntry[] = [];
+      for (const item of data.data ?? []) {
+        const id = String(item.id ?? "").trim();
+        if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
+        const entry = inferModelCapabilities(preset.id, id);
+        if (item.display_name && item.display_name.trim() && item.display_name !== id) {
+          entry.label = item.display_name.trim();
+        }
+        list.push(entry);
+      }
+      setFetchedProviderModels(preset.id, list);
+      return list;
+    }
+
+    // OpenAI & OpenAI-compatible
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const resp = await fetch(`${baseUrl}/models`, {
+      method: "GET",
+      headers,
+      signal: ctrl.signal,
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      data?: Array<{ id?: string }>;
+      error?: { message?: string };
+      message?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(data.error?.message || data.message || `HTTP ${resp.status}`);
+    }
+    const list: ModelCatalogEntry[] = [];
+    for (const item of data.data ?? []) {
+      const id = String(item.id ?? "").trim();
+      if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
+      list.push(inferModelCapabilities(preset.id, id));
+    }
+    setFetchedProviderModels(preset.id, list);
+    return list;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function testConnection(
   preset: ProviderPreset,
   creds: ProviderCredentials,
+  modelOverride?: string,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const start = Date.now();
+  const effectiveModel =
+    modelOverride?.trim() ||
+    creds.model.trim() ||
+    preset.defaultModel ||
+    preset.catalogModels.find((m) => !m.capabilities.realtime)?.id ||
+    "";
   try {
     const res = await callModel({
       preset,
-      creds,
+      creds: { ...creds, model: effectiveModel },
       systemPrompt: "Reply with OK only.",
       messages: [{ role: "user", text: "ping" }],
       tools: [],
       thinkingLevelOverride: "minimal",
     });
     const latencyMs = Date.now() - start;
+    // Silently refresh provider model catalog on successful connection test
+    void fetchProviderModels(preset, creds).catch(() => undefined);
     return {
       ok: true,
       latencyMs,
