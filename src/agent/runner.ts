@@ -30,8 +30,10 @@ import {
   realtimePttHolding,
   realtimePttStandby,
   realtimeSessionMode,
+  resetLiveCursorStateCache,
   startLocalLiveSession,
   stopLocalLiveSession,
+  syncLiveCursorState,
   toggleLocalLiveMute,
   type LocalRealtimeMode,
 } from "./local-live";
@@ -806,9 +808,11 @@ function buildSystemPrompt(
   const modeDesc =
     "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
 
-  const obsHint = visionEnabled
-    ? "Use `capture_screen` when visual inspection is needed (`image` + optional `screen: N`, or `logical` for `get_ui_tree` `(cx, cy)`)."
-    : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
+  const obsHint = liveVoiceMode && visionEnabled
+    ? "LIVE SCREEN SHARE ACTIVE: You are continuously seeing the user's shared Mac screen in real time—each voice turn and each desktop action automatically streams the latest screen frame to you. NEVER ask to take screenshots; act immediately and briskly using the shared screen coordinates (`image` or `normalized` 0..1000, or `get_ui_tree` `logical` when needed)."
+    : visionEnabled
+      ? "Use `capture_screen` when visual inspection is needed (`image` + optional `screen: N`, or `logical` for `get_ui_tree` `(cx, cy)`)."
+      : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
 
   const s = settings();
   const dialectStyle =
@@ -873,9 +877,9 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     case "kb_save":
       return "沉淀知识中…";
     case "capture_screen":
-      return "观察屏幕…";
+      return realtimeLiveActive() ? "同步画面…" : "观察屏幕…";
     case "get_ui_tree":
-      return "读取界面…";
+      return realtimeLiveActive() ? "定位控件…" : "读取界面…";
     case "keyboard_type":
     case "keyboard_hotkey":
       // Native Rust `keyboard_type` / `keyboard_hotkey` drives live typing caret & keycap visuals directly
@@ -970,7 +974,11 @@ async function snapRealtimeClickToAxTree(
     .toLowerCase();
   if (cleaned.length < 2) return null;
 
-  const tree = await Native.getUiTree(100, { includeSystemOverlays: true }).catch(() => null);
+  // Hard 60ms latency budget so heavy Electron/Chrome AX trees never slow down live mouse clicks
+  const tree = await Promise.race([
+    Native.getUiTree(60, { includeSystemOverlays: true }).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 60)),
+  ]);
   if (!tree) return null;
   const overlayNodes = (tree.systemOverlays ?? []).flatMap((ov) =>
     Array.isArray(ov.nodes) ? ov.nodes : [],
@@ -1343,15 +1351,11 @@ async function executeTool(
       });
       const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
       const cursorLabel = rawLabel || "移动中…";
-      let snappedAx: { x: number; y: number; matchedTitle: string } | null = null;
-      if (realtimeLiveActive() && target.coordinateSpace !== "logical" && rawLabel) {
-        snappedAx = await snapRealtimeClickToAxTree(rawLabel, target.logicalX, target.logicalY);
-      }
-      const useLogical = Boolean(snappedAx) || target.coordinateSpace !== "image";
+      const useLogical = target.coordinateSpace !== "image";
       const res = await Native.mouseAction({
         action: "move",
-        x: snappedAx ? snappedAx.x : target.coordinateSpace === "image" ? x : target.logicalX,
-        y: snappedAx ? snappedAx.y : target.coordinateSpace === "image" ? y : target.logicalY,
+        x: target.coordinateSpace === "image" ? x : target.logicalX,
+        y: target.coordinateSpace === "image" ? y : target.logicalY,
         coordinateSpace: useLogical ? "logical" : "image",
         imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
         imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
@@ -1360,7 +1364,7 @@ async function executeTool(
         logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
         logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
         label: cursorLabel,
-        speed: s.mouseSpeed,
+        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
       });
       const stepLabel = rawLabel
         ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
@@ -1440,7 +1444,7 @@ async function executeTool(
         logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
         label: cursorLabel,
         modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
-        speed: s.mouseSpeed,
+        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
       });
       const stepLabel = rawLabel
         ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
@@ -1505,7 +1509,7 @@ async function executeTool(
         logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
         label: dragButton === "right" ? "右键拖拽" : "拖拽",
         modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
-        speed: s.mouseSpeed,
+        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
       });
       return {
         ok: res.ok,
@@ -1554,7 +1558,7 @@ async function executeTool(
         logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
         logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
         label: "滚动",
-        speed: s.mouseSpeed,
+        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
       });
       return {
         ok: res.ok,
@@ -2306,8 +2310,16 @@ async function runLoop(
               5.6,
             );
           }
-          if (forceSpeakOutcome) {
-            void speakTextIfReady(displayText, true, undefined, undefined, lastUserText, true);
+          if (forceSpeakOutcome || settings().autoSpeakOutcome) {
+            const spokenText = extractSpokenSummary(displayText) || displayText;
+            void speakTextIfReady(
+              spokenText,
+              forceSpeakOutcome,
+              undefined,
+              undefined,
+              lastUserText,
+              forceSpeakOutcome,
+            );
           }
         }
         if (runId === activeRunId) {
@@ -2532,11 +2544,83 @@ async function runLoop(
   }
 }
 
+const LIVE_GUI_MUTATION_TOOLS = new Set([
+  "mouse_click",
+  "mouse_drag",
+  "mouse_scroll",
+  "keyboard_type",
+  "keyboard_hotkey",
+  "open_app",
+  "open_url",
+  "open_path",
+]);
+
+/**
+ * Grabs the latest frame directly from Halo's persistent SCStream screen-share cache
+ * (~2-8ms, zero one-shot screenshot flash/overhead) for real-time voice mode.
+ */
+async function grabLiveSharedScreenFrame(): Promise<{
+  images: ImageAttachment[];
+  metaLine: string;
+} | null> {
+  const { preset, creds } = getControlProvider();
+  if (!creds.visionEnabled) return null;
+  try {
+    const cap = await Native.captureScreen(1024, true, {
+      cursorOnly: true,
+      useStreamCache: true,
+      quality: 0.65,
+      aspectAlign: preset.protocol === "anthropic",
+    });
+    if (!cap.base64 && (!Array.isArray(cap.screens) || cap.screens.length === 0)) {
+      return null;
+    }
+    lastCaptureMeta = {
+      imageWidth: cap.imageWidth,
+      imageHeight: cap.imageHeight,
+      logicalOriginX: cap.logicalOriginX ?? 0,
+      logicalOriginY: cap.logicalOriginY ?? 0,
+      logicalWidth: cap.logicalWidth,
+      logicalHeight: cap.logicalHeight,
+    };
+    lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
+    if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
+    const images: ImageAttachment[] =
+      lastCaptureScreens.length > 0
+        ? lastCaptureScreens.map((sc) => ({
+            base64: sc.base64,
+            mimeType: sc.mimeType,
+            label: sc.label,
+          }))
+        : [{ base64: cap.base64, mimeType: cap.mimeType }];
+    let metaLine = `Live shared screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)}).`;
+    if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
+      metaLine += `\nActive macOS system overlays (click via logical (cx, cy)): ${JSON.stringify(cap.activeSystemOverlays).slice(0, 2000)}`;
+    }
+    return { images, metaLine };
+  } catch {
+    return null;
+  }
+}
+
+async function captureLiveSharedScreenMessage(promptPrefix: string): Promise<ChatMessage> {
+  const frame = await grabLiveSharedScreenFrame();
+  if (frame) {
+    return {
+      role: "user",
+      text: `${promptPrefix}\n${frame.metaLine}`,
+      images: frame.images,
+    };
+  }
+  return captureObservationMessage(promptPrefix);
+}
+
 /**
  * Starts a Unified Local Full-Duplex Realtime Voice & Desktop Control Session:
  *   - Local Qwen3-ASR 0.6B + Rust AEC3/Earshot VAD -> unified main brain (`getControlProvider()`)
- *   - Streaming SSE text -> StreamingSpeechChunker -> warm MLX Qwen3-TTS 1.7B (Mandarin/Sichuanese/Beijing/English)
- *   - Direct screen perception, `[POINT]` virtual cursor flight, and full desktop/MCP/Skill execution
+ *   - Persistent SCStream live screen sharing (zero manual screenshots!)
+ *   - Streaming SSE text -> Action-Synced LocalSpeechPipeline -> warm MLX Qwen3-TTS 1.7B
+ *   - Direct high-speed desktop/MCP/Skill execution synchronized with 120Hz virtual cursor copy
  */
 export async function startRealtimeSession(
   interactionMode: LocalRealtimeMode = "live",
@@ -2565,7 +2649,9 @@ export async function startRealtimeSession(
   }
 
   const effectiveVision = creds.visionEnabled;
-  const tools = getToolsForMode(effectiveVision);
+  // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
+  // omit `capture_screen` so the model never wastes a round-trip taking manual screenshots.
+  const tools = getToolsForMode(effectiveVision, { liveScreenShare: effectiveVision });
   const callStartedAt = Date.now();
   markUserInteraction(callStartedAt);
   liveRealtimeTranscriptBuffer = [];
@@ -2659,6 +2745,7 @@ export async function startRealtimeSession(
     isExecutingTools = false;
     liveTurnSteers.length = 0;
     realtimeLiveStatus.set("思考中…");
+    syncLiveCursorState("thinking");
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
@@ -2672,7 +2759,7 @@ export async function startRealtimeSession(
     };
 
     try {
-      const obsMsg = await captureObservationMessage(`User says (voice): ${spokenText}`);
+      const obsMsg = await captureLiveSharedScreenMessage(`User says (voice): ${spokenText}`);
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       liveConversation.push(obsMsg);
       pruneOldScreenImages();
@@ -2683,12 +2770,17 @@ export async function startRealtimeSession(
 
         if (liveTurnSteers.length > 0) {
           const mergedSteer = liveTurnSteers.splice(0, liveTurnSteers.length).join("\n");
-          const steerObs = await captureObservationMessage(
+          const steerObs = await captureLiveSharedScreenMessage(
             `[用户通话中实时补充/纠偏]: ${mergedSteer}`,
           );
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
           liveConversation.push(steerObs);
           pruneOldScreenImages();
+        }
+
+        if (step > 0 && !isLocalSpeakerActive()) {
+          realtimeLiveStatus.set("思考中…");
+          syncLiveCursorState("thinking");
         }
 
         let streamingAssistantId: string | null = null;
@@ -2708,6 +2800,7 @@ export async function startRealtimeSession(
           },
           onPoint: (point) => {
             if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+            resetLiveCursorStateCache();
             const sid = ensureVoiceTrajectory();
             triggerCursorPointFromTag(point, undefined, sid, "normalized");
             setSessionDuration(sid, Date.now() - callStartedAt);
@@ -2715,6 +2808,9 @@ export async function startRealtimeSession(
           onSpeakingStart: () => {
             if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
               realtimeLiveStatus.set("说话中…");
+              if (!isExecutingTools) {
+                syncLiveCursorState("speaking");
+              }
             }
           },
         });
@@ -2789,8 +2885,10 @@ export async function startRealtimeSession(
         }
 
         isExecutingTools = true;
+        resetLiveCursorStateCache();
         realtimeActionRunning.set(true);
         realtimeActionLabel.set(friendlyToolStatus(response.toolCalls[0]?.name || "操作中…"));
+        let ranGuiMutation = false;
 
         for (let i = 0; i < response.toolCalls.length; i++) {
           const tc = response.toolCalls[i];
@@ -2818,6 +2916,9 @@ export async function startRealtimeSession(
               turnAbort.signal,
               targetSessionId,
             );
+            if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
+              ranGuiMutation = true;
+            }
             appendTimeline({
               kind: "tool",
               title: outcome.summary,
@@ -2866,6 +2967,33 @@ export async function startRealtimeSession(
             });
           }
         }
+
+        // Automatically attach the fresh SCStream shared-screen frame onto the last tool result
+        // (~2-8ms) so the next LLM step immediately verifies screen state with ZERO screenshot calls!
+        if (
+          ranGuiMutation &&
+          effectiveVision &&
+          !turnAbort.signal.aborted &&
+          activeTurnRunId === myTurnRunId
+        ) {
+          await sleepAbortable(45, turnAbort.signal);
+          if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+            const freshFrame = await grabLiveSharedScreenFrame();
+            if (freshFrame && liveConversation.length > 0) {
+              const lastIdx = liveConversation.length - 1;
+              const lastMsg = liveConversation[lastIdx];
+              if (lastMsg && lastMsg.role === "tool") {
+                liveConversation[lastIdx] = {
+                  ...lastMsg,
+                  content: `${lastMsg.content}\n[Live shared screen updated: ${freshFrame.metaLine}]`,
+                  images: freshFrame.images,
+                };
+                pruneOldScreenImages();
+              }
+            }
+          }
+        }
+
         if (activeTurnRunId === myTurnRunId) {
           isExecutingTools = false;
           realtimeActionRunning.set(false);
@@ -2887,8 +3015,20 @@ export async function startRealtimeSession(
         isExecutingTools = false;
         realtimeActionRunning.set(false);
         realtimeActionLabel.set("");
-        if (!isLocalSpeakerActive() && realtimeLiveActive() && !realtimeLiveMuted()) {
-          realtimeLiveStatus.set(realtimeSessionMode() === "ptt" ? "松手待命" : "聆听中…");
+        if (realtimeLiveActive()) {
+          if (isLocalSpeakerActive()) {
+            realtimeLiveStatus.set("说话中…");
+            syncLiveCursorState("speaking");
+          } else if (realtimeLiveMuted()) {
+            realtimeLiveStatus.set("已静音");
+            syncLiveCursorState("muted");
+          } else if (realtimeSessionMode() === "ptt") {
+            realtimeLiveStatus.set("松手待命");
+            syncLiveCursorState("ptt_standby");
+          } else {
+            realtimeLiveStatus.set("聆听中…");
+            syncLiveCursorState("listening");
+          }
         }
       }
     }
@@ -2918,6 +3058,16 @@ export async function startRealtimeSession(
     realtimeActionRunning.set(false);
     realtimeActionLabel.set("");
     appendTimeline({ kind: "system", title: "已停止当前桌面操作", ok: true });
+    if (realtimeLiveActive()) {
+      syncLiveCursorState(
+        realtimeLiveMuted()
+          ? "muted"
+          : realtimeSessionMode() === "ptt"
+            ? "ptt_standby"
+            : "listening",
+        { force: true },
+      );
+    }
     return true;
   };
 
@@ -3039,6 +3189,10 @@ export async function startRealtimeSession(
         activeLiveTextInjectHook = null;
       }
       return;
+    }
+    // Pre-warm persistent SCStream live screen-share cache immediately in the background
+    if (effectiveVision) {
+      void grabLiveSharedScreenFrame().catch(() => undefined);
     }
     if (interactionMode === "live") {
       playSfx("call_start");

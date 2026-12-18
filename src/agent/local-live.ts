@@ -302,6 +302,112 @@ interface LocalLiveSessionState {
   cancelPttTurn: () => void;
 }
 
+export type LiveCursorPhase =
+  | "listening"
+  | "hearing"
+  | "transcribing"
+  | "thinking"
+  | "speaking"
+  | "muted"
+  | "ptt_hold"
+  | "ptt_standby";
+
+let lastLiveCursorKey = "";
+
+export function resetLiveCursorStateCache(): void {
+  lastLiveCursorKey = "";
+}
+
+/**
+ * Synchronizes the 120Hz virtual cursor's visual mode & right-side copy with the
+ * current full-duplex real-time phase (only emits IPC on actual state transitions;
+ * live waveform amplitude is streamed continuously by Rust `audio_native.rs`).
+ */
+export function syncLiveCursorState(
+  phase: LiveCursorPhase,
+  opts?: { label?: string; level?: number; force?: boolean },
+): void {
+  const label =
+    opts?.label ??
+    (phase === "listening"
+      ? "实时聆听中…"
+      : phase === "hearing"
+        ? "正在听你说…"
+        : phase === "transcribing"
+          ? "听写识别中…"
+          : phase === "thinking"
+            ? "思考中…"
+            : phase === "speaking"
+              ? "回复播报中…"
+              : phase === "muted"
+                ? "通话已静音"
+                : phase === "ptt_hold"
+                  ? "按住聆听中…"
+                  : "");
+  const key = `${phase}|${label}`;
+  if (!opts?.force && key === lastLiveCursorKey) return;
+  lastLiveCursorKey = key;
+
+  if (phase === "ptt_standby") {
+    void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+    return;
+  }
+
+  if (phase === "listening") {
+    void Native.virtualCursor({
+      cmd: "mode",
+      mode: "live",
+      follow: true,
+      forceFollow: true,
+      level: opts?.level ?? 0.14,
+      label,
+    }).catch(() => undefined);
+    return;
+  }
+
+  if (phase === "muted") {
+    void Native.virtualCursor({
+      cmd: "mode",
+      mode: "live",
+      follow: true,
+      forceFollow: true,
+      level: 0.0,
+      label,
+    }).catch(() => undefined);
+    return;
+  }
+
+  if (phase === "ptt_hold") {
+    void Native.virtualCursor({
+      cmd: "mode",
+      mode: "waveform",
+      follow: true,
+      forceFollow: true,
+      level: opts?.level ?? 0.16,
+      label,
+    }).catch(() => undefined);
+    return;
+  }
+
+  if (phase === "hearing" || phase === "speaking") {
+    void Native.virtualCursor({
+      cmd: "mode",
+      mode: "waveform",
+      follow: phase === "hearing",
+      level: opts?.level ?? 0.18,
+      label,
+    }).catch(() => undefined);
+    return;
+  }
+
+  // transcribing | thinking
+  void Native.virtualCursor({
+    cmd: "mode",
+    mode: "spinner",
+    label,
+  }).catch(() => undefined);
+}
+
 let sessionSeq = 0;
 let activeSession: LocalLiveSessionState | null = null;
 let pendingPttCommitAfterConnect = false;
@@ -369,9 +475,11 @@ export async function stopLocalLiveSession(): Promise<void> {
   realtimeLiveStatus.set("未连接");
   realtimeLiveTranscript.set("");
   latestSpeakerActive = false;
+  resetLiveCursorStateCache();
 
   await Native.voiceStopSpeak().catch(() => undefined);
   await Native.voiceStreamStop().catch(() => undefined);
+  await Native.stopCaptureStream().catch(() => undefined);
   void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
 }
 
@@ -445,16 +553,13 @@ export async function startLocalLiveSession(params: {
         prevGateOpen = false;
         realtimeLiveStatus.set("已静音");
         if (!params.isExecutingTools?.()) {
-          void Native.virtualCursor({
-            cmd: "mode",
-            mode: "waveform",
-            level: 0.02,
-            follow: true,
-            label: "已静音",
-          }).catch(() => undefined);
+          syncLiveCursorState("muted");
         }
       } else {
         realtimeLiveStatus.set("聆听中…");
+        if (!params.isExecutingTools?.()) {
+          syncLiveCursorState("listening");
+        }
       }
     },
     beginPttPress: () => {
@@ -468,6 +573,7 @@ export async function startLocalLiveSession(params: {
       realtimeLiveStatus.set("聆听中…");
       interruptLocalSpeech();
       state.callbacks.onBargeIn?.();
+      syncLiveCursorState("ptt_hold", { force: true });
     },
     commitPttRelease: async () => {
       if (state.stopped || !state.pttHolding) return;
@@ -478,6 +584,7 @@ export async function startLocalLiveSession(params: {
       const pcm = concatBytes(chunks);
       if (pcm.byteLength < 5120) {
         realtimeLiveStatus.set("松手待命");
+        syncLiveCursorState("ptt_standby");
         return;
       }
       enqueueAsrPcm(pcm);
@@ -488,6 +595,7 @@ export async function startLocalLiveSession(params: {
       realtimePttHolding.set(false);
       realtimePttStandby.set(true);
       realtimeLiveStatus.set("已取消");
+      syncLiveCursorState("ptt_standby");
     },
   };
 
@@ -513,6 +621,9 @@ export async function startLocalLiveSession(params: {
         if (!pcm16k || pcm16k.byteLength < 5120) continue;
         state.transcribing = true;
         realtimeLiveStatus.set("识别中…");
+        if (!params.isExecutingTools?.()) {
+          syncLiveCursorState("transcribing");
+        }
         try {
           const b64 = bytesToBase64(pcm16k);
           const res = await Native.voiceTranscribePcm(b64, 16000);
@@ -523,6 +634,15 @@ export async function startLocalLiveSession(params: {
             state.callbacks.onUserUtterance(text);
           } else if (!params.isAssistantBusy() && !latestSpeakerActive) {
             realtimeLiveStatus.set(state.mode === "ptt" ? "松手待命" : "聆听中…");
+            if (!params.isExecutingTools?.()) {
+              syncLiveCursorState(
+                state.mode === "ptt"
+                  ? "ptt_standby"
+                  : realtimeLiveMuted()
+                    ? "muted"
+                    : "listening",
+              );
+            }
           }
         } catch (err) {
           if (!state.stopped) {
@@ -553,6 +673,10 @@ export async function startLocalLiveSession(params: {
     realtimeConnected.set(true);
     realtimeLiveActive.set(true);
     realtimeLiveStatus.set("聆听中…");
+    resetLiveCursorStateCache();
+    syncLiveCursorState(params.interactionMode === "ptt" ? "ptt_hold" : "listening", {
+      force: true,
+    });
 
     if (params.interactionMode === "ptt") {
       if (pendingPttCancelDuringConnect) {
@@ -582,8 +706,12 @@ export async function startLocalLiveSession(params: {
 
           if (speakerActive !== prevSpeaking) {
             prevSpeaking = speakerActive;
+            const toolsRunning = Boolean(params.isExecutingTools?.());
             if (speakerActive && !realtimeLiveMuted()) {
               realtimeLiveStatus.set("说话中…");
+              if (!toolsRunning) {
+                syncLiveCursorState("speaking");
+              }
             } else if (!speakerActive && !params.isAssistantBusy() && !state.transcribing) {
               realtimeLiveStatus.set(
                 realtimeLiveMuted()
@@ -592,6 +720,15 @@ export async function startLocalLiveSession(params: {
                     ? "松手待命"
                     : "聆听中…",
               );
+              if (!toolsRunning) {
+                syncLiveCursorState(
+                  realtimeLiveMuted()
+                    ? "muted"
+                    : state.mode === "ptt" && !state.pttHolding
+                      ? "ptt_standby"
+                      : "listening",
+                );
+              }
             }
           }
 
@@ -599,13 +736,7 @@ export async function startLocalLiveSession(params: {
             if (state.pttHolding && rawChunks.length > 0) {
               state.pttChunks.push(...rawChunks);
               if (!params.isExecutingTools?.()) {
-                void Native.virtualCursor({
-                  cmd: "mode",
-                  mode: "waveform",
-                  level: Math.max(0.08, poll.level),
-                  follow: true,
-                  label: "聆听中…",
-                }).catch(() => undefined);
+                syncLiveCursorState("ptt_hold", { level: Math.max(0.08, poll.level) });
               }
             }
             continue;
@@ -632,13 +763,7 @@ export async function startLocalLiveSession(params: {
               }
               // Never rip the virtual cursor away from an active desktop click/typing operation
               if (!toolsRunning) {
-                void Native.virtualCursor({
-                  cmd: "mode",
-                  mode: "waveform",
-                  level: Math.max(0.08, poll.level),
-                  follow: true,
-                  label: "聆听中…",
-                }).catch(() => undefined);
+                syncLiveCursorState("hearing", { level: Math.max(0.08, poll.level) });
               }
               if (liveSpeechBytes >= MAX_LIVE_UTTERANCE_BYTES) {
                 const pcm = concatBytes(liveSpeechChunks);
@@ -653,7 +778,11 @@ export async function startLocalLiveSession(params: {
                 liveSpeechBytes = 0;
                 if (pcm.byteLength >= 7680) {
                   enqueueAsrPcm(pcm);
+                } else if (!toolsRunning && !params.isAssistantBusy() && !speakerActive) {
+                  syncLiveCursorState("listening");
                 }
+              } else if (prevGateOpen && !toolsRunning && !params.isAssistantBusy() && !speakerActive) {
+                syncLiveCursorState("listening");
               }
               for (const c of rawChunks) {
                 preRoll.push(c);

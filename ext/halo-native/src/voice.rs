@@ -2172,6 +2172,10 @@ pub fn speak(
             .map_err(|_| "tts turn router lock poisoned".to_string())?;
         router.alloc_standalone(barged)
     };
+    // Mark active synchronously BEFORE spawning the synthesis thread so immediate
+    // `voice_status()` polls from UI buttons never observe a false `speaking: false` gap.
+    CURRENT_TTS_TURN.store(audio_gen, Ordering::SeqCst);
+    TTS_SYNTH_IN_FLIGHT.store(1, Ordering::SeqCst);
     let voice_owned = voice.map(|s| s.to_string());
     let instruct_owned = instruct.map(|s| s.to_string());
     std::thread::spawn(move || {

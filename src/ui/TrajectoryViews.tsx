@@ -33,6 +33,7 @@ import {
   type SessionTokenUsage,
 } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
+import { outcomeSpeaking, toggleSpeakOutcome, voiceStatus } from "../agent/voice";
 import { formatHotkeySymbol } from "../llm/providers";
 import {
   HairlineProgress,
@@ -1000,12 +1001,58 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
 
       {/* Action Outcome & Voice Readout */}
       <View>
-        <SettingsGroupHeader
-          title="执行结果"
-          icon={volumeIcon}
-          right={replayStage() === "speak" ? "播报中…" : undefined}
-          dotColor={replayStage() === "speak" ? theme().emerald : undefined}
-        />
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 4,
+            marginBottom: 6,
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <If when={replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking}>
+              <StatusDot color={theme().emerald} size={4.5} pulse />
+            </If>
+            <If when={!(replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking)}>
+              <SvgIcon src={volumeIcon} size={11.5} color={theme().textMuted} />
+            </If>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 11,
+                fontWeight: "500",
+                color: theme().textMuted,
+              }}
+            >
+              执行结果
+            </Text>
+          </View>
+          <If when={Boolean(displayOutcome()) && agentStatus() !== "running"}>
+            <UIButton
+              label={
+                replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking
+                  ? "停止播报"
+                  : "播报"
+              }
+              icon={volumeIcon}
+              variant="secondary"
+              size="sm"
+              tone={() =>
+                replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking
+                  ? "emerald"
+                  : "default"
+              }
+              onPress={() => {
+                const text = displayOutcome();
+                if (!text) return;
+                playSfx("confirm");
+                void toggleSpeakOutcome(text, currentSession()?.prompt ?? "");
+              }}
+            />
+          </If>
+        </View>
         <View
           style={{
             ...settingsCardStyle(),

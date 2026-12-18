@@ -312,6 +312,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("Vivian");
   expect(app.texts()).toContain("试听");
   expect(app.texts()).toContain("方言口语协同");
+  expect(app.texts()).toContain("自动朗读结果");
   expect(app.texts()).toContain("操作音效");
   expect(app.texts()).toContain("离线语音包");
   expect(app.texts()).toContain("语音听写 · Qwen3-ASR 0.6B");
@@ -2713,4 +2714,16 @@ test("StreamingSpeechChunker handles split code fences across deltas and hides i
   expect(joined.includes("secret")).toBe(false);
   expect(joined.includes("你看右上角这里")).toBe(true);
   expect(joined.includes("这就看清楚了")).toBe(true);
+});
+
+test("live screen-share mode omits capture_screen tool and autoSpeakOutcome defaults to enabled", () => {
+  const normalVisionTools = getToolsForMode(true).map((t) => t.name);
+  const liveSharedTools = getToolsForMode(true, { liveScreenShare: true }).map((t) => t.name);
+
+  expect(normalVisionTools.includes("capture_screen")).toBe(true);
+  expect(liveSharedTools.includes("capture_screen")).toBe(false);
+  expect(liveSharedTools.includes("mouse_click")).toBe(true);
+  expect(liveSharedTools.includes("keyboard_type")).toBe(true);
+  expect(liveSharedTools.includes("get_ui_tree")).toBe(true);
+  expect(settings().autoSpeakOutcome).toBe(true);
 });

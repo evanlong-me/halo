@@ -582,6 +582,7 @@ export interface HaloSettings {
   modelSlots: ModelSlotsConfig;
   localTtsVoice: string;
   localDialectStyleEnabled: boolean;
+  autoSpeakOutcome: boolean;
   pttEnabled: boolean;
   pttHotkey: PttHotkeyConfig;
   liveToggleEnabled: boolean;
@@ -736,6 +737,7 @@ function buildDefaultSettings(): HaloSettings {
     modelSlots: buildDefaultModelSlots(),
     localTtsVoice: "Vivian",
     localDialectStyleEnabled: true,
+    autoSpeakOutcome: true,
     pttEnabled: true,
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
     liveToggleEnabled: true,
@@ -877,6 +879,10 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.localDialectStyleEnabled === "boolean"
             ? parsed.localDialectStyleEnabled
             : defaults.localDialectStyleEnabled,
+        autoSpeakOutcome:
+          typeof parsed.autoSpeakOutcome === "boolean"
+            ? parsed.autoSpeakOutcome
+            : defaults.autoSpeakOutcome,
         pttEnabled:
           typeof parsed.pttEnabled === "boolean" ? parsed.pttEnabled : defaults.pttEnabled,
         pttHotkey:
@@ -1179,6 +1185,11 @@ export function setLocalTtsVoice(localTtsVoice: string): void {
 export function setLocalDialectStyleEnabled(localDialectStyleEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, localDialectStyleEnabled });
+}
+
+export function setAutoSpeakOutcome(autoSpeakOutcome: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, autoSpeakOutcome });
 }
 
 export function setMouseSpeed(mouseSpeed: MouseSpeed): void {

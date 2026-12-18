@@ -584,9 +584,13 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
 ];
 
-export function getToolsForMode(visionEnabled: boolean): ToolSpec[] {
+export function getToolsForMode(
+  visionEnabled: boolean,
+  opts?: { liveScreenShare?: boolean },
+): ToolSpec[] {
   const mcpTools = getActiveMcpToolSpecs();
-  const core = !visionEnabled
+  const omitScreenshot = !visionEnabled || opts?.liveScreenShare === true;
+  const core = omitScreenshot
     ? ALL_TOOLS.filter((t) => t.name !== "capture_screen")
     : ALL_TOOLS;
   return [...core, ...mcpTools];

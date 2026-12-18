@@ -5,6 +5,7 @@ import clockIcon from "../../assets/icons/clock.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import sparkIcon from "../../assets/icons/spark.svg";
+import volumeIcon from "../../assets/icons/volume.svg";
 import zapIcon from "../../assets/icons/zap.svg";
 import pointerIcon from "../../assets/tray.svg";
 import { recentMemoryHint } from "../agent/memory";
@@ -21,6 +22,7 @@ import {
   agentStatusText,
   backToAgentsHome,
   injectRealtimeTextTurn,
+  liveTimeline,
   pendingActionGuard,
   realtimeActionRunning,
   realtimeLiveActive,
@@ -51,7 +53,10 @@ import {
 import {
   getVoiceDialectProfile,
   isLocalVoiceReady,
+  outcomeSpeaking,
+  toggleSpeakOutcome,
   voiceNotice,
+  voiceStatus,
 } from "../agent/voice";
 import {
   formatHotkeySymbol,
@@ -435,6 +440,123 @@ export function MainView(props: MainViewProps) {
       <Scroll style={{ flex: 1 }}>
         <If when={currentSession() === null}>
           <View style={{ paddingBottom: 14 }}>
+            <If
+              when={
+                (realtimeLiveActive() || realtimeLiveConnecting()) && liveTimeline().length > 0
+              }
+            >
+              <View
+                style={{
+                  marginHorizontal: 12,
+                  marginTop: 10,
+                  marginBottom: 6,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  borderRadius: THEME.radiusCard,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgSubtleSurface,
+                  borderWidth: 0.5,
+                  borderColor: theme().divider,
+                  gap: 6,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <StatusDot color={theme().emerald} size={4.5} pulse />
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 11,
+                        fontWeight: "600",
+                        color: theme().textMuted,
+                      }}
+                    >
+                      实时对话与同步操控
+                    </Text>
+                  </View>
+                  <If
+                    when={Boolean(
+                      [...liveTimeline()].reverse().find((i) => i.kind === "assistant")?.title,
+                    )}
+                  >
+                    <UIButton
+                      label={outcomeSpeaking() || voiceStatus().speaking ? "停止播报" : "播报"}
+                      icon={volumeIcon}
+                      variant="secondary"
+                      size="sm"
+                      tone={() =>
+                        outcomeSpeaking() || voiceStatus().speaking ? "emerald" : "default"
+                      }
+                      onPress={() => {
+                        const latestReply =
+                          [...liveTimeline()]
+                            .reverse()
+                            .find((i) => i.kind === "assistant")
+                            ?.title?.trim() ?? "";
+                        if (!latestReply) return;
+                        playSfx("confirm");
+                        void toggleSpeakOutcome(latestReply);
+                      }}
+                    />
+                  </If>
+                </View>
+                <Each of={liveTimeline().slice(-4)} key={(item) => item.id}>
+                  {(item) => (
+                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 10.5,
+                          fontWeight: "600",
+                          color:
+                            item().kind === "user"
+                              ? theme().textMuted
+                              : item().kind === "tool"
+                                ? theme().emerald
+                                : item().ok === false
+                                  ? theme().rose
+                                  : theme().textPrimary,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {item().kind === "user"
+                          ? "你"
+                          : item().kind === "tool"
+                            ? "操控"
+                            : item().kind === "system"
+                              ? "提示"
+                              : "Halo"}
+                      </Text>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          flex: 1,
+                          fontSize: 11.5,
+                          lineHeight: 16,
+                          numberOfLines: 3,
+                          color:
+                            item().kind === "tool"
+                              ? theme().textMuted
+                              : item().ok === false
+                                ? theme().rose
+                                : theme().textBody,
+                        }}
+                      >
+                        {item().title}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
+
             <If when={ambientCard() !== null}>
               <View
                 style={{

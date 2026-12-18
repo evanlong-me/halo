@@ -31,6 +31,7 @@ import {
 import {
   formatHotkeySymbol,
   saveSettings,
+  setAutoSpeakOutcome,
   setLiveToggleEnabled,
   setLocalDialectStyleEnabled,
   setLocalTtsVoice,
@@ -386,6 +387,35 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       onPress={() => {
                         const next = !settings().localDialectStyleEnabled;
                         setLocalDialectStyleEnabled(next);
+                        playSfx("confirm");
+                      }}
+                    />
+                  </View>
+
+                  <View
+                    style={{
+                      minHeight: 46,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <View style={{ gap: 1 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                        自动朗读结果
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                        任务完成后自动用当前音色播报摘要
+                      </Text>
+                    </View>
+                    <PillToggle
+                      enabled={() => settings().autoSpeakOutcome}
+                      onPress={() => {
+                        const next = !settings().autoSpeakOutcome;
+                        setAutoSpeakOutcome(next);
                         playSfx("confirm");
                       }}
                     />

@@ -35,9 +35,25 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
 export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
 export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
 export const previewingVoiceId = signal<string | null>(null);
+export const outcomeSpeaking = signal<boolean>(false);
 
 let downloadPollTimer: ReturnType<typeof setInterval> | null = null;
 let previewPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function ensureSpeakingPolling(): void {
+  if (!previewPollTimer) {
+    previewPollTimer = setInterval(() => {
+      void refreshVoiceStatus();
+    }, 350);
+  }
+}
+
+function stopSpeakingPolling(): void {
+  if (previewPollTimer) {
+    clearInterval(previewPollTimer);
+    previewPollTimer = null;
+  }
+}
 
 function stopDownloadPolling(): void {
   if (downloadPollTimer) {
@@ -63,12 +79,14 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
   } else if (!anyDownloading) {
     stopDownloadPolling();
   }
-  if (!normalized.speaking && previewingVoiceId()) {
-    previewingVoiceId.set(null);
-    if (previewPollTimer) {
-      clearInterval(previewPollTimer);
-      previewPollTimer = null;
+  if (!normalized.speaking) {
+    if (previewingVoiceId()) {
+      previewingVoiceId.set(null);
     }
+    if (outcomeSpeaking()) {
+      outcomeSpeaking.set(false);
+    }
+    stopSpeakingPolling();
   }
 }
 
@@ -237,13 +255,10 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
   }
   const profile = getVoiceDialectProfile(cleanId);
   previewingVoiceId.set(cleanId);
+  outcomeSpeaking.set(false);
   try {
     await Native.voiceSpeak(profile.previewStory, cleanId, profile.previewInstruct, false);
-    if (!previewPollTimer) {
-      previewPollTimer = setInterval(() => {
-        void refreshVoiceStatus();
-      }, 350);
-    }
+    ensureSpeakingPolling();
   } catch (err) {
     previewingVoiceId.set(null);
     voiceNotice.set({
@@ -552,7 +567,7 @@ export async function speakTextIfReady(
 ): Promise<boolean> {
   const { cleanText, toneInstruct } = parseVoiceToneTag(text);
   if (!cleanText) return false;
-  if (!force) return false;
+  if (!force && !settings().autoSpeakOutcome) return false;
   if (!isTtsReady()) {
     await refreshVoiceStatus();
   }
@@ -564,10 +579,14 @@ export async function speakTextIfReady(
     toneInstruct ||
     inferContextVoiceInstruct(cleanText, contextHint ?? "", voice);
 
+  previewingVoiceId.set(null);
+  outcomeSpeaking.set(true);
   try {
     await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
+    ensureSpeakingPolling();
     return true;
   } catch (err) {
+    outcomeSpeaking.set(false);
     voiceNotice.set({
       ok: false,
       text: err instanceof Error ? err.message : String(err),
@@ -576,8 +595,18 @@ export async function speakTextIfReady(
   }
 }
 
+export async function toggleSpeakOutcome(text: string, contextHint?: string): Promise<void> {
+  if (outcomeSpeaking() || voiceStatus().speaking) {
+    stopVoiceAll();
+    return;
+  }
+  await speakTextIfReady(text, true, undefined, undefined, contextHint, true);
+}
+
 export function stopVoiceAll(): void {
   previewingVoiceId.set(null);
+  outcomeSpeaking.set(false);
+  stopSpeakingPolling();
   void Native.voiceStopSpeak().catch(() => undefined);
 }
 
