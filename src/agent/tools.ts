@@ -470,7 +470,7 @@ export const ALL_TOOLS: ToolSpec[] = [
 export const DELEGATE_DESKTOP_TASK_TOOL: ToolSpec = {
   name: "delegate_desktop_task",
   description:
-    "Delegate any visual GUI operation (clicking buttons/links/icons/menus, locating elements visually on screen, filling forms, scrolling/dragging to find targets, or completing multi-step desktop workflows) to Halo's high-precision specialist Control Model. The Control Model uses crisp full-resolution screenshots + Accessibility UI trees to click with pixel accuracy, verify every step, and return a concise completion summary. ALWAYS prefer this tool over guessing raw visual coordinates in mouse_click!",
+    "Delegate any desktop operation (clicking buttons/links/icons/menus, typing, scrolling, dragging, filling forms, managing files/terminal, running skills/MCP tools, or multi-step Mac workflows) to Halo's specialist Control Model. The Control Model inspects full-resolution screenshots + Accessibility trees, executes with pixel accuracy, verifies completion, and returns a concise summary for you to speak aloud.",
   parameters: {
     type: "object",
     properties: {
@@ -488,6 +488,23 @@ export const DELEGATE_DESKTOP_TASK_TOOL: ToolSpec = {
   },
 };
 
+/**
+ * Focused, low-bloat toolset for Hybrid Realtime Voice mode.
+ * Keeping the voice model's tool schema concise (9 high-signal tools instead of 26+ plus all MCP
+ * schemas) prevents tool-calling confusion, latency spikes, and missed delegations while the
+ * specialist Control Model (`delegate_desktop_task`) retains full desktop + Skills + KB + MCP power.
+ */
+const REALTIME_HYBRID_TOOL_NAMES = new Set([
+  "open_app",
+  "open_url",
+  "web_search",
+  "web_fetch",
+  "annotate_screen",
+  "clipboard_read",
+  "memory_save",
+  "memory_search",
+]);
+
 export function getToolsForMode(
   mode: AgentMode,
   visionEnabled: boolean,
@@ -495,10 +512,12 @@ export function getToolsForMode(
 ): ToolSpec[] {
   const mcpTools = getActiveMcpToolSpecs();
   if (mode === "realtime") {
-    // Realtime mode has fast native tools + optional specialist Control Model delegation + connected MCP tools.
+    if (hybridRealtimeControl) {
+      const fastDirect = ALL_TOOLS.filter((t) => REALTIME_HYBRID_TOOL_NAMES.has(t.name));
+      return [DELEGATE_DESKTOP_TASK_TOOL, ...fastDirect];
+    }
     const base = ALL_TOOLS.filter((t) => t.name !== "wait");
-    const core = hybridRealtimeControl ? [DELEGATE_DESKTOP_TASK_TOOL, ...base] : base;
-    return [...core, ...mcpTools];
+    return [...base, ...mcpTools];
   }
   const core = !visionEnabled
     ? ALL_TOOLS.filter((t) => t.name !== "capture_screen")

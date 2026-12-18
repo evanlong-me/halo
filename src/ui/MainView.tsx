@@ -42,13 +42,9 @@ import {
   updateState,
 } from "../agent/updater";
 import {
-  toggleVoiceprintEnrollment,
   voiceNotice,
   voiceRecording,
   voiceTranscribing,
-  voiceprintEnrolling,
-  voiceprintHeardSpeech,
-  voiceprintStatus,
 } from "../agent/voice";
 import { formatHotkeySymbol, getActiveProvider, settings } from "../llm/providers";
 import type { PermissionItem } from "../native";
@@ -80,8 +76,6 @@ export interface MainViewProps {
 }
 
 export interface HeaderStatusInput {
-  voiceprintEnrolling: boolean;
-  voiceprintHeardSpeech: boolean;
   realtimeLiveConnecting: boolean;
   realtimeLiveActive: boolean;
   realtimeLiveStatus: string;
@@ -108,18 +102,6 @@ export interface ResolvedHeaderStatus {
 }
 
 export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeaderStatus {
-  if (input.voiceprintEnrolling) {
-    return {
-      primary: "录入声纹",
-      detail: input.voiceprintHeardSpeech
-        ? "聆听中，说完自动结束"
-        : "请说「你好 Halo，记住我的声音」",
-      dotTone: "emerald",
-      pulse: true,
-      detailTone: "default",
-      showShortcuts: false,
-    };
-  }
   if (input.realtimeLiveConnecting) {
     return {
       primary: "实时对话",
@@ -237,8 +219,6 @@ export function MainView(props: MainViewProps) {
 
   const headerStatus = () => {
     const resolved = resolveMainHeaderStatus({
-      voiceprintEnrolling: voiceprintEnrolling(),
-      voiceprintHeardSpeech: voiceprintHeardSpeech(),
       realtimeLiveConnecting: realtimeLiveConnecting(),
       realtimeLiveActive: realtimeLiveActive(),
       realtimeLiveStatus: realtimeLiveStatus(),
@@ -371,23 +351,12 @@ export function MainView(props: MainViewProps) {
           </If>
         </View>
 
-        <If when={voiceprintEnrolling()}>
-          <UIButton
-            label="完成"
-            variant="secondary"
-            size="md"
-            tone={() => "emerald"}
-            onPress={() => void toggleVoiceprintEnrollment()}
-          />
-        </If>
-
-        <If when={!voiceprintEnrolling() && agentStatus() === "running"}>
+        <If when={agentStatus() === "running"}>
           <UIButton label="停止" variant="danger" size="md" onPress={stopTask} />
         </If>
 
         <If
           when={
-            !voiceprintEnrolling() &&
             agentStatus() !== "running" &&
             (realtimeLiveActive() || realtimeLiveConnecting())
           }
@@ -569,8 +538,7 @@ export function MainView(props: MainViewProps) {
             <If
               when={
                 !hasKey() ||
-                (corePerms().length > 0 && !allCoreOk()) ||
-                (!voiceprintStatus().enrolled && !voiceprintEnrolling())
+                (corePerms().length > 0 && !allCoreOk())
               }
             >
               <View
@@ -583,30 +551,6 @@ export function MainView(props: MainViewProps) {
                   borderColor: theme().dividerSoft,
                 }}
               >
-                <If when={!voiceprintStatus().enrolled && !voiceprintEnrolling()}>
-                  <Button
-                    onPress={() => void toggleVoiceprintEnrollment()}
-                    style={{
-                      height: 34,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 10,
-                      borderRadius: THEME.radiusRow,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                      录入声纹
-                    </Text>
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
-                      去录入
-                    </Text>
-                  </Button>
-                </If>
                 <If when={corePerms().length > 0 && !allCoreOk()}>
                   <Button
                     onPress={props.onOpenPermissions}

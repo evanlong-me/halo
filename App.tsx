@@ -43,9 +43,7 @@ import { loadSkillUsageCounts, refreshSkills } from "./src/agent/skills";
 import { checkForHaloUpdates, startBackgroundUpdateChecks } from "./src/agent/updater";
 import {
   refreshVoiceStatus,
-  refreshVoiceprintStatus,
   stopVoiceAll,
-  syncVoiceFrontEndConfig,
   voiceRecording,
 } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
@@ -106,7 +104,6 @@ function HaloApp() {
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds, settings().mode === "realtime");
     syncSfxEnabled(settings().soundEffectsEnabled);
-    void syncVoiceFrontEndConfig();
     void syncPttConfig();
     void loadSkillUsageCounts();
     void refreshSkills();
@@ -129,7 +126,6 @@ function HaloApp() {
   void loadMemoryStore();
   void refreshPermissions();
   void refreshVoiceStatus();
-  void refreshVoiceprintStatus();
 
   if (desktopAvailable) {
     initGlobalPtt({

@@ -273,7 +273,8 @@ test("opens Agent settings and App settings as separate views and switches provi
   await app.press("语音");
   expect(app.texts()).toContain("声音");
   expect(app.texts()).toContain("操作音效");
-  expect(app.texts()).toContain("声纹锁定");
+  expect(app.texts()).not.toContain("声纹锁定");
+  expect(app.texts()).not.toContain("录入声纹");
   expect(app.texts()).toContain("自动朗读结果");
   expect(app.texts()).toContain("离线语音包");
   expect(app.texts()).toContain("语音听写");
@@ -803,13 +804,18 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   // 7. Mouse movement does not auto-pause by default; hybrid realtime mode exposes delegate_desktop_task; dual voice hotkeys configured
   expect(settings().mouseTakeoverGuard).toBe(false);
   expect(settings().hybridRealtimeControl).toBe(true);
-  expect(settings().voiceNoiseSuppression).toBe(true);
   expect(settings().pttEnabled).toBe(true);
   expect(settings().pttHotkey.label).toBe(DEFAULT_PTT_HOTKEY.label);
   expect(settings().liveToggleEnabled).toBe(true);
   expect(settings().liveToggleHotkey.label).toBe(DEFAULT_LIVE_TOGGLE_HOTKEY.label);
   const hybridTools = getToolsForMode("realtime", false, true);
   expect(hybridTools.some((t) => t.name === "delegate_desktop_task")).toBe(true);
+  // Hybrid Realtime voice toolset stays lean & focused (no raw mouse/keyboard/update_plan bloat)
+  expect(hybridTools.length).toBeLessThanOrEqual(10);
+  expect(hybridTools.some((t) => t.name === "mouse_click")).toBe(false);
+  expect(hybridTools.some((t) => t.name === "update_plan")).toBe(false);
+  expect(hybridTools.some((t) => t.name === "web_search")).toBe(true);
+  expect(hybridTools.some((t) => t.name === "annotate_screen")).toBe(true);
   const plainRtTools = getToolsForMode("realtime", false, false);
   expect(plainRtTools.some((t) => t.name === "delegate_desktop_task")).toBe(false);
 });
@@ -1257,8 +1263,6 @@ test("defaults all providers to minimal thinking level and maps thinking patches
 
 test("resolves all horizontal header statuses inline beside logo with accurate live state", () => {
   const base: HeaderStatusInput = {
-    voiceprintEnrolling: false,
-    voiceprintHeardSpeech: false,
     realtimeLiveConnecting: false,
     realtimeLiveActive: false,
     realtimeLiveStatus: "未连接",
@@ -1342,21 +1346,6 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
   expect(
     resolveMainHeaderStatus({
       ...base,
-      voiceprintEnrolling: true,
-      voiceprintHeardSpeech: true,
-    }),
-  ).toEqual({
-    primary: "录入声纹",
-    detail: "聆听中，说完自动结束",
-    dotTone: "emerald",
-    pulse: true,
-    detailTone: "default",
-    showShortcuts: false,
-  });
-
-  expect(
-    resolveMainHeaderStatus({
-      ...base,
       voiceRecording: true,
       pttPressed: true,
     }),
@@ -1387,11 +1376,11 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
   expect(
     resolveMainHeaderStatus({
       ...base,
-      voiceNotice: { ok: true, text: "声纹已录入" },
+      voiceNotice: { ok: true, text: "已重新开始" },
     }),
   ).toEqual({
     primary: "Halo",
-    detail: "声纹已录入",
+    detail: "已重新开始",
     dotTone: "none",
     pulse: false,
     detailTone: "default",
@@ -1927,8 +1916,6 @@ test("exposes system overlay targeting parameters on get_ui_tree tool schema", (
 
 test("keeps header shortcut hints consistent and predictable across all status states", () => {
   const base = {
-    voiceprintEnrolling: false,
-    voiceprintHeardSpeech: false,
     realtimeLiveConnecting: false,
     realtimeLiveActive: false,
     realtimeLiveStatus: "",
@@ -1954,11 +1941,10 @@ test("keeps header shortcut hints consistent and predictable across all status s
   expect(resolveMainHeaderStatus({ ...base, voiceTranscribing: true }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, realtimeLiveConnecting: true }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, realtimeLiveActive: true, realtimeLiveStatus: "说话中…" }).showShortcuts).toBe(false);
-  expect(resolveMainHeaderStatus({ ...base, voiceprintEnrolling: true }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, agentStatus: "running", agentStatusText: "点击按钮" }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, agentStatus: "paused", agentStatusText: "等待确认" }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, agentStatus: "error", voiceNotice: { ok: false, text: "网络超时" } }).showShortcuts).toBe(false);
-  expect(resolveMainHeaderStatus({ ...base, voiceNotice: { ok: true, text: "已保存声纹" } }).showShortcuts).toBe(false);
+  expect(resolveMainHeaderStatus({ ...base, voiceNotice: { ok: true, text: "已重新开始" } }).showShortcuts).toBe(false);
   expect(resolveMainHeaderStatus({ ...base, recentMemoryHint: "已记住偏好" }).showShortcuts).toBe(false);
 });
 

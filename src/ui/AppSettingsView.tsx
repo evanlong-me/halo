@@ -24,16 +24,9 @@ import {
   formatSpeed,
   isTtsReady,
   refreshVoiceStatus,
-  refreshVoiceprintStatus,
-  removeVoiceprint,
   speakTextIfReady,
-  syncVoiceFrontEndConfig,
-  toggleVoiceprintEnrollment,
   voiceNotice,
   voiceStatus,
-  voiceprintEnrolling,
-  voiceprintHeardSpeech,
-  voiceprintStatus,
 } from "../agent/voice";
 import {
   formatHotkeySymbol,
@@ -74,7 +67,6 @@ export interface AppSettingsViewProps {
 
 export function AppSettingsView(props: AppSettingsViewProps) {
   void refreshVoiceStatus();
-  void refreshVoiceprintStatus();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
   const coreTotal = () => corePerms().length || 4;
@@ -278,75 +270,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                         if (next) playSfx("confirm");
                       }}
                     />
-                  </View>
-
-                  <View
-                    style={{
-                      minHeight: 44,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                      gap: 10,
-                    }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
-                      <StatusDot
-                        color={
-                          voiceprintEnrolling() ||
-                          (voiceprintStatus().enrolled && settings().voiceprintLockEnabled)
-                            ? theme().emerald
-                            : theme().textFaint
-                        }
-                        size={4.5}
-                        pulse={voiceprintEnrolling()}
-                      />
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        {voiceprintEnrolling()
-                          ? voiceprintHeardSpeech()
-                            ? "聆听中，说完自动结束"
-                            : "请开始说话…"
-                          : "声纹锁定"}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <If when={voiceprintStatus().enrolled && !voiceprintEnrolling()}>
-                        <PillToggle
-                          enabled={() => settings().voiceprintLockEnabled}
-                          onPress={() => {
-                            const next = !settings().voiceprintLockEnabled;
-                            void saveSettings({ ...settings(), voiceprintLockEnabled: next }).then(
-                              () => syncVoiceFrontEndConfig(),
-                            );
-                            playSfx("confirm");
-                          }}
-                          onLabel="已锁定"
-                          offLabel="未锁定"
-                        />
-                      </If>
-                      <UIButton
-                        label={
-                          voiceprintEnrolling()
-                            ? "完成"
-                            : voiceprintStatus().enrolled
-                              ? "重录"
-                              : "录制声纹"
-                        }
-                        variant="secondary"
-                        size="md"
-                        tone={() => (voiceprintEnrolling() ? "emerald" : "default")}
-                        onPress={() => void toggleVoiceprintEnrollment()}
-                      />
-                      <If when={voiceprintStatus().enrolled && !voiceprintEnrolling()}>
-                        <IconButton
-                          icon={trashIcon}
-                          danger
-                          onPress={() => void removeVoiceprint()}
-                        />
-                      </If>
-                    </View>
                   </View>
 
                   <View

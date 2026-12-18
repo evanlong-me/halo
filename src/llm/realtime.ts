@@ -179,10 +179,10 @@ export function resolveRealtimeFrameIntervalMs(
   recordingActive: boolean,
 ): number {
   if (reason === "init" || reason === "tool_after") return 0;
-  if (reason === "speech") return recordingActive ? 950 : 850;
-  if (reason === "ui_change") return recordingActive ? 1200 : 1000;
-  if (reason === "sparse") return recordingActive ? 2200 : 1400;
-  return recordingActive ? 4000 : 2400;
+  if (reason === "speech") return recordingActive ? 1200 : 1000;
+  if (reason === "ui_change") return recordingActive ? 1600 : 1200;
+  if (reason === "sparse") return recordingActive ? 3000 : 2000;
+  return recordingActive ? 5000 : 3200;
 }
 
 interface LiveSessionState {
@@ -204,7 +204,6 @@ interface LiveSessionState {
   lastCursorMode: string;
   screenPermWarned: boolean;
   lastOpenAiImageItemId: string | null;
-  lastOpenAiUiItemId: string | null;
   openAiItemSeq: number;
   requestVisualFrame: (reason: RealtimeFrameReason) => Promise<void>;
   setLiveStatus: (label: string, mode?: "live" | "spinner" | "pointer", forceCursor?: boolean) => void;
@@ -519,8 +518,8 @@ export async function startLiveRealtimeSession(params: {
                   disabled: false,
                   startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
                   endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
-                  prefixPaddingMs: 140,
-                  silenceDurationMs: 620,
+                  prefixPaddingMs: 200,
+                  silenceDurationMs: 550,
                 },
               },
               inputAudioTranscription: {},
@@ -566,8 +565,8 @@ export async function startLiveRealtimeSession(params: {
               output_audio_format: "pcm16",
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.56,
-                silence_duration_ms: 620,
+                threshold: 0.5,
+                silence_duration_ms: 550,
               },
               tools: params.tools.map((t) => ({
                 type: "function",
@@ -592,9 +591,9 @@ export async function startLiveRealtimeSession(params: {
               input_audio_transcription: { model: "whisper-1" },
               turn_detection: {
                 type: "server_vad",
-                threshold: 0.56,
-                prefix_padding_ms: 180,
-                silence_duration_ms: 620,
+                threshold: 0.5,
+                prefix_padding_ms: 300,
+                silence_duration_ms: 550,
               },
               tools: params.tools.map((t) => ({
                 type: "function",
@@ -677,17 +676,15 @@ export async function startLiveRealtimeSession(params: {
 
     frameBusy = true;
     try {
-      // Capture via persistent damage-driven SCStream cache with perceptual frame dedup:
-      // static screens cost 0 JPEG encodes, 0 Base64 allocations, and 0 WebSocket uploads.
-      const targetMaxWidth =
-        state.lastLogicalWidth > 0
-          ? Math.min(1600, Math.max(1280, Math.round(state.lastLogicalWidth)))
-          : 1440;
+      // Capture via persistent damage-driven SCStream cache with perceptual frame dedup.
+      // Keep live video frames lightweight (~1024px @ Q=0.62 -> ~35-65KB) so JPEG uploads
+      // never cause WebSocket head-of-line blocking on real-time 40ms audio chunks!
+      const targetMaxWidth = 1024;
       const forceEncode = reason === "init" || reason === "tool_after";
       let captureErrText = "";
       const cap = await Native.captureScreen(targetMaxWidth, false, {
         cursorOnly: true,
-        quality: state.recordingActive ? 0.74 : 0.8,
+        quality: state.recordingActive ? 0.56 : 0.62,
         useStreamCache: true,
         prevFrameHash: state.lastFrameHash || undefined,
         skipIfUnchanged: !forceEncode,
@@ -846,7 +843,6 @@ export async function startLiveRealtimeSession(params: {
   let thinkingUntilMs = 0;
   let activeToolCalls = 0;
   let activeToolLabel = "";
-  let lastUiContextSentAt = 0;
   let lastAudioSentAt = Date.now();
   let resetAssistantTurnHook: (() => void) | null = null;
 
@@ -926,7 +922,6 @@ export async function startLiveRealtimeSession(params: {
     lastCursorMode: "",
     screenPermWarned: false,
     lastOpenAiImageItemId: null,
-    lastOpenAiUiItemId: null,
     openAiItemSeq: 0,
     requestVisualFrame: pushVisualFrame,
     setLiveStatus,
@@ -953,10 +948,11 @@ export async function startLiveRealtimeSession(params: {
   realtimeLiveTranscript.set("");
   syncLiveStatus(true);
 
-  // Precomputed 100ms silent 16kHz mono PCM16 (3200 zero bytes) keeps Interactions full-duplex timeline alive while gated closed or muted
+  // Precomputed 100ms silent 16kHz mono PCM16 (3200 zero bytes) keeps Interactions full-duplex
+  // timeline strictly 1:1 paced while muted (sent every 100ms, never time-warped).
   const silent100msB64 = useGeminiInteractions ? btoa("\0".repeat(3200)) : "";
 
-  // 1. Live Mic PCM16 Pump (~35ms poll -> smooth local barge-in + hardware playback state sync + ordered WS forward)
+  // 1. Continuous 1:1 Real-Time Mic PCM16 Pump (~30ms poll -> unbroken AEC3 audio stream over WS)
   state.micTimer = setInterval(() => {
     if (state.stopped || state.micBusy || liveSession?.id !== sessionId) return;
     state.micBusy = true;
@@ -968,7 +964,7 @@ export async function startLiveRealtimeSession(params: {
         }
 
         const now = Date.now();
-        // Sync true CoreAudio speaker playback status directly (event-driven, zero startup grace hacks)
+        // Sync true CoreAudio speaker playback status directly
         const nextLocalPlaying = !suppressCurrentAudioTurn && Boolean(polled.speaking);
         if (nextLocalPlaying !== localAudioPlaying) {
           localAudioPlaying = nextLocalPlaying;
@@ -982,14 +978,14 @@ export async function startLiveRealtimeSession(params: {
           syncLiveStatus();
         }
 
-        // When muted, never forward mic audio or trigger barge-in, but keep Interactions duplex timeline alive
+        // When muted, never forward mic audio; keep Interactions duplex timeline strictly 1:1 paced (100ms / 100ms)
         if (realtimeLiveMuted()) {
           if (localUserSpeaking) {
             localUserSpeaking = false;
             spokeInCurrentUtterance = false;
             syncLiveStatus();
           }
-          if (useGeminiInteractions && now - lastAudioSentAt >= 180) {
+          if (useGeminiInteractions && now - lastAudioSentAt >= 100) {
             lastAudioSentAt = now;
             await state.ws
               .write(
@@ -1003,14 +999,8 @@ export async function startLiveRealtimeSession(params: {
           return;
         }
 
-        // Instant local barge-in: AEC3 + RNNoise + Earshot VAD + CAM++ confirmed user voice
-        // while Halo was speaking — flush CoreAudio immediately & suppress stale in-flight chunks!
-        if (polled.bargeIn) {
-          triggerBargeIn(true, true);
-          void state.requestVisualFrame("speech");
-        }
-
-        // Track live local speech gate transitions so panel & cursor reflect 聆听中… -> 思考中… reliably
+        // Non-gating local speech activity hint (drives UI status & visual frame refresh only;
+        // never blocks audio or prematurely un-suppresses an interrupted server audio turn).
         if (polled.gateOpen) {
           if (!localUserSpeaking) {
             localUserSpeaking = true;
@@ -1023,10 +1013,6 @@ export async function startLiveRealtimeSession(params: {
           }
         } else if (localUserSpeaking) {
           localUserSpeaking = false;
-          // User finished speaking their interruption: admit the upcoming model reply cleanly!
-          if (suppressCurrentAudioTurn && !serverSpeechActive) {
-            beginNewAssistantAudioTurn();
-          }
           if (
             spokeInCurrentUtterance &&
             !serverAudioOpen &&
@@ -1041,7 +1027,8 @@ export async function startLiveRealtimeSession(params: {
         }
 
         if (polled.chunks.length === 0) {
-          if (useGeminiInteractions && now - lastAudioSentAt >= 180) {
+          // Pure fallback keepalive if CoreAudio hasn't delivered a chunk for >= 120ms
+          if (useGeminiInteractions && now - lastAudioSentAt >= 120) {
             lastAudioSentAt = now;
             await state.ws
               .write(
@@ -1054,8 +1041,8 @@ export async function startLiveRealtimeSession(params: {
           }
           return;
         }
-        // Only refresh visual context when our local DSP + Voiceprint gate confirmed genuine speech
-        if (protocol === "gemini-live" && polled.gateOpen && polled.level > 0.10) {
+        // Refresh visual screen context when user begins speaking
+        if (polled.gateOpen && polled.level > 0.12) {
           void state.requestVisualFrame("speech");
         }
         for (const b64 of polled.chunks) {
@@ -1098,81 +1085,31 @@ export async function startLiveRealtimeSession(params: {
         state.micBusy = false;
       }
     })();
-  }, 35);
+  }, 30);
 
-  // 2. Unified Adaptive Screen Perception Pump:
-  //    - Tracks Accessibility UI tree with EXACT element center coordinates in macOS logical points
-  //    - Streams crisp 1:1 logical-resolution visual frames on init, UI change, speech, tool action, and 2.5s heartbeat
+  // 2. Lightweight Adaptive Screen Perception Pump:
+  //    - Monitors frontmost app/window cheaply (no heavy 100-node AX walk or 3.5KB text-turn spam
+  //      that bloats Realtime context or invalidates OpenAI KV cache!)
+  //    - Streams compact ~1024px JPEG visual frames on init, app/window change, speech, and tool end
   let isFirstTick = true;
   const pushVisionTick = async () => {
     if (state.stopped || state.visionBusy || liveSession?.id !== sessionId) return;
-    // Do not run background AX tree walks or screen captures while a tool / delegated Control task is running.
+    // Do not run background screen captures while a tool / delegated Control task is running.
     if (activeToolCalls > 0) return;
     state.visionBusy = true;
     try {
-      const tree = await Native.getUiTree(100).catch(() => null);
+      const front = await Native.getFrontmostInfo().catch(() => null);
       if (state.stopped) return;
 
       let uiChanged = false;
-      const sparseUi = !tree || tree.nodes.length <= 6;
-
-      if (tree) {
-        if (tree.logicalWidth > 0) {
-          state.lastLogicalWidth = tree.logicalWidth;
+      if (front) {
+        if (typeof front.displayWidth === "number" && front.displayWidth > 0) {
+          state.lastLogicalWidth = front.displayWidth;
         }
-        const compactNodes = formatCompactUiNodes(tree, 75);
-        const overlaySig = formatCompactOverlayNodes(tree, 20).slice(0, 240);
-        const sig = `${tree.frontmostApp}|${tree.windowTitle}|${overlaySig}|${compactNodes.slice(0, 300)}`;
-        const uiCooldownOk = Date.now() - lastUiContextSentAt >= 3200;
-        if (sig !== state.lastUiSignature && uiCooldownOk && !isModelCurrentlySpeaking() && activeToolCalls === 0) {
+        const sig = `${front.appName}|${front.windowTitle}`;
+        if (sig !== state.lastUiSignature) {
           state.lastUiSignature = sig;
-          lastUiContextSentAt = Date.now();
           uiChanged = true;
-
-          // Gemini Interactions Duplex does not accept discrete text inputs; it perceives screen via input.video.append + tools
-          if (!useGeminiInteractions) {
-            const ctxText = buildCompactUiContextText(tree, compactNodes);
-
-            if (protocol === "gemini-live") {
-              await state.ws
-                .write(
-                  JSON.stringify({
-                    clientContent: {
-                      turns: [{ role: "user", parts: [{ text: ctxText }] }],
-                      turnComplete: false,
-                    },
-                  }),
-                )
-                .catch(() => undefined);
-            } else {
-              const prevUiId = state.lastOpenAiUiItemId;
-              const nextUiId = `halo_ui_${++state.openAiItemSeq}`;
-              if (prevUiId && protocol === "openai-realtime") {
-                await state.ws
-                  .write(
-                    JSON.stringify({
-                      type: "conversation.item.delete",
-                      item_id: prevUiId,
-                    }),
-                  )
-                  .catch(() => undefined);
-              }
-              state.lastOpenAiUiItemId = nextUiId;
-              await state.ws
-                .write(
-                  JSON.stringify({
-                    type: "conversation.item.create",
-                    item: {
-                      ...(protocol === "openai-realtime" ? { id: nextUiId } : {}),
-                      type: "message",
-                      role: "user",
-                      content: [{ type: "input_text", text: ctxText }],
-                    },
-                  }),
-                )
-                .catch(() => undefined);
-            }
-          }
         }
       }
 
@@ -1180,10 +1117,12 @@ export async function startLiveRealtimeSession(params: {
         isFirstTick = false;
         await state.requestVisualFrame("init");
       } else if (uiChanged) {
-        await state.requestVisualFrame("ui_change");
-      } else if (sparseUi) {
-        await state.requestVisualFrame("sparse");
-      } else {
+        // OpenAI Realtime mutates conversation items for images; avoid mid-speech background item churn
+        if (protocol !== "openai-realtime" || (!localUserSpeaking && !isModelCurrentlySpeaking())) {
+          await state.requestVisualFrame("ui_change");
+        }
+      } else if (protocol !== "openai-realtime") {
+        // Native video-stream protocols (Gemini Live / Duplex / Qwen) support lightweight periodic frames
         await state.requestVisualFrame("periodic");
       }
     } finally {
@@ -1194,7 +1133,7 @@ export async function startLiveRealtimeSession(params: {
   void pushVisionTick();
   state.visionTimer = setInterval(() => {
     void pushVisionTick();
-  }, 1200);
+  }, 1500);
 
   // 3. Background WebSocket receive loop (native PCM24 streaming audio + transcripts + tools + barge-in)
   void (async () => {

@@ -750,45 +750,36 @@ function buildLiveRealtimeSystemPrompt(
   controlModelName = "",
   userPromptHint = "",
 ): string {
-  const memorySection = buildMemoryPromptSection(userPromptHint);
-  const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
-  const skillsSection = buildSkillsPromptSection();
-  const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes);
-  const hybridRule = hybridControlEnabled
-    ? [
-        `HYBRID DUAL-MODEL ARCHITECTURE (CRITICAL — REALTIME VOICE + SPECIALIST CONTROL MODEL ${controlModelName || "control"}):`,
-        "- You are the ultra-fast conversational voice front-end, paired with Halo's high-precision specialist Control Model via `delegate_desktop_task(instruction)`.",
-        "- For ANY task requiring visual clicking (buttons, icons, links, menus, web elements, dialog options), filling forms, dragging, scrolling to locate UI, or multi-step desktop workflows: ALWAYS call `delegate_desktop_task` with a clear, complete instruction! The specialist Control Model sees full-resolution lossless screenshots + Accessibility trees, clicks with 0px drift, verifies every step, and returns a concise summary for you to report aloud.",
-        "- Use fast direct tools ONLY for instant non-visual actions: `open_app`, `open_url`, `keyboard_hotkey`, `keyboard_type` (only when the target input is ALREADY focused), `clipboard_read/write`, `web_search`, `web_fetch`, `load_skill`, `memory_*`, `mcp__*`, `run_shell`, or `mouse_click` when you have an EXACT `@(cx,cy)` from `[Live Screen UI Context]` with `coordinate_space: 'logical'`.",
-        "- NEVER say the same response twice. Wait silently for tool results, then deliver ONE brief, natural spoken confirmation.",
-      ].join("\n")
-    : "";
+  // Keep Realtime voice instructions lean (~350 words) so native audio models stay fast,
+  // natural, and reliable at tool calling instead of getting drowned in desktop-agent boilerplate.
+  const memorySection = buildMemoryPromptSection(userPromptHint).slice(0, 1200);
+  const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes).slice(0, 600);
 
-  const visionRule = [
-    "You automatically receive BOTH live Accessibility UI tree snapshots (`[Live Screen UI Context]` with exact element CENTER `@(cx,cy)` in macOS logical points) AND visual screen frames.",
-    "PRECISION GROUNDING RULES (CRITICAL — FOLLOW STRICTLY):",
-    "1. Whenever a target button/input/tab/link appears in `[Live Screen UI Context]` or `get_ui_tree`, ALWAYS pass its EXACT `@(cx,cy)` with `coordinate_space: 'logical'` (0px error!).",
-    "2. Whenever a target is visual-only (Dock icon, web image, canvas, unexposed control) seen in the video frame, prefer `delegate_desktop_task` (if available) or pass resolution-independent `0..1000` normalized coordinates (0=left/top edge, 1000=right/bottom edge) with `coordinate_space: 'normalized'`! NEVER guess raw pixel widths from compressed video frames.",
-    "3. STRICT EXECUTION INTEGRITY: NEVER claim you clicked, typed, opened, or finished an action unless you ACTUALLY called the tool (e.g. `delegate_desktop_task`, `keyboard_type`, `mouse_click`, `open_app`) and received `ok: true`! Call the tool FIRST, wait for the tool response, THEN speak ONCE.",
-    "4. Special visual-guide mode: when pointing out an element without clicking it, prefer calling `annotate_screen(x, y, width, height, label, coordinate_space)` with exact `logical` or `normalized` coords; or append `[POINT:x,y:short label]` (using `0..1000` normalized coords) at the very end.",
+  const coreRole = hybridControlEnabled
+    ? [
+        `You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE paired with a specialist Control Model (${controlModelName || "control"}).`,
+        "You continuously see the user's live Mac screen frames as you talk.",
+        "TOOL RULES (CRITICAL):",
+        "- For ANY Mac operation (clicking UI, typing, scrolling, dragging, filling forms, managing files, running terminal commands, checking local notes/skills/MCP, or multi-step desktop tasks): call `delegate_desktop_task(instruction)` immediately with a clear, complete instruction.",
+        "- Use fast direct tools ONLY when a single instant call is enough: `open_app`, `open_url`, `web_search`, `web_fetch`, `clipboard_read`, `memory_save`, `memory_search`, or `annotate_screen` (using 0..1000 normalized coordinates where 0=left/top and 1000=right/bottom) to circle something on screen without clicking it.",
+        "- NEVER claim you clicked, typed, opened, or completed an action unless you ACTUALLY called the tool and received `ok: true`. Call the tool first, wait for the result, then confirm concisely once.",
+      ].join("\n")
+    : [
+        "You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE.",
+        "You continuously see the user's live Mac screen frames as you talk.",
+        "TOOL RULES (CRITICAL):",
+        "- Call your tools immediately when the user asks for Mac actions or web lookups; use `coordinate_space: 'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual targets or `get_ui_tree` + `'logical'` for native controls.",
+        "- NEVER claim you completed an action before calling the tool and receiving `ok: true`.",
+      ].join("\n");
+
+  const voiceStyle = [
+    "SPEAKING STYLE (NATURAL HUMAN CONVERSATION):",
+    "- Speak like a smart, relaxed friend sitting next to the user. Reply in the same language the user speaks (Chinese/English).",
+    "- Keep replies concise and direct (usually 1-2 short natural sentences). Avoid stiff customer-service clichés ('好的，我已经为您…', '根据当前屏幕显示…', '如果您还有其他需要…').",
+    "- NEVER output or speak markdown, code fences, emojis, or bracket tags like `[POINT:...]` or `[TONE:...]` aloud — this is pure spoken audio.",
   ].join("\n");
 
-  return [
-    "You are Halo in LIVE FULL-DUPLEX REALTIME VOICE MODE on macOS.",
-    memorySection,
-    knowledgeSection,
-    skillsSection,
-    workingEchoSection,
-    hybridRule,
-    visionRule,
-    AGENT_RESEARCH_TOOLS_RULE,
-    PURE_MOUSE_KEYBOARD_RULE,
-    LONG_TASK_DISCIPLINE_RULE,
-    SPOKEN_VOICE_STYLE_RULES,
-    "Execute requested Mac actions or web lookups immediately using your tools when asked, and reply naturally ONCE in the same language the user speaks (Chinese/English).",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  return [coreRole, voiceStyle, memorySection, workingEchoSection].filter(Boolean).join("\n\n");
 }
 
 function buildSystemPrompt(
@@ -2639,11 +2630,10 @@ export async function startRealtimeLiveCall(): Promise<void> {
     stopTask();
   }
 
-  // Unified engine: live voice call ALWAYS starts with Realtime Voice + Specialist Control delegation
-  // (using the configured Control Model for pixel-accurate clicking/typing/multi-step GUI ops).
-  const s = settings();
-  const hybridEnabled = true;
+  // Unified engine: pair Realtime Voice with Specialist Control delegation whenever a Control Model
+  // is configured (keeping the voice model's toolset focused and reliable).
   const controlModelName = (creds.model || preset.defaultModel || "").trim();
+  const hybridEnabled = Boolean(controlModelName);
   const realtimeModelName =
     (creds.realtimeModel || preset.defaultRealtimeModel || "").trim() || controlModelName;
   const tools = getToolsForMode("realtime", false, hybridEnabled);
