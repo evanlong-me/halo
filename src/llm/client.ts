@@ -415,15 +415,22 @@ function asNonNegInt(v: unknown): number {
 export function extractOpenAITokenUsage(data: Record<string, unknown>): TokenUsage | undefined {
   const u = data.usage as Record<string, unknown> | undefined;
   if (!u || typeof u !== "object") return undefined;
-  const inputTokens = asNonNegInt(u.prompt_tokens ?? u.input_tokens);
+  const rawInput = asNonNegInt(u.prompt_tokens ?? u.input_tokens);
   const outputTokens = asNonNegInt(u.completion_tokens ?? u.output_tokens);
-  const totalTokens = asNonNegInt(u.total_tokens) || inputTokens + outputTokens;
-  if (totalTokens <= 0) return undefined;
   const details = u.prompt_tokens_details as Record<string, unknown> | undefined;
   const inDetails = u.input_token_details as Record<string, unknown> | undefined;
-  const cachedTokens = asNonNegInt(
+  const rawCached = asNonNegInt(
     details?.cached_tokens ?? inDetails?.cached_tokens ?? u.prompt_cache_hit_tokens,
   );
+  const reportedTotal = asNonNegInt(u.total_tokens);
+  // Some OpenAI-compatible proxies report uncached prompt_tokens separately from cached_tokens
+  const inputTokens =
+    rawCached > 0 && reportedTotal > 0 && reportedTotal === rawInput + rawCached + outputTokens
+      ? rawInput + rawCached
+      : rawInput;
+  const cachedTokens = Math.min(rawCached, inputTokens);
+  const totalTokens = Math.max(reportedTotal, inputTokens + outputTokens);
+  if (totalTokens <= 0) return undefined;
   return { inputTokens, outputTokens, totalTokens, cachedTokens };
 }
 
@@ -443,14 +450,37 @@ export function extractAnthropicTokenUsage(data: Record<string, unknown>): Token
 export function extractGeminiTokenUsage(data: Record<string, unknown>): TokenUsage | undefined {
   const m = data.usageMetadata as Record<string, unknown> | undefined;
   if (!m || typeof m !== "object") return undefined;
-  const inputTokens = asNonNegInt(m.promptTokenCount);
+  const inputTokens = asNonNegInt(m.promptTokenCount) + asNonNegInt(m.toolUsePromptTokenCount);
   const cand = asNonNegInt(m.candidatesTokenCount ?? m.responseTokenCount);
   const thoughts = asNonNegInt(m.thoughtsTokenCount);
   const outputTokens = cand + thoughts;
-  const totalTokens = asNonNegInt(m.totalTokenCount) || inputTokens + outputTokens;
+  const reportedTotal = asNonNegInt(m.totalTokenCount);
+  const totalTokens = Math.max(reportedTotal, inputTokens + outputTokens);
   if (totalTokens <= 0) return undefined;
-  const cachedTokens = asNonNegInt(m.cachedContentTokenCount);
+  const cachedTokens = Math.min(asNonNegInt(m.cachedContentTokenCount), inputTokens);
   return { inputTokens, outputTokens, totalTokens, cachedTokens };
+}
+
+export function mergeStreamTokenUsage(
+  prev: TokenUsage | undefined,
+  next: TokenUsage | undefined,
+): TokenUsage | undefined {
+  if (!next) return prev;
+  if (!prev) return next;
+  const inputTokens = Math.max(prev.inputTokens, next.inputTokens);
+  const outputTokens = Math.max(prev.outputTokens, next.outputTokens);
+  const cachedTokens = Math.min(
+    inputTokens,
+    Math.max(prev.cachedTokens ?? 0, next.cachedTokens ?? 0),
+  );
+  const totalTokens = Math.max(prev.totalTokens, next.totalTokens, inputTokens + outputTokens);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    cachedTokens,
+    ...(prev.estimated && next.estimated ? { estimated: true } : {}),
+  };
 }
 
 function approxTokens(text: string): number {
@@ -1377,7 +1407,7 @@ async function callOpenAI(params: {
   const onOpenAISse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
         const u = extractOpenAITokenUsage(chunk);
-        if (u) streamUsage = u;
+        if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
         const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
         const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
         if (!delta) return;
@@ -1434,6 +1464,7 @@ async function callOpenAI(params: {
     body = applyPatch(false);
     streamText = "";
     streamToolMap.clear();
+    streamUsage = undefined;
     notifiedToolStart = false;
     res = await fetchSseOrJsonWithRetry({
       url: `${params.baseUrl}/chat/completions`,
@@ -1452,6 +1483,8 @@ async function callOpenAI(params: {
         body = applyPatch(true);
         streamText = "";
         streamToolMap.clear();
+        streamUsage = undefined;
+        notifiedToolStart = false;
         res = await fetchSseOrJsonWithRetry({
           url: `${params.baseUrl}/chat/completions`,
           headers,
@@ -1468,6 +1501,8 @@ async function callOpenAI(params: {
           body = stripThinkingFields(baseBody);
           streamText = "";
           streamToolMap.clear();
+          streamUsage = undefined;
+          notifiedToolStart = false;
           res = await fetchSseOrJsonWithRetry({
             url: `${params.baseUrl}/chat/completions`,
             headers,
@@ -1587,17 +1622,26 @@ async function callAnthropic(params: {
 
   let streamText = "";
   const streamToolBlocks = new Map<number, { id: string; name: string; inputBuf: string }>();
-  let streamInputTokens = 0;
+  let streamBaseInput = 0;
+  let streamCacheCreate = 0;
+  let streamCacheRead = 0;
   let streamOutputTokens = 0;
   let notifiedToolStart = false;
+
+  const mergeAnthropicUsageFields = (u: Record<string, unknown> | undefined) => {
+    if (!u || typeof u !== "object") return;
+    streamBaseInput = Math.max(streamBaseInput, asNonNegInt(u.input_tokens));
+    streamCacheCreate = Math.max(streamCacheCreate, asNonNegInt(u.cache_creation_input_tokens));
+    streamCacheRead = Math.max(streamCacheRead, asNonNegInt(u.cache_read_input_tokens));
+    streamOutputTokens = Math.max(streamOutputTokens, asNonNegInt(u.output_tokens));
+  };
 
   const onAnthropicSse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
         const typ = String(chunk.type ?? "");
         if (typ === "message_start") {
           const msgObj = chunk.message as Record<string, unknown> | undefined;
-          const u = msgObj?.usage as Record<string, unknown> | undefined;
-          if (u && typeof u.input_tokens === "number") streamInputTokens = u.input_tokens;
+          mergeAnthropicUsageFields(msgObj?.usage as Record<string, unknown> | undefined);
         } else if (typ === "content_block_start") {
           const idx = typeof chunk.index === "number" ? chunk.index : 0;
           const block = chunk.content_block as Record<string, unknown> | undefined;
@@ -1624,8 +1668,7 @@ async function callAnthropic(params: {
             if (cur) cur.inputBuf += delta.partial_json;
           }
         } else if (typ === "message_delta") {
-          const u = chunk.usage as Record<string, unknown> | undefined;
-          if (u && typeof u.output_tokens === "number") streamOutputTokens = u.output_tokens;
+          mergeAnthropicUsageFields(chunk.usage as Record<string, unknown> | undefined);
         }
       }
     : undefined;
@@ -1646,6 +1689,11 @@ async function callAnthropic(params: {
       body = baseBody;
       streamText = "";
       streamToolBlocks.clear();
+      streamBaseInput = 0;
+      streamCacheCreate = 0;
+      streamCacheRead = 0;
+      streamOutputTokens = 0;
+      notifiedToolStart = false;
       res = await fetchSseOrJsonWithRetry({
         url: `${params.baseUrl}/messages`,
         headers,
@@ -1674,12 +1722,14 @@ async function callAnthropic(params: {
         parseError: parsed.parseError,
       };
     });
+    const streamInputTokens = streamBaseInput + streamCacheCreate + streamCacheRead;
     const usage =
       streamInputTokens + streamOutputTokens > 0
         ? {
             inputTokens: streamInputTokens,
             outputTokens: streamOutputTokens,
             totalTokens: streamInputTokens + streamOutputTokens,
+            cachedTokens: streamCacheRead,
           }
         : estimateFallbackUsage(params.systemPrompt, params.messages, params.tools, streamText, toolCalls);
     return { text: streamText, toolCalls, usage };
@@ -1779,7 +1829,7 @@ async function callGemini(params: {
   const onGeminiSse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
         const u = extractGeminiTokenUsage(chunk);
-        if (u) streamUsage = u;
+        if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
         const candidates = (chunk.candidates as Array<Record<string, unknown>> | undefined) ?? [];
         const content = candidates[0]?.content as Record<string, unknown> | undefined;
         const parts = (content?.parts as Array<Record<string, unknown>> | undefined) ?? [];
@@ -1828,6 +1878,8 @@ async function callGemini(params: {
         body = applyPatch(true);
         streamText = "";
         streamToolCalls.length = 0;
+        streamUsage = undefined;
+        notifiedToolStart = false;
         res = await fetchSseOrJsonWithRetry({
           url,
           headers: { "Content-Type": "application/json" },
@@ -1844,6 +1896,8 @@ async function callGemini(params: {
           body = stripThinkingFields(baseBody);
           streamText = "";
           streamToolCalls.length = 0;
+          streamUsage = undefined;
+          notifiedToolStart = false;
           res = await fetchSseOrJsonWithRetry({
             url,
             headers: { "Content-Type": "application/json" },

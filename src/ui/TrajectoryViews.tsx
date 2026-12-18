@@ -1,12 +1,21 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, TextView } from "nsh/base";
 import activityIcon from "../../assets/icons/activity.svg";
 import clockIcon from "../../assets/icons/clock.svg";
 import copyIcon from "../../assets/icons/copy.svg";
+import cpuIcon from "../../assets/icons/cpu.svg";
+import eyeIcon from "../../assets/icons/eye.svg";
+import keyboardIcon from "../../assets/icons/keyboard.svg";
 import layersIcon from "../../assets/icons/layers.svg";
+import linkIcon from "../../assets/icons/link.svg";
+import mousePointerIcon from "../../assets/icons/mouse-pointer.svg";
 import refreshIcon from "../../assets/icons/refresh.svg";
+import scrollIcon from "../../assets/icons/scroll.svg";
+import sparkIcon from "../../assets/icons/spark.svg";
 import trashIcon from "../../assets/icons/trash.svg";
+import typeTextIcon from "../../assets/icons/type-text.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
+import zapIcon from "../../assets/icons/zap.svg";
 import {
   activeReplayStepIndex,
   agentStatus,
@@ -43,7 +52,6 @@ import {
 import { formatHotkeySymbol } from "../llm/providers";
 import {
   HairlineProgress,
-  IconButton,
   Keycap,
   SectionTitle,
   settingsCardStyle,
@@ -51,9 +59,8 @@ import {
   StatusDot,
   SvgIcon,
   UIButton,
-  VerticalDivider,
 } from "./primitives";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST, TRANSITION_SMOOTH } from "./theme";
+import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
 
 function stepKindLabel(kind: RecordedStep["kind"]): string {
   switch (kind) {
@@ -93,8 +100,53 @@ export function formatTokenBadge(usage: SessionTokenUsage): string {
   return `${usage.estimated ? "~" : ""}${formatTokenCount(usage.totalTokens)} tok`;
 }
 
-function summarizeStepKinds(steps: RecordedStep[]): string {
-  if (steps.length === 0) return "无键鼠操作";
+export interface TokenBreakdown {
+  totalTokens: number;
+  inputTokens: number;
+  uncachedInputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  cacheHitPercent: number;
+  uncachedRatio: number;
+  cachedRatio: number;
+  outputRatio: number;
+}
+
+export function computeTokenBreakdown(usage: SessionTokenUsage): TokenBreakdown {
+  const inputTokens = Math.max(0, Math.round(usage.inputTokens || 0));
+  const outputTokens = Math.max(0, Math.round(usage.outputTokens || 0));
+  const cachedTokens = Math.min(inputTokens, Math.max(0, Math.round(usage.cachedTokens || 0)));
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedTokens);
+  const totalTokens = Math.max(Math.round(usage.totalTokens || 0), inputTokens + outputTokens);
+  const denom = Math.max(1, uncachedInputTokens + cachedTokens + outputTokens);
+  const cacheHitPercent =
+    inputTokens > 0 && cachedTokens > 0
+      ? Math.max(1, Math.min(100, Math.round((cachedTokens / inputTokens) * 100)))
+      : 0;
+  return {
+    totalTokens,
+    inputTokens,
+    uncachedInputTokens,
+    cachedTokens,
+    outputTokens,
+    cacheHitPercent,
+    uncachedRatio: uncachedInputTokens / denom,
+    cachedRatio: cachedTokens / denom,
+    outputRatio: outputTokens / denom,
+  };
+}
+
+export interface PresentedStep {
+  kind: RecordedStep["kind"];
+  primaryText: string;
+  keycaps: string;
+  isValueText: boolean;
+  qualifier: string;
+  appBadge: string;
+}
+
+function summarizeStepKindChips(steps: RecordedStep[]): Array<{ label: string; count: number }> {
+  if (steps.length === 0) return [];
   const counts = new Map<string, number>();
   for (const s of steps) {
     const lbl = stepKindLabel(s.kind);
@@ -102,30 +154,220 @@ function summarizeStepKinds(steps: RecordedStep[]): string {
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 2)
-    .map(([lbl, n]) => `${lbl} ${n}`)
-    .join(" · ");
+    .slice(0, 3)
+    .map(([label, count]) => ({ label, count }));
 }
 
-function formatStepDetail(step: RecordedStep): {
-  mode: "none" | "keys" | "typed" | "url";
-  text: string;
-} {
+function extractSessionApps(steps: RecordedStep[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of steps) {
+    const app = (s.app ?? "").trim();
+    if (!app) continue;
+    const key = app.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(app);
+  }
+  return out;
+}
+
+function stepActionIcon(step: RecordedStep): ImageAsset {
+  if (step.tool === "open_app") return zapIcon;
+  switch (step.kind) {
+    case "hotkey":
+      return keyboardIcon;
+    case "type":
+      return typeTextIcon;
+    case "open":
+      return linkIcon;
+    case "scroll":
+      return scrollIcon;
+    case "annotate":
+      return eyeIcon;
+    case "clipboard":
+      return copyIcon;
+    case "wait":
+      return clockIcon;
+    case "click":
+    case "move":
+    case "drag":
+    default:
+      return mousePointerIcon;
+  }
+}
+
+function stepAccentColor(kind: RecordedStep["kind"]): string {
+  const t = theme();
+  switch (kind) {
+    case "hotkey":
+      return t.iconViolet;
+    case "open":
+      return t.amber;
+    case "annotate":
+      return t.emerald;
+    case "click":
+    case "drag":
+    case "move":
+      return t.textPrimary;
+    default:
+      return t.textSecondary;
+  }
+}
+
+export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
   const args = step.args ?? {};
-  if (step.tool === "keyboard_hotkey" && Array.isArray(args.keys) && args.keys.length > 0) {
+  const rawApp = (step.app ?? "").trim();
+  const rawLabel = (step.label ?? "").trim();
+
+  if (step.tool === "keyboard_hotkey" || step.kind === "hotkey") {
+    const rawKeys =
+      Array.isArray(args.keys) && args.keys.length > 0
+        ? args.keys.map((k) => String(k).toUpperCase()).join(" + ")
+        : rawLabel.replace(/^快捷键\s*/i, "").trim();
+    const formatted = formatHotkeySymbol(rawKeys);
+    if (formatted) {
+      return {
+        kind: "hotkey",
+        primaryText: "",
+        keycaps: formatted,
+        isValueText: false,
+        qualifier: "",
+        appBadge: rawApp,
+      };
+    }
     return {
-      mode: "keys",
-      text: formatHotkeySymbol(args.keys.map((k) => String(k).toUpperCase()).join(" + ")),
+      kind: "hotkey",
+      primaryText: rawLabel || "快捷键",
+      keycaps: "",
+      isValueText: false,
+      qualifier: "",
+      appBadge: rawApp,
     };
   }
-  if (step.tool === "keyboard_type" && typeof args.text === "string" && args.text.length > 0) {
-    const trimmed = args.text.length > 64 ? `${args.text.slice(0, 64)}…` : args.text;
-    return { mode: "typed", text: args.press_enter ? `${trimmed} ↵` : trimmed };
+
+  if (step.tool === "keyboard_type" || step.kind === "type") {
+    const typed = typeof args.text === "string" ? args.text : "";
+    const cleanTyped =
+      typed.length > 0
+        ? typed.length > 72
+          ? `${typed.slice(0, 72)}…`
+          : typed
+        : rawLabel.replace(/^输入\s*/i, "").replace(/^["“]|["”]$/g, "").trim() || rawLabel;
+    return {
+      kind: "type",
+      primaryText: cleanTyped,
+      keycaps: args.press_enter ? "↵" : "",
+      isValueText: true,
+      qualifier: "",
+      appBadge: rawApp,
+    };
   }
-  if (step.tool === "open_url" && typeof args.url === "string" && args.url.trim().length > 0) {
-    return { mode: "url", text: args.url.trim() };
+
+  if (step.tool === "open_url") {
+    const url = typeof args.url === "string" ? args.url.trim() : "";
+    return {
+      kind: "open",
+      primaryText: url || rawLabel.replace(/^打开链接\s*/i, "").trim() || rawLabel,
+      keycaps: "",
+      isValueText: true,
+      qualifier: "",
+      appBadge: rawApp,
+    };
   }
-  return { mode: "none", text: "" };
+
+  if (step.tool === "open_app") {
+    const name =
+      typeof args.name === "string" && args.name.trim()
+        ? args.name.trim()
+        : rawLabel.replace(/^打开应用\s*/i, "").trim();
+    const redundantApp =
+      rawApp.toLowerCase() === name.toLowerCase() ||
+      (name.length > 0 && rawLabel.toLowerCase().includes(rawApp.toLowerCase()));
+    return {
+      kind: "open",
+      primaryText: name ? `打开 ${name}` : rawLabel || "打开应用",
+      keycaps: "",
+      isValueText: false,
+      qualifier: "",
+      appBadge: redundantApp ? "" : rawApp,
+    };
+  }
+
+  if (step.tool === "mouse_click" || step.kind === "click") {
+    const mods = Array.isArray(args.modifiers)
+      ? args.modifiers.map((m) => String(m).trim()).filter(Boolean)
+      : [];
+    const button = typeof args.button === "string" ? args.button : "left";
+    const clicks = typeof args.clicks === "number" ? args.clicks : 1;
+    let qualifier = "";
+    if (button === "right" && !rawLabel.includes("右键")) qualifier = "右键";
+    else if (button === "middle" && !rawLabel.includes("中键")) qualifier = "中键";
+    else if (clicks === 2 && !rawLabel.includes("双击")) qualifier = "双击";
+    else if (clicks >= 3 && !rawLabel.includes("三击")) qualifier = "三击";
+    return {
+      kind: "click",
+      primaryText: rawLabel || "点击",
+      keycaps: mods.length > 0 ? formatHotkeySymbol(mods.join(" + ")) : "",
+      isValueText: false,
+      qualifier,
+      appBadge: rawApp,
+    };
+  }
+
+  if (step.tool === "clipboard_write" || step.kind === "clipboard") {
+    const text = typeof args.text === "string" ? args.text.trim() : "";
+    return {
+      kind: "clipboard",
+      primaryText: text
+        ? text.length > 64
+          ? `${text.slice(0, 64)}…`
+          : text
+        : rawLabel || "写入剪贴板",
+      keycaps: "",
+      isValueText: Boolean(text),
+      qualifier: "",
+      appBadge: rawApp,
+    };
+  }
+
+  if (step.tool === "annotate_screen" || step.kind === "annotate") {
+    const target = typeof args.label === "string" ? args.label.trim() : "";
+    return {
+      kind: "annotate",
+      primaryText: target ? `标注「${target}」` : rawLabel || "屏幕标注",
+      keycaps: "",
+      isValueText: false,
+      qualifier: "",
+      appBadge: rawApp,
+    };
+  }
+
+  if (step.tool === "wait" || step.kind === "wait") {
+    const rawMs =
+      typeof args.ms === "number"
+        ? args.ms
+        : typeof args.seconds === "number"
+          ? args.seconds * 1000
+          : 0;
+    return {
+      kind: "wait",
+      primaryText: rawMs > 0 ? `等待 ${formatDurationMs(rawMs)}` : rawLabel || "等待",
+      keycaps: "",
+      isValueText: false,
+      qualifier: "",
+      appBadge: "",
+    };
+  }
+
+  return {
+    kind: step.kind,
+    primaryText: rawLabel || stepKindLabel(step.kind),
+    keycaps: "",
+    isValueText: false,
+    qualifier: "",
+    appBadge: rawApp,
+  };
 }
 
 export interface TrajectorySessionCardProps {
@@ -492,18 +734,18 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
   const liveToolLogs = () => liveTimeline().filter((i) => i.kind === "tool");
 
   const usage = () => currentSession()?.tokenUsage;
+  const breakdown = () => (usage() ? computeTokenBreakdown(usage()!) : null);
   const steps = () => currentSession()?.recordedSteps ?? [];
+  const stepKindChips = () => summarizeStepKindChips(steps());
+  const sessionApps = () => extractSessionApps(steps());
   const donePlanCount = () =>
     liveTaskPlan().filter((s) => s.status === "done" || s.status === "skipped").length;
 
-  const inputRatio = () => {
-    const u = usage();
-    if (!u || u.inputTokens + u.outputTokens <= 0) return 0;
-    return Math.max(0.04, Math.min(1, u.inputTokens / (u.inputTokens + u.outputTokens)));
-  };
-  const hasOutputTokens = () => {
-    const u = usage();
-    return Boolean(u && u.outputTokens > 0);
+  const avgCallDurationText = () => {
+    const dur = currentSession()?.lastDurationMs ?? 0;
+    const calls = usage()?.calls ?? 0;
+    if (dur <= 0 || calls <= 1) return "";
+    return `均 ${formatDurationMs(dur / calls)}/次`;
   };
 
   const displayOutcome = () => {
@@ -520,14 +762,14 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
   };
 
   return (
-    <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 16 }}>
-      {/* Summary Card */}
+    <View style={{ paddingHorizontal: 16, paddingVertical: 16, gap: 16 }}>
+      {/* Hero Task Card */}
       <View
         style={{
           ...settingsCardStyle(),
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          gap: 10,
+          paddingHorizontal: 16,
+          paddingVertical: 14,
+          gap: 12,
         }}
       >
         <View
@@ -538,30 +780,88 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
             gap: 10,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
-            <If when={replayStage() === "intent"}>
-              <StatusDot color={theme().emerald} size={4.5} pulse />
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 7,
+              flex: 1,
+              minWidth: 0,
+            }}
+          >
+            <If when={Boolean(currentSession())}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingHorizontal: 7,
+                  paddingVertical: 2.5,
+                  borderRadius: 5,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgPillSubtle,
+                }}
+              >
+                <StatusDot
+                  color={replayStage() === "intent" ? theme().emerald : theme().textSecondary}
+                  size={4.5}
+                  pulse={replayStage() === "intent"}
+                />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10.5,
+                    fontWeight: "500",
+                    color: theme().textSecondary,
+                  }}
+                >
+                  {currentSession() ? sessionModeLabel(currentSession()!) : ""}
+                </Text>
+              </View>
             </If>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10.5,
-                fontVariant: ["tabular-nums"],
-                color: theme().textMuted,
-                numberOfLines: 1,
-              }}
-            >
-              {currentSession()
-                ? [
-                    sessionModeLabel(currentSession()!),
-                    formatRelativeTime(currentSession()!.updatedAt),
-                    usage()?.model ?? "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-                : ""}
-            </Text>
+            <If when={Boolean(currentSession())}>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 10.5,
+                  fontVariant: ["tabular-nums"],
+                  color: theme().textMuted,
+                }}
+              >
+                {currentSession() ? formatRelativeTime(currentSession()!.updatedAt) : ""}
+              </Text>
+            </If>
+            <If when={Boolean(usage()?.model)}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                  borderRadius: 5,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgSubtleSurface,
+                  borderWidth: 0.5,
+                  borderColor: theme().dividerSoft,
+                }}
+              >
+                <SvgIcon src={cpuIcon} size={10} color={theme().textMuted} />
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10,
+                    color: theme().textMuted,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {usage()?.model ?? ""}
+                </Text>
+              </View>
+            </If>
           </View>
+
           <If when={agentStatus() !== "running"}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
               <If when={steps().length === 0 && Boolean(displayOutcome())}>
@@ -607,152 +907,400 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
         <Text
           style={{
             ...TEXT_BASE,
-            fontSize: 13.5,
+            fontSize: 15,
             fontWeight: "600",
-            lineHeight: 20,
+            lineHeight: 22,
             color: replayStage() === "intent" ? theme().emerald : theme().textPrimary,
           }}
         >
           {currentSession()?.prompt || currentSession()?.title || ""}
         </Text>
 
-        {/* Clean 3-column inline telemetry */}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "flex-start",
-            paddingTop: 10,
-            borderTopWidth: 0.5,
-            borderColor: theme().dividerSoft,
-            gap: 12,
-          }}
-        >
-          <View style={{ flex: 1.4, gap: 3 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textMuted }}>Token 消耗</Text>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 14,
-                fontWeight: "600",
-                fontVariant: ["tabular-nums"],
-                color: theme().textPrimary,
-              }}
-            >
-              {usage() ? formatTokenBadge(usage()!) : "暂无"}
-            </Text>
-            <If when={Boolean(usage())}>
-              <View style={{ gap: 3, paddingTop: 1 }}>
+        <If when={sessionApps().length > 0 || (currentSession()?.replayCount ?? 0) > 0}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 6,
+              paddingTop: 2,
+            }}
+          >
+            <Each of={sessionApps().slice(0, 4)} key={(app) => app}>
+              {(app) => (
                 <View
                   style={{
-                    height: 2.5,
-                    borderRadius: 1.5,
-                    overflow: "hidden",
-                    position: "relative",
-                    backgroundColor: theme().progressTrack,
+                    paddingHorizontal: 7,
+                    paddingVertical: 2.5,
+                    borderRadius: 5,
+                    borderCurve: "continuous",
+                    backgroundColor: theme().bgSubtleSurface,
+                    borderWidth: 0.5,
+                    borderColor: theme().dividerSoft,
                   }}
                 >
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      borderRadius: 1.5,
-                      backgroundColor: theme().textMuted,
-                      opacity: hasOutputTokens() ? 0.55 : 0,
-                      transitionProperty: "opacity",
-                      transitionDuration: "200ms",
-                      transitionTimingFunction: "ease-out",
-                    }}
-                  />
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      borderRadius: 1.5,
-                      backgroundColor: theme().textPrimary,
-                      transformOrigin: "left center",
-                      transform: [{ scaleX: inputRatio() }],
-                      ...TRANSITION_SMOOTH,
-                    }}
-                  />
+                  <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textSecondary }}>
+                    {app()}
+                  </Text>
                 </View>
+              )}
+            </Each>
+            <If when={sessionApps().length > 4}>
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                {`+${sessionApps().length - 4}`}
+              </Text>
+            </If>
+            <If when={(currentSession()?.replayCount ?? 0) > 0}>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 10.5,
+                  fontVariant: ["tabular-nums"],
+                  color: theme().textMuted,
+                }}
+              >
+                {`· 已复用 ${currentSession()?.replayCount ?? 0} 次`}
+              </Text>
+            </If>
+          </View>
+        </If>
+      </View>
+
+      {/* Spacious Bento Telemetry Grid */}
+      <View style={{ gap: 10 }}>
+        {/* Dedicated Token Breakdown Card (Full Width, Zero Truncation) */}
+        <If when={Boolean(breakdown())}>
+          <View
+            style={{
+              ...settingsCardStyle(),
+              paddingHorizontal: 16,
+              paddingVertical: 13,
+              gap: 10,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <SvgIcon src={sparkIcon} size={12} color={theme().textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textMuted }}>
+                  Token 消耗
+                </Text>
+                <If when={Boolean(usage()?.estimated)}>
+                  <View
+                    style={{
+                      paddingHorizontal: 5,
+                      paddingVertical: 1.5,
+                      borderRadius: 4,
+                      backgroundColor: theme().bgPillSubtle,
+                    }}
+                  >
+                    <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>估算</Text>
+                  </View>
+                </If>
+              </View>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <If when={(breakdown()?.cacheHitPercent ?? 0) > 0}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 7,
+                      paddingVertical: 2,
+                      borderRadius: 5,
+                      borderCurve: "continuous",
+                      backgroundColor: theme().bgPillSubtle,
+                    }}
+                  >
+                    <StatusDot color={theme().emerald} size={4} />
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        fontWeight: "500",
+                        fontVariant: ["tabular-nums"],
+                        color: theme().emerald,
+                      }}
+                    >
+                      {`缓存命中 ${breakdown()?.cacheHitPercent ?? 0}%`}
+                    </Text>
+                  </View>
+                </If>
                 <Text
                   style={{
                     ...TEXT_BASE,
-                    fontSize: 10,
+                    fontSize: 15,
+                    fontWeight: "600",
                     fontVariant: ["tabular-nums"],
-                    numberOfLines: 1,
-                    color: theme().textFaint,
+                    color: theme().textPrimary,
                   }}
                 >
-                  {usage()
-                    ? `输入 ${formatTokenCount(usage()!.inputTokens)} · 输出 ${formatTokenCount(usage()!.outputTokens)}${usage()!.cachedTokens > 0 ? ` · 缓存 ${formatTokenCount(usage()!.cachedTokens)}` : ""}`
-                    : ""}
+                  {usage() ? formatTokenBadge(usage()!) : ""}
                 </Text>
               </View>
+            </View>
+
+            {/* 3-Segment Proportional Bar: Uncached Input + Cached Input + Output = 100% */}
+            <View
+              style={{
+                height: 6,
+                borderRadius: 3,
+                overflow: "hidden",
+                flexDirection: "row",
+                alignItems: "stretch",
+                gap: 2,
+                backgroundColor: theme().progressTrack,
+              }}
+            >
+              <If when={(breakdown()?.uncachedInputTokens ?? 0) > 0}>
+                <View
+                  style={{
+                    flex: Math.max(0.02, breakdown()?.uncachedRatio ?? 0),
+                    minWidth: 4,
+                    borderRadius: 3,
+                    backgroundColor: theme().textPrimary,
+                  }}
+                />
+              </If>
+              <If when={(breakdown()?.cachedTokens ?? 0) > 0}>
+                <View
+                  style={{
+                    flex: Math.max(0.02, breakdown()?.cachedRatio ?? 0),
+                    minWidth: 4,
+                    borderRadius: 3,
+                    backgroundColor: theme().emerald,
+                  }}
+                />
+              </If>
+              <If when={(breakdown()?.outputTokens ?? 0) > 0}>
+                <View
+                  style={{
+                    flex: Math.max(0.02, breakdown()?.outputRatio ?? 0),
+                    minWidth: 4,
+                    borderRadius: 3,
+                    backgroundColor: theme().iconViolet,
+                  }}
+                />
+              </If>
+            </View>
+
+            {/* Uncrowded Legend (All segments sum cleanly to totalTokens) */}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 14,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <StatusDot color={theme().textPrimary} size={5} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                  {(breakdown()?.cachedTokens ?? 0) > 0 ? "新增输入" : "输入"}
+                </Text>
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11,
+                    fontWeight: "600",
+                    fontVariant: ["tabular-nums"],
+                    color: theme().textBody,
+                  }}
+                >
+                  {formatTokenCount(
+                    (breakdown()?.cachedTokens ?? 0) > 0
+                      ? (breakdown()?.uncachedInputTokens ?? 0)
+                      : (breakdown()?.inputTokens ?? 0),
+                  )}
+                </Text>
+              </View>
+
+              <If when={(breakdown()?.cachedTokens ?? 0) > 0}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <StatusDot color={theme().emerald} size={5} />
+                  <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>缓存读取</Text>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11,
+                      fontWeight: "600",
+                      fontVariant: ["tabular-nums"],
+                      color: theme().textBody,
+                    }}
+                  >
+                    {formatTokenCount(breakdown()?.cachedTokens ?? 0)}
+                  </Text>
+                </View>
+              </If>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <StatusDot color={theme().iconViolet} size={5} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>输出</Text>
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 11,
+                    fontWeight: "600",
+                    fontVariant: ["tabular-nums"],
+                    color: theme().textBody,
+                  }}
+                >
+                  {formatTokenCount(breakdown()?.outputTokens ?? 0)}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </If>
+
+        {/* Two Equal Stat Cards: Operations & Duration */}
+        <View style={{ flexDirection: "row", alignItems: "stretch", gap: 10 }}>
+          <View
+            style={{
+              ...settingsCardStyle(),
+              flex: 1,
+              paddingHorizontal: 15,
+              paddingVertical: 12,
+              gap: 8,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <SvgIcon src={activityIcon} size={11.5} color={theme().textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textMuted }}>
+                  操作步数
+                </Text>
+              </View>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 15,
+                  fontWeight: "600",
+                  fontVariant: ["tabular-nums"],
+                  color: theme().textPrimary,
+                }}
+              >
+                {`${steps().length} 步`}
+              </Text>
+            </View>
+
+            <If when={stepKindChips().length > 0}>
+              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5 }}>
+                <Each of={stepKindChips()} key={(chip) => chip.label}>
+                  {(chip) => (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        paddingHorizontal: 6.5,
+                        paddingVertical: 2,
+                        borderRadius: 5,
+                        borderCurve: "continuous",
+                        backgroundColor: theme().bgPillSubtle,
+                      }}
+                    >
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textSecondary }}>
+                        {chip().label}
+                      </Text>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 10.5,
+                          fontWeight: "600",
+                          fontVariant: ["tabular-nums"],
+                          color: theme().textPrimary,
+                        }}
+                      >
+                        {String(chip().count)}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
+            <If when={stepKindChips().length === 0}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
+                无键鼠操作
+              </Text>
             </If>
           </View>
 
-          <VerticalDivider height={38} />
+          <View
+            style={{
+              ...settingsCardStyle(),
+              flex: 1,
+              paddingHorizontal: 15,
+              paddingVertical: 12,
+              gap: 8,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <SvgIcon src={clockIcon} size={11.5} color={theme().textMuted} />
+                <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textMuted }}>
+                  耗时
+                </Text>
+              </View>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 15,
+                  fontWeight: "600",
+                  fontVariant: ["tabular-nums"],
+                  color: theme().textPrimary,
+                }}
+              >
+                {currentSession()?.lastDurationMs
+                  ? formatDurationMs(currentSession()!.lastDurationMs!)
+                  : "—"}
+              </Text>
+            </View>
 
-          <View style={{ flex: 1, gap: 3 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textMuted }}>操作步数</Text>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 14,
-                fontWeight: "600",
-                fontVariant: ["tabular-nums"],
-                color: theme().textPrimary,
-              }}
-            >
-              {`${steps().length} 步`}
-            </Text>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10,
-                numberOfLines: 1,
-                color: theme().textFaint,
-              }}
-            >
-              {summarizeStepKinds(steps())}
-            </Text>
-          </View>
-
-          <VerticalDivider height={38} />
-
-          <View style={{ flex: 0.9, gap: 3 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textMuted }}>耗时</Text>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 14,
-                fontWeight: "600",
-                fontVariant: ["tabular-nums"],
-                color: theme().textPrimary,
-              }}
-            >
-              {currentSession()?.lastDurationMs
-                ? formatDurationMs(currentSession()!.lastDurationMs!)
-                : "—"}
-            </Text>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10,
-                fontVariant: ["tabular-nums"],
-                numberOfLines: 1,
-                color: theme().textFaint,
-              }}
-            >
-              {usage() ? `${usage()!.calls} 次调用` : "—"}
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 11,
+                  fontVariant: ["tabular-nums"],
+                  color: theme().textSecondary,
+                }}
+              >
+                {usage() ? `${usage()!.calls} 次调用` : "—"}
+              </Text>
+              <If when={Boolean(avgCallDurationText())}>
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10.5,
+                    fontVariant: ["tabular-nums"],
+                    color: theme().textFaint,
+                  }}
+                >
+                  {`· ${avgCallDurationText()}`}
+                </Text>
+              </If>
+            </View>
           </View>
         </View>
       </View>
@@ -861,35 +1409,43 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
         </View>
       </If>
 
-      {/* Monochrome Connected Step Timeline (shown when desktop steps exist or while running) */}
+      {/* Visual Connected Step Timeline (Zero Redundancy) */}
       <If when={steps().length > 0 || agentStatus() === "running"}>
         <View>
-          <SettingsGroupHeader title="操作轨迹" icon={activityIcon} right={`${steps().length} 步`} />
+          <SettingsGroupHeader
+            title="操作轨迹"
+            icon={activityIcon}
+            right={
+              steps().length > 0 && agentStatus() !== "running"
+                ? `${steps().length} 步 · 可复现`
+                : `${steps().length} 步`
+            }
+          />
           <If when={steps().length > 0}>
-            <View style={settingsCardStyle()}>
+            <View style={{ ...settingsCardStyle(), paddingVertical: 4 }}>
               <Each of={steps()} key={(s) => s.id}>
                 {(step, idx) => {
                   const isActive = () => activeReplayStepIndex() === idx();
                   const isDone = () =>
                     replayStage() !== "idle" && !isActive() && idx() < completedReplaySteps();
                   const isLast = () => idx() === steps().length - 1;
-                  const detail = () => formatStepDetail(step());
-                  const metaText = () =>
-                    [stepKindLabel(step().kind), step().app ?? ""].filter(Boolean).join(" · ");
+                  const presented = () => presentTrajectoryStep(step());
 
                   return (
                     <View
                       style={{
                         flexDirection: "row",
-                        alignItems: "stretch",
+                        alignItems: "center",
                         paddingHorizontal: 14,
-                        paddingVertical: 9,
+                        paddingVertical: 10,
                         gap: 10,
+                        backgroundColor: isActive() ? theme().bgRowHover : "transparent",
                         borderBottomWidth: isLast() ? 0 : 0.5,
                         borderColor: theme().dividerSoft,
                       }}
                     >
-                      <View style={{ width: 18, alignItems: "center", paddingTop: 2 }}>
+                      {/* Step index */}
+                      <View style={{ width: 20, alignItems: "flex-end", flexShrink: 0 }}>
                         <If when={isActive()}>
                           <StatusDot color={theme().emerald} size={5.5} pulse />
                         </If>
@@ -907,61 +1463,115 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                         </If>
                       </View>
 
-                      <View style={{ flex: 1, gap: 4 }}>
+                      {/* Semantic action icon badge */}
+                      <View
+                        style={{
+                          width: 26,
+                          height: 26,
+                          borderRadius: 7,
+                          borderCurve: "continuous",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: theme().bgPillSubtle,
+                          borderWidth: 0.5,
+                          borderColor: isActive() ? theme().emerald : theme().dividerSoft,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <SvgIcon
+                          src={stepActionIcon(step())}
+                          size={12.5}
+                          color={
+                            isActive() || isDone()
+                              ? theme().emerald
+                              : stepAccentColor(step().kind)
+                          }
+                        />
+                      </View>
+
+                      {/* Primary content (single source of truth, zero duplicate copy) */}
+                      <View
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <If when={Boolean(presented().keycaps) && !presented().primaryText}>
+                          <Keycap label={presented().keycaps} />
+                        </If>
+
+                        <If when={Boolean(presented().primaryText)}>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              flexShrink: 1,
+                              minWidth: 0,
+                              fontSize: 12.5,
+                              fontWeight: isActive() ? "600" : "400",
+                              numberOfLines: 1,
+                              color: isActive()
+                                ? theme().emerald
+                                : isDone()
+                                  ? theme().textSecondary
+                                  : presented().isValueText
+                                    ? theme().textBody
+                                    : theme().textPrimary,
+                            }}
+                          >
+                            {presented().primaryText}
+                          </Text>
+                        </If>
+
+                        <If when={Boolean(presented().primaryText) && Boolean(presented().keycaps)}>
+                          <Keycap label={presented().keycaps} />
+                        </If>
+
+                        <If when={Boolean(presented().qualifier)}>
+                          <View
+                            style={{
+                              paddingHorizontal: 5.5,
+                              paddingVertical: 1.5,
+                              borderRadius: 4,
+                              backgroundColor: theme().bgPillSubtle,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textMuted }}>
+                              {presented().qualifier}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
+
+                      {/* App context pill (only when non-redundant) */}
+                      <If when={Boolean(presented().appBadge)}>
                         <View
                           style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 10,
+                            paddingHorizontal: 7,
+                            paddingVertical: 2.5,
+                            borderRadius: 5,
+                            borderCurve: "continuous",
+                            backgroundColor: theme().bgSubtleSurface,
+                            borderWidth: 0.5,
+                            borderColor: theme().dividerSoft,
+                            flexShrink: 0,
                           }}
                         >
                           <Text
                             style={{
                               ...TEXT_BASE,
-                              flex: 1,
-                              fontSize: 12,
-                              fontWeight: isActive() ? "600" : "400",
-                              color: isActive()
-                                ? theme().emerald
-                                : isDone()
-                                  ? theme().textSecondary
-                                  : theme().textPrimary,
-                            }}
-                          >
-                            {step().label}
-                          </Text>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
                               fontSize: 10.5,
-                              color: theme().textFaint,
-                              flexShrink: 0,
+                              color: theme().textMuted,
+                              numberOfLines: 1,
                             }}
                           >
-                            {metaText()}
+                            {presented().appBadge}
                           </Text>
                         </View>
-
-                        <If when={detail().mode === "keys"}>
-                          <View style={{ flexDirection: "row" }}>
-                            <Keycap label={detail().text} />
-                          </View>
-                        </If>
-
-                        <If when={detail().mode === "typed" || detail().mode === "url"}>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              numberOfLines: detail().mode === "url" ? 1 : 2,
-                              color: theme().textMuted,
-                            }}
-                          >
-                            {detail().text}
-                          </Text>
-                        </If>
-                      </View>
+                      </If>
                     </View>
                   );
                 }}
@@ -969,7 +1579,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
             </View>
           </If>
           <If when={steps().length === 0}>
-            <View style={{ ...settingsCardStyle(), paddingHorizontal: 14, paddingVertical: 11 }}>
+            <View style={{ ...settingsCardStyle(), paddingHorizontal: 15, paddingVertical: 12 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
                 正在执行并记录步骤…
               </Text>

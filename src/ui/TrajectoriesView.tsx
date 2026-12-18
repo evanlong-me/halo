@@ -16,7 +16,6 @@ import { agentStatus, removeAgent, removeAllAgents } from "../agent/runner";
 import {
   activeAgent,
   agents,
-  formatRelativeTime,
   formatTokenCount,
   type AgentSession,
 } from "../agent/sessions";
@@ -33,7 +32,6 @@ import {
 } from "./primitives";
 import { TEXT_BASE, theme } from "./theme";
 import {
-  sessionModeLabel,
   TrajectoryDetailView,
   TrajectorySessionCard,
 } from "./TrajectoryViews";
@@ -392,12 +390,6 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
       : `${totalCount} 条`;
   };
 
-  const detailRightText = () => {
-    const s = currentSession();
-    if (!s) return "";
-    return [sessionModeLabel(s), formatRelativeTime(s.updatedAt)].filter(Boolean).join(" · ");
-  };
-
   const footerSummaryText = () => {
     const { totalCount, totalSteps } = dataset();
     if (totalCount === 0) return "暂无历史记录";
@@ -413,7 +405,6 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
         <PageHeader
           title="任务详情"
           onBack={props.onCloseDetail}
-          rightText={detailRightText}
         />
 
         <Scroll style={{ flex: 1 }}>

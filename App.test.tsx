@@ -151,6 +151,7 @@ import {
   formatGeminiContents,
   formatGeminiFunctionDeclarations,
   formatOpenAIMessages,
+  mergeStreamTokenUsage,
   sanitizeGeminiSchema,
   type ChatMessage,
 } from "./src/llm/client";
@@ -179,6 +180,10 @@ import {
   extractTopTrajectoryKeywords,
   filterTrajectorySessions,
 } from "./src/ui/TrajectoriesView";
+import {
+  computeTokenBreakdown,
+  presentTrajectoryStep,
+} from "./src/ui/TrajectoryViews";
 import { DARK_THEME, LIGHT_THEME, theme } from "./src/ui/theme";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
@@ -1003,7 +1008,7 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
     }),
   ).toEqual({ inputTokens: 1100, outputTokens: 150, totalTokens: 1250, cachedTokens: 800 });
 
-  // Gemini usage
+  // Gemini usage (including toolUsePromptTokenCount & thoughtsTokenCount)
   expect(
     extractGeminiTokenUsage({
       usageMetadata: {
@@ -1016,6 +1021,54 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
     }),
   ).toEqual({ inputTokens: 900, outputTokens: 200, totalTokens: 1100, cachedTokens: 300 });
 
+  expect(
+    extractGeminiTokenUsage({
+      usageMetadata: {
+        promptTokenCount: 1000,
+        toolUsePromptTokenCount: 150,
+        candidatesTokenCount: 100,
+        thoughtsTokenCount: 50,
+        totalTokenCount: 1100, // proxy underreported total excluding tool/thoughts
+        cachedContentTokenCount: 400,
+      },
+    }),
+  ).toEqual({ inputTokens: 1150, outputTokens: 150, totalTokens: 1300, cachedTokens: 400 });
+
+  // OpenAI-compatible proxy that excludes cached_tokens from prompt_tokens
+  expect(
+    extractOpenAITokenUsage({
+      usage: {
+        prompt_tokens: 600,
+        completion_tokens: 100,
+        total_tokens: 1100,
+        prompt_tokens_details: { cached_tokens: 400 },
+      },
+    }),
+  ).toEqual({ inputTokens: 1000, outputTokens: 100, totalTokens: 1100, cachedTokens: 400 });
+
+  // Streaming usage merge preserves max fields across chunks
+  expect(
+    mergeStreamTokenUsage(
+      { inputTokens: 900, outputTokens: 40, totalTokens: 940, cachedTokens: 300 },
+      { inputTokens: 900, outputTokens: 120, totalTokens: 1020, cachedTokens: 0 },
+    ),
+  ).toEqual({ inputTokens: 900, outputTokens: 120, totalTokens: 1020, cachedTokens: 300 });
+
+  // Additive token breakdown ensures uncached + cached + output === total
+  const bd = computeTokenBreakdown({
+    inputTokens: 882_000,
+    outputTokens: 26_100,
+    totalTokens: 908_100,
+    cachedTokens: 405_000,
+    calls: 12,
+    estimated: false,
+  });
+  expect(bd.uncachedInputTokens).toBe(477_000);
+  expect(bd.cachedTokens).toBe(405_000);
+  expect(bd.outputTokens).toBe(26_100);
+  expect(bd.uncachedInputTokens + bd.cachedTokens + bd.outputTokens).toBe(908_100);
+  expect(bd.cacheHitPercent).toBe(46);
+
   expect(extractOpenAITokenUsage({})).toBeUndefined();
 
   // Formatters
@@ -1024,6 +1077,7 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
   expect(formatTokenCount(1250)).toBe("1.3k");
   expect(formatTokenCount(12000)).toBe("12k");
   expect(formatTokenCount(150000)).toBe("150k");
+  expect(formatTokenCount(999600)).toBe("1M");
   expect(formatTokenCount(1250000)).toBe("1.25M");
 
   expect(formatDurationMs(450)).toBe("450ms");
@@ -1099,6 +1153,79 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
 
 test("displays per-session token badges and timeline telemetry in redesigned trajectory UI", async () => {
   const now = Date.now();
+  // Pure zero-redundancy step presentation checks
+  expect(
+    presentTrajectoryStep({
+      id: "p1",
+      kind: "hotkey",
+      label: "快捷键 cmd+t",
+      tool: "keyboard_hotkey",
+      args: { keys: ["cmd", "t"] },
+      app: "Google Chrome",
+      timestamp: now,
+    }),
+  ).toEqual({
+    kind: "hotkey",
+    primaryText: "",
+    keycaps: "⌘ T",
+    isValueText: false,
+    qualifier: "",
+    appBadge: "Google Chrome",
+  });
+  expect(
+    presentTrajectoryStep({
+      id: "p2",
+      kind: "type",
+      label: '输入 "https://www.douyin.com"',
+      tool: "keyboard_type",
+      args: { text: "https://www.douyin.com", press_enter: true },
+      app: "Google Chrome",
+      timestamp: now,
+    }),
+  ).toEqual({
+    kind: "type",
+    primaryText: "https://www.douyin.com",
+    keycaps: "↵",
+    isValueText: true,
+    qualifier: "",
+    appBadge: "Google Chrome",
+  });
+  expect(
+    presentTrajectoryStep({
+      id: "p3",
+      kind: "open",
+      label: "打开链接 https://www.douyin.com",
+      tool: "open_url",
+      args: { url: "https://www.douyin.com" },
+      timestamp: now,
+    }),
+  ).toEqual({
+    kind: "open",
+    primaryText: "https://www.douyin.com",
+    keycaps: "",
+    isValueText: true,
+    qualifier: "",
+    appBadge: "",
+  });
+  expect(
+    presentTrajectoryStep({
+      id: "p4",
+      kind: "open",
+      label: "打开应用 Safari",
+      tool: "open_app",
+      args: { name: "Safari" },
+      app: "Safari",
+      timestamp: now,
+    }),
+  ).toEqual({
+    kind: "open",
+    primaryText: "打开 Safari",
+    keycaps: "",
+    isValueText: false,
+    qualifier: "",
+    appBadge: "",
+  });
+
   const seeded: AgentSession[] = [
     {
       id: "agent_seeded_tok",
@@ -1107,7 +1234,7 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
       mode: "control",
       createdAt: now - 3000,
       updatedAt: now,
-      stepCount: 2,
+      stepCount: 3,
       lastOutcome: "已在 Safari 中完成搜索。",
       lastDurationMs: 2400,
       tokenUsage: {
@@ -1120,6 +1247,15 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
         model: "gpt-6.2-sol",
       },
       recordedSteps: [
+        {
+          id: "st_hotkey",
+          kind: "hotkey",
+          label: "快捷键 cmd+t",
+          tool: "keyboard_hotkey",
+          args: { keys: ["cmd", "t"] },
+          app: "Safari",
+          timestamp: now - 2500,
+        },
         {
           id: "st_click",
           kind: "click",
@@ -1134,7 +1270,7 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
         {
           id: "st_type",
           kind: "type",
-          label: "输入 Halo",
+          label: '输入 "Halo"',
           tool: "keyboard_type",
           args: { text: "Halo", press_enter: true },
           app: "Safari",
@@ -1151,21 +1287,34 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
   expect(app.texts()).toContain("常用流程");
   expect(app.texts()).toContain("1 个流程");
   expect(app.texts()).toContain("1.6k tok");
-  expect(app.texts()).toContain("2 步");
+  expect(app.texts()).toContain("3 步");
   expect(app.texts()).toContain("2.4s");
 
   await app.press("打开 Safari 搜索 Halo");
   await app.waitFor("Token 消耗", { timeout: 3000 });
   expect(app.texts()).toContain("Token 消耗");
   expect(app.texts()).toContain("1.6k tok");
+  expect(app.texts()).toContain("新增输入");
+  expect(app.texts()).toContain("缓存读取");
+  expect(app.texts()).toContain("缓存命中 17%");
+  expect(app.texts()).toContain("输出");
   expect(app.texts()).toContain("操作步数");
   expect(app.texts()).toContain("耗时");
   expect(app.texts()).toContain("1 次调用");
   expect(app.texts()).toContain("操作轨迹");
+  // Hotkey renders keycaps directly without redundant "快捷键 cmd+t" copy
+  expect(app.texts()).toContain("⌘");
+  expect(app.texts()).toContain("T");
+  expect(app.texts()).not.toContain("快捷键 cmd+t");
+  expect(app.texts()).not.toContain("快捷键 · Safari");
+  // Click and type render cleanly without redundant action-kind prefix on right
   expect(app.texts()).toContain("点击地址栏");
-  expect(app.texts()).toContain("输入 Halo");
-  expect(app.texts()).toContain("点击 · Safari");
-  expect(app.texts()).toContain("输入 · Safari");
+  expect(app.texts()).toContain("Halo");
+  expect(app.texts()).toContain("↵");
+  expect(app.texts()).toContain("Safari");
+  expect(app.texts()).not.toContain("点击 · Safari");
+  expect(app.texts()).not.toContain("输入 · Safari");
+  expect(app.texts()).not.toContain('输入 "Halo"');
   expect(app.texts().some((t) => t.includes("480") && t.includes("64"))).toBe(false);
 });
 

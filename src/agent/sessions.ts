@@ -171,8 +171,9 @@ function sanitizeTokenUsage(raw: unknown): SessionTokenUsage | undefined {
   const obj = raw as Record<string, unknown>;
   const inputTokens = Math.max(0, Math.round(Number(obj.inputTokens ?? 0) || 0));
   const outputTokens = Math.max(0, Math.round(Number(obj.outputTokens ?? 0) || 0));
-  const totalTokens = Math.max(0, Math.round(Number(obj.totalTokens ?? 0) || 0)) || inputTokens + outputTokens;
-  const cachedTokens = Math.max(0, Math.round(Number(obj.cachedTokens ?? 0) || 0));
+  const reportedTotal = Math.max(0, Math.round(Number(obj.totalTokens ?? 0) || 0));
+  const totalTokens = Math.max(reportedTotal, inputTokens + outputTokens);
+  const cachedTokens = Math.min(inputTokens, Math.max(0, Math.round(Number(obj.cachedTokens ?? 0) || 0)));
   const calls = Math.max(0, Math.round(Number(obj.calls ?? 0) || 0));
   if (totalTokens <= 0 && calls <= 0) return undefined;
   return {
@@ -542,21 +543,26 @@ export function recordSessionTokenUsage(
   usage: TokenUsage | undefined,
   model?: string,
 ): void {
-  if (!id || !usage || usage.totalTokens <= 0) return;
+  if (!id || !usage) return;
+  const safeInput = Math.max(0, Math.round(usage.inputTokens || 0));
+  const safeOutput = Math.max(0, Math.round(usage.outputTokens || 0));
+  const safeTotal = Math.max(Math.max(0, Math.round(usage.totalTokens || 0)), safeInput + safeOutput);
+  if (safeTotal <= 0) return;
+  const safeCached = Math.min(safeInput, Math.max(0, Math.round(usage.cachedTokens ?? 0)));
   updateAgent(id, (s) => {
     const prev = s.tokenUsage;
     const prevCalls = prev?.calls ?? 0;
-    const nextInput = (prev?.inputTokens ?? 0) + Math.max(0, Math.round(usage.inputTokens));
-    const nextOutput = (prev?.outputTokens ?? 0) + Math.max(0, Math.round(usage.outputTokens));
-    const nextTotal = (prev?.totalTokens ?? 0) + Math.max(0, Math.round(usage.totalTokens));
-    const nextCached = (prev?.cachedTokens ?? 0) + Math.max(0, Math.round(usage.cachedTokens ?? 0));
+    const nextInput = (prev?.inputTokens ?? 0) + safeInput;
+    const nextOutput = (prev?.outputTokens ?? 0) + safeOutput;
+    const nextTotal = Math.max((prev?.totalTokens ?? 0) + safeTotal, nextInput + nextOutput);
+    const nextCached = Math.min(nextInput, (prev?.cachedTokens ?? 0) + safeCached);
     return {
       ...s,
       updatedAt: Date.now(),
       tokenUsage: {
         inputTokens: nextInput,
         outputTokens: nextOutput,
-        totalTokens: nextTotal || nextInput + nextOutput,
+        totalTokens: nextTotal,
         cachedTokens: nextCached,
         calls: prevCalls + 1,
         estimated: prevCalls === 0 ? Boolean(usage.estimated) : Boolean(prev?.estimated || usage.estimated),
@@ -590,11 +596,11 @@ export function getTotalHistoryTokens(): number {
 export function formatTokenCount(count: number): string {
   const n = Math.max(0, Math.round(count || 0));
   if (n < 1_000) return String(n);
-  if (n < 100_000) {
+  if (n < 99_950) {
     const k = n / 1_000;
     return `${k >= 10 ? k.toFixed(1).replace(/\.0$/, "") : k.toFixed(1)}k`;
   }
-  if (n < 1_000_000) return `${Math.round(n / 1_000)}k`;
+  if (n < 999_500) return `${Math.round(n / 1_000)}k`;
   return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
 }
 

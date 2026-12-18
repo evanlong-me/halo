@@ -2797,6 +2797,9 @@ export async function startRealtimeSession(
   const pendingUsage: Array<{ usage: TokenUsage; model: string }> = [];
   let lastSpokenPrompt = "";
   let callSessionId: string | null = null;
+  let sessionActiveDurationMs = 0;
+  let lastTurnCompletedAt = 0;
+  let lastTurnCompletedApp = "";
   let turnIntentMerged = false;
   let liveConversation: ChatMessage[] = [];
   let liveVoiceMemorySummary = "";
@@ -2870,6 +2873,14 @@ export async function startRealtimeSession(
 
   const runVoiceTurn = async (spokenText: string, myTurnRunId: number) => {
     if (sessionAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+
+    const turnStartedAt = Date.now();
+    // Never leak token usage from prior casual Q&A turns into a later trajectory session
+    if (!callSessionId) {
+      pendingUsage.length = 0;
+    }
+    const getLiveSessionDurationMs = () =>
+      sessionActiveDurationMs + Math.max(1, Date.now() - turnStartedAt);
 
     const turnAbort = new AbortController();
     activeTurnAbort = turnAbort;
@@ -3004,7 +3015,7 @@ export async function startRealtimeSession(
               resetLiveCursorStateCache();
               const sid = ensureVoiceTrajectory();
               triggerCursorPointFromTag(point, undefined, sid, "normalized");
-              setSessionDuration(sid, Date.now() - callStartedAt);
+              setSessionDuration(sid, getLiveSessionDurationMs());
             },
             onSpeakingStart: () => {
               if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
@@ -3061,8 +3072,12 @@ export async function startRealtimeSession(
               signal: turnAbort.signal,
               force: true,
             });
-            if (forced.usage && callSessionId) {
-              recordSessionTokenUsage(callSessionId, forced.usage, activeModelName);
+            if (forced.usage) {
+              if (callSessionId) {
+                recordSessionTokenUsage(callSessionId, forced.usage, activeModelName);
+              } else {
+                pendingUsage.push({ usage: forced.usage, model: activeModelName });
+              }
             }
             if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
             liveConversation = forced.messages;
@@ -3130,7 +3145,7 @@ export async function startRealtimeSession(
             }
             if (callSessionId) {
               saveSessionOutcome(callSessionId, cleanReply);
-              setSessionDuration(callSessionId, Date.now() - callStartedAt);
+              setSessionDuration(callSessionId, getLiveSessionDurationMs());
             }
           } else if (streamingAssistantId) {
             updateTimelineTitle(streamingAssistantId, cleanReply);
@@ -3219,7 +3234,7 @@ export async function startRealtimeSession(
               appendRecordedStep(sid, outcome.recordedStep);
             }
             if (callSessionId) {
-              setSessionDuration(callSessionId, Date.now() - callStartedAt);
+              setSessionDuration(callSessionId, getLiveSessionDurationMs());
             }
 
             // Anti-stuck self-healing parity with runLoop
@@ -3338,6 +3353,16 @@ export async function startRealtimeSession(
       }
     } finally {
       sessionAbort.signal.removeEventListener("abort", onSessionAbort);
+      const turnElapsedMs = Math.max(0, Date.now() - turnStartedAt);
+      if (callSessionId) {
+        sessionActiveDurationMs += turnElapsedMs;
+        setSessionDuration(callSessionId, sessionActiveDurationMs);
+      } else {
+        // Turn completed without producing a trajectory -> discard its pending usage
+        pendingUsage.length = 0;
+      }
+      lastTurnCompletedAt = Date.now();
+      lastTurnCompletedApp = lastFrontmostApp;
       if (activeTurnRunId === myTurnRunId) {
         if (activeTurnAbort === turnAbort) activeTurnAbort = null;
         activeSpeech = null;
@@ -3454,8 +3479,10 @@ export async function startRealtimeSession(
           });
         }
         callSessionId = null;
+        sessionActiveDurationMs = 0;
         turnIntentMerged = false;
       }
+      pendingUsage.length = 0;
       if (!resetIntent.remainingPrompt) {
         recentTaskEchoes = [];
         appendTimeline({ kind: "user", title: cleanPrompt });
@@ -3467,6 +3494,37 @@ export async function startRealtimeSession(
     const effectiveSpoken = resetIntent.isReset
       ? resetIntent.remainingPrompt
       : cleanPrompt;
+
+    // In long-lived PTT standby sessions, slice unrelated tasks after idle window or standalone openers
+    // so separate voice tasks never merge all their tokens & steps into the very first trajectory.
+    if (!resetIntent.isReset && callSessionId && interactionMode === "ptt" && !isTurnBusy) {
+      const routing = decideTaskRouting({
+        prompt: effectiveSpoken,
+        hasActiveLiveContext: true,
+        liveContextStatus: "idle",
+        lastCompletedAt: lastTurnCompletedAt,
+        lastCompletedApp: lastTurnCompletedApp,
+        currentFrontmostApp: lastFrontmostApp,
+        nowMs: Date.now(),
+      });
+      if (routing.action === "new_task") {
+        const prevCallSession = agents().find((a) => a.id === callSessionId);
+        if (prevCallSession) {
+          recordTaskEcho({
+            sessionId: prevCallSession.id,
+            prompt: prevCallSession.prompt,
+            outcome: prevCallSession.lastOutcome,
+            app: lastTurnCompletedApp || lastFrontmostApp,
+            completedAt: Date.now(),
+          });
+        }
+        callSessionId = null;
+        sessionActiveDurationMs = 0;
+        pendingUsage.length = 0;
+      }
+    }
+
+    turnIntentMerged = false;
     lastSpokenPrompt = effectiveSpoken;
     lastRealtimeCallPrompt = effectiveSpoken;
     liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
