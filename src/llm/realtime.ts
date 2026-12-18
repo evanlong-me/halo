@@ -38,18 +38,34 @@ export const realtimeLiveStatus = signal<string>("未连接");
 export const realtimeLiveMuted = signal(false);
 export const realtimeLiveTranscript = signal<string>("");
 
+export interface LiveToolCallContext {
+  callId: string;
+  delegationId?: string;
+  onProgress?: (note: string, speakable?: boolean) => void;
+}
+
+export interface LiveToolCallResult {
+  content: string;
+  ok: boolean;
+  cancelled?: boolean;
+  stale?: boolean;
+}
+
 export interface LiveRealtimeCallbacks {
   onTurnStart?: () => void;
   onScreenFrame?: (screen: CapturedScreen) => void;
+  onUserTranscriptDelta?: (partialText: string) => void;
   onUserTranscript?: (text: string) => void;
   onAssistantText?: (text: string, isFinal: boolean) => void;
   onToolCall: (
     name: string,
     args: Record<string, unknown>,
-  ) => Promise<{ content: string; ok: boolean }>;
+    ctx?: LiveToolCallContext,
+  ) => Promise<LiveToolCallResult>;
   onPointTag?: (point: ParsedPointTag, screen: CapturedScreen | null) => void;
   onSystemNote?: (title: string, detail?: string, ok?: boolean) => void;
   onUsage?: (usage: TokenUsage) => void;
+  onSessionStopped?: () => void;
 }
 
 export interface ParsedPointTag {
@@ -224,6 +240,7 @@ interface LiveSessionState {
   cancelPttTurn: () => void;
   onMuteChanged: (muted: boolean) => void;
   setToolStatusLabel: (label: string) => void;
+  onSessionStopped?: () => void;
 }
 
 function friendlyLiveToolLabel(name: string): string {
@@ -302,6 +319,68 @@ export function isOpenAiLiveModel(model: string): boolean {
 
 export function isQwenFullDuplexModel(model: string): boolean {
   return /^qwen(3\.8|4).*omni.*realtime/i.test(model.trim());
+}
+
+export function isFullDuplexRealtimeModel(protocol: RealtimeProtocolKind, model: string): boolean {
+  return (
+    (protocol === "gemini-live" && isGeminiInteractionsLiveModel(model)) ||
+    (protocol === "openai-realtime" && isOpenAiLiveModel(model)) ||
+    (protocol === "qwen-realtime" && isQwenFullDuplexModel(model))
+  );
+}
+
+export function buildGeminiInteractionFunctionResultPayload(params: {
+  callId: string;
+  name: string;
+  content: string;
+  ok: boolean;
+  updatedScreenContext?: string;
+}): Record<string, unknown> {
+  let resultObj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(params.content) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      resultObj = { ...(parsed as Record<string, unknown>) };
+    } else {
+      resultObj = { output: params.content };
+    }
+  } catch {
+    resultObj = { output: params.content };
+  }
+  const screenCtx = params.updatedScreenContext?.trim();
+  if (screenCtx) {
+    resultObj.screen_context = screenCtx;
+  }
+  return {
+    event_type: "function_result",
+    call_id: params.callId,
+    name: params.name,
+    is_error: !params.ok,
+    result: resultObj,
+  };
+}
+
+export function buildOpenAiDelegationInstruction(params: {
+  rawPrompt: string;
+  currentTranscript: string;
+  lastUtterance: string;
+  recentTurns: string[];
+}): string {
+  const raw = params.rawPrompt.trim();
+  if (raw) return raw;
+  const primary = params.currentTranscript.trim() || params.lastUtterance.trim();
+  const contextLines = params.recentTurns
+    .filter((t) => !primary || !t.includes(primary))
+    .slice(-4);
+  if (primary) {
+    return contextLines.length > 0
+      ? `${primary}\n\n最近对话参考:\n${contextLines.join("\n")}`
+      : primary;
+  }
+  if (contextLines.length > 0) {
+    return contextLines.join("\n");
+  }
+  return "观察当前屏幕并完成用户刚才提出的桌面操作";
 }
 
 export function mapGeminiDuplexThinkingLevel(level?: ThinkingLevel): "low" | "medium" | "high" {
@@ -462,6 +541,25 @@ export function setRealtimeLiveToolStatus(label: string): void {
   if (realtimeLiveActive() && liveSession && !liveSession.stopped) {
     liveSession.setToolStatusLabel(label);
   }
+}
+
+export function sendRealtimeLiveContextNote(
+  content: string,
+  opts?: { speakable?: boolean; delegationId?: string | null },
+): void {
+  if (!liveSession || liveSession.stopped || !liveSession.useOpenAiLive) return;
+  const clean = content.replace(/\s+/g, " ").trim().slice(0, 450);
+  if (!clean) return;
+  const eventType = opts?.speakable ? "session.commentary.append" : "session.thinking.append";
+  void liveSession.ws
+    .write(
+      JSON.stringify({
+        type: eventType,
+        delegation_id: opts?.delegationId ?? null,
+        content: clean,
+      }),
+    )
+    .catch(() => undefined);
 }
 
 export function buildRealtimeSessionSetupPayload(params: {
@@ -677,6 +775,11 @@ export async function stopLiveRealtimeSession(): Promise<void> {
 
   if (cur) {
     cur.stopped = true;
+    try {
+      cur.onSessionStopped?.();
+    } catch {
+      // Ignore
+    }
     if (cur.micTimer) clearInterval(cur.micTimer);
     if (cur.visionTimer) clearInterval(cur.visionTimer);
     if (cur.pttWarmIdleTimer) clearTimeout(cur.pttWarmIdleTimer);
@@ -791,7 +894,10 @@ export async function startLiveRealtimeSession(params: {
     protocol === "gemini-live" && isGeminiInteractionsLiveModel(model);
   const useOpenAiLive =
     protocol === "openai-realtime" && isOpenAiLiveModel(model);
-  const isFullDuplexStream = useGeminiInteractions || useOpenAiLive;
+  const useQwenFullDuplex =
+    protocol === "qwen-realtime" && isQwenFullDuplexModel(model);
+  const requiresContinuousSilenceClock = useGeminiInteractions || useOpenAiLive;
+  const isFullDuplexStream = useGeminiInteractions || useOpenAiLive || useQwenFullDuplex;
   const inputSampleRate = protocol === "openai-realtime" ? 24000 : 16000;
 
   const connectAndSetupWs = async (): Promise<WebSocketConnection> => {
@@ -1067,7 +1173,7 @@ export async function startLiveRealtimeSession(params: {
   // Authoritative event-driven realtime state machine (drives BOTH main panel & virtual cursor)
   let serverAudioOpen = false;
   let localAudioPlaying = false;
-  let suppressCurrentAudioTurn = false;
+  let suppressCurrentAudioTurn = interactionMode === "ptt" && requiresContinuousSilenceClock;
   let suppressAudioUntilMs = 0;
   const isAudioSuppressed = () =>
     suppressCurrentAudioTurn || (isFullDuplexStream && suppressAudioUntilMs > Date.now());
@@ -1306,7 +1412,13 @@ export async function startLiveRealtimeSession(params: {
         return;
       }
 
-      if (!useOpenAiLive && (protocol === "openai-realtime" || protocol === "qwen-realtime")) {
+      if (requiresContinuousSilenceClock && pttSentAudioBytes > 0) {
+        // Burst trailing silence frames so continuous full-duplex VAD detects end-of-utterance immediately
+        for (let i = 0; i < 6; i += 1) {
+          if (state.stopped) break;
+          await writeSilenceKeepalive();
+        }
+      } else if (!useOpenAiLive && (protocol === "openai-realtime" || protocol === "qwen-realtime")) {
         // Ensure >= 150ms buffered audio to avoid empty commit errors
         const minBytes120ms = Math.round(inputSampleRate * 2 * 0.12);
         const targetBytes150ms = Math.round(inputSampleRate * 2 * 0.15);
@@ -1351,7 +1463,7 @@ export async function startLiveRealtimeSession(params: {
     spokeInCurrentUtterance = false;
     waitingForModelReply = false;
     thinkingUntilMs = 0;
-    if (protocol !== "gemini-live") {
+    if (protocol !== "gemini-live" && !useOpenAiLive) {
       void state.ws
         .write(JSON.stringify({ type: "input_audio_buffer.clear" }))
         .catch(() => undefined);
@@ -1402,6 +1514,7 @@ export async function startLiveRealtimeSession(params: {
         syncLiveStatus();
       }
     },
+    onSessionStopped: params.callbacks.onSessionStopped,
   };
   liveSession = state;
   realtimeLiveConnecting.set(false);
@@ -1469,7 +1582,7 @@ export async function startLiveRealtimeSession(params: {
             spokeInCurrentUtterance = false;
             syncLiveStatus();
           }
-          if (isFullDuplexStream && now - lastAudioSentAt >= 100) {
+          if (requiresContinuousSilenceClock && now - lastAudioSentAt >= 100) {
             lastAudioSentAt = now;
             await writeSilenceKeepalive();
           }
@@ -1505,7 +1618,7 @@ export async function startLiveRealtimeSession(params: {
 
         if (polled.chunks.length === 0) {
           // Pure fallback keepalive if CoreAudio hasn't delivered a chunk for >= 120ms
-          if (isFullDuplexStream && now - lastAudioSentAt >= 120) {
+          if (requiresContinuousSilenceClock && now - lastAudioSentAt >= 120) {
             lastAudioSentAt = now;
             await writeSilenceKeepalive();
           }
@@ -1530,6 +1643,39 @@ export async function startLiveRealtimeSession(params: {
   //      that bloats Realtime context or invalidates OpenAI KV cache!)
   //    - Streams compact ~1024px JPEG visual frames on init, app/window change, speech, and tool end
   let isFirstTick = true;
+  let lastOpenAiAxSyncAt = 0;
+  const pushOpenAiLiveScreenContext = async (frontApp?: { appName: string; windowTitle: string } | null) => {
+    if (!useOpenAiLive || state.stopped) return;
+    const f = frontApp ?? (await Native.getFrontmostInfo().catch(() => null));
+    if (!f || state.stopped) return;
+    const titlePart = f.windowTitle ? ` - ${f.windowTitle}` : "";
+    let controlsHint = "";
+    const now = Date.now();
+    if (now - lastOpenAiAxSyncAt >= 3000) {
+      lastOpenAiAxSyncAt = now;
+      const tree = await Native.getUiTree(25, { includeSystemOverlays: true }).catch(() => null);
+      if (tree && !state.stopped) {
+        const labels = tree.nodes
+          .map((n) => (n.title || n.value || "").replace(/\s+/g, " ").trim())
+          .filter(Boolean)
+          .slice(0, 14);
+        if (labels.length > 0) {
+          controlsHint = ` | 界面控件: ${labels.join(", ").slice(0, 260)}`;
+        }
+      }
+    }
+    const content = `当前前台窗口: ${f.appName}${titlePart}${controlsHint}`.slice(0, 420);
+    await state.ws
+      .write(
+        JSON.stringify({
+          type: "session.thinking.append",
+          delegation_id: null,
+          content,
+        }),
+      )
+      .catch(() => undefined);
+  };
+
   const pushVisionTick = async () => {
     if (state.stopped || state.visionBusy || liveSession?.id !== sessionId) return;
     // Do not run background screen captures while a tool / delegated Control task is running.
@@ -1554,6 +1700,9 @@ export async function startLiveRealtimeSession(params: {
       if (isFirstTick) {
         isFirstTick = false;
         await state.requestVisualFrame("init");
+        if (useOpenAiLive) {
+          await pushOpenAiLiveScreenContext(front);
+        }
         if (interactionMode === "ptt" && pendingPttCommitAfterConnect) {
           pendingPttCommitAfterConnect = false;
           await state.commitPttRelease();
@@ -1562,16 +1711,7 @@ export async function startLiveRealtimeSession(params: {
         return;
       } else if (useOpenAiLive) {
         if (uiChanged && front) {
-          const titlePart = front.windowTitle ? ` - ${front.windowTitle}` : "";
-          await state.ws
-            .write(
-              JSON.stringify({
-                type: "session.thinking.append",
-                delegation_id: null,
-                content: `当前前台窗口: ${front.appName}${titlePart}`,
-              }),
-            )
-            .catch(() => undefined);
+          await pushOpenAiLiveScreenContext(front);
         }
         return;
       } else if (uiChanged) {
@@ -1597,6 +1737,27 @@ export async function startLiveRealtimeSession(params: {
   void (async () => {
     let userTranscriptBuf = "";
     let lastNonEmptyUserUtterance = "";
+    let lastDelegationTranscript = "";
+    let inputTranscriptInFlight = false;
+    const inputTranscriptWaiters: Array<() => void> = [];
+    const resolveTranscriptWaiters = () => {
+      if (inputTranscriptWaiters.length === 0) return;
+      for (const resolve of inputTranscriptWaiters.splice(0, inputTranscriptWaiters.length)) {
+        resolve();
+      }
+    };
+    const waitForInputTranscriptSettle = (timeoutMs = 380): Promise<void> =>
+      new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        inputTranscriptWaiters.push(finish);
+      });
     const recentTranscriptTurns: string[] = [];
     const pushRecentTurn = (speaker: "用户" | "助手", text: string) => {
       const clean = text.replace(/\s+/g, " ").trim();
@@ -1682,17 +1843,35 @@ export async function startLiveRealtimeSession(params: {
           } else if (evType === "session.input_transcript.delta") {
             const delta = typeof msg.delta === "string" ? msg.delta : "";
             if (delta) {
+              inputTranscriptInFlight = true;
               userTranscriptBuf += delta;
               lastNonEmptyUserUtterance = userTranscriptBuf.trim() || lastNonEmptyUserUtterance;
-              realtimeLiveTranscript.set(userTranscriptBuf.trim());
+              const partial = userTranscriptBuf.trim();
+              realtimeLiveTranscript.set(partial);
+              params.callbacks.onUserTranscriptDelta?.(partial);
             }
           } else if (
             evType === "session.input_transcript.completed" ||
             evType === "session.input_transcript.done"
           ) {
+            inputTranscriptInFlight = false;
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
             if (tr) userTranscriptBuf = tr;
             flushUserTranscript();
+            resolveTranscriptWaiters();
+          } else if (evType === "session.interrupted") {
+            flushStreamAudioQueue();
+            serverAudioOpen = false;
+            localAudioPlaying = false;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
+            resetAssistantTurn();
+            syncLiveStatus(true);
+          } else if (evType === "session.output_audio.done" || evType === "session.response.done") {
+            serverAudioOpen = false;
+            waitingForModelReply = false;
+            thinkingUntilMs = 0;
+            syncLiveStatus();
           } else if (evType === "session.output_transcript.delta") {
             const delta = typeof msg.delta === "string" ? msg.delta : "";
             if (delta && !isAudioSuppressed()) {
@@ -1723,19 +1902,8 @@ export async function startLiveRealtimeSession(params: {
                 delObj?.request ??
                 delObj?.instruction ??
                 msg.content ??
-                userTranscriptBuf.trim() ??
-                lastNonEmptyUserUtterance ??
                 "",
             ).trim();
-            flushUserTranscript();
-            const fallbackContext = recentTranscriptTurns.join("\n");
-            const instruction =
-              rawPrompt ||
-              (lastNonEmptyUserUtterance
-                ? fallbackContext
-                  ? `${lastNonEmptyUserUtterance}\n\n最近对话参考:\n${fallbackContext}`
-                  : lastNonEmptyUserUtterance
-                : fallbackContext || "观察当前屏幕并完成用户刚才提出的桌面操作");
             activeToolCalls += 1;
             activeToolLabel = "精准操控中…";
             waitingForModelReply = false;
@@ -1754,10 +1922,69 @@ export async function startLiveRealtimeSession(params: {
             }
             void (async () => {
               try {
-                const res = await params.callbacks.onToolCall("delegate_desktop_task", {
-                  instruction,
-                });
+                if (
+                  !rawPrompt &&
+                  (inputTranscriptInFlight ||
+                    (!userTranscriptBuf.trim() && lastNonEmptyUserUtterance === lastDelegationTranscript))
+                ) {
+                  await waitForInputTranscriptSettle(380);
+                }
                 if (state.stopped || liveSession?.id !== sessionId) return;
+                const currentTranscript = userTranscriptBuf.trim();
+                flushUserTranscript();
+                lastDelegationTranscript = lastNonEmptyUserUtterance;
+                const instruction = buildOpenAiDelegationInstruction({
+                  rawPrompt,
+                  currentTranscript,
+                  lastUtterance: lastNonEmptyUserUtterance,
+                  recentTurns: recentTranscriptTurns,
+                });
+                let lastThinkingAt = 0;
+                const onProgress = (note: string, speakable = false) => {
+                  if (state.stopped || liveSession?.id !== sessionId) return;
+                  const cleanNote = note.replace(/\s+/g, " ").trim().slice(0, 420);
+                  if (!cleanNote) return;
+                  const now = Date.now();
+                  if (!speakable && now - lastThinkingAt < 850) return;
+                  if (!speakable) lastThinkingAt = now;
+                  void state.ws
+                    .write(
+                      JSON.stringify({
+                        type: speakable ? "session.commentary.append" : "session.thinking.append",
+                        delegation_id: delegationId || null,
+                        content: cleanNote,
+                      }),
+                    )
+                    .catch(() => undefined);
+                };
+                const res = await params.callbacks.onToolCall(
+                  "delegate_desktop_task",
+                  { instruction },
+                  {
+                    callId: delegationId || `dlg_${Date.now()}`,
+                    delegationId: delegationId || undefined,
+                    onProgress,
+                  },
+                );
+                if (state.stopped || liveSession?.id !== sessionId) return;
+                await pushOpenAiLiveScreenContext(null);
+                if (res.stale) {
+                  return;
+                }
+                if (res.cancelled) {
+                  if (delegationId) {
+                    await state.ws
+                      .write(
+                        JSON.stringify({
+                          type: "session.thinking.append",
+                          delegation_id: delegationId,
+                          content: "已按用户要求停止当前桌面操作。",
+                        }),
+                      )
+                      .catch(() => undefined);
+                  }
+                  return;
+                }
                 let summaryText = res.content;
                 try {
                   const parsed = JSON.parse(res.content) as { summary?: string; error?: string };
@@ -1865,7 +2092,9 @@ export async function startLiveRealtimeSession(params: {
             if (delta && tType !== "interim") {
               if (src === "user") {
                 userTranscriptBuf += delta;
-                realtimeLiveTranscript.set(userTranscriptBuf.trim());
+                const partial = userTranscriptBuf.trim();
+                realtimeLiveTranscript.set(partial);
+                params.callbacks.onUserTranscriptDelta?.(partial);
               } else if (!isAudioSuppressed()) {
                 flushUserTranscript();
                 assistantBuf += delta;
@@ -1965,9 +2194,21 @@ export async function startLiveRealtimeSession(params: {
             flushUserTranscript();
             syncLiveStatus(true);
             void (async () => {
+              let cancelledOrStale = false;
               try {
-                const res = await params.callbacks.onToolCall(name, args);
+                const res = await params.callbacks.onToolCall(name, args, {
+                  callId,
+                  onProgress: (note) => {
+                    if (state.stopped || liveSession?.id !== sessionId) return;
+                    const cleanNote = note.trim().slice(0, 18);
+                    if (cleanNote) {
+                      activeToolLabel = cleanNote;
+                      syncLiveStatus();
+                    }
+                  },
+                });
                 if (state.stopped || liveSession?.id !== sessionId) return;
+                cancelledOrStale = Boolean(res.cancelled || res.stale);
                 const touchedUi = [
                   "capture_screen",
                   "delegate_desktop_task",
@@ -1979,24 +2220,32 @@ export async function startLiveRealtimeSession(params: {
                   "keyboard_type",
                   "keyboard_hotkey",
                 ].includes(name);
-                if (touchedUi) {
+                let updatedScreenContext = "";
+                if (touchedUi && !cancelledOrStale) {
                   await state.requestVisualFrame("tool_after");
+                  const front = await Native.getFrontmostInfo().catch(() => null);
+                  if (front) {
+                    updatedScreenContext = `Frontmost app: ${front.appName || "Desktop"} | Window: ${front.windowTitle || "(untitled)"}`;
+                  }
                 }
                 await state.ws
                   .write(
-                    JSON.stringify({
-                      event_type: "function_result",
-                      call_id: callId,
-                      name,
-                      result: res.content,
-                    }),
+                    JSON.stringify(
+                      buildGeminiInteractionFunctionResultPayload({
+                        callId,
+                        name,
+                        content: res.content,
+                        ok: res.ok,
+                        updatedScreenContext,
+                      }),
+                    ),
                   )
                   .catch(() => undefined);
               } finally {
                 activeToolCalls = Math.max(0, activeToolCalls - 1);
                 if (activeToolCalls === 0) {
                   activeToolLabel = "";
-                  if (name !== "annotate_screen") {
+                  if (name !== "annotate_screen" && !cancelledOrStale) {
                     waitingForModelReply = true;
                     thinkingUntilMs = Date.now() + 12_000;
                   }
@@ -2063,7 +2312,9 @@ export async function startLiveRealtimeSession(params: {
             const inTrans = sc.inputTranscription as Record<string, unknown> | undefined;
             if (typeof inTrans?.text === "string" && inTrans.text) {
               userTranscriptBuf += inTrans.text;
-              realtimeLiveTranscript.set(userTranscriptBuf.trim());
+              const partial = userTranscriptBuf.trim();
+              realtimeLiveTranscript.set(partial);
+              params.callbacks.onUserTranscriptDelta?.(partial);
             }
             const outTrans = sc.outputTranscription as Record<string, unknown> | undefined;
             if (typeof outTrans?.text === "string" && outTrans.text && !suppressCurrentAudioTurn) {
@@ -2135,6 +2386,7 @@ export async function startLiveRealtimeSession(params: {
             void (async () => {
               const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
               let calledCircle = false;
+              let allCancelledOrStale = true;
               try {
                 for (const fc of calls) {
                   if (state.stopped || liveSession?.id !== sessionId) break;
@@ -2143,7 +2395,20 @@ export async function startLiveRealtimeSession(params: {
                   const args = parseArgsSafe(fc.args);
                   activeToolLabel = friendlyLiveToolLabel(name);
                   syncLiveStatus();
-                  const res = await params.callbacks.onToolCall(name, args);
+                  const res = await params.callbacks.onToolCall(name, args, {
+                    callId: id,
+                    onProgress: (note) => {
+                      if (state.stopped || liveSession?.id !== sessionId) return;
+                      const cleanNote = note.trim().slice(0, 18);
+                      if (cleanNote) {
+                        activeToolLabel = cleanNote;
+                        syncLiveStatus();
+                      }
+                    },
+                  });
+                  if (!res.cancelled && !res.stale) {
+                    allCancelledOrStale = false;
+                  }
                   responses.push({ id, name, response: { result: res.content } });
                 }
                 if (!state.stopped && liveSession?.id === sessionId) {
@@ -2182,7 +2447,7 @@ export async function startLiveRealtimeSession(params: {
                 activeToolCalls = Math.max(0, activeToolCalls - 1);
                 if (activeToolCalls === 0) {
                   activeToolLabel = "";
-                  if (!calledCircle) {
+                  if (!calledCircle && !allCancelledOrStale) {
                     waitingForModelReply = true;
                     thinkingUntilMs = Date.now() + 12_000;
                   }
@@ -2235,7 +2500,9 @@ export async function startLiveRealtimeSession(params: {
             if (delta) {
               userTranscriptBuf += delta;
               lastNonEmptyUserUtterance = userTranscriptBuf.trim() || lastNonEmptyUserUtterance;
-              realtimeLiveTranscript.set(userTranscriptBuf.trim());
+              const partial = userTranscriptBuf.trim();
+              realtimeLiveTranscript.set(partial);
+              params.callbacks.onUserTranscriptDelta?.(partial);
             }
           } else if (kind === "conversation.item.input_audio_transcription.completed") {
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
@@ -2343,13 +2610,27 @@ export async function startLiveRealtimeSession(params: {
               syncLiveStatus(true);
               void (async () => {
                 let calledCircle = false;
+                let hasActiveResult = false;
                 try {
                   const results: Array<{ callId: string; content: string }> = [];
                   for (const tc of batch) {
                     if (state.stopped || liveSession?.id !== sessionId) break;
                     activeToolLabel = friendlyLiveToolLabel(tc.name);
                     syncLiveStatus();
-                    const res = await params.callbacks.onToolCall(tc.name, tc.args);
+                    const res = await params.callbacks.onToolCall(tc.name, tc.args, {
+                      callId: tc.callId,
+                      onProgress: (note) => {
+                        if (state.stopped || liveSession?.id !== sessionId) return;
+                        const cleanNote = note.trim().slice(0, 18);
+                        if (cleanNote) {
+                          activeToolLabel = cleanNote;
+                          syncLiveStatus();
+                        }
+                      },
+                    });
+                    if (!res.stale) {
+                      hasActiveResult = true;
+                    }
                     results.push({ callId: tc.callId, content: res.content });
                   }
                   if (!state.stopped && liveSession?.id === sessionId) {
@@ -2369,7 +2650,7 @@ export async function startLiveRealtimeSession(params: {
                     );
                     if (calledCapture) {
                       await state.requestVisualFrame("tool_after");
-                    } else if (touchedUi) {
+                    } else if (touchedUi && hasActiveResult) {
                       await new Promise((r) => setTimeout(r, 40));
                       await state.requestVisualFrame("tool_after");
                     }
@@ -2387,13 +2668,15 @@ export async function startLiveRealtimeSession(params: {
                         )
                         .catch(() => undefined);
                     }
-                    await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
+                    if (hasActiveResult) {
+                      await state.ws.write(JSON.stringify({ type: "response.create" })).catch(() => undefined);
+                    }
                   }
                 } finally {
                   activeToolCalls = Math.max(0, activeToolCalls - 1);
                   if (activeToolCalls === 0) {
                     activeToolLabel = "";
-                    if (!calledCircle) {
+                    if (!calledCircle && hasActiveResult) {
                       waitingForModelReply = true;
                       thinkingUntilMs = Date.now() + 12_000;
                     }
