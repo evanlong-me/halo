@@ -19,6 +19,8 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 KEYS_DIR="${HALO_RELEASE_KEYS_DIR:-$HOME/.halo-release-keys}"
 BUCKET_NAME="${HALO_UPDATES_BUCKET:-halo-updates}"
 BASE_URL="${HALO_UPDATES_BASE_URL:-https://halo.evanlong.me/updates}"
+WEBHOOK_URL="${HALO_UPDATE_WEBHOOK_URL:-https://halo.evanlong.me/api/updates/webhook}"
+WEBHOOK_SECRET_FILE="${HALO_UPDATE_WEBHOOK_SECRET_FILE:-$KEYS_DIR/webhook.secret}"
 CERT_NAME="Halo Local Code Signing"
 APP_ID="me.evanlong.halo"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
@@ -94,7 +96,7 @@ PKG_ARGS=()
 ARCHIVE_ARGS=()
 if [[ "$MODE" == "hot" ]]; then
   PKG_PATH="$RELEASE_DIR/${APP_ID}-${BUILD}.nshpkg"
-  echo "==> [1/4] Building signed hot-update package (.nshpkg) v${VERSION} (build ${BUILD})..."
+  echo "==> [1/5] Building signed hot-update package (.nshpkg) v${VERSION} (build ${BUILD})..."
   nsh publish \
     --key "$KEYS_DIR/release.secret" \
     --cert "$KEYS_DIR/release.cert" \
@@ -102,10 +104,10 @@ if [[ "$MODE" == "hot" ]]; then
     --build "$BUILD" \
     -o "$PKG_PATH"
   PKG_ARGS=(--package "$PKG_PATH")
-  echo "==> [2/4] Hot-update mode: skipping full shell archive (macOS TCC permissions untouched)."
+  echo "==> [2/5] Hot-update mode: skipping full shell archive (macOS TCC permissions untouched)."
 else
-  echo "==> [1/4] Full-release mode: skipping standalone .nshpkg so all clients upgrade the native shell to v${VERSION}."
-  echo "==> [2/4] Packaging & stably signing full macOS shell (.app -> .tar.gz) v${VERSION} (build ${BUILD})..."
+  echo "==> [1/5] Full-release mode: skipping standalone .nshpkg so all clients upgrade the native shell to v${VERSION}."
+  echo "==> [2/5] Packaging & stably signing full macOS shell (.app -> .tar.gz) v${VERSION} (build ${BUILD})..."
   nsh package --target macos --arch arm64
 
   CERT_SHA1=$(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
@@ -140,7 +142,7 @@ else
   printf "Halo v%s (build %s) 更新：功能与体验优化。\n" "$VERSION" "$BUILD" > "$NOTES_FILE"
 fi
 
-echo "==> [3/4] Generating signed update manifest (latest.json + latest.json.sig)..."
+echo "==> [3/5] Generating signed update manifest (latest.json + latest.json.sig)..."
 MANIFEST_ARGS=(
   --entry "$ROOT_DIR"
   --key "$KEYS_DIR/manifest.secret"
@@ -163,7 +165,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-echo "==> [4/4] Uploading release artifacts to Cloudflare R2 bucket '${BUCKET_NAME}'..."
+echo "==> [4/5] Uploading release artifacts to Cloudflare R2 bucket '${BUCKET_NAME}'..."
 upload_file() {
   local filepath="$1"
   local key="$2"
@@ -189,6 +191,57 @@ done
 
 upload_file "$RELEASE_DIR/latest.json.sig" "latest.json.sig" "text/plain; charset=utf-8"
 upload_file "$RELEASE_DIR/latest.json" "latest.json" "application/json; charset=utf-8"
+
+echo "==> [5/5] Triggering real-time release push webhook -> ${WEBHOOK_URL}..."
+WEBHOOK_SECRET="${HALO_UPDATE_WEBHOOK_SECRET:-}"
+if [[ -z "$WEBHOOK_SECRET" && -f "$WEBHOOK_SECRET_FILE" ]]; then
+  WEBHOOK_SECRET="$(tr -d '\r\n' < "$WEBHOOK_SECRET_FILE")"
+fi
+if [[ -n "$WEBHOOK_SECRET" ]]; then
+  HALO_WH_URL="$WEBHOOK_URL" \
+  HALO_WH_SECRET="$WEBHOOK_SECRET" \
+  HALO_WH_MODE="$MODE" \
+  HALO_WH_VERSION="$VERSION" \
+  HALO_WH_BUILD="$BUILD" \
+  HALO_WH_NOTES="$NOTES_TEXT" \
+  node --input-type=module -e '
+    import crypto from "node:crypto";
+    const body = JSON.stringify({
+      source: "release_script",
+      mode: process.env.HALO_WH_MODE,
+      version: process.env.HALO_WH_VERSION,
+      build: Number(process.env.HALO_WH_BUILD || 0),
+      notes: process.env.HALO_WH_NOTES || undefined,
+    });
+    const sig = crypto
+      .createHmac("sha256", process.env.HALO_WH_SECRET || "")
+      .update(body)
+      .digest("hex");
+    try {
+      const res = await fetch(process.env.HALO_WH_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Halo-Signature-256": `sha256=${sig}`,
+        },
+        body,
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        console.warn(`⚠️  Webhook push returned HTTP ${res.status}: ${text}`);
+      } else {
+        const data = JSON.parse(text);
+        console.log(
+          `    PUSH ok (${data.event?.releaseKey ?? "unknown"}) -> delivered ${data.delivered ?? 0}/${data.connectedClients ?? 0} live clients`,
+        );
+      }
+    } catch (err) {
+      console.warn(`⚠️  Webhook push failed (R2 release is still live): ${err?.message || err}`);
+    }
+  '
+else
+  echo "    ⚠️  Skipped webhook push (no HALO_UPDATE_WEBHOOK_SECRET or $WEBHOOK_SECRET_FILE)"
+fi
 
 echo ""
 echo "✅ Released Halo v${VERSION} (build ${BUILD}, mode=${MODE}) to ${BASE_URL}/latest.json"

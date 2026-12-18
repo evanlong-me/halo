@@ -1,4 +1,4 @@
-import { keymap, mount, signal, View } from "nsh";
+import { effect, keymap, mount, signal, View } from "nsh";
 import {
   Application,
   GlobalShortcut,
@@ -44,7 +44,16 @@ import {
 import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
 import { loadSkillUsageCounts, refreshSkills } from "./src/agent/skills";
-import { checkForHaloUpdates, startBackgroundUpdateChecks } from "./src/agent/updater";
+import {
+  checkForHaloUpdates,
+  flushDeferredUpdatePrompt,
+  formatUpdateVersionLabel,
+  nudgeUpdatePushConnection,
+  openUpdatePrompt,
+  startBackgroundUpdateChecks,
+  stopBackgroundUpdateChecks,
+  updateState,
+} from "./src/agent/updater";
 import { refreshVoiceStatus } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
 import { getControlProvider, loadSettings, settings } from "./src/llm/providers";
@@ -53,6 +62,7 @@ import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettings
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { MainView } from "./src/ui/MainView";
 import { BoardWindow } from "./src/ui/BoardWindow";
+import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
 import { boardOpen, controlBoard } from "./src/agent/board";
 import { PermissionsView } from "./src/ui/PermissionsView";
 import { TrajectoriesView } from "./src/ui/TrajectoriesView";
@@ -102,6 +112,20 @@ function HaloApp() {
     }
   };
 
+  const isBusy = () =>
+    agentStatus() === "running" ||
+    agentStatus() === "paused" ||
+    realtimeLiveActive() ||
+    realtimeLiveConnecting();
+
+  if (desktopAvailable) {
+    effect(() => {
+      if (!isBusy()) {
+        flushDeferredUpdatePrompt();
+      }
+    });
+  }
+
   void loadSettings().then(() => {
     const ctrl = getControlProvider();
     warmUpProviderTls(ctrl.preset, ctrl.creds);
@@ -119,12 +143,15 @@ function HaloApp() {
     void loadEvolutionState();
     void loadMcpServers().then(() => syncAllEnabledMcpServers());
     if (desktopAvailable) {
-      startBackgroundUpdateChecks();
-      const isBusy = () =>
-        agentStatus() === "running" ||
-        agentStatus() === "paused" ||
-        realtimeLiveActive() ||
-        realtimeLiveConnecting();
+      startBackgroundUpdateChecks({
+        isBusy,
+        beforeRestart: async () => {
+          if (agentStatus() === "running") {
+            stopTask();
+          }
+          await stopRealtimeLiveCall();
+        },
+      });
       startProactiveMonitor(isBusy);
       startAutoDreamMonitor(isBusy);
     }
@@ -155,6 +182,7 @@ function HaloApp() {
     if (!win) return;
     lastShownAt = Date.now();
     markUserInteraction(lastShownAt);
+    nudgeUpdatePushConnection();
     void refreshPullSuggestions();
     const st = win.state();
     if (!st?.visible) {
@@ -183,78 +211,107 @@ function HaloApp() {
   if (desktopAvailable) {
     Application.setQuitMode("explicit");
     Application.on("reopen", () => showMainWindow());
+    Application.on("quit", () => stopBackgroundUpdateChecks());
 
-    Tray.set({
-      icon: trayIcon,
-      tooltip: "Halo",
-      onClick: () => toggleMainWindow(true),
-      menu: [
-        {
-          label: "显示 / 隐藏 Halo",
-          onSelect: () => toggleMainWindow(false),
-        },
-        {
-          label: "显示 / 隐藏小黑板",
-          onSelect: () => {
-            controlBoard({ action: boardOpen() ? "hide" : "show" });
+    let lastTraySignature = "";
+    effect(() => {
+      const upd = updateState();
+      const versionLabel = formatUpdateVersionLabel(upd.version, upd.build);
+      const traySignature = `${upd.status}:${versionLabel}`;
+      if (traySignature === lastTraySignature) return;
+      lastTraySignature = traySignature;
+
+      const updateMenuLabel =
+        upd.status === "ready"
+          ? `安装更新 ${versionLabel || ""}（已就绪）`.trim()
+          : upd.status === "downloading"
+            ? "正在后台下载更新…"
+            : upd.status === "available"
+              ? `发现新版本 ${versionLabel || ""}`.trim()
+              : "检查更新";
+
+      Tray.set({
+        icon: trayIcon,
+        tooltip: upd.status === "ready" ? `Halo · ${versionLabel || "新版本"} 已就绪` : "Halo",
+        onClick: () => toggleMainWindow(true),
+        menu: [
+          {
+            label: "显示 / 隐藏 Halo",
+            onSelect: () => toggleMainWindow(false),
           },
-        },
-        {
-          label: "开始 / 结束实时语音通话",
-          onSelect: () => {
-            void toggleRealtimeLiveCall();
+          {
+            label: "显示 / 隐藏小黑板",
+            onSelect: () => {
+              controlBoard({ action: boardOpen() ? "hide" : "show" });
+            },
           },
-        },
-        {
-          label: "停止当前任务",
-          onSelect: () => stopTask(),
-        },
-        { type: "separator" },
-        {
-          label: "任务轨迹",
-          onSelect: () => {
-            openTrajectories();
-            showMainWindow();
+          {
+            label: "开始 / 结束实时语音通话",
+            onSelect: () => {
+              void toggleRealtimeLiveCall();
+            },
           },
-        },
-        {
-          label: "系统权限",
-          onSelect: () => {
-            trajectoryDetailOpen.set(false);
-            activeTab.set("permissions");
-            showMainWindow();
+          {
+            label: "停止当前任务",
+            onSelect: () => stopTask(),
           },
-        },
-        {
-          label: "检查更新",
-          onSelect: () => {
-            openAppSettings("system");
-            showMainWindow();
-            void checkForHaloUpdates({ quiet: false });
+          { type: "separator" },
+          {
+            label: "任务轨迹",
+            onSelect: () => {
+              openTrajectories();
+              showMainWindow();
+            },
           },
-        },
-        {
-          label: "Agent 设置",
-          onSelect: () => {
-            openAgentSettings("model");
-            showMainWindow();
+          {
+            label: "系统权限",
+            onSelect: () => {
+              trajectoryDetailOpen.set(false);
+              activeTab.set("permissions");
+              showMainWindow();
+            },
           },
-        },
-        {
-          label: "软件设置",
-          onSelect: () => {
-            openAppSettings("controls");
-            showMainWindow();
+          {
+            label: updateMenuLabel,
+            onSelect: () => {
+              const cur = updateState();
+              if (
+                cur.status === "ready" ||
+                cur.status === "downloading" ||
+                cur.status === "available"
+              ) {
+                openUpdatePrompt();
+                return;
+              }
+              openAppSettings("system");
+              showMainWindow();
+              void checkForHaloUpdates({ quiet: false, reason: "manual" });
+            },
           },
-        },
-        { type: "separator" },
-        {
-          label: "退出 Halo",
-          onSelect: () => {
-            void stopRealtimeLiveCall().finally(() => Application.quit());
+          {
+            label: "Agent 设置",
+            onSelect: () => {
+              openAgentSettings("model");
+              showMainWindow();
+            },
           },
-        },
-      ],
+          {
+            label: "软件设置",
+            onSelect: () => {
+              openAppSettings("controls");
+              showMainWindow();
+            },
+          },
+          { type: "separator" },
+          {
+            label: "退出 Halo",
+            onSelect: () => {
+              stopBackgroundUpdateChecks();
+              void stopRealtimeLiveCall().finally(() => Application.quit());
+            },
+          },
+        ],
+      });
     });
 
     void (async () => {
@@ -432,6 +489,7 @@ function HaloApp() {
     </Window>
     <If when={desktopAvailable}>
       <BoardWindow />
+      <UpdatePromptWindow />
     </If>
     </>
   );

@@ -62,9 +62,12 @@ import {
 } from "../agent/skills";
 import {
   applyPreparedUpdateNow,
+  cancelActiveDownload,
   checkForHaloUpdates,
   downloadAndPrepareUpdate,
   getCurrentVersionSummary,
+  openManualDownloadPage,
+  openUpdatePrompt,
   setAutoUpdateEnabled,
   updateState,
 } from "../agent/updater";
@@ -95,6 +98,12 @@ import { TEXT_BASE, THEME, theme } from "./theme";
 export function UpdateSettingsSection() {
   const ver = () => getCurrentVersionSummary();
   const st = () => updateState();
+  const pushHint = () => {
+    if (!settings().autoUpdateEnabled) return "已关闭实时推送与后台下载";
+    if (st().pushStatus === "connected") return "事件推送已连接 · 发布新版本将自动静默下载";
+    if (st().pushStatus === "connecting") return "正在连接实时更新推送服务…";
+    return "发布新版本时自动检测、后台静默下载并弹窗提示安装";
+  };
 
   return (
     <View>
@@ -107,7 +116,9 @@ export function UpdateSettingsSection() {
             ? theme().emerald
             : st().status === "error"
               ? theme().rose
-              : undefined
+              : settings().autoUpdateEnabled && st().pushStatus === "connected"
+                ? theme().emerald
+                : undefined
         }
       />
       <View style={settingsCardStyle()}>
@@ -128,24 +139,57 @@ export function UpdateSettingsSection() {
               gap: 10,
             }}
           >
-            <View style={{ flex: 1 }}>
+            <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
                 {st().message}
               </Text>
+              <If when={Boolean(st().detail)}>
+                <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                  {st().detail ?? ""}
+                </Text>
+              </If>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <If when={st().status === "available"}>
                 <UIButton
-                  label="立即更新"
+                  label={st().canInstall ? "立即更新" : "前往下载"}
                   variant="primary"
                   size="md"
                   onPress={() => {
                     playSfx("confirm");
-                    void downloadAndPrepareUpdate(true);
+                    if (st().canInstall) {
+                      void downloadAndPrepareUpdate({
+                        restartImmediately: false,
+                        openPromptWhenReady: true,
+                        silent: false,
+                      });
+                    } else {
+                      void openManualDownloadPage();
+                    }
+                  }}
+                />
+              </If>
+              <If when={st().status === "downloading"}>
+                <UIButton
+                  label="取消"
+                  variant="danger"
+                  size="md"
+                  onPress={() => {
+                    playSfx("stop");
+                    cancelActiveDownload();
                   }}
                 />
               </If>
               <If when={st().status === "ready"}>
+                <UIButton
+                  label="更新详情"
+                  variant="secondary"
+                  size="md"
+                  onPress={() => {
+                    playSfx("confirm");
+                    openUpdatePrompt();
+                  }}
+                />
                 <UIButton
                   label="重启生效"
                   variant="primary"
@@ -160,10 +204,14 @@ export function UpdateSettingsSection() {
                 label={st().status === "checking" ? "检查中…" : "检查更新"}
                 variant="secondary"
                 size="md"
-                disabled={() => st().status === "checking" || st().status === "downloading"}
+                disabled={() =>
+                  st().status === "checking" ||
+                  st().status === "downloading" ||
+                  st().status === "installing"
+                }
                 onPress={() => {
                   playSfx("confirm");
-                  void checkForHaloUpdates({ quiet: false });
+                  void checkForHaloUpdates({ quiet: false, reason: "manual" });
                 }}
               />
             </View>
@@ -185,16 +233,23 @@ export function UpdateSettingsSection() {
 
         <View
           style={{
-            minHeight: 44,
+            minHeight: 50,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
+            paddingVertical: 8,
+            gap: 10,
           }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-            自动检查更新
-          </Text>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              自动更新与实时推送
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              {pushHint()}
+            </Text>
+          </View>
           <PillToggle
             enabled={() => settings().autoUpdateEnabled}
             onPress={() => {

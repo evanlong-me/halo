@@ -49,6 +49,8 @@ import { lastSkillLoadedHint } from "../agent/skills";
 import {
   applyPreparedUpdateNow,
   downloadAndPrepareUpdate,
+  openManualDownloadPage,
+  openUpdatePrompt,
   updateState,
 } from "../agent/updater";
 import {
@@ -830,7 +832,8 @@ export function MainView(props: MainViewProps) {
         when={
           updateState().status === "available" ||
           updateState().status === "downloading" ||
-          updateState().status === "ready"
+          updateState().status === "ready" ||
+          updateState().status === "installing"
         }
       >
         <View
@@ -846,11 +849,19 @@ export function MainView(props: MainViewProps) {
             gap: 10,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
             <StatusDot
-              color={theme().emerald}
+              color={
+                updateState().status === "ready"
+                  ? theme().emerald
+                  : updateState().status === "downloading" || updateState().status === "installing"
+                    ? theme().amber
+                    : theme().emerald
+              }
               size={4.5}
-              pulse={updateState().status === "downloading"}
+              pulse={
+                updateState().status === "downloading" || updateState().status === "installing"
+              }
             />
             <Text
               style={{
@@ -864,28 +875,67 @@ export function MainView(props: MainViewProps) {
               {updateState().message}
             </Text>
           </View>
-          <If when={updateState().status === "available"}>
-            <UIButton
-              label="立即更新"
-              variant="primary"
-              size="sm"
-              onPress={() => {
-                playSfx("confirm");
-                void downloadAndPrepareUpdate(true);
-              }}
-            />
-          </If>
-          <If when={updateState().status === "ready"}>
-            <UIButton
-              label="重启生效"
-              variant="primary"
-              size="sm"
-              onPress={() => {
-                playSfx("confirm");
-                void applyPreparedUpdateNow();
-              }}
-            />
-          </If>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <If when={updateState().status === "available"}>
+              <UIButton
+                label="查看详情"
+                variant="ghost"
+                size="sm"
+                onPress={() => {
+                  playSfx("confirm");
+                  openUpdatePrompt();
+                }}
+              />
+              <UIButton
+                label={updateState().canInstall ? "立即更新" : "前往下载"}
+                variant="primary"
+                size="sm"
+                onPress={() => {
+                  playSfx("confirm");
+                  if (updateState().canInstall) {
+                    void downloadAndPrepareUpdate({
+                      restartImmediately: false,
+                      openPromptWhenReady: true,
+                      silent: false,
+                    });
+                  } else {
+                    void openManualDownloadPage();
+                  }
+                }}
+              />
+            </If>
+            <If when={updateState().status === "downloading"}>
+              <UIButton
+                label="查看进度"
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  playSfx("confirm");
+                  openUpdatePrompt();
+                }}
+              />
+            </If>
+            <If when={updateState().status === "ready"}>
+              <UIButton
+                label="更新详情"
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  playSfx("confirm");
+                  openUpdatePrompt();
+                }}
+              />
+              <UIButton
+                label="重启生效"
+                variant="primary"
+                size="sm"
+                onPress={() => {
+                  playSfx("confirm");
+                  void applyPreparedUpdateNow();
+                }}
+              />
+            </If>
+          </View>
         </View>
       </If>
 
