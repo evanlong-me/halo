@@ -47,11 +47,14 @@ import {
   downloadAndPrepareUpdate,
   updateState,
 } from "../agent/updater";
-import { voiceNotice } from "../agent/voice";
+import {
+  getVoiceDialectProfile,
+  isLocalVoiceReady,
+  voiceNotice,
+} from "../agent/voice";
 import {
   formatHotkeySymbol,
   getControlProvider,
-  getRealtimeProvider,
   settings,
 } from "../llm/providers";
 import type { PermissionItem } from "../native";
@@ -193,15 +196,17 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
 }
 
 export function MainView(props: MainViewProps) {
-  const realtimeSlot = () => getRealtimeProvider();
   const controlSlot = () => getControlProvider();
-  const hasRealtimeKey = () =>
-    Boolean(realtimeSlot().creds.apiKey.trim()) || realtimeSlot().preset.id === "custom";
   const hasControlKey = () =>
     Boolean(controlSlot().creds.apiKey.trim()) || controlSlot().preset.id === "custom";
-  const hasKey = () => hasRealtimeKey() && hasControlKey();
-  const footerModelSummary = () =>
-    `${realtimeSlot().model || realtimeSlot().preset.shortName} · ${controlSlot().model || controlSlot().preset.shortName}`;
+  const hasKey = () => hasControlKey();
+  const footerModelSummary = () => {
+    const modelName = controlSlot().model || controlSlot().preset.shortName;
+    const voicePart = isLocalVoiceReady()
+      ? getVoiceDialectProfile(settings().localTtsVoice).label
+      : "未下载语音包";
+    return `${modelName} · ${voicePart}`;
+  };
   const currentSession = () => activeAgent();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");

@@ -1,5 +1,4 @@
 import type { ToolSpec } from "../llm/client";
-import type { AgentMode } from "../llm/providers";
 import { getActiveMcpToolSpecs } from "./mcp";
 
 export const ALL_TOOLS: ToolSpec[] = [
@@ -585,73 +584,8 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
 ];
 
-export const DELEGATE_DESKTOP_TASK_TOOL: ToolSpec = {
-  name: "delegate_desktop_task",
-  description:
-    "Delegate complex or multi-step desktop workflows (form filling, dense tiny icons needing full-resolution inspection, file/terminal ops, skills/MCP, or multi-step Mac tasks) to Halo's specialist Control Model. (When direct mouse/keyboard tools are available, prefer calling them directly for instant single-step clicks, scrolls, typing, or hotkeys.)",
-  parameters: {
-    type: "object",
-    properties: {
-      instruction: {
-        type: "string",
-        description:
-          "Clear, complete task instruction for the Control Model (e.g. '点击当前 Safari 页面右上角的登录按钮，等待弹窗出现后汇报状态').",
-      },
-      max_steps: {
-        type: "number",
-        description: "Optional max specialist steps (default 12, max 25).",
-      },
-    },
-    required: ["instruction"],
-  },
-};
-
-/**
- * Focused, low-bloat toolset for Hybrid Realtime Voice mode.
- * Keeping the voice model's tool schema concise (9 high-signal tools instead of 26+ plus all MCP
- * schemas) prevents tool-calling confusion, latency spikes, and missed delegations while the
- * specialist Control Model (`delegate_desktop_task`) retains full desktop + Skills + KB + MCP power.
- */
-const REALTIME_HYBRID_TOOL_NAMES = new Set([
-  "open_app",
-  "open_url",
-  "web_search",
-  "web_fetch",
-  "annotate_screen",
-  "clipboard_read",
-  "board_present",
-  "board_annotate",
-  "board_control",
-  "memory_save",
-  "memory_search",
-]);
-
-const REALTIME_DIRECT_ACTION_TOOL_NAMES = new Set([
-  "mouse_click",
-  "mouse_move",
-  "mouse_scroll",
-  "keyboard_type",
-  "keyboard_hotkey",
-]);
-
-export function getToolsForMode(
-  mode: AgentMode,
-  visionEnabled: boolean,
-  hybridRealtimeControl = false,
-): ToolSpec[] {
+export function getToolsForMode(visionEnabled: boolean): ToolSpec[] {
   const mcpTools = getActiveMcpToolSpecs();
-  if (mode === "realtime") {
-    if (hybridRealtimeControl) {
-      const fastDirect = ALL_TOOLS.filter(
-        (t) =>
-          REALTIME_HYBRID_TOOL_NAMES.has(t.name) ||
-          (visionEnabled && REALTIME_DIRECT_ACTION_TOOL_NAMES.has(t.name)),
-      );
-      return [DELEGATE_DESKTOP_TASK_TOOL, ...fastDirect];
-    }
-    const base = ALL_TOOLS.filter((t) => t.name !== "wait");
-    return [...base, ...mcpTools];
-  }
   const core = !visionEnabled
     ? ALL_TOOLS.filter((t) => t.name !== "capture_screen")
     : ALL_TOOLS;

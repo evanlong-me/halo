@@ -14,11 +14,13 @@
 use aec3::audio_processing::ns::{NsConfig, SuppressionLevel};
 use aec3::nodes::audio::AudioFormat;
 use aec3::pipelines::linear::{self as aec_linear, LinearPipeline};
+use earshot::Detector as EarshotDetector;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 const WORK_SR: u32 = 16_000;
 const AEC_FRAME_10MS: usize = 160; // 10 ms @ 16 kHz
+const EARSHOT_FRAME_16MS: usize = earshot::FRAME_SIZE; // 256 samples = 16 ms @ 16 kHz
 
 #[derive(Debug, Clone)]
 pub struct ProcessedMicChunk {
@@ -218,10 +220,14 @@ fn build_aec_pipeline() -> Option<SendAecPipeline> {
 pub struct VoiceFrontEnd {
     sample_rate: u32,
     aec: Option<SendAecPipeline>,
+    earshot: EarshotDetector,
+    earshot_accum: Vec<f32>,
+    last_earshot_prob: f32,
     in_resampler: StatefulResampler,
     out_resampler: StatefulResampler,
     capture_16k_accum: VecDeque<f32>,
     noise_floor: f32,
+    speech_onset_10ms: usize,
     speech_hangover_10ms: usize,
     speech_active: bool,
 }
@@ -232,10 +238,14 @@ impl VoiceFrontEnd {
         Self {
             sample_rate: sr,
             aec: build_aec_pipeline(),
+            earshot: EarshotDetector::default(),
+            earshot_accum: Vec::with_capacity(EARSHOT_FRAME_16MS * 2),
+            last_earshot_prob: 0.0,
             in_resampler: StatefulResampler::new(sr, WORK_SR),
             out_resampler: StatefulResampler::new(WORK_SR, sr),
             capture_16k_accum: VecDeque::with_capacity(AEC_FRAME_10MS * 8),
             noise_floor: 0.005,
+            speech_onset_10ms: 0,
             speech_hangover_10ms: 0,
             speech_active: false,
         }
@@ -287,6 +297,7 @@ impl VoiceFrontEnd {
         let mut peak_rms = 0.0_f32;
         let ai_speaking = playback_rms > 0.004;
         let silent_render = [0.0_f32; AEC_FRAME_10MS];
+        let mut triggered_barge_in = false;
 
         while self.capture_16k_accum.len() >= AEC_FRAME_10MS {
             let mut raw_10ms = [0.0_f32; AEC_FRAME_10MS];
@@ -310,22 +321,42 @@ impl VoiceFrontEnd {
                 clean_10ms = raw_10ms;
             }
 
+            // Earshot neural VAD on 16ms chunks @ 16 kHz
+            self.earshot_accum.extend_from_slice(&clean_10ms);
+            while self.earshot_accum.len() >= EARSHOT_FRAME_16MS {
+                let p = self.earshot.predict(&self.earshot_accum[..EARSHOT_FRAME_16MS]).as_f32();
+                self.last_earshot_prob = 0.72 * p + 0.28 * self.last_earshot_prob;
+                self.earshot_accum.drain(0..EARSHOT_FRAME_16MS);
+            }
+
             let rms = frame_rms_f32(&clean_10ms);
             peak_rms = peak_rms.max(rms);
 
-            // Non-gating UI speech activity indicator (NEVER suppresses or drops outgoing audio!)
-            let activity_thresh = (self.noise_floor * 2.2)
-                .max(if ai_speaking { 0.018 } else { 0.009 });
-            if rms >= activity_thresh {
-                self.speech_active = true;
-                self.speech_hangover_10ms = 24; // 240 ms smooth indicator release
-            } else if self.speech_hangover_10ms > 0 {
-                self.speech_hangover_10ms -= 1;
-                if self.speech_hangover_10ms == 0 {
-                    self.speech_active = false;
+            let energy_thresh = (self.noise_floor * 2.2)
+                .max(if ai_speaking { 0.020 } else { 0.0085 });
+            let vad_prob_thresh = if ai_speaking { 0.55 } else { 0.35 };
+            let is_voiced = rms >= energy_thresh && (self.last_earshot_prob >= vad_prob_thresh || rms >= energy_thresh * 2.6);
+
+            if is_voiced {
+                self.speech_onset_10ms = self.speech_onset_10ms.saturating_add(1);
+                let required_onset = if ai_speaking { 12 } else { 3 };
+                if self.speech_active || self.speech_onset_10ms >= required_onset {
+                    if !self.speech_active && ai_speaking {
+                        triggered_barge_in = true;
+                    }
+                    self.speech_active = true;
+                    self.speech_hangover_10ms = 48; // 480 ms natural pause hangover
                 }
             } else {
-                self.speech_active = false;
+                self.speech_onset_10ms = 0;
+                if self.speech_hangover_10ms > 0 {
+                    self.speech_hangover_10ms -= 1;
+                    if self.speech_hangover_10ms == 0 {
+                        self.speech_active = false;
+                    }
+                } else {
+                    self.speech_active = false;
+                }
             }
 
             if !self.speech_active && !ai_speaking {
@@ -334,7 +365,7 @@ impl VoiceFrontEnd {
                     .clamp(0.0015, 0.030);
             }
 
-            // Always stream continuous, unbroken PCM to the Realtime model!
+            // Always stream continuous, unbroken PCM
             out_16k.extend_from_slice(&clean_10ms);
         }
 
@@ -358,7 +389,7 @@ impl VoiceFrontEnd {
                 (peak_rms as f64 * 2.2).clamp(0.0, 0.12)
             },
             gate_open: self.speech_active,
-            barge_in: false,
+            barge_in: triggered_barge_in,
         }
     }
 }

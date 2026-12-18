@@ -69,5 +69,45 @@ fn main() {
             .status()
             .expect("Failed to invoke clang to compile halo-cursor helper");
         assert!(status.success(), "clang failed compiling helper/halo_cursor.m");
+
+        // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
+        let qwen_dir = std::path::Path::new("vendor/qwen-asr");
+        let qwen_srcs = [
+            "main.c",
+            "qwen_asr.c",
+            "qwen_asr_kernels.c",
+            "qwen_asr_kernels_generic.c",
+            "qwen_asr_kernels_neon.c",
+            "qwen_asr_kernels_avx.c",
+            "qwen_asr_audio.c",
+            "qwen_asr_encoder.c",
+            "qwen_asr_decoder.c",
+            "qwen_asr_tokenizer.c",
+            "qwen_asr_safetensors.c",
+        ];
+        for src in &qwen_srcs {
+            println!("cargo:rerun-if-changed=vendor/qwen-asr/{src}");
+        }
+        let qwen_bin = out_path.join("halo-qwen-asr");
+        let mut cmd = std::process::Command::new("/usr/bin/clang");
+        cmd.args([
+            "-O3",
+            "-ffast-math",
+            "-DUSE_BLAS",
+            "-DACCELERATE_NEW_LAPACK",
+            "-Wno-unused-function",
+            "-Wno-unused-parameter",
+            "-Wno-deprecated-declarations",
+        ]);
+        cmd.arg("-I").arg(qwen_dir);
+        for src in &qwen_srcs {
+            cmd.arg(qwen_dir.join(src));
+        }
+        cmd.args(["-lm", "-lpthread", "-framework", "Accelerate", "-o"])
+            .arg(&qwen_bin);
+        let status = cmd
+            .status()
+            .expect("Failed to invoke clang to compile halo-qwen-asr");
+        assert!(status.success(), "clang failed compiling vendor/qwen-asr");
     }
 }

@@ -45,8 +45,9 @@ import { activeAgent, loadAgents } from "./src/agent/sessions";
 import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
 import { loadSkillUsageCounts, refreshSkills } from "./src/agent/skills";
 import { checkForHaloUpdates, startBackgroundUpdateChecks } from "./src/agent/updater";
+import { refreshVoiceStatus } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
-import { getControlProvider, getRealtimeProvider, loadSettings, settings } from "./src/llm/providers";
+import { getControlProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
@@ -102,11 +103,14 @@ function HaloApp() {
   };
 
   void loadSettings().then(() => {
-    const rt = getRealtimeProvider();
     const ctrl = getControlProvider();
-    warmUpProviderTls(rt.preset, rt.creds, true);
-    warmUpProviderTls(ctrl.preset, ctrl.creds, false);
+    warmUpProviderTls(ctrl.preset, ctrl.creds);
     syncSfxEnabled(settings().soundEffectsEnabled);
+    void refreshVoiceStatus().then((st) => {
+      if (st.asr.status === "ready" || st.tts.status === "ready") {
+        void Native.voicePrewarm().catch(() => undefined);
+      }
+    });
     void syncPttConfig();
     void loadSkillUsageCounts();
     void refreshSkills();

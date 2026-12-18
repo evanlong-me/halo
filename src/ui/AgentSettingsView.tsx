@@ -50,8 +50,7 @@ export interface AgentSettingsViewProps {
 }
 
 const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
-  { id: "realtime", title: "实时对话", subtitle: "全双工实时通话与按住说话共用" },
-  { id: "control", title: "桌面操控", subtitle: "看屏定位与复杂多步执行" },
+  { id: "control", title: "主力模型", subtitle: "实时对话、看屏感知与桌面操控共用" },
   { id: "background", title: "后台记忆", subtitle: "静默整理记忆与知识库" },
 ];
 
@@ -134,7 +133,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const selectProviderForCreds = (p: ProviderPreset) => {
     setActiveProviderId(p.id);
     const { preset, creds } = getActiveProvider();
-    warmUpProviderTls(preset, creds, Boolean(preset.realtimeProtocol));
+    warmUpProviderTls(preset, creds);
     testResult.set(null);
     playSfx("confirm");
   };
@@ -799,7 +798,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       {active().preset.name}
                     </Text>
                     <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                      {active().preset.realtimeProtocol ? "支持实时语音" : "仅操控/后台"}
+                      实时对话与桌面操控共用
                     </Text>
                   </View>
 

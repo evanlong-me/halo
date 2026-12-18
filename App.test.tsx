@@ -11,7 +11,6 @@ import {
 } from "./src/agent/context";
 import {
   assessToolRisk,
-  buildLiveRealtimeSystemPrompt,
   buildWorkingMemoryEchoSection,
   decideTaskRouting,
   extractSpokenSummary,
@@ -51,10 +50,7 @@ import {
   TRAJECTORY_TOOLS,
   type AgentSession,
 } from "./src/agent/sessions";
-import {
-  isLiveActionCancelIntent,
-  RealtimeActionCoordinator,
-} from "./src/agent/realtime-coordinator";
+import { isLiveActionCancelIntent } from "./src/agent/local-live";
 import { getToolsForMode } from "./src/agent/tools";
 import {
   annotateOnBoard,
@@ -128,8 +124,16 @@ import {
   stripHtmlToText,
   WEB_SEARCH_PRESETS,
 } from "./src/agent/web";
-import { parseVoiceToneTag } from "./src/agent/voice";
 import {
+  getVoiceDialectProfile,
+  inferContextVoiceInstruct,
+  LOCAL_VOICE_PROFILES,
+  parsePointTag,
+  parseVoiceToneTag,
+  StreamingSpeechChunker,
+} from "./src/agent/voice";
+import {
+  SseLineParser,
   buildThinkingPatch,
   detectImageMimeType,
   extractAnthropicTokenUsage,
@@ -148,7 +152,6 @@ import {
   DEFAULT_CONTROL_MODEL_ID,
   DEFAULT_LIVE_TOGGLE_HOTKEY,
   DEFAULT_PTT_HOTKEY,
-  DEFAULT_REALTIME_MODEL_ID,
   DEFAULT_SLOT_THINKING_LEVELS,
   PROVIDERS,
   evaluateModelForRole,
@@ -156,8 +159,6 @@ import {
   formatHotkeySymbol,
   getBackgroundProvider,
   getControlProvider,
-  getEffectiveControlProviderForRealtime,
-  getRealtimeProvider,
   loadSettings,
   saveSettings,
   setModelSlot,
@@ -165,22 +166,6 @@ import {
   settings,
   updateActiveCredentials,
 } from "./src/llm/providers";
-import {
-  buildGeminiInteractionFunctionResultPayload,
-  buildOpenAiDelegationInstruction,
-  buildRealtimeSessionSetupPayload,
-  extractInteractionFunctionCall,
-  isFullDuplexRealtimeModel,
-  isGeminiInteractionsLiveModel,
-  isOpenAiLiveModel,
-  isQwenFullDuplexModel,
-  mapGeminiDuplexThinkingLevel,
-  parsePointTag,
-  resolveQwenRealtimeVoice,
-  resolveRealtimeFrameIntervalMs,
-  resolveRealtimeUrl,
-  shouldRefreshStaticVideoFrame,
-} from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
 import {
   extractTopTrajectoryKeywords,
@@ -228,14 +213,12 @@ test("opens Agent settings and App settings as separate views and switches provi
   await app.press("Agent");
   expect(app.texts()).toContain("Agent 设置");
   expect(app.texts()).toContain("模式模型");
-  expect(app.texts()).toContain("实时对话");
-  expect(app.texts()).toContain("桌面操控");
+  expect(app.texts()).toContain("主力模型");
   expect(app.texts()).toContain("后台记忆");
   expect(app.texts()).toContain("思考等级");
   expect(app.texts()).not.toContain("操控思考");
   expect(app.texts()).toContain("最低");
   expect(app.texts()).toContain("厂家凭证");
-  expect(app.texts()).toContain("OpenAI · gpt-live-1.1");
   expect(app.texts()).toContain("OpenAI · gpt-6.1-terra");
   expect(app.texts()).toContain("OpenAI · gpt-6-luna");
   expect(app.texts()).not.toContain("支持实时对话");
@@ -258,31 +241,19 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("豆包");
   expect(app.texts()).toContain("MiniMax");
 
-  // Expand Realtime slot two-pane picker: unsupported providers & non-full-duplex models are disabled
-  await app.press("实时对话");
+  // Expand 主力模型 two-pane picker: all providers support unified live voice + desktop control
+  await app.press("主力模型");
   expect(app.texts()).toContain("刷新模型");
-  expect(app.texts()).toContain("不支持");
-  expect(app.texts()).toContain("非全双工");
-  await app.press("Claude");
-  expect(settings().modelSlots.realtime.providerId).toBe("openai");
-  let terraThrew = false;
-  try {
-    await app.press("gpt-6.1-terra");
-  } catch {
-    terraThrew = true;
-  }
-  expect(terraThrew).toBe(true);
-  expect(settings().modelSlots.realtime.model).toBe("gpt-live-1.1");
-  await app.press("实时对话");
+  await app.press("Claude >> nth=0");
+  await app.press("claude-sonnet-5-5");
+  expect(app.texts()).toContain("Claude · claude-sonnet-5-5");
+  await app.press("主力模型");
 
   await app.press("Claude");
   expect(app.texts()).toContain("Anthropic (Claude)");
 
   await app.press("Gemini");
   expect(app.texts()).toContain("Google Gemini");
-  expect(settings().providers.gemini?.realtimeModel).toBe("gemini-live-duplex-1");
-  expect(isGeminiInteractionsLiveModel("gemini-live-duplex-1")).toBe(true);
-  expect(isGeminiInteractionsLiveModel("gemini-2.5-flash-native-audio-preview")).toBe(false);
 
   await app.press("千问");
   expect(app.texts()).toContain("通义千问 (Qwen)");
@@ -332,18 +303,18 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("快捷指令");
 
   await app.press("语音");
-  expect(app.texts()).toContain("声音与音色");
-  expect(app.texts()).toContain("实时音色");
-  expect(app.texts()).toContain("Coral");
+  expect(app.texts()).toContain("声音与方言音色");
+  expect(app.texts()).toContain("本地语音音色");
+  expect(app.texts()).toContain("Vivian");
+  expect(app.texts()).toContain("试听");
+  expect(app.texts()).toContain("方言口语协同");
   expect(app.texts()).toContain("操作音效");
+  expect(app.texts()).toContain("离线语音包");
+  expect(app.texts()).toContain("语音听写 · Qwen3-ASR 0.6B");
+  expect(app.texts()).toContain("方言发声 · Qwen3-TTS 1.7B 8-bit");
   expect(app.texts()).not.toContain("声纹锁定");
   expect(app.texts()).not.toContain("录入声纹");
-  expect(app.texts()).not.toContain("自动朗读结果");
-  expect(app.texts()).not.toContain("离线语音包");
-  expect(app.texts()).not.toContain("语音听写");
-  expect(app.texts()).not.toContain("语音朗读");
-  expect(app.texts()).not.toContain("Qwen3-ASR 0.6B");
-  expect(app.texts()).not.toContain("Qwen3-TTS 1.7B CustomVoice 8-bit");
+  expect(app.texts()).not.toContain("Coral");
 
   await app.press("系统");
   expect(app.texts()).toContain("版本更新");
@@ -438,7 +409,7 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
 });
 
 test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scripting", () => {
-  const controlTools = getToolsForMode("control", true);
+  const controlTools = getToolsForMode(true);
   expect(controlTools.some((t) => t.name === "web_search")).toBe(true);
   expect(controlTools.some((t) => t.name === "web_fetch")).toBe(true);
   const annotateTool = controlTools.find((t) => t.name === "annotate_screen");
@@ -451,7 +422,7 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
   expect(controlTools.some((t) => t.name === "mouse_drag")).toBe(true);
   expect(controlTools.some((t) => t.name === "run_applescript")).toBe(false);
 
-  const rtTools = getToolsForMode("realtime", true);
+  const rtTools = getToolsForMode(true);
   expect(rtTools.some((t) => t.name === "web_search")).toBe(true);
   expect(rtTools.some((t) => t.name === "web_fetch")).toBe(true);
   expect(rtTools.some((t) => t.name === "capture_screen")).toBe(true);
@@ -762,7 +733,7 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(planPrompt).toContain("1. [x] 整理桌面截图");
   expect(planPrompt).toContain("2. [>] 识别发票金额");
   expect(formatTaskPlanMarkdown([{ title: "跳过项", status: "skipped" }])).toBe("1. [-] 跳过项");
-  expect(getToolsForMode("control", true).some((t) => t.name === "update_plan")).toBe(true);
+  expect(getToolsForMode(true).some((t) => t.name === "update_plan")).toBe(true);
   expect(TRAJECTORY_TOOLS.has("update_plan")).toBe(false);
 
   // 4. Dual-coordinate + multi-monitor resolution
@@ -829,7 +800,7 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(normSec.logicalY).toBe(540);
 
   // Gemini functionDeclarations MUST omit `parameters` for empty-property tools (like clipboard_read)
-  const geminiDecls = formatGeminiFunctionDeclarations(getToolsForMode("control", true));
+  const geminiDecls = formatGeminiFunctionDeclarations(getToolsForMode(true));
   const clipDecl = geminiDecls.find((d) => d.name === "clipboard_read");
   expect(clipDecl).toBeDefined();
   expect("parameters" in clipDecl!).toBe(false);
@@ -855,23 +826,19 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(ddg[0].url).toBe("https://halo.app/docs");
   expect(ddg[0].snippet).toBe("Fast macOS assistant");
 
-  // 7. Mouse movement does not auto-pause by default; hybrid realtime mode exposes delegate_desktop_task; dual voice hotkeys configured
+  // 7. Mouse movement does not auto-pause by default; unified tools expose desktop + research; dual voice hotkeys configured
   expect(settings().mouseTakeoverGuard).toBe(false);
-  expect(settings().hybridRealtimeControl).toBe(true);
   expect(settings().pttEnabled).toBe(true);
   expect(settings().pttHotkey.label).toBe(DEFAULT_PTT_HOTKEY.label);
   expect(settings().liveToggleEnabled).toBe(true);
   expect(settings().liveToggleHotkey.label).toBe(DEFAULT_LIVE_TOGGLE_HOTKEY.label);
-  const hybridTools = getToolsForMode("realtime", false, true);
-  expect(hybridTools.some((t) => t.name === "delegate_desktop_task")).toBe(true);
-  // Hybrid Realtime voice toolset stays lean & focused (no raw mouse/keyboard/update_plan bloat)
-  expect(hybridTools.length).toBeLessThanOrEqual(12);
-  expect(hybridTools.some((t) => t.name === "mouse_click")).toBe(false);
-  expect(hybridTools.some((t) => t.name === "update_plan")).toBe(false);
-  expect(hybridTools.some((t) => t.name === "web_search")).toBe(true);
-  expect(hybridTools.some((t) => t.name === "annotate_screen")).toBe(true);
-  const plainRtTools = getToolsForMode("realtime", false, false);
-  expect(plainRtTools.some((t) => t.name === "delegate_desktop_task")).toBe(false);
+  const unifiedTools = getToolsForMode(true);
+  expect(unifiedTools.some((t) => t.name === "mouse_click")).toBe(true);
+  expect(unifiedTools.some((t) => t.name === "update_plan")).toBe(true);
+  expect(unifiedTools.some((t) => t.name === "web_search")).toBe(true);
+  expect(unifiedTools.some((t) => t.name === "annotate_screen")).toBe(true);
+  const noVisionTools = getToolsForMode(false);
+  expect(noVisionTools.some((t) => t.name === "capture_screen")).toBe(false);
 });
 
 test("Agent web search presets default to zero-key auto and parse Exa MCP results", () => {
@@ -974,7 +941,7 @@ test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly"
   expect(MCP_SERVER_PRESETS.some((p) => p.id === "exa")).toBe(true);
   expect(MCP_SERVER_PRESETS.some((p) => p.id === "context7")).toBe(true);
 
-  const tools = getToolsForMode("control", true);
+  const tools = getToolsForMode(true);
   expect(tools.some((t) => t.name === "load_skill")).toBe(true);
   expect(tools.some((t) => t.name === "memory_save")).toBe(true);
   expect(tools.some((t) => t.name === "memory_search")).toBe(true);
@@ -1060,7 +1027,7 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
   // New defaults & expanded mouse tool schema
   expect(settings().mouseSpeed).toBe("fast");
   expect(settings().keyboardUseActiveIme).toBe(true);
-  const tools = getToolsForMode("control", true);
+  const tools = getToolsForMode(true);
   const clickProps = (tools.find((t) => t.name === "mouse_click")?.parameters.properties ??
     {}) as Record<string, Record<string, unknown>>;
   expect(clickProps.button?.enum).toContain("middle");
@@ -1741,7 +1708,7 @@ test("classifies high-risk Action Guard tools, protects skills, and routes backg
   setModelSlot("background", { providerId: "openai", model: "gpt-6-luna" });
 
   // Built-in knowledge tools are exposed in both control and realtime modes
-  const controlNames = getToolsForMode("control", true).map((t) => t.name);
+  const controlNames = getToolsForMode(true).map((t) => t.name);
   expect(controlNames).toContain("kb_search");
   expect(controlNames).toContain("kb_read");
   expect(controlNames).toContain("kb_save");
@@ -1996,27 +1963,8 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
   expect(app.texts()).toContain("显示 1 / 10000 条");
 });
 
-test("adapts Realtime frame cadence cleanly under concurrent macOS screen recording", () => {
-  // Init & tool_after stay immediate (0ms) so visual feedback never lags
-  expect(resolveRealtimeFrameIntervalMs("init", false)).toBe(0);
-  expect(resolveRealtimeFrameIntervalMs("init", true)).toBe(0);
-  expect(resolveRealtimeFrameIntervalMs("tool_after", false)).toBe(0);
-  expect(resolveRealtimeFrameIntervalMs("tool_after", true)).toBe(0);
-
-  // Periodic & sparse heartbeats relax automatically during active screen recording
-  expect(resolveRealtimeFrameIntervalMs("periodic", true)).toBeGreaterThan(
-    resolveRealtimeFrameIntervalMs("periodic", false),
-  );
-  expect(resolveRealtimeFrameIntervalMs("sparse", true)).toBeGreaterThan(
-    resolveRealtimeFrameIntervalMs("sparse", false),
-  );
-  expect(resolveRealtimeFrameIntervalMs("ui_change", true)).toBeGreaterThanOrEqual(
-    resolveRealtimeFrameIntervalMs("ui_change", false),
-  );
-});
-
 test("exposes system overlay targeting parameters on get_ui_tree tool schema", () => {
-  const tools = getToolsForMode("control", true);
+  const tools = getToolsForMode(true);
   const uiTreeTool = tools.find((t) => t.name === "get_ui_tree");
   expect(uiTreeTool).toBeDefined();
   const props = (uiTreeTool?.parameters as { properties?: Record<string, unknown> })?.properties ?? {};
@@ -2415,18 +2363,12 @@ test("lazy action persistence filters casual Q&A while promoting desktop workflo
   expect(picked.map((x) => x.id)).toEqual(["c", "d"]);
 });
 
-test("defaults modelSlots to OpenAI strongest models and supports capability matrix & cross-provider pairing", async () => {
+test("defaults modelSlots to 2 unified slots (control + background) with local dialect voice settings", async () => {
   const prev = settings();
   try {
-    expect(DEFAULT_REALTIME_MODEL_ID).toBe("gpt-live-1.1");
     expect(DEFAULT_CONTROL_MODEL_ID).toBe("gpt-6.1-terra");
     expect(DEFAULT_BACKGROUND_MODEL_ID).toBe("gpt-6-luna");
 
-    expect(prev.modelSlots.realtime).toEqual({
-      providerId: "openai",
-      model: "gpt-live-1.1",
-      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.realtime,
-    });
     expect(prev.modelSlots.control).toEqual({
       providerId: "openai",
       model: "gpt-6.1-terra",
@@ -2438,58 +2380,23 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
       thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.background,
     });
     expect(DEFAULT_SLOT_THINKING_LEVELS).toEqual({
-      realtime: "minimal",
       control: "low",
       background: "medium",
     });
+    expect(prev.localTtsVoice).toBe("Vivian");
+    expect(prev.localDialectStyleEnabled).toBe(true);
 
     const openai = PROVIDERS.find((p) => p.id === "openai")!;
     const anthropic = PROVIDERS.find((p) => p.id === "anthropic")!;
-    const gemini = PROVIDERS.find((p) => p.id === "gemini")!;
     const qwen = PROVIDERS.find((p) => p.id === "qwen")!;
 
-    expect(evaluateProviderForRole(openai, "realtime")).toEqual({ supported: true });
-    expect(evaluateProviderForRole(gemini, "realtime")).toEqual({ supported: true });
-    expect(evaluateProviderForRole(qwen, "realtime")).toEqual({ supported: true });
-    expect(evaluateProviderForRole(anthropic, "realtime")).toEqual({
-      supported: false,
-      reason: "不支持全双工",
-    });
+    expect(evaluateProviderForRole(openai, "control")).toEqual({ supported: true });
+    expect(evaluateProviderForRole(anthropic, "control")).toEqual({ supported: true });
 
-    const liveModel = openai.catalogModels.find((m) => m.id === "gpt-live-1.1")!;
-    const livePrevModel = openai.catalogModels.find((m) => m.id === "gpt-live-1")!;
-    const halfDuplexOpenAi = openai.catalogModels.find((m) => m.id === "gpt-realtime-2.1")!;
-    const geminiDuplex = gemini.catalogModels.find((m) => m.id === "gemini-live-duplex-1")!;
-    const geminiHalfDuplex = gemini.catalogModels.find((m) => m.id === "gemini-live-1")!;
-    const qwenDuplex = qwen.catalogModels.find((m) => m.id === "qwen3.8-omni-flash-realtime")!;
-    const qwenHalfDuplex = qwen.catalogModels.find((m) => m.id === "qwen3.5-omni-flash-realtime")!;
     const ctrlModel = openai.catalogModels.find((m) => m.id === "gpt-6.1-terra")!;
     const qwenTurbo = qwen.catalogModels.find((m) => m.id === "qwen-turbo")!;
 
-    expect(evaluateModelForRole(openai, liveModel, "realtime").supported).toBe(true);
-    expect(evaluateModelForRole(openai, livePrevModel, "realtime").supported).toBe(true);
-    expect(evaluateModelForRole(openai, halfDuplexOpenAi, "realtime")).toEqual({
-      supported: false,
-      reason: "非全双工",
-    });
-    expect(evaluateModelForRole(gemini, geminiDuplex, "realtime").supported).toBe(true);
-    expect(evaluateModelForRole(gemini, geminiHalfDuplex, "realtime")).toEqual({
-      supported: false,
-      reason: "非全双工",
-    });
-    expect(evaluateModelForRole(qwen, qwenDuplex, "realtime").supported).toBe(true);
-    expect(evaluateModelForRole(qwen, qwenHalfDuplex, "realtime")).toEqual({
-      supported: false,
-      reason: "非全双工",
-    });
-    expect(evaluateModelForRole(openai, ctrlModel, "realtime")).toEqual({
-      supported: false,
-      reason: "非全双工",
-    });
-    expect(evaluateModelForRole(openai, liveModel, "control")).toEqual({
-      supported: false,
-      reason: "仅实时语音",
-    });
+    expect(evaluateModelForRole(openai, ctrlModel, "control").supported).toBe(true);
     expect(evaluateModelForRole(qwen, qwenTurbo, "control")).toEqual({
       supported: false,
       reason: "无视觉能力",
@@ -2497,13 +2404,9 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
     expect(evaluateModelForRole(qwen, qwenTurbo, "background").supported).toBe(true);
 
     // Cross-provider slot assignment works independently
-    setModelSlot("realtime", { providerId: "gemini", model: "gemini-live-duplex-1" });
     setModelSlot("control", { providerId: "anthropic", model: "claude-sonnet-5-5" });
     setModelSlot("background", { providerId: "openai", model: "gpt-6-luna" });
 
-    expect(getRealtimeProvider().preset.id).toBe("gemini");
-    expect(getRealtimeProvider().model).toBe("gemini-live-duplex-1");
-    expect(getRealtimeProvider().thinkingLevel).toBe("minimal");
     expect(getControlProvider().preset.id).toBe("anthropic");
     expect(getControlProvider().model).toBe("claude-sonnet-5-5");
     expect(getControlProvider().thinkingLevel).toBe("low");
@@ -2513,218 +2416,78 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
     expect(getBackgroundProvider().creds.thinkingLevel).toBe("medium");
 
     // Independent per-slot thinking levels
-    setModelSlotThinkingLevel("realtime", "low");
     setModelSlotThinkingLevel("control", "high");
     setModelSlotThinkingLevel("background", "minimal");
-    expect(getRealtimeProvider().thinkingLevel).toBe("low");
     expect(getControlProvider().thinkingLevel).toBe("high");
     expect(getBackgroundProvider().creds.thinkingLevel).toBe("minimal");
-
-    // Effective control provider falls back to realtime provider's key while preserving control thinkingLevel
-    await updateActiveCredentials({ apiKey: "sk-rt-test" });
-    setModelSlot("realtime", { providerId: "openai", model: "gpt-live-1.1" });
-    setModelSlot("control", { providerId: "anthropic", model: "claude-sonnet-5-5" });
-    const fallbackCtrl = getEffectiveControlProviderForRealtime();
-    expect(fallbackCtrl.preset.id).toBe("openai");
-    expect(fallbackCtrl.creds.apiKey).toBe("sk-rt-test");
-    expect(fallbackCtrl.model).toBe(openai.defaultModel);
-    expect(fallbackCtrl.creds.thinkingLevel).toBe("high");
   } finally {
     await saveSettings(prev);
   }
 });
 
-test("builds unified realtime session setup payloads and URLs for OpenAI, Gemini, and Qwen full-duplex", () => {
-  expect(isOpenAiLiveModel("gpt-live-1.1")).toBe(true);
-  expect(isOpenAiLiveModel("gpt-live-1")).toBe(true);
-  expect(isOpenAiLiveModel("gpt-realtime-2.1")).toBe(false);
-  expect(isQwenFullDuplexModel("qwen3.8-omni-flash-realtime")).toBe(true);
-  expect(isQwenFullDuplexModel("qwen3.5-omni-flash-realtime")).toBe(false);
-
-  const openaiPreset = PROVIDERS.find((p) => p.id === "openai")!;
-  const geminiPreset = PROVIDERS.find((p) => p.id === "gemini")!;
-  const qwenPreset = PROVIDERS.find((p) => p.id === "qwen")!;
-  const baseCreds = {
-    apiKey: "test-key",
-    model: "",
-    backgroundModel: "",
-    realtimeModel: "",
-    baseUrl: "",
-    visionEnabled: true,
-    thinkingLevel: "minimal" as const,
-  };
-
-  expect(resolveRealtimeUrl(openaiPreset, baseCreds, "gpt-live-1.1")).toBe(
-    "wss://api.openai.com/v1/live/sessions",
-  );
-  expect(
-    resolveRealtimeUrl(openaiPreset, { ...baseCreds, baseUrl: "https://proxy.example.com/v1" }, "gpt-live-1.1"),
-  ).toBe("wss://proxy.example.com/v1/live/sessions");
-
-  expect(resolveRealtimeUrl(geminiPreset, baseCreds, "gemini-live-duplex-1")).toBe(
-    "wss://generativelanguage.googleapis.com/v1beta/interactions/live?key=test-key",
-  );
-  expect(
-    resolveRealtimeUrl(
-      geminiPreset,
-      { ...baseCreds, baseUrl: "https://gemini-proxy.example.com/v1beta" },
-      "gemini-live-duplex-1",
-    ),
-  ).toBe("wss://gemini-proxy.example.com/v1beta/interactions/live?key=test-key");
-
-  expect(resolveRealtimeUrl(qwenPreset, baseCreds, "qwen3.8-omni-flash-realtime")).toBe(
-    "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime",
-  );
-  expect(
-    resolveRealtimeUrl(
-      qwenPreset,
-      { ...baseCreds, baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" },
-      "qwen3.8-omni-flash-realtime",
-    ),
-  ).toBe("wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime");
-
-  const openaiLiveSessionStart = buildRealtimeSessionSetupPayload({
-    protocol: "openai-realtime",
-    model: "gpt-live-1.1",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "live",
-    voice: "coral",
-  });
-  expect(openaiLiveSessionStart.type).toBe("session.start");
-  const liveSess = openaiLiveSessionStart.session as Record<string, unknown>;
-  expect(liveSess.model).toBe("gpt-live-1.1");
-  expect((liveSess.delegation as Record<string, unknown>).type).toBe("client");
-  expect(((liveSess.audio as Record<string, unknown>).format as Record<string, unknown>).rate).toBe(24000);
-
-  expect(mapGeminiDuplexThinkingLevel("minimal")).toBe("low");
-  expect(mapGeminiDuplexThinkingLevel("low")).toBe("low");
-  expect(mapGeminiDuplexThinkingLevel("medium")).toBe("medium");
-  expect(mapGeminiDuplexThinkingLevel("high")).toBe("high");
-
-  const geminiDuplexSetup = buildRealtimeSessionSetupPayload({
-    protocol: "gemini-live",
-    model: "gemini-live-duplex-1",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "live",
-    thinkingLevel: "minimal",
-  });
-  expect(geminiDuplexSetup.event_type).toBe("interaction.create");
-  expect((geminiDuplexSetup.generation_config as Record<string, unknown>).thinking_level).toBe("low");
-
-  expect(resolveQwenRealtimeVoice("qwen3.8-omni-flash-realtime", "coral")).toBe("Tina");
-  expect(resolveQwenRealtimeVoice("qwen3.5-omni-flash-realtime", "coral")).toBe("Cherry");
-  expect(resolveQwenRealtimeVoice("qwen3.8-omni-flash-realtime", "longanlingxin")).toBe("longanlingxin");
-
-  const qwenLiveSetup = buildRealtimeSessionSetupPayload({
-    protocol: "qwen-realtime",
-    model: "qwen3.8-omni-flash-realtime",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "live",
-    voice: "coral",
-  });
-  const qwenLiveSess = qwenLiveSetup.session as Record<string, unknown>;
-  expect(qwenLiveSess.voice).toBe("Tina");
-  expect((qwenLiveSess.turn_detection as Record<string, unknown>).type).toBe("semantic_vad");
-
-  const qwenPttSetup = buildRealtimeSessionSetupPayload({
-    protocol: "qwen-realtime",
-    model: "qwen3.8-omni-flash-realtime",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "ptt",
-    voice: "coral",
-  });
-  expect((qwenPttSetup.session as Record<string, unknown>).turn_detection).toBeNull();
-
-  const parsedArgsObj = extractInteractionFunctionCall({
-    call_id: "call_1",
-    name: "delegate_desktop_task",
-    args: { instruction: "打开 Safari" },
-  });
-  expect(parsedArgsObj).toEqual({
-    callId: "call_1",
-    name: "delegate_desktop_task",
-    args: { instruction: "打开 Safari" },
+test("StreamingSpeechChunker splits first clause aggressively, extracts POINT/TONE, and strips code blocks", () => {
+  const clauses: Array<{ clause: string; tone: string | null }> = [];
+  const points: Array<{ x: number | null; y: number | null; label: string | null }> = [];
+  const chunker = new StreamingSpeechChunker({
+    onClause: (clause, tone) => clauses.push({ clause, tone }),
+    onPoint: (pt) => points.push({ x: pt.x, y: pt.y, label: pt.label }),
   });
 
-  const parsedArgsJson = extractInteractionFunctionCall({
-    id: "call_2",
-    name: "delegate_desktop_task",
-    arguments: '{"instruction":"点击设置"}',
-  });
-  expect(parsedArgsJson).toEqual({
-    callId: "call_2",
-    name: "delegate_desktop_task",
-    args: { instruction: "点击设置" },
-  });
+  chunker.push("[TONE:轻松巴适]");
+  chunker.push("要得没问题，我马上帮你点开");
+  chunker.push("这个设置按钮！");
+  chunker.push(" [POINT:420,180:设置] ");
+  chunker.push("```ts\nconst x = 1;\n```");
+  chunker.push("搞定了，你看下。");
+  const finalDisplay = chunker.flush();
 
-  const parsedStepStart = extractInteractionFunctionCall({
-    event_type: "step.start",
-    step: {
-      type: "function_call",
-      call_id: "call_3",
-      name: "delegate_desktop_task",
-      arguments: { instruction: "打开终端" },
-    },
-  });
-  expect(parsedStepStart).toEqual({
-    callId: "call_3",
-    name: "delegate_desktop_task",
-    args: { instruction: "打开终端" },
-  });
+  expect(points.length).toBe(1);
+  expect(points[0]).toEqual({ x: 420, y: 180, label: "设置" });
+  expect(clauses.length).toBeGreaterThanOrEqual(2);
+  expect(clauses[0].clause).toBe("要得没问题，");
+  expect(clauses[0].tone).toBe("轻松巴适");
+  expect(clauses.some((c) => c.clause.includes("const x"))).toBe(false);
+  expect(finalDisplay.includes("[POINT")).toBe(false);
+  expect(finalDisplay.includes("[TONE")).toBe(false);
+});
 
-  const openaiPtt = buildRealtimeSessionSetupPayload({
-    protocol: "openai-realtime",
-    model: "gpt-realtime-2.1",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "ptt",
-    voice: "coral",
-  });
-  expect(openaiPtt.type).toBe("session.update");
-  const openaiPttSession = openaiPtt.session as Record<string, unknown>;
-  expect(openaiPttSession.voice).toBe("coral");
-  expect(openaiPttSession.turn_detection).toBeNull();
+test("LOCAL_VOICE_PROFILES covers Mandarin, Sichuanese (Eric), and Beijing (Dylan) bilingual story auditions", () => {
+  const eric = getVoiceDialectProfile("Eric");
+  expect(eric.id).toBe("Eric");
+  expect(eric.isDialect).toBe(true);
+  expect(eric.dialectLabel.includes("四川话")).toBe(true);
+  expect(eric.previewStory.includes("vintage coffee machine")).toBe(true);
+  expect(eric.previewStory.includes("welcome back, old friend")).toBe(true);
+  expect(eric.systemStylePrompt.includes("四川")).toBe(true);
+  expect(inferContextVoiceInstruct("你好", "", "Eric")).toBe(eric.liveSpeechInstruct);
 
-  const openaiLive = buildRealtimeSessionSetupPayload({
-    protocol: "openai-realtime",
-    model: "gpt-realtime-2.1",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "live",
-    voice: "marin",
-  });
-  const openaiLiveSession = openaiLive.session as Record<string, unknown>;
-  expect(openaiLiveSession.voice).toBe("marin");
-  expect((openaiLiveSession.turn_detection as Record<string, unknown>).type).toBe("server_vad");
+  const dylan = getVoiceDialectProfile("Dylan");
+  expect(dylan.isDialect).toBe(true);
+  expect(dylan.dialectLabel.includes("北京话")).toBe(true);
+  expect(dylan.previewStory.includes("vintage pocket watch")).toBe(true);
 
-  const geminiPtt = buildRealtimeSessionSetupPayload({
-    protocol: "gemini-live",
-    model: "gemini-live-1",
-    systemPrompt: "sys",
-    tools: [],
-    interactionMode: "ptt",
-  });
-  const geminiSetup = geminiPtt.setup as Record<string, unknown>;
-  const rtInputCfg = geminiSetup.realtimeInputConfig as Record<string, unknown>;
-  expect((rtInputCfg.automaticActivityDetection as Record<string, unknown>).disabled).toBe(true);
+  const vivian = LOCAL_VOICE_PROFILES.vivian;
+  expect(vivian.isDialect).toBe(false);
+  expect(vivian.previewStory.includes("neon lights")).toBe(true);
+});
+
+test("SseLineParser parses multi-chunk SSE frames and skips [DONE]", () => {
+  const parser = new SseLineParser();
+  const ev1 = parser.push('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n');
+  expect(ev1.length).toBe(1);
+  expect((ev1[0].data.choices as Array<Record<string, unknown>>)[0]).toBeTruthy();
+
+  const ev2 = parser.push('data: {"choices":[{"delta":{"content":"世界"}}]}\n\ndata: [DONE]\n\n');
+  expect(ev2.length).toBe(1);
+  expect(parser.flush().length).toBe(0);
 });
 
 test("Halo Board tools & enhanced clipboard/shell schemas are exposed", () => {
-  const controlTools = getToolsForMode("control", true, false);
+  const controlTools = getToolsForMode(true);
   const controlNames = new Set(controlTools.map((t) => t.name));
   expect(controlNames.has("board_present")).toBe(true);
   expect(controlNames.has("board_annotate")).toBe(true);
   expect(controlNames.has("board_control")).toBe(true);
-
-  const hybridTools = getToolsForMode("realtime", true, true);
-  const hybridNames = new Set(hybridTools.map((t) => t.name));
-  expect(hybridNames.has("board_present")).toBe(true);
-  expect(hybridNames.has("board_annotate")).toBe(true);
-  expect(hybridNames.has("board_control")).toBe(true);
 
   const clipTool = controlTools.find((t) => t.name === "clipboard_write");
   expect(clipTool).toBeTruthy();
@@ -2832,73 +2595,12 @@ test("Halo Board WebView HTML is self-contained and includes bridge & annotation
   expect(html.includes("https://")).toBe(false);
 });
 
-test("RealtimeActionCoordinator enforces single-track preemption, stale-result gating, steering, and shared context", () => {
-  const coord = new RealtimeActionCoordinator();
-  coord.recordTranscript("user", "帮我打开浏览器查一下天气");
-  coord.recordTranscript("assistant", "好，我马上帮你打开浏览器查天气。");
-
-  const t1 = coord.beginTask("call_1", "打开 Safari 并搜索上海天气");
-  expect(coord.isBusy()).toBe(true);
-  expect(coord.isCurrent(t1.genId)).toBe(true);
-  expect(t1.signal.aborted).toBe(false);
-
-  // Pushing a live steer queues it only for the active generation
-  expect(coord.pushSteer("顺便把明天也看一下")).toBe(true);
-  expect(coord.consumeSteers(t1.genId)).toEqual(["顺便把明天也看一下"]);
-  expect(coord.consumeSteers(t1.genId)).toEqual([]);
-
-  // Preemption aborts t1 and rejects stale completion from t1
-  const t2 = coord.beginTask("call_2", "改查北京天气");
-  expect(t1.signal.aborted).toBe(true);
-  expect(coord.isCurrent(t1.genId)).toBe(false);
-  expect(coord.isCurrent(t2.genId)).toBe(true);
-
-  const staleFinish = coord.finishTask(t1.genId, {
-    instruction: "打开 Safari 并搜索上海天气",
-    summary: "旧任务结果",
-    ok: true,
-    stepsExecuted: 2,
-  });
-  expect(staleFinish.accepted).toBe(false);
-  expect(coord.isBusy()).toBe(true);
-
-  const validFinish = coord.finishTask(t2.genId, {
-    instruction: "改查北京天气",
-    summary: "已打开 Safari 并显示北京天气",
-    ok: true,
-    stepsExecuted: 3,
-    frontmostApp: "Safari",
-  });
-  expect(validFinish.accepted).toBe(true);
-  expect(coord.isBusy()).toBe(false);
-
-  const ctx = coord.buildDelegationContext("把结果截图发到微信");
-  expect(ctx.includes("把结果截图发到微信")).toBe(true);
-  expect(ctx.includes("改查北京天气")).toBe(true);
-  expect(ctx.includes("已打开 Safari 并显示北京天气")).toBe(true);
-  expect(ctx.includes("帮我打开浏览器查一下天气")).toBe(true);
-
-  // Aborting active task gates subsequent finishTask
-  const t3 = coord.beginTask("call_3", "打开微信");
-  const aborted = coord.abortActive("user_stop");
-  expect(aborted.aborted).toBe(true);
-  expect(t3.signal.aborted).toBe(true);
-  expect(coord.isBusy()).toBe(false);
-  expect(
-    coord.finishTask(t3.genId, {
-      instruction: "打开微信",
-      summary: "已完成",
-      ok: true,
-      stepsExecuted: 1,
-    }).accepted,
-  ).toBe(false);
-});
-
 test("isLiveActionCancelIntent matches short stop/cancel commands and ignores longer task instructions", () => {
   expect(isLiveActionCancelIntent("停")).toBe(true);
   expect(isLiveActionCancelIntent("停一下！")).toBe(true);
   expect(isLiveActionCancelIntent("别点了")).toBe(true);
   expect(isLiveActionCancelIntent("先别动")).toBe(true);
+  expect(isLiveActionCancelIntent("莫动")).toBe(true);
   expect(isLiveActionCancelIntent("算了吧")).toBe(true);
   expect(isLiveActionCancelIntent("stop it")).toBe(true);
   expect(isLiveActionCancelIntent("Cancel")).toBe(true);
@@ -2907,138 +2609,4 @@ test("isLiveActionCancelIntent matches short stop/cancel commands and ignores lo
   expect(isLiveActionCancelIntent("点击停止录制按钮")).toBe(false);
   expect(isLiveActionCancelIntent("把音乐暂停一下")).toBe(false);
   expect(isLiveActionCancelIntent("stop the background music app")).toBe(false);
-});
-
-test("Full-duplex protocol helpers align OpenAI, Gemini, and Qwen", () => {
-  expect(isFullDuplexRealtimeModel("openai-realtime", "gpt-live-1.1")).toBe(true);
-  expect(isFullDuplexRealtimeModel("openai-realtime", "gpt-realtime-2.1")).toBe(false);
-  expect(isFullDuplexRealtimeModel("gemini-live", "gemini-live-duplex-1")).toBe(true);
-  expect(isFullDuplexRealtimeModel("gemini-live", "gemini-live-1")).toBe(false);
-  expect(isFullDuplexRealtimeModel("qwen-realtime", "qwen3.8-omni-flash-realtime")).toBe(true);
-  expect(isFullDuplexRealtimeModel("qwen-realtime", "qwen3.5-omni-flash-realtime")).toBe(false);
-
-  const gemPayload = buildGeminiInteractionFunctionResultPayload({
-    callId: "call_99",
-    name: "delegate_desktop_task",
-    content: JSON.stringify({ ok: true, stepsExecuted: 2, summary: "已点击发送" }),
-    ok: true,
-    updatedScreenContext: "Frontmost app: WeChat | Window: 聊天",
-  });
-  expect(gemPayload.event_type).toBe("function_result");
-  expect(gemPayload.call_id).toBe("call_99");
-  expect(gemPayload.is_error).toBe(false);
-  const gemResult = gemPayload.result as Record<string, unknown>;
-  expect(gemResult.summary).toBe("已点击发送");
-  expect(gemResult.screen_context).toBe("Frontmost app: WeChat | Window: 聊天");
-
-  const gemErrPayload = buildGeminiInteractionFunctionResultPayload({
-    callId: "call_100",
-    name: "open_app",
-    content: "raw error text",
-    ok: false,
-  });
-  expect(gemErrPayload.is_error).toBe(true);
-  expect((gemErrPayload.result as Record<string, unknown>).output).toBe("raw error text");
-
-  const openAiInstr = buildOpenAiDelegationInstruction({
-    rawPrompt: "",
-    currentTranscript: "帮我把屏幕右上角关闭",
-    lastUtterance: "刚才那个",
-    recentTurns: ["用户: 打开设置", "助手: 好的"],
-  });
-  expect(openAiInstr.includes("帮我把屏幕右上角关闭")).toBe(true);
-  expect(openAiInstr.includes("打开设置")).toBe(true);
-});
-
-test("buildLiveRealtimeSystemPrompt enforces action-first and anti-hallucination rules", () => {
-  const openAiPrompt = buildLiveRealtimeSystemPrompt(true, "gpt-6.1-terra", "", true, false);
-  expect(openAiPrompt.includes("ACT-FIRST")).toBe(true);
-  expect(openAiPrompt.includes("HONESTY")).toBe(true);
-  expect(openAiPrompt.includes("LIVE SCREEN PERCEPTION IS ALREADY ACTIVE")).toBe(true);
-  expect(openAiPrompt.includes("Never claim an action is finished")).toBe(true);
-
-  const directHybridPrompt = buildLiveRealtimeSystemPrompt(true, "gemini-4-hydrogen", "", false, true);
-  expect(directHybridPrompt.includes("LIVE SCREEN SHARE IS ALREADY ACTIVE")).toBe(true);
-  expect(directHybridPrompt.includes("DIRECT INSTANT CONTROL")).toBe(true);
-  expect(directHybridPrompt.includes("mouse_click")).toBe(true);
-  expect(directHybridPrompt.includes("delegate_desktop_task")).toBe(true);
-  expect(directHybridPrompt.includes("AFTER the tool returns")).toBe(true);
-
-  const nonVisionHybridPrompt = buildLiveRealtimeSystemPrompt(true, "gemini-4-hydrogen", "", false, false);
-  expect(nonVisionHybridPrompt.includes("delegate_desktop_task")).toBe(true);
-  expect(nonVisionHybridPrompt.includes("LIVE SCREEN SHARE IS ALREADY ACTIVE")).toBe(true);
-});
-
-test("Realtime native-vision exposes L1 direct mouse/keyboard tools and static-screen video heartbeat", () => {
-  const visionHybrid = getToolsForMode("realtime", true, true);
-  const visionNames = new Set(visionHybrid.map((t) => t.name));
-  expect(visionNames.has("delegate_desktop_task")).toBe(true);
-  expect(visionNames.has("mouse_click")).toBe(true);
-  expect(visionNames.has("mouse_move")).toBe(true);
-  expect(visionNames.has("mouse_scroll")).toBe(true);
-  expect(visionNames.has("keyboard_type")).toBe(true);
-  expect(visionNames.has("keyboard_hotkey")).toBe(true);
-
-  const nonVisionHybrid = getToolsForMode("realtime", false, true);
-  const nonVisionNames = new Set(nonVisionHybrid.map((t) => t.name));
-  expect(nonVisionNames.has("delegate_desktop_task")).toBe(true);
-  expect(nonVisionNames.has("mouse_click")).toBe(false);
-
-  const now = 100_000;
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "init",
-      nowMs: now,
-      lastVideoUploadedAt: now - 100,
-      recordingActive: false,
-    }),
-  ).toBe(true);
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "tool_after",
-      nowMs: now,
-      lastVideoUploadedAt: now - 100,
-      recordingActive: false,
-    }),
-  ).toBe(true);
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "speech",
-      nowMs: now,
-      lastVideoUploadedAt: now - 500,
-      recordingActive: false,
-    }),
-  ).toBe(false);
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "speech",
-      nowMs: now,
-      lastVideoUploadedAt: now - 1200,
-      recordingActive: false,
-    }),
-  ).toBe(true);
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "periodic",
-      nowMs: now,
-      lastVideoUploadedAt: now - 4200,
-      recordingActive: false,
-    }),
-  ).toBe(true);
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "periodic",
-      nowMs: now,
-      lastVideoUploadedAt: now - 4200,
-      recordingActive: true,
-    }),
-  ).toBe(false);
-  expect(
-    shouldRefreshStaticVideoFrame({
-      reason: "periodic",
-      nowMs: now,
-      lastVideoUploadedAt: now - 6200,
-      recordingActive: true,
-    }),
-  ).toBe(true);
 });

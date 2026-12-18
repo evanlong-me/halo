@@ -1,6 +1,6 @@
 import { computed, Storage, signal } from "nsh";
 import type { TokenUsage } from "../llm/client";
-import type { AgentMode } from "../llm/providers";
+export type SessionMode = "control" | "realtime";
 
 export interface TimelineItem {
   id: string;
@@ -62,7 +62,7 @@ export interface AgentSession {
   id: string;
   title: string;
   prompt: string;
-  mode: AgentMode;
+  mode: SessionMode;
   /** Semantic category for persisted action records (`desktop` workflow, `deep` tool/research deliverable, or `realtime` call). */
   actionKind?: ActionSessionKind;
   createdAt: number;
@@ -308,7 +308,7 @@ export async function loadAgents(): Promise<void> {
               id: String(item.id),
               title,
               prompt,
-              mode: (item.mode === "realtime" ? "realtime" : "control") as AgentMode,
+              mode: (item.mode === "realtime" ? "realtime" : "control") as SessionMode,
               ...(item.actionKind === "desktop" ||
               item.actionKind === "deep" ||
               item.actionKind === "realtime"
@@ -361,7 +361,7 @@ export async function loadAgents(): Promise<void> {
 
 function buildNewSession(
   prompt: string,
-  mode: AgentMode,
+  mode: SessionMode,
   actionKind?: ActionSessionKind,
 ): AgentSession {
   const now = Date.now();
@@ -382,7 +382,7 @@ function buildNewSession(
 
 export function createAgent(
   prompt: string,
-  mode: AgentMode,
+  mode: SessionMode,
   actionKind?: ActionSessionKind,
 ): AgentSession {
   const session = buildNewSession(prompt, mode, actionKind);
@@ -398,7 +398,7 @@ export function createAgent(
  * Promoted to `agents()` via `promoteEphemeralAgent()` only when substantive desktop steps,
  * heavy tools, or deep deliverables occur.
  */
-export function createEphemeralAgent(prompt: string, mode: AgentMode): AgentSession {
+export function createEphemeralAgent(prompt: string, mode: SessionMode): AgentSession {
   const session = buildNewSession(prompt, mode);
   ephemeralSession.set(session);
   activeAgentId.set(session.id);

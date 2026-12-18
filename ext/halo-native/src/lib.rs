@@ -9,6 +9,7 @@ mod mcp_stdio;
 mod permissions;
 mod ptt_daemon;
 mod sfx_daemon;
+mod voice;
 mod voice_dsp;
 mod workspace_fs;
 
@@ -74,6 +75,22 @@ struct PlayPcmArgs {
     base64_pcm: String,
     sample_rate: Option<u32>,
     turn_gen: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceTranscribePcmArgs {
+    base64_pcm: String,
+    sample_rate: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceTtsEnqueueArgs {
+    turn_gen: u64,
+    text: String,
+    voice: Option<String>,
+    instruct: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,6 +346,60 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let args: cursor_daemon::VirtualCursorPayload =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
             cursor_daemon::handle_payload(args)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_status" => to_json(&voice::get_status()),
+        "voice_download" => {
+            let args: voice::VoiceModelArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::start_download(&args.model)?)
+        }
+        "voice_cancel_download" => {
+            let args: voice::VoiceModelArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::cancel_download(&args.model)?)
+        }
+        "voice_delete_model" => {
+            let args: voice::VoiceModelArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::delete_model(&args.model)?)
+        }
+        "voice_prewarm" => {
+            voice::prewarm_voice_engines_async();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_transcribe_pcm" => {
+            let args: VoiceTranscribePcmArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::transcribe_pcm_base64(
+                &args.base64_pcm,
+                args.sample_rate.unwrap_or(16_000),
+            )?)
+        }
+        "voice_tts_enqueue" => {
+            let args: VoiceTtsEnqueueArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            voice::tts_stream_enqueue(
+                args.turn_gen,
+                &args.text,
+                args.voice.as_deref(),
+                args.instruct.as_deref(),
+            )?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_speak" => {
+            let args: voice::VoiceSpeakArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            voice::speak(
+                &args.text,
+                args.voice.as_deref(),
+                args.instruct.as_deref(),
+                args.allow_system_fallback.unwrap_or(false),
+            )?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "voice_stop_speak" => {
+            voice::stop_speaking();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "voice_stream_start" => {
@@ -783,5 +854,17 @@ mod tests {
             total_aec_bytes += r.pcm_bytes.len();
         }
         assert_eq!(total_aec_bytes, far_end.len() * 2);
+
+        // 4. Sustained near-end speech during AI playback triggers barge_in
+        let mut fe_barge = voice_dsp::VoiceFrontEnd::new(16_000);
+        let loud_speech: Vec<i16> = (0..3200) // 200ms @ 16kHz
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                ((2.0 * std::f32::consts::PI * 240.0 * t).sin() * 0.45 * 32767.0) as i16
+            })
+            .collect();
+        let r_barge = fe_barge.process_chunk(&to_bytes(&loud_speech), 16_000, 0.05);
+        assert!(r_barge.gate_open, "sustained near-end speech should open VAD gate");
+        assert!(r_barge.barge_in, "sustained near-end speech during playback should trigger barge_in");
     }
 }

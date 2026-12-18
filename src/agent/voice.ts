@@ -1,6 +1,257 @@
 import { signal } from "nsh";
+import { settings } from "../llm/providers";
+import { Native, type CapturedScreen, type VoiceStatusResult } from "../native";
 
+const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
+  asr: {
+    id: "asr",
+    name: "Qwen3-ASR 0.6B",
+    status: "not_downloaded",
+    downloadedBytes: 0,
+    totalBytes: 1_880_546_725,
+    progress: 0,
+    speedBytesPerSec: 0,
+    sourceLabel: "",
+    currentFile: "",
+    error: null,
+  },
+  tts: {
+    id: "tts",
+    name: "Qwen3-TTS 1.7B CustomVoice 8-bit",
+    status: "not_downloaded",
+    downloadedBytes: 0,
+    totalBytes: 3_080_141_659,
+    progress: 0,
+    speedBytesPerSec: 0,
+    sourceLabel: "",
+    currentFile: "",
+    error: null,
+  },
+  recording: false,
+  speaking: false,
+  voices: [],
+};
+
+export const voiceStatus = signal<VoiceStatusResult>(DEFAULT_VOICE_STATUS);
 export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
+export const previewingVoiceId = signal<string | null>(null);
+
+let downloadPollTimer: ReturnType<typeof setInterval> | null = null;
+let previewPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopDownloadPolling(): void {
+  if (downloadPollTimer) {
+    clearInterval(downloadPollTimer);
+    downloadPollTimer = null;
+  }
+}
+
+function applyVoiceStatus(next: VoiceStatusResult): void {
+  const normalized: VoiceStatusResult = {
+    ...next,
+    voices: Array.isArray(next.voices) ? next.voices : [],
+  };
+  if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
+    voiceStatus.set(normalized);
+  }
+  const anyDownloading =
+    normalized.asr.status === "downloading" || normalized.tts.status === "downloading";
+  if (anyDownloading && !downloadPollTimer) {
+    downloadPollTimer = setInterval(() => {
+      void refreshVoiceStatus();
+    }, 650);
+  } else if (!anyDownloading) {
+    stopDownloadPolling();
+  }
+  if (!normalized.speaking && previewingVoiceId()) {
+    previewingVoiceId.set(null);
+    if (previewPollTimer) {
+      clearInterval(previewPollTimer);
+      previewPollTimer = null;
+    }
+  }
+}
+
+export async function refreshVoiceStatus(): Promise<VoiceStatusResult> {
+  try {
+    const next = await Native.voiceStatus();
+    applyVoiceStatus(next);
+    return next;
+  } catch {
+    return voiceStatus();
+  }
+}
+
+export function isAsrReady(): boolean {
+  return voiceStatus().asr.status === "ready";
+}
+
+export function isTtsReady(): boolean {
+  return voiceStatus().tts.status === "ready";
+}
+
+export function isLocalVoiceReady(): boolean {
+  return isAsrReady() && isTtsReady();
+}
+
+export async function downloadVoiceModel(model: "asr" | "tts"): Promise<void> {
+  voiceNotice.set(null);
+  try {
+    const next = await Native.voiceDownload(model);
+    applyVoiceStatus(next);
+  } catch (err) {
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export async function cancelVoiceDownload(model: "asr" | "tts"): Promise<void> {
+  try {
+    const next = await Native.voiceCancelDownload(model);
+    applyVoiceStatus(next);
+  } catch (err) {
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export async function deleteVoiceModel(model: "asr" | "tts"): Promise<void> {
+  try {
+    const next = await Native.voiceDeleteModel(model);
+    applyVoiceStatus(next);
+  } catch (err) {
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** Fixed vivid Chinese-English mixed mini-story used by the local TTS preview button in Settings. */
+export const TTS_PREVIEW_STORY =
+  "深秋的夜里，老钟表匠在阁楼修好了一只停摆三十年的 vintage pocket watch。当指针重新发出滴答声，窗外的风忽然停了，整条街的 neon lights 一盏接一盏亮了起来，仿佛在轻声说：welcome back, old friend.";
+export const TTS_PREVIEW_INSTRUCT = "温柔沉静地讲故事，中英自然衔接，语速舒缓有画面感";
+
+export interface LocalVoiceProfile {
+  id: string;
+  label: string;
+  dialectLabel: string;
+  isDialect: boolean;
+  previewStory: string;
+  previewInstruct: string;
+  liveSpeechInstruct: string;
+  systemStylePrompt: string;
+}
+
+export const LOCAL_VOICE_PROFILES: Record<string, LocalVoiceProfile> = {
+  eric: {
+    id: "Eric",
+    label: "Eric",
+    dialectLabel: "成都四川话 · 男声",
+    isDialect: true,
+    previewStory:
+      "深秋的成都傍晚，玉林路巷子头那家老茶馆，老板刚把一台停了十年的 vintage coffee machine 修巴适了。蒸汽一冒起来，整条街的 neon lights 跟着亮了，空气头全是 espresso 的香味，安逸得很——welcome back, old friend.",
+    previewInstruct: "用地道自然的成都四川话讲故事，中英自然衔接，轻松巴适有画面感",
+    liveSpeechInstruct: "地道自然的成都四川话，口语轻松利落，像熟人摆龙门阵一样自然",
+    systemStylePrompt:
+      "VOICE STYLE (成都四川话): Reply in natural, conversational Sichuanese Chinese mixed naturally with English technical terms (e.g., use natural Sichuan phrasing like '要得', '巴适', '莫慌', '啥子', '安逸', '搞快点' without forcing archaic slang, and keep English brand/code/UI words intact).",
+  },
+  dylan: {
+    id: "Dylan",
+    label: "Dylan",
+    dialectLabel: "北京话 · 男声",
+    isDialect: true,
+    previewStory:
+      "深秋的北京傍晚，胡同口那家老修理铺，老师傅刚把一块停摆三十年的 vintage pocket watch 拾掇利索了。指针刚一走字儿，街面上的 neon lights 刷地全亮了，风一吹特舒坦，就像在跟你说：welcome back, old friend.",
+    previewInstruct: "用地道清亮的北京话讲故事，中英自然衔接，松弛有画面感",
+    liveSpeechInstruct: "清亮地道的北京话口语，利落热乎，像身边朋友聊天",
+    systemStylePrompt:
+      "VOICE STYLE (北京话): Reply in natural, brisk Beijing-flavored Mandarin mixed naturally with English technical terms.",
+  },
+  vivian: {
+    id: "Vivian",
+    label: "Vivian",
+    dialectLabel: "明亮普通话 · 女声",
+    isDialect: false,
+    previewStory: TTS_PREVIEW_STORY,
+    previewInstruct: TTS_PREVIEW_INSTRUCT,
+    liveSpeechInstruct: "自然口语化，明亮亲切，像身边的朋友聊天，中英自然衔接",
+    systemStylePrompt: "",
+  },
+  serena: {
+    id: "Serena",
+    label: "Serena",
+    dialectLabel: "温柔普通话 · 女声",
+    isDialect: false,
+    previewStory: TTS_PREVIEW_STORY,
+    previewInstruct: TTS_PREVIEW_INSTRUCT,
+    liveSpeechInstruct: "温柔平和，自然松弛，像朋友轻声交流，中英自然衔接",
+    systemStylePrompt: "",
+  },
+  uncle_fu: {
+    id: "Uncle_Fu",
+    label: "Uncle Fu",
+    dialectLabel: "沉稳普通话 · 男声",
+    isDialect: false,
+    previewStory: TTS_PREVIEW_STORY,
+    previewInstruct: TTS_PREVIEW_INSTRUCT,
+    liveSpeechInstruct: "沉稳从容，口语自然，像靠谱的老友帮忙，中英自然衔接",
+    systemStylePrompt: "",
+  },
+};
+
+export function getVoiceDialectProfile(voiceId?: string | null): LocalVoiceProfile {
+  const key = (voiceId ?? "Vivian").trim().toLowerCase();
+  return (
+    LOCAL_VOICE_PROFILES[key] ?? {
+      id: voiceId?.trim() || "Vivian",
+      label: (voiceId?.trim() || "Vivian").replace(/_/g, " "),
+      dialectLabel: "普通话 · 中英双语",
+      isDialect: false,
+      previewStory: TTS_PREVIEW_STORY,
+      previewInstruct: TTS_PREVIEW_INSTRUCT,
+      liveSpeechInstruct: "自然口语化，像身边的朋友聊天，中英自然衔接",
+      systemStylePrompt: "",
+    }
+  );
+}
+
+export async function previewLocalVoice(voiceId: string): Promise<void> {
+  voiceNotice.set(null);
+  const cleanId = voiceId.trim() || "Vivian";
+  if (previewingVoiceId() === cleanId && voiceStatus().speaking) {
+    previewingVoiceId.set(null);
+    await Native.voiceStopSpeak().catch(() => undefined);
+    return;
+  }
+  if (!isTtsReady()) {
+    await refreshVoiceStatus();
+  }
+  if (!isTtsReady()) {
+    voiceNotice.set({ ok: false, text: "请先下载 Qwen3-TTS 语音包后再试听" });
+    return;
+  }
+  const profile = getVoiceDialectProfile(cleanId);
+  previewingVoiceId.set(cleanId);
+  try {
+    await Native.voiceSpeak(profile.previewStory, cleanId, profile.previewInstruct, false);
+    if (!previewPollTimer) {
+      previewPollTimer = setInterval(() => {
+        void refreshVoiceStatus();
+      }, 350);
+    }
+  } catch (err) {
+    previewingVoiceId.set(null);
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 export interface ParsedVoiceTone {
   cleanText: string;
@@ -8,7 +259,8 @@ export interface ParsedVoiceTone {
 }
 
 /**
- * Strips optional `[TONE:xxx]` directive emitted by the LLM so displayed text stays clean.
+ * Strips optional `[TONE:xxx]` directive emitted by the LLM so spoken prose stays clean
+ * while feeding the requested emotional style directly into Qwen3-TTS CustomVoice.
  */
 export function parseVoiceToneTag(raw: string): ParsedVoiceTone {
   const re = /\[TONE:([^\]]+)\]/gi;
@@ -23,3 +275,295 @@ export function parseVoiceToneTag(raw: string): ParsedVoiceTone {
     .trim();
   return { cleanText, toneInstruct };
 }
+
+export interface ParsedPointTag {
+  spokenText: string;
+  x: number | null;
+  y: number | null;
+  label: string | null;
+  screenNumber: number | null;
+}
+
+/**
+ * Parses `[POINT:x,y:label]` / `[POINT:x,y:label:screen2]` / `[POINT:none]`
+ * so text can be spoken cleanly while coordinates fly the virtual cursor.
+ */
+export function parsePointTag(rawText: string): ParsedPointTag {
+  const re =
+    /\[POINT:(?:none|(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]/i;
+  const match = re.exec(rawText);
+  if (!match) {
+    return {
+      spokenText: rawText.replace(/\[POINT:[^\]]*$/i, "").trim(),
+      x: null,
+      y: null,
+      label: null,
+      screenNumber: null,
+    };
+  }
+  const spokenText = `${rawText.slice(0, match.index)}${rawText.slice(match.index + match[0].length)}`
+    .replace(/\[POINT:[^\]]*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!match[1] || !match[2]) {
+    return {
+      spokenText,
+      x: null,
+      y: null,
+      label: "none",
+      screenNumber: null,
+    };
+  }
+  const x = Number(match[1]);
+  const y = Number(match[2]);
+  const label = match[3] ? match[3].trim() : null;
+  const screenNumber = match[4] ? Number(match[4]) : null;
+  return {
+    spokenText,
+    x: Number.isFinite(x) ? x : null,
+    y: Number.isFinite(y) ? y : null,
+    label,
+    screenNumber: screenNumber && Number.isFinite(screenNumber) ? screenNumber : null,
+  };
+}
+
+/**
+ * Infers a natural, human-sounding Qwen3-TTS `instruct` cue from reply content + selected voice.
+ */
+export function inferContextVoiceInstruct(
+  text: string,
+  contextHint = "",
+  voiceId?: string,
+): string {
+  const profile = getVoiceDialectProfile(voiceId ?? settings().localTtsVoice);
+  if (profile.isDialect) {
+    return profile.liveSpeechInstruct;
+  }
+  const combined = `${contextHint}\n${text}`.toLowerCase();
+  const reply = text.trim();
+
+  if (/(故事|从前|那天|夜里|忽然|怀表|传说|森林|月光|story|once upon)/.test(combined)) {
+    return "温柔沉静地讲故事，自然有画面感，语速舒缓";
+  }
+  if (/(报错|失败|错误|没找到|权限|注意|抱歉|不好意思|无法|异常|超时|error|failed|sorry|warning)/.test(reply.toLowerCase())) {
+    return "沉稳平和，带一点安抚感，像朋友耐心帮忙排查，语速自然";
+  }
+  if (/(点这里|点这个|这边|这里|右上角|左上角|右下角|左下角|圈出来|按一下|第一步|先点|看屏幕)/.test(reply)) {
+    return "清晰干脆，像朋友在旁边顺手指路，轻快自然";
+  }
+  if (/(搞定|好了|完成|成功|太棒|没问题|可以了|已经打开|已发|done|all set|nice|awesome|!|！)/.test(reply.toLowerCase())) {
+    return "轻松明快，带一点笑意，像熟人聊天一样自然";
+  }
+  if (/[?？]$/.test(reply) || /(吗[?？]|呢[?？]|要不要|哪一个|哪种)/.test(reply)) {
+    return "温和自然，语尾轻轻上扬，像朋友随口确认一样亲切";
+  }
+  if (/(哈哈|笑死|有趣|好玩|不错|赞|cool|haha|lol)/.test(combined)) {
+    return "轻松幽默，语调活泼自然，像好朋友闲聊";
+  }
+  return profile.liveSpeechInstruct;
+}
+
+/**
+ * Incrementally consumes streamed LLM text deltas:
+ *  - Extracts `[POINT:...]` tags for live cursor flight
+ *  - Strips `[TONE:...]`, `[POINT:...]`, Markdown & code blocks
+ *  - Emits speakable clauses early (aggressive first clause at >=6 chars on pause punctuation)
+ */
+export class StreamingSpeechChunker {
+  private rawBuf = "";
+  private spokenPending = "";
+  private emittedFirst = false;
+  private pointFired = false;
+  private inCodeFence = false;
+  private latestTone: string | null = null;
+  private onClause: (clause: string, toneInstruct: string | null) => void;
+  private onPoint?: (point: ParsedPointTag) => void;
+
+  constructor(opts: {
+    onClause: (clause: string, toneInstruct: string | null) => void;
+    onPoint?: (point: ParsedPointTag) => void;
+  }) {
+    this.onClause = opts.onClause;
+    this.onPoint = opts.onPoint;
+  }
+
+  push(delta: string): string {
+    if (!delta) return this.displayText();
+    this.rawBuf += delta;
+
+    if (!this.pointFired && this.onPoint) {
+      const parsed = parsePointTag(this.rawBuf);
+      if (parsed.x !== null && parsed.y !== null) {
+        this.pointFired = true;
+        this.onPoint(parsed);
+      }
+    }
+
+    // Hold back incomplete `[POINT:...` or `[TONE:...` or ``` fence prefixes
+    const cleaned = this.stripForSpeech(delta);
+    if (cleaned) {
+      this.spokenPending += cleaned;
+      this.drainClauses(false);
+    }
+    return this.displayText();
+  }
+
+  flush(): string {
+    this.drainClauses(true);
+    return this.displayText();
+  }
+
+  displayText(): string {
+    const noTone = parseVoiceToneTag(this.rawBuf).cleanText;
+    return parsePointTag(noTone).spokenText;
+  }
+
+  private stripForSpeech(chunk: string): string {
+    // Re-sanitize from raw delta conservatively; complete tags may span chunks so track via rawBuf?
+    // Even simpler: clean line/tag artifacts safely by stripping complete tags from spokenPending directly.
+    let s = chunk;
+    if (s.includes("```")) {
+      const parts = s.split("```");
+      let kept = "";
+      for (let i = 0; i < parts.length; i++) {
+        if (!this.inCodeFence) {
+          kept += parts[i];
+        }
+        if (i < parts.length - 1) {
+          this.inCodeFence = !this.inCodeFence;
+        }
+      }
+      s = kept;
+    } else if (this.inCodeFence) {
+      return "";
+    }
+    return s;
+  }
+
+  private sanitizeClause(raw: string): string {
+    const toneParsed = parseVoiceToneTag(raw);
+    if (toneParsed.toneInstruct) {
+      this.latestTone = toneParsed.toneInstruct;
+    }
+    return parsePointTag(toneParsed.cleanText)
+      .spokenText.replace(/^\s*[-*•>#]+\s*/gm, "")
+      .replace(/[*_`~]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  private drainClauses(isFinal: boolean): void {
+    // Never split while an unclosed `[POINT:` or `[TONE:` bracket is pending unless final
+    if (!isFinal) {
+      const openBracket = this.spokenPending.lastIndexOf("[");
+      const closeBracket = this.spokenPending.lastIndexOf("]");
+      if (openBracket !== -1 && openBracket > closeBracket) {
+        return;
+      }
+    }
+
+    // Strip any complete `[TONE:...]` and `[POINT:...]` tags BEFORE punctuation matching
+    // so colons inside `[TONE:xxx]` or `[POINT:x,y:label]` never trigger premature splits.
+    const toneParsed = parseVoiceToneTag(this.spokenPending);
+    if (toneParsed.toneInstruct) {
+      this.latestTone = toneParsed.toneInstruct;
+    }
+    this.spokenPending = parsePointTag(toneParsed.cleanText).spokenText;
+
+    while (this.spokenPending.length > 0) {
+      const minLen = this.emittedFirst ? 12 : 6;
+      const strongMatch = /[。！？!?\n]/.exec(this.spokenPending);
+      const softMatch = /[，、；,;：:]/.exec(this.spokenPending);
+
+      let cutIdx = -1;
+      if (strongMatch && strongMatch.index + 1 >= minLen) {
+        cutIdx = strongMatch.index + 1;
+      } else if (!this.emittedFirst && softMatch && softMatch.index + 1 >= 6) {
+        cutIdx = softMatch.index + 1;
+      } else if (this.spokenPending.length >= 38 && softMatch && softMatch.index + 1 >= 14) {
+        cutIdx = softMatch.index + 1;
+      } else if (!this.emittedFirst && this.spokenPending.length >= 26) {
+        const sp = this.spokenPending.lastIndexOf(" ", 26);
+        if (sp >= 10) cutIdx = sp + 1;
+      }
+
+      if (cutIdx > 0) {
+        const piece = this.spokenPending.slice(0, cutIdx);
+        this.spokenPending = this.spokenPending.slice(cutIdx);
+        const clean = this.sanitizeClause(piece);
+        if (clean) {
+          this.emittedFirst = true;
+          this.onClause(clean, this.latestTone);
+        }
+        continue;
+      }
+
+      if (isFinal) {
+        const rest = this.sanitizeClause(this.spokenPending);
+        this.spokenPending = "";
+        if (rest) {
+          this.emittedFirst = true;
+          this.onClause(rest, this.latestTone);
+        }
+      }
+      break;
+    }
+  }
+}
+
+export async function speakTextIfReady(
+  text: string,
+  force = false,
+  voiceOverride?: string,
+  instructOverride?: string,
+  contextHint?: string,
+  allowSystemFallback = false,
+): Promise<boolean> {
+  const { cleanText, toneInstruct } = parseVoiceToneTag(text);
+  if (!cleanText) return false;
+  if (!force) return false;
+  if (!isTtsReady()) {
+    await refreshVoiceStatus();
+  }
+  if (!isTtsReady() && !allowSystemFallback) return false;
+
+  const voice = voiceOverride || settings().localTtsVoice || "Vivian";
+  const instruct =
+    instructOverride?.trim() ||
+    toneInstruct ||
+    inferContextVoiceInstruct(cleanText, contextHint ?? "", voice);
+
+  try {
+    await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
+    return true;
+  } catch (err) {
+    voiceNotice.set({
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+export function stopVoiceAll(): void {
+  previewingVoiceId.set(null);
+  void Native.voiceStopSpeak().catch(() => undefined);
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 MB";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+export function formatSpeed(bytesPerSec: number): string {
+  if (bytesPerSec <= 0) return "";
+  const mb = bytesPerSec / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
+  const kb = bytesPerSec / 1024;
+  return `${Math.max(1, Math.round(kb))} KB/s`;
+}
+
+export type { CapturedScreen };
