@@ -51,7 +51,11 @@ import {
   TRAJECTORY_TOOLS,
   type AgentSession,
 } from "./src/agent/sessions";
-import { isLiveActionCancelIntent, LocalSpeechPipeline } from "./src/agent/local-live";
+import {
+  buildLiveCursorPayload,
+  isLiveActionCancelIntent,
+  LocalSpeechPipeline,
+} from "./src/agent/local-live";
 import { getToolsForMode } from "./src/agent/tools";
 import {
   annotateOnBoard,
@@ -2793,4 +2797,28 @@ test("parseVoiceToneTag/parsePointTag preserve Markdown newlines and extractSpok
   expect(spoken.endsWith("如下。")).toBe(false);
   expect(spoken.includes("如下")).toBe(false);
   expect(spoken.includes("Antigravity")).toBe(true);
+});
+
+test("buildLiveCursorPayload keeps simulated cursor hidden when AI is only speaking or listening", () => {
+  // While AI is speaking without operating the mouse: MUST follow real mouse (no simulated pointer!)
+  const speaking = buildLiveCursorPayload("speaking");
+  expect(speaking.cmd).toBe("mode");
+  expect(speaking.follow).toBe(true);
+  expect(speaking.forceFollow).toBe(true);
+  expect(speaking.label).toBe("正在说话…");
+
+  // Listening, hearing, transcribing, muted, non-spatial thinking: all follow real mouse (no simulated pointer)
+  for (const phase of ["listening", "hearing", "transcribing", "muted", "ptt_hold", "thinking"] as const) {
+    const p = buildLiveCursorPayload(phase);
+    expect(p.follow).toBe(true);
+    expect(p.forceFollow).toBe(true);
+  }
+
+  // Only keepDetached thinking (between consecutive mouse operations) stays detached
+  const midMouseThinking = buildLiveCursorPayload("thinking", { keepDetached: true });
+  expect(midMouseThinking.forceFollow).toBeUndefined();
+  expect(midMouseThinking.follow).toBeUndefined();
+
+  // PTT standby hides cleanly
+  expect(buildLiveCursorPayload("ptt_standby")).toEqual({ cmd: "hide" });
 });

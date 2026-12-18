@@ -37,8 +37,16 @@ export const voiceNotice = signal<{ ok: boolean; text: string } | null>(null);
 export const previewingVoiceId = signal<string | null>(null);
 export const outcomeSpeaking = signal<boolean>(false);
 
+let liveCursorOwnedCheck: () => boolean = () => false;
+
+/** Lets local-live declare ownership of virtualCursor during live calls so standalone speak never conflicts. */
+export function registerLiveCursorOwnerCheck(fn: () => boolean): void {
+  liveCursorOwnedCheck = fn;
+}
+
 let downloadPollTimer: ReturnType<typeof setInterval> | null = null;
 let previewPollTimer: ReturnType<typeof setInterval> | null = null;
+let showingStandaloneSpeakLabel = false;
 
 function ensureSpeakingPolling(): void {
   if (!previewPollTimer) {
@@ -85,6 +93,12 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
     }
     if (outcomeSpeaking()) {
       outcomeSpeaking.set(false);
+    }
+    if (showingStandaloneSpeakLabel) {
+      showingStandaloneSpeakLabel = false;
+      if (!liveCursorOwnedCheck()) {
+        void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+      }
     }
     stopSpeakingPolling();
   }
@@ -588,10 +602,27 @@ export async function speakTextIfReady(
   outcomeSpeaking.set(true);
   try {
     await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
+    if (!liveCursorOwnedCheck()) {
+      showingStandaloneSpeakLabel = true;
+      void Native.virtualCursor({
+        cmd: "mode",
+        mode: "waveform",
+        follow: true,
+        forceFollow: true,
+        level: 0.16,
+        label: "正在说话…",
+      }).catch(() => undefined);
+    }
     ensureSpeakingPolling();
     return true;
   } catch (err) {
     outcomeSpeaking.set(false);
+    if (showingStandaloneSpeakLabel) {
+      showingStandaloneSpeakLabel = false;
+      if (!liveCursorOwnedCheck()) {
+        void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+      }
+    }
     voiceNotice.set({
       ok: false,
       text: err instanceof Error ? err.message : String(err),
@@ -635,6 +666,12 @@ export async function toggleSpeakOutcome(text: string, contextHint?: string): Pr
 export function stopVoiceAll(): void {
   previewingVoiceId.set(null);
   outcomeSpeaking.set(false);
+  if (showingStandaloneSpeakLabel) {
+    showingStandaloneSpeakLabel = false;
+    if (!liveCursorOwnedCheck()) {
+      void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+    }
+  }
   stopSpeakingPolling();
   void Native.voiceStopSpeak().catch(() => undefined);
 }

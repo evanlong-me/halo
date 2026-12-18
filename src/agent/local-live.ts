@@ -6,6 +6,7 @@ import {
   isLocalVoiceReady,
   isPrematureCompletionClaim,
   refreshVoiceStatus,
+  registerLiveCursorOwnerCheck,
   StreamingSpeechChunker,
   type ParsedPointTag,
 } from "./voice";
@@ -298,15 +299,27 @@ export function resetLiveCursorStateCache(): void {
   lastLiveCursorKey = "";
 }
 
+registerLiveCursorOwnerCheck(() => realtimeLiveActive() || realtimeLiveConnecting());
+
+export interface LiveCursorPayload {
+  cmd: "mode" | "hide";
+  mode?: "live" | "waveform" | "spinner";
+  follow?: boolean;
+  forceFollow?: boolean;
+  level?: number;
+  label?: string;
+}
+
 /**
- * Synchronizes the 120Hz virtual cursor's visual mode & right-side copy with the
- * current full-duplex real-time phase (only emits IPC on actual state transitions;
- * live waveform amplitude is streamed continuously by Rust `audio_native.rs`).
+ * Pure builder for full-duplex virtual cursor visual commands.
+ * Guarantees that whenever the mouse is NOT actively operating desktop UI (listening, hearing,
+ * transcribing, speaking, muted, or non-spatial thinking), `follow: true` + `forceFollow: true`
+ * are set so NO simulated pointer appears—only the clean status copy right beside the user's real mouse.
  */
-export function syncLiveCursorState(
+export function buildLiveCursorPayload(
   phase: LiveCursorPhase,
-  opts?: { label?: string; level?: number; force?: boolean },
-): void {
+  opts?: { label?: string; level?: number; keepDetached?: boolean },
+): LiveCursorPayload {
   const label =
     opts?.label ??
     (phase === "listening"
@@ -318,74 +331,101 @@ export function syncLiveCursorState(
           : phase === "thinking"
             ? "思考中…"
             : phase === "speaking"
-              ? "回复播报中…"
+              ? "正在说话…"
               : phase === "muted"
                 ? "通话已静音"
                 : phase === "ptt_hold"
                   ? "按住聆听中…"
                   : "");
-  const key = `${phase}|${label}`;
-  if (!opts?.force && key === lastLiveCursorKey) return;
-  lastLiveCursorKey = key;
 
   if (phase === "ptt_standby") {
-    void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
-    return;
+    return { cmd: "hide" };
   }
 
   if (phase === "listening") {
-    void Native.virtualCursor({
+    return {
       cmd: "mode",
       mode: "live",
       follow: true,
       forceFollow: true,
       level: opts?.level ?? 0.14,
       label,
-    }).catch(() => undefined);
-    return;
+    };
   }
 
   if (phase === "muted") {
-    void Native.virtualCursor({
+    return {
       cmd: "mode",
       mode: "live",
       follow: true,
       forceFollow: true,
       level: 0.0,
       label,
-    }).catch(() => undefined);
-    return;
+    };
   }
 
   if (phase === "ptt_hold") {
-    void Native.virtualCursor({
+    return {
       cmd: "mode",
       mode: "waveform",
       follow: true,
       forceFollow: true,
       level: opts?.level ?? 0.16,
       label,
-    }).catch(() => undefined);
-    return;
+    };
   }
 
   if (phase === "hearing" || phase === "speaking") {
-    void Native.virtualCursor({
+    return {
       cmd: "mode",
       mode: "waveform",
-      follow: phase === "hearing",
+      follow: true,
+      forceFollow: true,
       level: opts?.level ?? 0.18,
       label,
-    }).catch(() => undefined);
-    return;
+    };
   }
 
-  // transcribing | thinking
-  void Native.virtualCursor({
-    cmd: "mode",
-    mode: "spinner",
-    label,
-  }).catch(() => undefined);
+  if (phase === "transcribing") {
+    return {
+      cmd: "mode",
+      mode: "spinner",
+      follow: true,
+      forceFollow: true,
+      label,
+    };
+  }
+
+  // thinking: keep simulated pointer poised ONLY when actively between mouse actions
+  return opts?.keepDetached
+    ? {
+        cmd: "mode",
+        mode: "spinner",
+        label,
+      }
+    : {
+        cmd: "mode",
+        mode: "spinner",
+        follow: true,
+        forceFollow: true,
+        label,
+      };
+}
+
+/**
+ * Synchronizes the 120Hz virtual cursor's visual mode & right-side copy with the
+ * current full-duplex real-time phase (only emits IPC on actual state transitions;
+ * live waveform amplitude is streamed continuously by Rust `audio_native.rs`).
+ */
+export function syncLiveCursorState(
+  phase: LiveCursorPhase,
+  opts?: { label?: string; level?: number; force?: boolean; keepDetached?: boolean },
+): void {
+  const payload = buildLiveCursorPayload(phase, opts);
+  const key = `${phase}|${payload.label ?? ""}|${payload.forceFollow ? "f" : "d"}`;
+  if (!opts?.force && key === lastLiveCursorKey) return;
+  lastLiveCursorKey = key;
+  void Native.virtualCursor(payload).catch(() => undefined);
 }
 
 let sessionSeq = 0;

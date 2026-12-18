@@ -2894,6 +2894,7 @@ export async function startRealtimeSession(
     let lastActionSig = "";
     let repeatSameActionCount = 0;
     let autoContinueCount = 0;
+    let turnUsedSpatialMouse = false;
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
@@ -2969,7 +2970,7 @@ export async function startRealtimeSession(
         if (step > 0 && !isLocalSpeakerActive()) {
           const planHint = buildPlanProgressLabel("思考中…");
           realtimeLiveStatus.set(planHint);
-          syncLiveCursorState("thinking", { label: planHint });
+          syncLiveCursorState("thinking", { label: planHint, keepDetached: turnUsedSpatialMouse });
         }
 
         const wrapUpNote =
@@ -3204,6 +3205,9 @@ export async function startRealtimeSession(
             );
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
+            }
+            if (tc.name.startsWith("mouse_") || tc.name === "annotate_screen") {
+              turnUsedSpatialMouse = true;
             }
             appendTimeline({
               kind: "tool",
