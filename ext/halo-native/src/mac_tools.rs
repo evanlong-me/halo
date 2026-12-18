@@ -15,6 +15,7 @@ use crate::ffi;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    fn halo_ensure_windows_shareable() -> i32;
     fn halo_capture_probe_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
     fn halo_capture_screens_json(
         max_width: i32,
@@ -450,6 +451,83 @@ pub struct ScreenContentProbeResult {
     pub excluded_window_count: usize,
 }
 
+pub fn ensure_windows_shareable() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return true;
+        }
+        unsafe { halo_ensure_windows_shareable() >= 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Mirror of `halo_bridge.m`'s capture exclusion policy ("what the user sees, Halo sees"):
+/// - Halo's own UI windows (`me.evanlong.halo`: HUD, Settings, Board, Update Prompt, QuickLook) are NEVER excluded.
+/// - Only Halo's synthetic non-interactive cursor/circle overlay (`halo-cursor` / `__halo_*`) and
+///   third-party screen-recorder / meeting floating chrome HUDs are excluded.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn should_exclude_capture_window(
+    title: &str,
+    bundle_id: &str,
+    app_name: &str,
+    owner_pid: i32,
+    cursor_pid: i32,
+    layer: i32,
+) -> bool {
+    if title.starts_with("__halo_")
+        || (cursor_pid > 0 && owner_pid == cursor_pid)
+        || app_name.eq_ignore_ascii_case("halo-cursor")
+    {
+        return true;
+    }
+
+    let lower_bid = bundle_id.trim().to_ascii_lowercase();
+    if lower_bid == "me.evanlong.halo" {
+        return false;
+    }
+
+    if lower_bid == "io.github.keycastr" || lower_bid == "com.keycastr" {
+        return true;
+    }
+
+    let is_recorder = matches!(
+        lower_bid.as_str(),
+        "com.apple.quicktimeplayerx"
+            | "com.obsproject.obs-studio"
+            | "com.loom.desktop"
+            | "com.wulkano.kap"
+            | "com.getkap"
+    ) || lower_bid.starts_with("pl.maketheweb.cleanshot")
+        || lower_bid.starts_with("com.cleanshot.")
+        || lower_bid.starts_with("com.timpler.screenstudio")
+        || lower_bid.starts_with("com.screenstudio")
+        || lower_bid.starts_with("com.techsmith.snagit")
+        || lower_bid.starts_with("com.techsmith.camtasia")
+        || lower_bid.starts_with("com.telestream.screenflow")
+        || lower_bid.starts_with("cc.ffitch.shottr")
+        || lower_bid.starts_with("com.snipaste")
+        || lower_bid.starts_with("com.tella.")
+        || lower_bid.starts_with("com.focusee")
+        || lower_bid.starts_with("com.rapidemo")
+        || lower_bid.starts_with("com.cap.desktop");
+
+    if is_recorder && layer > 0 {
+        return true;
+    }
+
+    if (lower_bid == "com.apple.controlcenter" || lower_bid == "com.apple.systemuiserver")
+        && layer > 25
+    {
+        return true;
+    }
+
+    false
+}
+
 pub fn stop_capture_stream() {
     #[cfg(target_os = "macos")]
     {
@@ -596,8 +674,9 @@ pub fn capture_screen(
     #[cfg(target_os = "macos")]
     {
         // Strict ScreenCaptureKit-only zero-disk-IO capture with transient retry:
-        // Never falls back to unfiltered `/usr/sbin/screencapture` CLI, guaranteeing Halo's own
-        // overlays, main panel, and screen-recorder HUD bars can never contaminate vision frames.
+        // Keeps Halo's own UI windows (HUD, Settings, Board, Update Prompt, QuickLook) visible
+        // ("what the user sees, Halo sees") while excluding only the synthetic `halo-cursor` overlay
+        // and third-party screen-recorder floating HUD bars.
         let target_max = max_width.clamp(320, 2560) as i32;
         let qual = quality.unwrap_or(0.78).clamp(0.3, 0.95);
         let pid = std::process::id() as i32;

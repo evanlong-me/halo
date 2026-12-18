@@ -262,6 +262,10 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             permissions::reveal_app_in_finder()?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "ensure_windows_shareable" => {
+            let ok = mac_tools::ensure_windows_shareable();
+            to_json(&serde_json::json!({ "ok": ok }))
+        }
         "probe_screen_content" => to_json(&mac_tools::probe_screen_content()),
         "stop_capture_stream" => {
             mac_tools::stop_capture_stream();
@@ -801,6 +805,67 @@ mod tests {
         assert!(probe.contains("\"ok\":true"));
         assert!(probe.contains("\"recordingActive\""));
         assert!(probe.contains("\"excludedWindowCount\""));
+        let shareable = dispatch("ensure_windows_shareable", "{}").unwrap();
+        assert!(shareable.contains("\"ok\":true"));
+
+        // Capture visibility policy: Halo's own UI windows MUST stay visible ("what user sees, Halo sees"),
+        // while only synthetic `halo-cursor` overlays & third-party recorder HUDs are excluded.
+        assert!(!mac_tools::should_exclude_capture_window(
+            "Halo",
+            "me.evanlong.halo",
+            "Halo",
+            4242,
+            9999,
+            3,
+        ));
+        assert!(!mac_tools::should_exclude_capture_window(
+            "Halo 小黑板",
+            "me.evanlong.halo",
+            "Halo",
+            4242,
+            9999,
+            3,
+        ));
+        assert!(!mac_tools::should_exclude_capture_window(
+            "Halo 更新",
+            "me.evanlong.halo",
+            "Halo",
+            4242,
+            9999,
+            3,
+        ));
+        assert!(mac_tools::should_exclude_capture_window(
+            "__halo_cursor_overlay__",
+            "",
+            "halo-cursor",
+            9999,
+            9999,
+            1000,
+        ));
+        assert!(mac_tools::should_exclude_capture_window(
+            "__halo_circle_overlay__",
+            "",
+            "halo-cursor",
+            9999,
+            9999,
+            1000,
+        ));
+        assert!(mac_tools::should_exclude_capture_window(
+            "Recording Bar",
+            "pl.maketheweb.cleanshotx",
+            "CleanShot X",
+            7777,
+            9999,
+            25,
+        ));
+        assert!(!mac_tools::should_exclude_capture_window(
+            "CleanShot X Editor",
+            "pl.maketheweb.cleanshotx",
+            "CleanShot X",
+            7777,
+            9999,
+            0,
+        ));
         let stop_stream = dispatch("stop_capture_stream", "{}").unwrap();
         assert!(stop_stream.contains("true"));
         let point = dispatch(

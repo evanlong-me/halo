@@ -200,7 +200,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "capture_screen",
     description:
-      "Capture a fresh screenshot of the user's macOS screen(s). Returns image pixel dimensions and logical screen dimensions for each display (screen 1 is cursor focus).",
+      "Capture a fresh screenshot of the user's macOS screen(s), including Halo's own visible HUD, Settings, Board, and dialog windows ('what the user sees, Halo sees'). Returns image pixel dimensions and logical screen dimensions for each display (screen 1 is cursor focus).",
     parameters: {
       type: "object",
       properties: {
@@ -211,7 +211,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "get_ui_tree",
     description:
-      "Read the Accessibility (AXUIElement) hierarchy of the frontmost macOS window PLUS any active system floating overlays (such as the Cmd+Shift+5 `screencaptureui` screen-recording toolbar or Spotlight, which macOS hides from screenshots via NSWindowSharingNone). Returns element roles, titles, values, bounding boxes (x, y, w, h), and exact logical center points (cx, cy). Pass `coordinate_space: 'logical'` when clicking coordinates from this tool.",
+      "Read the Accessibility (AXUIElement) hierarchy of the frontmost macOS window PLUS any active floating overlays (including Halo's own focused windows/settings panels, or system overlays like Cmd+Shift+5 `screencaptureui` and Spotlight). Returns element roles, titles, values, bounding boxes (x, y, w, h), and exact logical center points (cx, cy). Pass `coordinate_space: 'logical'` when clicking coordinates from this tool.",
     parameters: {
       type: "object",
       properties: {
@@ -219,12 +219,12 @@ export const ALL_TOOLS: ToolSpec[] = [
         include_system_overlays: {
           type: "boolean",
           description:
-            "Also inspect active interactive system overlay panels like screencaptureui (Cmd+Shift+5) and Spotlight (default true)",
+            "Also inspect active floating overlays such as Halo's own focused window, screencaptureui (Cmd+Shift+5), and Spotlight (default true)",
         },
         target_app: {
           type: "string",
           description:
-            "Optional app name or bundle ID (e.g. 'screencaptureui', 'Spotlight') to inspect its AX windows directly instead of the frontmost app",
+            "Optional app name or bundle ID (e.g. 'Halo', 'screencaptureui', 'Spotlight') to inspect its AX windows directly instead of the frontmost app",
         },
       },
     },

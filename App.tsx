@@ -119,6 +119,7 @@ function HaloApp() {
     realtimeLiveConnecting();
 
   if (desktopAvailable) {
+    void Native.ensureWindowsShareable().catch(() => undefined);
     effect(() => {
       if (!isBusy()) {
         flushDeferredUpdatePrompt();
@@ -183,6 +184,7 @@ function HaloApp() {
     lastShownAt = Date.now();
     markUserInteraction(lastShownAt);
     nudgeUpdatePushConnection();
+    void Native.ensureWindowsShareable().catch(() => undefined);
     void refreshPullSuggestions();
     const st = win.state();
     if (!st?.visible) {

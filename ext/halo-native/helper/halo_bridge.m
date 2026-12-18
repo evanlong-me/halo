@@ -2,8 +2,12 @@
 // Linked statically into `halo-native` (zero subprocess spawn, zero disk extraction):
 //   1. AVFoundation microphone TCC status & native permission prompt
 //   2. ScreenCaptureKit zero-disk-IO multi-monitor capture with:
-//        - Strict Halo + halo-cursor PID/title exclusion (while keeping overlays visible to external recorders)
-//        - Smart floating-layer exclusion for screen-recording tool HUDs/bars/indicators
+//        - Halo UI windows (HUD, Settings, Board, Update Prompt, QuickLook) kept 100% VISIBLE
+//          ("what the user sees, Halo sees") by enforcing NSWindowSharingReadOnly and never excluding
+//          Halo's own app windows from ScreenCaptureKit
+//        - Synthetic halo-cursor overlay (__halo_cursor_overlay__ / __halo_circle_overlay__) excluded
+//          from Halo's own capture (while keeping NSWindowSharingReadOnly for external recorders)
+//        - Smart floating-layer exclusion for third-party screen-recording tool HUDs/bars/indicators
 //        - Single-flight serialization, short-TTL SCShareableContent cache, BGRA+sRGB config
 //        - Optional lightweight persistent SCStream frame cache + quantized 32x18 frame dedup
 //   3. Z-order-aware target app & display bounds query (immune to Halo panel & recorder bar focus)
@@ -58,8 +62,82 @@ int32_t halo_mic_request_auth(void) {
 }
 
 // ============================================================================
-// 2. ScreenCaptureKit Zero-Disk-IO Multi-Monitor Capture & Stream Cache
+// 2. Halo Window Shareability + ScreenCaptureKit Zero-Disk-IO Capture
 // ============================================================================
+
+static BOOL ensureSingleWindowShareable(NSWindow *win) {
+    if (!win) return NO;
+    NSString *title = win.title ?: @"";
+    if ([title hasPrefix:@"__halo_"]) {
+        return NO;
+    }
+    if (win.sharingType == NSWindowSharingNone) {
+        win.sharingType = NSWindowSharingReadOnly;
+        return YES;
+    }
+    return NO;
+}
+
+static int32_t ensureAllHaloWindowsShareableOnMain(void) {
+    if (!NSApp) return 0;
+    int32_t updated = 0;
+    for (NSWindow *win in [NSApp windows]) {
+        if (ensureSingleWindowShareable(win)) {
+            updated += 1;
+        }
+    }
+    return updated;
+}
+
+static void installHaloWindowShareabilityObserversOnMain(void) {
+    static BOOL sObserversInstalled = NO;
+    if (sObserversInstalled) return;
+    sObserversInstalled = YES;
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    NSArray<NSNotificationName> *windowEvents = @[
+        NSWindowDidBecomeKeyNotification,
+        NSWindowDidBecomeMainNotification,
+        NSWindowDidExposeNotification,
+        NSWindowDidChangeOcclusionStateNotification,
+    ];
+    for (NSNotificationName name in windowEvents) {
+        [nc addObserverForName:name
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            if ([note.object isKindOfClass:[NSWindow class]]) {
+                ensureSingleWindowShareable((NSWindow *)note.object);
+            }
+        }];
+    }
+    [nc addObserverForName:NSApplicationDidBecomeActiveNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        ensureAllHaloWindowsShareableOnMain();
+    }];
+}
+
+/// Ensures every Halo app window uses `NSWindowSharingReadOnly` (never `NSWindowSharingNone`)
+/// and installs lightweight lifecycle observers so newly opened HUD/Settings/Board/Dialog windows
+/// remain visible in ScreenCaptureKit, screenshots, and external screen sharing.
+int32_t halo_ensure_windows_shareable(void) {
+    @autoreleasepool {
+        if ([NSThread isMainThread]) {
+            installHaloWindowShareabilityObserversOnMain();
+            return ensureAllHaloWindowsShareableOnMain();
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                installHaloWindowShareabilityObserversOnMain();
+                ensureAllHaloWindowsShareableOnMain();
+            }
+        });
+        return 1;
+    }
+}
 
 static char *copyJsonCString(NSDictionary *dict) {
     if (!dict) return NULL;
@@ -199,12 +277,14 @@ static BOOL isInteractiveSystemOverlayBundle(NSString *lowerBid) {
 }
 
 static NSArray<NSDictionary *> *collectActiveSystemOverlays(
-    pid_t excludePid,
+    pid_t selfPid,
     pid_t cursorPid,
     NSString *targetAppHint
 ) {
     NSString *hintLower = [(targetAppHint ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
     BOOL hasHint = hintLower.length > 0;
+    NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    pid_t frontPid = frontApp ? frontApp.processIdentifier : 0;
 
     CFArrayRef cfList = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly,
@@ -219,7 +299,8 @@ static NSArray<NSDictionary *> *collectActiveSystemOverlays(
         NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
         if (!pidNum || pidNum.intValue <= 0) continue;
         pid_t pid = (pid_t)pidNum.intValue;
-        if ((excludePid > 0 && pid == excludePid) || (cursorPid > 0 && pid == cursorPid)) {
+        // Only skip the non-interactive halo-cursor overlay daemon; Halo's own UI windows remain inspectable!
+        if (cursorPid > 0 && pid == cursorPid) {
             continue;
         }
 
@@ -235,7 +316,7 @@ static NSArray<NSDictionary *> *collectActiveSystemOverlays(
         NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
         NSInteger layer = layerNum ? layerNum.integerValue : 0;
         if (!hasHint) {
-            if (layer <= 0) continue;
+            if (layer <= 0 && !(selfPid > 0 && pid == selfPid && frontPid == selfPid)) continue;
             if (rect.size.width < 40.0 || rect.size.height < 24.0) continue;
             if (rect.origin.y <= 32.0 && rect.size.height <= 30.0 && rect.size.width <= 120.0) continue;
         } else {
@@ -249,10 +330,11 @@ static NSArray<NSDictionary *> *collectActiveSystemOverlays(
         NSString *appName = app.localizedName ?: ([ownerName isKindOfClass:[NSString class]] ? ownerName : @"");
         NSString *lowerName = appName.lowercaseString;
 
-        if ([lowerBid isEqualToString:@"me.evanlong.halo"] || [lowerName isEqualToString:@"halo-cursor"]) {
+        if ([lowerName isEqualToString:@"halo-cursor"]) {
             continue;
         }
 
+        BOOL isHaloSelf = (selfPid > 0 && pid == selfPid) || [lowerBid isEqualToString:@"me.evanlong.halo"];
         BOOL matched = NO;
         if (hasHint) {
             matched = [lowerName containsString:hintLower] || [lowerBid containsString:hintLower];
@@ -260,7 +342,10 @@ static NSArray<NSDictionary *> *collectActiveSystemOverlays(
             matched = isInteractiveSystemOverlayBundle(lowerBid)
                 || [lowerName isEqualToString:@"screencaptureui"]
                 || [lowerName isEqualToString:@"screenshotcontrols"]
-                || [lowerName isEqualToString:@"screenshot"];
+                || [lowerName isEqualToString:@"screenshot"]
+                // When Halo's own UI (HUD / Settings / Board / Update Prompt) is actively focused,
+                // surface its AX controls alongside the underlying app so Agent can interact with it directly.
+                || (isHaloSelf && frontPid == pid);
         }
         if (!matched) continue;
 
@@ -291,7 +376,7 @@ static NSArray<NSDictionary *> *collectActiveSystemOverlays(
     // whose HUD window may be hosted with non-standard CGWindowList attributes on newer macOS).
     for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
         pid_t pid = app.processIdentifier;
-        if (pid <= 0 || (excludePid > 0 && pid == excludePid) || (cursorPid > 0 && pid == cursorPid)) {
+        if (pid <= 0 || (cursorPid > 0 && pid == cursorPid)) {
             continue;
         }
         NSNumber *pidNum = @(pid);
@@ -301,7 +386,7 @@ static NSArray<NSDictionary *> *collectActiveSystemOverlays(
         NSString *lowerBid = bid.lowercaseString;
         NSString *appName = app.localizedName ?: @"";
         NSString *lowerName = appName.lowercaseString;
-        if ([lowerBid isEqualToString:@"me.evanlong.halo"] || [lowerName isEqualToString:@"halo-cursor"]) {
+        if ([lowerName isEqualToString:@"halo-cursor"]) {
             continue;
         }
 
@@ -378,9 +463,12 @@ static BOOL isMeetingShareOverlayBundle(NSString *lowerBid) {
         || [lowerBid isEqualToString:@"com.tencent.meeting"];
 }
 
-static BOOL isHaloWindow(
+/// Identifies ONLY Halo's synthetic non-interactive cursor & circle-guide overlay windows
+/// (`halo-cursor` helper process and `__halo_*` overlay titles). Halo's actual UI windows
+/// (main HUD, Settings, Permissions, Trajectories, Board, Update Prompt, QuickLook) return NO
+/// so "what the user sees, Halo sees" in both screenshots and live screen sharing!
+static BOOL isHaloSyntheticOverlayWindow(
     SCWindow *win,
-    pid_t excludePid,
     pid_t cursorPid
 ) {
     NSString *title = win.title ?: @"";
@@ -391,11 +479,8 @@ static BOOL isHaloWindow(
     if (!owner) {
         return NO;
     }
-    NSString *bid = owner.bundleIdentifier ?: @"";
     NSString *name = owner.applicationName ?: @"";
-    if ([bid isEqualToString:@"me.evanlong.halo"] ||
-        (excludePid > 0 && owner.processID == excludePid) ||
-        (cursorPid > 0 && owner.processID == cursorPid) ||
+    if ((cursorPid > 0 && owner.processID == cursorPid) ||
         [name isEqualToString:@"halo-cursor"]) {
         return YES;
     }
@@ -408,11 +493,12 @@ static NSMutableArray<SCWindow *> *buildExcludedCaptureWindows(
     pid_t cursorPid,
     BOOL *outRecordingActive
 ) {
+    (void)excludePid; // Halo's own UI windows stay visible to Agent in screen share & screenshots.
     NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
     BOOL recordingActive = NO;
 
     for (SCWindow *win in content.windows) {
-        if (isHaloWindow(win, excludePid, cursorPid)) {
+        if (isHaloSyntheticOverlayWindow(win, cursorPid)) {
             [excluded addObject:win];
             continue;
         }
@@ -995,6 +1081,7 @@ void halo_capture_stream_stop(void) {
 
 char *halo_capture_probe_json(int32_t exclude_pid, int32_t cursor_pid) {
     @autoreleasepool {
+        halo_ensure_windows_shareable();
         NSLock *lock = haloCaptureLock();
         [lock lock];
         @try {
@@ -1065,6 +1152,7 @@ char *halo_capture_screens_json(
     int32_t fresh_wait_budget_ms
 ) {
     @autoreleasepool {
+        halo_ensure_windows_shareable();
         CFAbsoluteTime tStart = CFAbsoluteTimeGetCurrent();
         NSInteger maxW = max_width;
         if (maxW < 320) maxW = 320;
@@ -1964,6 +2052,7 @@ int32_t halo_quicklook_preview(const char *path) {
                     backing:NSBackingStoreBuffered
                     defer:NO];
                 panel.releasedWhenClosed = NO;
+                panel.sharingType = NSWindowSharingReadOnly;
                 panel.floatingPanel = YES;
                 panel.level = NSFloatingWindowLevel;
                 panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;

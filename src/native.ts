@@ -336,6 +336,8 @@ export const Native = {
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
     }),
+  ensureWindowsShareable: () =>
+    callBridge<{ ok: boolean }>("ensure_windows_shareable"),
   getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
   getUiTree: (
     maxNodes = 100,
