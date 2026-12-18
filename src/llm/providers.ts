@@ -7,7 +7,6 @@ export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type AgentMode = "control" | "realtime";
 export type ModelRoleId = "realtime" | "control" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
-export type CompanionStyle = "warm" | "balanced" | "concise";
 export type ProactiveLevel = "off" | "pull" | "ambient";
 export type MouseSpeed = "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
@@ -32,6 +31,7 @@ export interface ModelCatalogEntry {
 export interface ModelSlotSelection {
   providerId: string;
   model: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
 export interface ModelSlotsConfig {
@@ -43,6 +43,12 @@ export interface ModelSlotsConfig {
 export const DEFAULT_REALTIME_MODEL_ID = "gpt-live-1.1";
 export const DEFAULT_CONTROL_MODEL_ID = "gpt-6.1-terra";
 export const DEFAULT_BACKGROUND_MODEL_ID = "gpt-6-luna";
+
+export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
+  realtime: "minimal",
+  control: "low",
+  background: "medium",
+};
 
 export const REALTIME_VOICE_OPTIONS: Array<{ id: string; label: string; note: string }> = [
   { id: "coral", label: "Coral", note: "温暖自然 · 默认" },
@@ -662,7 +668,6 @@ export interface HaloSettings {
   webSearchEndpoint: string;
   memoryEnabled: boolean;
   memoryAutoExtract: boolean;
-  companionStyle: CompanionStyle;
   knowledgeEnabled: boolean;
   knowledgeExternalDirs: string[];
   proactiveLevel: ProactiveLevel;
@@ -830,9 +835,21 @@ export function evaluateModelForRole(
 
 function buildDefaultModelSlots(): ModelSlotsConfig {
   return {
-    realtime: { providerId: "openai", model: DEFAULT_REALTIME_MODEL_ID },
-    control: { providerId: "openai", model: DEFAULT_CONTROL_MODEL_ID },
-    background: { providerId: "openai", model: DEFAULT_BACKGROUND_MODEL_ID },
+    realtime: {
+      providerId: "openai",
+      model: DEFAULT_REALTIME_MODEL_ID,
+      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.realtime,
+    },
+    control: {
+      providerId: "openai",
+      model: DEFAULT_CONTROL_MODEL_ID,
+      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
+    },
+    background: {
+      providerId: "openai",
+      model: DEFAULT_BACKGROUND_MODEL_ID,
+      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.background,
+    },
   };
 }
 
@@ -871,7 +888,6 @@ function buildDefaultSettings(): HaloSettings {
     webSearchEndpoint: "",
     memoryEnabled: true,
     memoryAutoExtract: true,
-    companionStyle: "warm",
     knowledgeEnabled: true,
     knowledgeExternalDirs: [],
     proactiveLevel: "ambient",
@@ -905,7 +921,10 @@ function sanitizeSlot(
     role === "realtime"
       ? (LEGACY_REALTIME_MODEL_MIGRATIONS[rawModel] ?? rawModel)
       : rawModel;
-  return { providerId: preset.id, model };
+  const thinkingLevel = raw?.thinkingLevel
+    ? normalizeThinkingLevel(raw.thinkingLevel)
+    : (fallback.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role]);
+  return { providerId: preset.id, model, thinkingLevel };
 }
 
 function migrateLegacyModelSlots(
@@ -1102,10 +1121,6 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.memoryAutoExtract === "boolean"
             ? parsed.memoryAutoExtract
             : defaults.memoryAutoExtract,
-        companionStyle:
-          parsed.companionStyle === "balanced" || parsed.companionStyle === "concise"
-            ? parsed.companionStyle
-            : "warm",
         knowledgeEnabled:
           typeof parsed.knowledgeEnabled === "boolean"
             ? parsed.knowledgeEnabled
@@ -1189,19 +1204,24 @@ export function getProviderForRole(role: ModelRoleId): {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   model: string;
+  thinkingLevel: ThinkingLevel;
 } {
   const s = settings();
   const slot = s.modelSlots?.[role];
   const fallbackPreset = PROVIDERS[0];
   const targetProviderId = slot?.providerId || s.activeProviderId || fallbackPreset.id;
   const { preset, creds } = getProviderCreds(targetProviderId);
+  const slotThinkingLevel = normalizeThinkingLevel(
+    slot?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
+  );
 
   if (role === "realtime") {
     const model = (slot?.model || creds.realtimeModel || preset.defaultRealtimeModel || "").trim();
     return {
       preset,
-      creds: { ...creds, realtimeModel: model },
+      creds: { ...creds, realtimeModel: model, thinkingLevel: slotThinkingLevel },
       model,
+      thinkingLevel: slotThinkingLevel,
     };
   }
   if (role === "background") {
@@ -1218,9 +1238,10 @@ export function getProviderForRole(role: ModelRoleId): {
         ...creds,
         model,
         visionEnabled: false,
-        thinkingLevel: "minimal",
+        thinkingLevel: slotThinkingLevel,
       },
       model,
+      thinkingLevel: slotThinkingLevel,
     };
   }
 
@@ -1231,8 +1252,10 @@ export function getProviderForRole(role: ModelRoleId): {
       ...creds,
       model,
       visionEnabled: isVisionModel(model),
+      thinkingLevel: slotThinkingLevel,
     },
     model,
+    thinkingLevel: slotThinkingLevel,
   };
 }
 
@@ -1240,6 +1263,7 @@ export function getRealtimeProvider(): {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   model: string;
+  thinkingLevel: ThinkingLevel;
 } {
   return getProviderForRole("realtime");
 }
@@ -1248,6 +1272,7 @@ export function getControlProvider(): {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   model: string;
+  thinkingLevel: ThinkingLevel;
 } {
   return getProviderForRole("control");
 }
@@ -1262,6 +1287,7 @@ export function getEffectiveControlProviderForRealtime(): {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   model: string;
+  thinkingLevel: ThinkingLevel;
 } {
   const control = getControlProvider();
   const controlHasAuth = Boolean(control.creds.apiKey.trim()) || control.preset.id === "custom";
@@ -1279,17 +1305,23 @@ export function getEffectiveControlProviderForRealtime(): {
           ...rt.creds,
           model: fallbackModel,
           visionEnabled: isVisionModel(fallbackModel),
+          thinkingLevel: control.thinkingLevel,
         },
         model: fallbackModel,
+        thinkingLevel: control.thinkingLevel,
       };
     }
   }
   return control;
 }
 
-export function getBackgroundProvider(): { preset: ProviderPreset; creds: ProviderCredentials } {
-  const { preset, creds } = getProviderForRole("background");
-  return { preset, creds };
+export function getBackgroundProvider(): {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  thinkingLevel: ThinkingLevel;
+} {
+  const { preset, creds, thinkingLevel } = getProviderForRole("background");
+  return { preset, creds, thinkingLevel };
 }
 
 export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): void {
@@ -1301,6 +1333,9 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
   const cleanModel = selection.model.trim();
   if (!cleanModel) return;
 
+  const thinkingLevel = normalizeThinkingLevel(
+    selection.thinkingLevel ?? s.modelSlots?.[role]?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
+  );
   const curCreds = s.providers[preset.id] ?? getProviderCreds(preset.id).creds;
   const credPatch: Partial<ProviderCredentials> =
     role === "realtime"
@@ -1313,11 +1348,27 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
     ...s,
     modelSlots: {
       ...s.modelSlots,
-      [role]: { providerId: preset.id, model: cleanModel },
+      [role]: { providerId: preset.id, model: cleanModel, thinkingLevel },
     },
     providers: {
       ...s.providers,
       [preset.id]: { ...curCreds, ...credPatch },
+    },
+  });
+}
+
+export function setModelSlotThinkingLevel(role: ModelRoleId, thinkingLevel: ThinkingLevel): void {
+  const s = settings();
+  const normalized = normalizeThinkingLevel(thinkingLevel);
+  const currentSlot = s.modelSlots?.[role] ?? buildDefaultModelSlots()[role];
+  void saveSettings({
+    ...s,
+    modelSlots: {
+      ...s.modelSlots,
+      [role]: {
+        ...currentSlot,
+        thinkingLevel: normalized,
+      },
     },
   });
 }

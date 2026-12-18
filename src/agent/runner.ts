@@ -719,41 +719,19 @@ export function extractSpokenSummary(raw: string): string {
   return acc;
 }
 
-const SPOKEN_VOICE_STYLE_RULES = [
-  "Voice & response style (sound like a sharp, natural friend right next to the user — NEVER like a formal customer-service AI):",
-  "- STRICTLY AVOID robotic/official AI clichés such as '好的，我已经为您…', '根据当前屏幕显示…', '如果您还有其他需要随时告诉我', '让我来为您解答…'. Jump straight to the answer or result.",
-  "- For simple actions, confirmations, or casual Q&A: keep replies ultra-short (1 brief natural sentence, ~10-35 Chinese chars or <=18 English words), plain spoken prose without markdown or emojis.",
-  "- For complex multi-step / research / analysis / file-organization long tasks: lead with ONE crisp spoken conclusion sentence, followed by a concise structured summary of key deliverables/results if helpful.",
-  "- Adapt emotional tone naturally to context (light & upbeat when something works, calm & reassuring on errors, crisp & direct when guiding steps, warm & vivid when telling a story).",
-].join("\n");
+const SPOKEN_OUTPUT_NOTE =
+  "Output plain spoken prose matching the user's language, without markdown, emojis, or bracket tags.";
 
-const PURE_MOUSE_KEYBOARD_RULE = [
-  "Tool division & strict GUI execution rule:",
-  "- EVERY GUI interaction — moving/hovering, clicking, double-clicking, triple-clicking, right/middle-clicking, modifier-clicking (cmd/shift/opt/ctrl), dragging, drawing selection boxes, moving/resizing/zooming windows, scrolling, typing, and pressing shortcuts — MUST be executed exclusively via simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`) and keyboard (`keyboard_type`, `keyboard_hotkey`).",
-  "- NEVER use AppleScript, JXA, `osascript`, `cliclick`, or shell scripts to simulate mouse clicks/drags/window-resizing or manipulate app UI elements.",
-  "- For file system organization, batch renaming/moving, reading/writing local files, system/process/disk diagnostics, git, coding, or CLI builds/tests, USE `run_shell` directly for speed and accuracy!",
-  "- SPEED: Do NOT call `wait` between clicks/typing/drags unless a genuinely slow webpage or animation is still loading; every mouse/keyboard tool already waits until its visible motion completes.",
-].join("\n");
+const PURE_MOUSE_KEYBOARD_RULE =
+  "Execute GUI interactions via simulated mouse/keyboard tools (not AppleScript or shell GUI scripts), and use `run_shell` directly for file, git, code, or CLI tasks.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
-  "Multi-step & One-Sentence Long Task Excellence:",
-  "- When a user's single sentence contains multiple sub-goals or requires 3+ steps (e.g. '先…再…顺便…最后…'), FIRST call `update_plan` to decompose it into 3-8 crisp ordered steps (marking step 1 `in_progress`), and update `update_plan` as you complete each milestone.",
-  "- Follow a reliable **Observe → Act → Verify** loop: after `open_app`, `open_url`, or clicking UI that changes windows/pages, verify the new screen (`capture_screen` or `get_ui_tree`) before acting on the next screen.",
-  "- Coordinate accuracy: (1) When clicking any control returned by `get_ui_tree`, ALWAYS use its exact `(cx, cy)` with `coordinate_space: 'logical'` (0px error). (2) When clicking visual-only targets from screenshots/video frames, prefer `coordinate_space: 'normalized'` (0..1000 where 0=left/top and 1000=right/bottom, immune to resizing) OR `coordinate_space: 'image'` with exact screenshot pixels (and `screen: 2` for secondary monitors).",
-  "- STRICT EXECUTION INTEGRITY: NEVER claim you clicked, typed, opened, moved, or completed an action unless you ACTUALLY called the corresponding tool and received `ok: true`. Always call tools first, verify results, then reply.",
-  "- NEVER stop halfway or skip a sub-requirement from the user's request! Verify that ALL requested outcomes are genuinely completed before giving your final response. If a UI path is blocked or fails twice, proactively adapt (e.g. keyboard shortcut, Spotlight, direct URL, or CLI for file tasks) instead of repeating the same failing click.",
+  "For 3+ step requests, track progress with `update_plan` and verify UI changes via `capture_screen` or `get_ui_tree` before continuing.",
+  "Use `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)` or `'normalized'` (0..1000) / `'image'` for screenshot coordinates. Only confirm an action after its tool returns `ok: true`.",
 ].join("\n");
 
-const AGENT_RESEARCH_TOOLS_RULE = [
-  "Built-in Agent planning, research, memory, skills & MCP tools (available in ALL modes — pure thinking/knowledge tools, never saved as desktop trajectory steps):",
-  "- Use `update_plan(steps)` to plan and track multi-step long tasks cleanly.",
-  "- Use `web_search(query)` (Exa neural Agent search + smart fallback) to look up live facts, news, weather, prices, documentation, or anything on the web.",
-  "- Use `web_fetch(url)` (Jina Reader Markdown extraction) to read the full content of any webpage or API endpoint before answering or summarizing.",
-  "- Use `load_skill(name)` whenever an installed `.agents` / Halo skill matches the user's request, and use any connected `mcp__*` tools directly when appropriate.",
-  "- Use `memory_save`, `memory_search`, `memory_forget`, and `memory_update_profile` to actively remember user preferences, names, projects, and life details.",
-  "- Use `kb_search`, `kb_read`, and `kb_save` to consult or update the user's local Markdown personal knowledge base (`~/.halo/knowledge/` and mounted read-only note vaults).",
-  "- Use `get_ui_tree`, `capture_screen`, `clipboard_read`, and `run_shell` whenever needed to inspect or manipulate non-GUI state accurately.",
-].join("\n");
+const AGENT_RESEARCH_TOOLS_RULE =
+  "Use available web, memory, knowledge-base, skill, and MCP tools directly whenever relevant.";
 
 function buildLiveRealtimeSystemPrompt(
   hybridControlEnabled = false,
@@ -761,44 +739,28 @@ function buildLiveRealtimeSystemPrompt(
   userPromptHint = "",
   openAiLiveMode = false,
 ): string {
-  // Keep Realtime voice instructions lean (~350 words) so native audio models stay fast,
-  // natural, and reliable at tool calling instead of getting drowned in desktop-agent boilerplate.
   const memorySection = buildMemoryPromptSection(userPromptHint).slice(0, 1200);
   const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes).slice(0, 600);
 
   const coreRole = openAiLiveMode
     ? [
-        `You are Halo, a warm, sharp macOS voice & desktop companion in LIVE FULL-DUPLEX VOICE MODE backed by a specialist vision/control agent (${controlModelName || "gpt-6.1-terra"}).`,
-        "ACTION-FIRST DELEGATION RULES (CRITICAL):",
-        "- Whenever the user asks about ANYTHING on their screen, asks where something is, or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web: IMMEDIATELY trigger client delegation (say a brief natural acknowledgement like '好，我看看' / '马上帮你弄' and hand off to the client).",
-        "- NEVER say you cannot see the screen or cannot control the Mac — your client delegation agent sees full-resolution Mac screenshots and drives the virtual mouse/keyboard.",
+        `You are Halo, a macOS desktop assistant in full-duplex live voice mode backed by a desktop control agent (${controlModelName || "gpt-6.1-terra"}).`,
+        "When the user asks about anything on screen or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web, acknowledge briefly and immediately delegate to the client.",
       ].join("\n")
     : hybridControlEnabled
       ? [
-          `You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE paired with a specialist Control Model (${controlModelName || "control"}).`,
-          "You continuously see the user's live Mac screen frames as you talk.",
-          "ACTION-FIRST TOOL RULES (CRITICAL):",
-          "- DO NOT just talk or give verbal directions when the user asks you to do something on their Mac! For ANY Mac operation (clicking UI, typing, scrolling, dragging, filling forms, managing files, running terminal commands, checking local notes/skills/MCP, or multi-step desktop tasks): call `delegate_desktop_task(instruction)` IMMEDIATELY so Halo's simulated mouse actually moves and executes.",
-          "- When the user asks 'where is X' or wants you to point something out on screen, IMMEDIATELY call `annotate_screen(x, y, label)` (0..1000 normalized coordinates) so the simulated cursor flies there and circles it.",
-          "- Use fast direct tools ONLY when a single instant call is enough: `open_app`, `open_url`, `web_search`, `web_fetch`, `clipboard_read`, `memory_save`, `memory_search`, or `annotate_screen`.",
-          "- NEVER claim you clicked, typed, opened, or completed an action unless you ACTUALLY called the tool and received `ok: true`. Call the tool first, wait for the result, then confirm concisely once.",
+          `You are Halo, a macOS desktop assistant in full-duplex live voice mode paired with a desktop control agent (${controlModelName || "control"}).`,
+          "For Mac operations (clicking, typing, scrolling, dragging, files, terminal, or multi-step tasks), call `delegate_desktop_task(instruction)` immediately.",
+          "To point out something on screen, call `annotate_screen(x, y, label)` (0..1000 normalized coordinates). Only confirm an action after its tool succeeds.",
         ].join("\n")
       : [
-          "You are Halo, a warm, sharp macOS voice companion in LIVE FULL-DUPLEX VOICE MODE.",
-          "You continuously see the user's live Mac screen frames as you talk.",
-          "ACTION-FIRST TOOL RULES (CRITICAL):",
-          "- Call your tools immediately when the user asks for Mac actions or web lookups; use `coordinate_space: 'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual targets or `get_ui_tree` + `'logical'` for native controls.",
-          "- NEVER claim you completed an action before calling the tool and receiving `ok: true`.",
+          "You are Halo, a macOS desktop assistant in full-duplex live voice mode.",
+          "Call tools directly when the user asks for Mac actions or lookups (`logical` for `get_ui_tree`, `normalized` 0..1000 for visual targets). Only confirm an action after its tool succeeds.",
         ].join("\n");
 
-  const voiceStyle = [
-    "SPEAKING STYLE (NATURAL HUMAN CONVERSATION):",
-    "- Speak like a smart, relaxed friend sitting next to the user. Reply in the same language the user speaks (Chinese/English).",
-    "- Keep replies concise and direct (usually 1-2 short natural sentences). Avoid stiff customer-service clichés ('好的，我已经为您…', '根据当前屏幕显示…', '如果您还有其他需要…').",
-    "- NEVER output or speak markdown, code fences, emojis, or bracket tags like `[POINT:...]` or `[TONE:...]` aloud — this is pure spoken audio.",
-  ].join("\n");
-
-  return [coreRole, voiceStyle, memorySection, workingEchoSection].filter(Boolean).join("\n\n");
+  return [coreRole, SPOKEN_OUTPUT_NOTE, memorySection, workingEchoSection]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function buildSystemPrompt(
@@ -819,36 +781,30 @@ function buildSystemPrompt(
 
   if (mode === "realtime") {
     return [
-      "You are Halo in REALTIME MODE (ultra-fast macOS desktop & personal assistant).",
+      "You are Halo, a macOS desktop assistant in realtime mode.",
       memorySection,
       knowledgeSection,
       skillsSection,
       workingEchoSection,
-      "Inspect fast via Accessibility UI tree (`get_ui_tree`) or `capture_screen` when visual inspection is needed, and perform ALL desktop interactions using simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`), keyboard (`keyboard_type`, `keyboard_hotkey`), and app/URL launch (`open_app`, `open_url`).",
       AGENT_RESEARCH_TOOLS_RULE,
       PURE_MOUSE_KEYBOARD_RULE,
       LONG_TASK_DISCIPLINE_RULE,
-      "When calling `mouse_click` or `mouse_move`, pass a short 2-6 char Chinese `label` (e.g. `点击提交`).",
-      spokenStyle
-        ? SPOKEN_VOICE_STYLE_RULES
-        : "Keep spoken/text responses crisp, natural, and concise (Chinese/English mixed as appropriate).",
+      "Pass a short 2-6 char Chinese `label` on `mouse_click` / `mouse_move`.",
+      spokenStyle ? SPOKEN_OUTPUT_NOTE : "",
     ]
       .filter(Boolean)
       .join("\n\n");
   }
 
-  const modeDesc = [
-    "You operate macOS seamlessly in UNIFIED CONTROL + VISUAL GUIDE mode:",
-    "- When the user asks you to PERFORM an action (open, click, drag, select box, move/resize/zoom window, type, scroll, automate), execute it strictly through Halo's simulated mouse (`mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`) and keyboard (`keyboard_type`, `keyboard_hotkey`) so every step is a genuine, replayable mouse/keyboard trajectory.",
-    "- Special visual-guide scene: when the user asks WHERE something is, HOW to do something, or asks you to SHOW/TEACH them without clicking, call `annotate_screen(x, y, width, height, label, spoken_text)` (passing a brief natural `spoken_text` so the circle and voice broadcast happen SIMULTANEOUSLY!) OR append `[POINT:x,y:label]` (or `[POINT:x,y:label:screen2]` for secondary monitors) at the very end of your response so Halo's simulated mouse glides over, hand-draws a circle on screen, shows the hint, and speaks at the same time.",
-  ].join("\n");
+  const modeDesc =
+    "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
 
   const obsHint = visionEnabled
-    ? "Use `capture_screen` when you need a fresh visual observation; screenshots exclude Halo's own windows and include all connected monitors (cursor screen is screen 1). Specify `coordinate_space: 'image'` (and `screen: N` for secondary monitors) for screenshot coordinates, or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)` coordinates."
-    : "Vision is disabled for this model. Use `get_ui_tree` to inspect Accessibility UI elements (with exact logical `(cx, cy)` center coordinates) and operate them via `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll` (with `coordinate_space: 'logical'`), `keyboard_type`, and `keyboard_hotkey`.";
+    ? "Use `capture_screen` when visual inspection is needed (`image` + optional `screen: N`, or `logical` for `get_ui_tree` `(cx, cy)`)."
+    : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
 
   return [
-    "You are Halo, a warm, minimalist, fast, reliable macOS personal desktop assistant with long-term memory, Agent Skills, and MCP tools—capable of effortlessly completing both instant actions and complex multi-step one-sentence long tasks.",
+    "You are Halo, a macOS personal desktop assistant.",
     memorySection,
     knowledgeSection,
     skillsSection,
@@ -858,10 +814,8 @@ function buildSystemPrompt(
     PURE_MOUSE_KEYBOARD_RULE,
     LONG_TASK_DISCIPLINE_RULE,
     obsHint,
-    "When calling `mouse_click` or `mouse_move`, optionally pass a very short 2-6 character Chinese `label` (e.g. `点击发送`, `打开设置`) that moves alongside Halo's simulated cursor clone and gets saved into the cached mouse/keyboard replay trajectory.",
-    spokenStyle
-      ? SPOKEN_VOICE_STYLE_RULES
-      : "Be concise, warm, natural, and direct in your final response (avoid stiff AI clichés; reply in Chinese if the user writes in Chinese).",
+    "Optionally pass a short 2-6 char Chinese `label` on `mouse_click` / `mouse_move`.",
+    spokenStyle ? SPOKEN_OUTPUT_NOTE : "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -2582,7 +2536,7 @@ export async function startRealtimeSession(
 ): Promise<void> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) return;
 
-  const { preset, creds, model: realtimeModelName } = getRealtimeProvider();
+  const { preset, creds, model: realtimeModelName, thinkingLevel } = getRealtimeProvider();
   const controlSlot = getEffectiveControlProviderForRealtime();
   warmUpProviderTls(preset, creds, true);
   warmUpProviderTls(controlSlot.preset, controlSlot.creds, false);
@@ -2702,6 +2656,7 @@ export async function startRealtimeSession(
       tools,
       interactionMode,
       voice: settings().realtimeVoice || "coral",
+      thinkingLevel,
       callbacks: {
         onTurnStart: () => {
           lastSpokenPrompt = "";

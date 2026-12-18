@@ -127,6 +127,7 @@ import {
   DEFAULT_LIVE_TOGGLE_HOTKEY,
   DEFAULT_PTT_HOTKEY,
   DEFAULT_REALTIME_MODEL_ID,
+  DEFAULT_SLOT_THINKING_LEVELS,
   PROVIDERS,
   evaluateModelForRole,
   evaluateProviderForRole,
@@ -138,6 +139,7 @@ import {
   loadSettings,
   saveSettings,
   setModelSlot,
+  setModelSlotThinkingLevel,
   settings,
   updateActiveCredentials,
 } from "./src/llm/providers";
@@ -146,8 +148,12 @@ import {
   extractInteractionFunctionCall,
   isGeminiInteractionsLiveModel,
   isOpenAiLiveModel,
+  isQwenFullDuplexModel,
+  mapGeminiDuplexThinkingLevel,
   parsePointTag,
+  resolveQwenRealtimeVoice,
   resolveRealtimeFrameIntervalMs,
+  resolveRealtimeUrl,
 } from "./src/llm/realtime";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
 import {
@@ -199,7 +205,8 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("实时对话");
   expect(app.texts()).toContain("桌面操控");
   expect(app.texts()).toContain("后台记忆");
-  expect(app.texts()).toContain("操控思考");
+  expect(app.texts()).toContain("思考等级");
+  expect(app.texts()).not.toContain("操控思考");
   expect(app.texts()).toContain("最低");
   expect(app.texts()).toContain("厂家凭证");
   expect(app.texts()).toContain("OpenAI · gpt-live-1.1");
@@ -262,6 +269,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   await app.press("记忆");
   expect(app.texts()).toContain("记忆与偏好");
   expect(app.texts()).toContain("记住我的偏好");
+  expect(app.texts()).not.toContain("交流风格");
   expect(app.texts()).not.toContain("对话后自动整理记忆");
   expect(app.texts()).not.toContain("海外");
 
@@ -1474,6 +1482,7 @@ test("injects custom SOUL.md into prompt and enforces memory protection locks", 
   const prompt = buildMemoryPromptSection("帮我看下报错");
   expect(prompt).toContain("Halo Companion Soul (SOUL.md)");
   expect(prompt).toContain("排查报错时直接给结论");
+  expect(prompt).not.toContain("Communication & Emotional Companion Style");
 
   const regular = await saveMemory({
     content: "今天试了一下新款机械键盘",
@@ -2387,9 +2396,26 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
     expect(DEFAULT_CONTROL_MODEL_ID).toBe("gpt-6.1-terra");
     expect(DEFAULT_BACKGROUND_MODEL_ID).toBe("gpt-6-luna");
 
-    expect(prev.modelSlots.realtime).toEqual({ providerId: "openai", model: "gpt-live-1.1" });
-    expect(prev.modelSlots.control).toEqual({ providerId: "openai", model: "gpt-6.1-terra" });
-    expect(prev.modelSlots.background).toEqual({ providerId: "openai", model: "gpt-6-luna" });
+    expect(prev.modelSlots.realtime).toEqual({
+      providerId: "openai",
+      model: "gpt-live-1.1",
+      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.realtime,
+    });
+    expect(prev.modelSlots.control).toEqual({
+      providerId: "openai",
+      model: "gpt-6.1-terra",
+      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
+    });
+    expect(prev.modelSlots.background).toEqual({
+      providerId: "openai",
+      model: "gpt-6-luna",
+      thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.background,
+    });
+    expect(DEFAULT_SLOT_THINKING_LEVELS).toEqual({
+      realtime: "minimal",
+      control: "low",
+      background: "medium",
+    });
 
     const openai = PROVIDERS.find((p) => p.id === "openai")!;
     const anthropic = PROVIDERS.find((p) => p.id === "anthropic")!;
@@ -2451,13 +2477,24 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
 
     expect(getRealtimeProvider().preset.id).toBe("gemini");
     expect(getRealtimeProvider().model).toBe("gemini-live-duplex-1");
+    expect(getRealtimeProvider().thinkingLevel).toBe("minimal");
     expect(getControlProvider().preset.id).toBe("anthropic");
     expect(getControlProvider().model).toBe("claude-sonnet-5-5");
+    expect(getControlProvider().thinkingLevel).toBe("low");
     expect(getBackgroundProvider().preset.id).toBe("openai");
     expect(getBackgroundProvider().creds.model).toBe("gpt-6-luna");
     expect(getBackgroundProvider().creds.visionEnabled).toBe(false);
+    expect(getBackgroundProvider().creds.thinkingLevel).toBe("medium");
 
-    // Effective control provider falls back to realtime provider's key when control slot lacks a key
+    // Independent per-slot thinking levels
+    setModelSlotThinkingLevel("realtime", "low");
+    setModelSlotThinkingLevel("control", "high");
+    setModelSlotThinkingLevel("background", "minimal");
+    expect(getRealtimeProvider().thinkingLevel).toBe("low");
+    expect(getControlProvider().thinkingLevel).toBe("high");
+    expect(getBackgroundProvider().creds.thinkingLevel).toBe("minimal");
+
+    // Effective control provider falls back to realtime provider's key while preserving control thinkingLevel
     await updateActiveCredentials({ apiKey: "sk-rt-test" });
     setModelSlot("realtime", { providerId: "openai", model: "gpt-live-1.1" });
     setModelSlot("control", { providerId: "anthropic", model: "claude-sonnet-5-5" });
@@ -2465,15 +2502,60 @@ test("defaults modelSlots to OpenAI strongest models and supports capability mat
     expect(fallbackCtrl.preset.id).toBe("openai");
     expect(fallbackCtrl.creds.apiKey).toBe("sk-rt-test");
     expect(fallbackCtrl.model).toBe(openai.defaultModel);
+    expect(fallbackCtrl.creds.thinkingLevel).toBe("high");
   } finally {
     await saveSettings(prev);
   }
 });
 
-test("builds unified realtime session setup payloads for OpenAI Live, Realtime, and Gemini", () => {
+test("builds unified realtime session setup payloads and URLs for OpenAI, Gemini, and Qwen full-duplex", () => {
   expect(isOpenAiLiveModel("gpt-live-1.1")).toBe(true);
   expect(isOpenAiLiveModel("gpt-live-1")).toBe(true);
   expect(isOpenAiLiveModel("gpt-realtime-2.1")).toBe(false);
+  expect(isQwenFullDuplexModel("qwen3.8-omni-flash-realtime")).toBe(true);
+  expect(isQwenFullDuplexModel("qwen3.5-omni-flash-realtime")).toBe(false);
+
+  const openaiPreset = PROVIDERS.find((p) => p.id === "openai")!;
+  const geminiPreset = PROVIDERS.find((p) => p.id === "gemini")!;
+  const qwenPreset = PROVIDERS.find((p) => p.id === "qwen")!;
+  const baseCreds = {
+    apiKey: "test-key",
+    model: "",
+    backgroundModel: "",
+    realtimeModel: "",
+    baseUrl: "",
+    visionEnabled: true,
+    thinkingLevel: "minimal" as const,
+  };
+
+  expect(resolveRealtimeUrl(openaiPreset, baseCreds, "gpt-live-1.1")).toBe(
+    "wss://api.openai.com/v1/live/sessions",
+  );
+  expect(
+    resolveRealtimeUrl(openaiPreset, { ...baseCreds, baseUrl: "https://proxy.example.com/v1" }, "gpt-live-1.1"),
+  ).toBe("wss://proxy.example.com/v1/live/sessions");
+
+  expect(resolveRealtimeUrl(geminiPreset, baseCreds, "gemini-live-duplex-1")).toBe(
+    "wss://generativelanguage.googleapis.com/v1beta/interactions/live?key=test-key",
+  );
+  expect(
+    resolveRealtimeUrl(
+      geminiPreset,
+      { ...baseCreds, baseUrl: "https://gemini-proxy.example.com/v1beta" },
+      "gemini-live-duplex-1",
+    ),
+  ).toBe("wss://gemini-proxy.example.com/v1beta/interactions/live?key=test-key");
+
+  expect(resolveRealtimeUrl(qwenPreset, baseCreds, "qwen3.8-omni-flash-realtime")).toBe(
+    "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime",
+  );
+  expect(
+    resolveRealtimeUrl(
+      qwenPreset,
+      { ...baseCreds, baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" },
+      "qwen3.8-omni-flash-realtime",
+    ),
+  ).toBe("wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime");
 
   const openaiLiveSessionStart = buildRealtimeSessionSetupPayload({
     protocol: "openai-realtime",
@@ -2488,6 +2570,48 @@ test("builds unified realtime session setup payloads for OpenAI Live, Realtime, 
   expect(liveSess.model).toBe("gpt-live-1.1");
   expect((liveSess.delegation as Record<string, unknown>).type).toBe("client");
   expect(((liveSess.audio as Record<string, unknown>).format as Record<string, unknown>).rate).toBe(24000);
+
+  expect(mapGeminiDuplexThinkingLevel("minimal")).toBe("low");
+  expect(mapGeminiDuplexThinkingLevel("low")).toBe("low");
+  expect(mapGeminiDuplexThinkingLevel("medium")).toBe("medium");
+  expect(mapGeminiDuplexThinkingLevel("high")).toBe("high");
+
+  const geminiDuplexSetup = buildRealtimeSessionSetupPayload({
+    protocol: "gemini-live",
+    model: "gemini-live-duplex-1",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "live",
+    thinkingLevel: "minimal",
+  });
+  expect(geminiDuplexSetup.event_type).toBe("interaction.create");
+  expect((geminiDuplexSetup.generation_config as Record<string, unknown>).thinking_level).toBe("low");
+
+  expect(resolveQwenRealtimeVoice("qwen3.8-omni-flash-realtime", "coral")).toBe("Tina");
+  expect(resolveQwenRealtimeVoice("qwen3.5-omni-flash-realtime", "coral")).toBe("Cherry");
+  expect(resolveQwenRealtimeVoice("qwen3.8-omni-flash-realtime", "longanlingxin")).toBe("longanlingxin");
+
+  const qwenLiveSetup = buildRealtimeSessionSetupPayload({
+    protocol: "qwen-realtime",
+    model: "qwen3.8-omni-flash-realtime",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "live",
+    voice: "coral",
+  });
+  const qwenLiveSess = qwenLiveSetup.session as Record<string, unknown>;
+  expect(qwenLiveSess.voice).toBe("Tina");
+  expect((qwenLiveSess.turn_detection as Record<string, unknown>).type).toBe("semantic_vad");
+
+  const qwenPttSetup = buildRealtimeSessionSetupPayload({
+    protocol: "qwen-realtime",
+    model: "qwen3.8-omni-flash-realtime",
+    systemPrompt: "sys",
+    tools: [],
+    interactionMode: "ptt",
+    voice: "coral",
+  });
+  expect((qwenPttSetup.session as Record<string, unknown>).turn_detection).toBeNull();
 
   const parsedArgsObj = extractInteractionFunctionCall({
     call_id: "call_1",
@@ -2509,6 +2633,21 @@ test("builds unified realtime session setup payloads for OpenAI Live, Realtime, 
     callId: "call_2",
     name: "delegate_desktop_task",
     args: { instruction: "点击设置" },
+  });
+
+  const parsedStepStart = extractInteractionFunctionCall({
+    event_type: "step.start",
+    step: {
+      type: "function_call",
+      call_id: "call_3",
+      name: "delegate_desktop_task",
+      arguments: { instruction: "打开终端" },
+    },
+  });
+  expect(parsedStepStart).toEqual({
+    callId: "call_3",
+    name: "delegate_desktop_task",
+    args: { instruction: "打开终端" },
   });
 
   const openaiPtt = buildRealtimeSessionSetupPayload({

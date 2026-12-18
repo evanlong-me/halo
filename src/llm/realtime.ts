@@ -8,10 +8,12 @@ import {
   type TokenUsage,
   type ToolSpec,
 } from "./client";
-import type {
-  ProviderCredentials,
-  ProviderPreset,
-  RealtimeProtocolKind,
+import {
+  REALTIME_VOICE_OPTIONS,
+  type ProviderCredentials,
+  type ProviderPreset,
+  type RealtimeProtocolKind,
+  type ThinkingLevel,
 } from "./providers";
 
 /**
@@ -298,18 +300,54 @@ export function isOpenAiLiveModel(model: string): boolean {
   return model.trim().toLowerCase().startsWith("gpt-live");
 }
 
+export function isQwenFullDuplexModel(model: string): boolean {
+  return /^qwen(3\.8|4).*omni.*realtime/i.test(model.trim());
+}
+
+export function mapGeminiDuplexThinkingLevel(level?: ThinkingLevel): "low" | "medium" | "high" {
+  if (level === "high") return "high";
+  if (level === "medium") return "medium";
+  return "low";
+}
+
+export function resolveQwenRealtimeVoice(model: string, voice?: string): string {
+  const cleanVoice = voice?.trim() || "";
+  const isOpenAiVoice =
+    !cleanVoice || REALTIME_VOICE_OPTIONS.some((v) => v.id === cleanVoice.toLowerCase());
+  if (isOpenAiVoice) {
+    return isQwenFullDuplexModel(model) ? "Tina" : "Cherry";
+  }
+  return cleanVoice;
+}
+
 export function extractInteractionFunctionCall(msg: Record<string, unknown>): {
   callId: string;
   name: string;
   args: Record<string, unknown>;
 } {
+  const step =
+    msg.step && typeof msg.step === "object" && !Array.isArray(msg.step)
+      ? (msg.step as Record<string, unknown>)
+      : null;
   const nested =
     msg.function_call && typeof msg.function_call === "object" && !Array.isArray(msg.function_call)
       ? (msg.function_call as Record<string, unknown>)
-      : null;
-  const callId = String(msg.call_id ?? msg.id ?? nested?.id ?? `int_${Date.now()}`);
-  const name = String(msg.name ?? nested?.name ?? "").trim();
-  const rawArgs = msg.args ?? msg.arguments ?? nested?.args ?? nested?.arguments;
+      : step?.function_call &&
+          typeof step.function_call === "object" &&
+          !Array.isArray(step.function_call)
+        ? (step.function_call as Record<string, unknown>)
+        : null;
+  const callId = String(
+    msg.call_id ?? msg.id ?? step?.call_id ?? step?.id ?? nested?.id ?? `int_${Date.now()}`,
+  );
+  const name = String(msg.name ?? step?.name ?? nested?.name ?? "").trim();
+  const rawArgs =
+    msg.args ??
+    msg.arguments ??
+    step?.args ??
+    step?.arguments ??
+    nested?.args ??
+    nested?.arguments;
   return {
     callId,
     name,
@@ -317,19 +355,50 @@ export function extractInteractionFunctionCall(msg: Record<string, unknown>): {
   };
 }
 
-function resolveRealtimeUrl(
+export function resolveRealtimeUrl(
   preset: ProviderPreset,
   creds: ProviderCredentials,
   model: string,
 ): string {
   if (preset.realtimeProtocol === "gemini-live") {
+    const httpBase = (creds.baseUrl || "").trim().replace(/\/+$/, "");
+    const isCustomBase =
+      Boolean(httpBase) && httpBase !== "https://generativelanguage.googleapis.com/v1beta";
     if (isGeminiInteractionsLiveModel(model)) {
+      if (isCustomBase) {
+        const wsBase = httpBase.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+        const endpoint = wsBase.endsWith("/interactions/live")
+          ? wsBase
+          : `${wsBase}/interactions/live`;
+        return `${endpoint}?key=${encodeURIComponent(creds.apiKey.trim())}`;
+      }
       return `wss://generativelanguage.googleapis.com/v1beta/interactions/live?key=${encodeURIComponent(creds.apiKey.trim())}`;
     }
-    const base =
-      preset.realtimeWsUrl ||
-      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+    const base = isCustomBase
+      ? `${httpBase.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://")}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`
+      : preset.realtimeWsUrl ||
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
     return `${base}?key=${encodeURIComponent(creds.apiKey.trim())}`;
+  }
+
+  if (preset.realtimeProtocol === "qwen-realtime") {
+    const httpBase = (creds.baseUrl || "").trim().replace(/\/+$/, "");
+    const isCustomBase = Boolean(httpBase) && httpBase !== preset.defaultBaseUrl;
+    if (isCustomBase) {
+      const wsRoot = httpBase
+        .replace(/\/compatible-mode\/v1$/i, "")
+        .replace(/\/v1$/i, "")
+        .replace(/^https:\/\//i, "wss://")
+        .replace(/^http:\/\//i, "ws://");
+      const endpoint = wsRoot.endsWith("/api-ws/v1/realtime")
+        ? wsRoot
+        : `${wsRoot}/api-ws/v1/realtime`;
+      const sep = endpoint.includes("?") ? "&" : "?";
+      return `${endpoint}${sep}model=${encodeURIComponent(model)}`;
+    }
+    const base = preset.realtimeWsUrl || "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}model=${encodeURIComponent(model)}`;
   }
 
   if (preset.realtimeProtocol === "openai-realtime" && isOpenAiLiveModel(model)) {
@@ -402,6 +471,7 @@ export function buildRealtimeSessionSetupPayload(params: {
   tools: ToolSpec[];
   interactionMode: RealtimeInteractionMode;
   voice?: string;
+  thinkingLevel?: ThinkingLevel;
 }): Record<string, unknown> {
   const cleanModel = params.model.replace(/^models\//i, "").trim();
   const isPtt = params.interactionMode === "ptt";
@@ -414,6 +484,9 @@ export function buildRealtimeSessionSetupPayload(params: {
       store: false,
       system_instruction: params.systemPrompt,
       response_modalities: ["audio"],
+      generation_config: {
+        thinking_level: mapGeminiDuplexThinkingLevel(params.thinkingLevel),
+      },
       ...(params.tools.length > 0
         ? {
             tools: formatGeminiFunctionDeclarations(params.tools).map((decl) => ({
@@ -464,20 +537,28 @@ export function buildRealtimeSessionSetupPayload(params: {
   }
 
   if (params.protocol === "qwen-realtime") {
+    const qwenVoice = resolveQwenRealtimeVoice(cleanModel, params.voice);
     return {
       type: "session.update",
       session: {
         modalities: ["text", "audio"],
         instructions: params.systemPrompt,
+        voice: qwenVoice,
         input_audio_format: "pcm16",
         output_audio_format: "pcm16",
         turn_detection: isPtt
           ? null
-          : {
-              type: "server_vad",
-              threshold: 0.5,
-              silence_duration_ms: 550,
-            },
+          : isQwenFullDuplexModel(cleanModel)
+            ? {
+                type: "semantic_vad",
+                threshold: 0.5,
+                silence_duration_ms: 600,
+              }
+            : {
+                type: "server_vad",
+                threshold: 0.5,
+                silence_duration_ms: 550,
+              },
         tools: params.tools.map((t) => ({
           type: "function",
           name: t.name,
@@ -663,6 +744,7 @@ export async function startLiveRealtimeSession(params: {
   tools: ToolSpec[];
   interactionMode?: RealtimeInteractionMode;
   voice?: string;
+  thinkingLevel?: ThinkingLevel;
   callbacks: LiveRealtimeCallbacks;
 }): Promise<void> {
   const interactionMode: RealtimeInteractionMode = params.interactionMode ?? "live";
@@ -722,6 +804,7 @@ export async function startLiveRealtimeSession(params: {
         tools: params.tools,
         interactionMode,
         voice: params.voice,
+        thinkingLevel: params.thinkingLevel ?? params.creds.thinkingLevel,
       });
       await ws.write(JSON.stringify(setupPayload));
 
@@ -1478,6 +1561,18 @@ export async function startLiveRealtimeSession(params: {
       } else if (interactionMode === "ptt" && !pttGateOpen) {
         return;
       } else if (useOpenAiLive) {
+        if (uiChanged && front) {
+          const titlePart = front.windowTitle ? ` - ${front.windowTitle}` : "";
+          await state.ws
+            .write(
+              JSON.stringify({
+                type: "session.thinking.append",
+                delegation_id: null,
+                content: `当前前台窗口: ${front.appName}${titlePart}`,
+              }),
+            )
+            .catch(() => undefined);
+        }
         return;
       } else if (uiChanged) {
         // OpenAI Realtime mutates conversation items for images; avoid mid-speech background item churn
@@ -1502,6 +1597,15 @@ export async function startLiveRealtimeSession(params: {
   void (async () => {
     let userTranscriptBuf = "";
     let lastNonEmptyUserUtterance = "";
+    const recentTranscriptTurns: string[] = [];
+    const pushRecentTurn = (speaker: "用户" | "助手", text: string) => {
+      const clean = text.replace(/\s+/g, " ").trim();
+      if (!clean) return;
+      recentTranscriptTurns.push(`${speaker}: ${clean}`);
+      if (recentTranscriptTurns.length > 4) {
+        recentTranscriptTurns.splice(0, recentTranscriptTurns.length - 4);
+      }
+    };
     let assistantBuf = "";
     let hasOutputTranscriptionThisTurn = false;
     let pointFiredThisTurn = false;
@@ -1524,6 +1628,7 @@ export async function startLiveRealtimeSession(params: {
       userTranscriptBuf = "";
       if (merged) {
         lastNonEmptyUserUtterance = merged;
+        pushRecentTurn("用户", merged);
         realtimeLiveTranscript.set(merged);
         params.callbacks.onUserTranscript?.(merged);
       }
@@ -1602,6 +1707,7 @@ export async function startLiveRealtimeSession(params: {
           ) {
             if (assistantBuf.trim()) {
               const parsed = parsePointTag(assistantBuf);
+              pushRecentTurn("助手", parsed.spokenText);
               params.callbacks.onAssistantText?.(parsed.spokenText, true);
               if (!pointFiredThisTurn && parsed.x !== null && parsed.y !== null) {
                 params.callbacks.onPointTag?.(parsed, state.lastFrameScreen);
@@ -1622,7 +1728,14 @@ export async function startLiveRealtimeSession(params: {
                 "",
             ).trim();
             flushUserTranscript();
-            const instruction = rawPrompt || lastNonEmptyUserUtterance || "观察当前屏幕并完成用户刚才提出的桌面操作";
+            const fallbackContext = recentTranscriptTurns.join("\n");
+            const instruction =
+              rawPrompt ||
+              (lastNonEmptyUserUtterance
+                ? fallbackContext
+                  ? `${lastNonEmptyUserUtterance}\n\n最近对话参考:\n${fallbackContext}`
+                  : lastNonEmptyUserUtterance
+                : fallbackContext || "观察当前屏幕并完成用户刚才提出的桌面操作");
             activeToolCalls += 1;
             activeToolLabel = "精准操控中…";
             waitingForModelReply = false;
@@ -1838,7 +1951,11 @@ export async function startLiveRealtimeSession(params: {
                 lastGeminiUsage = curUsage;
               }
             }
-          } else if (evType === "function_call") {
+          } else if (
+            evType === "function_call" ||
+            (evType === "step.start" &&
+              (msg.step as Record<string, unknown> | undefined)?.type === "function_call")
+          ) {
             const { callId, name, args } = extractInteractionFunctionCall(msg);
             if (!name) continue;
             activeToolCalls += 1;
@@ -2113,9 +2230,19 @@ export async function startLiveRealtimeSession(params: {
             ) {
               beginNewAssistantAudioTurn();
             }
+          } else if (kind === "conversation.item.input_audio_transcription.delta") {
+            const delta = typeof msg.delta === "string" ? msg.delta : "";
+            if (delta) {
+              userTranscriptBuf += delta;
+              lastNonEmptyUserUtterance = userTranscriptBuf.trim() || lastNonEmptyUserUtterance;
+              realtimeLiveTranscript.set(userTranscriptBuf.trim());
+            }
           } else if (kind === "conversation.item.input_audio_transcription.completed") {
             const tr = typeof msg.transcript === "string" ? msg.transcript.trim() : "";
             if (tr) {
+              userTranscriptBuf = "";
+              lastNonEmptyUserUtterance = tr;
+              pushRecentTurn("用户", tr);
               realtimeLiveTranscript.set(tr);
               params.callbacks.onUserTranscript?.(tr);
             }
@@ -2163,11 +2290,27 @@ export async function startLiveRealtimeSession(params: {
             serverAudioOpen = false;
             syncLiveStatus();
           } else if (kind === "response.function_call_arguments.done") {
-            pendingTools.push({
-              callId: String(msg.call_id ?? `rt_${Date.now()}`),
-              name: String(msg.name ?? ""),
-              args: parseArgsSafe(msg.arguments),
-            });
+            const callId = String(msg.call_id ?? `rt_${Date.now()}`);
+            if (!pendingTools.some((tc) => tc.callId === callId)) {
+              pendingTools.push({
+                callId,
+                name: String(msg.name ?? ""),
+                args: parseArgsSafe(msg.arguments),
+              });
+            }
+          } else if (kind === "response.output_item.done") {
+            const item = msg.item as Record<string, unknown> | undefined;
+            if (item?.type === "function_call") {
+              const callId = String(item.call_id ?? item.id ?? `rt_${Date.now()}`);
+              const name = String(item.name ?? "").trim();
+              if (name && !pendingTools.some((tc) => tc.callId === callId)) {
+                pendingTools.push({
+                  callId,
+                  name,
+                  args: parseArgsSafe(item.arguments),
+                });
+              }
+            }
           } else if (kind === "response.done") {
             serverAudioOpen = false;
             suppressCurrentAudioTurn = false;
@@ -2183,6 +2326,7 @@ export async function startLiveRealtimeSession(params: {
             }
             if (assistantBuf.trim()) {
               const parsed = parsePointTag(assistantBuf);
+              pushRecentTurn("助手", parsed.spokenText);
               params.callbacks.onAssistantText?.(parsed.spokenText, true);
               if (!pointFiredThisTurn && parsed.x !== null && parsed.y !== null) {
                 params.callbacks.onPointTag?.(parsed, state.lastFrameScreen);

@@ -7,13 +7,13 @@ import {
   evaluateModelForRole,
   evaluateProviderForRole,
   getActiveProvider,
-  getControlProvider,
   getMergedCatalogForProvider,
   getProviderCreds,
   getProviderForRole,
   PROVIDERS,
   setActiveProviderId,
   setModelSlot,
+  setModelSlotThinkingLevel,
   settings,
   THINKING_LEVEL_OPTIONS,
   updateActiveCredentials,
@@ -89,7 +89,6 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const overseas = () => PROVIDERS.filter((p) => p.region === "overseas");
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
   const active = () => getActiveProvider();
-  const controlSlot = () => getControlProvider();
 
   const hasAuth = (providerId: string) => {
     if (providerId === "custom") return true;
@@ -694,47 +693,51 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             </View>
                           </Button>
 
+                          {/* Independent Thinking Level for this slot */}
+                          <View
+                            style={{
+                              minHeight: 34,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              paddingHorizontal: 14,
+                              paddingVertical: 5,
+                              gap: 10,
+                              borderBottomWidth: 1,
+                              borderColor: theme().dividerSoft,
+                              backgroundColor: theme().bgCard,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 10.5,
+                                color: theme().textFaint,
+                              }}
+                            >
+                              思考等级
+                            </Text>
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                              <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
+                                {(opt) => (
+                                  <ChoiceChip
+                                    label={opt().label}
+                                    selected={() => slot().thinkingLevel === opt().value}
+                                    onPress={() => {
+                                      setModelSlotThinkingLevel(roleMeta().id, opt().value);
+                                      playSfx("confirm");
+                                    }}
+                                  />
+                                )}
+                              </Each>
+                            </View>
+                          </View>
+
                           <If when={isExpanded()}>{renderRolePicker(roleMeta().id)}</If>
                         </View>
                       );
                     }}
                   </Each>
-
-                  {/* Thinking Level for Control Model */}
-                  <View
-                    style={{
-                      minHeight: 42,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingHorizontal: 14,
-                      paddingVertical: 7,
-                      gap: 10,
-                    }}
-                  >
-                    <Text
-                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
-                    >
-                      操控思考
-                    </Text>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
-                      <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
-                        {(opt) => (
-                          <ChoiceChip
-                            label={opt().label}
-                            selected={() =>
-                              (controlSlot().creds.thinkingLevel || "minimal") === opt().value
-                            }
-                            onPress={() => {
-                              updateProviderCredentials(controlSlot().preset.id, {
-                                thinkingLevel: opt().value,
-                              });
-                              playSfx("confirm");
-                            }}
-                          />
-                        )}
-                      </Each>
-                    </View>
-                  </View>
                 </View>
               </View>
 

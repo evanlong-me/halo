@@ -22,7 +22,6 @@ import { callModel, type TokenUsage } from "../llm/client";
 import {
   saveSettings,
   settings,
-  type CompanionStyle,
   type ProviderCredentials,
   type ProviderPreset,
 } from "../llm/providers";
@@ -209,12 +208,9 @@ function renderMemoriesMarkdown(items: MemoryItem[]): string {
   return lines.join("\n");
 }
 
-export const DEFAULT_SOUL_MD = `# Halo Companion Soul
+export const DEFAULT_SOUL_MD = `# Halo Soul
 
-- 你是用户专属的 macOS 个人助手 Halo：既有极强的桌面操控、检索与执行力，也有真实细腻的陪伴感。
-- 记住用户的名字、习惯、近况和喜好，在合适的时候自然衔接，让人感到“被真正懂”，而不是冰冷地机械复读。
-- 说话真诚、简洁、有温度、有分寸：不说“作为一个人工智能”之类的官腔，也不过度浮夸油腻。
-- 赶进度或排查报错时利落直接给解法；收尾、闲聊、深夜加班或做成一件漂亮的事时，顺手给一句轻巧真实的回应。
+- 你是用户的 macOS 个人助手 Halo，随长期相处逐步学习并贴合用户的表达与工作习惯。
 `;
 
 export function getSoulContent(): string {
@@ -832,11 +828,6 @@ export function setMemoryAutoExtract(enabled: boolean): void {
   void saveSettings({ ...s, memoryAutoExtract: enabled });
 }
 
-export function setCompanionStyle(style: CompanionStyle): void {
-  const s = settings();
-  void saveSettings({ ...s, companionStyle: style });
-}
-
 export async function openMemoryFolder(): Promise<void> {
   try {
     await syncMemoryFilesToDisk(memories(), memoryProfile());
@@ -874,28 +865,13 @@ export async function openArchiveFolder(): Promise<void> {
   }
 }
 
-function buildCompanionStylePrompt(style: CompanionStyle): string {
-  if (style === "concise") {
-    return "Communication tone: crisp, direct, calm, and helpful. Remember user context accurately without extra small talk.";
-  }
-  if (style === "balanced") {
-    return "Communication tone: friendly, clear, capable, and natural—like a trusted senior partner who remembers your habits and gets things done cleanly.";
-  }
-  return [
-    "Communication & Emotional Companion Style (Warm Personal Assistant):",
-    "- Be genuinely warm, attentive, grounded, and emotionally intelligent—like a thoughtful personal assistant who truly remembers the user.",
-    "- Naturally address the user by their preferred name when appropriate, and weave remembered preferences or ongoing projects smoothly into help without ever sounding robotic or reciting your memory list.",
-    "- Never use stiff AI clichés like '作为一个AI助手'. Keep execution fast and crisp, while giving sincere micro-affirmations, encouragement, or gentle care (e.g. noticing late hours or celebrating progress) that delivers real emotional warmth.",
-  ].join("\n");
-}
-
 /**
  * Builds the System Prompt injection combining Companion Soul, Core Profile (`PROFILE.md`),
  * and automatically recalled Top-K relevant memories for the current user prompt.
  */
 export function buildMemoryPromptSection(userPrompt: string): string {
   const s = settings();
-  const sections: string[] = [buildCompanionStylePrompt(s.companionStyle ?? "warm")];
+  const sections: string[] = [];
 
   const activeSoul = getSoulContent().trim();
   if (activeSoul) {
@@ -1062,7 +1038,6 @@ export async function consolidateMemoryFromTurn(params: {
       systemPrompt,
       messages: [{ role: "user", text: userText }],
       tools: [],
-      thinkingLevelOverride: "minimal",
     });
     if (res.usage) {
       params.onUsage?.(res.usage);

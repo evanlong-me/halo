@@ -45,7 +45,6 @@ import {
   openMemoryFolder,
   openSoulFile,
   saveMemory,
-  setCompanionStyle,
   setMemoryAutoExtract,
   setMemoryEnabled,
   toggleMemoryPin,
@@ -77,7 +76,6 @@ import {
   setKnowledgeExternalDirs,
   setProactiveLevel,
   settings,
-  type CompanionStyle,
   type ProactiveLevel,
   type WebSearchPresetId,
 } from "../llm/providers";
@@ -288,12 +286,6 @@ export function MemoryCompanionSettingsSection() {
   const showAllMemories = signal(false);
   const rollbackNotice = signal<string | null>(null);
 
-  const toneOptions: { id: CompanionStyle; label: string }[] = [
-    { id: "warm", label: "温暖" },
-    { id: "balanced", label: "自然" },
-    { id: "concise", label: "简洁" },
-  ];
-
   const handleAddMemory = async () => {
     const text = newMemoryDraft().trim();
     if (!text) return;
@@ -361,34 +353,6 @@ export function MemoryCompanionSettingsSection() {
               playSfx("confirm");
             }}
           />
-        </View>
-
-        <View
-          style={{
-            minHeight: 44,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: 14,
-            borderBottomWidth: 1,
-            borderColor: theme().dividerSoft,
-          }}
-        >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>交流风格</Text>
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <Each of={toneOptions} key={(opt) => opt.id}>
-              {(opt) => (
-                <ChoiceChip
-                  label={opt().label}
-                  selected={() => settings().companionStyle === opt().id}
-                  onPress={() => {
-                    setCompanionStyle(opt().id);
-                    playSfx("confirm");
-                  }}
-                />
-              )}
-            </Each>
-          </View>
         </View>
 
         <View
