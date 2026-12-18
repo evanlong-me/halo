@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HALO_PROVIDERS, type HaloProviderInfo } from "@/lib/halo-catalog";
-import { EyeIcon, HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
+import { HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 
@@ -187,17 +187,13 @@ export function ModelsSection() {
                     <span className="truncate">{provider.name}</span>
                   </span>
                   <span className="max-w-[46%] shrink-0 truncate text-[13px] text-ink-muted">
-                    {provider.supportsRealtime
+                    {provider.region === "local"
                       ? isEn
+                        ? "Local · Live call"
+                        : "本地 · 实时通话"
+                      : isEn
                         ? "Screen · Live call"
-                        : "看屏 · 实时通话"
-                      : provider.region === "local"
-                        ? isEn
-                          ? "Local · Custom"
-                          : "本地 · 自定义"
-                        : isEn
-                          ? "Screen & chat"
-                          : "看屏操作"}
+                        : "看屏 · 实时通话"}
                   </span>
                 </button>
               );
@@ -252,23 +248,15 @@ export function ModelsSection() {
                 {selected.name}
               </h3>
               <span className="inline-flex items-center gap-1.5 text-[13px] text-[#236c4e]">
-                {selected.supportsRealtime ? (
-                  <MicIcon className="h-3.5 w-3.5" />
-                ) : (
-                  <EyeIcon className="h-3.5 w-3.5" />
-                )}
+                <MicIcon className="h-3.5 w-3.5" />
                 <span>
-                  {selected.supportsRealtime
+                  {selected.region === "local"
                     ? isEn
+                      ? "Local · Live call"
+                      : "本地 · 实时通话"
+                    : isEn
                       ? "Screen · Live call"
-                      : "看屏 · 实时通话"
-                    : selected.region === "local"
-                      ? isEn
-                        ? "Local & custom"
-                        : "本地与自定义"
-                      : isEn
-                        ? "Screen & chat"
-                        : "看屏操作"}
+                      : "看屏 · 实时通话"}
                 </span>
               </span>
             </div>
@@ -276,14 +264,8 @@ export function ModelsSection() {
             <dl className="mt-5 space-y-3.5 text-[14.5px]">
               <div className="flex items-center justify-between gap-4">
                 <dt className="text-ink-muted">{dict.modelsSection.capabilitiesLabel}</dt>
-                <dd className={selected.supportsRealtime ? "text-[#236c4e]" : "text-ink"}>
-                  {selected.supportsRealtime
-                    ? isEn
-                      ? "Screen actions & live call"
-                      : "看屏操作 · 实时通话"
-                    : isEn
-                      ? "Screen actions & Q&A"
-                      : "看屏操作与问答"}
+                <dd className="text-[#236c4e]">
+                  {isEn ? "Screen actions & live call" : "看屏操作 · 实时通话"}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4">

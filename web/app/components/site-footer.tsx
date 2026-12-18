@@ -126,9 +126,9 @@ export function SiteFooter({ locale }: { locale: Locale }) {
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
                 <li>{isEn ? "Push-to-talk & live call" : "按住说话与实时通话"}</li>
-                <li>{isEn ? "Hand-drawn circle guide" : "手绘圆圈不挡点击指路"}</li>
-                <li>{isEn ? "Task history & clear usage" : "历史轨迹与用量记录"}</li>
-                <li>{isEn ? "Isolated cursor · Memory & voice" : "独立光标 · 记忆与偏好"}</li>
+                <li>{isEn ? "Circle guide & floating board" : "画圈指路与浮窗小黑板"}</li>
+                <li>{isEn ? "Task history & 1-click replay" : "历史轨迹与一键重跑"}</li>
+                <li>{isEn ? "Local voice · Memory & notes" : "本地语音 · 记忆与知识库"}</li>
               </ul>
             </div>
 

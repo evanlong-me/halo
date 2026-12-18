@@ -11,17 +11,14 @@ export async function GET(request: Request): Promise<NextResponse> {
   const isEn = locale === "en";
 
   const providerLines = HALO_PROVIDERS.map((p) => {
-    const cap = p.supportsRealtime
-      ? isEn
-        ? "screen actions & live call"
-        : "看屏操作与实时通话"
-      : p.region === "local"
+    const cap =
+      p.region === "local"
         ? isEn
-          ? "local & custom models"
-          : "本地与自定义模型"
+          ? "local & custom models · live call"
+          : "本地与自定义模型 · 实时通话"
         : isEn
-          ? "screen actions & chat"
-          : "看屏操作与问答";
+          ? "screen actions & live call"
+          : "看屏操作与实时通话";
     return `- **${p.name}** (${cap})`;
   }).join("\n");
 
@@ -42,10 +39,10 @@ Built by [Evan Long](https://evanlong.me/en).
 
 ## Everyday Use Cases & Highlights
 
-- **Two Ways to Talk, One Assistant**: Hold **Right ⌥** to run a task or draw gentle circles when you ask where/how. Press **⌥ Space** to start a live call that sees your screen and steps in when clicks are needed.
-- **Visible Cursor & Current Input Method**: Choose from 3 cursor speeds and type with your current input method—no extensions needed, across web, Mac apps, displays, and desktop phone windows.
-- **Clear Usage & 1-Click Replay**: Saves clean steps, duration, and usage per task so recurring flows replay in one click.
-- **Memory, Voice & Seamless Updates**: Customizable hotkeys, built-in memory, optional offline voice & voiceprint lock, and 4 permissions kept intact across updates.
+- **Two Ways to Talk, Any Model Live**: Hold **Right ⌥** for quick tasks or soft circle guides; press **⌥ Space** to talk live with any connected model—speaks smoothly while acting, and lets you interrupt or steer anytime.
+- **On-Screen Control & Floating Board**: Zero-delay visible cursor using your current input method across web, Mac apps, displays, and desktop phone windows—plus a floating board to lay out visuals, docs, and comparisons with callouts.
+- **Clear Usage & 1-Click Replay**: Speaks a concise summary when done and logs steps, duration, and usage so routine flows replay in one click.
+- **Local Voice, Memory & Seamless Updates**: Offline bilingual & dialect voice, long-term memory and local notes, quiet non-intrusive suggestions, optional tools, and 4 permissions kept intact across updates.
 
 ## Supported Models (Your Own Keys)
 
@@ -67,10 +64,10 @@ ${providerLines}
 
 ## 核心体验与使用场景
 
-- **两种说话方式，同一位助手**：按住 **右 ⌥** 交代任务，问「在哪」时画柔和圆圈指路；按 **⌥ Space** 开启实时通话，边看屏边聊，需要点击或填表时自动接手。
-- **可见模拟光标与当前输入法**：零延迟执行搭配自适应丝滑轨迹，跟随当前输入法直接打字；免装插件，覆盖网页、桌面软件、多屏与电脑里的手机窗口。
-- **用量一目了然，教一次一键重跑**：记录每次任务的步骤、耗时与用量，常用流程一键复用。
-- **记忆、语音与免重授更新**：双热键均可自定义，支持长期记忆、可选离线双语语音与声纹锁定；仅需 4 项基础权限，自动更新保留权限。
+- **两种说话方式，任意模型实时聊**：按住 **右 ⌥** 交代任务或画柔和圆圈指路；按 **⌥ Space** 开启实时通话，任意接入的模型都能边看屏、边对话、边动手，随时插话或叫停。
+- **可见操控光标与浮窗小黑板**：免装插件，独立光标搭配当前输入法，覆盖网页、桌面软件、多屏与电脑里的手机窗口；需要梳理对比时自动铺开浮窗小黑板画圈讲清。
+- **用量清晰，教一次一键重跑**：办完自动播报摘要，清晰记录步骤、耗时与用量，报税填表等重复流程一键复用。
+- **本地语音、记忆与免重授更新**：离线语音支持中英与多地方言；沉淀长期记忆与本地知识库，悄悄提供快捷建议不抢焦点；仅需 4 项基础权限，自动更新保留全部权限。
 
 ## 支持的模型服务（自带密钥）
 

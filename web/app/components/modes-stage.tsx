@@ -564,8 +564,8 @@ export function ModesStage() {
             <span>
               {isRealtime
                 ? isEn
-                  ? "Speak directly · Interrupt anytime by voice or hotkey"
-                  : "直接开口通话 · 随时开口或按热键打断"
+                  ? "Speak directly · Interrupt, steer, or stop anytime"
+                  : "直接开口通话 · 随时插话、改口或叫停"
                 : dict.modesSection.guardCaption}
             </span>
           </div>
@@ -585,8 +585,8 @@ export function ModesStage() {
               <span className="truncate">
                 {isRealtime
                   ? isEn
-                    ? "Live call · Sees your screen while you talk"
-                    : "实时通话 · 边看屏边聊边办"
+                    ? "Live call · Sees your screen and acts while talking"
+                    : "实时通话 · 边看屏边聊边操作"
                   : isCircle
                     ? isEn
                       ? "Click any target to preview circle guidance"
@@ -646,7 +646,7 @@ export function ModesStage() {
                 <span>
                   {isEn
                     ? "Live call · Interrupt anytime"
-                    : "实时通话中 · 随时开口打断"}
+                    : "实时通话中 · 随时插话或叫停"}
                 </span>
               </div>
             ) : null}
@@ -714,8 +714,8 @@ export function ModesStage() {
               <span>
                 {isRealtime
                   ? isEn
-                    ? "Live screen + natural voice · Get things done together"
-                    : "实时看屏 + 自然通话 · 边聊边办妥"
+                    ? "Live screen + local voice · Works with every model"
+                    : "实时看屏 + 本地语音 · 任意模型皆可通话"
                   : isCircle
                     ? isEn
                       ? "Hand-drawn circle · Click-through & fades gently"

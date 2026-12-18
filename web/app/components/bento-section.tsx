@@ -14,8 +14,8 @@ import { SkyBackdrop } from "./sky-backdrop";
 /**
  * Sunlit Wildflower Meadow & Airy 12-Column Bento Grid:
  * Mathematically aligned 7/5 + 5/7 translucent mist tiles floating over wildflowers —
- * synced with Halo's real latest capabilities (pure mouse/keyboard across apps/monitors/phones,
- * 3-stage trajectory 1-click replay, custom global PTT + offline multi-voice speech, 4 permissions).
+ * synced with Halo's core user experience (screen control & floating board, history & 1-click replay,
+ * local voice with dialects, memory & quiet help, 4 minimal permissions kept on update).
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
@@ -73,7 +73,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <ZapIcon className="h-3.5 w-3.5" />
                   <span>01</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Universal Control" : "全场景通吃"}</span>
+                <span className="text-ink-muted">{isEn ? "Control & Board" : "操控与小黑板"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.nativeTitle}
@@ -89,12 +89,12 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 <span>{isEn ? "Web & Mac apps" : "浏览器与软件"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <LayersIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
-                <span>{isEn ? "Multi-monitor" : "多块外接屏"}</span>
+                <SmartphoneIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
+                <span>{isEn ? "Multi-display & phones" : "多屏与手机窗"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <SmartphoneIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Desktop phone windows" : "桌面手机窗口"}</span>
+                <LayersIcon className="h-3.5 w-3.5 text-[#236c4e]" />
+                <span>{isEn ? "Floating board" : "浮窗小黑板"}</span>
               </span>
             </div>
           </article>
@@ -152,7 +152,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <MicIcon className="h-3.5 w-3.5" />
                   <span>03</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Voice & Memory" : "热键 · 记忆 · 语音"}</span>
+                <span className="text-ink-muted">{isEn ? "Voice & Memory" : "语音 · 记忆 · 分忧"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.safetyTitle}
