@@ -10,8 +10,8 @@
 /icon.svg
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
-/og-halo-v2.jpg
-  Cache-Control: public, max-age=31536000, immutable
+/og-halo.jpg
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
 /wechat-group-qr.png
   Cache-Control: public, max-age=3600, must-revalidate

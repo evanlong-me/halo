@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -21,49 +21,18 @@ const emailLogoDarkSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" hei
 </svg>`;
 
 /**
- * Generates the minimalist sunlit wildflower + white Halo pointer OG image (1200x630 JPEG).
- * Served as a static CDN asset (public/og-halo-v2.jpg) for maximum reliability across X, WeChat, Telegram, etc.
+ * Generates the minimalist sunlit wildflower OG image (1200x630 JPEG).
+ * Served as a static CDN asset (public/og-halo.jpg) for maximum reliability across X, WeChat, Telegram, etc.
  */
 function buildMinimalistMeadowOgJpeg() {
   const workDir = mkdtempSync(join(tmpdir(), "halo-og-"));
   try {
     const meadowSrc = resolve(rootDir, "public/visuals/meadow-horizon-closing.webp");
-    const bgJpgPath = join(workDir, "bg.jpg");
-    const compositePngPath = join(workDir, "og.png");
     const compositeJpgPath = join(workDir, "og.jpg");
 
     execFileSync("python3", [
       "-c",
-      `from PIL import Image; im = Image.open(${JSON.stringify(meadowSrc)}).convert("RGB").resize((1200, 800), Image.Resampling.LANCZOS).crop((0, 170, 1200, 800)); im.save(${JSON.stringify(bgJpgPath)}, format="JPEG", quality=92, subsampling=0)`,
-    ]);
-
-    const bgBase64 = readFileSync(bgJpgPath).toString("base64");
-    const scale = 9.0;
-    const tx = 600 - 12.4 * scale;
-    const ty = 230 - 12.6 * scale;
-
-    const ogSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
-  <defs>
-    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
-      <feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#123462" flood-opacity="0.18"/>
-    </filter>
-  </defs>
-  <image href="data:image/jpeg;base64,${bgBase64}" x="0" y="0" width="1200" height="630" preserveAspectRatio="xMidYMax slice"/>
-  <g transform="translate(${tx.toFixed(2)}, ${ty.toFixed(2)}) scale(${scale})" filter="url(#softGlow)">
-    <path d="${POINTER_PATH}" fill="#FFFFFF"/>
-  </g>
-</svg>`;
-
-    const renderedPng = new Resvg(ogSvg, {
-      fitTo: { mode: "width", value: 1200 },
-    })
-      .render()
-      .asPng();
-    writeFileSync(compositePngPath, renderedPng);
-
-    execFileSync("python3", [
-      "-c",
-      `from PIL import Image; Image.open(${JSON.stringify(compositePngPath)}).convert("RGB").save(${JSON.stringify(compositeJpgPath)}, format="JPEG", quality=88, subsampling=0, optimize=True)`,
+      `from PIL import Image; im = Image.open(${JSON.stringify(meadowSrc)}).convert("RGB").resize((1200, 800), Image.Resampling.LANCZOS).crop((0, 170, 1200, 800)); im.save(${JSON.stringify(compositeJpgPath)}, format="JPEG", quality=88, subsampling=0, optimize=True)`,
     ]);
 
     return readFileSync(compositeJpgPath);
@@ -89,9 +58,9 @@ const ogJpg = buildMinimalistMeadowOgJpeg();
 await Promise.all([
   writeFile(resolve(rootDir, "public/email-logo.png"), emailPng),
   writeFile(resolve(rootDir, "public/email-logo-dark.png"), emailDarkPng),
-  writeFile(resolve(rootDir, "public/og-halo-v2.jpg"), ogJpg),
+  writeFile(resolve(rootDir, "public/og-halo.jpg"), ogJpg),
 ]);
 
 console.log(
-  `Generated public/email-logo.png, public/email-logo-dark.png, and public/og-halo-v2.jpg (${ogJpg.length} bytes)`,
+  `Generated public/email-logo.png, public/email-logo-dark.png, and public/og-halo.jpg (${ogJpg.length} bytes)`,
 );

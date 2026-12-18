@@ -80,7 +80,7 @@ export async function generateMetadata({
       alternateLocale: [alternateOgLocale],
       images: [
         {
-          url: `${SITE_URL}/og-halo-v2.jpg`,
+          url: `${SITE_URL}/og-halo.jpg`,
           width: 1200,
           height: 630,
           type: "image/jpeg",
@@ -96,7 +96,7 @@ export async function generateMetadata({
       description: dict.meta.defaultDescription,
       images: [
         {
-          url: `${SITE_URL}/og-halo-v2.jpg`,
+          url: `${SITE_URL}/og-halo.jpg`,
           width: 1200,
           height: 630,
           alt: dict.meta.ogAlt,
