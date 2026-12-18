@@ -45,7 +45,6 @@ export interface RawKnowledgeClipMeta {
 const KB_MANIFEST_STORAGE_KEY = "halo.knowledge.manifest.v1";
 const KB_RAW_STORAGE_KEY = "halo.knowledge.raw.v1";
 
-const KB_DIR = "~/.halo/knowledge";
 const KB_NOTES_DIR = "~/.halo/knowledge/notes";
 const KB_RAW_DIR = "~/.halo/knowledge/raw";
 const KB_INDEX_MD_PATH = "~/.halo/knowledge/_index.md";
@@ -56,7 +55,6 @@ const ARCHIVE_KB_DIR = "~/.halo/archive/knowledge";
 export const knowledgeNotes = signal<KnowledgeNoteMeta[]>([]);
 export const externalKnowledgeNotes = signal<KnowledgeNoteMeta[]>([]);
 export const rawKnowledgeClips = signal<RawKnowledgeClipMeta[]>([]);
-export const knowledgeLoaded = signal(false);
 export const knowledgeScanningExternal = signal(false);
 
 /** In-memory note body cache (used in headless tests & fast repeated reads). */
@@ -247,8 +245,6 @@ export async function loadKnowledgeStore(): Promise<void> {
     rawKnowledgeClips.set(loadedClips);
   } catch (err) {
     console.warn("Failed to load knowledge store:", err);
-  } finally {
-    knowledgeLoaded.set(true);
   }
 
   const extDirs = settings().knowledgeExternalDirs;
@@ -583,46 +579,6 @@ export async function saveKnowledgeNote(input: {
   return { meta: createdMeta, action: "created" };
 }
 
-/**
- * Soft-archives a Halo-managed knowledge note (used after Merge-before-Delete topic consolidation).
- * Refuses to archive protected notes or external read-only notes.
- */
-export async function archiveKnowledgeNote(
-  slug: string,
-  reason = "topic_distill",
-): Promise<{ ok: boolean; archivePath?: string }> {
-  const list = knowledgeNotes();
-  const target = list.find((n) => n.slug === slug);
-  if (!target || isProtectedKnowledgeNote(target)) {
-    return { ok: false };
-  }
-
-  const now = new Date();
-  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const archivePath = `${ARCHIVE_KB_DIR}/notes-${ym}/${target.slug}-${Date.now().toString(36)}.md`;
-  let body = noteBodyCache.get(target.filePath) ?? "";
-  if (!body) {
-    try {
-      const disk = await Native.fsReadText(target.filePath, 64 * 1024);
-      if (disk.ok && disk.exists) body = disk.content;
-    } catch {
-      // Ignore
-    }
-  }
-  if (kbDiskIoEnabled) {
-    try {
-      await Native.fsWriteText(
-        archivePath,
-        `<!-- archivedAt: ${now.toISOString()}, reason: ${reason} -->\n\n${body || target.summary}\n`,
-      );
-    } catch {
-      // Headless fallback
-    }
-  }
-  await persistManifest(list.filter((n) => n.slug !== slug));
-  return { ok: true, archivePath };
-}
-
 export async function saveRawKnowledgeClip(input: {
   title: string;
   content: string;
@@ -707,15 +663,6 @@ export async function archiveExpiredRawClips(
     await persistRawClips(keep);
   }
   return { archivedCount: archivedPaths.length, archivedPaths };
-}
-
-export async function toggleKnowledgeNotePin(slug: string): Promise<KnowledgeNoteMeta | null> {
-  const list = knowledgeNotes();
-  const target = list.find((n) => n.slug === slug);
-  if (!target) return null;
-  const updated: KnowledgeNoteMeta = { ...target, pinned: !target.pinned };
-  await persistManifest(list.map((n) => (n.slug === slug ? updated : n)));
-  return updated;
 }
 
 export async function openKnowledgeFolder(): Promise<void> {

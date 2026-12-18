@@ -13,6 +13,7 @@ import { Storage, signal } from "nsh";
 import type { ToolSpec } from "../llm/client";
 import { saveSettings, settings } from "../llm/providers";
 import { Native, type ImportedMcpSource, type NativeMcpToolInfo } from "../native";
+import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 
 export type McpTransport = "http" | "stdio";
 
@@ -410,6 +411,14 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
   }
 
   setRuntimeState(server.id, { status: "connecting", error: undefined });
+  const cursorSlotId = `bg_mcp:${server.id}`;
+  setCursorActivity({
+    id: cursorSlotId,
+    label: `连接 ${server.name || "扩展"}…`,
+    mode: "spinner",
+    priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+    isWork: true,
+  });
 
   try {
     if (server.transport === "http") {
@@ -486,6 +495,8 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
       error: msg,
     });
     return mcpRuntimeStates()[server.id];
+  } finally {
+    clearCursorActivity(cursorSlotId);
   }
 }
 
@@ -554,7 +565,15 @@ export function isMcpToolName(name: string): boolean {
 export async function executeMcpTool(
   exposedName: string,
   args: Record<string, unknown>,
+  signalRef?: AbortSignal,
 ): Promise<{ ok: boolean; summary: string; content: string }> {
+  if (signalRef?.aborted) {
+    return {
+      ok: false,
+      summary: `MCP 工具已中止: ${exposedName}`,
+      content: JSON.stringify({ cancelled: true }),
+    };
+  }
   const route = getActiveMcpToolRoutes().find((r) => r.exposedName === exposedName);
   if (!route) {
     return {
@@ -572,13 +591,37 @@ export async function executeMcpTool(
     };
   }
 
+  const withAbort = <T>(work: Promise<T>): Promise<T> => {
+    if (!signalRef) return work;
+    return new Promise<T>((resolve, reject) => {
+      if (signalRef.aborted) {
+        reject(new Error("MCP call aborted"));
+        return;
+      }
+      const onAbort = () => reject(new Error("MCP call aborted"));
+      signalRef.addEventListener("abort", onAbort, { once: true });
+      work.then(
+        (v) => {
+          signalRef.removeEventListener("abort", onAbort);
+          resolve(v);
+        },
+        (e) => {
+          signalRef.removeEventListener("abort", onAbort);
+          reject(e);
+        },
+      );
+    });
+  };
+
   try {
     if (server.transport === "http") {
-      const res = await httpMcpRequest(
-        server,
-        "tools/call",
-        { name: route.toolName, arguments: args },
-        180_000,
+      const res = await withAbort(
+        httpMcpRequest(
+          server,
+          "tools/call",
+          { name: route.toolName, arguments: args },
+          180_000,
+        ),
       );
       const isErr = Boolean(res.isError);
       const text = extractHttpMcpContent(res).slice(0, 16_000);
@@ -589,17 +632,19 @@ export async function executeMcpTool(
       };
     }
 
-    const res = await Native.mcpStdioCallTool(
-      {
-        id: server.id,
-        command: server.command ?? "",
-        args: server.args ?? [],
-        env: server.env ?? {},
-        cwd: server.cwd,
-        timeoutMs: 180_000,
-      },
-      route.toolName,
-      args,
+    const res = await withAbort(
+      Native.mcpStdioCallTool(
+        {
+          id: server.id,
+          command: server.command ?? "",
+          args: server.args ?? [],
+          env: server.env ?? {},
+          cwd: server.cwd,
+          timeoutMs: 180_000,
+        },
+        route.toolName,
+        args,
+      ),
     );
     return {
       ok: res.ok && !res.isError,

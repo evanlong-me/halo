@@ -38,6 +38,7 @@ pub struct VirtualCursorPayload {
     pub hold_seconds: Option<f64>,
     pub shape: Option<String>, // "arrow" | "ibeam" | "hand" | "grab"
     pub ime: Option<String>,
+    pub badge: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,6 +77,8 @@ struct WireCommand<'a> {
     shape: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ime: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    badge: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fps: Option<u32>,
 }
@@ -235,6 +238,7 @@ pub fn send_ex(
         hold_seconds,
         None,
         None,
+        None,
     )
 }
 
@@ -257,6 +261,7 @@ pub fn send_full(
     hold_seconds: Option<f64>,
     shape: Option<&str>,
     ime: Option<&str>,
+    badge: Option<&str>,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -278,6 +283,7 @@ pub fn send_full(
             hold_seconds,
             shape,
             ime,
+            badge,
         );
         return Ok(());
     }
@@ -293,7 +299,8 @@ pub fn send_full(
             .map_err(|_| "cursor daemon mutex poisoned".to_string())?;
 
         let is_clear_cmd = matches!(cmd, "hide" | "clear_circle" | "clear_all");
-        if is_clear_cmd && guard.is_none() {
+        let is_passive_cmd = is_clear_cmd || cmd == "audio_level";
+        if is_passive_cmd && guard.is_none() {
             return Ok(());
         }
 
@@ -313,11 +320,13 @@ pub fn send_full(
             None => true,
         };
         if needs_spawn {
-            if is_clear_cmd {
+            if is_passive_cmd {
                 if cmd == "clear_all" {
                     state.resume_pos = None;
                 }
-                state.detached = false;
+                if is_clear_cmd {
+                    state.detached = false;
+                }
                 return Ok(());
             }
             state.child = Some(spawn_helper()?);
@@ -374,14 +383,25 @@ pub fn send_full(
         };
         let send_coords = effective_follow != Some(true);
         let safe_label_owned: Option<String> = label.map(|s| {
-            let trimmed = s.trim();
-            if trimmed.chars().count() > 40 {
-                let mut truncated: String = trimmed.chars().take(39).collect();
+            let single_line: String = s
+                .replace(['\r', '\n', '\t'], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if single_line.chars().count() > 28 {
+                let mut truncated: String = single_line.chars().take(27).collect();
                 truncated.push('…');
                 truncated
             } else {
-                trimmed.to_string()
+                single_line
             }
+        });
+        let safe_badge_owned: Option<String> = badge.map(|b| {
+            b.replace(['\r', '\n', '\t'], " ")
+                .trim()
+                .chars()
+                .take(8)
+                .collect()
         });
         let wire = WireCommand {
             cmd,
@@ -401,6 +421,7 @@ pub fn send_full(
             hold_seconds,
             shape,
             ime,
+            badge: safe_badge_owned.as_deref(),
             fps: None,
         };
         let mut line = serde_json::to_string(&wire)
@@ -453,6 +474,7 @@ pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>, shape: 
         None,
         shape,
         None,
+        None,
     )
 }
 
@@ -465,7 +487,7 @@ pub fn send_with_shape(
 ) -> Result<(), String> {
     send_full(
         cmd, x, y, None, None, None, None, None, label, None, None, None, None, None, None, shape,
-        None,
+        None, None,
     )
 }
 
@@ -495,6 +517,7 @@ pub fn send_scroll(
         None,
         Some("arrow"),
         None,
+        None,
     )
 }
 
@@ -517,27 +540,6 @@ pub fn send_typing(label: Option<&str>, ime: Option<&str>) -> Result<(), String>
         None,
         Some("ibeam"),
         ime,
-    )
-}
-
-pub fn send_force_follow_mode(label: Option<&str>, mode: Option<&str>, level: Option<f64>) -> Result<(), String> {
-    send_full(
-        "mode",
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        label,
-        mode,
-        level,
-        Some(true),
-        Some(true),
-        None,
-        None,
-        None,
         None,
     )
 }
@@ -561,6 +563,7 @@ pub fn send_audio_level(level: f64) -> Result<(), String> {
         None,
         None,
         Some(level),
+        None,
         None,
         None,
         None,
@@ -595,5 +598,6 @@ pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
         p.hold_seconds,
         p.shape.as_deref(),
         p.ime.as_deref(),
+        p.badge.as_deref(),
     )
 }

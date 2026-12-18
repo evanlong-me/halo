@@ -177,7 +177,6 @@ export const LIGHT_THEME: ThemePalette = {
   roseSurface: "rgba(220, 38, 38, 0.06)",
 };
 
-export const isLightMode = computed(() => colorScheme() === "light");
 export const theme = computed<ThemePalette>(() =>
   colorScheme() === "light" ? LIGHT_THEME : DARK_THEME,
 );

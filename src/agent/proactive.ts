@@ -14,6 +14,7 @@ import { Storage, signal } from "nsh";
 import { callModel } from "../llm/client";
 import { getBackgroundProvider, settings } from "../llm/providers";
 import { Native } from "../native";
+import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import { memoryProfile } from "./memory";
 
 export interface PullSuggestion {
@@ -344,6 +345,13 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
   if (!creds.apiKey.trim() && preset.id !== "custom") return;
 
   prepInFlight = true;
+  setCursorActivity({
+    id: "bg_proactive",
+    label: isErr ? "后台分析报错…" : "后台摘要剪贴板…",
+    mode: "spinner",
+    priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+    isWork: true,
+  });
   try {
     const prompt = isErr
       ? `用户刚复制了一段报错信息。请用 1~2 句极其精炼的中文点出最可能的原因与首要排查动作（不超过 80 字，不要寒暄）：\n\n${clipText.slice(0, 1800)}`
@@ -382,6 +390,7 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
     // Silent prep must never bother the user
   } finally {
     prepInFlight = false;
+    clearCursorActivity("bg_proactive");
   }
 }
 

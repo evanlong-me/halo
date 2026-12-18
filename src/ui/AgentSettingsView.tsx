@@ -17,7 +17,6 @@ import {
   settings,
   THINKING_LEVEL_OPTIONS,
   updateActiveCredentials,
-  updateProviderCredentials,
   type ModelCatalogEntry,
   type ModelRoleId,
   type ProviderPreset,

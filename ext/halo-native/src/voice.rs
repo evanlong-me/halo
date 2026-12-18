@@ -1986,7 +1986,6 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
 }
 
 fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> {
-    let _ = crate::cursor_daemon::send("status", None, None, Some("说话中…"));
     let sentinel = PathBuf::from(format!("/nonexistent/halo_say_{my_gen}"));
 
     let child = Command::new("/usr/bin/say")
@@ -1996,7 +1995,6 @@ fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> 
         .spawn()
         .map_err(|e| {
             SYSTEM_SAY_ACTIVE.store(false, Ordering::SeqCst);
-            let _ = crate::cursor_daemon::send("hide", None, None, None);
             format!("系统语音播报失败: {e}")
         })?;
 
@@ -2034,10 +2032,6 @@ fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> 
             if !still_playing {
                 if SPEAK_GEN.load(Ordering::SeqCst) == my_gen {
                     SYSTEM_SAY_ACTIVE.store(false, Ordering::SeqCst);
-                    let spk_active = speaking_slot().lock().map(|g| g.is_some()).unwrap_or(false);
-                    if !spk_active {
-                        let _ = crate::cursor_daemon::send("hide", None, None, None);
-                    }
                 }
                 break;
             }
@@ -2050,11 +2044,18 @@ fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> 
 fn dispatch_tts_enqueue_with_audio_gen(
     audio_gen: u64,
     is_new_turn: bool,
+    already_claimed: bool,
     cleaned: &str,
     voice: Option<&str>,
     instruct: Option<&str>,
 ) -> Result<(), String> {
-    if is_new_turn {
+    if already_claimed {
+        // Standalone `speak()` already claimed `CURRENT_TTS_TURN` & `TTS_SYNTH_IN_FLIGHT` synchronously;
+        // verify it wasn't cancelled by `stop_speaking()` before this worker thread started.
+        if CURRENT_TTS_TURN.load(Ordering::SeqCst) != audio_gen {
+            return Ok(());
+        }
+    } else if is_new_turn {
         let prev = CURRENT_TTS_TURN.swap(audio_gen, Ordering::SeqCst);
         if prev != 0 && prev != audio_gen {
             stream_audio_stop();
@@ -2155,7 +2156,7 @@ pub fn tts_stream_enqueue(
         return Ok(());
     };
 
-    dispatch_tts_enqueue_with_audio_gen(audio_gen, is_new_turn, &cleaned, voice, instruct)
+    dispatch_tts_enqueue_with_audio_gen(audio_gen, is_new_turn, false, &cleaned, voice, instruct)
 }
 
 pub fn speak(
@@ -2196,6 +2197,7 @@ pub fn speak(
     std::thread::spawn(move || {
         let _ = dispatch_tts_enqueue_with_audio_gen(
             audio_gen,
+            true,
             true,
             &cleaned_speech,
             voice_owned.as_deref(),

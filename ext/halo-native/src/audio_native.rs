@@ -592,6 +592,8 @@ static STREAM_MIC_SLOT: OnceLock<Mutex<Option<ActiveStreamMic>>> = OnceLock::new
 static STREAM_MIC_GEN: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
 static STREAM_MIC_MUTED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static STREAM_BARGE_IN_ENABLED: AtomicBool = AtomicBool::new(true);
 
 #[cfg(target_os = "macos")]
 fn stream_mic_shared() -> &'static Arc<Mutex<StreamMicShared>> {
@@ -651,14 +653,16 @@ extern "C" fn stream_input_callback(
                 tts_active,
             );
 
-            if processed.barge_in {
+            let allow_barge_in = STREAM_BARGE_IN_ENABLED.load(Ordering::Acquire);
+            let effective_barge_in = allow_barge_in && processed.barge_in;
+            if effective_barge_in {
                 stream_audio_soft_barge_in();
             }
 
             if let Ok(mut st) = state.shared.lock() {
                 st.level = processed.gated_level;
                 st.gate_open = processed.gate_open;
-                if processed.barge_in {
+                if effective_barge_in {
                     st.barge_in = true;
                 }
                 if !processed.pcm_bytes.is_empty() {
@@ -703,9 +707,12 @@ pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
 
         let sr = sample_rate.clamp(8_000, 48_000);
         STREAM_MIC_MUTED.store(false, Ordering::Release);
+        STREAM_BARGE_IN_ENABLED.store(true, Ordering::Release);
         STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
-        STREAM_OUT_ACTIVE_TURN_GEN.store(0, Ordering::Release);
-        STREAM_OUT_BARGED_TURN_GEN.store(0, Ordering::Release);
+        if !stream_audio_is_active() {
+            STREAM_OUT_ACTIVE_TURN_GEN.store(0, Ordering::Release);
+            STREAM_OUT_BARGED_TURN_GEN.store(0, Ordering::Release);
+        }
         crate::voice_dsp::reset_stream_state(sr);
         if let Ok(mut st) = stream_mic_shared().lock() {
             st.active = true;
@@ -813,6 +820,20 @@ pub fn stream_mic_set_muted(muted: bool) {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = muted;
+    }
+}
+
+pub fn stream_mic_set_barge_in_enabled(enabled: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        STREAM_BARGE_IN_ENABLED.store(enabled, Ordering::Release);
+        if !enabled && let Ok(mut st) = stream_mic_shared().lock() {
+            st.barge_in = false;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
     }
 }
 
@@ -1162,11 +1183,6 @@ pub fn stream_audio_is_active() -> bool {
     }
 }
 
-#[allow(dead_code)]
-pub fn stream_audio_play_base64(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {
-    stream_audio_play_base64_with_gen(base64_pcm, sample_rate, 0)
-}
-
 pub fn stream_audio_play_base64_with_gen(
     base64_pcm: &str,
     sample_rate: u32,
@@ -1190,11 +1206,6 @@ pub fn stream_audio_play_base64_with_gen(
             .map_err(|e| format!("PCM base64 解码失败: {e}"))?;
         stream_audio_play_pcm_with_gen(&pcm_bytes, sample_rate, turn_gen)
     }
-}
-
-#[allow(dead_code)]
-pub fn stream_audio_play_pcm(pcm_bytes: &[u8], sample_rate: u32) -> Result<(), String> {
-    stream_audio_play_pcm_with_gen(pcm_bytes, sample_rate, 0)
 }
 
 pub fn stream_audio_play_pcm_with_gen(
@@ -1756,7 +1767,6 @@ pub fn sfx_play(sound: &str) -> Result<(), String> {
             return Ok(());
         };
 
-        STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         let mut need_start = false;
         {
             let mut st = unsafe { &*eng.shared }

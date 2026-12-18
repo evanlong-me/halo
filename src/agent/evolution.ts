@@ -20,6 +20,7 @@ import { Storage, signal } from "nsh";
 import { callModel, type TokenUsage } from "../llm/client";
 import { getBackgroundProvider, settings } from "../llm/providers";
 import { Native } from "../native";
+import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import {
   archiveExpiredRawClips,
   knowledgeNotes,
@@ -187,10 +188,6 @@ function consumeEvolutionBudget(now = new Date()): boolean {
   return true;
 }
 
-export function getEvolutionQuotaSnapshot(): EvolutionQuotaState {
-  return { ...quotaState };
-}
-
 export function resetEvolutionStateForTests(): void {
   evolutionLog.set([]);
   quotaState = {
@@ -205,14 +202,32 @@ export function resetEvolutionStateForTests(): void {
  * Enqueues a silent background task into the single serial evolution queue so background jobs
  * never compete with one another or block foreground interactions.
  */
-export function enqueueEvolutionTask(task: () => Promise<void>): Promise<void> {
+export function enqueueEvolutionTask(
+  task: () => Promise<void>,
+  cursorLabel?: string,
+): Promise<void> {
   if (!settings().autoEvolutionEnabled) {
     return Promise.resolve();
   }
   evolutionQueue = evolutionQueue
     .then(async () => {
       if (!settings().autoEvolutionEnabled) return;
-      await task();
+      if (cursorLabel) {
+        setCursorActivity({
+          id: "bg_evolution",
+          label: cursorLabel,
+          mode: "spinner",
+          priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+          isWork: true,
+        });
+      }
+      try {
+        await task();
+      } finally {
+        if (cursorLabel) {
+          clearCursorActivity("bg_evolution");
+        }
+      }
     })
     .catch(() => {
       // Silent evolution must never surface unhandled errors to the user
@@ -310,7 +325,7 @@ export function schedulePostTaskEvolution(params: {
         });
       }
     }
-  });
+  }, "后台整理记忆…");
 }
 
 /**
@@ -357,7 +372,7 @@ export function scheduleRealtimeCallEvolution(params: {
       kind: "memory_consolidate",
       summary: `已从实时语音通话静默提炼记忆 (${params.transcriptTurns.length} 句)`,
     });
-  });
+  }, "后台沉淀通话记忆…");
 }
 
 async function autoCompileKnowledgeFromTurn(params: {
@@ -816,81 +831,92 @@ export async function runAutoDreamIfDue(opts?: {
   let distilledCount = 0;
   let archivedRawCount = 0;
 
-  // 1. Archive expired raw knowledge clips (> 30d & already compiled into active notes)
-  const rawArchive = await archiveExpiredRawClips(30, now);
-  archivedRawCount = rawArchive.archivedCount;
-  if (archivedRawCount > 0) {
-    await appendEvolutionLog({
-      kind: "raw_ttl_archive",
-      summary: `已将 ${archivedRawCount} 份超 30 天且已编译的原始剪藏移入冷归档`,
-    });
-  }
-
-  // 2. Merge-before-Delete distillation for similar unprotected memory fragments
-  if (hasBackgroundCredentials() && canConsumeEvolutionBudget()) {
-    const cluster = selectDistillationCandidateCluster(memories());
-    if (cluster.length >= 3 && consumeEvolutionBudget()) {
-      const { preset, creds } = getBackgroundProvider();
-      const res = await distillMemoryClusterAtomically(cluster, async (items) => {
-        const listText = items
-          .map((m) => `- id:${m.id} (${new Date(m.updatedAt).toISOString().slice(0, 10)}) ${m.content}`)
-          .join("\n");
-        const modelRes = await callModel({
-          preset,
-          creds,
-          systemPrompt: [
-            "You are Halo's lossless memory distiller (Merge-before-Delete).",
-            "Merge redundant/similar memory fragments into ONE concise, comprehensive Chinese rule/fact that preserves ALL meaningful details and resolves contradictions in favor of newer entries.",
-            "NEVER drop distinct important constraints. Return STRICT JSON only:",
-            `{"mergedContent":"concise unified Chinese statement","tags":["tag"],"importance":4,"absorbedIds":["id1","id2"]}`,
-            "If the entries are genuinely unrelated and should NOT be merged, return `{\"absorbedIds\":[]}`.",
-          ].join("\n"),
-          messages: [{ role: "user", text: listText }],
-          tools: [],
-        });
-        const match = modelRes.text.trim().match(/\{[\s\S]*\}/);
-        if (!match) return null;
-        return JSON.parse(match[0]);
+  setCursorActivity({
+    id: "bg_evolution",
+    label: "后台归档整理…",
+    mode: "spinner",
+    priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+    isWork: true,
+  });
+  try {
+    // 1. Archive expired raw knowledge clips (> 30d & already compiled into active notes)
+    const rawArchive = await archiveExpiredRawClips(30, now);
+    archivedRawCount = rawArchive.archivedCount;
+    if (archivedRawCount > 0) {
+      await appendEvolutionLog({
+        kind: "raw_ttl_archive",
+        summary: `已将 ${archivedRawCount} 份超 30 天且已编译的原始剪藏移入冷归档`,
       });
-      if (res.ok) {
-        distilledCount = res.absorbedCount;
-      }
     }
 
-    // 3. Refresh currentFocus from recent project memories if needed
-    const recentProjects = memories()
-      .filter((m) => m.category === "project")
-      .slice(0, 3)
-      .map((m) => m.content);
-    if (recentProjects.length > 0 && knowledgeNotes().length >= 0 && consumeEvolutionBudget()) {
-      const { preset, creds } = getBackgroundProvider();
-      try {
-        const focusRes = await callModel({
-          preset,
-          creds,
-          systemPrompt:
-            "Summarize the user's single clearest current main focus in <= 18 Chinese characters (plain text only, no quotes or punctuation).",
-          messages: [{ role: "user", text: recentProjects.join("\n") }],
-          tools: [],
+    // 2. Merge-before-Delete distillation for similar unprotected memory fragments
+    if (hasBackgroundCredentials() && canConsumeEvolutionBudget()) {
+      const cluster = selectDistillationCandidateCluster(memories());
+      if (cluster.length >= 3 && consumeEvolutionBudget()) {
+        const { preset, creds } = getBackgroundProvider();
+        const res = await distillMemoryClusterAtomically(cluster, async (items) => {
+          const listText = items
+            .map((m) => `- id:${m.id} (${new Date(m.updatedAt).toISOString().slice(0, 10)}) ${m.content}`)
+            .join("\n");
+          const modelRes = await callModel({
+            preset,
+            creds,
+            systemPrompt: [
+              "You are Halo's lossless memory distiller (Merge-before-Delete).",
+              "Merge redundant/similar memory fragments into ONE concise, comprehensive Chinese rule/fact that preserves ALL meaningful details and resolves contradictions in favor of newer entries.",
+              "NEVER drop distinct important constraints. Return STRICT JSON only:",
+              `{"mergedContent":"concise unified Chinese statement","tags":["tag"],"importance":4,"absorbedIds":["id1","id2"]}`,
+              "If the entries are genuinely unrelated and should NOT be merged, return `{\"absorbedIds\":[]}`.",
+            ].join("\n"),
+            messages: [{ role: "user", text: listText }],
+            tools: [],
+          });
+          const match = modelRes.text.trim().match(/\{[\s\S]*\}/);
+          if (!match) return null;
+          return JSON.parse(match[0]);
         });
-        const cleanFocus = focusRes.text.trim().replace(/^["'「]|["'」]$/g, "").slice(0, 24);
-        if (cleanFocus.length >= 2) {
-          await updateMemoryProfile({ currentFocus: cleanFocus });
+        if (res.ok) {
+          distilledCount = res.absorbedCount;
         }
-      } catch {
-        // Non-fatal
+      }
+
+      // 3. Refresh currentFocus from recent project memories if needed
+      const recentProjects = memories()
+        .filter((m) => m.category === "project")
+        .slice(0, 3)
+        .map((m) => m.content);
+      if (recentProjects.length > 0 && knowledgeNotes().length >= 0 && consumeEvolutionBudget()) {
+        const { preset, creds } = getBackgroundProvider();
+        try {
+          const focusRes = await callModel({
+            preset,
+            creds,
+            systemPrompt:
+              "Summarize the user's single clearest current main focus in <= 18 Chinese characters (plain text only, no quotes or punctuation).",
+            messages: [{ role: "user", text: recentProjects.join("\n") }],
+            tools: [],
+          });
+          const cleanFocus = focusRes.text.trim().replace(/^["'「]|["'」]$/g, "").slice(0, 24);
+          if (cleanFocus.length >= 2) {
+            await updateMemoryProfile({ currentFocus: cleanFocus });
+          }
+        } catch {
+          // Non-fatal
+        }
       }
     }
+
+    quotaState = {
+      ...quotaState,
+      lastDreamAt: now,
+      memoriesAtLastDream: memories().length,
+    };
+    await persistQuota();
+
+    return { ran: true, distilledCount, archivedRawCount };
+  } finally {
+    clearCursorActivity("bg_evolution");
   }
-
-  quotaState = {
-    ...quotaState,
-    lastDreamAt: now,
-    memoriesAtLastDream: memories().length,
-  };
-  await persistQuota();
-
-  return { ran: true, distilledCount, archivedRawCount };
 }
 
 export function startAutoDreamMonitor(isBusy: () => boolean): void {

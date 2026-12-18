@@ -21,6 +21,7 @@ import {
   type BoardLayout,
 } from "../agent/board";
 import { Native } from "../native";
+import { invalidateCursorSyncCache, setCursorCircleHoldActive } from "../agent/cursor-status";
 import { buildBoardWebViewHtml } from "./boardHtml";
 import { TEXT_BASE, THEME, theme, TRANSITION_APPEARANCE } from "./theme";
 
@@ -43,7 +44,7 @@ export function BoardWindow() {
   };
 
   effect(() => {
-    const _v = boardStateVersion();
+    boardStateVersion();
     const scheme = colorScheme();
     const ready = webReady();
     if (!ready || !webRef) return;
@@ -133,6 +134,8 @@ export function BoardWindow() {
         const kind = String(msg.kind ?? "circle");
         const globalX = bounds.origin.x + cx;
         const globalY = bounds.origin.y + BOARD_HEADER_HEIGHT + cy;
+        invalidateCursorSyncCache();
+        setCursorCircleHoldActive(true);
         void Native.virtualCursor({
           cmd: kind === "circle" || kind === "box" ? "circle" : "point",
           x: globalX,

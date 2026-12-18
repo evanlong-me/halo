@@ -15,19 +15,17 @@ import {
 import {
   beginLocalPttPress,
   cancelLocalPttTurn,
+  classifyRealtimeInterruption,
   commitLocalPttRelease,
   interruptLocalSpeech,
-  isLiveActionCancelIntent,
-  isLivePivotOrInterruptIntent,
   isLocalSpeakerActive,
+  isRealtimeActivelyBusy,
   LocalSpeechPipeline,
   nextLocalTurnGen,
-  realtimeConnected,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
-  realtimeLiveTranscript,
   realtimePttHolding,
   realtimePttStandby,
   realtimeSessionMode,
@@ -38,6 +36,16 @@ import {
   toggleLocalLiveMute,
   type LocalRealtimeMode,
 } from "./local-live";
+import {
+  clearAllCursorActivities,
+  clearCursorActivitiesByPrefix,
+  clearCursorActivity,
+  CURSOR_PRIORITY,
+  flashCursorStatus,
+  invalidateCursorSyncCache,
+  setCursorActivity,
+  setCursorCircleHoldActive,
+} from "./cursor-status";
 import { Native, type CapturedScreen, type ScreenCaptureResult } from "../native";
 import {
   buildEffectiveSystemPrompt,
@@ -128,8 +136,6 @@ import {
   type PresentBoardItemInput,
 } from "./board";
 
-export type { RecordedStep, TimelineItem } from "./sessions";
-export type { PlanStepStatus, TaskPlanStep } from "./context";
 export {
   buildWorkingMemoryEchoSection,
   decideTaskRouting,
@@ -139,19 +145,14 @@ export {
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   upsertWorkingMemoryEcho,
-  type TaskPersistenceInput,
-  type TaskRoutingDecision,
-  type TaskRoutingInput,
   type WorkingMemoryEcho,
 };
 export {
-  interruptLocalSpeech as interruptRealtimeSpeech,
-  realtimeConnected,
+  isRealtimeActivelyBusy,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
   realtimeLiveStatus,
-  realtimeLiveTranscript,
   realtimePttHolding,
   realtimePttStandby,
   realtimeSessionMode,
@@ -166,8 +167,6 @@ export const agentStatusText = signal<string>("就绪");
 export const liveTimeline = signal<TimelineItem[]>([]);
 /** Live step-by-step plan maintained by the agent during multi-step / long tasks. */
 export const liveTaskPlan = signal<TaskPlanStep[]>([]);
-/** Number of mid-flight user steering messages queued for the next turn. */
-export const pendingSteerCount = signal<number>(0);
 /** Index of the trajectory step currently executing during replay (-1 when idle). */
 export const activeReplayStepIndex = signal<number>(-1);
 /** Current stage of an end-to-end one-click replay: intent -> steps -> speak. */
@@ -176,11 +175,11 @@ export const replayStage = signal<ReplayStage>("idle");
 export const completedReplaySteps = signal<number>(0);
 /** Whether a full-duplex realtime session currently has an active desktop operation. */
 export const realtimeActionRunning = signal<boolean>(false);
-/** Live progress label of the active desktop operation during a realtime session. */
-export const realtimeActionLabel = signal<string>("");
 
 let activeLiveActionCancelHook: (() => boolean) | null = null;
+let activeLiveSpeechInterruptHook: (() => boolean) | null = null;
 let activeLiveTextInjectHook: ((text: string) => void) | null = null;
+let activeLiveTurnSpeakHook: ((text: string) => void) | null = null;
 
 /** Routes typed text directly into an active live voice session when one is running. */
 export function injectRealtimeTextTurn(text: string): boolean {
@@ -190,16 +189,22 @@ export function injectRealtimeTextTurn(text: string): boolean {
   return true;
 }
 
+/**
+ * Interrupts active speech or active task execution during a realtime session without
+ * hanging up the live call (used by Escape and UI stop controls).
+ */
 export function stopRealtimeActionOnly(): boolean {
-  const wasTaskRunning = agentStatus() === "running" || agentStatus() === "paused";
-  if (wasTaskRunning) {
-    stopTask();
-  }
   const wasLiveActionRunning = activeLiveActionCancelHook ? activeLiveActionCancelHook() : false;
+  const wasLiveSpeechInterrupted = activeLiveSpeechInterruptHook
+    ? activeLiveSpeechInterruptHook()
+    : false;
+  const wasTaskRunning = agentStatus() === "running" || agentStatus() === "paused";
+  if (wasTaskRunning && !wasLiveSpeechInterrupted) {
+    stopTask({ keepLiveCall: true });
+  }
   resolveActionGuard(false);
   realtimeActionRunning.set(false);
-  realtimeActionLabel.set("");
-  const stoppedAny = wasTaskRunning || wasLiveActionRunning;
+  const stoppedAny = wasTaskRunning || wasLiveActionRunning || wasLiveSpeechInterrupted;
   if (stoppedAny) {
     playSfx("stop");
     clearVirtualCursorCircleOnly();
@@ -261,6 +266,7 @@ export function resolveActionGuard(approved: boolean): void {
   const resolver = actionGuardResolver;
   actionGuardResolver = null;
   pendingActionGuard.set(null);
+  clearCursorActivity("action_guard");
   resolver?.(approved);
 }
 
@@ -274,7 +280,13 @@ async function requestActionConfirmation(
   const id = nextId("guard");
   pendingActionGuard.set({ id, toolName, title, detail });
   agentStatusText.set("等待确认关键操作…");
-  setCursorStatus("等待确认…");
+  setCursorActivity({
+    id: "action_guard",
+    label: "等待确认…",
+    mode: "spinner",
+    priority: CURSOR_PRIORITY.ACTION_GUARD,
+    isWork: true,
+  });
   playSfx("confirm");
 
   return new Promise<boolean>((resolve) => {
@@ -283,18 +295,16 @@ async function requestActionConfirmation(
         actionGuardResolver = null;
         pendingActionGuard.set(null);
       }
+      clearCursorActivity("action_guard");
       resolve(false);
     };
     signalRef?.addEventListener("abort", onAbort, { once: true });
     actionGuardResolver = (approved) => {
       signalRef?.removeEventListener("abort", onAbort);
+      clearCursorActivity("action_guard");
       resolve(approved);
     };
   });
-}
-
-export function timeline(): TimelineItem[] {
-  return liveTimeline();
 }
 
 export interface CaptureMeta {
@@ -354,7 +364,6 @@ let liveContextSessionId: string | null = null;
 let lastCompletedAt = 0;
 let lastCompletedApp = "";
 let recentTaskEchoes: WorkingMemoryEcho[] = [];
-let resetHintTimer: ReturnType<typeof setTimeout> | null = null;
 let lastRealtimeCallPrompt = "";
 let lastRealtimeCallOutcome = "";
 
@@ -377,13 +386,6 @@ function recordTaskEcho(entry: WorkingMemoryEcho): void {
   recentTaskEchoes = upsertWorkingMemoryEcho(recentTaskEchoes, entry);
 }
 
-function clearResetHintTimer(): void {
-  if (resetHintTimer) {
-    clearTimeout(resetHintTimer);
-    resetHintTimer = null;
-  }
-}
-
 function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
   liveMessages = [];
   liveMemorySummary = "";
@@ -392,7 +394,6 @@ function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
   livePendingSteers = [];
   liveCorrectionNotes = [];
   liveHadUserCorrection = false;
-  pendingSteerCount.set(0);
   liveTaskPlan.set([]);
   if (opts?.clearVisualCache !== false) {
     lastCaptureMeta = null;
@@ -408,7 +409,7 @@ export function shouldWakeToHome(activeTab: string, nowMs = Date.now()): boolean
     displayedAgentId: activeAgentId(),
     liveContextSessionId,
     agentStatus: agentStatus(),
-    realtimeLiveActive: realtimeLiveActive(),
+    realtimeLiveActive: isRealtimeActivelyBusy(),
     realtimeLiveConnecting: realtimeLiveConnecting(),
     lastCompletedAt,
     nowMs,
@@ -416,7 +417,6 @@ export function shouldWakeToHome(activeTab: string, nowMs = Date.now()): boolean
 }
 
 export function resetFlowStateForTests(): void {
-  clearResetHintTimer();
   liveContextSessionId = null;
   lastCompletedAt = 0;
   lastCompletedApp = "";
@@ -451,18 +451,46 @@ function setCursorStatus(
   coords?: { x: number; y: number },
   mode?: "pointer" | "waveform" | "spinner" | "live",
   follow?: boolean,
-  extra?: { forceFollow?: boolean; resumeFromLast?: boolean },
+  extra?: {
+    forceFollow?: boolean;
+    resumeFromLast?: boolean;
+    slotId?: string;
+    priority?: number;
+    keepDetached?: boolean;
+  },
 ): void {
-  void Native.virtualCursor({
-    cmd: mode ? "mode" : "status",
+  if (coords) {
+    invalidateCursorSyncCache();
+    void Native.virtualCursor({
+      cmd: mode ? "mode" : "status",
+      label,
+      x: coords.x,
+      y: coords.y,
+      mode,
+      follow,
+      forceFollow: extra?.forceFollow,
+      resumeFromLast: extra?.resumeFromLast,
+    }).catch(() => undefined);
+    return;
+  }
+  const slotId = extra?.slotId ?? "fg_task";
+  const keepDetached =
+    extra?.keepDetached !== undefined
+      ? extra.keepDetached
+      : extra?.forceFollow === true
+        ? false
+        : follow === true
+          ? false
+          : true;
+  setCursorActivity({
+    id: slotId,
     label,
-    x: coords?.x,
-    y: coords?.y,
-    mode,
-    follow,
-    forceFollow: extra?.forceFollow,
+    mode: mode ?? "spinner",
+    priority: extra?.priority ?? CURSOR_PRIORITY.FOREGROUND_TASK,
+    keepDetached,
+    isWork: true,
     resumeFromLast: extra?.resumeFromLast,
-  }).catch(() => undefined);
+  });
 }
 
 function circleVirtualCursorAt(
@@ -473,6 +501,7 @@ function circleVirtualCursorAt(
   height?: number,
   holdSeconds = 4.4,
 ): void {
+  invalidateCursorSyncCache();
   void Native.virtualCursor({
     cmd: "circle",
     x,
@@ -633,15 +662,17 @@ function triggerCursorPointFromTag(
 }
 
 function hideVirtualCursor(): void {
-  void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
+  clearCursorActivity("fg_task");
+  clearCursorActivitiesByPrefix("tool:");
 }
 
 function clearVirtualCursorCircleOnly(): void {
+  setCursorCircleHoldActive(false);
   void Native.virtualCursor({ cmd: "clear_circle" }).catch(() => undefined);
 }
 
 function clearVirtualCursorAll(): void {
-  void Native.virtualCursor({ cmd: "clear_all" }).catch(() => undefined);
+  clearAllCursorActivities("clear_all");
 }
 
 function appendTimeline(item: Omit<TimelineItem, "id" | "timestamp">): string {
@@ -1023,6 +1054,10 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     }
     case "open_url":
       return "打开链接…";
+    case "open_path":
+      return "打开文件…";
+    case "annotate_screen":
+      return "画圈引导…";
     case "clipboard_read":
       return "读取剪贴板…";
     case "clipboard_write":
@@ -1037,7 +1072,9 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "等待中…";
     default:
       if (isMcpToolName(name)) {
-        return "调用 MCP…";
+        const parts = name.split("__");
+        const rawTool = parts[parts.length - 1] ?? "";
+        return rawTool ? `MCP · ${rawTool.slice(0, 14)}` : "调用 MCP…";
       }
       return null;
   }
@@ -1162,7 +1199,7 @@ async function executeTool(
   name: string,
   args: Record<string, unknown>,
   signalRef?: AbortSignal,
-  sessionId: string | null = runningSessionId,
+  opts?: { skipCursorHint?: boolean },
 ): Promise<ToolExecOutcome> {
   const s = settings();
 
@@ -1174,7 +1211,7 @@ async function executeTool(
   }
 
   const cursorHint = cursorHintForTool(name, args);
-  if (cursorHint) {
+  if (cursorHint && !opts?.skipCursorHint) {
     setCursorStatus(cursorHint);
     if (realtimeLiveActive()) {
       realtimeLiveStatus.set(cursorHint);
@@ -1780,7 +1817,12 @@ async function executeTool(
       const risk = assessToolRisk("run_shell", args);
       if (risk.requiresConfirmation) {
         if (realtimeLiveActive()) {
-          void speakTextIfReady(`高风险操作，点一下确认：${risk.title}`, true);
+          const promptText = `高风险命令，说确认或点一下继续：${risk.title}`;
+          if (activeLiveTurnSpeakHook) {
+            activeLiveTurnSpeakHook(promptText);
+          } else {
+            void speakTextIfReady(promptText, true);
+          }
         }
         const approved = await requestActionConfirmation(
           "run_shell",
@@ -1798,11 +1840,30 @@ async function executeTool(
             }),
           };
         }
+        if (!opts?.skipCursorHint) {
+          setCursorStatus("执行命令…");
+        }
+      }
+      if (signalRef?.aborted) {
+        return {
+          ok: false,
+          summary: "命令已中止",
+          content: JSON.stringify({ cancelled: true }),
+        };
       }
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
       const rawTimeout = typeof args.timeout_ms === "number" ? args.timeout_ms : 30_000;
       const timeoutMs = Math.max(5_000, Math.min(300_000, Math.round(rawTimeout)));
-      const res = await Native.runShell(command, cwd, timeoutMs);
+      const onShellAbort = () => {
+        void Native.cancelActiveExecution().catch(() => undefined);
+      };
+      signalRef?.addEventListener("abort", onShellAbort, { once: true });
+      let res;
+      try {
+        res = await Native.runShell(command, cwd, timeoutMs);
+      } finally {
+        signalRef?.removeEventListener("abort", onShellAbort);
+      }
       const summary = `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`;
       return {
         ok: res.exitCode === 0 && !res.timedOut,
@@ -2101,7 +2162,12 @@ async function executeTool(
         const risk = assessToolRisk(name, args);
         if (risk.requiresConfirmation) {
           if (realtimeLiveActive()) {
-            void speakTextIfReady(`高风险操作，点一下确认：${risk.title}`, true);
+            const promptText = `高风险扩展操作，说确认或点一下继续：${risk.title}`;
+            if (activeLiveTurnSpeakHook) {
+              activeLiveTurnSpeakHook(promptText);
+            } else {
+              void speakTextIfReady(promptText, true);
+            }
           }
           const approved = await requestActionConfirmation(name, risk.title, risk.detail, signalRef);
           if (!approved) {
@@ -2114,8 +2180,12 @@ async function executeTool(
               }),
             };
           }
+          if (!opts?.skipCursorHint) {
+            const hint = cursorHintForTool(name, args);
+            if (hint) setCursorStatus(hint);
+          }
         }
-        const mcpRes = await executeMcpTool(name, args);
+        const mcpRes = await executeMcpTool(name, args, signalRef);
         return {
           ok: mcpRes.ok,
           summary: mcpRes.summary,
@@ -2263,8 +2333,9 @@ async function runLoop(
       // Inject any mid-flight user steering messages queued while Halo was executing tools
       if (livePendingSteers.length > 0) {
         const steers = livePendingSteers.splice(0, livePendingSteers.length);
-        pendingSteerCount.set(0);
         const mergedSteer = steers.join("\n");
+        agentStatusText.set("按引导调整中…");
+        setCursorStatus("按引导调整…", undefined, "spinner");
         const steerMsg = await captureObservationMessage(
           `[用户运行中补充/纠偏指令]: ${mergedSteer}`,
         );
@@ -2278,6 +2349,8 @@ async function runLoop(
           "任务已达到单次连续执行步数上限，为避免无限循环已自动暂停。可输入「继续」接着推进未完成步骤。";
         agentStatus.set("paused");
         agentStatusText.set("步骤较多已暂停，点击继续");
+        hideVirtualCursor();
+        flashCursorStatus("已暂停");
         playSfx("stop");
         appendTimeline({
           kind: "system",
@@ -2375,7 +2448,9 @@ async function runLoop(
 
       const onToolCallStart = (toolName: string) => {
         if (signalRef.aborted || runId !== activeRunId) return;
-        agentStatusText.set(friendlyToolStatus(toolName));
+        const label = friendlyToolStatus(toolName);
+        agentStatusText.set(label);
+        setCursorStatus(label, undefined, "spinner");
       };
 
       try {
@@ -2543,6 +2618,7 @@ async function runLoop(
             ([...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "");
           // If an earlier tool call drew a circle, refresh its hold RIGHT as speech starts
           if (lastAnnotatedTarget && parsedPoint.x === null) {
+            setCursorCircleHoldActive(true);
             circleVirtualCursorAt(
               lastAnnotatedTarget.x,
               lastAnnotatedTarget.y,
@@ -2553,6 +2629,7 @@ async function runLoop(
             );
           }
           if (forceSpeakOutcome || settings().autoSpeakOutcome) {
+            handoffToSpeech = true;
             const spokenText = extractSpokenSummary(displayText) || displayText;
             void speakTextIfReady(
               spokenText,
@@ -2569,6 +2646,9 @@ async function runLoop(
           if (!signalRef.aborted) {
             agentStatus.set("idle");
             agentStatusText.set("已完成");
+            if (!handoffToSpeech && !pointedToTarget && !lastAnnotatedTarget) {
+              flashCursorStatus("已完成");
+            }
           }
         }
         return;
@@ -2598,7 +2678,7 @@ async function runLoop(
           return;
         }
 
-        // High-concurrency read-only tool group (parallel web_search / web_fetch / knowledge_search / get_ui_tree)
+        // High-concurrency read-only tool group (parallel web_search / web_fetch / kb_search / get_ui_tree)
         if (group.parallel && group.calls.length >= 2) {
           batch(() => {
             if (replayStage() === "intent") {
@@ -2606,19 +2686,37 @@ async function runLoop(
             }
             agentStatusText.set(`并行执行 ${group.calls.length} 项查询…`);
           });
+          // Register each concurrent tool as its own slot so the cursor displays ONE compact line + `+N` badge
+          clearCursorActivity("fg_task");
+          for (const tc of group.calls) {
+            const hint = cursorHintForTool(tc.name, tc.arguments) ?? friendlyToolStatus(tc.name);
+            setCursorActivity({
+              id: `tool:${tc.id}`,
+              label: hint,
+              mode: "spinner",
+              priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+              keepDetached: true,
+              isWork: true,
+            });
+          }
 
           const settled = await runWithConcurrencyLimit(
             group.calls,
             MAX_CONCURRENT_TOOLS,
             async (tc) => {
               try {
-                const res = await executeTool(tc.name, tc.arguments, signalRef, sessionId);
+                const res = await executeTool(tc.name, tc.arguments, signalRef, {
+                  skipCursorHint: true,
+                });
                 return { tc, result: res, error: null as unknown };
               } catch (err) {
                 return { tc, result: null as ToolExecOutcome | null, error: err };
+              } finally {
+                clearCursorActivity(`tool:${tc.id}`);
               }
             },
           );
+          clearCursorActivitiesByPrefix("tool:");
           if (runId !== activeRunId) return;
 
           batch(() => {
@@ -2732,7 +2830,7 @@ async function runLoop(
           agentStatusText.set(friendlyToolStatus(tc.name));
         });
         try {
-          const result = await executeTool(tc.name, tc.arguments, signalRef, sessionId);
+          const result = await executeTool(tc.name, tc.arguments, signalRef);
           if (runId !== activeRunId) return;
 
           if (result.ok && isGuiStateMutationTool(tc.name)) {
@@ -2851,6 +2949,7 @@ async function runLoop(
               agentStatus.set("paused");
               agentStatusText.set("已暂停，点击继续");
               hideVirtualCursor();
+              flashCursorStatus("已暂停");
               playSfx("stop");
               appendTimeline({
                 kind: "system",
@@ -2886,6 +2985,7 @@ async function runLoop(
         !signalRef.aborted &&
         runId === activeRunId
       ) {
+        setCursorStatus("确认画面变化…", undefined, "spinner");
         const freshFrame = await grabLiveSharedScreenFrame({
           requireFreshAfterAction: true,
           freshWaitBudgetMs: ranAppLaunchInBatch ? 650 : 260,
@@ -2916,6 +3016,7 @@ async function runLoop(
     lastCompletedApp = lastFrontmostApp;
     agentStatus.set("error");
     agentStatusText.set("未能完成");
+    flashCursorStatus("未能完成");
     playSfx("error");
     appendTimeline({
       kind: "system",
@@ -2932,9 +3033,10 @@ async function runLoop(
       runningSessionId = null;
       pendingReplaceStepsSessionId = null;
       replayStage.set("idle");
-      if (!handoffToSpeech && !pointedToTarget && agentStatus() !== "paused") {
-        hideVirtualCursor();
+      if (pointedToTarget && !lastAnnotatedTarget) {
+        setCursorCircleHoldActive(true);
       }
+      hideVirtualCursor();
     }
   }
 }
@@ -2983,6 +3085,11 @@ export function shouldDeferGuiBatchTool(
 const CONCURRENT_SAFE_TOOLS = new Set([
   "web_search",
   "web_fetch",
+  "kb_search",
+  "kb_read",
+  "memory_search",
+  "load_skill",
+  // Legacy aliases kept for backwards-compatible tool-batch scheduling tests
   "knowledge_search",
   "knowledge_read",
   "memory_recall",
@@ -3140,8 +3247,10 @@ export async function startRealtimeSession(
   const { preset, creds, model: activeModelName, thinkingLevel } = getControlProvider();
   warmUpProviderTls(preset, creds);
   voiceNotice.set(null);
-  liveTimeline.set([]);
-  liveTaskPlan.set([]);
+  if (agentStatus() !== "running") {
+    liveTimeline.set([]);
+    liveTaskPlan.set([]);
+  }
 
   if (!creds.apiKey.trim() && preset.id !== "custom") {
     const title = `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
@@ -3154,9 +3263,7 @@ export async function startRealtimeSession(
     return;
   }
 
-  if (agentStatus() === "running") {
-    stopTask();
-  }
+  await Native.resetCursorTracking().catch(() => undefined);
 
   const effectiveVision = creds.visionEnabled;
   // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
@@ -3179,7 +3286,11 @@ export async function startRealtimeSession(
   let liveVoiceCompactedCount = 0;
   let liveVoiceOriginalGoal = "";
   let activeTurnAbort: AbortController | null = null;
+  let activeStepAbort: AbortController | null = null;
   let activeSpeech: LocalSpeechPipeline | null = null;
+  let activeSideAbort: AbortController | null = null;
+  let activeSideSpeech: LocalSpeechPipeline | null = null;
+  let sideReplySeq = 0;
   let activeSharedTurnGen = nextLocalTurnGen();
   let isTurnBusy = false;
   let isExecutingTools = false;
@@ -3190,9 +3301,164 @@ export async function startRealtimeSession(
   let lastInterruptedAssistantSnippet: string | null = null;
   let lastUserInputAtMs = 0;
   let lastPendingUserText = "";
+  let lastPushedUserMsgRef: ChatMessage | null = null;
   let turnExecutionChain: Promise<void> = Promise.resolve();
   const liveTurnSteers: string[] = [];
   const sessionAbort = new AbortController();
+
+  const hasActiveRealtimeTask = (): boolean =>
+    isTurnBusy && (isExecutingTools || activeStepIndex > 0 || liveTaskPlan().length > 0 || turnHasSpokenOrActed);
+
+  const hasAnyActiveBackgroundTask = (): boolean =>
+    hasActiveRealtimeTask() || agentStatus() === "running";
+
+  const enqueueLiveSystemVoice = (text: string) => {
+    const clean = text.trim();
+    if (!clean || sessionAbort.signal.aborted) return;
+    const voice = settings().localTtsVoice || "Vivian";
+    void Native.voiceTtsEnqueue(activeSharedTurnGen, clean, voice, "").catch(() => undefined);
+  };
+
+  const speakShortAck = (text: string) => {
+    const clean = text.trim();
+    if (!clean || sessionAbort.signal.aborted) return;
+    const ackGen = nextLocalTurnGen();
+    activeSharedTurnGen = ackGen;
+    const voice = settings().localTtsVoice || "Vivian";
+    void Native.voiceStopSpeak()
+      .catch(() => undefined)
+      .then(() => {
+        if (sessionAbort.signal.aborted) return;
+        return Native.voiceTtsEnqueue(ackGen, clean, voice, "").catch(() => {
+          void speakTextIfReady(clean, true);
+        });
+      });
+  };
+
+  const cancelSideChannelReply = (): boolean => {
+    const wasRunning = Boolean(activeSideAbort || activeSideSpeech);
+    sideReplySeq += 1;
+    activeSideSpeech?.cancel();
+    activeSideSpeech = null;
+    activeSideAbort?.abort("interrupted");
+    activeSideAbort = null;
+    clearCursorActivity("rt_side_reply");
+    return wasRunning;
+  };
+
+  /**
+   * Concurrent side-channel reply for NORMAL interruptions (unrelated questions / chitchat)
+   * while a background or multi-step task is running. NEVER aborts, pauses, or pollutes the
+   * active background task's conversation, plan, or tool execution!
+   */
+  const runSideChannelReply = (spokenText: string) => {
+    cancelSideChannelReply();
+    const mySideId = ++sideReplySeq;
+    const sideAbort = new AbortController();
+    activeSideAbort = sideAbort;
+    const onSessionAbort = () => sideAbort.abort("session_stopped");
+    sessionAbort.signal.addEventListener("abort", onSessionAbort, { once: true });
+
+    const bgTaskSummary = (
+      liveVoiceOriginalGoal ||
+      liveOriginalGoal ||
+      agentStatusText() ||
+      "正在执行的后台任务"
+    ).slice(0, 120);
+
+    setCursorActivity({
+      id: "rt_side_reply",
+      label: "快捷回复…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+      keepDetached: false,
+      isWork: true,
+    });
+    realtimeLiveStatus.set("快捷回复…");
+
+    void (async () => {
+      let streamingId: string | null = null;
+      const sideSpeech = new LocalSpeechPipeline({
+        turnGen: nextLocalTurnGen(),
+        stepIndex: 0,
+        contextHint: spokenText,
+        deferPrematureCompletion: false,
+        onDisplayText: (display) => {
+          if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+          if (!streamingId) {
+            streamingId = appendTimeline({ kind: "assistant", title: display });
+          } else {
+            updateTimelineTitle(streamingId, display);
+          }
+        },
+        onSpeakingStart: () => {
+          if (!sideAbort.signal.aborted && sideReplySeq === mySideId) {
+            realtimeLiveStatus.set("说话中…");
+            setCursorActivity({
+              id: "rt_side_reply",
+              label: "正在说话…",
+              mode: "waveform",
+              priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+              keepDetached: false,
+              level: 0.18,
+              isWork: true,
+            });
+          }
+        },
+      });
+      activeSideSpeech = sideSpeech;
+
+      try {
+        const sidePrompt = [
+          "你是 Halo 的实时语音快捷对话通道。当前后台正在独立运行一项任务，用户进行了一次普通口头打断/旁白提问。",
+          `当前后台任务（继续运行中，不受本次回复影响）：${bgTaskSummary}`,
+          "要求：用 1~2 句极其自然简短的口语直接回答用户的提问；不要假装停止或修改后台任务；如果用户其实是想改后台任务，顺口提醒一句可以直接说明怎么改即可。",
+        ].join("\n");
+
+        const res = await callModel({
+          preset,
+          creds,
+          systemPrompt: sidePrompt,
+          messages: [{ role: "user", text: spokenText }],
+          tools: [],
+          thinkingLevelOverride: "minimal",
+          signal: sideAbort.signal,
+          onTextDelta: (delta) => {
+            if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+            sideSpeech.pushDelta(delta);
+          },
+        });
+        const finalDisplay = await sideSpeech.finish(false);
+        if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+        const cleanReply =
+          finalDisplay || parseVoiceToneTag(parsePointTag(res.text).spokenText).cleanText;
+        if (cleanReply && !streamingId) {
+          appendTimeline({ kind: "assistant", title: cleanReply });
+        }
+        if (cleanReply) {
+          liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
+        }
+      } catch {
+        // Silent on abort / transient side-channel failure so background task stays undisturbed
+      } finally {
+        sessionAbort.signal.removeEventListener("abort", onSessionAbort);
+        if (activeSideSpeech === sideSpeech) activeSideSpeech = null;
+        if (activeSideAbort === sideAbort) activeSideAbort = null;
+        if (sideReplySeq === mySideId) {
+          clearCursorActivity("rt_side_reply");
+          if (realtimeLiveActive() && !isTurnBusy && agentStatus() !== "running") {
+            syncLiveCursorState(
+              realtimeLiveMuted()
+                ? "muted"
+                : realtimeSessionMode() === "ptt"
+                  ? "ptt_standby"
+                  : "listening",
+            );
+          }
+        }
+      }
+    })();
+  };
 
   const mergeTurnPromptIntoCallSession = (sid: string, spoken: string) => {
     const clean = spoken.trim();
@@ -3251,7 +3517,7 @@ export async function startRealtimeSession(
   const runVoiceTurn = async (
     spokenText: string,
     myTurnRunId: number,
-    turnOpts?: { interruptedPivot?: boolean },
+    turnOpts?: { interruptedPivot?: boolean; coalesceReplace?: boolean },
   ) => {
     if (sessionAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
@@ -3301,6 +3567,13 @@ export async function startRealtimeSession(
     };
 
     try {
+      if (turnOpts?.coalesceReplace && lastPushedUserMsgRef) {
+        const dupIdx = liveConversation.lastIndexOf(lastPushedUserMsgRef);
+        if (dupIdx >= 0) {
+          liveConversation.splice(dupIdx, 1);
+        }
+        lastPushedUserMsgRef = null;
+      }
       const interruptedSnippet = lastInterruptedAssistantSnippet;
       lastInterruptedAssistantSnippet = null;
       if (interruptedSnippet) {
@@ -3316,6 +3589,7 @@ export async function startRealtimeSession(
       const obsMsg = await captureLiveSharedScreenMessage(promptPrefix);
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       liveConversation.push(obsMsg);
+      lastPushedUserMsgRef = obsMsg;
       pruneOldScreenImages();
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
@@ -3330,8 +3604,13 @@ export async function startRealtimeSession(
           // never mutes Halo's reply to the user's new guidance!
           activeSharedTurnGen = nextLocalTurnGen();
           const mergedSteer = liveTurnSteers.splice(0, liveTurnSteers.length).join("\n");
+          realtimeLiveStatus.set("按引导调整…");
+          syncLiveCursorState("thinking", {
+            label: "按引导调整…",
+            keepDetached: turnUsedSpatialMouse,
+          });
           const steerObs = await captureLiveSharedScreenMessage(
-            `[用户通话中实时打断/调整思路]: ${mergedSteer}`,
+            `[用户通话中实时引导/调整思路]: ${mergedSteer}`,
           );
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
           liveConversation.push(steerObs);
@@ -3389,6 +3668,13 @@ export async function startRealtimeSession(
             plan: liveTaskPlan(),
           }) + wrapUpNote;
 
+        // Per-step AbortController linked to `turnAbort` so mid-thinking Steering can abort ONLY
+        // this stale LLM call and seamlessly re-enter the loop without destroying the task or plan!
+        const stepAbort = new AbortController();
+        activeStepAbort = stepAbort;
+        const onTurnAbortForStep = () => stepAbort.abort(turnAbort.signal.reason || "turn_aborted");
+        turnAbort.signal.addEventListener("abort", onTurnAbortForStep, { once: true });
+
         const createStepSpeech = () => {
           let streamingAssistantId: string | null = null;
           const speech = new LocalSpeechPipeline({
@@ -3400,7 +3686,7 @@ export async function startRealtimeSession(
             maxToolStepClauses: step === 0 ? 1 : 0,
             isSpeakerActive: isLocalSpeakerActive,
             onDisplayText: (display) => {
-              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
               if (!streamingAssistantId) {
                 streamingAssistantId = appendTimeline({ kind: "assistant", title: display });
               } else {
@@ -3408,17 +3694,17 @@ export async function startRealtimeSession(
               }
             },
             onPoint: (point) => {
-              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
               resetLiveCursorStateCache();
               const sid = ensureVoiceTrajectory();
               triggerCursorPointFromTag(point, undefined, sid, "normalized");
               setSessionDuration(sid, getLiveSessionDurationMs());
             },
             onSpeakingStart: () => {
-              if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+              if (!stepAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
                 turnHasSpokenOrActed = true;
                 realtimeLiveStatus.set("说话中…");
-                if (!isExecutingTools) {
+                if (!isExecutingTools && !realtimeLiveMuted()) {
                   syncLiveCursorState("speaking");
                 }
               }
@@ -3439,25 +3725,44 @@ export async function startRealtimeSession(
             messages: liveConversation,
             tools,
             thinkingLevelOverride: thinkingLevel,
-            signal: turnAbort.signal,
+            signal: stepAbort.signal,
             onTextDelta: (delta) => {
-              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
               speech.pushDelta(delta);
             },
             onToolCallStart: (toolName) => {
-              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
               speech.markToolCallStarted(toolName);
-              realtimeActionLabel.set(friendlyToolStatus(toolName));
+              const label = friendlyToolStatus(toolName);
+              realtimeLiveStatus.set(label);
+              setCursorStatus(label, undefined, "spinner", undefined, {
+                keepDetached: turnUsedSpatialMouse,
+              });
             },
           });
         } catch (callErr) {
+          // Explicit steering interrupted the in-flight LLM stream: keep task & plan intact and
+          // immediately loop to consume `liveTurnSteers` with a fresh screen observation!
           if (
             !turnAbort.signal.aborted &&
+            stepAbort.signal.aborted &&
+            stepAbort.signal.reason === "steered" &&
+            activeTurnRunId === myTurnRunId
+          ) {
+            speech.cancel();
+            if (activeSpeech === speech) activeSpeech = null;
+            continue;
+          }
+          if (
+            !stepAbort.signal.aborted &&
             activeTurnRunId === myTurnRunId &&
             isContextOverflowError(callErr)
           ) {
             realtimeLiveStatus.set("整理上下文…");
-            syncLiveCursorState("thinking", { label: "整理上下文…" });
+            syncLiveCursorState("thinking", {
+              label: "整理上下文…",
+              keepDetached: turnUsedSpatialMouse,
+            });
             const forced = await compactConversationIfNeeded({
               preset,
               creds,
@@ -3467,7 +3772,7 @@ export async function startRealtimeSession(
               compactedCount: liveVoiceCompactedCount,
               originalGoal: liveVoiceOriginalGoal,
               plan: liveTaskPlan(),
-              signal: turnAbort.signal,
+              signal: stepAbort.signal,
               force: true,
               compactionTimeoutMs: 7_000,
             });
@@ -3479,9 +3784,18 @@ export async function startRealtimeSession(
               }
             }
             if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+            if (stepAbort.signal.aborted && stepAbort.signal.reason === "steered") {
+              speech.cancel();
+              if (activeSpeech === speech) activeSpeech = null;
+              continue;
+            }
             liveConversation = forced.messages;
             liveVoiceMemorySummary = forced.memorySummary;
             liveVoiceCompactedCount = forced.compactedCount;
+            syncLiveCursorState("thinking", {
+              label: buildPlanProgressLabel("思考中…"),
+              keepDetached: turnUsedSpatialMouse,
+            });
             const retryBundle = createStepSpeech();
             speech = retryBundle.speech;
             getStreamingId = retryBundle.getStreamingId;
@@ -3496,20 +3810,27 @@ export async function startRealtimeSession(
               messages: liveConversation,
               tools,
               thinkingLevelOverride: thinkingLevel,
-              signal: turnAbort.signal,
+              signal: stepAbort.signal,
               onTextDelta: (delta) => {
-                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+                if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
                 speech.pushDelta(delta);
               },
               onToolCallStart: (toolName) => {
-                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+                if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
                 speech.markToolCallStarted(toolName);
-                realtimeActionLabel.set(friendlyToolStatus(toolName));
+                const label = friendlyToolStatus(toolName);
+                realtimeLiveStatus.set(label);
+                setCursorStatus(label, undefined, "spinner", undefined, {
+                  keepDetached: turnUsedSpatialMouse,
+                });
               },
             });
           } else {
             throw callErr;
           }
+        } finally {
+          turnAbort.signal.removeEventListener("abort", onTurnAbortForStep);
+          if (activeStepAbort === stepAbort) activeStepAbort = null;
         }
 
         const hasToolCalls = response.toolCalls.length > 0;
@@ -3608,7 +3929,6 @@ export async function startRealtimeSession(
         turnHasSpokenOrActed = true;
         resetLiveCursorStateCache();
         realtimeActionRunning.set(true);
-        realtimeActionLabel.set(friendlyToolStatus(response.toolCalls[0]?.name || "操作中…"));
         let ranGuiMutation = false;
         let ranAppLaunchTool = false;
 
@@ -3631,28 +3951,43 @@ export async function startRealtimeSession(
           }
 
           if (group.parallel && group.calls.length >= 2) {
-            realtimeActionLabel.set(`并行查询 (${group.calls.length})…`);
+            realtimeLiveStatus.set(`并行查询 (${group.calls.length})…`);
+            clearCursorActivity("fg_task");
+            for (const tc of group.calls) {
+              const hint = cursorHintForTool(tc.name, tc.arguments) ?? friendlyToolStatus(tc.name);
+              setCursorActivity({
+                id: `tool:${tc.id}`,
+                label: hint,
+                mode: "spinner",
+                priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+                keepDetached: turnUsedSpatialMouse,
+                isWork: true,
+              });
+            }
             const settled = await runWithConcurrencyLimit(
               group.calls,
               MAX_CONCURRENT_TOOLS,
               async (tc) => {
                 try {
-                  const targetSessionId = isSubstantiveActionTool(tc.name)
-                    ? ensureVoiceTrajectory()
-                    : callSessionId;
-                  const outcome = await executeTool(
-                    tc.name,
-                    tc.arguments,
-                    turnAbort.signal,
-                    targetSessionId,
-                  );
+                  if (isSubstantiveActionTool(tc.name)) {
+                    ensureVoiceTrajectory();
+                  }
+                  const outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal, {
+                    skipCursorHint: true,
+                  });
                   return { tc, outcome, error: null as unknown };
                 } catch (err) {
                   return { tc, outcome: null as ToolExecOutcome | null, error: err };
+                } finally {
+                  clearCursorActivity(`tool:${tc.id}`);
                 }
               },
             );
+            clearCursorActivitiesByPrefix("tool:");
             if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+              pushMissingToolPlaceholders(response.toolCalls.slice(voiceProcessed), {
+                cancelled: true,
+              });
               return;
             }
             batch(() => {
@@ -3715,17 +4050,15 @@ export async function startRealtimeSession(
             });
             continue;
           }
-          realtimeActionLabel.set(friendlyToolStatus(tc.name));
           try {
-            const targetSessionId = isSubstantiveActionTool(tc.name)
-              ? ensureVoiceTrajectory()
-              : callSessionId;
-            const outcome = await executeTool(
-              tc.name,
-              tc.arguments,
-              turnAbort.signal,
-              targetSessionId,
-            );
+            if (isSubstantiveActionTool(tc.name)) {
+              ensureVoiceTrajectory();
+            }
+            const outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+              pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
+              return;
+            }
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
               if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
@@ -3791,6 +4124,8 @@ export async function startRealtimeSession(
             pruneOldScreenImages();
           } catch (err) {
             if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
+              turnUsedSpatialMouse = false;
+              clearCursorActivity("fg_task");
               appendTimeline({
                 kind: "system",
                 title: "检测到人工移动鼠标，已跳过本次点击",
@@ -3827,6 +4162,9 @@ export async function startRealtimeSession(
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
+          setCursorStatus("确认画面变化…", undefined, "spinner", undefined, {
+            keepDetached: turnUsedSpatialMouse,
+          });
           const freshFrame = await grabLiveSharedScreenFrame({
             requireFreshAfterAction: true,
             freshWaitBudgetMs: ranAppLaunchTool ? 650 : 260,
@@ -3853,20 +4191,30 @@ export async function startRealtimeSession(
         if (activeTurnRunId === myTurnRunId) {
           isExecutingTools = false;
           realtimeActionRunning.set(false);
-          realtimeActionLabel.set("");
+          clearCursorActivity("fg_task");
+          clearCursorActivitiesByPrefix("tool:");
+          if (isLocalSpeakerActive() && !realtimeLiveMuted()) {
+            syncLiveCursorState("speaking");
+          } else {
+            syncLiveCursorState("thinking", {
+              label: buildPlanProgressLabel("思考中…"),
+              keepDetached: turnUsedSpatialMouse,
+            });
+          }
         }
       }
 
       if (!completedCleanly && !turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
         const capNote = "这个任务步骤比较多，我已经先推进到这里了，你直接说「继续」我就接着往下做。";
         appendTimeline({ kind: "system", title: "已达单次长任务安全轮次上限", detail: capNote, ok: true });
-        void speakTextIfReady(capNote, true);
+        enqueueLiveSystemVoice(capNote);
       }
     } catch (err) {
       if (!turnAbort.signal.aborted && !sessionAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
         const msg = formatFriendlyError(err);
         appendTimeline({ kind: "system", title: "语音回复出错", detail: msg, ok: false });
         voiceNotice.set({ ok: false, text: msg });
+        flashCursorStatus("语音回复出错");
       }
     } finally {
       sessionAbort.signal.removeEventListener("abort", onSessionAbort);
@@ -3887,14 +4235,15 @@ export async function startRealtimeSession(
         isExecutingTools = false;
         activeStepIndex = 0;
         realtimeActionRunning.set(false);
-        realtimeActionLabel.set("");
+        clearCursorActivity("fg_task");
+        clearCursorActivitiesByPrefix("tool:");
         if (realtimeLiveActive()) {
-          if (isLocalSpeakerActive()) {
-            realtimeLiveStatus.set("说话中…");
-            syncLiveCursorState("speaking");
-          } else if (realtimeLiveMuted()) {
+          if (realtimeLiveMuted()) {
             realtimeLiveStatus.set("已静音");
             syncLiveCursorState("muted");
+          } else if (isLocalSpeakerActive()) {
+            realtimeLiveStatus.set("说话中…");
+            syncLiveCursorState("speaking");
           } else if (realtimeSessionMode() === "ptt") {
             realtimeLiveStatus.set("松手待命");
             syncLiveCursorState("ptt_standby");
@@ -3909,7 +4258,7 @@ export async function startRealtimeSession(
 
   const scheduleVoiceTurn = (
     effectiveSpoken: string,
-    opts?: { interruptedPivot?: boolean },
+    opts?: { interruptedPivot?: boolean; coalesceReplace?: boolean },
   ) => {
     const myTurnRunId = ++turnRunSeq;
     activeTurnRunId = myTurnRunId;
@@ -3922,7 +4271,10 @@ export async function startRealtimeSession(
       }
       activeSpeech?.cancel();
       activeSpeech = null;
+      activeStepAbort?.abort("preempted");
+      activeStepAbort = null;
       activeTurnAbort?.abort("preempted");
+      void Native.cancelActiveExecution().catch(() => undefined);
     }
     // Strictly serialize turn execution so an aborted previous turn always finishes its
     // missing-tool placeholder cleanup BEFORE the next turn mutates `liveConversation`.
@@ -3932,15 +4284,28 @@ export async function startRealtimeSession(
   };
 
   const cancelLiveActionOnly = (): boolean => {
-    if (!isTurnBusy && !isExecutingTools && !realtimeActionRunning()) return false;
-    activeTurnRunId = ++turnRunSeq;
-    activeSpeech?.cancel();
-    activeSpeech = null;
-    activeTurnAbort?.abort("user_stop");
-    isExecutingTools = false;
-    realtimeActionRunning.set(false);
-    realtimeActionLabel.set("");
-    appendTimeline({ kind: "system", title: "已停止当前桌面操作", ok: true });
+    const hadSide = cancelSideChannelReply();
+    const hadTask = isTurnBusy || isExecutingTools || realtimeActionRunning();
+    if (!hadTask && !hadSide) return false;
+    if (hadTask) {
+      activeTurnRunId = ++turnRunSeq;
+      activeSpeech?.cancel();
+      activeSpeech = null;
+      activeStepAbort?.abort("user_stop");
+      activeStepAbort = null;
+      activeTurnAbort?.abort("user_stop");
+      activeTurnAbort = null;
+      isTurnBusy = false;
+      isExecutingTools = false;
+      activeStepIndex = 0;
+      liveTurnSteers.length = 0;
+      liveTaskPlan.set([]);
+      realtimeActionRunning.set(false);
+      clearCursorActivity("fg_task");
+      clearCursorActivitiesByPrefix("tool:");
+      void Native.cancelActiveExecution().catch(() => undefined);
+      appendTimeline({ kind: "system", title: "已停止当前桌面操作", ok: true });
+    }
     if (realtimeLiveActive()) {
       syncLiveCursorState(
         realtimeLiveMuted()
@@ -3954,74 +4319,91 @@ export async function startRealtimeSession(
     return true;
   };
 
+  const interruptLiveSpeechOnly = (): boolean => {
+    const hadSide = cancelSideChannelReply();
+    const hadSpeech = Boolean(activeSpeech) || isLocalSpeakerActive();
+    if (!hadSide && !hadSpeech) return false;
+    const partial = activeSpeech?.getSpokenText().trim() ?? "";
+    if (partial) {
+      lastInterruptedAssistantSnippet = partial;
+    }
+    activeSpeech?.cancel();
+    activeSpeech = null;
+    activeSharedTurnGen = nextLocalTurnGen();
+    interruptLocalSpeech();
+    return true;
+  };
+
   const handleIncomingUserInput = (text: string) => {
     const cleanPrompt = text.trim();
     if (!cleanPrompt) return;
 
     const nowMs = Date.now();
+    const resetIntent = parseSoftResetIntent(cleanPrompt);
+    const intent = classifyRealtimeInterruption(cleanPrompt, {
+      hasActiveTask: hasAnyActiveBackgroundTask(),
+      hasPendingActionGuard: pendingActionGuard() !== null,
+      isSoftReset: resetIntent.isReset,
+    });
 
-    // Short unambiguous cancel/stop command always halts ongoing speech or desktop actions cleanly
-    if ((isTurnBusy || isExecutingTools || isLocalSpeakerActive()) && isLiveActionCancelIntent(cleanPrompt)) {
+    if (intent === "noise") {
+      return;
+    }
+
+    if (intent === "action_guard_approve") {
+      appendTimeline({ kind: "user", title: `语音确认：${cleanPrompt}` });
+      resolveActionGuard(true);
+      enqueueLiveSystemVoice("好，继续执行。");
+      return;
+    }
+
+    if (intent === "action_guard_reject") {
+      appendTimeline({ kind: "user", title: `语音取消：${cleanPrompt}` });
+      resolveActionGuard(false);
+      enqueueLiveSystemVoice("好的，已跳过这步操作。");
+      return;
+    }
+
+    if (intent === "cancel") {
       liveTurnSteers.length = 0;
       liveTaskPlan.set([]);
       lastInterruptedAssistantSnippet = null;
-      if (isTurnBusy || isExecutingTools) {
-        cancelLiveActionOnly();
-      } else {
+      cancelSideChannelReply();
+      let stoppedAny = false;
+      if (isTurnBusy || isExecutingTools || realtimeActionRunning()) {
+        stoppedAny = cancelLiveActionOnly() || stoppedAny;
+      }
+      if (agentStatus() === "running" || agentStatus() === "paused") {
+        stopTask({ keepLiveCall: true });
+        stoppedAny = true;
+      }
+      if (!stoppedAny) {
         interruptLocalSpeech();
       }
-      void speakTextIfReady("好，先停下，你说。", true);
+      flashCursorStatus("已停下");
+      speakShortAck("好，先停下，你说。");
       return;
     }
 
-    // Coalesce rapid split speech fragments (e.g. user paused 500ms mid-sentence before AI spoke
-    // or ran any tool) into one unified intent so Halo never replies mechanically twice ("对念").
-    if (
-      isTurnBusy &&
-      !turnHasSpokenOrActed &&
-      !isExecutingTools &&
-      activeStepIndex === 0 &&
-      lastPendingUserText &&
-      nowMs - lastUserInputAtMs <= 1600 &&
-      !parseSoftResetIntent(cleanPrompt).isReset
-    ) {
-      const merged = `${lastPendingUserText}，${cleanPrompt}`;
-      lastSpokenPrompt = merged;
-      lastRealtimeCallPrompt = merged;
-      appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
-      scheduleVoiceTurn(merged, { interruptedPivot: Boolean(lastInterruptedAssistantSnippet) });
-      return;
-    }
-
-    const multiStepTaskInProgress =
-      isTurnBusy && (isExecutingTools || activeStepIndex > 0 || liveTaskPlan().length > 0);
-    if (multiStepTaskInProgress) {
-      // If user explicitly switches topic/direction OR we are not mid-click/type, preempt the
-      // stale train of thought immediately instead of queueing behind old steps!
-      if (isLivePivotOrInterruptIntent(cleanPrompt) || !isExecutingTools) {
-        liveTurnSteers.length = 0;
-        liveTaskPlan.set([]);
-        clearVirtualCursorCircleOnly();
-        turnIntentMerged = false;
-        lastSpokenPrompt = cleanPrompt;
-        lastRealtimeCallPrompt = cleanPrompt;
-        liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
-        appendTimeline({ kind: "user", title: cleanPrompt });
-        scheduleVoiceTurn(cleanPrompt, { interruptedPivot: true });
-        return;
+    if (intent === "soft_reset") {
+      cancelSideChannelReply();
+      if (agentStatus() === "running" || agentStatus() === "paused") {
+        stopTask({ keepLiveCall: true });
       }
-      // Mid-click short refinement: inject immediately so the tool loop aborts remaining batched
-      // tools and adapts right after the current atomic action!
-      liveTurnSteers.push(cleanPrompt);
-      appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
-      return;
-    }
-
-    const resetIntent = parseSoftResetIntent(cleanPrompt);
-    if (resetIntent.isReset) {
       activeTurnRunId = ++turnRunSeq;
       activeSpeech?.cancel();
+      activeSpeech = null;
+      activeStepAbort?.abort("reset");
+      activeStepAbort = null;
       activeTurnAbort?.abort("reset");
+      activeTurnAbort = null;
+      isTurnBusy = false;
+      isExecutingTools = false;
+      activeStepIndex = 0;
+      realtimeActionRunning.set(false);
+      clearCursorActivity("fg_task");
+      clearCursorActivitiesByPrefix("tool:");
+      void Native.cancelActiveExecution().catch(() => undefined);
       turnExecutionChain = turnExecutionChain
         .catch(() => undefined)
         .then(() => {
@@ -4029,6 +4411,7 @@ export async function startRealtimeSession(
           liveVoiceMemorySummary = "";
           liveVoiceCompactedCount = 0;
           liveVoiceOriginalGoal = "";
+          lastPushedUserMsgRef = null;
           liveTaskPlan.set([]);
         });
       if (liveRealtimeTranscriptBuffer.length > 0) {
@@ -4057,18 +4440,101 @@ export async function startRealtimeSession(
       if (!resetIntent.remainingPrompt) {
         recentTaskEchoes = [];
         appendTimeline({ kind: "user", title: cleanPrompt });
-        void speakTextIfReady("好，我们重新开始。", true);
+        flashCursorStatus("已重新开始");
+        speakShortAck("好，我们重新开始。");
+        return;
+      }
+      const nextSpoken = resetIntent.remainingPrompt;
+      turnIntentMerged = false;
+      lastSpokenPrompt = nextSpoken;
+      lastRealtimeCallPrompt = nextSpoken;
+      liveRealtimeTranscriptBuffer.push({ role: "user", text: nextSpoken });
+      appendTimeline({ kind: "user", title: nextSpoken });
+      scheduleVoiceTurn(nextSpoken, { interruptedPivot: true });
+      return;
+    }
+
+    // Coalesce rapid split speech fragments (e.g. user paused 500ms mid-sentence before AI spoke
+    // or ran any tool) into one unified intent so Halo never replies mechanically twice ("对念").
+    if (
+      isTurnBusy &&
+      !turnHasSpokenOrActed &&
+      !isExecutingTools &&
+      activeStepIndex === 0 &&
+      lastPendingUserText &&
+      nowMs - lastUserInputAtMs <= 1600
+    ) {
+      const merged = `${lastPendingUserText}，${cleanPrompt}`;
+      lastSpokenPrompt = merged;
+      lastRealtimeCallPrompt = merged;
+      appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
+      scheduleVoiceTurn(merged, {
+        interruptedPivot: Boolean(lastInterruptedAssistantSnippet),
+        coalesceReplace: true,
+      });
+      return;
+    }
+
+    // Explicit Task Steering: intervenes and adjusts ONLY the running task, keeping plan & context intact!
+    if (intent === "steer") {
+      cancelSideChannelReply();
+      if (isTurnBusy) {
+        liveVoiceOriginalGoal = liveVoiceOriginalGoal
+          ? appendSessionPrompt(liveVoiceOriginalGoal, cleanPrompt)
+          : cleanPrompt;
+        liveTurnSteers.push(cleanPrompt);
+        liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
+        appendTimeline({ kind: "user", title: `引导：${cleanPrompt}` });
+        playSfx("confirm");
+        if (!isExecutingTools && activeStepAbort) {
+          // Currently mid-LLM-thinking: interrupt ONLY this stale step so the loop immediately
+          // re-runs with the steering instruction without wiping `liveTaskPlan` or `liveConversation`!
+          activeSpeech?.cancel();
+          activeSpeech = null;
+          activeStepAbort.abort("steered");
+        }
+        return;
+      }
+      if (agentStatus() === "running" || agentStatus() === "paused") {
+        steerTask(cleanPrompt);
+        flashCursorStatus("按引导调整…");
+        speakShortAck("收到，按你的要求调整。");
         return;
       }
     }
 
-    const effectiveSpoken = resetIntent.isReset
-      ? resetIntent.remainingPrompt
-      : cleanPrompt;
+    // Explicit Abandon / Pivot: user explicitly cancelled the old task and switched to a new task
+    if (intent === "pivot") {
+      cancelSideChannelReply();
+      if (agentStatus() === "running" || agentStatus() === "paused") {
+        stopTask({ keepLiveCall: true });
+      }
+      liveTurnSteers.length = 0;
+      liveTaskPlan.set([]);
+      clearVirtualCursorCircleOnly();
+      turnIntentMerged = false;
+      lastSpokenPrompt = cleanPrompt;
+      lastRealtimeCallPrompt = cleanPrompt;
+      liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
+      appendTimeline({ kind: "user", title: cleanPrompt });
+      scheduleVoiceTurn(cleanPrompt, { interruptedPivot: true });
+      return;
+    }
+
+    // Normal Interruption while a background / multi-step task is running:
+    // Answer concurrently on the lightweight side channel WITHOUT disturbing the running task!
+    if (intent === "normal_interrupt" && hasAnyActiveBackgroundTask()) {
+      liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
+      appendTimeline({ kind: "user", title: cleanPrompt });
+      runSideChannelReply(cleanPrompt);
+      return;
+    }
+
+    const effectiveSpoken = cleanPrompt;
 
     // In long-lived PTT standby sessions, slice unrelated tasks after idle window or standalone openers
     // so separate voice tasks never merge all their tokens & steps into the very first trajectory.
-    if (!resetIntent.isReset && callSessionId && interactionMode === "ptt" && !isTurnBusy) {
+    if (callSessionId && interactionMode === "ptt" && !isTurnBusy) {
       const routing = decideTaskRouting({
         prompt: effectiveSpoken,
         hasActiveLiveContext: true,
@@ -4106,7 +4572,9 @@ export async function startRealtimeSession(
   };
 
   activeLiveActionCancelHook = cancelLiveActionOnly;
+  activeLiveSpeechInterruptHook = interruptLiveSpeechOnly;
   activeLiveTextInjectHook = handleIncomingUserInput;
+  activeLiveTurnSpeakHook = enqueueLiveSystemVoice;
 
   if (interactionMode === "live") {
     playSfx("ptt_start");
@@ -4115,24 +4583,24 @@ export async function startRealtimeSession(
   try {
     const started = await startLocalLiveSession({
       interactionMode,
-      isAssistantBusy: () => isTurnBusy,
+      isAssistantBusy: () => isTurnBusy || Boolean(activeSideAbort),
       isExecutingTools: () => isExecutingTools,
       callbacks: {
         onBargeIn: () => {
-          // Immediately silence AI's outgoing TTS, record only what was actually spoken so the
-          // model never mechanically resumes unsaid prose, and abort any non-tool LLM stream so
-          // stale replies/tool-calls stop cold before the user's new utterance finishes ASR.
-          const partial = activeSpeech?.getSpokenText().trim() ?? "";
+          // Immediately silence outgoing TTS (both foreground & side-channel) in ANY state,
+          // WITHOUT destructively aborting an ongoing multi-step or background task before ASR
+          // classifies whether the user made a normal interruption, steering, or cancel!
+          const partial =
+            activeSideSpeech?.getSpokenText().trim() ||
+            activeSpeech?.getSpokenText().trim() ||
+            "";
           if (partial) {
             lastInterruptedAssistantSnippet = partial;
           }
+          cancelSideChannelReply();
           activeSpeech?.cancel();
           activeSpeech = null;
           activeSharedTurnGen = nextLocalTurnGen();
-          if (isTurnBusy && !isExecutingTools) {
-            activeTurnRunId = ++turnRunSeq;
-            activeTurnAbort?.abort("user_barge_in");
-          }
         },
         onUserUtterance: handleIncomingUserInput,
         onSystemNote: (title, detail, ok) => {
@@ -4145,17 +4613,31 @@ export async function startRealtimeSession(
           if (activeLiveActionCancelHook === cancelLiveActionOnly) {
             activeLiveActionCancelHook = null;
           }
+          if (activeLiveSpeechInterruptHook === interruptLiveSpeechOnly) {
+            activeLiveSpeechInterruptHook = null;
+          }
           if (activeLiveTextInjectHook === handleIncomingUserInput) {
             activeLiveTextInjectHook = null;
           }
+          if (activeLiveTurnSpeakHook === enqueueLiveSystemVoice) {
+            activeLiveTurnSpeakHook = null;
+          }
+          cancelSideChannelReply();
           if (!sessionAbort.signal.aborted) {
             sessionAbort.abort("session_stopped");
           }
           activeTurnRunId = ++turnRunSeq;
           activeSpeech?.cancel();
+          activeSpeech = null;
+          activeStepAbort?.abort("session_stopped");
+          activeStepAbort = null;
           activeTurnAbort?.abort("session_stopped");
+          activeTurnAbort = null;
+          isTurnBusy = false;
+          isExecutingTools = false;
           realtimeActionRunning.set(false);
-          realtimeActionLabel.set("");
+          clearCursorActivity("fg_task");
+          clearCursorActivitiesByPrefix("tool:");
         },
       },
     });
@@ -4163,14 +4645,27 @@ export async function startRealtimeSession(
       if (activeLiveActionCancelHook === cancelLiveActionOnly) {
         activeLiveActionCancelHook = null;
       }
+      if (activeLiveSpeechInterruptHook === interruptLiveSpeechOnly) {
+        activeLiveSpeechInterruptHook = null;
+      }
       if (activeLiveTextInjectHook === handleIncomingUserInput) {
         activeLiveTextInjectHook = null;
       }
+      if (activeLiveTurnSpeakHook === enqueueLiveSystemVoice) {
+        activeLiveTurnSpeakHook = null;
+      }
       return;
     }
-    // Pre-warm persistent SCStream live screen-share cache immediately in the background
-    if (effectiveVision) {
-      void grabLiveSharedScreenFrame().catch(() => undefined);
+    // Pre-warm persistent SCStream live screen-share cache immediately in the background,
+    // guarding against fast start/stop so a stopped session never leaks an active SCStream.
+    if (effectiveVision && !sessionAbort.signal.aborted) {
+      void grabLiveSharedScreenFrame()
+        .then(() => {
+          if (sessionAbort.signal.aborted) {
+            void Native.stopCaptureStream().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
     }
     if (interactionMode === "live") {
       playSfx("call_start");
@@ -4179,8 +4674,14 @@ export async function startRealtimeSession(
     if (activeLiveActionCancelHook === cancelLiveActionOnly) {
       activeLiveActionCancelHook = null;
     }
+    if (activeLiveSpeechInterruptHook === interruptLiveSpeechOnly) {
+      activeLiveSpeechInterruptHook = null;
+    }
     if (activeLiveTextInjectHook === handleIncomingUserInput) {
       activeLiveTextInjectHook = null;
+    }
+    if (activeLiveTurnSpeakHook === enqueueLiveSystemVoice) {
+      activeLiveTurnSpeakHook = null;
     }
     const msg = formatFriendlyError(err);
     playSfx("error");
@@ -4194,14 +4695,11 @@ export async function startRealtimeSession(
   }
 }
 
-export async function startRealtimeLiveCall(): Promise<void> {
-  await startRealtimeSession("live");
-}
+let liveToggleInFlight = false;
 
 export async function stopRealtimeLiveCall(): Promise<void> {
   const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
   realtimeActionRunning.set(false);
-  realtimeActionLabel.set("");
   await stopLocalLiveSession();
   if (lastRealtimeCallPrompt || lastRealtimeCallOutcome) {
     recordTaskEcho({
@@ -4224,21 +4722,26 @@ export async function stopRealtimeLiveCall(): Promise<void> {
 }
 
 export async function toggleRealtimeLiveCall(): Promise<void> {
-  if (realtimeLiveActive() || realtimeLiveConnecting()) {
-    const curMode = realtimeSessionMode();
-    await stopRealtimeLiveCall();
-    if (curMode === "ptt") {
+  if (liveToggleInFlight) return;
+  liveToggleInFlight = true;
+  try {
+    if (realtimeLiveActive() || realtimeLiveConnecting()) {
+      const curMode = realtimeSessionMode();
+      await stopRealtimeLiveCall();
+      if (curMode === "ptt") {
+        await startRealtimeSession("live");
+      }
+    } else {
       await startRealtimeSession("live");
     }
-  } else {
-    await startRealtimeSession("live");
+  } finally {
+    liveToggleInFlight = false;
   }
 }
 
 export function handleRealtimePttPress(): void {
-  if (agentStatus() === "running") {
-    stopTask();
-  }
+  // Never kill an active background Control task on PTT press — user may be doing a
+  // normal interruption (side question) or explicit voice steering!
   if (realtimeLiveActive() || realtimeLiveConnecting()) {
     beginLocalPttPress();
     return;
@@ -4269,7 +4772,6 @@ export function steerTask(instruction: string): boolean {
     livePendingSteers.push(trimmed);
     liveCorrectionNotes.push(trimmed);
     liveHadUserCorrection = true;
-    pendingSteerCount.set(livePendingSteers.length);
     liveOriginalGoal = liveOriginalGoal
       ? appendSessionPrompt(liveOriginalGoal, trimmed)
       : trimmed;
@@ -4303,14 +4805,12 @@ export function resetWorkingContext(opts?: {
   showCursorHint?: boolean;
   silent?: boolean;
 }): void {
-  clearResetHintTimer();
   if (agentStatus() === "running") {
     stopTask();
   } else {
     activeRunId += 1;
     clearVirtualCursorAll();
   }
-  const resetRunId = activeRunId;
   liveContextSessionId = null;
   lastCompletedAt = 0;
   lastCompletedApp = "";
@@ -4332,13 +4832,7 @@ export function resetWorkingContext(opts?: {
     voiceNotice.set({ ok: true, text: "已重新开始" });
   }
   if (opts?.showCursorHint) {
-    setCursorStatus("已重新开始");
-    resetHintTimer = setTimeout(() => {
-      resetHintTimer = null;
-      if (activeRunId === resetRunId && agentStatus() === "idle") {
-        hideVirtualCursor();
-      }
-    }, 1150);
+    flashCursorStatus("已重新开始", 1150);
   }
 }
 
@@ -4356,7 +4850,7 @@ export async function startTask(
   const rawTrimmed = prompt.trim();
   if (!rawTrimmed) return;
   markUserInteraction();
-  clearResetHintTimer();
+  stopVoiceAll();
 
   // Natural-language escape valve ("算了，重来" / "忘了刚才的，帮我...") — zero LLM latency
   let trimmed = rawTrimmed;
@@ -4637,8 +5131,12 @@ export async function resumeTask(followUpNote?: string): Promise<void> {
   void runLoop(runId, session.id);
 }
 
-export function stopTask(): void {
-  const wasRunning = agentStatus() === "running" || realtimeLiveActive();
+export function stopTask(opts?: { keepLiveCall?: boolean }): void {
+  const keepLiveCall = Boolean(opts?.keepLiveCall);
+  const wasRunning =
+    agentStatus() === "running" ||
+    agentStatus() === "paused" ||
+    (!keepLiveCall && realtimeLiveActive());
   activeRunId += 1;
   resolveActionGuard(false);
   if (currentAbort) {
@@ -4648,10 +5146,11 @@ export function stopTask(): void {
   runningSessionId = null;
   pendingReplaceStepsSessionId = null;
   livePendingSteers = [];
-  pendingSteerCount.set(0);
-  realtimeActionRunning.set(false);
-  realtimeActionLabel.set("");
-  void stopLocalLiveSession();
+  void Native.cancelActiveExecution().catch(() => undefined);
+  if (!keepLiveCall) {
+    realtimeActionRunning.set(false);
+    void stopLocalLiveSession();
+  }
   clearVirtualCursorCircleOnly();
   hideVirtualCursor();
   activeReplayStepIndex.set(-1);
@@ -4660,6 +5159,7 @@ export function stopTask(): void {
   agentStatus.set("idle");
   agentStatusText.set("已停止");
   if (wasRunning) {
+    flashCursorStatus("已停止");
     playSfx("stop");
   }
 }
@@ -4688,7 +5188,6 @@ export function closeTrajectoryPreview(): void {
 }
 
 export function backToAgentsHome(): void {
-  clearResetHintTimer();
   if (agentStatus() === "running") {
     stopTask();
   } else {
@@ -4741,7 +5240,6 @@ export function removeAllAgents(): void {
   clearAllAgents(keepId);
   if (clearedActive || !keepId) {
     if (!keepId) {
-      clearResetHintTimer();
       activeRunId += 1;
       liveContextSessionId = null;
       lastCompletedAt = 0;

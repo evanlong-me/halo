@@ -107,7 +107,6 @@ const LARGE_PERSIST_DEBOUNCE_MS = 200;
 
 export const agents = signal<AgentSession[]>([]);
 export const activeAgentId = signal<string | null>(null);
-export const agentsLoaded = signal(false);
 /**
  * In-memory draft session for a task currently executing (or recently completed) that has NOT
  * yet been promoted into the persistent Action Trajectory library. Keeps live HUD feedback
@@ -355,8 +354,6 @@ export async function loadAgents(): Promise<void> {
     }
   } catch (err) {
     console.warn("Failed to load agents:", err);
-  } finally {
-    agentsLoaded.set(true);
   }
 }
 

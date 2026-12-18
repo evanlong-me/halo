@@ -17,7 +17,6 @@ import { voiceNotice } from "./voice";
  * 2. Hold-to-Talk (`pttHotkey`, default Right Option): hold continuously to speak into the Realtime engine, release to send (or instant barge-in during live call).
  */
 
-export const pttActive = signal(false);
 export const pttPressed = signal(false);
 export const pttCapturing = signal(false);
 export const pttCapturingTarget = signal<VoiceHotkeyTarget | null>(null);
@@ -49,10 +48,8 @@ export async function syncPttConfig(override?: {
       liveToggleConfig: override?.liveToggleHotkey ?? s.liveToggleHotkey,
       liveToggleEnabled: override?.liveToggleEnabled ?? s.liveToggleEnabled,
     });
-    pttActive.set(res.active);
     return res.active;
   } catch {
-    pttActive.set(false);
     return false;
   }
 }
@@ -134,7 +131,6 @@ export function initGlobalPtt(opts: {
         const res = await Native.pttPoll().catch(() => null);
         if (!res) return;
 
-        pttActive.set(res.active);
         if (!res.active) {
           retryCounter += 1;
           if (retryCounter >= 50) {

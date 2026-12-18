@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { settings } from "../llm/providers";
 import { Native, type CapturedScreen, type VoiceStatusResult } from "../native";
+import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   asr: {
@@ -80,11 +81,27 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
   }
   const anyDownloading =
     normalized.asr.status === "downloading" || normalized.tts.status === "downloading";
-  if (anyDownloading && !downloadPollTimer) {
-    downloadPollTimer = setInterval(() => {
-      void refreshVoiceStatus();
-    }, 650);
-  } else if (!anyDownloading) {
+  if (anyDownloading) {
+    const pct =
+      normalized.asr.status === "downloading" && normalized.tts.status === "downloading"
+        ? Math.round(((normalized.asr.progress + normalized.tts.progress) / 2) * 100)
+        : normalized.asr.status === "downloading"
+          ? Math.round(normalized.asr.progress * 100)
+          : Math.round(normalized.tts.progress * 100);
+    setCursorActivity({
+      id: "bg_voice_download",
+      label: pct > 0 ? `下载语音包 ${pct}%` : "下载语音包…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+      isWork: true,
+    });
+    if (!downloadPollTimer) {
+      downloadPollTimer = setInterval(() => {
+        void refreshVoiceStatus();
+      }, 650);
+    }
+  } else {
+    clearCursorActivity("bg_voice_download");
     stopDownloadPolling();
   }
   if (!normalized.speaking) {
@@ -96,9 +113,7 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
     }
     if (showingStandaloneSpeakLabel) {
       showingStandaloneSpeakLabel = false;
-      if (!liveCursorOwnedCheck()) {
-        void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
-      }
+      clearCursorActivity("standalone_speak");
     }
     stopSpeakingPolling();
   }
@@ -604,14 +619,15 @@ export async function speakTextIfReady(
     await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
     if (!liveCursorOwnedCheck()) {
       showingStandaloneSpeakLabel = true;
-      void Native.virtualCursor({
-        cmd: "mode",
-        mode: "waveform",
-        follow: true,
-        forceFollow: true,
-        level: 0.16,
+      setCursorActivity({
+        id: "standalone_speak",
         label: "正在说话…",
-      }).catch(() => undefined);
+        mode: "waveform",
+        priority: CURSOR_PRIORITY.STANDALONE_SPEAK,
+        keepDetached: false,
+        level: 0.16,
+        isWork: true,
+      });
     }
     ensureSpeakingPolling();
     return true;
@@ -619,9 +635,7 @@ export async function speakTextIfReady(
     outcomeSpeaking.set(false);
     if (showingStandaloneSpeakLabel) {
       showingStandaloneSpeakLabel = false;
-      if (!liveCursorOwnedCheck()) {
-        void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
-      }
+      clearCursorActivity("standalone_speak");
     }
     voiceNotice.set({
       ok: false,
@@ -668,9 +682,7 @@ export function stopVoiceAll(): void {
   outcomeSpeaking.set(false);
   if (showingStandaloneSpeakLabel) {
     showingStandaloneSpeakLabel = false;
-    if (!liveCursorOwnedCheck()) {
-      void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
-    }
+    clearCursorActivity("standalone_speak");
   }
   stopSpeakingPolling();
   void Native.voiceStopSpeak().catch(() => undefined);
@@ -691,5 +703,3 @@ export function formatSpeed(bytesPerSec: number): string {
   const kb = bytesPerSec / 1024;
   return `${Math.max(1, Math.round(kb))} KB/s`;
 }
-
-export type { CapturedScreen };

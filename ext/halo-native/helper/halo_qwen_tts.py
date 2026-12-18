@@ -180,11 +180,11 @@ def synthesize_stream(
         # so spoken guidance starts in sync with desktop cursor actions; longer prose uses wider chunks
         # to eliminate redundant speech_tokenizer decoder overlap overhead.
         if len(seg) <= 28:
-            interval = 0.55
+            interval = 0.45
         elif len(seg) <= 60:
-            interval = 0.95
+            interval = 0.75
         else:
-            interval = 1.60
+            interval = 1.15
         gen = _make_generator(
             model=model,
             text=seg,
@@ -209,6 +209,9 @@ def synthesize_stream(
             pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype("<i2")
             b64 = base64.b64encode(pcm16.tobytes()).decode("ascii")
             emitted_any = True
+            if cancel_event.is_set():
+                cancelled = True
+                break
             emit(
                 {
                     "reqId": req_id,
@@ -225,50 +228,6 @@ def synthesize_stream(
         emit({"reqId": req_id, "turnId": turn_id, "ok": False, "error": "Qwen3-TTS generated empty audio"})
     else:
         emit({"reqId": req_id, "turnId": turn_id, "done": True, "cancelled": cancelled})
-
-
-def synthesize_wav(
-    model,
-    text: str,
-    voice: str,
-    out_path: str,
-    instruct: str | None = None,
-    max_tokens: int | None = None,
-):
-    speaker = (voice or "Vivian").strip() or "Vivian"
-    chunks = []
-    sample_rate = int(getattr(model, "sample_rate", 24000) or 24000)
-    token_cap = max_tokens if max_tokens is not None else min(1536, max(256, len(text) * 20))
-    lang = detect_language(text)
-
-    gen = _make_generator(
-        model=model,
-        text=text,
-        speaker=speaker,
-        language=lang,
-        instruct=instruct,
-        max_tokens=token_cap,
-        stream=False,
-    )
-
-    for result in gen:
-        audio = getattr(result, "audio", None)
-        if audio is None:
-            continue
-        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if arr.size > 0:
-            chunks.append(arr)
-        sr = getattr(result, "sample_rate", None)
-        if sr:
-            sample_rate = int(sr)
-
-    if not chunks:
-        raise RuntimeError("Qwen3-TTS generated empty audio")
-
-    full_audio = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
-    full_audio = np.clip(full_audio, -1.0, 1.0)
-    sf.write(out_path, full_audio, sample_rate, subtype="PCM_16")
-    return sample_rate
 
 
 def warmup_metal(model):
@@ -402,28 +361,18 @@ def main():
             text = str(req.get("text", "")).strip()
             voice = str(req.get("voice", "Vivian")).strip() or "Vivian"
             instruct = req.get("instruct")
-            stream_mode = bool(req.get("stream", False))
-
-            if stream_mode:
-                if not text:
-                    emit({"reqId": req_id, "turnId": turn_id, "done": True, "cancelled": False})
-                    continue
-                synthesize_stream(
-                    model=model,
-                    req_id=req_id,
-                    turn_id=turn_id,
-                    text=text,
-                    voice=voice,
-                    instruct=instruct,
-                    cancel_event=cancel_event,
-                )
-            else:
-                out_path = str(req.get("out", "")).strip()
-                if not text or not out_path:
-                    emit({"reqId": req_id, "turnId": turn_id, "ok": False, "error": "Missing text or out path"})
-                    continue
-                sr = synthesize_wav(model, text, voice, out_path, instruct=instruct)
-                emit({"reqId": req_id, "turnId": turn_id, "ok": True, "wav": out_path, "sampleRate": sr})
+            if not text:
+                emit({"reqId": req_id, "turnId": turn_id, "done": True, "cancelled": False})
+                continue
+            synthesize_stream(
+                model=model,
+                req_id=req_id,
+                turn_id=turn_id,
+                text=text,
+                voice=voice,
+                instruct=instruct,
+                cancel_event=cancel_event,
+            )
         except Exception as exc:
             sys.stderr.write(traceback.format_exc() + "\n")
             sys.stderr.flush()

@@ -60,7 +60,7 @@ import {
   SvgIcon,
   UIButton,
 } from "./primitives";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
+import { TEXT_BASE, theme, TRANSITION_FAST } from "./theme";
 
 function stepKindLabel(kind: RecordedStep["kind"]): string {
   switch (kind) {

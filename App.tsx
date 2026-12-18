@@ -14,7 +14,16 @@ import {
   syncPttConfig,
 } from "./src/agent/ptt";
 import { loadMcpServers, syncAllEnabledMcpServers } from "./src/agent/mcp";
-import { loadEvolutionState, startAutoDreamMonitor } from "./src/agent/evolution";
+import {
+  clearCursorActivity,
+  CURSOR_PRIORITY,
+  setCursorActivity,
+} from "./src/agent/cursor-status";
+import {
+  loadEvolutionState,
+  startAutoDreamMonitor,
+  stopAutoDreamMonitor,
+} from "./src/agent/evolution";
 import { loadKnowledgeStore } from "./src/agent/knowledge";
 import { loadMemoryStore } from "./src/agent/memory";
 import {
@@ -22,6 +31,7 @@ import {
   markUserInteraction,
   refreshPullSuggestions,
   startProactiveMonitor,
+  stopProactiveMonitor,
 } from "./src/agent/proactive";
 import {
   agentStatus,
@@ -29,13 +39,12 @@ import {
   closeTrajectoryPreview,
   handleRealtimePttPress,
   handleRealtimePttRelease,
+  isRealtimeActivelyBusy,
   openAgent,
-  realtimeActionRunning,
   realtimeLiveActive,
   realtimeLiveConnecting,
   replayAgentSteps,
   shouldWakeToHome,
-  startTask,
   stopRealtimeActionOnly,
   stopRealtimeLiveCall,
   stopTask,
@@ -115,8 +124,7 @@ function HaloApp() {
   const isBusy = () =>
     agentStatus() === "running" ||
     agentStatus() === "paused" ||
-    realtimeLiveActive() ||
-    realtimeLiveConnecting();
+    isRealtimeActivelyBusy();
 
   if (desktopAvailable) {
     void Native.ensureWindowsShareable().catch(() => undefined);
@@ -213,7 +221,35 @@ function HaloApp() {
   if (desktopAvailable) {
     Application.setQuitMode("explicit");
     Application.on("reopen", () => showMainWindow());
-    Application.on("quit", () => stopBackgroundUpdateChecks());
+    Application.on("quit", () => {
+      stopBackgroundUpdateChecks();
+      stopProactiveMonitor();
+      stopAutoDreamMonitor();
+    });
+
+    effect(() => {
+      const upd = updateState();
+      if (upd.status === "downloading") {
+        const pct = Math.round(Math.max(0, Math.min(1, upd.progress)) * 100);
+        setCursorActivity({
+          id: "bg_updater",
+          label: pct > 0 ? `后台下载更新 ${pct}%` : "后台下载更新…",
+          mode: "spinner",
+          priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+          isWork: true,
+        });
+      } else if (upd.status === "installing") {
+        setCursorActivity({
+          id: "bg_updater",
+          label: "准备重启更新…",
+          mode: "spinner",
+          priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+          isWork: true,
+        });
+      } else {
+        clearCursorActivity("bg_updater");
+      }
+    });
 
     let lastTraySignature = "";
     effect(() => {
@@ -336,8 +372,8 @@ function HaloApp() {
     () => {
       if (pttCapturing()) {
         void cancelPttKeyCapture();
-      } else if (realtimeLiveActive() && realtimeActionRunning()) {
-        stopRealtimeActionOnly();
+      } else if (realtimeLiveActive() && stopRealtimeActionOnly()) {
+        // First Escape interrupts active realtime speech/task without hanging up the live call
       } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
         void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {

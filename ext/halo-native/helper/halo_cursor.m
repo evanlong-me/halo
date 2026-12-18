@@ -443,6 +443,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     RippleEvent _ripples[MAX_RIPPLES];
 }
 @property(nonatomic, copy) NSString *statusLabel;
+@property(nonatomic, copy) NSString *statusBadge;
 @property(nonatomic, assign) HaloVisualMode visualMode;
 @property(nonatomic, assign) CGFloat audioLevel;
 @property(nonatomic, assign) CGFloat popScale;
@@ -453,7 +454,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) BOOL useAbsoluteAngle;
 @property(nonatomic, assign) CGFloat labelAlpha;
 @property(nonatomic, assign) CGFloat darkMix;
-@property(nonatomic, assign) BOOL pillLabelStyle;
 @property(nonatomic, assign) BOOL followingRealCursor;
 @property(nonatomic, assign) BOOL isDragging;
 
@@ -463,10 +463,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGFloat scrollDx;
 @property(nonatomic, assign) CGFloat scrollDy;
 
-// Live typing caret, active IME tag & micro-pulse
+// Live typing caret & micro-pulse
 @property(nonatomic, assign) BOOL typingActive;
 @property(nonatomic, assign) NSTimeInterval typingPulseTime;
-@property(nonatomic, copy) NSString *imeName;
 @property(nonatomic, copy) NSString *cursorShape; // "arrow" | "ibeam" | "hand" | "grab"
 
 // Event-driven hotkey status state (kept until next semantic event or hide)
@@ -498,7 +497,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _labelAlpha = 0.0;
         _darkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
         _statusLabel = @"";
-        _pillLabelStyle = NO;
+        _statusBadge = @"";
         _followingRealCursor = NO;
         _isDragging = NO;
         _scrollStartTime = 0.0;
@@ -507,7 +506,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _scrollDy = 0.0;
         _typingActive = NO;
         _typingPulseTime = 0.0;
-        _imeName = @"";
         _cursorShape = @"arrow";
         _hotkeyActive = NO;
     }
@@ -907,10 +905,12 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         }
     }
 
-    // 3. Status label / live typing caret / inline hotkey status copy
+    // 3. Strictly single-line compact status label + optional concurrency badge (+N)
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {
         static NSFont *sCachedFont = nil;
         static NSFont *sCachedKeycapFont = nil;
+        static NSFont *sCachedBadgeFont = nil;
+        static NSParagraphStyle *sSingleLineStyle = nil;
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
             sCachedFont = [NSFont fontWithName:@"Maple Mono NF CN" size:12.0];
@@ -919,12 +919,18 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             }
             // Native macOS system UI font (SF Pro) for crisp modifier/key glyphs (⌘ ⇧ ⌥ ⌃ ⎋ ↵)
             sCachedKeycapFont = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+            sCachedBadgeFont = [NSFont monospacedDigitSystemFontOfSize:10.0 weight:NSFontWeightSemibold];
+            NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+            ps.lineBreakMode = NSLineBreakByTruncatingTail;
+            ps.allowsDefaultTighteningForTruncation = YES;
+            sSingleLineStyle = [ps copy];
         });
         NSFont *font = sCachedFont;
 
         BOOL isHotkeyBadge = self.hotkeyActive;
         BOOL hasEllipsis = !self.typingActive && !isHotkeyBadge && forceAnimatedEllipsis;
-        NSString *baseText = self.statusLabel;
+        NSString *baseText = [[self.statusLabel stringByReplacingOccurrencesOfString:@"\r" withString:@" "]
+                              stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
         if (!self.typingActive && !isHotkeyBadge) {
             if ([baseText hasSuffix:@"…"]) {
                 hasEllipsis = YES;
@@ -939,51 +945,51 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         CGFloat textSlideX = self.followingRealCursor ? 0.0 : (1.0 - fmin(1.0, self.popScale)) * -6.0;
         CGFloat textX = kHotspotX + textOffsetX + textSlideX;
 
-        if (self.pillLabelStyle) {
-            NSDictionary *pillAttrs = @{
-                NSFontAttributeName: font,
-                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:0.98 * la],
+        // Measure compact concurrency badge ("+2", etc.) up front so text + badge stay strictly single-line
+        NSString *badgeText = self.statusBadge.length > 0 ? self.statusBadge : nil;
+        CGFloat badgeReserveW = 0.0;
+        CGFloat badgeW = 0.0;
+        NSSize badgeSz = NSZeroSize;
+        NSDictionary *badgeAttrs = nil;
+        if (badgeText) {
+            badgeAttrs = @{
+                NSFontAttributeName: sCachedBadgeFont,
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:0.42 blue:0.22 alpha:0.96 * la],
+                NSParagraphStyleAttributeName: sSingleLineStyle,
             };
-            NSSize sz = [baseText sizeWithAttributes:pillAttrs];
-            CGFloat textY = anchorY - sz.height * 0.5;
-            CGFloat maxW = kWindowWidth - kHotspotX - textOffsetX - 30.0;
-            CGFloat bw = fmin(sz.width, maxW);
-            CGFloat pillH = fmax(22.0, sz.height + 6.0);
-            CGRect pillRect = CGRectMake(textX - 7.0, anchorY - pillH * 0.5, bw + 14.0, pillH);
-            CGPathRef pill = CGPathCreateWithRoundedRect(pillRect, 7.0, 7.0, NULL);
-            CGContextSaveGState(ctx);
-            CGContextAddPath(ctx, pill);
-            CGContextSetRGBFillColor(ctx, 1.0, 0.38, 0.20, 0.94 * la);
-            CGContextFillPath(ctx);
-            CGContextRestoreGState(ctx);
-            CGPathRelease(pill);
+            badgeSz = [badgeText sizeWithAttributes:badgeAttrs];
+            badgeW = ceil(fmin(badgeSz.width, 46.0)) + 10.0;
+            badgeReserveW = badgeW + 6.0;
+        }
 
-            NSRect drawRect = NSMakeRect(textX, textY, bw + 2.0, sz.height + 2.0);
-            [baseText drawInRect:drawRect withAttributes:pillAttrs];
-        } else if (isHotkeyBadge) {
+        CGFloat rightEdgeLimit = fmin(kWindowWidth - 16.0, textX + 260.0);
+        CGFloat tailEndX = textX;
+
+        if (isHotkeyBadge) {
             // Clean borderless, background-free inline hotkey copy ("按下了 ⌘ C…")
-            // with native SF Pro key glyphs aligned to the same typographic baseline.
             NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
             NSMutableAttributedString *line = [[NSMutableAttributedString alloc] init];
             [line appendAttributedString:[[NSAttributedString alloc] initWithString:@"按下了 "
                                                                          attributes:@{
                 NSFontAttributeName: font,
                 NSForegroundColorAttributeName: inkColor,
+                NSParagraphStyleAttributeName: sSingleLineStyle,
             }]];
             [line appendAttributedString:[[NSAttributedString alloc] initWithString:baseText
                                                                          attributes:@{
                 NSFontAttributeName: sCachedKeycapFont,
                 NSForegroundColorAttributeName: inkColor,
                 NSKernAttributeName: @0.3,
+                NSParagraphStyleAttributeName: sSingleLineStyle,
             }]];
 
             NSSize lineSz = [line size];
-            CGFloat maxTextW = fmax(40.0, kWindowWidth - textX - 28.0);
+            CGFloat maxTextW = fmax(40.0, rightEdgeLimit - textX - 20.0 - badgeReserveW);
             CGFloat clampedW = fmin(lineSz.width, maxTextW);
             CGFloat lineY = anchorY - lineSz.height * 0.5;
-            [line drawInRect:NSMakeRect(textX, lineY, clampedW + 2.0, lineSz.height + 4.0)];
+            [line drawWithRect:NSMakeRect(textX, lineY, clampedW + 2.0, lineSz.height + 2.0)
+                       options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine)];
 
-            // Animated three-dot wave right after the inline hotkey copy
             CGFloat dotStartX = textX + clampedW + 2.0;
             CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
             for (int d = 0; d < 3; d++) {
@@ -998,62 +1004,41 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                     NSFontAttributeName: font,
                     NSForegroundColorAttributeName: dotColor,
                 };
-                NSRect dRect = NSMakeRect(dotStartX + d * 5.0, lineY, 10.0, lineSz.height + 4.0);
+                NSRect dRect = NSMakeRect(dotStartX + d * 5.0, lineY, 10.0, lineSz.height + 2.0);
                 [@"." drawInRect:dRect withAttributes:dAttrs];
             }
+            tailEndX = dotStartX + 16.0;
         } else {
-            CGFloat drawTextX = textX;
-            if (self.typingActive && self.imeName.length > 0) {
-                NSFont *imeFont = [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold];
-                NSDictionary *imeAttrs = @{
-                    NSFontAttributeName: imeFont,
-                    NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:0.42 blue:0.24 alpha:0.98 * la],
-                };
-                NSSize imeSz = [self.imeName sizeWithAttributes:imeAttrs];
-                CGFloat imePadX = 5.5;
-                CGFloat imeW = fmin(imeSz.width, 72.0) + imePadX * 2.0;
-                CGFloat imeH = 17.0;
-                CGRect imeRect = CGRectMake(drawTextX, anchorY - imeH * 0.5, imeW, imeH);
-                CGPathRef imePath = CGPathCreateWithRoundedRect(imeRect, 4.5, 4.5, NULL);
-                CGContextSaveGState(ctx);
-                CGContextAddPath(ctx, imePath);
-                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, lerpF(0.13, 0.18, dm) * la);
-                CGContextFillPath(ctx);
-                CGContextAddPath(ctx, imePath);
-                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.36 * la);
-                CGContextSetLineWidth(ctx, 0.8);
-                CGContextStrokePath(ctx);
-                CGContextRestoreGState(ctx);
-                CGPathRelease(imePath);
-                [self.imeName drawInRect:NSMakeRect(drawTextX + imePadX, anchorY - imeSz.height * 0.5, imeW - imePadX * 2.0, imeSz.height + 1.0)
-                          withAttributes:imeAttrs];
-                drawTextX += imeW + 6.0;
-            }
-
             NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
             NSDictionary *attrs = @{
                 NSFontAttributeName: font,
                 NSForegroundColorAttributeName: inkColor,
+                NSParagraphStyleAttributeName: sSingleLineStyle,
             };
             NSSize baseSz = [baseText sizeWithAttributes:attrs];
-            CGFloat maxTextW = fmax(40.0, kWindowWidth - drawTextX - 28.0);
+            CGFloat suffixReserveW = hasEllipsis ? 18.0 : (self.typingActive ? 6.0 : 0.0);
+            CGFloat maxTextW = fmax(40.0, rightEdgeLimit - textX - suffixReserveW - badgeReserveW);
             CGFloat clampedW = fmin(baseSz.width, maxTextW);
             CGFloat textY = anchorY - baseSz.height * 0.5;
-            NSRect textRect = NSMakeRect(drawTextX, textY, maxTextW, baseSz.height + 4.0);
-            [baseText drawInRect:textRect withAttributes:attrs];
+            NSRect textRect = NSMakeRect(textX, textY, maxTextW, baseSz.height + 2.0);
+            [baseText drawWithRect:textRect
+                           options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine)
+                        attributes:attrs];
+            tailEndX = textX + clampedW;
 
             if (self.typingActive) {
                 // Smooth pulsing hairline typing caret right at the end of live typed preview
                 CGFloat caretBlink = 0.28 + 0.72 * (0.5 + 0.5 * sin(now * 9.0));
-                CGFloat caretX = drawTextX + clampedW + 2.5;
+                CGFloat caretX = textX + clampedW + 2.5;
                 CGFloat caretH = fmax(10.5, baseSz.height - 2.5);
                 CGRect caretRect = CGRectMake(caretX, anchorY - caretH * 0.5, 1.2, caretH);
                 CGContextSaveGState(ctx);
                 CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, caretBlink * la);
                 CGContextFillRect(ctx, caretRect);
                 CGContextRestoreGState(ctx);
+                tailEndX = caretX + 3.0;
             } else if (hasEllipsis) {
-                CGFloat dotStartX = drawTextX + clampedW + 2.0;
+                CGFloat dotStartX = textX + clampedW + 2.0;
                 CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
                 for (int d = 0; d < 3; d++) {
                     CGFloat dist = cycle - (CGFloat)d * 0.48;
@@ -1067,10 +1052,34 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                         NSFontAttributeName: font,
                         NSForegroundColorAttributeName: dotColor,
                     };
-                    NSRect dRect = NSMakeRect(dotStartX + d * 5.0, textY, 10.0, baseSz.height + 4.0);
+                    NSRect dRect = NSMakeRect(dotStartX + d * 5.0, textY, 10.0, baseSz.height + 2.0);
                     [@"." drawInRect:dRect withAttributes:dAttrs];
                 }
+                tailEndX = dotStartX + 16.0;
             }
+        }
+
+        if (badgeText && badgeAttrs) {
+            CGFloat badgeX = tailEndX + 5.0;
+            CGFloat badgeH = 15.5;
+            CGRect badgeRect = CGRectMake(badgeX, anchorY - badgeH * 0.5, badgeW, badgeH);
+            CGPathRef badgePath = CGPathCreateWithRoundedRect(badgeRect, badgeH * 0.5, badgeH * 0.5, NULL);
+            CGContextSaveGState(ctx);
+            CGContextAddPath(ctx, badgePath);
+            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, lerpF(0.13, 0.20, dm) * la);
+            CGContextFillPath(ctx);
+            CGContextAddPath(ctx, badgePath);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, lerpF(0.32, 0.44, dm) * la);
+            CGContextSetLineWidth(ctx, 0.75);
+            CGContextStrokePath(ctx);
+            CGContextRestoreGState(ctx);
+            CGPathRelease(badgePath);
+
+            CGFloat bTextX = badgeX + (badgeW - fmin(badgeSz.width, 46.0)) * 0.5;
+            CGFloat bTextY = anchorY - badgeSz.height * 0.5;
+            [badgeText drawWithRect:NSMakeRect(bTextX, bTextY, badgeW - 6.0, badgeSz.height + 1.0)
+                            options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine)
+                         attributes:badgeAttrs];
         }
     }
 }
@@ -1499,11 +1508,9 @@ static CGEventRef haloCursorMouseTapCallback(
     self.lastWinX = -1e9;
     self.lastWinY = -1e9;
     self.cursorView.followingRealCursor = NO;
-    self.cursorView.pillLabelStyle = NO;
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
     self.cursorView.hotkeyActive = NO;
-    self.cursorView.imeName = @"";
     self.cursorView.cursorShape = @"arrow";
     self.pendingArrivalShape = nil;
     self.pendingArrivalAction = nil;
@@ -1511,6 +1518,7 @@ static CGEventRef haloCursorMouseTapCallback(
     self.cursorView.flightScale = 1.0;
     self.cursorView.tiltAngleDeg = 0.0;
     self.cursorView.statusLabel = @"";
+    self.cursorView.statusBadge = @"";
     self.window.alphaValue = 0.0;
     [self.window orderOut:nil];
 }
@@ -1522,7 +1530,7 @@ static CGEventRef haloCursorMouseTapCallback(
     self.cursorView.isDragging = NO;
     self.cursorView.typingActive = NO;
     self.cursorView.hotkeyActive = NO;
-    self.cursorView.imeName = @"";
+    self.cursorView.statusBadge = @"";
     self.cursorView.cursorShape = @"arrow";
     self.pendingArrivalShape = nil;
     self.pendingArrivalAction = nil;
@@ -1557,6 +1565,23 @@ static CGEventRef haloCursorMouseTapCallback(
     CGFloat primaryH = self.cachedPrimaryH > 0.0 ? self.cachedPrimaryH : [self primaryScreenHeight];
     CGFloat winX = self.curX - kHotspotX;
     CGFloat winY = primaryH - self.curY - (kWindowHeight - kHotspotY);
+    if (self.followMouse && self.cursorView.statusLabel.length > 0) {
+        NSPoint cocoaPt = NSMakePoint(self.curX, primaryH - self.curY);
+        NSScreen *curScreen = [NSScreen mainScreen];
+        for (NSScreen *scr in [NSScreen screens]) {
+            if (NSPointInRect(cocoaPt, scr.frame)) {
+                curScreen = scr;
+                break;
+            }
+        }
+        if (curScreen) {
+            CGFloat maxRightX = NSMaxX(curScreen.frame) - 220.0;
+            if (winX + kHotspotX > maxRightX) {
+                winX = maxRightX - kHotspotX;
+                winY -= 16.0; // Nudge slightly below the hardware pointer when near right display edge
+            }
+        }
+    }
     if (fabs(winX - self.lastWinX) > 0.05 || fabs(winY - self.lastWinY) > 0.05) {
         self.lastWinX = winX;
         self.lastWinY = winY;
@@ -1621,7 +1646,6 @@ static CGEventRef haloCursorMouseTapCallback(
     if (fabs(dLvl) > 0.004) {
         self.curAudioLevel += dLvl * fmin(1.0, dt * 18.0);
         self.cursorView.audioLevel = self.curAudioLevel;
-        needsRedraw = YES;
     }
 
     // Drag trail fade-out after release
@@ -1981,7 +2005,6 @@ static CGEventRef haloCursorMouseTapCallback(
             self.cursorView.hotkeyActive ||
             self.cursorView.visualMode == HaloVisualModeWaveform ||
             self.cursorView.visualMode == HaloVisualModeSpinner ||
-            self.cursorView.visualMode == HaloVisualModeLive ||
             [self.cursorView.statusLabel hasSuffix:@"…"] ||
             [self.cursorView.statusLabel hasSuffix:@"..."]) {
             if (now - self.lastIdleRedrawTime >= 0.028) {
@@ -2064,7 +2087,7 @@ static CGEventRef haloCursorMouseTapCallback(
     NSNumber *resumeLastNum = [dict[@"resumeFromLast"] isKindOfClass:[NSNumber class]] ? dict[@"resumeFromLast"] : nil;
     NSNumber *holdNum = [dict[@"holdSeconds"] isKindOfClass:[NSNumber class]] ? dict[@"holdSeconds"] : nil;
     NSString *shapeStr = [dict[@"shape"] isKindOfClass:[NSString class]] ? dict[@"shape"] : nil;
-    NSString *imeStr = [dict[@"ime"] isKindOfClass:[NSString class]] ? dict[@"ime"] : nil;
+    NSString *badgeStr = [dict[@"badge"] isKindOfClass:[NSString class]] ? dict[@"badge"] : nil;
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
@@ -2170,7 +2193,6 @@ static CGEventRef haloCursorMouseTapCallback(
     } else if ([cmd isEqualToString:@"hotkey"]) {
         self.cursorView.typingActive = NO;
         self.cursorView.hotkeyActive = YES;
-        self.cursorView.imeName = @"";
         // Preserve current cursor shape (e.g. ibeam when pressing ↵ after typing) unless caller explicitly specifies shape
         if (shapeStr.length > 0) {
             self.cursorView.cursorShape = shapeStr;
@@ -2181,9 +2203,6 @@ static CGEventRef haloCursorMouseTapCallback(
         if (hasSemanticTransition) {
             self.cursorView.typingActive = NO;
             self.cursorView.hotkeyActive = NO;
-            if (![cmd isEqualToString:@"status"] && ![cmd isEqualToString:@"mode"]) {
-                self.cursorView.imeName = @"";
-            }
         }
         if ([cmd isEqualToString:@"circle"] || [cmd isEqualToString:@"point"] || [cmd isEqualToString:@"drag_end"]) {
             self.cursorView.cursorShape = @"arrow";
@@ -2281,11 +2300,9 @@ static CGEventRef haloCursorMouseTapCallback(
         self.followMouse = NO;
         self.cursorView.followingRealCursor = NO;
         self.cursorView.visualMode = HaloVisualModePointer;
-        self.cursorView.pillLabelStyle = NO;
         self.cursorView.statusLabel = @"";
+        self.cursorView.statusBadge = @"";
     } else {
-        self.cursorView.pillLabelStyle = NO;
-
         if (self.followMouse) {
             if (!wasFollowingMouse || wasHidden || !self.initializedPos) {
                 CGPoint mouseCg = [self currentMouseInCGCoords];
@@ -2424,16 +2441,26 @@ static CGEventRef haloCursorMouseTapCallback(
         self.cursorView.labelAlpha = 0.0;
     }
 
-    if (label != nil && !isCircleGuide) {
-        BOOL labelChanged = ![prevStatusLabel isEqualToString:label]
+    if ((label != nil || badgeStr != nil || [cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"]) && !isCircleGuide) {
+        NSString *prevBadge = self.cursorView.statusBadge ?: @"";
+        NSString *nextBadge = badgeStr != nil
+            ? badgeStr
+            : (([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"]) ? @"" : prevBadge);
+        BOOL badgeChanged = ![prevBadge isEqualToString:nextBadge];
+        BOOL labelChanged = (label != nil && ![prevStatusLabel isEqualToString:label])
             || (prevTypingActive != self.cursorView.typingActive)
             || (prevHotkeyActive != self.cursorView.hotkeyActive);
-        if (labelChanged) {
+        if (badgeChanged) {
+            self.cursorView.statusBadge = nextBadge;
+        }
+        if (label != nil && labelChanged) {
             self.cursorView.statusLabel = label;
             if (!wasHidden && self.curAlpha > 0.85) {
                 // Gentle micro cross-fade (~55ms) on genuine semantic status transitions (no harsh snap)
                 self.cursorView.labelAlpha = fmin(self.cursorView.labelAlpha, 0.55);
             }
+        }
+        if (labelChanged || badgeChanged) {
             [self.cursorView setNeedsDisplay:YES];
         }
     }
@@ -2480,9 +2507,6 @@ static CGEventRef haloCursorMouseTapCallback(
     } else if ([cmd isEqualToString:@"typing"]) {
         self.cursorView.typingActive = YES;
         self.cursorView.typingPulseTime = now;
-        if (imeStr != nil) {
-            self.cursorView.imeName = imeStr;
-        }
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"hotkey"]) {
         self.cursorView.hotkeyActive = YES;

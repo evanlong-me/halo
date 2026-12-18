@@ -145,25 +145,6 @@ export const DEFAULT_LIVE_TOGGLE_HOTKEY: PttHotkeyConfig = {
   label: "⌥ Space",
 };
 
-export const PTT_HOTKEY_PRESETS: PttHotkeyConfig[] = [
-  DEFAULT_PTT_HOTKEY,
-  { mode: "single_modifier", keyCode: 63, modifiers: 0, label: "fn" },
-  { mode: "modifier_combo", keyCode: -1, modifiers: CG_FLAG_CTRL | CG_FLAG_ALT, label: "⌃ ⌥" },
-  { mode: "key_combo", keyCode: 96, modifiers: 0, label: "F5" },
-];
-
-export const LIVE_TOGGLE_HOTKEY_PRESETS: PttHotkeyConfig[] = [
-  DEFAULT_LIVE_TOGGLE_HOTKEY,
-  { mode: "key_combo", keyCode: 97, modifiers: 0, label: "F6" },
-  { mode: "single_modifier", keyCode: 54, modifiers: 0, label: "右 ⌘" },
-  {
-    mode: "key_combo",
-    keyCode: 49,
-    modifiers: CG_FLAG_CTRL | CG_FLAG_SHIFT,
-    label: "⌃ ⇧ Space",
-  },
-];
-
 export function isSameHotkey(a: PttHotkeyConfig, b: PttHotkeyConfig): boolean {
   return a.mode === b.mode && a.keyCode === b.keyCode && a.modifiers === b.modifiers;
 }
@@ -766,7 +747,6 @@ function buildDefaultSettings(): HaloSettings {
 }
 
 export const settings = signal<HaloSettings>(buildDefaultSettings());
-export const settingsLoaded = signal(false);
 
 function sanitizeSlot(
   raw: Partial<ModelSlotSelection> | undefined,
@@ -995,8 +975,6 @@ export async function loadSettings(): Promise<void> {
     }
   } catch (err) {
     console.warn("Failed to load settings:", err);
-  } finally {
-    settingsLoaded.set(true);
   }
 }
 
@@ -1150,7 +1128,7 @@ export function setModelSlotThinkingLevel(role: ModelRoleId, thinkingLevel: Thin
   });
 }
 
-export function updateProviderCredentials(
+function updateProviderCredentials(
   providerId: string,
   patch: Partial<ProviderCredentials>,
 ): void {
@@ -1190,16 +1168,6 @@ export function setLocalDialectStyleEnabled(localDialectStyleEnabled: boolean): 
 export function setAutoSpeakOutcome(autoSpeakOutcome: boolean): void {
   const s = settings();
   void saveSettings({ ...s, autoSpeakOutcome });
-}
-
-export function setMouseSpeed(mouseSpeed: MouseSpeed): void {
-  const s = settings();
-  void saveSettings({ ...s, mouseSpeed });
-}
-
-export function setKeyboardUseActiveIme(keyboardUseActiveIme: boolean): void {
-  const s = settings();
-  void saveSettings({ ...s, keyboardUseActiveIme });
 }
 
 export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {

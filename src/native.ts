@@ -63,16 +63,6 @@ export interface ScreenCaptureResult {
   activeSystemOverlays?: SystemOverlayInfo[];
 }
 
-export interface ScreenContentProbeResult {
-  ok: boolean;
-  width: number;
-  height: number;
-  error: string;
-  errorCode?: string;
-  recordingActive?: boolean;
-  excludedWindowCount?: number;
-}
-
 export interface AxNode {
   role: string;
   title?: string;
@@ -308,7 +298,7 @@ export const Native = {
   requestAllCorePermissions: () => callBridge<PermissionItem[]>("request_all_core_permissions"),
   openSystemSettings: (url: string) => callBridge<{ ok: boolean }>("open_system_settings", { url }),
   revealAppInFinder: () => callBridge<{ ok: boolean }>("reveal_app_in_finder"),
-  probeScreenContent: () => callBridge<ScreenContentProbeResult>("probe_screen_content"),
+  cancelActiveExecution: () => callBridge<{ ok: boolean }>("cancel_active_execution"),
   stopCaptureStream: () => callBridge<{ ok: boolean }>("stop_capture_stream"),
   captureScreen: (
     maxWidth = 1280,
@@ -410,6 +400,7 @@ export const Native = {
     holdSeconds?: number;
     shape?: "arrow" | "ibeam" | "hand" | "grab";
     ime?: string;
+    badge?: string;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
   voiceDownload: (model: "asr" | "tts") =>
@@ -431,10 +422,9 @@ export const Native = {
   voiceStreamPoll: () => callBridge<StreamMicPollResult>("voice_stream_poll"),
   voiceStreamSetMuted: (muted: boolean) =>
     callBridge<{ ok: boolean }>("voice_stream_set_muted", { muted }),
+  voiceStreamSetBargeInEnabled: (enabled: boolean) =>
+    callBridge<{ ok: boolean }>("voice_stream_set_barge_in_enabled", { enabled }),
   voiceStreamStop: () => callBridge<{ ok: boolean }>("voice_stream_stop"),
-  voiceStreamPlayPcm: (base64Pcm: string, sampleRate = 24000, turnGen = 0) =>
-    callBridge<{ ok: boolean }>("voice_stream_play_pcm", { base64Pcm, sampleRate, turnGen }),
-  voiceStreamStopAudio: () => callBridge<{ ok: boolean }>("voice_stream_stop_audio"),
   pttStart: (args?: {
     config?: PttHotkeyConfig;
     pttEnabled?: boolean;

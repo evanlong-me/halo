@@ -256,6 +256,7 @@ pub struct VoiceFrontEnd {
     speech_onset_10ms: usize,
     speech_hangover_10ms: usize,
     speech_active: bool,
+    prev_ai_speaking: bool,
 }
 
 impl VoiceFrontEnd {
@@ -274,6 +275,7 @@ impl VoiceFrontEnd {
             speech_onset_10ms: 0,
             speech_hangover_10ms: 0,
             speech_active: false,
+            prev_ai_speaking: false,
         }
     }
 
@@ -282,15 +284,7 @@ impl VoiceFrontEnd {
         *self = Self::new(sample_rate);
     }
 
-    /// Directly feeds a 10 ms render frame into AEC3 (useful for unit tests).
-    #[allow(dead_code)]
-    pub fn feed_render_frame_16k(&mut self, frame_10ms: &[f32; AEC_FRAME_10MS]) {
-        if let Some(ref mut aec) = self.aec {
-            let _ = aec.0.handle_render_frame(frame_10ms);
-        }
-    }
-
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn process_chunk(
         &mut self,
         raw_pcm_bytes: &[u8],
@@ -375,18 +369,18 @@ impl VoiceFrontEnd {
             peak_rms = peak_rms.max(rms);
             let vocal_ok = is_vocal_texture(&clean_10ms, rms);
 
-            // While AI is speaking (or in inter-clause synthesis gap), enforce strict echo-adaptive
-            // + noise-floor-adaptive energy, vocal acoustic texture, AND high-confidence neural VAD
-            // sustained for >= 180ms so room noise, keyboard clicks, coughs, and residual speaker
-            // echoes never false-barge-in and kill AI playback.
+            // While AI is speaking (or in inter-clause synthesis gap), enforce echo-adaptive +
+            // noise-floor-adaptive energy, vocal acoustic texture, AND neural VAD sustained for
+            // >= 130ms so room noise, keyboard clicks, coughs, and residual speaker echoes never
+            // false-barge-in while crisp short commands ("停 / 等等 / stop") interrupt responsively.
             let is_voiced = if ai_speaking {
-                let energy_thresh = (self.noise_floor * 3.8)
-                    .max(0.032)
-                    .max(playback_rms * 0.24);
-                let strong_nearfield = energy_thresh.max(0.20).max(playback_rms * 0.65);
+                let energy_thresh = (self.noise_floor * 3.4)
+                    .max(0.026)
+                    .max(playback_rms * 0.22);
+                let strong_nearfield = energy_thresh.max(0.18).max(playback_rms * 0.58);
                 vocal_ok
                     && rms >= energy_thresh
-                    && (self.last_earshot_prob >= 0.72 || rms >= strong_nearfield)
+                    && (self.last_earshot_prob >= 0.62 || rms >= strong_nearfield)
             } else {
                 let energy_thresh = (self.noise_floor * 2.8).max(0.012);
                 vocal_ok
@@ -394,9 +388,15 @@ impl VoiceFrontEnd {
                     && (self.last_earshot_prob >= 0.48 || rms >= (energy_thresh * 3.5).max(0.08))
             };
 
+            // If user was already actively speaking when AI began talking, trigger immediate barge-in
+            // so Halo never talks over an in-progress user utterance.
+            if self.speech_active && !self.prev_ai_speaking && ai_speaking && is_voiced {
+                triggered_barge_in = true;
+            }
+
             if is_voiced {
                 self.speech_onset_10ms = self.speech_onset_10ms.saturating_add(1);
-                let required_onset = if ai_speaking { 18 } else { 3 };
+                let required_onset = if ai_speaking { 13 } else { 3 };
                 if self.speech_active || self.speech_onset_10ms >= required_onset {
                     if !self.speech_active && ai_speaking {
                         triggered_barge_in = true;
@@ -405,9 +405,7 @@ impl VoiceFrontEnd {
                     self.speech_hangover_10ms = 48; // 480 ms natural pause hangover
                 }
             } else {
-                // Leaky onset decay: tolerates a single 10ms consonant dip in continuous human speech
-                // while rejecting sporadic room-noise spikes quickly.
-                let decay = if ai_speaking { 2 } else { 1 };
+                let decay = 1;
                 self.speech_onset_10ms = self.speech_onset_10ms.saturating_sub(decay);
                 if self.speech_hangover_10ms > 0 {
                     self.speech_hangover_10ms -= 1;
@@ -418,6 +416,7 @@ impl VoiceFrontEnd {
                     self.speech_active = false;
                 }
             }
+            self.prev_ai_speaking = ai_speaking;
 
             if !self.speech_active && !ai_speaking {
                 let alpha = if rms < self.noise_floor { 0.10 } else { 0.020 };
@@ -486,20 +485,6 @@ pub fn release_stream_state() {
     if let Ok(mut g) = global_dsp().lock() {
         g.front_end = None;
     }
-}
-
-#[allow(dead_code)]
-pub fn process_live_mic_chunk(
-    raw_pcm_bytes: &[u8],
-    sample_rate: u32,
-    playback_rms: f32,
-) -> ProcessedMicChunk {
-    process_live_mic_chunk_with_speaking(
-        raw_pcm_bytes,
-        sample_rate,
-        playback_rms,
-        playback_rms > 0.003,
-    )
 }
 
 pub fn process_live_mic_chunk_with_speaking(

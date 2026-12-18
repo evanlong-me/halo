@@ -73,10 +73,8 @@ struct StreamMicArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PlayPcmArgs {
-    base64_pcm: String,
-    sample_rate: Option<u32>,
-    turn_gen: Option<u64>,
+struct StreamMicBargeInArgs {
+    enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,7 +264,10 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let ok = mac_tools::ensure_windows_shareable();
             to_json(&serde_json::json!({ "ok": ok }))
         }
-        "probe_screen_content" => to_json(&mac_tools::probe_screen_content()),
+        "cancel_active_execution" => {
+            mac_tools::cancel_active_execution();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "stop_capture_stream" => {
             mac_tools::stop_capture_stream();
             Ok(r#"{"ok":true}"#.to_string())
@@ -422,22 +423,14 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             audio_native::stream_mic_set_muted(args.muted);
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "voice_stream_set_barge_in_enabled" => {
+            let args: StreamMicBargeInArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            audio_native::stream_mic_set_barge_in_enabled(args.enabled);
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "voice_stream_stop" => {
             audio_native::stream_mic_stop()?;
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "voice_stream_play_pcm" => {
-            let args: PlayPcmArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            audio_native::stream_audio_play_base64_with_gen(
-                &args.base64_pcm,
-                args.sample_rate.unwrap_or(24_000),
-                args.turn_gen.unwrap_or(0),
-            )?;
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "voice_stream_stop_audio" => {
-            audio_native::stream_audio_stop();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "ptt_start" => {
@@ -702,32 +695,15 @@ mod tests {
         let long_letter = mac_tools::compute_typing_delay_ms(300, 'a', 1);
         assert!(long_letter < short_letter);
 
-        // IME segmentation, UTF-16 replacement, and ASCII keycode mapping
-        let segs = mac_tools::split_ime_segments("你好Halo世界！");
-        assert_eq!(
-            segs,
-            vec![
-                mac_tools::ImeSegment::Hanzi("你好".into()),
-                mac_tools::ImeSegment::Other("Halo".into()),
-                mac_tools::ImeSegment::Hanzi("世界".into()),
-                mac_tools::ImeSegment::Other("！".into()),
-            ]
-        );
-        assert_eq!(mac_tools::apply_utf16_replacement("ab👋cd", 4, 1, "你好"), "ab👋你好d");
+        // ASCII keycode mapping
         assert_eq!(mac_tools::ascii_to_keycode_and_shift('A'), Some((0x00, true)));
         assert_eq!(mac_tools::ascii_to_keycode_and_shift('a'), Some((0x00, false)));
-        assert_eq!(mac_tools::format_ime_badge("简体拼音 (SCIM)"), Some("简体拼音".into()));
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(mac_tools::hanzi_to_pinyin("你好").as_deref(), Some("nihao"));
-            assert_eq!(mac_tools::hanzi_to_pinyin("绿色").as_deref(), Some("lvse"));
-        }
 
         // Modifier flag parser
         assert_ne!(mac_tools::parse_modifier_flags(Some(&["cmd".into(), "shift".into()])), 0);
         assert_eq!(mac_tools::parse_modifier_flags(None), 0);
 
-        // Hotkey formatting (MainView Keycap spaced style) & fixed typing label
+        // Hotkey formatting (MainView Keycap spaced style)
         assert_eq!(
             mac_tools::format_hotkey_label(&["cmd".into(), "shift".into(), "c".into()]),
             "⇧ ⌘ C"
@@ -735,11 +711,6 @@ mod tests {
         assert_eq!(
             mac_tools::format_hotkey_label(&["cmd".into(), "space".into()]),
             "⌘ Space"
-        );
-        assert_eq!(mac_tools::format_live_typing_preview("你好世界"), "输入中");
-        assert_eq!(
-            mac_tools::format_live_typing_preview("这是一段非常非常长的实时输入测试预览文本"),
-            "输入中"
         );
 
         // Hybrid typing routing (transient multi-UTI paste vs real-keycode streaming)
@@ -801,10 +772,8 @@ mod tests {
         assert!(ptt.contains("events"));
         let poll = dispatch("ptt_poll", "{}").unwrap();
         assert!(poll.contains("active"));
-        let probe = dispatch("probe_screen_content", "{}").unwrap();
-        assert!(probe.contains("\"ok\":true"));
-        assert!(probe.contains("\"recordingActive\""));
-        assert!(probe.contains("\"excludedWindowCount\""));
+        let cancel_exec = dispatch("cancel_active_execution", "{}").unwrap();
+        assert!(cancel_exec.contains("\"ok\":true"));
         let shareable = dispatch("ensure_windows_shareable", "{}").unwrap();
         assert!(shareable.contains("\"ok\":true"));
 
@@ -890,7 +859,7 @@ mod tests {
         assert!(circle.contains("true"));
         let wave = dispatch(
             "virtual_cursor",
-            r#"{"cmd":"mode","mode":"waveform","level":0.6,"follow":true,"label":"聆听中…"}"#,
+            r#"{"cmd":"mode","mode":"waveform","level":0.6,"follow":true,"label":"聆听中…","badge":"+2"}"#,
         )
         .unwrap();
         assert!(wave.contains("true"));
@@ -903,6 +872,10 @@ mod tests {
         assert!(s_mute.contains("true"));
         let s_unmute = dispatch("voice_stream_set_muted", r#"{"muted":false}"#).unwrap();
         assert!(s_unmute.contains("true"));
+        let s_barge_off = dispatch("voice_stream_set_barge_in_enabled", r#"{"enabled":false}"#).unwrap();
+        assert!(s_barge_off.contains("true"));
+        let s_barge_on = dispatch("voice_stream_set_barge_in_enabled", r#"{"enabled":true}"#).unwrap();
+        assert!(s_barge_on.contains("true"));
         let s_stop = dispatch("voice_stream_stop", "{}").unwrap();
         assert!(s_stop.contains("true"));
         assert!(!audio_native::stream_audio_is_active());
@@ -1027,5 +1000,13 @@ mod tests {
         let r_barge = fe_barge_ok.process_chunk(&to_bytes(&loud_speech), 16_000, 0.05);
         assert!(r_barge.gate_open, "sustained near-end speech should open VAD gate");
         assert!(r_barge.barge_in, "sustained near-end speech during playback should trigger barge_in");
+
+        // 5. If user was ALREADY speaking when AI starts talking, barge_in fires immediately
+        let mut fe_overlap = voice_dsp::VoiceFrontEnd::new(16_000);
+        let r_pre = fe_overlap.process_chunk_with_speaking(&to_bytes(&speech_40ms), 16_000, 0.0, false);
+        assert!(r_pre.gate_open);
+        assert!(!r_pre.barge_in);
+        let r_start_ai = fe_overlap.process_chunk_with_speaking(&to_bytes(&loud_speech[..640]), 16_000, 0.05, true);
+        assert!(r_start_ai.barge_in, "AI starting speech while user is already speaking must trigger immediate barge_in");
     }
 }

@@ -58,12 +58,22 @@ import {
 } from "./src/agent/sessions";
 import {
   buildLiveCursorPayload,
+  classifyRealtimeInterruption,
   isCriticalMidActionSpeech,
   isLikelyNoiseTranscript,
   isLiveActionCancelIntent,
   isLivePivotOrInterruptIntent,
   LocalSpeechPipeline,
 } from "./src/agent/local-live";
+import {
+  clearCursorActivity,
+  CURSOR_PRIORITY,
+  formatCompactCursorSnapshot,
+  resetCursorCoordinatorForTests,
+  sanitizeSingleLineCursorLabel,
+  setCursorActivity,
+  setCursorDispatchSinkForTests,
+} from "./src/agent/cursor-status";
 import { getToolsForMode } from "./src/agent/tools";
 import {
   annotateOnBoard,
@@ -195,13 +205,11 @@ import {
   formatHotkeySymbol,
   getBackgroundProvider,
   getControlProvider,
-  loadSettings,
   saveSettings,
   setModelSlot,
   setModelSlotThinkingLevel,
   settings,
   splitHotkeyTokens,
-  updateActiveCredentials,
 } from "./src/llm/providers";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
 import {
@@ -3634,6 +3642,10 @@ test("updater push bypasses cooldown after recent startup check, retries manifes
 test("Agent concurrent tool scheduler parallelizes contiguous read-only calls while keeping GUI mutations strictly serial", async () => {
   expect(isConcurrentSafeTool("web_search")).toBe(true);
   expect(isConcurrentSafeTool("web_fetch")).toBe(true);
+  expect(isConcurrentSafeTool("kb_search")).toBe(true);
+  expect(isConcurrentSafeTool("kb_read")).toBe(true);
+  expect(isConcurrentSafeTool("memory_search")).toBe(true);
+  expect(isConcurrentSafeTool("load_skill")).toBe(true);
   expect(isConcurrentSafeTool("knowledge_search")).toBe(true);
   expect(isConcurrentSafeTool("get_ui_tree")).toBe(true);
   expect(isConcurrentSafeTool("mouse_click")).toBe(false);
@@ -3668,4 +3680,224 @@ test("Agent concurrent tool scheduler parallelizes contiguous read-only calls wh
   });
   expect(peak).toBe(3);
   expect(out).toEqual(["r0", "r1", "r2", "r3", "r4", "r5"]);
+});
+
+test("classifyRealtimeInterruption cleanly separates normal side interruptions from explicit task steering, pivot, cancel, and Action Guard voice replies", () => {
+  // 1. Normal interruptions while a background task is running MUST NOT steer or abort the task
+  expect(
+    classifyRealtimeInterruption("现在几点了？", { hasActiveTask: true }),
+  ).toBe("normal_interrupt");
+  expect(
+    classifyRealtimeInterruption("顺便问一下明天北京天气怎么样", { hasActiveTask: true }),
+  ).toBe("normal_interrupt");
+  expect(
+    classifyRealtimeInterruption("Rust 的 Pin 是干什么用的", { hasActiveTask: true }),
+  ).toBe("normal_interrupt");
+  expect(
+    classifyRealtimeInterruption("换个话题，明天星期几？", { hasActiveTask: true }),
+  ).toBe("normal_interrupt");
+  expect(
+    classifyRealtimeInterruption("Quick question, what day is tomorrow?", { hasActiveTask: true }),
+  ).toBe("normal_interrupt");
+
+  // 2. Explicit task steering commands reliably steer the ongoing task
+  expect(
+    classifyRealtimeInterruption("改用 Chrome 打开", { hasActiveTask: true }),
+  ).toBe("steer");
+  expect(
+    classifyRealtimeInterruption("不对，点左边那个按钮", { hasActiveTask: true }),
+  ).toBe("steer");
+  expect(
+    classifyRealtimeInterruption("再往下滚一点", { hasActiveTask: true }),
+  ).toBe("steer");
+  expect(
+    classifyRealtimeInterruption("顺便把标题也改一下", { hasActiveTask: true }),
+  ).toBe("steer");
+  expect(
+    classifyRealtimeInterruption("把输出改成中文表格", { hasActiveTask: true }),
+  ).toBe("steer");
+  expect(
+    classifyRealtimeInterruption("跳过这步", { hasActiveTask: true }),
+  ).toBe("steer");
+  expect(
+    classifyRealtimeInterruption("switch to Safari instead", { hasActiveTask: true }),
+  ).toBe("steer");
+
+  // 3. Explicit abandon / topic pivot cleanly switches tasks
+  expect(
+    classifyRealtimeInterruption("先别弄这个了，帮我看看日历", { hasActiveTask: true }),
+  ).toBe("pivot");
+  expect(
+    classifyRealtimeInterruption("算了，帮我查一下明天的机票", { hasActiveTask: true }),
+  ).toBe("pivot");
+  expect(
+    classifyRealtimeInterruption("Forget that, open Slack", { hasActiveTask: true }),
+  ).toBe("pivot");
+
+  // 4. Short stop / cancel commands including newly covered interjections
+  for (const phrase of ["停", "等等", "等一下", "暂停", "取消", "别打了", "stop", "hold on"]) {
+    expect(classifyRealtimeInterruption(phrase, { hasActiveTask: true })).toBe("cancel");
+  }
+
+  // 5. Action Guard voice confirmation & rejection
+  expect(
+    classifyRealtimeInterruption("确认", { hasActiveTask: true, hasPendingActionGuard: true }),
+  ).toBe("action_guard_approve");
+  expect(
+    classifyRealtimeInterruption("执行吧", { hasActiveTask: true, hasPendingActionGuard: true }),
+  ).toBe("action_guard_approve");
+  expect(
+    classifyRealtimeInterruption("不要执行", { hasActiveTask: true, hasPendingActionGuard: true }),
+  ).toBe("action_guard_reject");
+  expect(
+    classifyRealtimeInterruption("跳过", { hasActiveTask: true, hasPendingActionGuard: true }),
+  ).toBe("action_guard_reject");
+
+  // 6. Soft reset takes precedence over cancel/pivot, and noise is always filtered
+  expect(
+    classifyRealtimeInterruption("算了，重新开始", { hasActiveTask: true, isSoftReset: true }),
+  ).toBe("soft_reset");
+  expect(classifyRealtimeInterruption("嗯", { hasActiveTask: true })).toBe("noise");
+  expect(classifyRealtimeInterruption("[音乐]", { hasActiveTask: true })).toBe("noise");
+
+  // 7. When no background task is running, regular speech starts a normal foreground turn
+  expect(
+    classifyRealtimeInterruption("帮我看看今天的新闻", { hasActiveTask: false }),
+  ).toBe("new_turn");
+});
+
+test("Unified cursor status coordinator keeps display strictly single-line compact, syncs background silent tasks, and shows +N badge on concurrency", () => {
+  expect(sanitizeSingleLineCursorLabel("第一行\n第二行\t  第三行")).toBe("第一行 第二行 第三行");
+  expect(sanitizeSingleLineCursorLabel("这是一个非常非常非常非常非常长的鼠标状态文案测试超过二十四个字符").length).toBeLessThanOrEqual(24);
+
+  const dispatched: Array<Record<string, unknown>> = [];
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests((payload) => {
+    dispatched.push(payload as unknown as Record<string, unknown>);
+  });
+
+  try {
+    // 1. Passive realtime listening alone -> clean single-line, no badge, forceFollow
+    setCursorActivity({
+      id: "live_voice",
+      label: "实时聆听中…",
+      mode: "live",
+      priority: CURSOR_PRIORITY.PASSIVE_LIVE,
+      isWork: false,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      label: "实时聆听中…",
+      badge: "",
+      forceFollow: true,
+    });
+
+    // 2. Background silent task starts while listening -> surfaces silent task cleanly without bogus +1 for passive listening
+    setCursorActivity({
+      id: "bg_evolution",
+      label: "后台整理记忆…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+      isWork: true,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      label: "后台整理记忆…",
+      badge: "",
+      forceFollow: true,
+    });
+
+    // 3. Second concurrent background silent task starts -> single-line + `+1` badge!
+    setCursorActivity({
+      id: "bg_updater",
+      label: "后台下载更新 45%",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+      isWork: true,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      badge: "+1",
+      forceFollow: true,
+    });
+
+    // 4. Foreground detached task + concurrent silent tasks -> stays detached (never rips mouse!) with `+2` badge
+    setCursorActivity({
+      id: "fg_task",
+      label: "执行命令…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+      keepDetached: true,
+      isWork: true,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      label: "执行命令…",
+      badge: "+2",
+    });
+    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
+
+    // 5. Normal voice interruption (side-channel reply) while detached task + silent tasks run -> primary voice + `+3`
+    setCursorActivity({
+      id: "rt_side_reply",
+      label: "正在说话…",
+      mode: "waveform",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+      keepDetached: false,
+      isWork: true,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      label: "正在说话…",
+      badge: "+3",
+    });
+
+    // 6. Clearing all slots cleanly emits `hide`
+    clearCursorActivity("rt_side_reply");
+    clearCursorActivity("fg_task");
+    clearCursorActivity("bg_updater");
+    clearCursorActivity("bg_evolution");
+    clearCursorActivity("live_voice");
+    expect(dispatched.at(-1)).toEqual({ cmd: "hide" });
+
+    // 7. Pure reducer sanity check for 3 parallel read-only tools -> single line + `+2`
+    const snap = formatCompactCursorSnapshot([
+      {
+        id: "tool:1",
+        label: "搜索网页中…",
+        mode: "spinner",
+        priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+        keepDetached: true,
+        isWork: true,
+        resumeFromLast: false,
+        updatedAt: 3,
+      },
+      {
+        id: "tool:2",
+        label: "读取网页中…",
+        mode: "spinner",
+        priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+        keepDetached: true,
+        isWork: true,
+        resumeFromLast: false,
+        updatedAt: 2,
+      },
+      {
+        id: "tool:3",
+        label: "查阅知识库…",
+        mode: "spinner",
+        priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+        keepDetached: true,
+        isWork: true,
+        resumeFromLast: false,
+        updatedAt: 1,
+      },
+    ]);
+    expect(snap.label).toBe("搜索网页中…");
+    expect(snap.badge).toBe("+2");
+    expect(snap.activeWorkCount).toBe(3);
+  } finally {
+    setCursorDispatchSinkForTests(null);
+    resetCursorCoordinatorForTests();
+  }
 });

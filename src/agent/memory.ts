@@ -128,7 +128,6 @@ function defaultProfile(): MemoryProfile {
 export const memories = signal<MemoryItem[]>([]);
 export const memoryProfile = signal<MemoryProfile>(defaultProfile());
 export const soulContent = signal<string>("");
-export const memoryLoaded = signal(false);
 /** Subtle recent memory whisper shown briefly in UI when Halo remembers something new. */
 export const recentMemoryHint = signal<string | null>(null);
 
@@ -418,8 +417,6 @@ export async function loadMemoryStore(): Promise<void> {
     }
   } catch (err) {
     console.warn("Failed to load memory store:", err);
-  } finally {
-    memoryLoaded.set(true);
   }
 }
 

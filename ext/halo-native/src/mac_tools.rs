@@ -16,7 +16,6 @@ use crate::ffi;
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn halo_ensure_windows_shareable() -> i32;
-    fn halo_capture_probe_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
     fn halo_capture_screens_json(
         max_width: i32,
         quality: f64,
@@ -40,10 +39,6 @@ unsafe extern "C" {
         cursor_pid: i32,
         target_app_hint: *const std::ffi::c_char,
     ) -> *mut std::ffi::c_char;
-    #[allow(dead_code)]
-    fn halo_active_ime_json() -> *mut std::ffi::c_char;
-    #[allow(dead_code)]
-    fn halo_hanzi_to_pinyin_utf8(utf8: *const std::ffi::c_char) -> *mut std::ffi::c_char;
     fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
     fn halo_clipboard_read_text() -> *mut std::ffi::c_char;
     fn halo_clipboard_write_text(utf8_text: *const std::ffi::c_char) -> i32;
@@ -77,6 +72,7 @@ fn take_bridge_string(ptr: *mut std::ffi::c_char) -> Option<String> {
 
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 static INPUT_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
+static SHELL_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
 static LAST_RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -84,6 +80,13 @@ static LAST_RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// (invoked when the user clicks Stop or interrupts a task).
 pub fn cancel_active_input() {
     INPUT_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Cancels BOTH in-progress native input (typing/drag/scroll) AND any running `run_shell` child
+/// process group immediately so interrupts never hang waiting for a 120s shell timeout.
+pub fn cancel_active_execution() {
+    INPUT_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
+    SHELL_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Sleeps up to `ms` milliseconds in tiny 6ms slices, returning `false` immediately if
@@ -483,18 +486,6 @@ pub struct ScreenCaptureResult {
     pub active_system_overlays: Vec<SystemOverlayInfo>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenContentProbeResult {
-    pub ok: bool,
-    pub width: u32,
-    pub height: u32,
-    pub error: String,
-    pub error_code: String,
-    pub recording_active: bool,
-    pub excluded_window_count: usize,
-}
-
 pub fn ensure_windows_shareable() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -533,83 +524,6 @@ pub fn stop_capture_stream() {
         if !cfg!(test) {
             unsafe {
                 halo_capture_stream_stop();
-            }
-        }
-    }
-}
-
-pub fn probe_screen_content() -> ScreenContentProbeResult {
-    #[cfg(not(target_os = "macos"))]
-    {
-        ScreenContentProbeResult {
-            ok: false,
-            width: 0,
-            height: 0,
-            error: "Only supported on macOS".into(),
-            error_code: "unsupported".into(),
-            recording_active: false,
-            excluded_window_count: 0,
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if cfg!(test) {
-            return ScreenContentProbeResult {
-                ok: true,
-                width: 320,
-                height: 240,
-                error: String::new(),
-                error_code: String::new(),
-                recording_active: false,
-                excluded_window_count: 0,
-            };
-        }
-        let pid = std::process::id() as i32;
-        let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
-        let Some(text) = take_bridge_string(unsafe { halo_capture_probe_json(pid, cursor_pid) }) else {
-            return ScreenContentProbeResult {
-                ok: false,
-                width: 0,
-                height: 0,
-                error: "ScreenCaptureKit probe returned empty".into(),
-                error_code: "empty".into(),
-                recording_active: false,
-                excluded_window_count: 0,
-            };
-        };
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) {
-            ScreenContentProbeResult {
-                ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
-                width: v.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                height: v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                error: v
-                    .get("error")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                error_code: v
-                    .get("errorCode")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                recording_active: v
-                    .get("recordingActive")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false),
-                excluded_window_count: v
-                    .get("excludedWindowCount")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0) as usize,
-            }
-        } else {
-            ScreenContentProbeResult {
-                ok: false,
-                width: 0,
-                height: 0,
-                error: "Failed to parse ScreenCaptureKit probe response".into(),
-                error_code: "parse_error".into(),
-                recording_active: false,
-                excluded_window_count: 0,
             }
         }
     }
@@ -938,8 +852,6 @@ pub struct MouseActionPayload {
     pub dy: Option<i32>,
     pub label: Option<String>,
     pub modifiers: Option<Vec<String>>,
-    #[allow(dead_code)]
-    pub speed: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1086,13 +998,6 @@ pub fn should_use_transient_paste(clean_text: &str, is_secure_field: bool) -> bo
     let char_count = clean_text.chars().count();
     let newline_count = clean_text.chars().filter(|&c| c == '\n').count();
     char_count > 120 || newline_count >= 2 || (char_count > 32 && newline_count >= 1)
-}
-
-/// Returns the fixed status label displayed beside the virtual cursor during streaming text input.
-/// Kept static ("输入中") so rapid text entry never causes width jumps or label flicker.
-#[allow(dead_code)]
-pub fn format_live_typing_preview(_typed_so_far: &str) -> String {
-    "输入中".to_string()
 }
 
 pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> {
@@ -1397,7 +1302,6 @@ pub fn parse_modifier_flags(modifiers: Option<&[String]>) -> u64 {
 
 /// Maps printable US-ANSI ASCII characters to `(virtual_keycode, shift_required)` so Halo can
 /// emit genuine hardware keycodes through the active macOS keyboard layout / IME.
-#[allow(dead_code)]
 pub fn ascii_to_keycode_and_shift(ch: char) -> Option<(u16, bool)> {
     let pair = match ch {
         'a' => (0x00, false), 'A' => (0x00, true),
@@ -1451,123 +1355,6 @@ pub fn ascii_to_keycode_and_shift(ch: char) -> Option<(u16, bool)> {
         _ => return None,
     };
     Some(pair)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum ImeSegment {
-    Hanzi(String),
-    Other(String),
-}
-
-#[allow(dead_code)]
-fn is_hanzi(ch: char) -> bool {
-    let cp = ch as u32;
-    (0x4E00..=0x9FFF).contains(&cp) || (0x3400..=0x4DBF).contains(&cp)
-}
-
-/// Splits text into contiguous Hanzi clauses (capped at 10 chars for optimal Pinyin candidate-1
-/// accuracy) interleaved with non-Hanzi runs (ASCII, punctuation, digits, emojis).
-#[allow(dead_code)]
-pub fn split_ime_segments(text: &str) -> Vec<ImeSegment> {
-    const MAX_HANZI_CHUNK: usize = 10;
-    let mut out = Vec::new();
-    let mut cur_hanzi = String::new();
-    let mut cur_other = String::new();
-    let mut hanzi_count = 0usize;
-
-    for ch in text.chars() {
-        if ch == '\r' {
-            continue;
-        }
-        if is_hanzi(ch) {
-            if !cur_other.is_empty() {
-                out.push(ImeSegment::Other(std::mem::take(&mut cur_other)));
-            }
-            cur_hanzi.push(ch);
-            hanzi_count += 1;
-            if hanzi_count >= MAX_HANZI_CHUNK {
-                out.push(ImeSegment::Hanzi(std::mem::take(&mut cur_hanzi)));
-                hanzi_count = 0;
-            }
-        } else {
-            if !cur_hanzi.is_empty() {
-                out.push(ImeSegment::Hanzi(std::mem::take(&mut cur_hanzi)));
-                hanzi_count = 0;
-            }
-            cur_other.push(ch);
-        }
-    }
-    if !cur_hanzi.is_empty() {
-        out.push(ImeSegment::Hanzi(cur_hanzi));
-    }
-    if !cur_other.is_empty() {
-        out.push(ImeSegment::Other(cur_other));
-    }
-    out
-}
-
-/// Applies a UTF-16 `CFRange` replacement matching macOS `AXSelectedTextRange` semantics.
-#[allow(dead_code)]
-pub fn apply_utf16_replacement(base: &str, loc: usize, len: usize, insert: &str) -> String {
-    let units: Vec<u16> = base.encode_utf16().collect();
-    let start = loc.min(units.len());
-    let end = start.saturating_add(len).min(units.len());
-    let mut next = Vec::with_capacity(units.len() - (end - start) + insert.len());
-    next.extend_from_slice(&units[..start]);
-    next.extend(insert.encode_utf16());
-    next.extend_from_slice(&units[end..]);
-    String::from_utf16_lossy(&next)
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-struct ActiveImeInfo {
-    name: String,
-    is_layout: bool,
-    is_pinyin: bool,
-}
-
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-fn get_active_ime() -> Option<ActiveImeInfo> {
-    if cfg!(test) {
-        return None;
-    }
-    let json = take_bridge_string(unsafe { halo_active_ime_json() })?;
-    serde_json::from_str::<ActiveImeInfo>(&json).ok()
-}
-
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-pub fn hanzi_to_pinyin(text: &str) -> Option<String> {
-    let cstr = std::ffi::CString::new(text).ok()?;
-    let py = take_bridge_string(unsafe { halo_hanzi_to_pinyin_utf8(cstr.as_ptr()) })?;
-    if py.is_empty() { None } else { Some(py) }
-}
-
-#[allow(dead_code)]
-pub fn format_ime_badge(raw_name: &str) -> Option<String> {
-    let trimmed = raw_name.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // Strip trailing parenthetical qualifiers like "Pinyin - Simplified" -> "Pinyin"
-    let short = trimmed
-        .split(['(', '（', '—'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
-    let count = short.chars().count();
-    if count == 0 {
-        None
-    } else if count <= 6 {
-        Some(short.to_string())
-    } else {
-        Some(short.chars().take(6).collect())
-    }
 }
 
 pub fn parse_modifiers_and_key(keys: &[String]) -> Result<(u16, u64), String> {
@@ -1848,13 +1635,17 @@ fn run_command_with_timeout(mut cmd: Command, timeout_ms: u64) -> Result<ExecRes
 
     let limit = Duration::from_millis(timeout_ms.clamp(500, 120_000));
     let start = Instant::now();
+    let my_cancel_gen = SHELL_CANCEL_GEN.load(Ordering::Acquire);
     let mut timed_out = false;
+    let mut cancelled = false;
     let exit_code = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code().unwrap_or(-1),
             Ok(None) => {
-                if start.elapsed() >= limit {
-                    timed_out = true;
+                let is_cancelled = SHELL_CANCEL_GEN.load(Ordering::Acquire) != my_cancel_gen;
+                if is_cancelled || start.elapsed() >= limit {
+                    timed_out = !is_cancelled;
+                    cancelled = is_cancelled;
                     #[cfg(unix)]
                     unsafe {
                         // Kill the entire process group so grandchildren cannot hold stdout/stderr pipes open
@@ -1872,6 +1663,10 @@ fn run_command_with_timeout(mut cmd: Command, timeout_ms: u64) -> Result<ExecRes
 
     let stdout_bytes = out_thread.join().unwrap_or_default();
     let stderr_bytes = err_thread.join().unwrap_or_default();
+
+    if cancelled {
+        return Err("命令已中止".into());
+    }
 
     Ok(ExecResult {
         exit_code,

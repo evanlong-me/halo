@@ -2,6 +2,12 @@ import { signal } from "nsh";
 import { settings } from "../llm/providers";
 import { Native } from "../native";
 import {
+  clearCursorActivity,
+  CURSOR_PRIORITY,
+  invalidateCursorSyncCache,
+  setCursorActivity,
+} from "./cursor-status";
+import {
   inferContextVoiceInstruct,
   isLocalVoiceReady,
   isPrematureCompletionClaim,
@@ -13,7 +19,6 @@ import {
 
 export type LocalRealtimeMode = "live" | "ptt";
 
-export const realtimeConnected = signal(false);
 export const realtimeLiveConnecting = signal(false);
 export const realtimeLiveActive = signal(false);
 export const realtimeSessionMode = signal<"idle" | "live" | "ptt">("idle");
@@ -21,19 +26,109 @@ export const realtimePttHolding = signal(false);
 export const realtimePttStandby = signal(false);
 export const realtimeLiveStatus = signal<string>("未连接");
 export const realtimeLiveMuted = signal(false);
-export const realtimeLiveTranscript = signal<string>("");
 
 const CN_CANCEL_INTENT_RE =
-  /^(?:先|请|快|快点|赶紧|马上)?(?:停|停下|停一下|停止|别动|先别动|别点了|不要点了|别操作了|不要操作了|别弄了|莫动|莫点了|算了|算了吧|取消吧|不用了|先不用了)(?:[，。！？!,.?\s]*)$/;
+  /^(?:先|请|快|快点|赶紧|马上)?(?:停|停下|停下吧|停一下|停止|先停|等等|等一下|慢着|暂停|取消|别动|先别动|别点了|不要点了|别打了|不要打了|别操作了|不要操作了|别弄了|莫动|莫点了|算了|算了吧|取消吧|不用了|先不用了)(?:[，。！？!,.?\s]*)$/;
 
 const EN_CANCEL_INTENT_RE =
-  /^(?:please\s+)?(?:stop|stop it|stop that|cancel|cancel that|abort|never\s*mind|hold on|wait)(?:[!.,?\s]*)$/i;
+  /^(?:please\s+)?(?:stop|stop it|stop that|cancel|cancel that|abort|never\s*mind|hold on|wait|pause)(?:[!.,?\s]*)$/i;
 
 const CN_PIVOT_INTENT_RE =
   /^(?:等等|等一下|慢着|先别|别管|不用管|先不管|算了|不用了|换个|换一(?:个|种)|不是(?:这个|那个)|不对|改(?:成|做|看|用)|我(?:想问|要问|是说|是想)|先帮我|另外|顺便问一下|停一下)[，,、\s]*.+/;
 
 const EN_PIVOT_INTENT_RE =
   /^(?:wait|hold on|actually|never\s*mind|scratch that|instead|forget that|switch to|let'?s\s+(?:do|check|try)|no,?\s+i\s+(?:mean|want))\b.+/i;
+
+const CN_EXPLICIT_ABANDON_PIVOT_RE =
+  /^(?:(?:先)?别(?:弄|做|查|找|管|点|搜|写|发)(?:这个|它|那个)?了|别管(?:这个|它|当前(?:任务)?)了|不用(?:弄|做|查|找|管|继续)(?:这个|它)?了?|算了[，,\s]+(?:帮我|给我|去|查|搜|打开|换|看|做|写)|换个(?:任务|方向|需求)|停一下[，,\s]+(?:帮我|去|换|做|查|打开))/;
+
+const EN_EXPLICIT_ABANDON_PIVOT_RE =
+  /^(?:forget that|scratch that|never\s*mind|abort that|drop that|stop that)[,\s]+.+/i;
+
+const CN_SIDE_QUESTION_RE =
+  /^(?:顺便问(?:一下|个)?|我(?:想问|要问|先问|问一下)|请问(?:一下)?|问个问题|话说|对了[，,\s]+.*(?:吗|呢|几|什么|谁|哪|怎么|为什么|[?？]$)|换个话题[，,\s]+.*(?:吗|呢|几|什么|谁|哪|怎么|为什么|[?？]$))/;
+
+const EN_SIDE_QUESTION_RE =
+  /^(?:by the way|btw|quick question|off topic|side question)\b/i;
+
+const CN_EXPLICIT_STEER_RE =
+  /^(?:请|先|再|帮我|麻烦|等等[，,\s]+|等一下[，,\s]+)?(?:改(?:成|用|为|做|一下)|换(?:成|用|一个|个)|不要(?:点|用|选|写|发|搜)|别(?:点|用|选|写|发|搜)|点(?:一下|击)?(?:左边|右边|上面|下面|这个|那个|第|旁边|取消|确认|发送|保存)|(?:往|向)[上下左右]?(?:滚|滑|翻|拉)|再(?:往|向|多|少|试|点|查|找|搜)|顺便(?:把|帮我把|也把|加上|写上|改|发|存|导出)|另外(?:把|也把|加上|帮我把)|把.{1,28}(?:改成|换成|加上|删掉|去掉|发给|存到|导出)|不对|不是(?:这个|那个)|错了|搞错了|点错了|漏了|少了|跳过(?:这步|这个)|继续|接着(?:做|执行|往下)|加快|慢一点|简洁一点|详细一点|用(?:中文|英文|Chrome|Safari|终端|命令行)|改成(?:中文|英文|Markdown|表格))/;
+
+const CN_INLINE_STEER_RE =
+  /(?:调整一下|修正一下|补充一下|点右边|点左边|点上面|点下面|往下滚|往上滚|往左滑|往右滑|改用.{1,16}|换成.{1,16}|把.{1,20}(?:改成|换成|加上|删掉|去掉)|当前(?:这个|任务).{0,8}(?:改|换|加|删|跳))/;
+
+const EN_EXPLICIT_STEER_RE =
+  /^(?:(?:wait|hold on)[,\s]+)?(?:switch to|use .+ instead|instead[,\s]+(?:use|click|open|try|search|write|do)|actually[,\s]+(?:use|click|open|try|change|make|add|put|search|do)|no[,\s]+(?:click|use|the other|i mean|change|i want)|click (?:the|on)|scroll (?:up|down|left|right)|also (?:add|include|update|save)|change (?:it|that|the) to|make it|skip (?:this|that)|continue|keep going)\b/i;
+
+const ACTION_GUARD_APPROVE_RE =
+  /^(?:好|好的|可以|行|确认|允许|同意|执行|执行吧|继续|继续执行|没问题|嗯好|ok|okay|yes|yeah|confirm|approve|proceed|go ahead)(?:[，。！？!,.?\s]*)$/i;
+
+const ACTION_GUARD_REJECT_RE =
+  /^(?:不|不要|不行|拒绝|跳过|取消|算了|别执行|不要执行|别做|先别|no|nope|reject|deny|skip|cancel|don't)(?:[，。！？!,.?\s]*)$/i;
+
+export type RealtimeInterruptKind =
+  | "noise"
+  | "action_guard_approve"
+  | "action_guard_reject"
+  | "cancel"
+  | "soft_reset"
+  | "steer"
+  | "pivot"
+  | "normal_interrupt"
+  | "new_turn";
+
+export interface RealtimeInterruptContext {
+  /** Whether a multi-step Realtime task or background Control task is currently running. */
+  hasActiveTask: boolean;
+  /** Whether a high-risk Action Guard prompt is awaiting user confirmation. */
+  hasPendingActionGuard?: boolean;
+  /** Whether `parseSoftResetIntent(text).isReset` matched. */
+  isSoftReset?: boolean;
+}
+
+/**
+ * Unified intent router for Realtime voice & text interruptions:
+ * - Normal interruptions / unrelated questions (`normal_interrupt`) NEVER abort, pause, or pollute
+ *   an ongoing background/multi-step task; they are answered on a concurrent side channel.
+ * - ONLY explicit task steering (`steer`) adjusts/redirects the active task, preserving its plan & goal.
+ * - ONLY explicit abandon/pivot (`pivot`), cancel (`cancel`), or reset (`soft_reset`) terminates the task.
+ */
+export function classifyRealtimeInterruption(
+  text: string,
+  ctx: RealtimeInterruptContext,
+): RealtimeInterruptKind {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || isLikelyNoiseTranscript(clean)) {
+    return "noise";
+  }
+  if (ctx.hasPendingActionGuard) {
+    if (ACTION_GUARD_APPROVE_RE.test(clean)) return "action_guard_approve";
+    if (ACTION_GUARD_REJECT_RE.test(clean)) return "action_guard_reject";
+  }
+  if (ctx.isSoftReset) {
+    return "soft_reset";
+  }
+  if (isLiveActionCancelIntent(clean)) {
+    return "cancel";
+  }
+  if (!ctx.hasActiveTask) {
+    return "new_turn";
+  }
+  if (CN_EXPLICIT_ABANDON_PIVOT_RE.test(clean) || EN_EXPLICIT_ABANDON_PIVOT_RE.test(clean)) {
+    return "pivot";
+  }
+  if (CN_SIDE_QUESTION_RE.test(clean) || EN_SIDE_QUESTION_RE.test(clean)) {
+    return "normal_interrupt";
+  }
+  if (
+    CN_EXPLICIT_STEER_RE.test(clean) ||
+    CN_INLINE_STEER_RE.test(clean) ||
+    EN_EXPLICIT_STEER_RE.test(clean)
+  ) {
+    return "steer";
+  }
+  return "normal_interrupt";
+}
 
 const NOISE_ONLY_PUNCT_RE = /^[\s\p{P}\p{S}♪♫🎵🎶]+$/u;
 const NOISE_BRACKET_TAG_RE = /^(?:[\[(（【]\s*(?:音乐|掌声|笑声|咳嗽|噪音|杂音|背景音|静音|空白|music|applause|laughter|noise|silence)\s*[\])）】]\s*)+$/i;
@@ -400,7 +495,7 @@ export class LocalSpeechPipeline {
 
 export interface LocalLiveCallbacks {
   onUserUtterance: (text: string) => void;
-  onBargeIn?: () => void;
+  onBargeIn?: (reason?: "speech_barge_in" | "user_speech_start" | "ptt_press") => void;
   onSystemNote?: (title: string, detail?: string, ok?: boolean) => void;
   onSessionStopped?: () => void;
 }
@@ -408,6 +503,7 @@ export interface LocalLiveCallbacks {
 interface LocalLiveSessionState {
   id: number;
   mode: LocalRealtimeMode;
+  pttReturnToLive: boolean;
   stopped: boolean;
   callbacks: LocalLiveCallbacks;
   pttHolding: boolean;
@@ -420,6 +516,7 @@ interface LocalLiveSessionState {
 }
 
 export type LiveCursorPhase =
+  | "connecting"
   | "listening"
   | "hearing"
   | "transcribing"
@@ -429,13 +526,22 @@ export type LiveCursorPhase =
   | "ptt_hold"
   | "ptt_standby";
 
-let lastLiveCursorKey = "";
-
 export function resetLiveCursorStateCache(): void {
-  lastLiveCursorKey = "";
+  invalidateCursorSyncCache();
 }
 
-registerLiveCursorOwnerCheck(() => realtimeLiveActive() || realtimeLiveConnecting());
+export function isRealtimeActivelyBusy(): boolean {
+  if (realtimeLiveConnecting()) return true;
+  if (!realtimeLiveActive()) return false;
+  if (realtimeSessionMode() === "live") return true;
+  return (
+    realtimePttHolding() ||
+    latestSpeakerActive ||
+    Boolean(activeSession?.transcribing)
+  );
+}
+
+registerLiveCursorOwnerCheck(() => isRealtimeActivelyBusy());
 
 export interface LiveCursorPayload {
   cmd: "mode" | "hide";
@@ -444,6 +550,7 @@ export interface LiveCursorPayload {
   forceFollow?: boolean;
   level?: number;
   label?: string;
+  badge?: string;
 }
 
 /**
@@ -454,29 +561,33 @@ export interface LiveCursorPayload {
  */
 export function buildLiveCursorPayload(
   phase: LiveCursorPhase,
-  opts?: { label?: string; level?: number; keepDetached?: boolean },
+  opts?: { label?: string; level?: number; keepDetached?: boolean; badge?: string },
 ): LiveCursorPayload {
   const label =
     opts?.label ??
-    (phase === "listening"
-      ? "实时聆听中…"
-      : phase === "hearing"
-        ? "正在听你说…"
-        : phase === "transcribing"
-          ? "听写识别中…"
-          : phase === "thinking"
-            ? "思考中…"
-            : phase === "speaking"
-              ? "正在说话…"
-              : phase === "muted"
-                ? "通话已静音"
-                : phase === "ptt_hold"
-                  ? "按住聆听中…"
-                  : "");
+    (phase === "connecting"
+      ? "准备本地语音…"
+      : phase === "listening"
+        ? "实时聆听中…"
+        : phase === "hearing"
+          ? "正在听你说…"
+          : phase === "transcribing"
+            ? "听写识别中…"
+            : phase === "thinking"
+              ? "思考中…"
+              : phase === "speaking"
+                ? "正在说话…"
+                : phase === "muted"
+                  ? "通话已静音"
+                  : phase === "ptt_hold"
+                    ? "按住聆听中…"
+                    : "");
 
   if (phase === "ptt_standby") {
     return { cmd: "hide" };
   }
+
+  const badge = opts?.badge;
 
   if (phase === "listening") {
     return {
@@ -486,6 +597,7 @@ export function buildLiveCursorPayload(
       forceFollow: true,
       level: opts?.level ?? 0.14,
       label,
+      ...(badge !== undefined ? { badge } : {}),
     };
   }
 
@@ -497,6 +609,7 @@ export function buildLiveCursorPayload(
       forceFollow: true,
       level: 0.0,
       label,
+      ...(badge !== undefined ? { badge } : {}),
     };
   }
 
@@ -508,6 +621,7 @@ export function buildLiveCursorPayload(
       forceFollow: true,
       level: opts?.level ?? 0.16,
       label,
+      ...(badge !== undefined ? { badge } : {}),
     };
   }
 
@@ -519,16 +633,18 @@ export function buildLiveCursorPayload(
       forceFollow: true,
       level: opts?.level ?? 0.18,
       label,
+      ...(badge !== undefined ? { badge } : {}),
     };
   }
 
-  if (phase === "transcribing") {
+  if (phase === "transcribing" || phase === "connecting") {
     return {
       cmd: "mode",
       mode: "spinner",
       follow: true,
       forceFollow: true,
       label,
+      ...(badge !== undefined ? { badge } : {}),
     };
   }
 
@@ -538,6 +654,7 @@ export function buildLiveCursorPayload(
         cmd: "mode",
         mode: "spinner",
         label,
+        ...(badge !== undefined ? { badge } : {}),
       }
     : {
         cmd: "mode",
@@ -545,23 +662,37 @@ export function buildLiveCursorPayload(
         follow: true,
         forceFollow: true,
         label,
+        ...(badge !== undefined ? { badge } : {}),
       };
 }
 
 /**
- * Synchronizes the 120Hz virtual cursor's visual mode & right-side copy with the
- * current full-duplex real-time phase (only emits IPC on actual state transitions;
- * live waveform amplitude is streamed continuously by Rust `audio_native.rs`).
+ * Synchronizes the unified single-line virtual cursor coordinator with the current
+ * full-duplex realtime voice phase. Active background/concurrent tasks automatically
+ * compose into a single line with a compact `+N` badge instead of clobbering each other.
  */
 export function syncLiveCursorState(
   phase: LiveCursorPhase,
   opts?: { label?: string; level?: number; force?: boolean; keepDetached?: boolean },
 ): void {
+  if (phase === "ptt_standby") {
+    clearCursorActivity("live_voice", { force: opts?.force });
+    return;
+  }
   const payload = buildLiveCursorPayload(phase, opts);
-  const key = `${phase}|${payload.label ?? ""}|${payload.forceFollow ? "f" : "d"}`;
-  if (!opts?.force && key === lastLiveCursorKey) return;
-  lastLiveCursorKey = key;
-  void Native.virtualCursor(payload).catch(() => undefined);
+  const isPassive = phase === "listening" || phase === "muted";
+  setCursorActivity(
+    {
+      id: "live_voice",
+      label: payload.label ?? "",
+      mode: payload.mode ?? "live",
+      priority: isPassive ? CURSOR_PRIORITY.PASSIVE_LIVE : CURSOR_PRIORITY.FOREGROUND_VOICE,
+      keepDetached: Boolean(opts?.keepDetached && phase === "thinking"),
+      level: payload.level,
+      isWork: !isPassive,
+    },
+    { force: opts?.force },
+  );
 }
 
 let sessionSeq = 0;
@@ -586,6 +717,12 @@ export function toggleLocalLiveMute(): boolean {
 export function beginLocalPttPress(): void {
   if (activeSession && !activeSession.stopped) {
     activeSession.beginPttPress();
+    return;
+  }
+  if (realtimeLiveConnecting()) {
+    pendingPttCancelDuringConnect = false;
+    pendingPttCommitAfterConnect = false;
+    realtimePttHolding.set(true);
   }
 }
 
@@ -621,7 +758,6 @@ export async function stopLocalLiveSession(): Promise<void> {
     cur.stopped = true;
     cur.callbacks.onSessionStopped?.();
   }
-  realtimeConnected.set(false);
   realtimeLiveConnecting.set(false);
   realtimeLiveActive.set(false);
   realtimeSessionMode.set("idle");
@@ -629,14 +765,13 @@ export async function stopLocalLiveSession(): Promise<void> {
   realtimePttStandby.set(false);
   realtimeLiveMuted.set(false);
   realtimeLiveStatus.set("未连接");
-  realtimeLiveTranscript.set("");
   latestSpeakerActive = false;
+  clearCursorActivity("live_voice", { force: true });
   resetLiveCursorStateCache();
 
   await Native.voiceStopSpeak().catch(() => undefined);
   await Native.voiceStreamStop().catch(() => undefined);
   await Native.stopCaptureStream().catch(() => undefined);
-  void Native.virtualCursor({ cmd: "hide" }).catch(() => undefined);
 }
 
 export async function startLocalLiveSession(params: {
@@ -654,7 +789,7 @@ export async function startLocalLiveSession(params: {
   realtimePttStandby.set(params.interactionMode === "ptt");
   realtimePttHolding.set(params.interactionMode === "ptt");
   realtimeLiveStatus.set("准备本地语音…");
-  realtimeLiveTranscript.set("");
+  syncLiveCursorState("connecting", { force: true });
   latestSpeakerActive = false;
   pendingPttCommitAfterConnect = false;
   pendingPttCancelDuringConnect = false;
@@ -668,6 +803,7 @@ export async function startLocalLiveSession(params: {
     realtimePttHolding.set(false);
     realtimePttStandby.set(false);
     realtimeLiveStatus.set("未下载语音包");
+    clearCursorActivity("live_voice", { force: true });
     params.callbacks.onSystemNote?.(
       "请先下载离线语音包",
       "前往「设置 → 声音」下载语音听写与方言发声模型即可开启本地实时语音。",
@@ -691,9 +827,35 @@ export async function startLocalLiveSession(params: {
   const asrQueue: Uint8Array[] = [];
   let drainingAsrQueue = false;
 
+  const restoreIdleStatusAndCursor = () => {
+    const toolsRunning = Boolean(params.isExecutingTools?.());
+    if (realtimeLiveMuted()) {
+      realtimeLiveStatus.set("已静音");
+      if (!toolsRunning) syncLiveCursorState("muted");
+      return;
+    }
+    if (latestSpeakerActive) {
+      realtimeLiveStatus.set("说话中…");
+      if (!toolsRunning) syncLiveCursorState("speaking");
+      return;
+    }
+    if (params.isAssistantBusy()) {
+      if (!toolsRunning) syncLiveCursorState("thinking");
+      return;
+    }
+    if (state.mode === "ptt" && !state.pttHolding) {
+      realtimeLiveStatus.set("松手待命");
+      if (!toolsRunning) syncLiveCursorState("ptt_standby");
+    } else {
+      realtimeLiveStatus.set("聆听中…");
+      if (!toolsRunning) syncLiveCursorState("listening");
+    }
+  };
+
   const state: LocalLiveSessionState = {
     id: sessionId,
     mode: params.interactionMode,
+    pttReturnToLive: false,
     stopped: false,
     callbacks: params.callbacks,
     pttHolding: params.interactionMode === "ptt",
@@ -720,6 +882,8 @@ export async function startLocalLiveSession(params: {
     },
     beginPttPress: () => {
       if (state.stopped) return;
+      // Preserve live-call mode when the user holds PTT mid-call as a temporary barge-in override
+      state.pttReturnToLive = state.mode === "live" || state.pttReturnToLive;
       state.mode = "ptt";
       state.pttHolding = true;
       state.pttChunks = [];
@@ -727,20 +891,29 @@ export async function startLocalLiveSession(params: {
       realtimePttStandby.set(false);
       realtimePttHolding.set(true);
       realtimeLiveStatus.set("聆听中…");
+      void Native.voiceStreamSetBargeInEnabled(false).catch(() => undefined);
       interruptLocalSpeech();
-      state.callbacks.onBargeIn?.();
+      state.callbacks.onBargeIn?.("ptt_press");
       syncLiveCursorState("ptt_hold", { force: true });
     },
     commitPttRelease: async () => {
       if (state.stopped || !state.pttHolding) return;
       state.pttHolding = false;
       realtimePttHolding.set(false);
-      realtimePttStandby.set(true);
+      const returnToLive = state.pttReturnToLive;
+      state.pttReturnToLive = false;
+      if (returnToLive) {
+        state.mode = "live";
+        realtimeSessionMode.set("live");
+        realtimePttStandby.set(false);
+        void Native.voiceStreamSetBargeInEnabled(true).catch(() => undefined);
+      } else {
+        realtimePttStandby.set(true);
+      }
       const chunks = state.pttChunks.splice(0, state.pttChunks.length);
       const pcm = concatBytes(chunks);
       if (pcm.byteLength < 5120) {
-        realtimeLiveStatus.set("松手待命");
-        syncLiveCursorState("ptt_standby");
+        restoreIdleStatusAndCursor();
         return;
       }
       enqueueAsrPcm(pcm);
@@ -749,9 +922,17 @@ export async function startLocalLiveSession(params: {
       state.pttHolding = false;
       state.pttChunks = [];
       realtimePttHolding.set(false);
-      realtimePttStandby.set(true);
-      realtimeLiveStatus.set("已取消");
-      syncLiveCursorState("ptt_standby");
+      const returnToLive = state.pttReturnToLive;
+      state.pttReturnToLive = false;
+      if (returnToLive) {
+        state.mode = "live";
+        realtimeSessionMode.set("live");
+        realtimePttStandby.set(false);
+        void Native.voiceStreamSetBargeInEnabled(true).catch(() => undefined);
+      } else {
+        realtimePttStandby.set(true);
+      }
+      restoreIdleStatusAndCursor();
     },
   };
 
@@ -786,19 +967,9 @@ export async function startLocalLiveSession(params: {
           const text = (res.text ?? "").trim();
           if (state.stopped || activeSession?.id !== sessionId) return;
           if (text && !isLikelyNoiseTranscript(text)) {
-            realtimeLiveTranscript.set(text);
             state.callbacks.onUserUtterance(text);
-          } else if (!params.isAssistantBusy() && !latestSpeakerActive) {
-            realtimeLiveStatus.set(state.mode === "ptt" ? "松手待命" : "聆听中…");
-            if (!params.isExecutingTools?.()) {
-              syncLiveCursorState(
-                state.mode === "ptt"
-                  ? "ptt_standby"
-                  : realtimeLiveMuted()
-                    ? "muted"
-                    : "listening",
-              );
-            }
+          } else {
+            restoreIdleStatusAndCursor();
           }
         } catch (err) {
           if (!state.stopped) {
@@ -807,6 +978,7 @@ export async function startLocalLiveSession(params: {
               err instanceof Error ? err.message : String(err),
               false,
             );
+            restoreIdleStatusAndCursor();
           }
         } finally {
           state.transcribing = false;
@@ -820,13 +992,15 @@ export async function startLocalLiveSession(params: {
   try {
     void Native.voicePrewarm().catch(() => undefined);
     await Native.voiceStreamStart(16000);
+    await Native.voiceStreamSetBargeInEnabled(params.interactionMode === "live").catch(
+      () => undefined,
+    );
     if (state.stopped || activeSession?.id !== sessionId) {
       await Native.voiceStreamStop().catch(() => undefined);
       return false;
     }
 
     realtimeLiveConnecting.set(false);
-    realtimeConnected.set(true);
     realtimeLiveActive.set(true);
     realtimeLiveStatus.set("聆听中…");
     resetLiveCursorStateCache();
@@ -856,7 +1030,14 @@ export async function startLocalLiveSession(params: {
           if (state.stopped) break;
           if (!poll) {
             consecutivePollFailures += 1;
-            if (consecutivePollFailures >= 5) break;
+            if (consecutivePollFailures >= 5) {
+              params.callbacks.onSystemNote?.(
+                "实时语音连接中断",
+                "麦克风音频流连续异常，已自动结束实时语音。",
+                false,
+              );
+              break;
+            }
             continue;
           }
           consecutivePollFailures = 0;
@@ -908,12 +1089,16 @@ export async function startLocalLiveSession(params: {
           // Live Full-Duplex mode
           if (!realtimeLiveMuted()) {
             const toolsRunning = Boolean(params.isExecutingTools?.());
-            // Trust ONLY verified Rust DSP bargeIn (AEC3 + vocal texture + sustained >=180ms
-            // high-confidence neural VAD) so ambient noise, clicks, or inter-clause gaps never
-            // falsely cut off AI speech mid-sentence.
+            // Ensure realtime mode responds to user interruption in ANY state:
+            // 1. Verified Rust DSP bargeIn during AI speech -> cuts TTS in <2ms.
+            // 2. Fresh voice onset (gateOpen rising edge) while Halo is thinking/acting/speaking ->
+            //    immediately silences any pending speech without destroying background tasks.
             if (bargeIn) {
               interruptLocalSpeech();
-              state.callbacks.onBargeIn?.();
+              state.callbacks.onBargeIn?.("speech_barge_in");
+            } else if (gateOpen && !prevGateOpen && (params.isAssistantBusy() || speakerActive)) {
+              interruptLocalSpeech();
+              state.callbacks.onBargeIn?.("user_speech_start");
             }
 
             if (gateOpen) {
@@ -922,15 +1107,15 @@ export async function startLocalLiveSession(params: {
                   liveSpeechChunks.push(c);
                   liveSpeechBytes += c.byteLength;
                 }
+                preRoll.length = 0;
+                preRollBytes = 0;
               }
               for (const c of rawChunks) {
                 liveSpeechChunks.push(c);
                 liveSpeechBytes += c.byteLength;
               }
-              // Never rip the virtual cursor away from an active desktop click/typing operation
-              if (!toolsRunning) {
-                syncLiveCursorState("hearing", { level: Math.max(0.08, poll.level) });
-              }
+              // Always sync hearing state (cursor coordinator keeps detached tools anchored & shows +N badge)
+              syncLiveCursorState("hearing", { level: Math.max(0.08, poll.level) });
               if (liveSpeechBytes >= MAX_LIVE_UTTERANCE_BYTES) {
                 const pcm = concatBytes(liveSpeechChunks);
                 liveSpeechChunks = [];
@@ -944,8 +1129,8 @@ export async function startLocalLiveSession(params: {
                 liveSpeechBytes = 0;
                 if (pcm.byteLength >= 7680) {
                   enqueueAsrPcm(pcm);
-                } else if (!toolsRunning && !params.isAssistantBusy() && !speakerActive) {
-                  syncLiveCursorState("listening");
+                } else {
+                  restoreIdleStatusAndCursor();
                 }
               } else if (prevGateOpen && !toolsRunning && !params.isAssistantBusy() && !speakerActive) {
                 syncLiveCursorState("listening");
