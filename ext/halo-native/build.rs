@@ -17,6 +17,8 @@ fn main() {
             "ImageIO",
             "ScreenCaptureKit",
             "UniformTypeIdentifiers",
+            "QuickLookThumbnailing",
+            "QuickLookUI",
         ] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }

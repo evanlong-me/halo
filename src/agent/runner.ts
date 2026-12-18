@@ -31,11 +31,13 @@ import {
   realtimePttHolding,
   realtimePttStandby,
   realtimeSessionMode,
+  sendRealtimeLiveContextNote,
   setRealtimeLiveToolStatus,
   startLiveRealtimeSession,
   stopLiveRealtimeSession,
   supportsNativeRealtime,
   toggleRealtimeMute,
+  type LiveToolCallContext,
   type ParsedPointTag,
   type RealtimeInteractionMode,
 } from "../llm/realtime";
@@ -107,10 +109,23 @@ import {
   type TaskRoutingInput,
   type WorkingMemoryEcho,
 } from "./flow";
+import {
+  isLiveActionCancelIntent,
+  RealtimeActionCoordinator,
+} from "./realtime-coordinator";
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import { parseVoiceToneTag, voiceNotice } from "./voice";
 import { webFetch, webSearch } from "./web";
+import {
+  annotateOnBoard,
+  buildBoardContextSummary,
+  controlBoard,
+  presentOnBoard,
+  type BoardAnnotationKind,
+  type BoardLayout,
+  type PresentBoardItemInput,
+} from "./board";
 
 export type { RecordedStep, TimelineItem } from "./sessions";
 export type { PlanStepStatus, TaskPlanStep } from "./context";
@@ -158,6 +173,32 @@ export const activeReplayStepIndex = signal<number>(-1);
 export const replayStage = signal<ReplayStage>("idle");
 /** Count of trajectory steps already completed in the current replay run. */
 export const completedReplaySteps = signal<number>(0);
+/** Whether a full-duplex realtime session currently has an active delegated desktop operation. */
+export const realtimeActionRunning = signal<boolean>(false);
+/** Live progress label of the active delegated desktop operation during a realtime session. */
+export const realtimeActionLabel = signal<string>("");
+
+const realtimeCoordinator = new RealtimeActionCoordinator();
+
+export function stopRealtimeActionOnly(): boolean {
+  const res = realtimeCoordinator.abortActive("user_stop");
+  resolveActionGuard(false);
+  realtimeActionRunning.set(false);
+  realtimeActionLabel.set("");
+  if (res.aborted) {
+    sendRealtimeLiveContextNote("用户刚刚手动停止了当前桌面操作，操作已立即中止。", {
+      speakable: false,
+    });
+    appendTimeline({
+      kind: "system",
+      title: "已停止当前桌面操作",
+      ok: true,
+    });
+    playSfx("stop");
+    clearVirtualCursorCircleOnly();
+  }
+  return res.aborted;
+}
 
 export interface PendingActionGuard {
   id: string;
@@ -653,6 +694,12 @@ function friendlyToolStatus(name: string): string {
     case "clipboard_read":
     case "clipboard_write":
       return "处理剪贴板…";
+    case "board_present":
+      return "展示小黑板…";
+    case "board_annotate":
+      return "小黑板画圈讲解…";
+    case "board_control":
+      return "调整小黑板…";
     case "update_plan":
       return "更新计划…";
     case "load_skill":
@@ -733,7 +780,10 @@ const LONG_TASK_DISCIPLINE_RULE = [
 const AGENT_RESEARCH_TOOLS_RULE =
   "Use available web, memory, knowledge-base, skill, and MCP tools directly whenever relevant.";
 
-function buildLiveRealtimeSystemPrompt(
+const BOARD_USAGE_RULE =
+  "Use Halo Board (`board_present`, `board_annotate`, `board_control`) as your adaptive floating blackboard to display generated images/videos, multi-file comparisons, previews, rich explanations, or interactive HTML, and draw animated circles/arrows/spotlights while explaining.";
+
+export function buildLiveRealtimeSystemPrompt(
   hybridControlEnabled = false,
   controlModelName = "",
   userPromptHint = "",
@@ -741,24 +791,26 @@ function buildLiveRealtimeSystemPrompt(
 ): string {
   const memorySection = buildMemoryPromptSection(userPromptHint).slice(0, 1200);
   const workingEchoSection = buildWorkingMemoryEchoSection(recentTaskEchoes).slice(0, 600);
+  const boardSection = buildBoardContextSummary().slice(0, 800);
 
   const coreRole = openAiLiveMode
     ? [
         `You are Halo, a macOS desktop assistant in full-duplex live voice mode backed by a desktop control agent (${controlModelName || "gpt-6.1-terra"}).`,
-        "When the user asks about anything on screen or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web, acknowledge briefly and immediately delegate to the client.",
+        "ACTION-FIRST: Whenever the user asks about anything on screen or asks to click, type, scroll, open an app/URL, manage files, run commands, or search the web, acknowledge briefly and delegate to the client immediately. NEVER say you cannot see the screen or cannot control the Mac, and NEVER give manual click instructions instead of delegating.",
+        "HONESTY: Never claim an action is finished or succeeded before receiving the delegation result. Before completion, only say you are checking/operating or relay the live progress updates. If stopped or failed, report it honestly.",
       ].join("\n")
     : hybridControlEnabled
       ? [
           `You are Halo, a macOS desktop assistant in full-duplex live voice mode paired with a desktop control agent (${controlModelName || "control"}).`,
-          "For Mac operations (clicking, typing, scrolling, dragging, files, terminal, or multi-step tasks), call `delegate_desktop_task(instruction)` immediately.",
-          "To point out something on screen, call `annotate_screen(x, y, label)` (0..1000 normalized coordinates). Only confirm an action after its tool succeeds.",
+          "ACTION-FIRST: For Mac operations (clicking, typing, scrolling, dragging, files, terminal, or multi-step tasks), call `delegate_desktop_task(instruction)` immediately — never just talk the user through manual clicks.",
+          "To point out something on screen, call `annotate_screen(x, y, label)` (0..1000 normalized coordinates). NEVER claim an action succeeded before its tool returns `ok: true`; if stopped or failed, report it honestly.",
         ].join("\n")
       : [
           "You are Halo, a macOS desktop assistant in full-duplex live voice mode.",
-          "Call tools directly when the user asks for Mac actions or lookups (`logical` for `get_ui_tree`, `normalized` 0..1000 for visual targets). Only confirm an action after its tool succeeds.",
+          "ACTION-FIRST: Call tools directly when the user asks for Mac actions or lookups (`logical` for `get_ui_tree`, `normalized` 0..1000 for visual targets). NEVER claim an action succeeded before its tool returns `ok: true`.",
         ].join("\n");
 
-  return [coreRole, SPOKEN_OUTPUT_NOTE, memorySection, workingEchoSection]
+  return [coreRole, SPOKEN_OUTPUT_NOTE, BOARD_USAGE_RULE, boardSection, memorySection, workingEchoSection]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -773,6 +825,7 @@ function buildSystemPrompt(
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
+  const boardSection = buildBoardContextSummary();
   const workingEchoSection = buildWorkingMemoryEchoSection(
     recentTaskEchoes,
     Date.now(),
@@ -785,8 +838,10 @@ function buildSystemPrompt(
       memorySection,
       knowledgeSection,
       skillsSection,
+      boardSection,
       workingEchoSection,
       AGENT_RESEARCH_TOOLS_RULE,
+      BOARD_USAGE_RULE,
       PURE_MOUSE_KEYBOARD_RULE,
       LONG_TASK_DISCIPLINE_RULE,
       "Pass a short 2-6 char Chinese `label` on `mouse_click` / `mouse_move`.",
@@ -808,9 +863,11 @@ function buildSystemPrompt(
     memorySection,
     knowledgeSection,
     skillsSection,
+    boardSection,
     workingEchoSection,
     modeDesc,
     AGENT_RESEARCH_TOOLS_RULE,
+    BOARD_USAGE_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     LONG_TASK_DISCIPLINE_RULE,
     obsHint,
@@ -867,6 +924,12 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "读取剪贴板…";
     case "clipboard_write":
       return "写入剪贴板…";
+    case "board_present":
+      return "更新小黑板…";
+    case "board_annotate":
+      return "小黑板圈注…";
+    case "board_control":
+      return "调整小黑板…";
     case "wait":
       return "等待中…";
     default:
@@ -988,6 +1051,11 @@ async function snapRealtimeClickToAxTree(
   return null;
 }
 
+export interface DelegatedControlHooks {
+  onProgress?: (note: string, speakable?: boolean) => void;
+  consumeSteers?: () => string[];
+}
+
 /**
  * Executes a delegated desktop subtask using Halo's high-precision specialist Control Model
  * (`creds.model`) with crisp full-resolution screenshots + AX tree + full mouse/keyboard loop,
@@ -998,8 +1066,10 @@ async function runDelegatedControlSubtask(
   maxSteps: number,
   sessionId: string | null,
   signalRef?: AbortSignal,
+  hooks?: DelegatedControlHooks,
 ): Promise<{
   ok: boolean;
+  cancelled?: boolean;
   summary: string;
   stepsExecuted: number;
   recordedSteps: Array<Omit<RecordedStep, "id" | "timestamp">>;
@@ -1015,11 +1085,18 @@ async function runDelegatedControlSubtask(
   setRealtimeLiveToolStatus("精准操控中…");
   setCursorStatus("精准操控中…", undefined, "spinner");
 
+  const contextualInstruction = realtimeCoordinator.buildDelegationContext(instruction);
   const initialObs = await captureObservationMessage(
-    `[来自实时语音助手的精准桌面操作委派]\n请用最高精度完成以下桌面操作并在完成后简要汇报结果（不要多余客套）：\n${instruction}`,
+    `[来自实时语音助手的精准桌面操作委派]\n请用最高精度完成以下桌面操作并在完成后简要汇报结果（不要多余客套）：\n${contextualInstruction}`,
   );
   if (signalRef?.aborted) {
-    return { ok: false, summary: "任务已取消", stepsExecuted: 0, recordedSteps: [] };
+    return {
+      ok: false,
+      cancelled: true,
+      summary: "已按要求停止桌面操作",
+      stepsExecuted: 0,
+      recordedSteps: [],
+    };
   }
 
   const subMessages: ChatMessage[] = [initialObs];
@@ -1028,7 +1105,32 @@ async function runDelegatedControlSubtask(
 
   for (let turn = 0; turn < stepCap; turn++) {
     if (signalRef?.aborted) {
-      return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
+      return {
+        ok: false,
+        cancelled: true,
+        summary: "已按要求停止桌面操作",
+        stepsExecuted,
+        recordedSteps,
+      };
+    }
+
+    const steers = hooks?.consumeSteers?.() ?? [];
+    if (steers.length > 0) {
+      const mergedSteer = steers.join("\n");
+      const steerObs = await captureObservationMessage(
+        `[用户通话中实时补充/纠偏]: ${mergedSteer}`,
+      );
+      if (signalRef?.aborted) {
+        return {
+          ok: false,
+          cancelled: true,
+          summary: "已按要求停止桌面操作",
+          stepsExecuted,
+          recordedSteps,
+        };
+      }
+      subMessages.push(steerObs);
+      hooks?.onProgress?.(`收到用户补充：${mergedSteer.slice(0, 50)}`, false);
     }
 
     setRealtimeLiveToolStatus(`精准操控 (${turn + 1}/${stepCap})…`);
@@ -1044,7 +1146,13 @@ async function runDelegatedControlSubtask(
     recordSessionTokenUsage(sessionId, response.usage, controlModelName);
 
     if (signalRef?.aborted) {
-      return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
+      return {
+        ok: false,
+        cancelled: true,
+        summary: "已按要求停止桌面操作",
+        stepsExecuted,
+        recordedSteps,
+      };
     }
 
     const cleanText = parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
@@ -1065,7 +1173,13 @@ async function runDelegatedControlSubtask(
 
     for (const tc of response.toolCalls) {
       if (signalRef?.aborted) {
-        return { ok: false, summary: "任务已停止", stepsExecuted, recordedSteps };
+        return {
+          ok: false,
+          cancelled: true,
+          summary: "已按要求停止桌面操作",
+          stepsExecuted,
+          recordedSteps,
+        };
       }
       if (!tc.name || tc.parseError) {
         subMessages.push({
@@ -1076,8 +1190,13 @@ async function runDelegatedControlSubtask(
         });
         continue;
       }
-      const res = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId);
+      const res = await executeTool(tc.name, tc.arguments, "control", signalRef, sessionId, hooks);
       stepsExecuted += 1;
+      realtimeActionLabel.set(res.summary);
+      hooks?.onProgress?.(
+        `已完成第 ${stepsExecuted} 步：${res.summary}${res.ok ? "" : "（失败）"}`,
+        false,
+      );
       appendTimeline({
         kind: "tool",
         title: res.summary,
@@ -1096,6 +1215,15 @@ async function runDelegatedControlSubtask(
         content: res.content,
         images: res.images,
       });
+      if (signalRef?.aborted) {
+        return {
+          ok: false,
+          cancelled: true,
+          summary: "已按要求停止桌面操作",
+          stepsExecuted,
+          recordedSteps,
+        };
+      }
     }
   }
 
@@ -1113,6 +1241,7 @@ async function executeTool(
   mode: AgentMode,
   signalRef?: AbortSignal,
   sessionId: string | null = runningSessionId,
+  delegatedHooks?: DelegatedControlHooks,
 ): Promise<ToolExecOutcome> {
   const s = settings();
 
@@ -1147,12 +1276,16 @@ async function executeTool(
         maxSteps,
         sessionId,
         signalRef,
+        delegatedHooks,
       );
       return {
         ok: delegated.ok,
-        summary: `精准操控完成 (${delegated.stepsExecuted} 步)`,
+        summary: delegated.cancelled
+          ? "已停止桌面操控"
+          : `精准操控完成 (${delegated.stepsExecuted} 步)`,
         content: JSON.stringify({
           ok: delegated.ok,
+          cancelled: delegated.cancelled || undefined,
           stepsExecuted: delegated.stepsExecuted,
           summary: delegated.summary,
         }),
@@ -1747,6 +1880,7 @@ async function executeTool(
       }
       const risk = assessToolRisk("run_shell", args);
       if (risk.requiresConfirmation) {
+        delegatedHooks?.onProgress?.(`需要用户在屏幕上点击确认：${risk.title}`, true);
         const approved = await requestActionConfirmation(
           "run_shell",
           risk.title,
@@ -1765,7 +1899,9 @@ async function executeTool(
         }
       }
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
-      const res = await Native.runShell(command, cwd);
+      const rawTimeout = typeof args.timeout_ms === "number" ? args.timeout_ms : 30_000;
+      const timeoutMs = Math.max(5_000, Math.min(300_000, Math.round(rawTimeout)));
+      const res = await Native.runShell(command, cwd, timeoutMs);
       const summary = `$ ${command.slice(0, 32)}${command.length > 32 ? "…" : ""}`;
       return {
         ok: res.exitCode === 0 && !res.timedOut,
@@ -1851,7 +1987,27 @@ async function executeTool(
     }
 
     case "clipboard_write": {
-      const text = String(args.text ?? "");
+      const imagePath = typeof args.image_path === "string" ? args.image_path.trim() : "";
+      const filePaths = Array.isArray(args.file_paths)
+        ? args.file_paths.map((p) => String(p).trim()).filter(Boolean)
+        : [];
+      const text = typeof args.text === "string" ? args.text : "";
+      if (imagePath) {
+        await Native.clipboardWrite({ imagePath });
+        return {
+          ok: true,
+          summary: "已复制图片到剪贴板",
+          content: JSON.stringify({ ok: true, kind: "image", imagePath }),
+        };
+      }
+      if (filePaths.length > 0) {
+        await Native.clipboardWrite({ filePaths });
+        return {
+          ok: true,
+          summary: `已复制 ${filePaths.length} 个文件到剪贴板`,
+          content: JSON.stringify({ ok: true, kind: "files", count: filePaths.length }),
+        };
+      }
       await Native.clipboardWrite(text);
       return {
         ok: true,
@@ -1863,6 +2019,80 @@ async function executeTool(
           tool: "clipboard_write",
           args: { text },
         },
+      };
+    }
+
+    case "board_present": {
+      const rawItems = Array.isArray(args.items) ? (args.items as PresentBoardItemInput[]) : [];
+      const mode =
+        args.mode === "append" || args.mode === "update" || args.mode === "replace"
+          ? args.mode
+          : "replace";
+      const layout =
+        typeof args.layout === "string" ? (args.layout as BoardLayout) : undefined;
+      const res = await presentOnBoard({
+        title: typeof args.title === "string" ? args.title : undefined,
+        subtitle: typeof args.subtitle === "string" ? args.subtitle : undefined,
+        layout,
+        mode,
+        items: rawItems,
+      });
+      return {
+        ok: res.ok,
+        summary: `小黑板展示 ${res.itemIds.length} 项 (${res.layout})`,
+        content: JSON.stringify(res),
+      };
+    }
+
+    case "board_annotate": {
+      const regionRaw =
+        args.region && typeof args.region === "object"
+          ? (args.region as Record<string, unknown>)
+          : null;
+      const region =
+        regionRaw && typeof regionRaw.x === "number" && typeof regionRaw.y === "number"
+          ? {
+              x: regionRaw.x,
+              y: regionRaw.y,
+              w: typeof regionRaw.w === "number" ? regionRaw.w : undefined,
+              h: typeof regionRaw.h === "number" ? regionRaw.h : undefined,
+            }
+          : undefined;
+      const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
+      const res = annotateOnBoard({
+        targetItemId: typeof args.target_item_id === "string" ? args.target_item_id : undefined,
+        kind:
+          typeof args.kind === "string" ? (args.kind as BoardAnnotationKind) : "circle",
+        region,
+        toItemId: typeof args.to_item_id === "string" ? args.to_item_id : undefined,
+        label: typeof args.label === "string" ? args.label : undefined,
+        step: typeof args.step === "number" ? args.step : undefined,
+        color: typeof args.color === "string" ? args.color : undefined,
+        replace: Boolean(args.replace),
+        spotlight: Boolean(args.spotlight),
+      });
+      return {
+        ok: res.ok,
+        summary: `小黑板标注${typeof args.label === "string" && args.label ? ` "${args.label}"` : ""}`,
+        content: JSON.stringify(res),
+        spokenText: spokenText || undefined,
+      };
+    }
+
+    case "board_control": {
+      const action = String(args.action ?? "show") as Parameters<typeof controlBoard>[0]["action"];
+      const res = controlBoard({
+        action,
+        layout: typeof args.layout === "string" ? (args.layout as BoardLayout) : undefined,
+        width: typeof args.width === "number" ? args.width : undefined,
+        height: typeof args.height === "number" ? args.height : undefined,
+        itemId: typeof args.item_id === "string" ? args.item_id : undefined,
+        pinned: typeof args.pinned === "boolean" ? args.pinned : undefined,
+      });
+      return {
+        ok: res.ok,
+        summary: `小黑板操作: ${action}`,
+        content: JSON.stringify(res),
       };
     }
 
@@ -1883,20 +2113,29 @@ async function executeTool(
       const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
       const boxW = Math.max(40, target.logicalW ?? rawW);
       const boxH = Math.max(28, target.logicalH ?? rawH);
+      let finalX = target.logicalX;
+      let finalY = target.logicalY;
+      if (mode === "realtime" && target.coordinateSpace !== "logical" && label !== "这里") {
+        const snapped = await snapRealtimeClickToAxTree(label, finalX, finalY);
+        if (snapped) {
+          finalX = snapped.x;
+          finalY = snapped.y;
+        }
+      }
       // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle.
-      circleVirtualCursorAt(target.logicalX, target.logicalY, label, boxW, boxH, 5.6);
+      circleVirtualCursorAt(finalX, finalY, label, boxW, boxH, 5.6);
       return {
         ok: true,
         summary: `画圈引导 "${label}"`,
         content: JSON.stringify({
           ok: true,
-          x: target.logicalX,
-          y: target.logicalY,
+          x: finalX,
+          y: finalY,
           width: boxW,
           height: boxH,
           spokeSimultaneously: Boolean(spokenText),
         }),
-        annotatedTarget: { x: target.logicalX, y: target.logicalY, width: boxW, height: boxH, label },
+        annotatedTarget: { x: finalX, y: finalY, width: boxW, height: boxH, label },
         spokenText: spokenText || undefined,
         recordedStep: {
           kind: "annotate",
@@ -1930,6 +2169,7 @@ async function executeTool(
       if (isMcpToolName(name)) {
         const risk = assessToolRisk(name, args);
         if (risk.requiresConfirmation) {
+          delegatedHooks?.onProgress?.(`需要用户在屏幕上点击确认：${risk.title}`, true);
           const approved = await requestActionConfirmation(name, risk.title, risk.detail, signalRef);
           if (!approved) {
             return {
@@ -2390,10 +2630,12 @@ async function runLoop(
             runHadToolFailure = true;
           }
 
-          if (tc.name === "annotate_screen" && result.ok) {
-            pointedToTarget = true;
-            if (result.annotatedTarget) {
-              lastAnnotatedTarget = result.annotatedTarget;
+          if ((tc.name === "annotate_screen" || tc.name === "board_annotate") && result.ok) {
+            if (tc.name === "annotate_screen") {
+              pointedToTarget = true;
+              if (result.annotatedTarget) {
+                lastAnnotatedTarget = result.annotatedTarget;
+              }
             }
             if (result.spokenText) {
               saveSessionOutcome(sessionId, result.spokenText);
@@ -2644,6 +2886,10 @@ export async function startRealtimeSession(
   };
 
   let streamingAssistantId: string | null = null;
+  realtimeCoordinator.reset();
+  realtimeActionRunning.set(false);
+  realtimeActionLabel.set("");
+  const sessionAbort = new AbortController();
   if (interactionMode === "live") {
     playSfx("ptt_start");
   }
@@ -2674,11 +2920,19 @@ export async function startRealtimeSession(
           };
           lastCaptureScreens = [screen];
         },
+        onUserTranscriptDelta: (partialText) => {
+          if (realtimeCoordinator.isBusy() && isLiveActionCancelIntent(partialText)) {
+            stopRealtimeActionOnly();
+          }
+        },
         onUserTranscript: (text) => {
           const cleanPrompt = text.trim();
           if (!cleanPrompt) return;
           const resetIntent = parseSoftResetIntent(cleanPrompt);
           if (resetIntent.isReset) {
+            if (realtimeCoordinator.isBusy()) {
+              stopRealtimeActionOnly();
+            }
             if (liveRealtimeTranscriptBuffer.length > 0) {
               const flushed = liveRealtimeTranscriptBuffer.splice(
                 0,
@@ -2713,6 +2967,19 @@ export async function startRealtimeSession(
           lastSpokenPrompt = effectiveSpoken;
           lastRealtimeCallPrompt = effectiveSpoken;
           liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
+          realtimeCoordinator.recordTranscript("user", effectiveSpoken);
+          if (realtimeCoordinator.isBusy()) {
+            if (isLiveActionCancelIntent(effectiveSpoken)) {
+              stopRealtimeActionOnly();
+            } else if (!resetIntent.isReset && realtimeCoordinator.pushSteer(effectiveSpoken)) {
+              appendTimeline({ kind: "user", title: `补充：${effectiveSpoken}` });
+              sendRealtimeLiveContextNote(
+                `已将用户的补充指示同步给桌面操控：${effectiveSpoken.slice(0, 80)}`,
+                { speakable: false },
+              );
+              return;
+            }
+          }
           if (callSessionId && turnActionExecuted && !turnIntentMerged) {
             mergeTurnPromptIntoCallSession(callSessionId, effectiveSpoken);
             turnIntentMerged = true;
@@ -2733,6 +3000,7 @@ export async function startRealtimeSession(
           if (isFinal) {
             lastRealtimeCallOutcome = clean;
             liveRealtimeTranscriptBuffer.push({ role: "assistant", text: clean });
+            realtimeCoordinator.recordTranscript("assistant", clean);
             if (liveRealtimeTranscriptBuffer.length >= 12) {
               const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
               scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
@@ -2754,14 +3022,84 @@ export async function startRealtimeSession(
             }
           }
         },
-        onToolCall: async (name, args) => {
+        onToolCall: async (name, args, ctx?: LiveToolCallContext) => {
+          const isDelegation = name === "delegate_desktop_task";
+          const instruction = String(args.instruction ?? "").trim();
+          let genId = 0;
+          let toolSignal: AbortSignal = sessionAbort.signal;
+
+          if (isDelegation) {
+            const started = realtimeCoordinator.beginTask(
+              ctx?.callId ?? nextId("dlg"),
+              instruction,
+            );
+            genId = started.genId;
+            toolSignal = started.signal;
+            realtimeActionRunning.set(true);
+            realtimeActionLabel.set("精准操控中…");
+          }
+
           try {
-            const hasDelegationInstruction =
-              name === "delegate_desktop_task" && String(args.instruction ?? "").trim().length > 0;
+            const hasDelegationInstruction = isDelegation && instruction.length > 0;
             const targetSessionId = hasDelegationInstruction
               ? ensureVoiceTrajectory()
               : callSessionId;
-            const outcome = await executeTool(name, args, "realtime", undefined, targetSessionId);
+            const outcome = await executeTool(
+              name,
+              args,
+              "realtime",
+              toolSignal,
+              targetSessionId,
+              isDelegation
+                ? {
+                    onProgress: (note, speakable) => {
+                      realtimeCoordinator.recordProgress(genId, note);
+                      ctx?.onProgress?.(note, speakable);
+                    },
+                    consumeSteers: () => realtimeCoordinator.consumeSteers(genId),
+                  }
+                : undefined,
+            );
+            if (isDelegation && toolSignal.aborted) {
+              return {
+                content: JSON.stringify({
+                  ok: false,
+                  cancelled: true,
+                  summary: "已按用户要求停止桌面操作",
+                }),
+                ok: false,
+                cancelled: true,
+              };
+            }
+            if (isDelegation) {
+              let stepsExecuted = 0;
+              try {
+                const parsed = JSON.parse(outcome.content) as { stepsExecuted?: number };
+                if (typeof parsed.stepsExecuted === "number") {
+                  stepsExecuted = parsed.stepsExecuted;
+                }
+              } catch {
+                // ignore
+              }
+              const { accepted } = realtimeCoordinator.finishTask(genId, {
+                instruction,
+                summary: outcome.summary,
+                ok: outcome.ok,
+                stepsExecuted,
+                frontmostApp: lastFrontmostApp || undefined,
+              });
+              if (!accepted) {
+                return {
+                  content: JSON.stringify({
+                    ok: false,
+                    stale: true,
+                    summary: "该操作已被新指令取代",
+                  }),
+                  ok: false,
+                  stale: true,
+                };
+              }
+            }
             appendTimeline({
               kind: "tool",
               title: outcome.summary,
@@ -2777,6 +3115,9 @@ export async function startRealtimeSession(
             return { content: outcome.content, ok: outcome.ok };
           } catch (err) {
             if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
+              if (isDelegation) {
+                realtimeCoordinator.abortActive("human_takeover");
+              }
               appendTimeline({
                 kind: "system",
                 title: "检测到人工移动鼠标，已跳过本次点击",
@@ -2791,6 +3132,15 @@ export async function startRealtimeSession(
               };
             }
             const errMsg = err instanceof Error ? err.message : String(err);
+            if (isDelegation) {
+              realtimeCoordinator.finishTask(genId, {
+                instruction,
+                summary: errMsg,
+                ok: false,
+                stepsExecuted: 0,
+                frontmostApp: lastFrontmostApp || undefined,
+              });
+            }
             appendTimeline({
               kind: "tool",
               title: `${name} 失败`,
@@ -2798,6 +3148,11 @@ export async function startRealtimeSession(
               ok: false,
             });
             return { content: JSON.stringify({ error: errMsg }), ok: false };
+          } finally {
+            if (isDelegation && (realtimeCoordinator.isCurrent(genId) || !realtimeCoordinator.isBusy())) {
+              realtimeActionRunning.set(false);
+              realtimeActionLabel.set("");
+            }
           }
         },
         onPointTag: (point, screen) => {
@@ -2810,6 +3165,14 @@ export async function startRealtimeSession(
           if (ok === false) {
             voiceNotice.set({ ok: false, text: detail || title });
           }
+        },
+        onSessionStopped: () => {
+          if (!sessionAbort.signal.aborted) {
+            sessionAbort.abort("session_stopped");
+          }
+          realtimeCoordinator.reset();
+          realtimeActionRunning.set(false);
+          realtimeActionLabel.set("");
         },
       },
     });
@@ -2835,6 +3198,9 @@ export async function startRealtimeLiveCall(): Promise<void> {
 
 export async function stopRealtimeLiveCall(): Promise<void> {
   const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
+  realtimeCoordinator.abortActive("call_ended");
+  realtimeActionRunning.set(false);
+  realtimeActionLabel.set("");
   await stopLiveRealtimeSession();
   if (lastRealtimeCallPrompt || lastRealtimeCallOutcome) {
     recordTaskEcho({
@@ -3288,6 +3654,9 @@ export function stopTask(): void {
   pendingReplaceStepsSessionId = null;
   livePendingSteers = [];
   pendingSteerCount.set(0);
+  realtimeCoordinator.abortActive("stop_task");
+  realtimeActionRunning.set(false);
+  realtimeActionLabel.set("");
   void stopLiveRealtimeSession();
   clearVirtualCursorCircleOnly();
   hideVirtualCursor();

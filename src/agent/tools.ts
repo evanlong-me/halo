@@ -376,6 +376,10 @@ export const ALL_TOOLS: ToolSpec[] = [
       properties: {
         command: { type: "string" },
         cwd: { type: "string" },
+        timeout_ms: {
+          type: "number",
+          description: "Optional timeout in milliseconds (5000 - 300000, default 30000). Use higher values for media generation or builds.",
+        },
       },
       required: ["command"],
     },
@@ -413,13 +417,127 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
   {
     name: "clipboard_write",
-    description: "Write text to the macOS clipboard.",
+    description:
+      "Write text, an image file (as pasteable image + file), or one/more local files to the macOS clipboard so the user or Cmd+V can paste them directly into any app.",
     parameters: {
       type: "object",
       properties: {
-        text: { type: "string" },
+        text: { type: "string", description: "Plain text to copy" },
+        image_path: {
+          type: "string",
+          description: "Local image path (PNG/JPG/WebP/etc.) to copy as an image + file",
+        },
+        file_paths: {
+          type: "array",
+          items: { type: "string" },
+          description: "One or more local file paths (videos, docs, images, etc.) to copy as files",
+        },
       },
-      required: ["text"],
+    },
+  },
+  {
+    name: "board_present",
+    description:
+      "Show or update Halo's adaptive floating blackboard (Halo Board) with messages, Markdown, code, images, videos, audio, PDFs, any local file (auto-previewed via Quick Look), or custom interactive HTML. Automatically resizes to fit content.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Short board header title" },
+        subtitle: { type: "string", description: "Optional subtitle/context line" },
+        layout: {
+          type: "string",
+          enum: ["auto", "compact", "stage", "bento", "split", "compare", "freeform"],
+          description: "Layout mode (default 'auto')",
+        },
+        mode: {
+          type: "string",
+          enum: ["replace", "append", "update"],
+          description: "Whether to replace current board items (default 'replace'), append new items, or update existing items by id",
+        },
+        items: {
+          type: "array",
+          description: "Items to place on the blackboard",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Optional stable item id (e.g. 'img-1') for later annotation or update" },
+              kind: {
+                type: "string",
+                enum: ["message", "image", "video", "audio", "file", "markdown", "code", "html"],
+              },
+              title: { type: "string" },
+              text: { type: "string", description: "Message, Markdown, or code text" },
+              html: { type: "string", description: "Self-contained interactive HTML/CSS/SVG snippet when kind='html'" },
+              path: { type: "string", description: "Local file path to image, video, audio, PDF, code, or any file" },
+              language: { type: "string" },
+              span: { type: "number", enum: [1, 2], description: "Column span in bento layout (1 or 2)" },
+            },
+          },
+        },
+      },
+      required: ["items"],
+    },
+  },
+  {
+    name: "board_annotate",
+    description:
+      "Draw animated hand-drawn annotations (circle, arrow, underline, highlight, box, note, spotlight) on an item or normalized region (0..1) inside Halo Board, optionally flying Halo's virtual cursor in and speaking aloud simultaneously.",
+    parameters: {
+      type: "object",
+      properties: {
+        target_item_id: {
+          type: "string",
+          description: "Target item id from Halo Board (defaults to first item)",
+        },
+        kind: {
+          type: "string",
+          enum: ["circle", "arrow", "underline", "highlight", "box", "note", "spotlight"],
+          description: "Annotation style (default 'circle')",
+        },
+        region: {
+          type: "object",
+          description: "Optional normalized 0..1 sub-region inside the target item",
+          properties: {
+            x: { type: "number", description: "Center X (0..1)" },
+            y: { type: "number", description: "Center Y (0..1)" },
+            w: { type: "number", description: "Width (0..1, optional)" },
+            h: { type: "number", description: "Height (0..1, optional)" },
+          },
+          required: ["x", "y"],
+        },
+        to_item_id: { type: "string", description: "Destination item id when kind='arrow'" },
+        label: { type: "string", description: "Short label beside the annotation" },
+        step: { type: "number", description: "Optional step number badge (1, 2, 3...)" },
+        color: { type: "string", description: "Optional CSS color (e.g. '#f59e0b', '#38bdf8')" },
+        replace: { type: "boolean", description: "Replace previous annotations (default false)" },
+        spotlight: { type: "boolean", description: "Dim other cards to spotlight the target" },
+        spoken_text: {
+          type: "string",
+          description: "Optional concise spoken explanation to broadcast simultaneously",
+        },
+      },
+    },
+  },
+  {
+    name: "board_control",
+    description: "Control Halo Board window state: show, hide, clear, change layout, resize, toggle pin, remove an item, or clear annotations.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["show", "hide", "clear", "set_layout", "resize", "toggle_pin", "remove_item", "clear_annotations"],
+        },
+        layout: {
+          type: "string",
+          enum: ["auto", "compact", "stage", "bento", "split", "compare", "freeform"],
+        },
+        width: { type: "number" },
+        height: { type: "number" },
+        item_id: { type: "string" },
+        pinned: { type: "boolean" },
+      },
+      required: ["action"],
     },
   },
   {
@@ -501,6 +619,9 @@ const REALTIME_HYBRID_TOOL_NAMES = new Set([
   "web_fetch",
   "annotate_screen",
   "clipboard_read",
+  "board_present",
+  "board_annotate",
+  "board_control",
   "memory_save",
   "memory_search",
 ]);

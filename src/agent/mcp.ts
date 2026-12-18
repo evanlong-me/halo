@@ -578,7 +578,7 @@ export async function executeMcpTool(
         server,
         "tools/call",
         { name: route.toolName, arguments: args },
-        30_000,
+        180_000,
       );
       const isErr = Boolean(res.isError);
       const text = extractHttpMcpContent(res).slice(0, 16_000);
@@ -596,7 +596,7 @@ export async function executeMcpTool(
         args: server.args ?? [],
         env: server.env ?? {},
         cwd: server.cwd,
-        timeoutMs: 30_000,
+        timeoutMs: 180_000,
       },
       route.toolName,
       args,

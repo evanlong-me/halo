@@ -19,6 +19,8 @@
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <QuickLookThumbnailing/QuickLookThumbnailing.h>
+#import <QuickLookUI/QuickLookUI.h>
 #import <math.h>
 #import <os/lock.h>
 #import <stdint.h>
@@ -1529,4 +1531,261 @@ void halo_pb_restore_snapshot(void *snapshot_handle, int64_t expected_change_cou
             [lock unlock];
         }
     }
+}
+
+// ============================================================================
+// 6. Media/File Clipboard, QuickLook Thumbnails, QLPreviewPanel & Finder
+// ============================================================================
+
+static NSString *haloExpandPath(const char *rawPath) {
+    if (!rawPath) return @"";
+    NSString *str = [NSString stringWithUTF8String:rawPath];
+    if (!str || str.length == 0) return @"";
+    return [str stringByExpandingTildeInPath];
+}
+
+static void haloRunOnMainSync(void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+void halo_bridge_free_bytes(uint8_t *ptr) {
+    if (ptr) free(ptr);
+}
+
+static NSData *haloEncodeCGImageToPng(CGImageRef cgImage) {
+    if (!cgImage) return nil;
+    NSMutableData *data = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)data,
+        (__bridge CFStringRef)UTTypePNG.identifier,
+        1,
+        NULL
+    );
+    if (!dest) return nil;
+    CGImageDestinationAddImage(dest, cgImage, NULL);
+    BOOL ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    return ok ? data : nil;
+}
+
+/// Writes an image (PNG + TIFF + FileURL) or a JSON array of file paths to NSPasteboard.
+int32_t halo_clipboard_write_media(const char *image_path, const char *file_paths_json) {
+    @autoreleasepool {
+        NSString *imgPath = image_path ? haloExpandPath(image_path) : @"";
+        NSMutableArray<NSURL *> *fileUrls = [NSMutableArray array];
+
+        if (file_paths_json && strlen(file_paths_json) > 0) {
+            NSData *jsonData = [NSData dataWithBytes:file_paths_json length:strlen(file_paths_json)];
+            id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil];
+            if ([parsed isKindOfClass:[NSArray class]]) {
+                for (id item in (NSArray *)parsed) {
+                    if ([item isKindOfClass:[NSString class]]) {
+                        NSString *expanded = [(NSString *)item stringByExpandingTildeInPath];
+                        if (expanded.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:expanded]) {
+                            [fileUrls addObject:[NSURL fileURLWithPath:expanded]];
+                        }
+                    }
+                }
+            }
+        }
+
+        __block BOOL success = NO;
+        if (imgPath.length > 0) {
+            if (![[NSFileManager defaultManager] fileExistsAtPath:imgPath]) {
+                return 0;
+            }
+            NSImage *image = [[NSImage alloc] initWithContentsOfFile:imgPath];
+            if (!image) {
+                return 0;
+            }
+            CGImageRef cgImg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+            NSData *pngData = haloEncodeCGImageToPng(cgImg);
+            NSData *tiffData = [image TIFFRepresentation];
+            NSURL *fileUrl = [NSURL fileURLWithPath:imgPath];
+
+            haloRunOnMainSync(^{
+                NSLock *lock = haloPasteboardLock();
+                [lock lock];
+                @try {
+                    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+                    [pb clearContents];
+                    NSMutableArray<id<NSPasteboardWriting>> *objs = [NSMutableArray array];
+                    NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+                    if (pngData) {
+                        [item setData:pngData forType:NSPasteboardTypePNG];
+                    }
+                    if (tiffData) {
+                        [item setData:tiffData forType:NSPasteboardTypeTIFF];
+                    }
+                    NSString *urlStr = fileUrl.absoluteString;
+                    if (urlStr.length > 0) {
+                        [item setString:urlStr forType:NSPasteboardTypeFileURL];
+                    }
+                    [objs addObject:item];
+                    success = [pb writeObjects:objs];
+                } @finally {
+                    [lock unlock];
+                }
+            });
+            return success ? 1 : 0;
+        }
+
+        if (fileUrls.count > 0) {
+            haloRunOnMainSync(^{
+                NSLock *lock = haloPasteboardLock();
+                [lock lock];
+                @try {
+                    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+                    [pb clearContents];
+                    success = [pb writeObjects:fileUrls];
+                } @finally {
+                    [lock unlock];
+                }
+            });
+            return success ? 1 : 0;
+        }
+
+        return 0;
+    }
+}
+
+/// Generates a PNG thumbnail for any local file using macOS QuickLookThumbnailing,
+/// falling back to the system file icon if QuickLook cannot render a thumbnail.
+uint8_t *halo_file_thumbnail_png(const char *path, int32_t max_size, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!path) return NULL;
+    @autoreleasepool {
+        NSString *expanded = haloExpandPath(path);
+        if (expanded.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:expanded]) {
+            return NULL;
+        }
+        NSURL *url = [NSURL fileURLWithPath:expanded];
+        CGFloat dim = (CGFloat)(max_size > 32 ? max_size : 320);
+
+        __block NSData *pngData = nil;
+        if (@available(macOS 10.15, *)) {
+            CGFloat scale = 2.0;
+            QLThumbnailGenerationRequest *req = [[QLThumbnailGenerationRequest alloc]
+                initWithFileAtURL:url
+                size:CGSizeMake(dim, dim)
+                scale:scale
+                representationTypes:QLThumbnailGenerationRequestRepresentationTypeAll];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            [[QLThumbnailGenerator sharedGenerator] generateBestRepresentationForRequest:req
+                completionHandler:^(QLThumbnailRepresentation * _Nullable rep, NSError * _Nullable error) {
+                    (void)error;
+                    if (rep) {
+                        CGImageRef cg = rep.CGImage;
+                        if (cg) {
+                            pngData = haloEncodeCGImageToPng(cg);
+                        }
+                    }
+                    dispatch_semaphore_signal(sem);
+                }];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+        }
+
+        if (!pngData) {
+            NSImage *icon = [[NSWorkspace sharedWorkspace] iconForFile:expanded];
+            if (icon) {
+                [icon setSize:NSMakeSize(dim, dim)];
+                CGImageRef cgIcon = [icon CGImageForProposedRect:NULL context:nil hints:nil];
+                pngData = haloEncodeCGImageToPng(cgIcon);
+            }
+        }
+
+        if (!pngData || pngData.length == 0) {
+            return NULL;
+        }
+        uint8_t *buf = (uint8_t *)malloc(pngData.length);
+        if (!buf) return NULL;
+        memcpy(buf, pngData.bytes, pngData.length);
+        if (out_len) *out_len = pngData.length;
+        return buf;
+    }
+}
+
+@interface HaloQuickLookPanel : NSPanel
+@property(nonatomic, strong) QLPreviewView *qlView;
+@end
+
+@implementation HaloQuickLookPanel
+- (void)keyDown:(NSEvent *)event {
+    unsigned short code = event.keyCode;
+    // Escape (53) or Space (49) closes the preview panel cleanly
+    if (code == 53 || code == 49) {
+        [self orderOut:nil];
+        return;
+    }
+    [super keyDown:event];
+}
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+@end
+
+static HaloQuickLookPanel *gHaloQuickLookPanel = nil;
+
+/// Opens or updates a lightweight floating macOS QuickLook preview panel for any local file.
+int32_t halo_quicklook_preview(const char *path) {
+    if (!path) return 0;
+    NSString *expanded = haloExpandPath(path);
+    if (expanded.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:expanded]) {
+        return 0;
+    }
+    NSURL *url = [NSURL fileURLWithPath:expanded];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (!gHaloQuickLookPanel) {
+                NSRect frame = NSMakeRect(0, 0, 860, 640);
+                HaloQuickLookPanel *panel = [[HaloQuickLookPanel alloc]
+                    initWithContentRect:frame
+                    styleMask:(NSWindowStyleMaskTitled |
+                               NSWindowStyleMaskClosable |
+                               NSWindowStyleMaskResizable |
+                               NSWindowStyleMaskUtilityWindow)
+                    backing:NSBackingStoreBuffered
+                    defer:NO];
+                panel.releasedWhenClosed = NO;
+                panel.floatingPanel = YES;
+                panel.level = NSFloatingWindowLevel;
+                panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+
+                QLPreviewView *ql = [[QLPreviewView alloc] initWithFrame:panel.contentView.bounds style:QLPreviewViewStyleNormal];
+                ql.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+                ql.autostarts = YES;
+                [panel.contentView addSubview:ql];
+                panel.qlView = ql;
+                gHaloQuickLookPanel = panel;
+            }
+            gHaloQuickLookPanel.title = url.lastPathComponent ?: @"Quick Look";
+            gHaloQuickLookPanel.qlView.previewItem = url;
+            if (!gHaloQuickLookPanel.isVisible) {
+                [gHaloQuickLookPanel center];
+            }
+            [gHaloQuickLookPanel makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    });
+    return 1;
+}
+
+/// Reveals a local file or directory in Finder.
+int32_t halo_reveal_in_finder(const char *path) {
+    if (!path) return 0;
+    NSString *expanded = haloExpandPath(path);
+    if (expanded.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:expanded]) {
+        return 0;
+    }
+    NSURL *url = [NSURL fileURLWithPath:expanded];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+        }
+    });
+    return 1;
 }

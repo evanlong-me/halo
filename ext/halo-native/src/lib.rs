@@ -1,6 +1,7 @@
 //! Native macOS system bridge for Halo (NSH mixed app).
 
 mod audio_native;
+mod board_server;
 mod cursor_daemon;
 mod ffi;
 mod mac_tools;
@@ -150,10 +151,18 @@ struct OpenArgs {
     path: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ClipboardWriteArgs {
-    text: String,
+    text: Option<String>,
+    image_path: Option<String>,
+    file_paths: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PathArgs {
+    path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -390,7 +399,36 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "clipboard_write" => {
             let args: ClipboardWriteArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            mac_tools::clipboard_write(&args.text)?;
+            if args.image_path.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || args.file_paths.as_ref().is_some_and(|v| !v.is_empty())
+            {
+                mac_tools::clipboard_write_media(
+                    args.image_path.as_deref(),
+                    args.file_paths.as_deref(),
+                )?;
+            } else if let Some(text) = args.text {
+                mac_tools::clipboard_write(&text)?;
+            } else {
+                return Err("Provide text, imagePath, or filePaths".into());
+            }
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "board_server_info" => to_json(&board_server::server_info()?),
+        "board_register_file" => {
+            let args: PathArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&board_server::register_file(&args.path)?)
+        }
+        "quicklook_preview" => {
+            let args: PathArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            mac_tools::quicklook_preview(&args.path)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "reveal_path_in_finder" => {
+            let args: PathArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            mac_tools::reveal_in_finder(&args.path)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "fs_home_dir" => {

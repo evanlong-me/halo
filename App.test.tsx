@@ -11,6 +11,7 @@ import {
 } from "./src/agent/context";
 import {
   assessToolRisk,
+  buildLiveRealtimeSystemPrompt,
   buildWorkingMemoryEchoSection,
   decideTaskRouting,
   extractSpokenSummary,
@@ -50,7 +51,28 @@ import {
   TRAJECTORY_TOOLS,
   type AgentSession,
 } from "./src/agent/sessions";
+import {
+  isLiveActionCancelIntent,
+  RealtimeActionCoordinator,
+} from "./src/agent/realtime-coordinator";
 import { getToolsForMode } from "./src/agent/tools";
+import {
+  annotateOnBoard,
+  boardAnnotations,
+  boardItems,
+  boardOpen,
+  boardSpotlightId,
+  buildBoardContextSummary,
+  clampBoardSize,
+  computeIdealBoardSize,
+  controlBoard,
+  inferBoardItemKindFromPath,
+  presentOnBoard,
+  resetBoardStateForTests,
+  resolveEffectiveBoardLayout,
+  setBoardNativeIoEnabledForTests,
+} from "./src/agent/board";
+import { buildBoardWebViewHtml } from "./src/ui/boardHtml";
 import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "./src/agent/mcp";
 import {
   buildCompanionGreeting,
@@ -144,8 +166,11 @@ import {
   updateActiveCredentials,
 } from "./src/llm/providers";
 import {
+  buildGeminiInteractionFunctionResultPayload,
+  buildOpenAiDelegationInstruction,
   buildRealtimeSessionSetupPayload,
   extractInteractionFunctionCall,
+  isFullDuplexRealtimeModel,
   isGeminiInteractionsLiveModel,
   isOpenAiLiveModel,
   isQwenFullDuplexModel,
@@ -839,7 +864,7 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   const hybridTools = getToolsForMode("realtime", false, true);
   expect(hybridTools.some((t) => t.name === "delegate_desktop_task")).toBe(true);
   // Hybrid Realtime voice toolset stays lean & focused (no raw mouse/keyboard/update_plan bloat)
-  expect(hybridTools.length).toBeLessThanOrEqual(10);
+  expect(hybridTools.length).toBeLessThanOrEqual(12);
   expect(hybridTools.some((t) => t.name === "mouse_click")).toBe(false);
   expect(hybridTools.some((t) => t.name === "update_plan")).toBe(false);
   expect(hybridTools.some((t) => t.name === "web_search")).toBe(true);
@@ -2685,4 +2710,252 @@ test("builds unified realtime session setup payloads and URLs for OpenAI, Gemini
   const geminiSetup = geminiPtt.setup as Record<string, unknown>;
   const rtInputCfg = geminiSetup.realtimeInputConfig as Record<string, unknown>;
   expect((rtInputCfg.automaticActivityDetection as Record<string, unknown>).disabled).toBe(true);
+});
+
+test("Halo Board tools & enhanced clipboard/shell schemas are exposed", () => {
+  const controlTools = getToolsForMode("control", true, false);
+  const controlNames = new Set(controlTools.map((t) => t.name));
+  expect(controlNames.has("board_present")).toBe(true);
+  expect(controlNames.has("board_annotate")).toBe(true);
+  expect(controlNames.has("board_control")).toBe(true);
+
+  const hybridTools = getToolsForMode("realtime", true, true);
+  const hybridNames = new Set(hybridTools.map((t) => t.name));
+  expect(hybridNames.has("board_present")).toBe(true);
+  expect(hybridNames.has("board_annotate")).toBe(true);
+  expect(hybridNames.has("board_control")).toBe(true);
+
+  const clipTool = controlTools.find((t) => t.name === "clipboard_write");
+  expect(clipTool).toBeTruthy();
+  const clipProps = (clipTool?.parameters as Record<string, unknown>).properties as Record<string, unknown>;
+  expect(Boolean(clipProps.image_path)).toBe(true);
+  expect(Boolean(clipProps.file_paths)).toBe(true);
+
+  const shellTool = controlTools.find((t) => t.name === "run_shell");
+  const shellProps = (shellTool?.parameters as Record<string, unknown>).properties as Record<string, unknown>;
+  expect(Boolean(shellProps.timeout_ms)).toBe(true);
+});
+
+test("Halo Board state engine infers layouts, presents items, annotates, and builds context", async () => {
+  setBoardNativeIoEnabledForTests(false);
+  resetBoardStateForTests();
+
+  expect(inferBoardItemKindFromPath("/tmp/a.png")).toBe("image");
+  expect(inferBoardItemKindFromPath("/tmp/clip.mp4")).toBe("video");
+  expect(inferBoardItemKindFromPath("/tmp/doc.pdf")).toBe("file");
+  expect(inferBoardItemKindFromPath("/tmp/notes.md")).toBe("markdown");
+  expect(inferBoardItemKindFromPath("/tmp/main.ts")).toBe("code");
+
+  expect(clampBoardSize(100, 9999)).toEqual({ width: 340, height: 820 });
+
+  expect(
+    resolveEffectiveBoardLayout([{ id: "1", kind: "message", text: "你好" }], "auto"),
+  ).toBe("compact");
+  expect(
+    resolveEffectiveBoardLayout(
+      [
+        { id: "1", kind: "image", path: "/a.png" },
+        { id: "2", kind: "image", path: "/b.png" },
+      ],
+      "auto",
+    ),
+  ).toBe("compare");
+  expect(
+    resolveEffectiveBoardLayout(
+      [
+        { id: "1", kind: "image", path: "/a.png" },
+        { id: "2", kind: "video", path: "/b.mp4" },
+        { id: "3", kind: "message", text: "说明" },
+      ],
+      "auto",
+    ),
+  ).toBe("bento");
+
+  const sz = computeIdealBoardSize([{ id: "1", kind: "message", text: "短消息" }], "compact");
+  expect(sz.width).toBeGreaterThanOrEqual(340);
+  expect(sz.height).toBeGreaterThanOrEqual(200);
+
+  const p1 = await presentOnBoard({
+    title: "设计对比",
+    items: [
+      { id: "img-a", kind: "image", path: "/tmp/a.png", title: "方案 A" },
+      { id: "img-b", kind: "image", path: "/tmp/b.png", title: "方案 B" },
+    ],
+  });
+  expect(p1.ok).toBe(true);
+  expect(p1.layout).toBe("compare");
+  expect(boardOpen()).toBe(true);
+  expect(boardItems().length).toBe(2);
+
+  const p2 = await presentOnBoard({
+    mode: "append",
+    items: [{ id: "note-1", kind: "message", text: "重点看配色" }],
+  });
+  expect(p2.count).toBe(3);
+
+  const ann = annotateOnBoard({
+    targetItemId: "img-a",
+    kind: "circle",
+    region: { x: 0.5, y: 0.4, w: 0.3, h: 0.25 },
+    label: "这里细节更好",
+    step: 1,
+    spotlight: true,
+    flyCursor: false,
+  });
+  expect(ann.ok).toBe(true);
+  expect(boardAnnotations().length).toBe(1);
+  expect(boardSpotlightId()).toBe("img-a");
+
+  const ctx = buildBoardContextSummary();
+  expect(ctx.includes("img-a")).toBe(true);
+  expect(ctx.includes("active_annotations=1")).toBe(true);
+
+  controlBoard({ action: "remove_item", itemId: "img-a" });
+  expect(boardItems().length).toBe(2);
+  expect(boardAnnotations().length).toBe(0);
+  expect(boardSpotlightId()).toBeNull();
+
+  controlBoard({ action: "clear" });
+  expect(boardItems().length).toBe(0);
+  controlBoard({ action: "hide" });
+  expect(boardOpen()).toBe(false);
+
+  resetBoardStateForTests();
+});
+
+test("Halo Board WebView HTML is self-contained and includes bridge & annotation layer", () => {
+  const html = buildBoardWebViewHtml();
+  expect(html.includes("window.nsh.postMessage")).toBe(true);
+  expect(html.includes("ann-layer")).toBe(true);
+  expect(html.includes('sandbox", "allow-scripts"') || html.includes("sandbox")).toBe(true);
+  expect(html.includes("https://")).toBe(false);
+});
+
+test("RealtimeActionCoordinator enforces single-track preemption, stale-result gating, steering, and shared context", () => {
+  const coord = new RealtimeActionCoordinator();
+  coord.recordTranscript("user", "帮我打开浏览器查一下天气");
+  coord.recordTranscript("assistant", "好，我马上帮你打开浏览器查天气。");
+
+  const t1 = coord.beginTask("call_1", "打开 Safari 并搜索上海天气");
+  expect(coord.isBusy()).toBe(true);
+  expect(coord.isCurrent(t1.genId)).toBe(true);
+  expect(t1.signal.aborted).toBe(false);
+
+  // Pushing a live steer queues it only for the active generation
+  expect(coord.pushSteer("顺便把明天也看一下")).toBe(true);
+  expect(coord.consumeSteers(t1.genId)).toEqual(["顺便把明天也看一下"]);
+  expect(coord.consumeSteers(t1.genId)).toEqual([]);
+
+  // Preemption aborts t1 and rejects stale completion from t1
+  const t2 = coord.beginTask("call_2", "改查北京天气");
+  expect(t1.signal.aborted).toBe(true);
+  expect(coord.isCurrent(t1.genId)).toBe(false);
+  expect(coord.isCurrent(t2.genId)).toBe(true);
+
+  const staleFinish = coord.finishTask(t1.genId, {
+    instruction: "打开 Safari 并搜索上海天气",
+    summary: "旧任务结果",
+    ok: true,
+    stepsExecuted: 2,
+  });
+  expect(staleFinish.accepted).toBe(false);
+  expect(coord.isBusy()).toBe(true);
+
+  const validFinish = coord.finishTask(t2.genId, {
+    instruction: "改查北京天气",
+    summary: "已打开 Safari 并显示北京天气",
+    ok: true,
+    stepsExecuted: 3,
+    frontmostApp: "Safari",
+  });
+  expect(validFinish.accepted).toBe(true);
+  expect(coord.isBusy()).toBe(false);
+
+  const ctx = coord.buildDelegationContext("把结果截图发到微信");
+  expect(ctx.includes("把结果截图发到微信")).toBe(true);
+  expect(ctx.includes("改查北京天气")).toBe(true);
+  expect(ctx.includes("已打开 Safari 并显示北京天气")).toBe(true);
+  expect(ctx.includes("帮我打开浏览器查一下天气")).toBe(true);
+
+  // Aborting active task gates subsequent finishTask
+  const t3 = coord.beginTask("call_3", "打开微信");
+  const aborted = coord.abortActive("user_stop");
+  expect(aborted.aborted).toBe(true);
+  expect(t3.signal.aborted).toBe(true);
+  expect(coord.isBusy()).toBe(false);
+  expect(
+    coord.finishTask(t3.genId, {
+      instruction: "打开微信",
+      summary: "已完成",
+      ok: true,
+      stepsExecuted: 1,
+    }).accepted,
+  ).toBe(false);
+});
+
+test("isLiveActionCancelIntent matches short stop/cancel commands and ignores longer task instructions", () => {
+  expect(isLiveActionCancelIntent("停")).toBe(true);
+  expect(isLiveActionCancelIntent("停一下！")).toBe(true);
+  expect(isLiveActionCancelIntent("别点了")).toBe(true);
+  expect(isLiveActionCancelIntent("先别动")).toBe(true);
+  expect(isLiveActionCancelIntent("算了吧")).toBe(true);
+  expect(isLiveActionCancelIntent("stop it")).toBe(true);
+  expect(isLiveActionCancelIntent("Cancel")).toBe(true);
+
+  expect(isLiveActionCancelIntent("帮我取消订阅这个频道")).toBe(false);
+  expect(isLiveActionCancelIntent("点击停止录制按钮")).toBe(false);
+  expect(isLiveActionCancelIntent("把音乐暂停一下")).toBe(false);
+  expect(isLiveActionCancelIntent("stop the background music app")).toBe(false);
+});
+
+test("Full-duplex protocol helpers align OpenAI, Gemini, and Qwen", () => {
+  expect(isFullDuplexRealtimeModel("openai-realtime", "gpt-live-1.1")).toBe(true);
+  expect(isFullDuplexRealtimeModel("openai-realtime", "gpt-realtime-2.1")).toBe(false);
+  expect(isFullDuplexRealtimeModel("gemini-live", "gemini-live-duplex-1")).toBe(true);
+  expect(isFullDuplexRealtimeModel("gemini-live", "gemini-live-1")).toBe(false);
+  expect(isFullDuplexRealtimeModel("qwen-realtime", "qwen3.8-omni-flash-realtime")).toBe(true);
+  expect(isFullDuplexRealtimeModel("qwen-realtime", "qwen3.5-omni-flash-realtime")).toBe(false);
+
+  const gemPayload = buildGeminiInteractionFunctionResultPayload({
+    callId: "call_99",
+    name: "delegate_desktop_task",
+    content: JSON.stringify({ ok: true, stepsExecuted: 2, summary: "已点击发送" }),
+    ok: true,
+    updatedScreenContext: "Frontmost app: WeChat | Window: 聊天",
+  });
+  expect(gemPayload.event_type).toBe("function_result");
+  expect(gemPayload.call_id).toBe("call_99");
+  expect(gemPayload.is_error).toBe(false);
+  const gemResult = gemPayload.result as Record<string, unknown>;
+  expect(gemResult.summary).toBe("已点击发送");
+  expect(gemResult.screen_context).toBe("Frontmost app: WeChat | Window: 聊天");
+
+  const gemErrPayload = buildGeminiInteractionFunctionResultPayload({
+    callId: "call_100",
+    name: "open_app",
+    content: "raw error text",
+    ok: false,
+  });
+  expect(gemErrPayload.is_error).toBe(true);
+  expect((gemErrPayload.result as Record<string, unknown>).output).toBe("raw error text");
+
+  const openAiInstr = buildOpenAiDelegationInstruction({
+    rawPrompt: "",
+    currentTranscript: "帮我把屏幕右上角关闭",
+    lastUtterance: "刚才那个",
+    recentTurns: ["用户: 打开设置", "助手: 好的"],
+  });
+  expect(openAiInstr.includes("帮我把屏幕右上角关闭")).toBe(true);
+  expect(openAiInstr.includes("打开设置")).toBe(true);
+});
+
+test("buildLiveRealtimeSystemPrompt enforces action-first and anti-hallucination rules", () => {
+  const openAiPrompt = buildLiveRealtimeSystemPrompt(true, "gpt-6.1-terra", "", true);
+  expect(openAiPrompt.includes("ACTION-FIRST")).toBe(true);
+  expect(openAiPrompt.includes("HONESTY")).toBe(true);
+  expect(openAiPrompt.includes("Never claim an action is finished")).toBe(true);
+
+  const hybridPrompt = buildLiveRealtimeSystemPrompt(true, "gemini-4-hydrogen", "", false);
+  expect(hybridPrompt.includes("delegate_desktop_task")).toBe(true);
+  expect(hybridPrompt.includes("NEVER claim an action succeeded")).toBe(true);
 });

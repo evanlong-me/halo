@@ -1,8 +1,8 @@
 {
   "name": "Halo",
   "id": "me.evanlong.halo",
-  "version": "0.1.8",
-  "build": 21,
+  "version": "0.1.9",
+  "build": 22,
   "icon": "assets/icon.png",
   "appearance": "system",
   "capabilities": {
@@ -10,6 +10,13 @@
       "hosts": [
         "*"
       ]
+    },
+    "webview": {
+      "hosts": [
+        "127.0.0.1",
+        "localhost"
+      ],
+      "runtimeOrigin": true
     },
     "windows": {
       "kinds": [

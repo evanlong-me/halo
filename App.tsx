@@ -30,11 +30,13 @@ import {
   handleRealtimePttPress,
   handleRealtimePttRelease,
   openAgent,
+  realtimeActionRunning,
   realtimeLiveActive,
   realtimeLiveConnecting,
   replayAgentSteps,
   shouldWakeToHome,
   startTask,
+  stopRealtimeActionOnly,
   stopRealtimeLiveCall,
   stopTask,
   toggleRealtimeLiveCall,
@@ -49,6 +51,8 @@ import { Native, type PermissionItem } from "./src/native";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { MainView } from "./src/ui/MainView";
+import { BoardWindow } from "./src/ui/BoardWindow";
+import { boardOpen, controlBoard } from "./src/agent/board";
 import { PermissionsView } from "./src/ui/PermissionsView";
 import { TrajectoriesView } from "./src/ui/TrajectoriesView";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
@@ -186,6 +190,12 @@ function HaloApp() {
           onSelect: () => toggleMainWindow(false),
         },
         {
+          label: "显示 / 隐藏小黑板",
+          onSelect: () => {
+            controlBoard({ action: boardOpen() ? "hide" : "show" });
+          },
+        },
+        {
           label: "开始 / 结束实时语音通话",
           onSelect: () => {
             void toggleRealtimeLiveCall();
@@ -261,6 +271,8 @@ function HaloApp() {
     () => {
       if (pttCapturing()) {
         void cancelPttKeyCapture();
+      } else if (realtimeLiveActive() && realtimeActionRunning()) {
+        stopRealtimeActionOnly();
       } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
         void stopRealtimeLiveCall();
       } else if (agentStatus() === "running") {
@@ -284,6 +296,7 @@ function HaloApp() {
   );
 
   return (
+    <>
     <Window
       id="main"
       title="Halo"
@@ -411,6 +424,10 @@ function HaloApp() {
         </If>
       </View>
     </Window>
+    <If when={desktopAvailable}>
+      <BoardWindow />
+    </If>
+    </>
   );
 }
 

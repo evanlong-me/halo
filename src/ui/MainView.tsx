@@ -8,6 +8,7 @@ import sparkIcon from "../../assets/icons/spark.svg";
 import zapIcon from "../../assets/icons/zap.svg";
 import pointerIcon from "../../assets/tray.svg";
 import { recentMemoryHint } from "../agent/memory";
+import { boardItems, boardOpen, controlBoard } from "../agent/board";
 import {
   acceptAmbientCard,
   ambientCard,
@@ -20,6 +21,7 @@ import {
   agentStatusText,
   backToAgentsHome,
   pendingActionGuard,
+  realtimeActionRunning,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
@@ -32,8 +34,9 @@ import {
   retryLastTask,
   startTask,
   steerTask,
+  stopRealtimeActionOnly,
+  stopRealtimeLiveCall,
   stopTask,
-  toggleRealtimeLiveCall,
   toggleRealtimeMute,
 } from "../agent/runner";
 import { activeAgent, agents } from "../agent/sessions";
@@ -364,6 +367,14 @@ export function MainView(props: MainViewProps) {
           }
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <If when={realtimeLiveActive() && realtimeActionRunning()}>
+              <UIButton
+                label="停操作"
+                variant="danger"
+                size="md"
+                onPress={() => stopRealtimeActionOnly()}
+              />
+            </If>
             <If when={realtimeLiveActive() && realtimeSessionMode() === "live"}>
               <UIButton
                 label={realtimeLiveMuted() ? "取消静音" : "静音"}
@@ -379,7 +390,7 @@ export function MainView(props: MainViewProps) {
               label={realtimeLiveConnecting() ? "取消" : "结束"}
               variant={realtimeLiveActive() ? "danger" : "secondary"}
               size="md"
-              onPress={() => void toggleRealtimeLiveCall()}
+              onPress={() => void stopRealtimeLiveCall()}
             />
           </View>
         </If>
@@ -842,6 +853,14 @@ export function MainView(props: MainViewProps) {
         <View desktop={{ windowDrag: true }} style={{ width: 10, height: 22 }} />
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
+          <UIButton
+            label={boardItems().length > 0 ? `黑板 ${boardItems().length}` : "黑板"}
+            variant="ghost"
+            size="md"
+            active={() => boardOpen()}
+            onPress={() => controlBoard({ action: boardOpen() ? "hide" : "show" })}
+          />
+          <VerticalDivider />
           <UIButton
             label="轨迹"
             icon={clockIcon}

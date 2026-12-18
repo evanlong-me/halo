@@ -243,6 +243,27 @@ export interface McpCallToolResult {
   error?: string | null;
 }
 
+export interface BoardServerInfo {
+  ok: boolean;
+  origin: string;
+  baseUrl: string;
+}
+
+export interface BoardRegisteredFile {
+  ok: boolean;
+  id: string;
+  origin: string;
+  path: string;
+  fileName: string;
+  ext: string;
+  mimeType: string;
+  mediaKind: "image" | "video" | "audio" | "pdf" | "markdown" | "code" | "csv" | "html" | "quicklook";
+  sizeBytes: number;
+  assetUrl: string;
+  thumbUrl: string;
+  textPreview?: string | null;
+}
+
 async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const raw = await MacBridge.call(action, JSON.stringify(payload));
   return JSON.parse(raw) as T;
@@ -393,7 +414,20 @@ export const Native = {
   openTarget: (args: { app?: string; url?: string; path?: string }) =>
     callBridge<{ ok: boolean }>("open_target", args),
   clipboardRead: () => callBridge<{ text: string }>("clipboard_read"),
-  clipboardWrite: (text: string) => callBridge<{ ok: boolean }>("clipboard_write", { text }),
+  clipboardWrite: (
+    arg: string | { text?: string; imagePath?: string; filePaths?: string[] },
+  ) =>
+    callBridge<{ ok: boolean }>(
+      "clipboard_write",
+      typeof arg === "string" ? { text: arg } : arg,
+    ),
+  boardServerInfo: () => callBridge<BoardServerInfo>("board_server_info"),
+  boardRegisterFile: (path: string) =>
+    callBridge<BoardRegisteredFile>("board_register_file", { path }),
+  quicklookPreview: (path: string) =>
+    callBridge<{ ok: boolean }>("quicklook_preview", { path }),
+  revealPathInFinder: (path: string) =>
+    callBridge<{ ok: boolean }>("reveal_path_in_finder", { path }),
   fsHomeDir: () => callBridge<{ homeDir: string; haloDir: string }>("fs_home_dir"),
   fsReadText: (path: string, maxBytes = 512 * 1024) =>
     callBridge<FsReadTextResult>("fs_read_text", { path, maxBytes }),
