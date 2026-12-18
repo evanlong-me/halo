@@ -223,6 +223,14 @@ struct McpStopArgs {
     id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FsAppendLineArgs {
+    path: String,
+    line: String,
+    max_bytes: Option<u64>,
+}
+
 fn parse_or_default<T: for<'de> Deserialize<'de> + Default>(payload: &str) -> Result<T, String> {
     let trimmed = payload.trim();
     if trimmed.is_empty() || trimmed == "{}" {
@@ -318,13 +326,13 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "keyboard_type" => {
             let args: KeyboardTypeArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            mac_tools::keyboard_type(
+            let res = mac_tools::keyboard_type(
                 &args.text,
                 args.press_enter.unwrap_or(false),
                 args.use_active_ime.unwrap_or(true),
                 args.speed.as_deref(),
             )?;
-            Ok(r#"{"ok":true}"#.to_string())
+            to_json(&res)
         }
         "keyboard_hotkey" => {
             let args: HotkeyArgs =
@@ -531,6 +539,16 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let args: FsWriteArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
             let path = workspace_fs::write_text_file(&args.path, &args.content)?;
+            to_json(&serde_json::json!({ "ok": true, "path": path }))
+        }
+        "fs_append_jsonl" => {
+            let args: FsAppendLineArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let path = workspace_fs::append_jsonl_ring(
+                &args.path,
+                &args.line,
+                args.max_bytes.unwrap_or(2 * 1024 * 1024),
+            )?;
             to_json(&serde_json::json!({ "ok": true, "path": path }))
         }
         "skills_discover" => {
@@ -1008,5 +1026,55 @@ mod tests {
         assert!(!r_pre.barge_in);
         let r_start_ai = fe_overlap.process_chunk_with_speaking(&to_bytes(&loud_speech[..640]), 16_000, 0.05, true);
         assert!(r_start_ai.barge_in, "AI starting speech while user is already speaking must trigger immediate barge_in");
+    }
+
+    #[test]
+    fn adaptive_capture_resolution_preserves_native_aspect_and_respects_provider_caps() {
+        // 1. 14" MacBook Pro (1512x982 logical, 2x Retina): crisp 1:1 logical pixels with zero distortion
+        let (w14, h14) = mac_tools::compute_adaptive_capture_resolution(1512.0, 982.0, 2.0, 1920, false);
+        assert_eq!((w14, h14), (1512, 982));
+
+        // 2. 16" MacBook Pro (1728x1117 logical, 2x Retina): 1:1 logical even-aligned
+        let (w16, h16) = mac_tools::compute_adaptive_capture_resolution(1728.0, 1117.0, 2.0, 1920, false);
+        assert_eq!((w16, h16), (1728, 1116));
+
+        // 3. 27" 4K/5K HiDPI (2560x1440 logical, 2x Retina): caps cleanly at 1920x1080 exact 16:9
+        let (w27, h27) = mac_tools::compute_adaptive_capture_resolution(2560.0, 1440.0, 2.0, 1920, false);
+        assert_eq!((w27, h27), (1920, 1080));
+
+        // 4. Non-Retina 1x (1440x900): never upscales past physical pixels
+        let (w1x, h1x) = mac_tools::compute_adaptive_capture_resolution(1440.0, 900.0, 1.0, 1920, false);
+        assert_eq!((w1x, h1x), (1440, 900));
+
+        // 5. Claude (Anthropic) on 14" MBP (1512x982): <= 1568 long edge, <= 1.15MP, ZERO pillarbox aspect drift!
+        let (cw14, ch14) = mac_tools::compute_adaptive_capture_resolution(1512.0, 982.0, 2.0, 1920, true);
+        assert!(cw14 <= 1568 && ch14 <= 1568);
+        assert!((cw14 as u64) * (ch14 as u64) <= 1_150_000);
+        let native_ratio_14 = 1512.0 / 982.0;
+        let claude_ratio_14 = (cw14 as f64) / (ch14 as f64);
+        assert!((claude_ratio_14 - native_ratio_14).abs() < 0.01);
+
+        // 6. Claude (Anthropic) on 27" 16:9 (2560x1440): <= 1568, <= 1.15MP, exact 16:9 ratio
+        let (cw27, ch27) = mac_tools::compute_adaptive_capture_resolution(2560.0, 1440.0, 2.0, 1920, true);
+        assert!(cw27 <= 1568 && ch27 <= 1568);
+        assert!((cw27 as u64) * (ch27 as u64) <= 1_150_000);
+        let claude_ratio_27 = (cw27 as f64) / (ch27 as f64);
+        assert!((claude_ratio_27 - (16.0 / 9.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn jsonl_trace_ring_appends_and_rotates_safely() {
+        let tmp_dir = std::env::temp_dir().join(format!("halo-trace-test-{}", std::process::id()));
+        let log_path = tmp_dir.join("gui-trace.jsonl");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let line = r#"{"tool":"mouse_click","frameSource":"scstream_fresh","screenChanged":true}"#;
+        let res = workspace_fs::append_jsonl_ring(&path_str, line, 64 * 1024).unwrap();
+        assert_eq!(res, path_str);
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        assert!(content.contains("\"frameSource\":\"scstream_fresh\""));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

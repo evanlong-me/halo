@@ -60,6 +60,37 @@ const CN_INLINE_STEER_RE =
 const EN_EXPLICIT_STEER_RE =
   /^(?:(?:wait|hold on)[,\s]+)?(?:switch to|use .+ instead|instead[,\s]+(?:use|click|open|try|search|write|do)|actually[,\s]+(?:use|click|open|try|change|make|add|put|search|do)|no[,\s]+(?:click|use|the other|i mean|change|i want)|click (?:the|on)|scroll (?:up|down|left|right)|also (?:add|include|update|save)|change (?:it|that|the) to|make it|skip (?:this|that)|continue|keep going)\b/i;
 
+const CN_ACTION_DIRECTIVE_STEER_RE =
+  /^(?:帮我|请|麻烦|然后|接着|再|先|给我|我想让你|我让你|我是让你|我要|直接|去)?(?:播放|暂停|继续播放|切到|切歌|换一首|下一首|上一首|搜索|搜一下|搜|查一下|输入|打字|填|填写|写上|发送|发出去|打开|关掉|关闭|最小化|最大化|全屏|选中|勾选|取消勾选|点开|点进去|点那个|点这个|点一下|点击|双击|右键|按一下|按下|回车|返回|后退|刷新|保存|复制|粘贴|删除|清空|放大|缩小|静音|取消静音|调大|调小)/;
+
+const CN_CORRECTION_TARGET_RE =
+  /(?:我让你点|我是让你|点的是|不是这个|不是那个|点那个|点这个|搜的是|要打开的是|要播的是|我要的是|你点错了|点偏了|没点中|没反应|没点上)/;
+
+const EN_ACTION_DIRECTIVE_STEER_RE =
+  /^(?:please\s+|then\s+|now\s+|just\s+|go\s+)?(?:play|pause|resume|search(?:\s+for)?|type|enter|send|submit|open|close|select|check|uncheck|toggle|press|hit|refresh|reload|go\s+back|save|copy|paste|delete|clear|mute|unmute|i\s+meant|that'?s\s+wrong|wrong\s+one|missed\s+it)\b/i;
+
+const CN_INCOMPLETE_TRAILING_RE =
+  /(?:^(?:帮我|请帮我|麻烦帮我|给我|那个|这个|就是|然后|先帮我|我想|我要|你可以|能不能)$|(?:帮我把|给我把|把我|把刚才|把那个|把这个|打开那个|打开这个|点一下那个|点那个|点这个|点击那个|点击这个|搜索那个|输入那个|切到那个|放到|发给|改成|换成|然后|并且|而且|或者|就是说?|比如|像那个|那个|这个|的|把|给|向|往|从|在|用|让|跟|对|和|并|再|先)$)/;
+
+const EN_INCOMPLETE_TRAILING_RE =
+  /(?:^(?:can you|could you|please|help me|open|click|play|search|type|and|then|so|uh|um)$|\b(?:and|or|then|the|a|an|to|for|into|from|with|on|in|at|that|this|my|please|click|open|play|search|type)$)/i;
+
+/**
+ * Detects clearly unfinished mid-sentence trailing fragments (e.g. "帮我把…", "点一下那个…", "open the…")
+ * so live mode can hold ~700ms for the user's continuation and stitch both halves together,
+ * while complete commands ("停", "打开微信", "点播放") execute with 0ms added wait.
+ */
+export function isIncompleteTrailingUtterance(text: string): boolean {
+  const clean = text.replace(/[，,、\s…\.]+$/g, "").trim();
+  if (!clean) return false;
+  if (/[。！？!?]$/.test(text.trim())) return false;
+  if (isLiveActionCancelIntent(clean)) return false;
+  if (ACTION_GUARD_APPROVE_RE.test(clean) || ACTION_GUARD_REJECT_RE.test(clean)) return false;
+  if (CN_INCOMPLETE_TRAILING_RE.test(clean)) return true;
+  if (EN_INCOMPLETE_TRAILING_RE.test(clean)) return true;
+  return false;
+}
+
 const ACTION_GUARD_APPROVE_RE =
   /^(?:好|好的|可以|行|确认|允许|同意|执行|执行吧|继续|继续执行|没问题|嗯好|ok|okay|yes|yeah|confirm|approve|proceed|go ahead)(?:[，。！？!,.?\s]*)$/i;
 
@@ -123,7 +154,10 @@ export function classifyRealtimeInterruption(
   if (
     CN_EXPLICIT_STEER_RE.test(clean) ||
     CN_INLINE_STEER_RE.test(clean) ||
-    EN_EXPLICIT_STEER_RE.test(clean)
+    CN_ACTION_DIRECTIVE_STEER_RE.test(clean) ||
+    CN_CORRECTION_TARGET_RE.test(clean) ||
+    EN_EXPLICIT_STEER_RE.test(clean) ||
+    EN_ACTION_DIRECTIVE_STEER_RE.test(clean)
   ) {
     return "steer";
   }
@@ -509,6 +543,9 @@ interface LocalLiveSessionState {
   pttHolding: boolean;
   pttChunks: Uint8Array[];
   transcribing: boolean;
+  userSpeaking: boolean;
+  hasPendingAsr: boolean;
+  clearPendingIncomplete: () => void;
   onMuteChanged: (muted: boolean) => void;
   beginPttPress: () => void;
   commitPttRelease: () => Promise<void>;
@@ -539,6 +576,17 @@ export function isRealtimeActivelyBusy(): boolean {
     latestSpeakerActive ||
     Boolean(activeSession?.transcribing)
   );
+}
+
+/**
+ * Returns true while the user is actively speaking (VAD gate open), holding PTT, or an ASR
+ * transcription chunk is still in flight — used by the pre-action commit gate to avoid firing
+ * a GUI click during the exact millisecond the user says "stop" or corrects the target.
+ */
+export function isUserCurrentlySpeakingOrTranscribing(): boolean {
+  const cur = activeSession;
+  if (!cur || cur.stopped) return false;
+  return cur.userSpeaking || cur.pttHolding || cur.transcribing || cur.hasPendingAsr;
 }
 
 registerLiveCursorOwnerCheck(() => isRealtimeActivelyBusy());
@@ -756,6 +804,7 @@ export async function stopLocalLiveSession(): Promise<void> {
   activeSession = null;
   if (cur) {
     cur.stopped = true;
+    cur.clearPendingIncomplete();
     cur.callbacks.onSessionStopped?.();
   }
   realtimeLiveConnecting.set(false);
@@ -826,6 +875,27 @@ export async function startLocalLiveSession(params: {
 
   const asrQueue: Uint8Array[] = [];
   let drainingAsrQueue = false;
+  let pendingIncompleteText = "";
+  let pendingIncompleteTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearPendingIncomplete = () => {
+    pendingIncompleteText = "";
+    if (pendingIncompleteTimer) {
+      clearTimeout(pendingIncompleteTimer);
+      pendingIncompleteTimer = null;
+    }
+  };
+
+  const flushPendingIncomplete = () => {
+    if (pendingIncompleteTimer) {
+      clearTimeout(pendingIncompleteTimer);
+      pendingIncompleteTimer = null;
+    }
+    const text = pendingIncompleteText.trim();
+    pendingIncompleteText = "";
+    if (!text || state.stopped || activeSession?.id !== sessionId) return;
+    state.callbacks.onUserUtterance(text);
+  };
 
   const restoreIdleStatusAndCursor = () => {
     const toolsRunning = Boolean(params.isExecutingTools?.());
@@ -861,6 +931,9 @@ export async function startLocalLiveSession(params: {
     pttHolding: params.interactionMode === "ptt",
     pttChunks: [],
     transcribing: false,
+    userSpeaking: false,
+    hasPendingAsr: false,
+    clearPendingIncomplete,
     onMuteChanged: (muted) => {
       if (muted) {
         // Clear partial capture buffers so unmuting never stitches pre-mute audio onto new speech
@@ -869,6 +942,8 @@ export async function startLocalLiveSession(params: {
         preRoll.length = 0;
         preRollBytes = 0;
         prevGateOpen = false;
+        state.userSpeaking = false;
+        clearPendingIncomplete();
         realtimeLiveStatus.set("已静音");
         if (!params.isExecutingTools?.()) {
           syncLiveCursorState("muted");
@@ -940,10 +1015,11 @@ export async function startLocalLiveSession(params: {
 
   const enqueueAsrPcm = (pcm16k: Uint8Array) => {
     if (state.stopped || activeSession?.id !== sessionId || pcm16k.byteLength < 5120) return;
-    if (asrQueue.length >= 2) {
+    if (asrQueue.length >= 3) {
       asrQueue.shift();
     }
     asrQueue.push(pcm16k);
+    state.hasPendingAsr = true;
     if (!drainingAsrQueue) {
       void drainAsrQueue();
     }
@@ -955,6 +1031,7 @@ export async function startLocalLiveSession(params: {
     try {
       while (!state.stopped && activeSession?.id === sessionId && asrQueue.length > 0) {
         const pcm16k = asrQueue.shift();
+        state.hasPendingAsr = asrQueue.length > 0;
         if (!pcm16k || pcm16k.byteLength < 5120) continue;
         state.transcribing = true;
         realtimeLiveStatus.set("识别中…");
@@ -967,9 +1044,35 @@ export async function startLocalLiveSession(params: {
           const text = (res.text ?? "").trim();
           if (state.stopped || activeSession?.id !== sessionId) return;
           if (text && !isLikelyNoiseTranscript(text)) {
-            state.callbacks.onUserUtterance(text);
+            if (pendingIncompleteTimer) {
+              clearTimeout(pendingIncompleteTimer);
+              pendingIncompleteTimer = null;
+            }
+            const stitched = pendingIncompleteText ? `${pendingIncompleteText}${text}` : text;
+            pendingIncompleteText = "";
+
+            // In live mode, hold clearly unfinished trailing fragments (e.g. "帮我把…", "点一下那个…")
+            // briefly (~700ms) so the user's continuation stitches seamlessly into one intent.
+            if (
+              state.mode === "live" &&
+              stitched.length <= 24 &&
+              asrQueue.length === 0 &&
+              isIncompleteTrailingUtterance(stitched)
+            ) {
+              pendingIncompleteText = stitched;
+              pendingIncompleteTimer = setTimeout(() => {
+                flushPendingIncomplete();
+              }, 700);
+              realtimeLiveStatus.set("继续说…");
+            } else {
+              state.callbacks.onUserUtterance(stitched);
+            }
           } else {
-            restoreIdleStatusAndCursor();
+            if (pendingIncompleteText && !pendingIncompleteTimer) {
+              flushPendingIncomplete();
+            } else {
+              restoreIdleStatusAndCursor();
+            }
           }
         } catch (err) {
           if (!state.stopped) {
@@ -982,10 +1085,12 @@ export async function startLocalLiveSession(params: {
           }
         } finally {
           state.transcribing = false;
+          state.hasPendingAsr = asrQueue.length > 0;
         }
       }
     } finally {
       drainingAsrQueue = false;
+      state.hasPendingAsr = asrQueue.length > 0;
     }
   };
 
@@ -1101,6 +1206,12 @@ export async function startLocalLiveSession(params: {
               state.callbacks.onBargeIn?.("user_speech_start");
             }
 
+            state.userSpeaking = gateOpen;
+            if (gateOpen && pendingIncompleteTimer) {
+              // User resumed speaking within the continuation window — cancel flush timer and wait to stitch!
+              clearTimeout(pendingIncompleteTimer);
+              pendingIncompleteTimer = null;
+            }
             if (gateOpen) {
               if (!prevGateOpen && preRoll.length > 0) {
                 for (const c of preRoll) {

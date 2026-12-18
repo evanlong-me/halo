@@ -56,6 +56,10 @@ export interface ScreenCaptureResult {
   frontmostWindow: string;
   screens: CapturedScreen[];
   unchanged?: boolean;
+  screenChanged?: boolean;
+  roiChanged?: boolean;
+  frameSource?: string;
+  frameAgeMs?: number;
   frameHash?: string;
   recordingActive?: boolean;
   excludedWindowCount?: number;
@@ -67,6 +71,8 @@ export interface AxNode {
   role: string;
   title?: string;
   value?: string;
+  enabled?: boolean;
+  selected?: boolean;
   x?: number;
   y?: number;
   w?: number;
@@ -113,6 +119,22 @@ export interface MouseActionResult {
   ok: boolean;
   logicalX: number;
   logicalY: number;
+  windowApp?: string;
+  windowWasInactive?: boolean;
+  activatedBeforeClick?: boolean;
+  haloOccluded?: boolean;
+  hitRole?: string;
+  hitTitle?: string;
+  hitValue?: string;
+  hitEnabled?: boolean;
+  hitSelected?: boolean;
+  actionMs?: number;
+}
+
+export interface KeyboardTypeResult {
+  ok: boolean;
+  focusedRole?: string;
+  focusedEditable?: boolean;
 }
 
 export interface HumanTakeoverResult {
@@ -445,7 +467,7 @@ export const Native = {
     pressEnter = false,
     opts?: { useActiveIme?: boolean; speed?: "fast" | "balanced" | "cinematic" },
   ) =>
-    callBridge<{ ok: boolean }>("keyboard_type", {
+    callBridge<KeyboardTypeResult>("keyboard_type", {
       text,
       pressEnter,
       useActiveIme: opts?.useActiveIme ?? true,
@@ -476,6 +498,8 @@ export const Native = {
     callBridge<FsReadTextResult>("fs_read_text", { path, maxBytes }),
   fsWriteText: (path: string, content: string) =>
     callBridge<{ ok: boolean; path: string }>("fs_write_text", { path, content }),
+  fsAppendJsonl: (path: string, line: string, maxBytes?: number) =>
+    callBridge<{ ok: boolean; path: string }>("fs_append_jsonl", { path, line, maxBytes }),
   skillsDiscover: (extraDirs?: string[]) =>
     callBridge<DiscoveredSkillFile[]>("skills_discover", { extraDirs: extraDirs ?? [] }),
   skillsRead: (skillMdPath: string, relativeFile?: string) =>

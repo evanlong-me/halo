@@ -20,6 +20,7 @@ import {
   interruptLocalSpeech,
   isLocalSpeakerActive,
   isRealtimeActivelyBusy,
+  isUserCurrentlySpeakingOrTranscribing,
   LocalSpeechPipeline,
   nextLocalTurnGen,
   realtimeLiveActive,
@@ -46,7 +47,7 @@ import {
   setCursorActivity,
   setCursorCircleHoldActive,
 } from "./cursor-status";
-import { Native, type CapturedScreen, type ScreenCaptureResult } from "../native";
+import { Native, type AxNode, type CapturedScreen, type ScreenCaptureResult } from "../native";
 import {
   buildEffectiveSystemPrompt,
   compactConversationIfNeeded,
@@ -932,10 +933,10 @@ const PURE_MOUSE_KEYBOARD_RULE =
   "Execute GUI interactions via simulated mouse/keyboard tools (not AppleScript or shell GUI scripts), and use `run_shell` directly for file, git, code, or CLI tasks.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
-  "STRICT SINGLE-STEP GUI EXECUTION: Emit AT MOST ONE UI-mutating desktop action (`mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, `open_url`, `open_path`) per turn. NEVER blindly batch two UI-mutating actions in one turn (e.g., never click a song AND click the play button together, or open an app AND click inside it before seeing the new screen). Always observe the post-action screen first before deciding the next step. (Non-UI prep like `clipboard_write` before `keyboard_hotkey(Cmd+V)` or `update_plan` before a single GUI action is allowed.)",
-  "TOGGLE & STATE VERIFICATION (防误切状态): Before clicking ANY toggle control (play/pause ▶/⏸, mute, switch, checkbox, like, dark/light mode), ALWAYS inspect the current screen's actual icon/indicator to check if the target state is ALREADY achieved. For example, in music/video players (e.g. 汽水音乐, QQ音乐, 网易云, Spotify, YouTube), if clicking a track already started playback and the player bar shows a Pause icon (`||` / `⏸`) or playing progress/waveform, DO NOT click the play/pause button again or you will toggle it back to paused! Judge completion STRICTLY from the latest post-action screen's real visual state; never claim success when the latest frame shows the opposite or unchanged state.",
+  "STRICT SINGLE-STEP GUI EXECUTION: Emit AT MOST ONE UI-mutating desktop action (`mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, `open_url`) per turn. NEVER blindly batch two UI-mutating actions in one turn (e.g., never click a song AND click the play button together, or open an app AND click inside it before seeing the new screen). Always observe the post-action screen first before deciding the next step. (Non-UI prep like `clipboard_write` before `keyboard_hotkey(Cmd+V)` or `update_plan` before a single GUI action is allowed.)",
+  "TOGGLE & STATE VERIFICATION (防误切状态): Before clicking ANY toggle control (play/pause ▶/⏸, mute, switch, checkbox, like, dark/light mode), ALWAYS inspect BOTH the latest screen icon AND any `hitValue` / `hitSelected` / `get_ui_tree` state to check if the target state is ALREADY achieved. For example, in music/video players (e.g. 汽水音乐, QQ音乐, 网易云, Spotify, YouTube), if clicking a track already started playback and the player bar shows a Pause icon (`||` / `⏸`) or playing progress/waveform, DO NOT click the play/pause button again or you will toggle it back to paused! Judge completion STRICTLY from the latest post-action screen's real visual state; never claim success when the latest frame shows the opposite or unchanged state.",
   "For 3+ step requests, track progress with `update_plan` and verify UI changes via the post-action screen or `get_ui_tree` before continuing.",
-  "Use `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)` or `'normalized'` (0..1000) / `'image'` for screenshot coordinates. Only confirm an action after both its tool returns `ok: true` AND the updated screen visibly confirms the target state.",
+  "COORDINATE DISCIPLINE: ALWAYS explicitly pass `coordinate_space` on every mouse/annotate tool: use `'logical'` for exact `get_ui_tree` `(cx, cy)` points (0px error), `'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual screen targets, or `'image'` for raw frame pixel coordinates. If a click reports `screenChanged=false` or `haloOccluded=true`, inspect why (call `get_ui_tree`, check toggle state, or try a shortcut) instead of blindly clicking the same area again.",
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE =
@@ -960,13 +961,14 @@ function buildSystemPrompt(
     excludeEchoSessionId,
   );
 
-  const modeDesc =
-    "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
+  const modeDesc = liveVoiceMode
+    ? "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` (with `coordinate_space: 'normalized'`) or end with `[POINT:x,y:label]` using normalized 0..1000 coordinates."
+    : "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
 
   const obsHint = liveVoiceMode && visionEnabled
-    ? "LIVE SCREEN SHARE ACTIVE: You are continuously seeing the user's shared Mac screen in real time—each voice turn and each desktop action automatically streams the latest screen frame to you. NEVER ask to take screenshots; act immediately and briskly using the shared screen coordinates (`image` or `normalized` 0..1000, or `get_ui_tree` `logical` when needed)."
+    ? "LIVE SCREEN SHARE ACTIVE: You are continuously seeing the user's shared Mac screen stream in real time—each voice turn and each desktop action automatically streams the latest high-clarity frame (keeping both pre-action and post-action frames for visual comparison). NEVER ask to take screenshots; act directly using `coordinate_space: 'normalized'` (0..1000) for visual targets or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)`."
     : visionEnabled
-      ? "Use `capture_screen` when visual inspection is needed (`image` + optional `screen: N`, or `logical` for `get_ui_tree` `(cx, cy)`)."
+      ? "Use `capture_screen` when visual inspection is needed (`coordinate_space: 'normalized'` 0..1000 or `'image'` + optional `screen: N`, or `'logical'` for `get_ui_tree` `(cx, cy)`)."
       : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
 
   const s = settings();
@@ -1097,6 +1099,61 @@ function normalizePlanSteps(raw: unknown): TaskPlanStep[] {
   return out;
 }
 
+export interface GuiActionTraceMeta {
+  tool: string;
+  label?: string;
+  requestedSpace?: string;
+  rawCoords?: [number, number];
+  resolvedCoords?: [number, number];
+  axSnapped?: boolean;
+  axSnapDeltaPx?: number;
+  axSnapTitle?: string;
+  windowApp?: string;
+  windowWasInactive?: boolean;
+  activatedBeforeClick?: boolean;
+  haloOccluded?: boolean;
+  hitRole?: string;
+  hitTitle?: string;
+  hitValue?: string;
+  hitSelected?: boolean;
+  actionMs?: number;
+}
+
+export interface GuiTraceEntry extends GuiActionTraceMeta {
+  ts: string;
+  mode: "live" | "control";
+  turnId: number;
+  step: number;
+  ok: boolean;
+  frontmostBefore?: string;
+  frontmostAfter?: string;
+  frameSource?: string;
+  frameAgeMs?: number;
+  captureMs?: number;
+  frameHash?: string;
+  screenChanged?: boolean;
+  roiChanged?: boolean;
+}
+
+const GUI_TRACE_PATH = "~/.halo/logs/gui-trace.jsonl";
+
+export function buildGuiTraceEntry(input: Omit<GuiTraceEntry, "ts">): GuiTraceEntry {
+  return {
+    ts: new Date().toISOString(),
+    ...input,
+  };
+}
+
+function recordGuiTraceAsync(entry: GuiTraceEntry): void {
+  try {
+    void Native.fsAppendJsonl(GUI_TRACE_PATH, JSON.stringify(entry), 2 * 1024 * 1024).catch(
+      () => undefined,
+    );
+  } catch {
+    // Non-fatal in test/headless environments
+  }
+}
+
 interface ToolExecOutcome {
   content: string;
   images?: ImageAttachment[];
@@ -1105,6 +1162,7 @@ interface ToolExecOutcome {
   recordedStep?: Omit<RecordedStep, "id" | "timestamp">;
   annotatedTarget?: { x: number; y: number; width: number; height: number; label: string };
   spokenText?: string;
+  guiTrace?: GuiActionTraceMeta;
 }
 
 const INTERACTIVE_AX_ROLES = new Set([
@@ -1123,38 +1181,43 @@ const INTERACTIVE_AX_ROLES = new Set([
   "AXCell",
 ]);
 
+export const MAX_AX_SNAP_RADIUS_PX = 72;
+
+export interface AxSnapNodeInput {
+  node: AxNode;
+  fromOverlay?: boolean;
+  ownerApp?: string;
+}
+
+export interface AxSnapMatch {
+  x: number;
+  y: number;
+  matchedTitle: string;
+  distPx: number;
+}
+
 /**
- * In Realtime mode, when the realtime model guesses visual coordinates for a named button/input
- * (e.g. label="点击发送" or "设置"), inspect the live Accessibility tree for a unique matching
- * interactive control and snap directly to its 0px-error logical `(cx, cy)` center.
+ * Pure local micro-snap matcher for Realtime visual clicks:
+ * - Strictly bounded to `maxRadiusPx` (default 72pt) for ALL candidates (exact, contains, or
+ *   single-candidate alike) so AX snapping can NEVER teleport a click across the screen.
+ * - Requires matched node text length >= 2 (eliminating 1-char false matches like "1" or "关").
+ * - Ignores Halo's own floating overlay nodes unless the user's target label explicitly mentions Halo.
  */
-async function snapRealtimeClickToAxTree(
+export function pickAxSnapCandidate(
   rawLabel: string,
   approxX: number,
   approxY: number,
-): Promise<{ x: number; y: number; matchedTitle: string } | null> {
+  nodes: readonly AxSnapNodeInput[],
+  maxRadiusPx = MAX_AX_SNAP_RADIUS_PX,
+): AxSnapMatch | null {
   const cleaned = rawLabel
     .replace(/^(点击|单击|双击|三击|右键|打开|选择|勾选|进入|切换|按下|点一下|点)\s*/g, "")
     .replace(/(按钮|图标|链接|菜单|输入框|标签|选项)$/g, "")
     .trim()
     .toLowerCase();
-  if (cleaned.length < 2) return null;
+  if (cleaned.length < 2 || nodes.length === 0) return null;
 
-  // Hard 60ms latency budget so heavy Electron/Chrome AX trees never slow down live mouse clicks
-  const tree = await Promise.race([
-    Native.getUiTree(60, { includeSystemOverlays: true }).catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 60)),
-  ]);
-  if (!tree) return null;
-  const overlayNodes = (tree.systemOverlays ?? []).flatMap((ov) =>
-    Array.isArray(ov.nodes) ? ov.nodes : [],
-  );
-  const allNodes = [
-    ...overlayNodes.map((node) => ({ node, fromOverlay: true })),
-    ...(Array.isArray(tree.nodes) ? tree.nodes : []).map((node) => ({ node, fromOverlay: false })),
-  ];
-  if (allNodes.length === 0) return null;
-
+  const targetMentionsHalo = /halo|小黑板|设置|更新/.test(cleaned);
   const candidates: Array<{
     x: number;
     y: number;
@@ -1163,22 +1226,30 @@ async function snapRealtimeClickToAxTree(
     fromOverlay: boolean;
     dist: number;
   }> = [];
-  for (const { node, fromOverlay } of allNodes) {
+
+  for (const { node, fromOverlay = false, ownerApp = "" } of nodes) {
     if (!node || typeof node !== "object") continue;
+    if (fromOverlay && ownerApp.toLowerCase() === "halo" && !targetMentionsHalo) {
+      continue;
+    }
+    if (node.enabled === false) continue;
     const role = String(node.role ?? "");
     const title = String(node.title ?? "").trim();
     const val = String(node.value ?? "").trim();
     const text = (title || val).toLowerCase();
-    if (!text || (!INTERACTIVE_AX_ROLES.has(role) && !title)) continue;
+    if (text.length < 2 || !INTERACTIVE_AX_ROLES.has(role)) continue;
     const cx = typeof node.cx === "number" ? node.cx : typeof node.x === "number" ? node.x : null;
     const cy = typeof node.cy === "number" ? node.cy : typeof node.y === "number" ? node.y : null;
     if (cx === null || cy === null) continue;
+
+    const dist = Math.hypot(cx - approxX, cy - approxY);
+    // Hard local micro-snap radius: NEVER teleport a click far from the visual target!
+    if (dist > maxRadiusPx) continue;
 
     const exact = text === cleaned;
     const contains = !exact && (text.includes(cleaned) || cleaned.includes(text));
     if (!exact && !contains) continue;
 
-    const dist = Math.hypot(cx - approxX, cy - approxY);
     candidates.push({ x: cx, y: cy, title: title || val, exact, fromOverlay, dist });
   }
 
@@ -1189,10 +1260,45 @@ async function snapRealtimeClickToAxTree(
     return a.dist - b.dist;
   });
   const best = candidates[0];
-  if (best.exact || best.fromOverlay || candidates.length === 1 || best.dist <= 260) {
-    return { x: best.x, y: best.y, matchedTitle: best.title };
-  }
-  return null;
+  return {
+    x: best.x,
+    y: best.y,
+    matchedTitle: best.title,
+    distPx: Math.round(best.dist),
+  };
+}
+
+/**
+ * In Realtime mode, when the model predicts visual coordinates for a named button/input,
+ * micro-snaps ONLY within a strict 72pt radius to an interactive AX node `(cx, cy)`.
+ */
+async function snapRealtimeClickToAxTree(
+  rawLabel: string,
+  approxX: number,
+  approxY: number,
+): Promise<AxSnapMatch | null> {
+  // Hard 60ms latency budget so heavy Electron/Chrome AX trees never slow down live mouse clicks
+  const tree = await Promise.race([
+    Native.getUiTree(90, { includeSystemOverlays: true }).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 60)),
+  ]);
+  if (!tree) return null;
+  const overlayNodes: AxSnapNodeInput[] = (tree.systemOverlays ?? []).flatMap((ov) =>
+    (Array.isArray(ov.nodes) ? ov.nodes : []).map((node) => ({
+      node,
+      fromOverlay: true,
+      ownerApp: ov.appName ?? "",
+    })),
+  );
+  const allNodes: AxSnapNodeInput[] = [
+    ...overlayNodes,
+    ...(Array.isArray(tree.nodes) ? tree.nodes : []).map((node) => ({
+      node,
+      fromOverlay: false,
+      ownerApp: tree.frontmostApp ?? "",
+    })),
+  ];
+  return pickAxSnapCandidate(rawLabel, approxX, approxY, allNodes);
 }
 
 async function executeTool(
@@ -1413,7 +1519,8 @@ async function executeTool(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
-      const cap: ScreenCaptureResult = await Native.captureScreen(1280, true, {
+      const cap: ScreenCaptureResult = await Native.captureScreen(1920, false, {
+        quality: 0.85,
         aspectAlign: preset.protocol === "anthropic",
       });
       lastCaptureMeta = {
@@ -1589,9 +1696,8 @@ async function executeTool(
               ? "双击"
               : `${modPrefix}点击`);
 
-      // When in live voice mode, if coordinates came from visual guess (not logical AX), snap to exact
-      // matching AX node `(cx, cy)` when uniquely found so clicks never drift!
-      let snappedAx: { x: number; y: number; matchedTitle: string } | null = null;
+      // Micro-snap ONLY within 72pt to an interactive AX node when coordinates came from visual guess
+      let snappedAx: AxSnapMatch | null = null;
       if (realtimeLiveActive() && target.coordinateSpace !== "logical" && rawLabel) {
         snappedAx = await snapRealtimeClickToAxTree(rawLabel, target.logicalX, target.logicalY);
       }
@@ -1615,10 +1721,49 @@ async function executeTool(
       const stepLabel = rawLabel
         ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
         : `${action} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`;
+      const enrichedPayload: Record<string, unknown> = {
+        ...res,
+        ...(snappedAx
+          ? {
+              axSnapped: {
+                from: [Math.round(target.logicalX), Math.round(target.logicalY)],
+                to: [Math.round(snappedAx.x), Math.round(snappedAx.y)],
+                title: snappedAx.matchedTitle,
+                deltaPx: snappedAx.distPx,
+              },
+            }
+          : {}),
+        ...(res.haloOccluded
+          ? {
+              warning:
+                "Target coordinate was covered by Halo's own floating window! Hide/move Halo's window or click an unobstructed area.",
+            }
+          : {}),
+      };
       return {
         ok: res.ok,
         summary: res.ok ? stepLabel : "已取消点击",
-        content: JSON.stringify(res),
+        content: JSON.stringify(enrichedPayload),
+        guiTrace: {
+          tool: "mouse_click",
+          label: rawLabel || undefined,
+          requestedSpace:
+            typeof args.coordinate_space === "string" ? args.coordinate_space : "(default)",
+          rawCoords: [x, y],
+          resolvedCoords: [Math.round(res.logicalX), Math.round(res.logicalY)],
+          axSnapped: Boolean(snappedAx),
+          axSnapDeltaPx: snappedAx?.distPx,
+          axSnapTitle: snappedAx?.matchedTitle,
+          windowApp: res.windowApp,
+          windowWasInactive: res.windowWasInactive,
+          activatedBeforeClick: res.activatedBeforeClick,
+          haloOccluded: res.haloOccluded,
+          hitRole: res.hitRole,
+          hitTitle: res.hitTitle,
+          hitValue: res.hitValue,
+          hitSelected: res.hitSelected,
+          actionMs: res.actionMs,
+        },
         recordedStep: res.ok
           ? {
               kind: "click",
@@ -1637,7 +1782,7 @@ async function executeTool(
               args: { button, clicks, modifiers, label: rawLabel || undefined },
               logicalX: Math.round(res.logicalX),
               logicalY: Math.round(res.logicalY),
-              app: lastFrontmostApp || undefined,
+              app: res.windowApp || lastFrontmostApp || undefined,
             }
           : undefined,
       };
@@ -1755,14 +1900,29 @@ async function executeTool(
     case "keyboard_type": {
       const text = String(args.text ?? "");
       const pressEnter = Boolean(args.press_enter);
-      await Native.keyboardType(text, pressEnter, {
+      const res = await Native.keyboardType(text, pressEnter, {
         useActiveIme: true,
       });
       const label = `输入 "${text.slice(0, 24)}${text.length > 24 ? "…" : ""}"`;
+      const focusWarn =
+        res.focusedEditable === false
+          ? "Focused element did not report as editable; verify the target text input actually received the text before continuing."
+          : undefined;
       return {
-        ok: true,
+        ok: res.ok,
         summary: label,
-        content: JSON.stringify({ ok: true, typedLength: text.length }),
+        content: JSON.stringify({
+          ok: res.ok,
+          typedLength: text.length,
+          ...(res.focusedRole ? { focusedRole: res.focusedRole } : {}),
+          ...(res.focusedEditable !== undefined ? { focusedEditable: res.focusedEditable } : {}),
+          ...(focusWarn ? { warning: focusWarn } : {}),
+        }),
+        guiTrace: {
+          tool: "keyboard_type",
+          label,
+          hitRole: res.focusedRole,
+        },
         recordedStep: {
           kind: "type",
           label,
@@ -2134,8 +2294,8 @@ async function executeTool(
           label: `画圈引导 "${label}"`,
           tool: "annotate_screen",
           args: { label },
-          logicalX: Math.round(target.logicalX),
-          logicalY: Math.round(target.logicalY),
+          logicalX: Math.round(finalX),
+          logicalY: Math.round(finalY),
           app: lastFrontmostApp || undefined,
         },
       };
@@ -2221,7 +2381,8 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
 
   if (creds.visionEnabled) {
     try {
-      const cap = await Native.captureScreen(1280, true, {
+      const cap = await Native.captureScreen(1920, false, {
+        quality: 0.85,
         aspectAlign: preset.protocol === "anthropic",
       });
       lastCaptureMeta = {
@@ -3166,25 +3327,35 @@ export async function runWithConcurrencyLimit<T, R>(
   return results;
 }
 
+interface LiveSharedScreenFrame {
+  images: ImageAttachment[];
+  metaLine: string;
+  screenChanged: boolean;
+  roiChanged: boolean;
+  frameSource: string;
+  frameAgeMs?: number;
+  captureMs?: number;
+  frameHash?: string;
+  frontmostApp: string;
+  frontmostWindow: string;
+}
+
 /**
- * Grabs the latest frame directly from Halo's persistent SCStream screen-share cache
- * (~2-8ms idle; event-driven freshness barrier after GUI mutations so stale pre-action
- * frames are never returned to the model).
+ * Grabs the latest frame directly from Halo's persistent SCStream screen-share cache at
+ * macOS sharpest adaptive resolution (1:1 logical up to 1920px, or Anthropic's native 1.15MP/1568px
+ * ceiling — zero letterboxing, JPEG 0.85, real cursor hidden so icons are unobstructed).
  */
 async function grabLiveSharedScreenFrame(opts?: {
   requireFreshAfterAction?: boolean;
   freshWaitBudgetMs?: number;
-}): Promise<{
-  images: ImageAttachment[];
-  metaLine: string;
-} | null> {
+}): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
   try {
-    const cap = await Native.captureScreen(1024, true, {
+    const cap = await Native.captureScreen(1920, false, {
       cursorOnly: true,
       useStreamCache: true,
-      quality: 0.65,
+      quality: 0.85,
       aspectAlign: preset.protocol === "anthropic",
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
@@ -3210,11 +3381,28 @@ async function grabLiveSharedScreenFrame(opts?: {
             label: sc.label,
           }))
         : [{ base64: cap.base64, mimeType: cap.mimeType }];
-    let metaLine = `Live shared screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)}).`;
+    const screenChanged = cap.screenChanged !== undefined ? Boolean(cap.screenChanged) : !cap.unchanged;
+    const roiChanged = Boolean(cap.roiChanged);
+    const frameSource = cap.frameSource || "scstream_cache";
+    const statusTag = opts?.requireFreshAfterAction
+      ? ` [source=${frameSource}, screenChanged=${screenChanged}${roiChanged ? ", roiChanged=true" : ""}]`
+      : ` [source=${frameSource}]`;
+    let metaLine = `Live shared screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
     if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
       metaLine += `\nActive macOS system overlays (click via logical (cx, cy)): ${JSON.stringify(cap.activeSystemOverlays).slice(0, 2000)}`;
     }
-    return { images, metaLine };
+    return {
+      images,
+      metaLine,
+      screenChanged,
+      roiChanged,
+      frameSource,
+      frameAgeMs: cap.frameAgeMs,
+      captureMs: cap.captureMs,
+      frameHash: cap.frameHash,
+      frontmostApp: cap.frontmostApp || "",
+      frontmostWindow: cap.frontmostWindow || "",
+    };
   } catch {
     return null;
   }
@@ -3501,12 +3689,14 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    let seenLatest = false;
+    // Keep the latest 2 screen frames (pre-action + post-action) so the model can directly
+    // compare visual state before vs after every click/toggle/scroll without blind guesswork.
+    let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        if (!seenLatest) {
-          seenLatest = true;
+        if (keptCount < 2) {
+          keptCount += 1;
         } else {
           liveConversation[i] = { ...m, images: undefined };
         }
@@ -3554,6 +3744,8 @@ export async function startRealtimeSession(
     let repeatSameActionCount = 0;
     let autoContinueCount = 0;
     let turnUsedSpatialMouse = false;
+    let consecutiveNoChangeCount = 0;
+    let lastUnchangedClickPt: { x: number; y: number } | null = null;
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
@@ -3906,10 +4098,7 @@ export async function startRealtimeSession(
           break;
         }
 
-        // Voice-Action Timing Sync (知行合一): if this step emitted a spoken lead-in phrase
-        // right before a GUI mutation (while the speaker wasn't already talking), briefly wait
-        // (<= 520ms) for CoreAudio playback to start so the user hears the lead-in BEFORE/AS the
-        // cursor moves instead of after the click already finished.
+        // Keep lead-in audio sync tight (<= 120ms) so coordinates never go stale waiting for TTS
         const hasGuiMutationTool = response.toolCalls.some((tc) =>
           LIVE_GUI_MUTATION_TOOLS.has(tc.name),
         );
@@ -3921,8 +4110,43 @@ export async function startRealtimeSession(
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          await speech.waitForAudioStart(520, turnAbort.signal);
+          await speech.waitForAudioStart(120, turnAbort.signal);
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+        }
+
+        // Pre-Action Speech Commit Gate: if the user started speaking or ASR is mid-transcription
+        // right before a GUI mutation fires, pause briefly (<= 900ms) so "stop!" or mid-flight
+        // target corrections abort the obsolete click BEFORE it hits the desktop!
+        if (
+          hasGuiMutationTool &&
+          isUserCurrentlySpeakingOrTranscribing() &&
+          !turnAbort.signal.aborted &&
+          activeTurnRunId === myTurnRunId
+        ) {
+          const gateDeadline = Date.now() + 900;
+          while (
+            Date.now() < gateDeadline &&
+            isUserCurrentlySpeakingOrTranscribing() &&
+            !turnAbort.signal.aborted &&
+            activeTurnRunId === myTurnRunId &&
+            liveTurnSteers.length === 0
+          ) {
+            await sleepAbortable(40, turnAbort.signal);
+          }
+          if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+            pushMissingToolPlaceholders(response.toolCalls, {
+              cancelled: true,
+              note: "User interrupted before GUI action committed.",
+            });
+            return;
+          }
+          if (liveTurnSteers.length > 0) {
+            pushMissingToolPlaceholders(response.toolCalls, {
+              skipped: true,
+              note: "User gave a live correction right before click; skipped obsolete action to adapt immediately.",
+            });
+            continue;
+          }
         }
 
         isExecutingTools = true;
@@ -3931,6 +4155,9 @@ export async function startRealtimeSession(
         realtimeActionRunning.set(true);
         let ranGuiMutation = false;
         let ranAppLaunchTool = false;
+        let batchGuiTrace: GuiActionTraceMeta | null = null;
+        let batchGuiOk = true;
+        const frontmostBeforeBatch = lastFrontmostApp;
 
         const voiceToolGroups = partitionToolCallBatch(response.toolCalls);
         let voiceProcessed = 0;
@@ -4061,6 +4288,8 @@ export async function startRealtimeSession(
             }
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
+              batchGuiOk = outcome.ok;
+              batchGuiTrace = outcome.guiTrace ?? { tool: tc.name };
               if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
                 ranAppLaunchTool = true;
               }
@@ -4153,9 +4382,9 @@ export async function startRealtimeSession(
           }
         }
 
-        // Event-driven post-action freshness barrier (zero hardcoded fixed sleep!):
-        // Immediately returns as soon as ScreenCaptureKit paints a post-action visual change
-        // (or takes an authoritative fresh one-shot frame if screen didn't visibly change).
+        // Event-driven post-action freshness barrier (zero hardcoded fixed sleep, zero silent
+        // screenshot fallback when SCStream is running): returns settled SCStream frame +
+        // explicit screenChanged/roiChanged telemetry + anti-rework diagnosis on unchanged clicks.
         if (
           ranGuiMutation &&
           effectiveVision &&
@@ -4167,20 +4396,70 @@ export async function startRealtimeSession(
           });
           const freshFrame = await grabLiveSharedScreenFrame({
             requireFreshAfterAction: true,
-            freshWaitBudgetMs: ranAppLaunchTool ? 650 : 260,
+            freshWaitBudgetMs: ranAppLaunchTool ? 680 : 300,
           });
+          if (batchGuiTrace) {
+            recordGuiTraceAsync(
+              buildGuiTraceEntry({
+                mode: "live",
+                turnId: myTurnRunId,
+                step,
+                ok: batchGuiOk,
+                ...batchGuiTrace,
+                frontmostBefore: frontmostBeforeBatch || undefined,
+                frontmostAfter: freshFrame?.frontmostApp || lastFrontmostApp || undefined,
+                frameSource: freshFrame?.frameSource,
+                frameAgeMs: freshFrame?.frameAgeMs,
+                captureMs: freshFrame?.captureMs,
+                frameHash: freshFrame?.frameHash,
+                screenChanged: freshFrame?.screenChanged,
+                roiChanged: freshFrame?.roiChanged,
+              }),
+            );
+          }
           if (
             freshFrame &&
             !turnAbort.signal.aborted &&
             activeTurnRunId === myTurnRunId &&
             liveConversation.length > 0
           ) {
+            const frontmostChanged =
+              Boolean(freshFrame.frontmostApp) &&
+              Boolean(frontmostBeforeBatch) &&
+              freshFrame.frontmostApp !== frontmostBeforeBatch;
+            const effectivelyChanged =
+              freshFrame.screenChanged || freshFrame.roiChanged || frontmostChanged;
+            let noChangeHint = "";
+            if (!effectivelyChanged) {
+              const clickPt = batchGuiTrace?.resolvedCoords;
+              const isNearbyRepeat =
+                Boolean(clickPt && lastUnchangedClickPt) &&
+                Math.hypot(
+                  clickPt![0] - lastUnchangedClickPt!.x,
+                  clickPt![1] - lastUnchangedClickPt!.y,
+                ) <= 36;
+              consecutiveNoChangeCount += 1;
+              if (clickPt) {
+                lastUnchangedClickPt = { x: clickPt[0], y: clickPt[1] };
+              }
+              if (consecutiveNoChangeCount >= 2 || isNearbyRepeat) {
+                noChangeHint =
+                  "\n[System diagnostic: screen & local target region did NOT change after repeated/nearby action. Stop clicking nearby blindly—call `get_ui_tree` for exact logical `(cx, cy)` & control states, verify whether the desired state is already active, or switch to a keyboard shortcut.]";
+              } else {
+                noChangeHint =
+                  "\n[Note: screenChanged=false after this action—inspect carefully whether the click missed, the control is already in the target state, or `get_ui_tree` is needed.]";
+              }
+            } else {
+              consecutiveNoChangeCount = 0;
+              lastUnchangedClickPt = null;
+            }
+
             const lastIdx = liveConversation.length - 1;
             const lastMsg = liveConversation[lastIdx];
             if (lastMsg && lastMsg.role === "tool") {
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]`,
+                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]${noChangeHint}`,
                 images: freshFrame.images,
               };
               pruneOldScreenImages();
@@ -4300,6 +4579,8 @@ export async function startRealtimeSession(
       activeStepIndex = 0;
       liveTurnSteers.length = 0;
       liveTaskPlan.set([]);
+      lastCaptureMeta = null;
+      lastCaptureScreens = [];
       realtimeActionRunning.set(false);
       clearCursorActivity("fg_task");
       clearCursorActivitiesByPrefix("tool:");

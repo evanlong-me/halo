@@ -32,8 +32,21 @@ unsafe extern "C" {
     ) -> *mut std::ffi::c_char;
     fn halo_capture_stream_stop();
     fn halo_capture_mark_action_start(expect_window_change: i32);
+    fn halo_capture_mark_action_start_at(
+        expect_window_change: i32,
+        target_x: f64,
+        target_y: f64,
+    );
     fn halo_capture_mark_action_end();
+    fn halo_capture_reset_action_epoch();
     fn halo_frontmost_app_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
+    fn halo_window_at_point_json(
+        x: f64,
+        y: f64,
+        self_pid: i32,
+        cursor_pid: i32,
+    ) -> *mut std::ffi::c_char;
+    fn halo_activate_app_pid(pid: i32) -> i32;
     fn halo_active_system_overlays_json(
         exclude_pid: i32,
         cursor_pid: i32,
@@ -87,6 +100,61 @@ pub fn cancel_active_input() {
 pub fn cancel_active_execution() {
     INPUT_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
     SHELL_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    if !cfg!(test) {
+        unsafe {
+            halo_capture_reset_action_epoch();
+        }
+    }
+}
+
+/// Pure mirror of `halo_bridge.m::pickAlignedResolution`:
+/// Computes the sharpest adaptive macOS capture resolution without letterboxing/aspect distortion:
+/// - Strictly preserves native logical aspect ratio (`logical_w / logical_h`)
+/// - Targets 1:1 macOS logical pixels up to `max_dim`, never upscaling past real physical pixels
+/// - When `anthropic_cap` is true (Claude), caps to long edge <= 1568px and total area <= 1.15MP.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn compute_adaptive_capture_resolution(
+    logical_w: f64,
+    logical_h: f64,
+    backing_scale: f64,
+    max_dim: u32,
+    anthropic_cap: bool,
+) -> (u32, u32) {
+    let w = logical_w.max(1.0);
+    let h = logical_h.max(1.0);
+    let scale = backing_scale.max(1.0);
+    let ratio = w / h;
+    let phys_long = (w * scale).max(h * scale);
+
+    let mut target_long = w.max(h).min(f64::from(max_dim)).min(phys_long);
+    if anthropic_cap {
+        target_long = target_long.min(1568.0);
+        let area = if w >= h {
+            target_long * (target_long / ratio)
+        } else {
+            target_long * (target_long * ratio)
+        };
+        const ANTHROPIC_MAX_PIXELS: f64 = 1_150_000.0;
+        if area > ANTHROPIC_MAX_PIXELS && area > 0.0 {
+            target_long *= (ANTHROPIC_MAX_PIXELS / area).sqrt();
+        }
+    }
+
+    let (mut tw, mut th) = if w >= h {
+        (
+            target_long.round() as i64,
+            (target_long / ratio).round() as i64,
+        )
+    } else {
+        (
+            (target_long * ratio).round() as i64,
+            target_long.round() as i64,
+        )
+    };
+    tw = (tw.max(160)) & !1;
+    th = (th.max(160)) & !1;
+    (tw.max(160) as u32, th.max(160) as u32)
 }
 
 /// Sleeps up to `ms` milliseconds in tiny 6ms slices, returning `false` immediately if
@@ -441,6 +509,14 @@ struct HelperCaptureOutput {
     #[serde(default)]
     unchanged: bool,
     #[serde(default)]
+    screen_changed: Option<bool>,
+    #[serde(default)]
+    roi_changed: bool,
+    #[serde(default)]
+    frame_source: String,
+    #[serde(default)]
+    frame_age_ms: i64,
+    #[serde(default)]
     frame_hash: String,
     #[serde(default)]
     recording_active: bool,
@@ -479,6 +555,10 @@ pub struct ScreenCaptureResult {
     pub frontmost_window: String,
     pub screens: Vec<CapturedScreen>,
     pub unchanged: bool,
+    pub screen_changed: bool,
+    pub roi_changed: bool,
+    pub frame_source: String,
+    pub frame_age_ms: i64,
     pub frame_hash: String,
     pub recording_active: bool,
     pub excluded_window_count: usize,
@@ -538,6 +618,19 @@ impl GuiActionEpochGuard {
         if !cfg!(test) {
             unsafe {
                 halo_capture_mark_action_start(i32::from(expect_window_change));
+            }
+        }
+        Self
+    }
+
+    fn begin_at(expect_window_change: bool, target_x: f64, target_y: f64) -> Self {
+        if !cfg!(test) {
+            unsafe {
+                halo_capture_mark_action_start_at(
+                    i32::from(expect_window_change),
+                    target_x,
+                    target_y,
+                );
             }
         }
         Self
@@ -629,6 +722,11 @@ pub fn capture_screen(
 
                 if parsed.ok && parsed.unchanged {
                     let front = get_frontmost_info();
+                    let source = if parsed.frame_source.is_empty() {
+                        "scstream_unchanged".to_string()
+                    } else {
+                        parsed.frame_source
+                    };
                     return Ok(ScreenCaptureResult {
                         base64: String::new(),
                         mime_type: "image/jpeg".into(),
@@ -644,6 +742,10 @@ pub fn capture_screen(
                         frontmost_window: front.window_title,
                         screens: Vec::new(),
                         unchanged: true,
+                        screen_changed: false,
+                        roi_changed: false,
+                        frame_source: source,
+                        frame_age_ms: parsed.frame_age_ms,
                         frame_hash: parsed.frame_hash,
                         recording_active: parsed.recording_active,
                         excluded_window_count: parsed.excluded_window_count,
@@ -669,6 +771,12 @@ pub fn capture_screen(
                             )
                         })
                     };
+                    let source = if parsed.frame_source.is_empty() {
+                        "oneshot".to_string()
+                    } else {
+                        parsed.frame_source
+                    };
+                    let screen_changed = parsed.screen_changed.unwrap_or(!parsed.unchanged);
                     return Ok(ScreenCaptureResult {
                         base64: primary.base64.clone(),
                         mime_type: primary.mime_type.clone(),
@@ -684,6 +792,10 @@ pub fn capture_screen(
                         frontmost_window: front.window_title,
                         screens: parsed.screens,
                         unchanged: false,
+                        screen_changed,
+                        roi_changed: parsed.roi_changed,
+                        frame_source: source,
+                        frame_age_ms: parsed.frame_age_ms,
                         frame_hash: parsed.frame_hash,
                         recording_active: parsed.recording_active,
                         excluded_window_count: parsed.excluded_window_count,
@@ -860,6 +972,57 @@ pub struct MouseActionResult {
     pub ok: bool,
     pub logical_x: f64,
     pub logical_y: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_was_inactive: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activated_before_click: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub halo_occluded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hit_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hit_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hit_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hit_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hit_selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WindowAtPointInfo {
+    #[serde(default)]
+    found: bool,
+    #[serde(default)]
+    pid: i32,
+    #[serde(default)]
+    app_name: String,
+    #[serde(default)]
+    layer: i32,
+    #[serde(default)]
+    is_halo_self: bool,
+    #[serde(default)]
+    is_frontmost: bool,
+    #[serde(default)]
+    is_system_overlay: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn query_window_at_point(x: f64, y: f64) -> WindowAtPointInfo {
+    if cfg!(test) {
+        return WindowAtPointInfo::default();
+    }
+    let self_pid = std::process::id() as i32;
+    let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
+    take_bridge_string(unsafe { halo_window_at_point_json(x, y, self_pid, cursor_pid) })
+        .and_then(|s| serde_json::from_str::<WindowAtPointInfo>(&s).ok())
+        .unwrap_or_default()
 }
 
 /// Computes adaptive visual glide duration (in ms) for the decoupled 120Hz virtual cursor.
@@ -1040,17 +1203,73 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             )
         };
 
+        let action_t0 = Instant::now();
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
         let mod_flags = parse_modifier_flags(p.modifiers.as_deref());
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
         let glide_ms = compute_glide_duration_ms(anchor_x, anchor_y, lx, ly);
         let glide_sec = glide_ms as f64 / 1000.0;
+
+        let is_click_action = matches!(
+            p.action.as_str(),
+            "click" | "double_click" | "triple_click" | "right_click" | "middle_click"
+        );
+        let win_at_pt = if is_click_action || p.action == "drag" || p.action == "right_drag" {
+            query_window_at_point(lx, ly)
+        } else {
+            WindowAtPointInfo::default()
+        };
+        let window_was_inactive = win_at_pt.found && !win_at_pt.is_frontmost;
+        let halo_occluded = win_at_pt.found && win_at_pt.is_halo_self;
+        let mut activated_before_click = false;
+
+        // Auto-activate inactive normal app windows before clicking so macOS does NOT swallow
+        // the first click purely for window activation (skips system overlays, menus, Spotlight, Halo).
+        if is_click_action
+            && win_at_pt.found
+            && !win_at_pt.is_frontmost
+            && !win_at_pt.is_system_overlay
+            && !win_at_pt.is_halo_self
+            && win_at_pt.layer == 0
+            && win_at_pt.pid > 0
+            && !cfg!(test)
+        {
+            let ok_act = unsafe { halo_activate_app_pid(win_at_pt.pid) };
+            if ok_act == 1 {
+                activated_before_click = true;
+                let deadline = Instant::now() + Duration::from_millis(120);
+                while Instant::now() < deadline {
+                    if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                        break;
+                    }
+                    let cur = query_window_at_point(lx, ly);
+                    if cur.is_frontmost {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            }
+        }
+
+        let ax_probe = if p.action != "scroll" {
+            ffi::probe_element_at(lx, ly)
+        } else {
+            None
+        };
         let shape = if p.action == "scroll" {
             "arrow"
+        } else if let Some(ref probe) = ax_probe {
+            match probe.role.as_str() {
+                "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField"
+                | "AXComboBox" => "ibeam",
+                "AXButton" | "AXLink" | "AXMenuItem" | "AXTab" | "AXPopUpButton"
+                | "AXCheckBox" | "AXRadioButton" => "hand",
+                _ => ffi::probe_cursor_shape_at(lx, ly),
+            }
         } else {
             ffi::probe_cursor_shape_at(lx, ly)
         };
-        let _action_epoch = GuiActionEpochGuard::begin(false);
+        let _action_epoch = GuiActionEpochGuard::begin_at(activated_before_click, lx, ly);
 
         // Zero-delay execution: OS actions run immediately with 0ms artificial pre-wait,
         // while the 120Hz virtual cursor glides smoothly on its own Bezier curve & triggers
@@ -1117,7 +1336,21 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 );
                 let _ = cursor_daemon::send_with_shape("drag_end", Some(lx2), Some(ly2), Some(lbl), Some("arrow"));
                 if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                    return Ok(MouseActionResult { ok: false, logical_x: lx2, logical_y: ly2 });
+                    return Ok(MouseActionResult {
+                        ok: false,
+                        logical_x: lx2,
+                        logical_y: ly2,
+                        window_app: None,
+                        window_was_inactive: None,
+                        activated_before_click: None,
+                        halo_occluded: None,
+                        hit_role: None,
+                        hit_title: None,
+                        hit_value: None,
+                        hit_enabled: None,
+                        hit_selected: None,
+                        action_ms: Some(action_t0.elapsed().as_millis() as u64),
+                    });
                 }
             }
             "scroll" => {
@@ -1143,7 +1376,21 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 if glide_ms > 0 {
                     let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some("arrow"));
                     if !sleep_cancellable(glide_ms.min(130), my_gen) {
-                        return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
+                        return Ok(MouseActionResult {
+                            ok: false,
+                            logical_x: lx,
+                            logical_y: ly,
+                            window_app: None,
+                            window_was_inactive: None,
+                            activated_before_click: None,
+                            halo_occluded: None,
+                            hit_role: None,
+                            hit_title: None,
+                            hit_value: None,
+                            hit_enabled: None,
+                            hit_selected: None,
+                            action_ms: Some(action_t0.elapsed().as_millis() as u64),
+                        });
                     }
                 }
                 let (planned_steps, step_ms) = plan_smooth_scroll_steps(dx, dy);
@@ -1161,7 +1408,21 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen
                 });
                 if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                    return Ok(MouseActionResult { ok: false, logical_x: lx, logical_y: ly });
+                    return Ok(MouseActionResult {
+                        ok: false,
+                        logical_x: lx,
+                        logical_y: ly,
+                        window_app: None,
+                        window_was_inactive: None,
+                        activated_before_click: None,
+                        halo_occluded: None,
+                        hit_role: None,
+                        hit_title: None,
+                        hit_value: None,
+                        hit_enabled: None,
+                        hit_selected: None,
+                        action_ms: Some(action_t0.elapsed().as_millis() as u64),
+                    });
                 }
             }
             other => return Err(format!("Unknown mouse action: {other}")),
@@ -1175,6 +1436,28 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             ok: true,
             logical_x: lx,
             logical_y: ly,
+            window_app: if win_at_pt.found && !win_at_pt.app_name.is_empty() {
+                Some(win_at_pt.app_name)
+            } else {
+                None
+            },
+            window_was_inactive: if win_at_pt.found {
+                Some(window_was_inactive)
+            } else {
+                None
+            },
+            activated_before_click: if activated_before_click {
+                Some(true)
+            } else {
+                None
+            },
+            halo_occluded: if halo_occluded { Some(true) } else { None },
+            hit_role: ax_probe.as_ref().map(|p| p.role.clone()).filter(|s| !s.is_empty()),
+            hit_title: ax_probe.as_ref().and_then(|p| p.title.clone()),
+            hit_value: ax_probe.as_ref().and_then(|p| p.value.clone()),
+            hit_enabled: ax_probe.as_ref().and_then(|p| p.enabled),
+            hit_selected: ax_probe.as_ref().and_then(|p| p.selected),
+            action_ms: Some(action_t0.elapsed().as_millis() as u64),
         })
     }
 }
@@ -1422,12 +1705,22 @@ pub fn keyboard_hotkey(keys: &[String]) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardTypeResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focused_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focused_editable: Option<bool>,
+}
+
 pub fn keyboard_type(
     text: &str,
     press_enter: bool,
     use_active_ime: bool,
     speed: Option<&str>,
-) -> Result<(), String> {
+) -> Result<KeyboardTypeResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (text, press_enter, use_active_ime, speed);
@@ -1440,11 +1733,22 @@ pub fn keyboard_type(
             return Err("Accessibility permission is not granted".into());
         }
 
+        let focused = ffi::focused_input_info();
+        let focused_role = focused
+            .as_ref()
+            .map(|f| f.role.clone())
+            .filter(|r| !r.is_empty());
+        let focused_editable = focused.as_ref().map(|f| f.is_editable);
+
         let clean_text: String = text.chars().filter(|&c| c != '\r').collect();
         let chars: Vec<char> = clean_text.chars().collect();
         let total = chars.len();
         if total == 0 && !press_enter {
-            return Ok(());
+            return Ok(KeyboardTypeResult {
+                ok: true,
+                focused_role,
+                focused_editable,
+            });
         }
         let _action_epoch = GuiActionEpochGuard::begin(false);
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
@@ -1474,7 +1778,11 @@ pub fn keyboard_type(
                     let _ = sleep_cancellable(140, my_gen);
                     pasted_ok = true;
                 } else {
-                    return Ok(());
+                    return Ok(KeyboardTypeResult {
+                        ok: false,
+                        focused_role,
+                        focused_editable,
+                    });
                 }
             }
         }
@@ -1495,7 +1803,11 @@ pub fn keyboard_type(
             let mut i = 0usize;
             while i < total {
                 if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                    return Ok(());
+                    return Ok(KeyboardTypeResult {
+                        ok: false,
+                        focused_role,
+                        focused_editable,
+                    });
                 }
 
                 let end = (i + burst_size).min(total);
@@ -1538,24 +1850,41 @@ pub fn keyboard_type(
                 let delay = if has_surrogate { base_delay + 10 } else { base_delay };
                 i = end;
                 if i < total && !sleep_cancellable(delay, my_gen) {
-                    return Ok(());
+                    return Ok(KeyboardTypeResult {
+                        ok: false,
+                        focused_role,
+                        focused_editable,
+                    });
                 }
             }
         }
 
         if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-            return Ok(());
+            return Ok(KeyboardTypeResult {
+                ok: false,
+                focused_role,
+                focused_editable,
+            });
         }
 
         if press_enter {
-            if !sleep_cancellable(14, my_gen) {
-                return Ok(());
+            // Allow autocomplete / IME / Electron input buffers 50ms to settle before submitting
+            if !sleep_cancellable(50, my_gen) {
+                return Ok(KeyboardTypeResult {
+                    ok: false,
+                    focused_role,
+                    focused_editable,
+                });
             }
             let _ = cursor_daemon::send_hotkey(Some("↵"));
             let _ = crate::sfx_daemon::play("key2");
             ffi::keyboard_hotkey(0x24, 0);
         }
-        Ok(())
+        Ok(KeyboardTypeResult {
+            ok: true,
+            focused_role,
+            focused_editable,
+        })
     }
 }
 

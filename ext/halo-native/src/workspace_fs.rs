@@ -116,6 +116,39 @@ pub fn write_text_file(raw_path: &str, content: &str) -> Result<String, String> 
     Ok(path.to_string_lossy().to_string())
 }
 
+/// Appends one JSONL diagnostic trace line and rotates the file cleanly when it exceeds `max_bytes`
+/// (retaining the latest half of the file so logs stay bounded at ~1-2MB).
+pub fn append_jsonl_ring(raw_path: &str, line: &str, max_bytes: u64) -> Result<String, String> {
+    use std::io::Write;
+    let path = expand_tilde(raw_path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建日志目录失败: {e}"))?;
+    }
+    let cap = max_bytes.clamp(32 * 1024, 8 * 1024 * 1024);
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() >= cap
+        && let Ok(bytes) = fs::read(&path)
+    {
+        let keep_from = bytes.len() / 2;
+        let cut = bytes[keep_from..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|p| keep_from + p + 1)
+            .unwrap_or(keep_from);
+        let _ = fs::write(&path, &bytes[cut.min(bytes.len())..]);
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("打开日志文件失败: {e}"))?;
+    let clean = line.trim_end_matches(&['\r', '\n'][..]);
+    file.write_all(clean.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
+        .map_err(|e| format!("写入日志失败: {e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 /// Parses YAML frontmatter (`--- ... ---`) from a standard `SKILL.md` file to extract
 /// `name` and `description` without requiring a heavy YAML parser crate.
 pub fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String) {

@@ -11,6 +11,7 @@ import {
 } from "./src/agent/context";
 import {
   assessToolRisk,
+  buildGuiTraceEntry,
   buildWorkingMemoryEchoSection,
   decideTaskRouting,
   extractSpokenSummary,
@@ -19,9 +20,11 @@ import {
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
   isSubstantiveActionTool,
+  MAX_AX_SNAP_RADIUS_PX,
   openAgent,
   parseSoftResetIntent,
   partitionToolCallBatch,
+  pickAxSnapCandidate,
   resetFlowStateForTests,
   resolveReplaySpokenOutcome,
   resolveTargetCoords,
@@ -60,6 +63,7 @@ import {
   buildLiveCursorPayload,
   classifyRealtimeInterruption,
   isCriticalMidActionSpeech,
+  isIncompleteTrailingUtterance,
   isLikelyNoiseTranscript,
   isLiveActionCancelIntent,
   isLivePivotOrInterruptIntent,
@@ -3900,4 +3904,115 @@ test("Unified cursor status coordinator keeps display strictly single-line compa
     setCursorDispatchSinkForTests(null);
     resetCursorCoordinatorForTests();
   }
+});
+
+test("pickAxSnapCandidate strictly enforces 72pt local micro-snap radius, rejects 1-char/disabled/Halo false matches, and never teleports clicks", () => {
+  expect(MAX_AX_SNAP_RADIUS_PX).toBe(72);
+
+  // 1. Exact match FAR away (700px) MUST NOT teleport the click!
+  const farExact = pickAxSnapCandidate("播放", 800, 920, [
+    { node: { role: "AXButton", title: "播放", cx: 120, cy: 200 } },
+  ]);
+  expect(farExact).toBeNull();
+
+  // 2. Single substring candidate far away (500px) MUST NOT teleport!
+  const farSingle = pickAxSnapCandidate("搜索", 900, 300, [
+    { node: { role: "AXTextField", title: "搜索历史", cx: 100, cy: 140 } },
+  ]);
+  expect(farSingle).toBeNull();
+
+  // 3. Nearby interactive match within 72pt snaps accurately and reports deltaPx
+  const nearSnap = pickAxSnapCandidate("点击发送按钮", 800, 900, [
+    { node: { role: "AXButton", title: "发送", cx: 824, cy: 882, enabled: true } },
+    { node: { role: "AXButton", title: "发送", cx: 120, cy: 120, enabled: true } },
+  ]);
+  expect(nearSnap).not.toBeNull();
+  expect(nearSnap?.x).toBe(824);
+  expect(nearSnap?.y).toBe(882);
+  expect(nearSnap?.distPx).toBe(30);
+
+  // 4. 1-character AX node ("1" / "关") MUST NOT substring-match longer labels even when nearby
+  const singleChar = pickAxSnapCandidate("关闭弹窗", 500, 500, [
+    { node: { role: "AXButton", title: "关", cx: 505, cy: 502 } },
+  ]);
+  expect(singleChar).toBeNull();
+
+  // 5. Halo's own floating overlay MUST NOT hijack clicks targeting another app
+  const haloHijack = pickAxSnapCandidate("播放", 500, 500, [
+    { node: { role: "AXButton", title: "播放", cx: 510, cy: 505 }, fromOverlay: true, ownerApp: "Halo" },
+  ]);
+  expect(haloHijack).toBeNull();
+
+  // 6. Disabled AX controls are skipped
+  const disabledNode = pickAxSnapCandidate("提交", 500, 500, [
+    { node: { role: "AXButton", title: "提交", cx: 504, cy: 504, enabled: false } },
+  ]);
+  expect(disabledNode).toBeNull();
+});
+
+test("isIncompleteTrailingUtterance holds unfinished half-sentences while passing complete commands with 0ms delay, and actionable mid-task directives steer instead of dropping to side-channel", () => {
+  // Incomplete half-sentences -> hold briefly to stitch continuation
+  for (const frag of ["帮我把", "打开那个", "点一下那个", "把刚才", "然后", "那个", "open the", "can you"]) {
+    expect(isIncompleteTrailingUtterance(frag)).toBe(true);
+  }
+  // Complete commands & short stops -> 0ms wait
+  for (const full of ["停", "确认", "打开微信", "播放周杰伦的稻香", "点一下发送", "帮我把窗口关掉", "open Safari"]) {
+    expect(isIncompleteTrailingUtterance(full)).toBe(false);
+  }
+
+  // Mid-task actionable continuations & corrections route to `steer` instead of toolless side-channel
+  for (const directive of [
+    "播放周杰伦的稻香",
+    "我让你点的是搜索框",
+    "点那个红色的",
+    "搜一下周杰伦",
+    "输入你好",
+    "点偏了",
+    "play the next song",
+  ]) {
+    expect(classifyRealtimeInterruption(directive, { hasActiveTask: true })).toBe("steer");
+  }
+
+  // Pure unrelated questions remain on concurrent side-channel
+  expect(classifyRealtimeInterruption("现在几点了？", { hasActiveTask: true })).toBe("normal_interrupt");
+  expect(classifyRealtimeInterruption("Rust 的 Pin 是干什么用的", { hasActiveTask: true })).toBe(
+    "normal_interrupt",
+  );
+});
+
+test("spatial mouse & annotate tools require explicit coordinate_space and buildGuiTraceEntry captures full observability fields", () => {
+  const liveTools = getToolsForMode(true, { liveScreenShare: true });
+  for (const name of ["mouse_click", "mouse_move", "mouse_drag", "mouse_scroll", "annotate_screen"]) {
+    const spec = liveTools.find((t) => t.name === name);
+    expect(spec).toBeDefined();
+    expect(spec?.parameters.required).toContain("coordinate_space");
+  }
+
+  const trace = buildGuiTraceEntry({
+    mode: "live",
+    turnId: 7,
+    step: 1,
+    ok: true,
+    tool: "mouse_click",
+    label: "播放",
+    requestedSpace: "normalized",
+    rawCoords: [500, 920],
+    resolvedCoords: [756, 903],
+    axSnapped: false,
+    windowApp: "Music",
+    windowWasInactive: true,
+    activatedBeforeClick: true,
+    hitRole: "AXButton",
+    hitTitle: "播放",
+    hitValue: "0",
+    frameSource: "scstream_fresh",
+    frameAgeMs: 18,
+    captureMs: 22,
+    screenChanged: true,
+    roiChanged: true,
+  });
+  expect(trace.ts).toBeTruthy();
+  expect(trace.frameSource).toBe("scstream_fresh");
+  expect(trace.screenChanged).toBe(true);
+  expect(trace.activatedBeforeClick).toBe(true);
 });

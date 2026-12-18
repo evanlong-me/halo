@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::ptr;
     use std::thread;
@@ -17,6 +18,8 @@ mod mac {
     pub type CGEventRef = *const c_void;
 
     const kCFStringEncodingUTF8: u32 = 0x0800_0100;
+    const kCFNumberSInt64Type: i32 = 4;
+    const kCFNumberFloat64Type: i32 = 6;
     const kAXErrorSuccess: i32 = 0;
     const kAXValueTypeCGPoint: u32 = 1;
     const kAXValueTypeCGSize: u32 = 2;
@@ -96,10 +99,15 @@ mod mac {
         static kCFTypeDictionaryKeyCallBacks: u8;
         static kCFTypeDictionaryValueCallBacks: u8;
 
+        fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
         fn CFRelease(cf: CFTypeRef);
         fn CFGetTypeID(cf: CFTypeRef) -> usize;
         fn CFStringGetTypeID() -> usize;
         fn CFArrayGetTypeID() -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> u8;
         fn CFStringCreateWithBytes(
             alloc: *const c_void,
             bytes: *const u8,
@@ -144,6 +152,11 @@ mod mac {
             element: AXUIElementRef,
             attribute: CFStringRef,
             value: *mut CFTypeRef,
+        ) -> i32;
+        fn AXUIElementSetAttributeValue(
+            element: AXUIElementRef,
+            attribute: CFStringRef,
+            value: CFTypeRef,
         ) -> i32;
         fn AXUIElementSetMessagingTimeout(
             element: AXUIElementRef,
@@ -251,6 +264,55 @@ mod mac {
             } else {
                 None
             }
+        }
+    }
+
+    fn cf_bool_to_rust(cf: CFTypeRef) -> Option<bool> {
+        if cf.is_null() {
+            return None;
+        }
+        unsafe {
+            let tid = CFGetTypeID(cf);
+            if tid == CFBooleanGetTypeID() {
+                return Some(CFBooleanGetValue(cf) != 0);
+            }
+            if tid == CFNumberGetTypeID() {
+                let mut n: i64 = 0;
+                if CFNumberGetValue(cf, kCFNumberSInt64Type, (&raw mut n).cast::<c_void>()) != 0 {
+                    return Some(n != 0);
+                }
+            }
+            None
+        }
+    }
+
+    fn cf_value_to_string(cf: CFTypeRef) -> Option<String> {
+        if cf.is_null() {
+            return None;
+        }
+        if let Some(s) = cf_string_to_rust(cf) {
+            return Some(s);
+        }
+        unsafe {
+            let tid = CFGetTypeID(cf);
+            if tid == CFBooleanGetTypeID() {
+                return Some(if CFBooleanGetValue(cf) != 0 {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                });
+            }
+            if tid == CFNumberGetTypeID() {
+                let mut n: i64 = 0;
+                if CFNumberGetValue(cf, kCFNumberSInt64Type, (&raw mut n).cast::<c_void>()) != 0 {
+                    return Some(n.to_string());
+                }
+                let mut f: f64 = 0.0;
+                if CFNumberGetValue(cf, kCFNumberFloat64Type, (&raw mut f).cast::<c_void>()) != 0 {
+                    return Some(format!("{f:.2}"));
+                }
+            }
+            None
         }
     }
 
@@ -414,19 +476,20 @@ mod mac {
         }
     }
 
-    /// Posts an authentic `kCGEventMouseMoved` at `(x, y)` (for hover menus & window edges)
-    /// and immediately restores the user's physical cursor position and cursor shape.
+    /// Moves the pointer to `(x, y)` and leaves hover state intact (unlike click, does NOT warp
+    /// away after 2ms, so hover menus, tooltips, and hover-revealed buttons stay open!).
     pub fn mouse_move(x: f64, y: f64) {
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let _guard = RealCursorIsolationGuard::enter(src_ptr);
+        warp_cursor(x, y);
         post_tagged_mouse_moved(src_ptr, x, y);
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(Duration::from_millis(16));
     }
 
     /// Posts authentic mouse click event(s) at `(x, y)` (left / right / middle + optional modifiers)
-    /// with a per-click callback so visual ripples and click SFX synchronize precisely with every
-    /// OS click, then immediately restores the user's real cursor position & visual shape.
+    /// with reliable frame-spanning timing (14ms hover settle -> 18ms press -> 12ms release settle)
+    /// so Electron, Chromium, WebKit, and native macOS controls never drop clicks or hover states,
+    /// then restores the user's real cursor position & visual shape cleanly.
     pub fn mouse_click_with_cb<F>(
         x: f64,
         y: f64,
@@ -448,8 +511,9 @@ mod mac {
         let pt = CGPoint { x, y };
         let count = clicks.clamp(1, 3);
         unsafe {
+            warp_cursor(x, y);
             post_tagged_mouse_moved(src_ptr, x, y);
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(Duration::from_millis(14));
             for state in 1..=count {
                 on_click(state);
                 if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, pt, btn)) {
@@ -458,7 +522,7 @@ mod mac {
                     CGEventSetIntegerValueField(down.0, kCGMouseEventClickState, state as i64);
                     CGEventPost(kCGHIDEventTap, down.0);
                 }
-                thread::sleep(Duration::from_millis(6));
+                thread::sleep(Duration::from_millis(18));
                 if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, pt, btn)) {
                     tag_event(up.0);
                     CGEventSetFlags(up.0, modifiers);
@@ -466,11 +530,11 @@ mod mac {
                     CGEventPost(kCGHIDEventTap, up.0);
                 }
                 if state < count {
-                    thread::sleep(Duration::from_millis(34));
+                    thread::sleep(Duration::from_millis(38));
                 }
             }
         }
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(Duration::from_millis(12));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -508,19 +572,19 @@ mod mac {
         let start = CGPoint { x: from_x, y: from_y };
         let mut last_pt = start;
         let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-        // Zero-lag adaptive drag: crisp 4ms cadence so macOS reliably registers drags while staying visibly smooth
-        let steps = (dist / 42.0).clamp(8.0, 18.0).round() as usize;
-        let step_ms: u64 = 4;
+        let steps = (dist / 36.0).clamp(8.0, 22.0).round() as usize;
+        let step_ms: u64 = 7;
         unsafe {
+            warp_cursor(from_x, from_y);
             post_tagged_mouse_moved(src_ptr, from_x, from_y);
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(Duration::from_millis(12));
             if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, start, btn)) {
                 tag_event(down.0);
                 CGEventSetFlags(down.0, modifiers);
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            // Minimal press hold so macOS apps reliably enter drag/selection mode
-            thread::sleep(Duration::from_millis(8));
+            // Hold briefly so macOS apps & sliders reliably enter drag/selection mode
+            thread::sleep(Duration::from_millis(18));
             for i in 1..=steps {
                 if is_cancelled() {
                     break;
@@ -538,6 +602,7 @@ mod mac {
                 let pt = CGPoint { x: px, y: py };
                 last_pt = pt;
                 on_step(px, py);
+                warp_cursor(px, py);
                 if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, drag_type, pt, btn)) {
                     tag_event(drag.0);
                     CGEventSetFlags(drag.0, modifiers);
@@ -545,13 +610,14 @@ mod mac {
                 }
                 thread::sleep(Duration::from_millis(step_ms));
             }
-            thread::sleep(Duration::from_millis(6));
+            thread::sleep(Duration::from_millis(14));
             // Always release mouse button cleanly even if cancelled mid-drag!
             if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, last_pt, btn)) {
                 tag_event(up.0);
                 CGEventSetFlags(up.0, modifiers);
                 CGEventPost(kCGHIDEventTap, up.0);
             }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -637,7 +703,7 @@ mod mac {
                 CGEventSetFlags(down.0, flags);
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            thread::sleep(Duration::from_millis(8));
+            thread::sleep(Duration::from_millis(16));
             if let Some(up) = CfOwned::new(CGEventCreateKeyboardEvent(src_ptr, keycode, 0)) {
                 tag_event(up.0);
                 CGEventSetFlags(up.0, flags);
@@ -809,12 +875,149 @@ mod mac {
     }
 
     #[derive(Debug, Clone, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FocusedInputInfo {
+        pub role: String,
+        pub is_editable: bool,
+        pub pid: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub title: Option<String>,
+    }
+
+    pub fn focused_input_info() -> Option<FocusedInputInfo> {
+        if !is_accessibility_trusted() {
+            return None;
+        }
+        let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
+        set_ax_timeout(sys.0, 0.04);
+        let focused = copy_ax_attr(sys.0, "AXFocusedUIElement")?;
+        set_ax_timeout(focused.0, 0.04);
+        let mut owner_pid: i32 = 0;
+        let _ = unsafe { AXUIElementGetPid(focused.0, &raw mut owner_pid) };
+        let role = copy_ax_attr(focused.0, "AXRole")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .unwrap_or_default();
+        let subrole = copy_ax_attr(focused.0, "AXSubrole")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .unwrap_or_default();
+        let title = copy_ax_attr(focused.0, "AXTitle")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                copy_ax_attr(focused.0, "AXDescription")
+                    .and_then(|v| cf_string_to_rust(v.0))
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let is_editable = matches!(
+            role.as_str(),
+            "AXTextField"
+                | "AXSecureTextField"
+                | "AXTextArea"
+                | "AXSearchField"
+                | "AXComboBox"
+                | "AXWebArea"
+        ) || matches!(subrole.as_str(), "AXSearchField" | "AXSecureTextField")
+            || copy_ax_attr(focused.0, "AXEditable")
+                .and_then(|v| cf_bool_to_rust(v.0))
+                .unwrap_or(false);
+        Some(FocusedInputInfo {
+            role,
+            is_editable,
+            pid: owner_pid,
+            title,
+        })
+    }
+
+    #[derive(Debug, Clone, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AxPointProbe {
+        pub role: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub value: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub selected: Option<bool>,
+        pub owner_pid: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cx: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cy: Option<i32>,
+    }
+
+    /// Fast (<40ms) point Accessibility hit-test at global logical `(x, y)` for pre/post click
+    /// target verification and toggle state reporting.
+    pub fn probe_element_at(x: f64, y: f64) -> Option<AxPointProbe> {
+        if !is_accessibility_trusted() {
+            return None;
+        }
+        let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
+        set_ax_timeout(sys.0, 0.04);
+        let mut el_ptr: AXUIElementRef = ptr::null();
+        let err = unsafe { AXUIElementCopyElementAtPosition(sys.0, x as f32, y as f32, &raw mut el_ptr) };
+        if err != kAXErrorSuccess {
+            return None;
+        }
+        let el = unsafe { CfOwned::new(el_ptr) }?;
+        set_ax_timeout(el.0, 0.04);
+        let mut owner_pid: i32 = 0;
+        let _ = unsafe { AXUIElementGetPid(el.0, &raw mut owner_pid) };
+        let role = copy_ax_attr(el.0, "AXRole")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .unwrap_or_default();
+        let title = copy_ax_attr(el.0, "AXTitle")
+            .and_then(|v| cf_string_to_rust(v.0))
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                copy_ax_attr(el.0, "AXDescription")
+                    .and_then(|v| cf_string_to_rust(v.0))
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                copy_ax_attr(el.0, "AXHelp")
+                    .and_then(|v| cf_string_to_rust(v.0))
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let value = copy_ax_attr(el.0, "AXValue")
+            .and_then(|v| cf_value_to_string(v.0))
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.chars().take(60).collect());
+        let enabled = copy_ax_attr(el.0, "AXEnabled").and_then(|v| cf_bool_to_rust(v.0));
+        let selected = copy_ax_attr(el.0, "AXSelected").and_then(|v| cf_bool_to_rust(v.0));
+        let (px, py, pw, ph) = read_ax_bounds(el.0);
+        let cx = match (px, pw) {
+            (Some(vx), Some(vw)) if vw > 0 => Some(vx + vw / 2),
+            _ => None,
+        };
+        let cy = match (py, ph) {
+            (Some(vy), Some(vh)) if vh > 0 => Some(vy + vh / 2),
+            _ => None,
+        };
+        Some(AxPointProbe {
+            role,
+            title,
+            value,
+            enabled,
+            selected,
+            owner_pid,
+            cx,
+            cy,
+        })
+    }
+
+    #[derive(Debug, Clone, serde::Serialize)]
     pub struct AxNode {
         pub role: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub title: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub value: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub selected: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub x: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -908,6 +1111,43 @@ mod mac {
         )
     }
 
+    fn enable_manual_accessibility_best_effort(app: AXUIElementRef) {
+        if let Some(attr) = cf_string("AXManualAccessibility") {
+            unsafe {
+                let _ = AXUIElementSetAttributeValue(app, attr.0, kCFBooleanTrue);
+            }
+        }
+    }
+
+    fn is_box_inside_clip(
+        x: Option<i32>,
+        y: Option<i32>,
+        w: Option<i32>,
+        h: Option<i32>,
+        clip: Option<(i32, i32, i32, i32)>,
+    ) -> bool {
+        let Some((cx, cy, cw, ch)) = clip else {
+            return true;
+        };
+        if cw <= 0 || ch <= 0 {
+            return true;
+        }
+        let (Some(px), Some(py), Some(pw), Some(ph)) = (x, y, w, h) else {
+            return true;
+        };
+        if pw <= 0 || ph <= 0 {
+            return false;
+        }
+        const PAD: i32 = 24;
+        let r_min_x = cx - PAD;
+        let r_min_y = cy - PAD;
+        let r_max_x = cx + cw + PAD;
+        let r_max_y = cy + ch + PAD;
+        let n_max_x = px + pw;
+        let n_max_y = py + ph;
+        n_max_x > r_min_x && px < r_max_x && n_max_y > r_min_y && py < r_max_y
+    }
+
     pub fn collect_ax_tree(pid: i32, max_nodes: usize) -> Vec<AxNode> {
         let mut out = Vec::new();
         if pid <= 0 || !is_accessibility_trusted() {
@@ -916,20 +1156,26 @@ mod mac {
         let Some(root) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return out;
         };
-        // Bound every AX IPC call to 200ms and cap total walk wall-clock to 380ms so busy
-        // apps under concurrent screen recording can never stall Halo's native worker pool.
-        set_ax_timeout(root.0, 0.20);
+        // Bound every AX IPC call to 150ms and cap total walk wall-clock to 380ms.
+        set_ax_timeout(root.0, 0.15);
+        enable_manual_accessibility_best_effort(root.0);
         let deadline = Instant::now() + Duration::from_millis(380);
         let cap = max_nodes.clamp(10, 220);
-        // Prefer the active window directly so AXMenuBar doesn't exhaust the node budget
+        // Prefer the active window directly using BFS so sidebars don't starve main content or player bars
         if let Some(focused_win) =
             copy_ax_attr(root.0, "AXFocusedWindow").or_else(|| copy_ax_attr(root.0, "AXMainWindow"))
         {
-            set_ax_timeout(focused_win.0, 0.20);
-            walk_ax(focused_win.0, 0, 12, cap, deadline, &mut out);
+            set_ax_timeout(focused_win.0, 0.15);
+            let win_clip = match read_ax_bounds(focused_win.0) {
+                (Some(wx), Some(wy), Some(ww), Some(wh)) if ww > 0 && wh > 0 => {
+                    Some((wx, wy, ww, wh))
+                }
+                _ => None,
+            };
+            walk_ax_bfs(focused_win.0, 22, cap, deadline, win_clip, &mut out);
         }
         if out.is_empty() && Instant::now() < deadline {
-            walk_ax(root.0, 0, 8, cap, deadline, &mut out);
+            walk_ax_bfs(root.0, 12, cap, deadline, None, &mut out);
         }
         out
     }
@@ -946,6 +1192,7 @@ mod mac {
             return out;
         };
         set_ax_timeout(root.0, 0.15);
+        enable_manual_accessibility_best_effort(root.0);
         let deadline = Instant::now() + Duration::from_millis(budget_ms.clamp(60, 500));
         let cap = max_nodes.clamp(10, 220);
 
@@ -960,7 +1207,13 @@ mod mac {
                         let win = CFArrayGetValueAtIndex(windows.0, i);
                         if !win.is_null() {
                             set_ax_timeout(win, 0.15);
-                            walk_ax(win, 0, 12, cap, deadline, &mut out);
+                            let win_clip = match read_ax_bounds(win) {
+                                (Some(wx), Some(wy), Some(ww), Some(wh)) if ww > 0 && wh > 0 => {
+                                    Some((wx, wy, ww, wh))
+                                }
+                                _ => None,
+                            };
+                            walk_ax_bfs(win, 20, cap, deadline, win_clip, &mut out);
                         }
                     }
                 }
@@ -972,98 +1225,117 @@ mod mac {
                 copy_ax_attr(root.0, "AXFocusedWindow").or_else(|| copy_ax_attr(root.0, "AXMainWindow"))
             {
                 set_ax_timeout(focused_win.0, 0.15);
-                walk_ax(focused_win.0, 0, 12, cap, deadline, &mut out);
+                walk_ax_bfs(focused_win.0, 20, cap, deadline, None, &mut out);
             }
         }
         if out.is_empty() && Instant::now() < deadline {
-            walk_ax(root.0, 0, 8, cap, deadline, &mut out);
+            walk_ax_bfs(root.0, 10, cap, deadline, None, &mut out);
         }
         out
     }
 
-    fn walk_ax(
-        el: AXUIElementRef,
-        depth: usize,
+    fn walk_ax_bfs(
+        root: AXUIElementRef,
         max_depth: usize,
         max_nodes: usize,
         deadline: Instant,
+        win_clip: Option<(i32, i32, i32, i32)>,
         out: &mut Vec<AxNode>,
     ) {
-        if depth > max_depth || out.len() >= max_nodes || Instant::now() >= deadline {
+        if root.is_null() || out.len() >= max_nodes || Instant::now() >= deadline {
             return;
         }
-
-        let role = copy_ax_attr(el, "AXRole")
-            .and_then(|v| cf_string_to_rust(v.0))
-            .unwrap_or_default();
-
-        // Skip menu bar / scroll bar noise that floods AX node budgets
-        if matches!(role.as_str(), "AXMenuBar" | "AXMenuBarItem" | "AXScrollBar") {
+        let Some(owned_root) = (unsafe { CfOwned::new(CFRetain(root)) }) else {
             return;
-        }
+        };
+        let mut queue: VecDeque<(CfOwned, usize)> = VecDeque::with_capacity(64);
+        queue.push_back((owned_root, 0));
 
-        let title = copy_ax_attr(el, "AXTitle")
-            .and_then(|v| cf_string_to_rust(v.0))
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                copy_ax_attr(el, "AXDescription")
-                    .and_then(|v| cf_string_to_rust(v.0))
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .or_else(|| {
-                copy_ax_attr(el, "AXHelp")
-                    .and_then(|v| cf_string_to_rust(v.0))
-                    .filter(|s| !s.trim().is_empty())
-            });
-        let value = copy_ax_attr(el, "AXValue")
-            .and_then(|v| cf_string_to_rust(v.0))
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.chars().take(80).collect());
+        while let Some((node, depth)) = queue.pop_front() {
+            if depth > max_depth || out.len() >= max_nodes || Instant::now() >= deadline {
+                break;
+            }
+            let el = node.0;
+            let role = copy_ax_attr(el, "AXRole")
+                .and_then(|v| cf_string_to_rust(v.0))
+                .unwrap_or_default();
 
-        let (x, y, w, h) = read_ax_bounds(el);
-        let has_box = w.unwrap_or(0) > 0 && h.unwrap_or(0) > 0;
-        let has_label = title.is_some() || value.is_some();
+            // Skip menu bar / scroll bar noise that floods AX node budgets
+            if matches!(role.as_str(), "AXMenuBar" | "AXMenuBarItem" | "AXScrollBar") {
+                continue;
+            }
 
-        // Keep labeled elements and interactive controls; skip empty layout containers (AXGroup/AXScrollArea)
-        if !role.is_empty()
-            && (has_label || (has_box && is_interactive_or_leaf_role(&role) && role != "AXStaticText"))
-        {
-            let cx = match (x, w) {
-                (Some(px), Some(pw)) => Some(px + pw / 2),
-                _ => None,
-            };
-            let cy = match (y, h) {
-                (Some(py), Some(ph)) => Some(py + ph / 2),
-                _ => None,
-            };
-            out.push(AxNode {
-                role,
-                title,
-                value,
-                x,
-                y,
-                w,
-                h,
-                cx,
-                cy,
-            });
-        }
+            let title = copy_ax_attr(el, "AXTitle")
+                .and_then(|v| cf_string_to_rust(v.0))
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    copy_ax_attr(el, "AXDescription")
+                        .and_then(|v| cf_string_to_rust(v.0))
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    copy_ax_attr(el, "AXHelp")
+                        .and_then(|v| cf_string_to_rust(v.0))
+                        .filter(|s| !s.trim().is_empty())
+                });
+            let value = copy_ax_attr(el, "AXValue")
+                .and_then(|v| cf_value_to_string(v.0))
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.chars().take(80).collect());
 
-        if depth == max_depth || out.len() >= max_nodes || Instant::now() >= deadline {
-            return;
-        }
+            let (x, y, w, h) = read_ax_bounds(el);
+            let has_box = w.unwrap_or(0) > 0 && h.unwrap_or(0) > 0;
+            let has_label = title.is_some() || value.is_some();
+            let visible_in_window = is_box_inside_clip(x, y, w, h, win_clip);
 
-        if let Some(children) = copy_ax_attr(el, "AXChildren") {
-            unsafe {
-                if CFGetTypeID(children.0) == CFArrayGetTypeID() {
-                    let count = CFArrayGetCount(children.0).min(80);
-                    for i in 0..count {
-                        if out.len() >= max_nodes || Instant::now() >= deadline {
-                            break;
-                        }
-                        let child = CFArrayGetValueAtIndex(children.0, i);
-                        if !child.is_null() {
-                            walk_ax(child, depth + 1, max_depth, max_nodes, deadline, out);
+            // Keep visible labeled elements and interactive controls; filter out scrolled-offscreen nodes
+            if !role.is_empty()
+                && visible_in_window
+                && (has_label || (has_box && is_interactive_or_leaf_role(&role) && role != "AXStaticText"))
+            {
+                let enabled = copy_ax_attr(el, "AXEnabled").and_then(|v| cf_bool_to_rust(v.0));
+                let selected = copy_ax_attr(el, "AXSelected").and_then(|v| cf_bool_to_rust(v.0));
+                let cx = match (x, w) {
+                    (Some(px), Some(pw)) => Some(px + pw / 2),
+                    _ => None,
+                };
+                let cy = match (y, h) {
+                    (Some(py), Some(ph)) => Some(py + ph / 2),
+                    _ => None,
+                };
+                out.push(AxNode {
+                    role,
+                    title,
+                    value,
+                    enabled,
+                    selected,
+                    x,
+                    y,
+                    w,
+                    h,
+                    cx,
+                    cy,
+                });
+            }
+
+            if depth == max_depth || out.len() >= max_nodes || Instant::now() >= deadline {
+                continue;
+            }
+
+            if let Some(children) = copy_ax_attr(el, "AXChildren") {
+                unsafe {
+                    if CFGetTypeID(children.0) == CFArrayGetTypeID() {
+                        let count = CFArrayGetCount(children.0).min(80);
+                        for i in 0..count {
+                            if queue.len() >= 900 || Instant::now() >= deadline {
+                                break;
+                            }
+                            let child = CFArrayGetValueAtIndex(children.0, i);
+                            if !child.is_null()
+                                && let Some(retained) = CfOwned::new(CFRetain(child))
+                            {
+                                queue.push_back((retained, depth + 1));
+                            }
                         }
                     }
                 }

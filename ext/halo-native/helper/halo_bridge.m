@@ -149,50 +149,77 @@ static char *copyJsonCString(NSDictionary *dict) {
     return out;
 }
 
+static CGFloat displayBackingScaleFactor(CGDirectDisplayID displayID, CGFloat logicalW) {
+    if (logicalW <= 0.0) return 1.0;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
+    if (!mode) return 1.0;
+    size_t pixelW = CGDisplayModeGetPixelWidth(mode);
+    CGDisplayModeRelease(mode);
+    if (pixelW == 0) return 1.0;
+    CGFloat scale = (CGFloat)pixelW / logicalW;
+    if (scale < 1.0) return 1.0;
+    if (scale > 3.0) return 3.0;
+    return scale;
+}
+
+/// Adaptive sharpest macOS capture resolution (zero letterboxing / aspect distortion):
+/// - Strictly preserves the display's native logical aspect ratio (`logicalW / logicalH`)
+/// - Never upscales past real physical pixels (`logical * backingScale`)
+/// - Targets crisp 1:1 macOS logical pixels (`1pt = 1px`) up to `maxDim` (e.g. 1920px for
+///   Gemini/OpenAI/Qwen/Doubao -> 1512x982 on 14" MBP, 1728x1117 on 16" MBP, 1920x1080 on 4K/5K)
+/// - When `anthropicCap` is YES (Claude), caps to Anthropic's native ceiling (long edge <= 1568px
+///   AND total pixels <= 1.15MP) while keeping the exact native aspect ratio (zero black bars!).
 static void pickAlignedResolution(
     CGFloat displayW,
     CGFloat displayH,
+    CGFloat backingScale,
     NSInteger maxDim,
-    BOOL aspectAlign,
+    BOOL anthropicCap,
     NSInteger *outW,
     NSInteger *outH
 ) {
     CGFloat w = fmax(1.0, displayW);
     CGFloat h = fmax(1.0, displayH);
+    CGFloat scale = fmax(1.0, backingScale);
     CGFloat ratio = w / h;
 
-    if (aspectAlign) {
-        const struct { NSInteger w; NSInteger h; double r; } presets[3] = {
-            { 1024, 768,  1024.0 / 768.0 },  // 4:3
-            { 1280, 800,  1280.0 / 800.0 },  // 16:10 (most MacBooks)
-            { 1366, 768,  1366.0 / 768.0 },  // ~16:9
-        };
-        int best = 1;
-        double bestDiff = 1e9;
-        for (int i = 0; i < 3; i++) {
-            double diff = fabs((double)ratio - presets[i].r);
-            if (diff < bestDiff) {
-                bestDiff = diff;
-                best = i;
-            }
+    CGFloat physW = w * scale;
+    CGFloat physH = h * scale;
+    CGFloat physLong = fmax(physW, physH);
+
+    // Default baseline: crisp 1:1 macOS logical resolution, capped by `maxDim` and physical pixels
+    CGFloat targetLong = fmin(fmax(w, h), fmin((CGFloat)maxDim, physLong));
+
+    if (anthropicCap) {
+        // Anthropic Vision native ceiling: long edge <= 1568px and total pixels <= 1.15MP
+        targetLong = fmin(targetLong, 1568.0);
+        CGFloat areaAtLong = (w >= h)
+            ? (targetLong * (targetLong / ratio))
+            : (targetLong * (targetLong * ratio));
+        const CGFloat kAnthropicMaxPixels = 1150000.0;
+        if (areaAtLong > kAnthropicMaxPixels && areaAtLong > 0.0) {
+            targetLong = targetLong * sqrt(kAnthropicMaxPixels / areaAtLong);
         }
-        *outW = presets[best].w;
-        *outH = presets[best].h;
-        return;
     }
 
+    NSInteger tw = 0;
+    NSInteger th = 0;
     if (w >= h) {
-        *outW = maxDim;
-        *outH = (NSInteger)llround((double)maxDim / (double)ratio);
+        tw = (NSInteger)llround((double)targetLong);
+        th = (NSInteger)llround((double)targetLong / (double)ratio);
     } else {
-        *outH = maxDim;
-        *outW = (NSInteger)llround((double)maxDim * (double)ratio);
+        th = (NSInteger)llround((double)targetLong);
+        tw = (NSInteger)llround((double)targetLong * (double)ratio);
     }
-    if (*outW < 160) *outW = 160;
-    if (*outH < 160) *outH = 160;
-    // Keep even dimensions for hardware scaler & encoder alignment
-    if ((*outW & 1) != 0) *outW += 1;
-    if ((*outH & 1) != 0) *outH += 1;
+    if (tw < 160) tw = 160;
+    if (th < 160) th = 160;
+    // Even dimensions for hardware scaler & JPEG encoder alignment (round down to stay within caps)
+    tw &= ~((NSInteger)1);
+    th &= ~((NSInteger)1);
+    if (tw < 160) tw = 160;
+    if (th < 160) th = 160;
+    *outW = tw;
+    *outH = th;
 }
 
 static NSData *encodeCGImageAsJPEG(CGImageRef cgImage, double quality) {
@@ -618,8 +645,9 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
     return cfg;
 }
 
-// Fast 64-bit quantized perceptual fingerprint directly over a 32x18 grid sampled from a BGRA
-// CVPixelBuffer (<0.05ms, zero CGImage allocation) for event-driven post-action freshness checks.
+// Fast 64-bit perceptual fingerprint over a 96x54 grid sampled from a BGRA CVPixelBuffer
+// (<0.12ms, zero CGImage allocation) — 9x denser than 32x18 and chroma-aware so small UI buttons,
+// toggle switches, play/pause icons, and text carets are reliably detected.
 static uint64_t computeBGRAPixelBufferHash(CVPixelBufferRef pixelBuffer) {
     if (!pixelBuffer) return 0;
     if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
@@ -631,17 +659,63 @@ static uint64_t computeBGRAPixelBufferHash(CVPixelBufferRef pixelBuffer) {
     const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
     uint64_t h = 14695981039346656037ULL;
     if (base && width > 0 && height > 0 && bpr >= width * 4) {
-        enum { kGridW = 32, kGridH = 18 };
+        enum { kGridW = 96, kGridH = 54 };
         for (size_t gy = 0; gy < kGridH; gy++) {
-            size_t py = (gy * height) / kGridH;
+            size_t py = ((gy * 2 + 1) * height) / (kGridH * 2);
+            if (py >= height) py = height - 1;
             const uint8_t *row = base + py * bpr;
             for (size_t gx = 0; gx < kGridW; gx++) {
-                size_t px = (gx * width) / kGridW;
+                size_t px = ((gx * 2 + 1) * width) / (kGridW * 2);
+                if (px >= width) px = width - 1;
                 const uint8_t *p = row + px * 4;
-                // BGRA -> fast integer luminance quantized to 5-bit bins (ignores sub-pixel jitter)
+                // Quantized 6-bit luminance + 2-bit R-B chroma signature (catches color-only active states!)
                 uint32_t lum = ((uint32_t)p[0] * 29u + (uint32_t)p[1] * 150u + (uint32_t)p[2] * 77u) >> 8;
-                uint8_t q = (uint8_t)(lum >> 3);
-                h ^= (uint64_t)q;
+                uint32_t chroma = ((uint32_t)(p[2] >> 6) << 6) | (uint32_t)(lum >> 2);
+                h ^= (uint64_t)(chroma & 0xFFu);
+                h *= 1099511628211ULL;
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+    return h == 0 ? 1 : h;
+}
+
+// High-density local ROI hash over a 144x144px patch centered at display-normalized (normX, normY).
+// Samples every 4px (36x36 = 1296 pixels, <0.04ms) so even a 16x16 play/pause icon flip,
+// checkbox tick, or blinking text caret triggers instant change detection.
+static uint64_t computeBGRAPixelBufferRoiHash(
+    CVPixelBufferRef pixelBuffer,
+    double normX,
+    double normY
+) {
+    if (!pixelBuffer || normX < 0.0 || normY < 0.0) return 0;
+    if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return 0;
+    }
+    size_t width = CVPixelBufferGetWidth(pixelBuffer);
+    size_t height = CVPixelBufferGetHeight(pixelBuffer);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pixelBuffer);
+    const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
+    uint64_t h = 14695981039346656037ULL;
+    if (base && width > 8 && height > 8 && bpr >= width * 4) {
+        double cx = fmax(0.0, fmin(1.0, normX)) * (double)(width - 1);
+        double cy = fmax(0.0, fmin(1.0, normY)) * (double)(height - 1);
+        NSInteger half = 72;
+        NSInteger x0 = (NSInteger)llround(cx) - half;
+        NSInteger y0 = (NSInteger)llround(cy) - half;
+        NSInteger x1 = (NSInteger)llround(cx) + half;
+        NSInteger y1 = (NSInteger)llround(cy) + half;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= (NSInteger)width) x1 = (NSInteger)width - 1;
+        if (y1 >= (NSInteger)height) y1 = (NSInteger)height - 1;
+        for (NSInteger py = y0; py <= y1; py += 4) {
+            const uint8_t *row = base + (size_t)py * bpr;
+            for (NSInteger px = x0; px <= x1; px += 4) {
+                const uint8_t *p = row + (size_t)px * 4;
+                uint32_t lum = ((uint32_t)p[0] * 29u + (uint32_t)p[1] * 150u + (uint32_t)p[2] * 77u) >> 8;
+                uint32_t sig = ((uint32_t)(p[2] >> 6) << 6) | (uint32_t)(lum >> 2);
+                h ^= (uint64_t)(sig & 0xFFu);
                 h *= 1099511628211ULL;
             }
         }
@@ -717,6 +791,9 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 static os_unfair_lock sActionEpochLock = OS_UNFAIR_LOCK_INIT;
 static uint64_t sActionStartSeq = 0;
 static uint64_t sActionStartHash = 0;
+static uint64_t sActionStartRoiHash = 0;
+static double sActionRoiNormX = -1.0;
+static double sActionRoiNormY = -1.0;
 static CFAbsoluteTime sActionStartAt = 0.0;
 static CFAbsoluteTime sActionEndAt = 0.0;
 static int32_t sActionExpectWindowChange = 0;
@@ -765,11 +842,29 @@ static int32_t sActionExpectWindowChange = 0;
     [_frameCond unlock];
 }
 
-- (void)snapshotSeq:(uint64_t *)outSeq hash:(uint64_t *)outHash {
+- (void)snapshotSeq:(uint64_t *)outSeq
+               hash:(uint64_t *)outHash
+           roiNormX:(double)normX
+           roiNormY:(double)normY
+            roiHash:(uint64_t *)outRoiHash {
     [_frameCond lock];
     if (outSeq) *outSeq = _latestSeq;
     if (outHash) *outHash = _latestHash;
+    CVPixelBufferRef retained = (_latestBuffer && normX >= 0.0 && normY >= 0.0)
+        ? CVPixelBufferRetain(_latestBuffer)
+        : NULL;
     [_frameCond unlock];
+    if (outRoiHash) {
+        *outRoiHash = retained ? computeBGRAPixelBufferRoiHash(retained, normX, normY) : 0;
+    }
+    if (retained) {
+        CVPixelBufferRelease(retained);
+    }
+}
+
+- (CGRect)currentDisplayBounds {
+    if (self.displayID == 0) return CGRectZero;
+    return CGDisplayBounds(self.displayID);
 }
 
 - (void)stopStream {
@@ -848,13 +943,16 @@ static int32_t sActionExpectWindowChange = 0;
 }
 
 - (CGImageRef)copyLatestImageWithSeq:(uint64_t *)outSeq
+                    outFrameAgeMs:(int64_t *)outFrameAgeMs
                    unchangedSinceSeq:(uint64_t)expectedSeq
                      outWasUnchanged:(BOOL *)outWasUnchanged {
     [_frameCond lock];
     uint64_t seq = _latestSeq;
+    CFAbsoluteTime frameAt = _latestFrameAt;
     if (expectedSeq > 0 && seq > 0 && seq == expectedSeq && _latestBuffer != NULL) {
         [_frameCond unlock];
         if (outSeq) *outSeq = seq;
+        if (outFrameAgeMs) *outFrameAgeMs = frameAt > 0.0 ? (int64_t)llround(fmax(0.0, (CFAbsoluteTimeGetCurrent() - frameAt) * 1000.0)) : -1;
         if (outWasUnchanged) *outWasUnchanged = YES;
         return NULL;
     }
@@ -862,6 +960,7 @@ static int32_t sActionExpectWindowChange = 0;
     [_frameCond unlock];
 
     if (outSeq) *outSeq = seq;
+    if (outFrameAgeMs) *outFrameAgeMs = frameAt > 0.0 ? (int64_t)llround(fmax(0.0, (CFAbsoluteTimeGetCurrent() - frameAt) * 1000.0)) : -1;
     if (outWasUnchanged) *outWasUnchanged = NO;
     if (!retained) return NULL;
 
@@ -870,14 +969,24 @@ static int32_t sActionExpectWindowChange = 0;
     return img;
 }
 
-// Event-driven post-action freshness barrier: wakes IMMEDIATELY the millisecond ScreenCaptureKit
-// delivers a new damage frame whose perceptual hash differs from the pre-action frame (often 16-50ms).
-// Never returns a stale pre-action buffer; returns NULL on timeout so caller takes an authoritative
-// one-shot SCScreenshotManager snapshot.
-- (CGImageRef)copyFreshImageAfterActionWithBudgetMs:(int32_t)budgetMs outSeq:(uint64_t *)outSeq {
+// Event-driven post-action freshness barrier with short animation-settle window and ZERO silent
+// fallback to discrete SCScreenshotManager snapshots when SCStream is healthy:
+//   1) Wakes on the first post-action damage frame whose full-frame OR local-ROI hash changed.
+//   2) Allows a brief ~70ms settle window for UI animations/popovers to finish painting.
+//   3) If no visual change occurred within budget while SCStream is running & has a buffered frame,
+//      returns the live SCStream frame directly with `outScreenChanged = NO` (`scstream_unchanged`)
+//      so callers know explicitly that the screen did not change without wasting a one-shot screenshot!
+- (CGImageRef)copyFreshImageAfterActionWithBudgetMs:(int32_t)budgetMs
+                                             outSeq:(uint64_t *)outSeq
+                                   outScreenChanged:(BOOL *)outScreenChanged
+                                      outRoiChanged:(BOOL *)outRoiChanged
+                                      outFrameAgeMs:(int64_t *)outFrameAgeMs {
     os_unfair_lock_lock(&sActionEpochLock);
     uint64_t startSeq = sActionStartSeq;
     uint64_t startHash = sActionStartHash;
+    uint64_t startRoiHash = sActionStartRoiHash;
+    double roiNormX = sActionRoiNormX;
+    double roiNormY = sActionRoiNormY;
     CFAbsoluteTime startAt = sActionStartAt;
     CFAbsoluteTime endAt = sActionEndAt;
     int32_t expectWin = sActionExpectWindowChange;
@@ -890,33 +999,75 @@ static int32_t sActionExpectWindowChange = 0;
     if (endAt < startAt) {
         endAt = now;
     }
-    // For clicks/keys/scrolls, require frames composited AFTER mouse-up/key-up (endAt) so we never
-    // return a mid-click frame; for open_app/open_url, window paint may finish right before endAt.
     CFAbsoluteTime minFrameAt = (expectWin != 0) ? startAt : endAt;
-    double budgetSec = (double)(budgetMs > 40 ? (budgetMs < 1500 ? budgetMs : 1500) : 240) / 1000.0;
+    double budgetSec = (double)(budgetMs > 40 ? (budgetMs < 1500 ? budgetMs : 1500) : 280) / 1000.0;
     CFAbsoluteTime deadline = now + budgetSec;
+    const double settleQuietSec = (expectWin != 0) ? 0.11 : 0.07;
 
     CVPixelBufferRef retained = NULL;
     uint64_t pickedSeq = 0;
+    CFAbsoluteTime pickedFrameAt = 0.0;
+    BOOL detectedChange = NO;
+    BOOL detectedRoiChange = NO;
+    CFAbsoluteTime firstChangeAt = 0.0;
+    uint64_t lastCheckedSeq = 0;
 
     [_frameCond lock];
     while (self.running) {
         BOOL hasNewerSeq = (_latestBuffer != NULL && _latestSeq > startSeq && _latestFrameAt >= minFrameAt);
-        BOOL hashChanged = (startHash != 0 && _latestHash != 0 && _latestHash != startHash);
-        // Immediate wake when a genuine post-action visual change arrives (0 wasted delay!)
-        if (hasNewerSeq && hashChanged) {
-            retained = CVPixelBufferRetain(_latestBuffer);
-            pickedSeq = _latestSeq;
-            break;
+        if (hasNewerSeq && _latestSeq != lastCheckedSeq) {
+            lastCheckedSeq = _latestSeq;
+            BOOL fullChanged = (startHash != 0 && _latestHash != 0 && _latestHash != startHash);
+            BOOL roiChangedNow = NO;
+            if (!fullChanged && startRoiHash != 0 && roiNormX >= 0.0 && roiNormY >= 0.0) {
+                CVPixelBufferRef probe = CVPixelBufferRetain(_latestBuffer);
+                [_frameCond unlock];
+                uint64_t curRoi = computeBGRAPixelBufferRoiHash(probe, roiNormX, roiNormY);
+                CVPixelBufferRelease(probe);
+                [_frameCond lock];
+                roiChangedNow = (curRoi != 0 && curRoi != startRoiHash);
+            } else if (fullChanged && startRoiHash != 0 && roiNormX >= 0.0 && roiNormY >= 0.0) {
+                CVPixelBufferRef probe = CVPixelBufferRetain(_latestBuffer);
+                [_frameCond unlock];
+                uint64_t curRoi = computeBGRAPixelBufferRoiHash(probe, roiNormX, roiNormY);
+                CVPixelBufferRelease(probe);
+                [_frameCond lock];
+                roiChangedNow = (curRoi != 0 && curRoi != startRoiHash);
+            }
+            if (fullChanged || roiChangedNow || (startHash == 0 && _latestFrameAt >= endAt)) {
+                detectedChange = YES;
+                if (roiChangedNow) detectedRoiChange = YES;
+                if (firstChangeAt <= 0.0) {
+                    firstChangeAt = CFAbsoluteTimeGetCurrent();
+                }
+            }
         }
-        // If we had no pre-action hash (stream just started), accept any frame arriving after action end
-        if (hasNewerSeq && startHash == 0 && _latestFrameAt >= endAt) {
-            retained = CVPixelBufferRetain(_latestBuffer);
-            pickedSeq = _latestSeq;
-            break;
-        }
+
         CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
+        if (detectedChange && _latestBuffer != NULL) {
+            // Let rapid multi-frame animations/menus settle briefly (<= 70ms quiet or max +140ms)
+            CFAbsoluteTime quietElapsed = cur - _latestFrameAt;
+            CFAbsoluteTime sinceFirstChange = cur - firstChangeAt;
+            CFAbsoluteTime maxSettleSec = (expectWin != 0) ? 0.24 : 0.14;
+            if (quietElapsed >= settleQuietSec || sinceFirstChange >= maxSettleSec || cur >= deadline) {
+                retained = CVPixelBufferRetain(_latestBuffer);
+                pickedSeq = _latestSeq;
+                pickedFrameAt = _latestFrameAt;
+                break;
+            }
+            CFAbsoluteTime wakeAt = fmin(deadline, fmin(_latestFrameAt + settleQuietSec, firstChangeAt + maxSettleSec));
+            NSDate *waitUntil = [NSDate dateWithTimeIntervalSinceReferenceDate:wakeAt];
+            [_frameCond waitUntilDate:waitUntil];
+            continue;
+        }
+
         if (cur >= deadline) {
+            // Budget expired with no damage frame: stay on SCStream directly if a valid buffer exists!
+            if (_latestBuffer != NULL) {
+                retained = CVPixelBufferRetain(_latestBuffer);
+                pickedSeq = _latestSeq;
+                pickedFrameAt = _latestFrameAt;
+            }
             break;
         }
         NSDate *waitUntil = [NSDate dateWithTimeIntervalSinceReferenceDate:deadline];
@@ -925,6 +1076,13 @@ static int32_t sActionExpectWindowChange = 0;
     [_frameCond unlock];
 
     if (outSeq) *outSeq = pickedSeq;
+    if (outScreenChanged) *outScreenChanged = detectedChange;
+    if (outRoiChanged) *outRoiChanged = detectedRoiChange;
+    if (outFrameAgeMs) {
+        *outFrameAgeMs = pickedFrameAt > 0.0
+            ? (int64_t)llround(fmax(0.0, (CFAbsoluteTimeGetCurrent() - pickedFrameAt) * 1000.0))
+            : -1;
+    }
     if (!retained) return NULL;
 
     CGImageRef img = createSRGBCGImageFromBGRAPixelBuffer(retained);
@@ -981,16 +1139,66 @@ void halo_capture_mark_action_start(int32_t expect_window_change) {
     @autoreleasepool {
         uint64_t seq = 0;
         uint64_t hash = 0;
-        [[HaloStreamFrameCache shared] snapshotSeq:&seq hash:&hash];
+        uint64_t roiHash = 0;
+        [[HaloStreamFrameCache shared] snapshotSeq:&seq hash:&hash roiNormX:-1.0 roiNormY:-1.0 roiHash:&roiHash];
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         os_unfair_lock_lock(&sActionEpochLock);
         sActionStartSeq = seq;
         sActionStartHash = hash;
+        sActionStartRoiHash = 0;
+        sActionRoiNormX = -1.0;
+        sActionRoiNormY = -1.0;
         sActionStartAt = now;
         sActionEndAt = 0.0;
         sActionExpectWindowChange = expect_window_change;
         os_unfair_lock_unlock(&sActionEpochLock);
     }
+}
+
+void halo_capture_mark_action_start_at(int32_t expect_window_change, double target_x, double target_y) {
+    @autoreleasepool {
+        HaloStreamFrameCache *cache = [HaloStreamFrameCache shared];
+        CGRect bounds = [cache currentDisplayBounds];
+        double normX = -1.0;
+        double normY = -1.0;
+        if (bounds.size.width > 1.0 && bounds.size.height > 1.0 &&
+            isfinite(target_x) && isfinite(target_y)) {
+            double rx = (target_x - bounds.origin.x) / bounds.size.width;
+            double ry = (target_y - bounds.origin.y) / bounds.size.height;
+            if (rx >= -0.05 && rx <= 1.05 && ry >= -0.05 && ry <= 1.05) {
+                normX = fmax(0.0, fmin(1.0, rx));
+                normY = fmax(0.0, fmin(1.0, ry));
+            }
+        }
+        uint64_t seq = 0;
+        uint64_t hash = 0;
+        uint64_t roiHash = 0;
+        [cache snapshotSeq:&seq hash:&hash roiNormX:normX roiNormY:normY roiHash:&roiHash];
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        os_unfair_lock_lock(&sActionEpochLock);
+        sActionStartSeq = seq;
+        sActionStartHash = hash;
+        sActionStartRoiHash = roiHash;
+        sActionRoiNormX = normX;
+        sActionRoiNormY = normY;
+        sActionStartAt = now;
+        sActionEndAt = 0.0;
+        sActionExpectWindowChange = expect_window_change;
+        os_unfair_lock_unlock(&sActionEpochLock);
+    }
+}
+
+void halo_capture_reset_action_epoch(void) {
+    os_unfair_lock_lock(&sActionEpochLock);
+    sActionStartSeq = 0;
+    sActionStartHash = 0;
+    sActionStartRoiHash = 0;
+    sActionRoiNormX = -1.0;
+    sActionRoiNormY = -1.0;
+    sActionStartAt = 0.0;
+    sActionEndAt = 0.0;
+    sActionExpectWindowChange = 0;
+    os_unfair_lock_unlock(&sActionEpochLock);
 }
 
 void halo_capture_mark_action_end(void) {
@@ -1046,6 +1254,50 @@ void halo_capture_stream_stop(void) {
         [[HaloStreamFrameCache shared] stopStream];
         [lock unlock];
     }
+}
+
+// Picks the display focus point for single-screen live screen share: prefers the center of
+// the frontmost non-Halo target app's topmost normal window (so multi-monitor users don't get
+// stuck viewing Monitor 1 just because their resting physical cursor is on Monitor 1).
+static CGPoint preferredLiveFocusPoint(pid_t excludePid, pid_t cursorPid, CGPoint fallbackCursor) {
+    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    CFArrayRef cfList = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    NSArray *winList = cfList ? CFBridgingRelease(cfList) : @[];
+    pid_t preferredPid = 0;
+    if (front) {
+        pid_t fpid = front.processIdentifier;
+        NSString *fbid = [(front.bundleIdentifier ?: @"") lowercaseString];
+        NSString *fname = [(front.localizedName ?: @"") lowercaseString];
+        BOOL skipFront = (excludePid > 0 && fpid == excludePid) ||
+            (cursorPid > 0 && fpid == cursorPid) ||
+            [fbid isEqualToString:@"me.evanlong.halo"] ||
+            [fname isEqualToString:@"halo-cursor"];
+        if (!skipFront) {
+            preferredPid = fpid;
+        }
+    }
+    for (NSDictionary *info in winList) {
+        NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
+        if (layerNum && layerNum.intValue != 0) continue;
+        NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
+        if (alphaNum && alphaNum.doubleValue < 0.05) continue;
+        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+        if (!pidNum || pidNum.intValue <= 0) continue;
+        pid_t pid = (pid_t)pidNum.intValue;
+        if (preferredPid > 0 && pid != preferredPid) continue;
+        if ((excludePid > 0 && pid == excludePid) || (cursorPid > 0 && pid == cursorPid)) continue;
+        NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
+        CGRect rect = CGRectZero;
+        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
+            continue;
+        }
+        if (rect.size.width < 120.0 || rect.size.height < 80.0) continue;
+        return CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    }
+    return fallbackCursor;
 }
 
 char *halo_capture_screens_json(
@@ -1105,13 +1357,16 @@ char *halo_capture_screens_json(
                 &recordingActive
             );
             CGPoint cursorCg = currentCursorCGPoint();
+            CGPoint focusPt = (cursor_only && content.displays.count > 1)
+                ? preferredLiveFocusPoint((pid_t)exclude_pid, (pid_t)cursor_pid, cursorCg)
+                : cursorCg;
 
             // Thread-safe CoreGraphics display bounds (top-left origin, logical points)
             NSArray<SCDisplay *> *sortedDisplays = [content.displays sortedArrayUsingComparator:^NSComparisonResult(SCDisplay *a, SCDisplay *b) {
                 CGRect ra = CGDisplayBounds(a.displayID);
                 CGRect rb = CGDisplayBounds(b.displayID);
-                BOOL aHas = CGRectContainsPoint(ra, cursorCg);
-                BOOL bHas = CGRectContainsPoint(rb, cursorCg);
+                BOOL aHas = CGRectContainsPoint(ra, focusPt);
+                BOOL bHas = CGRectContainsPoint(rb, focusPt);
                 if (aHas != bHas) return aHas ? NSOrderedAscending : NSOrderedDescending;
                 return NSOrderedSame;
             }];
@@ -1130,6 +1385,10 @@ char *halo_capture_screens_json(
             uint64_t primaryFrameHash = 0;
             BOOL earlyUnchanged = NO;
             uint64_t earlyUnchangedHash = prev_frame_hash;
+            NSString *frameSource = @"oneshot";
+            BOOL screenChangedFlag = YES;
+            BOOL roiChangedFlag = NO;
+            int64_t frameAgeMs = 0;
 
             if (!rawImages || !screenBounds || !cursorFlags) {
                 free(rawImages);
@@ -1149,7 +1408,7 @@ char *halo_capture_screens_json(
                     bounds = CGRectMake(display.frame.origin.x, display.frame.origin.y, (CGFloat)display.width, (CGFloat)display.height);
                 }
                 screenBounds[idx] = bounds;
-                cursorFlags[idx] = CGRectContainsPoint(bounds, cursorCg) || (totalDisplays <= 1 && idx == 0);
+                cursorFlags[idx] = CGRectContainsPoint(bounds, focusPt) || (totalDisplays <= 1 && idx == 0);
             }
 
             // Phase 1 (under lock): acquire raw CGImageRefs (fast stream path for single screen,
@@ -1157,8 +1416,9 @@ char *halo_capture_screens_json(
             if (screenCount == 1) {
                 SCDisplay *display = sortedDisplays[0];
                 CGRect bounds = screenBounds[0];
+                CGFloat backingScale = displayBackingScaleFactor(display.displayID, bounds.size.width);
                 NSInteger targetW = 1280, targetH = 800;
-                pickAlignedResolution(bounds.size.width, bounds.size.height, maxW, aspect_align != 0, &targetW, &targetH);
+                pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, maxW, aspect_align != 0, &targetW, &targetH);
                 SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
                                                                   excludingWindows:excluded];
                 CGImageRef capturedImg = NULL;
@@ -1175,22 +1435,38 @@ char *halo_capture_screens_json(
                     if (streamReady) {
                         uint64_t seq = 0;
                         if (require_fresh_after_action != 0) {
+                            BOOL changed = NO;
+                            BOOL roiChanged = NO;
+                            int64_t age = 0;
                             capturedImg = [cache copyFreshImageAfterActionWithBudgetMs:fresh_wait_budget_ms
-                                                                                outSeq:&seq];
+                                                                                outSeq:&seq
+                                                                      outScreenChanged:&changed
+                                                                         outRoiChanged:&roiChanged
+                                                                         outFrameAgeMs:&age];
                             if (capturedImg) {
                                 cache.lastReadSeq = seq;
+                                screenChangedFlag = changed;
+                                roiChangedFlag = roiChanged;
+                                frameAgeMs = age;
+                                frameSource = changed ? @"scstream_fresh" : @"scstream_unchanged";
                             }
                         } else {
                             BOOL streamUnchanged = NO;
+                            int64_t age = 0;
                             uint64_t checkSeq = (skip_if_unchanged != 0 && prev_frame_hash != 0) ? cache.lastReadSeq : 0;
                             capturedImg = [cache copyLatestImageWithSeq:&seq
+                                                          outFrameAgeMs:&age
                                                       unchangedSinceSeq:checkSeq
                                                         outWasUnchanged:&streamUnchanged];
+                            frameAgeMs = age;
                             if (streamUnchanged) {
                                 earlyUnchanged = YES;
                                 earlyUnchangedHash = prev_frame_hash;
+                                screenChangedFlag = NO;
+                                frameSource = @"scstream_unchanged";
                             } else if (capturedImg) {
                                 cache.lastReadSeq = seq;
+                                frameSource = @"scstream_cache";
                             }
                         }
                     } else if (streamErr) {
@@ -1202,6 +1478,8 @@ char *halo_capture_screens_json(
                     NSError *err = nil;
                     BOOL timedOut = NO;
                     capturedImg = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
+                    frameSource = (use_stream_cache && cursor_only) ? @"oneshot_fallback" : @"oneshot";
+                    frameAgeMs = 0;
                     if (err) lastCapErr = err;
                     if (timedOut) lastCapTimedOut = YES;
                 }
@@ -1215,8 +1493,9 @@ char *halo_capture_screens_json(
                     @autoreleasepool {
                         SCDisplay *display = sortedDisplays[idx];
                         CGRect bounds = screenBounds[idx];
+                        CGFloat backingScale = displayBackingScaleFactor(display.displayID, bounds.size.width);
                         NSInteger targetW = 1280, targetH = 800;
-                        pickAlignedResolution(bounds.size.width, bounds.size.height, maxW, aspect_align != 0, &targetW, &targetH);
+                        pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, maxW, aspect_align != 0, &targetW, &targetH);
                         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
                                                                           excludingWindows:excluded];
                         NSError *err = nil;
@@ -1262,6 +1541,10 @@ char *halo_capture_screens_json(
                 return copyJsonCString(@{
                     @"ok": @YES,
                     @"unchanged": @YES,
+                    @"screenChanged": @NO,
+                    @"roiChanged": @NO,
+                    @"frameSource": frameSource ?: @"scstream_unchanged",
+                    @"frameAgeMs": @(frameAgeMs),
                     @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)earlyUnchangedHash],
                     @"recordingActive": @(recordingActive),
                     @"excludedWindowCount": @(excludedCount),
@@ -1368,6 +1651,10 @@ char *halo_capture_screens_json(
             return copyJsonCString(@{
                 @"ok": @YES,
                 @"unchanged": @NO,
+                @"screenChanged": @(screenChangedFlag),
+                @"roiChanged": @(roiChangedFlag),
+                @"frameSource": frameSource ?: @"oneshot",
+                @"frameAgeMs": @(frameAgeMs),
                 @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)primaryFrameHash],
                 @"recordingActive": @(recordingActive),
                 @"excludedWindowCount": @(excludedCount),
@@ -1558,6 +1845,87 @@ char *halo_frontmost_app_json(int32_t exclude_pid, int32_t cursor_pid) {
             @"displayWidth": @(fmax(1.0, dispBounds.size.width)),
             @"displayHeight": @(fmax(1.0, dispBounds.size.height)),
         });
+    }
+}
+
+/// Identifies the topmost visible window at logical coordinate `(x, y)` (skipping only Halo's
+/// transparent click-through cursor daemon) so pre-click verification can detect Halo self-occlusion
+/// and inactive background windows that would otherwise swallow the first click on macOS.
+char *halo_window_at_point_json(double x, double y, int32_t self_pid, int32_t cursor_pid) {
+    @autoreleasepool {
+        CGPoint pt = CGPointMake(x, y);
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t frontPid = front ? front.processIdentifier : 0;
+
+        CFArrayRef cfList = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        NSArray *winList = cfList ? CFBridgingRelease(cfList) : @[];
+
+        for (NSDictionary *info in winList) {
+            NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+            if (!pidNum || pidNum.intValue <= 0) continue;
+            pid_t pid = (pid_t)pidNum.intValue;
+            if (cursor_pid > 0 && pid == (pid_t)cursor_pid) continue;
+
+            NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
+            if (alphaNum && alphaNum.doubleValue < 0.05) continue;
+
+            NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
+            CGRect rect = CGRectZero;
+            if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
+                continue;
+            }
+            if (rect.size.width < 8.0 || rect.size.height < 8.0) continue;
+            if (!CGRectContainsPoint(rect, pt)) continue;
+
+            NSString *ownerName = info[(NSString *)kCGWindowOwnerName];
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            NSString *appName = app.localizedName ?: ([ownerName isKindOfClass:[NSString class]] ? ownerName : @"");
+            NSString *bundleId = app.bundleIdentifier ?: @"";
+            NSString *lowerName = appName.lowercaseString;
+            NSString *lowerBid = bundleId.lowercaseString;
+            if ([lowerName isEqualToString:@"halo-cursor"]) continue;
+
+            NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
+            NSInteger layer = layerNum ? layerNum.integerValue : 0;
+            BOOL isHaloSelf = (self_pid > 0 && pid == (pid_t)self_pid) || [lowerBid isEqualToString:@"me.evanlong.halo"];
+            BOOL isFrontmost = (frontPid > 0 && pid == frontPid);
+            BOOL isSystemOverlay = (layer > 0) ||
+                isInteractiveSystemOverlayBundle(lowerBid) ||
+                [lowerBid isEqualToString:@"com.apple.controlcenter"] ||
+                [lowerBid isEqualToString:@"com.apple.systemuiserver"] ||
+                [lowerBid isEqualToString:@"com.apple.notificationcenterui"] ||
+                [lowerBid isEqualToString:@"com.apple.dock"] ||
+                [lowerBid isEqualToString:@"com.apple.windowmanager"];
+            NSString *winName = info[(NSString *)kCGWindowName];
+            return copyJsonCString(@{
+                @"found": @YES,
+                @"pid": @(pid),
+                @"appName": appName ?: @"",
+                @"bundleId": bundleId ?: @"",
+                @"windowTitle": [winName isKindOfClass:[NSString class]] ? winName : @"",
+                @"layer": @(layer),
+                @"isHaloSelf": @(isHaloSelf),
+                @"isFrontmost": @(isFrontmost),
+                @"isSystemOverlay": @(isSystemOverlay),
+            });
+        }
+        return copyJsonCString(@{ @"found": @NO });
+    }
+}
+
+/// Activates an inactive normal application window by PID before clicking so macOS does not
+/// swallow the first click purely for window activation.
+int32_t halo_activate_app_pid(int32_t pid) {
+    @autoreleasepool {
+        if (pid <= 0) return 0;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        if (!app) return 0;
+        if (app.active) return 1;
+        BOOL ok = [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        return ok ? 1 : 0;
     }
 }
 

@@ -232,7 +232,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_move",
     description:
-      "Move/hover Halo's simulated mouse cursor to coordinates (x, y) without clicking (useful for hover menus, tooltips, or positioning on a window edge/corner).",
+      "Move/hover Halo's simulated mouse cursor to coordinates (x, y) without clicking (hover stays active for hover menus, tooltips, or hover-revealed buttons). ALWAYS pass `coordinate_space` ('normalized' 0..1000 for visual targets, 'logical' for get_ui_tree (cx, cy), or 'image' for raw frame pixels).",
     parameters: {
       type: "object",
       properties: {
@@ -242,21 +242,21 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "'logical' for exact (cx, cy) from get_ui_tree (preferred for native controls, 0px error), 'normalized' for resolution-independent 0..1000 coordinates (0=left/top, 1000=right/bottom — preferred for visual targets and Gemini/Realtime), or 'image' for raw capture_screen pixels.",
+            "REQUIRED: 'logical' for exact (cx, cy) from get_ui_tree (0px error), 'normalized' for 0..1000 resolution-independent screen coordinates (0=left/top, 1000=right/bottom — preferred for visual targets), or 'image' for raw frame pixels.",
         },
         screen: {
           type: "number",
-          description: "1-based display index when using coordinate_space='image' on multi-monitor setups (default 1)",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' on multi-monitor setups (default 1)",
         },
         label: { type: "string", description: "Short label of what is being hovered" },
       },
-      required: ["x", "y"],
+      required: ["x", "y", "coordinate_space"],
     },
   },
   {
     name: "mouse_click",
     description:
-      "Click the mouse at coordinates (x, y). Specify coordinate_space='image' (with optional screen=1..N) for screenshot pixel coordinates, or coordinate_space='logical' for get_ui_tree (cx, cy) coordinates.",
+      "Click the mouse at coordinates (x, y). ALWAYS pass `coordinate_space`: use 'logical' for exact get_ui_tree (cx, cy) points, 'normalized' (0..1000) for visual screen targets, or 'image' for raw frame pixels.",
     parameters: {
       type: "object",
       properties: {
@@ -266,11 +266,11 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "'logical' for exact get_ui_tree (cx, cy) points (0px error), 'normalized' for 0..1000 resolution-independent coordinates (immune to image/video resizing), or 'image' for raw capture_screen pixels.",
+            "REQUIRED: 'logical' for exact get_ui_tree (cx, cy) points (0px error), 'normalized' for 0..1000 resolution-independent coordinates (preferred for visual targets), or 'image' for raw frame pixels.",
         },
         screen: {
           type: "number",
-          description: "1-based display index when using coordinate_space='image' (default 1)",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
         },
         button: { type: "string", enum: ["left", "right", "middle"], description: "Mouse button (default left)" },
         clicks: { type: "number", description: "1 for single, 2 for double, 3 for triple" },
@@ -281,12 +281,13 @@ export const ALL_TOOLS: ToolSpec[] = [
         },
         label: { type: "string", description: "Short label of what is being clicked" },
       },
-      required: ["x", "y"],
+      required: ["x", "y", "coordinate_space"],
     },
   },
   {
     name: "mouse_drag",
-    description: "Drag the mouse from (from_x, from_y) to (to_x, to_y).",
+    description:
+      "Drag the mouse from (from_x, from_y) to (to_x, to_y). ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
     parameters: {
       type: "object",
       properties: {
@@ -298,11 +299,11 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "'logical' for get_ui_tree points, 'normalized' for 0..1000 screen coordinates, or 'image' for screenshot pixels",
+            "REQUIRED: 'logical' for get_ui_tree points, 'normalized' for 0..1000 screen coordinates (preferred for visual targets), or 'image' for frame pixels",
         },
         screen: {
           type: "number",
-          description: "1-based display index when using coordinate_space='image' (default 1)",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
         },
         button: { type: "string", enum: ["left", "right"], description: "Mouse button for dragging (default left)" },
         modifiers: {
@@ -311,12 +312,13 @@ export const ALL_TOOLS: ToolSpec[] = [
           description: "Optional modifier keys held during drag (e.g. ['opt'] to duplicate)",
         },
       },
-      required: ["from_x", "from_y", "to_x", "to_y"],
+      required: ["from_x", "from_y", "to_x", "to_y", "coordinate_space"],
     },
   },
   {
     name: "mouse_scroll",
-    description: "Scroll at (x, y). Negative dy scrolls down; positive dy scrolls up.",
+    description:
+      "Scroll at (x, y). Negative dy scrolls down; positive dy scrolls up. ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
     parameters: {
       type: "object",
       properties: {
@@ -328,14 +330,14 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "'logical' for get_ui_tree points, 'normalized' for 0..1000 screen coordinates, or 'image' for screenshot pixels",
+            "REQUIRED: 'logical' for get_ui_tree points, 'normalized' for 0..1000 screen coordinates (preferred for visual targets), or 'image' for frame pixels",
         },
         screen: {
           type: "number",
-          description: "1-based display index when using coordinate_space='image' (default 1)",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
         },
       },
-      required: ["x", "y", "dy"],
+      required: ["x", "y", "dy", "coordinate_space"],
     },
   },
   {
@@ -554,11 +556,11 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "'logical' for get_ui_tree points, 'normalized' for 0..1000 coordinates (immune to resizing), or 'image' for screenshot pixels",
+            "REQUIRED: 'logical' for get_ui_tree points, 'normalized' for 0..1000 coordinates (preferred for visual targets), or 'image' for frame pixels",
         },
         screen: {
           type: "number",
-          description: "1-based display index when using coordinate_space='image' (default 1)",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
         },
         label: { type: "string", description: "Short caption shown beside the hand-drawn circle" },
         spoken_text: {
@@ -567,7 +569,7 @@ export const ALL_TOOLS: ToolSpec[] = [
             "Optional concise spoken reply to broadcast aloud simultaneously as the circle appears (recommended for instant circle + voice feedback)",
         },
       },
-      required: ["x", "y", "label"],
+      required: ["x", "y", "label", "coordinate_space"],
     },
   },
   {
