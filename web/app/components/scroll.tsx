@@ -39,10 +39,6 @@ const TRACK_Y =
   "pointer-events-none z-40 flex w-2 select-none p-[2px] opacity-0 transition-opacity duration-200 data-[hovering]:pointer-events-auto data-[hovering]:opacity-100 data-[scrolling]:pointer-events-auto data-[scrolling]:opacity-100";
 const THUMB_Y =
   "w-full rounded-full bg-ink/20 transition-colors duration-150 hover:bg-ink/40";
-const TRACK_X =
-  "pointer-events-none z-40 flex h-2 select-none p-[2px] opacity-0 transition-opacity duration-200 data-[hovering]:pointer-events-auto data-[hovering]:opacity-100 data-[scrolling]:pointer-events-auto data-[scrolling]:opacity-100";
-const THUMB_X =
-  "h-full rounded-full bg-ink/18 transition-colors duration-150 hover:bg-ink/35";
 
 const CHAPTERS = [
   { id: "top", zh: "首页", en: "Top" },
@@ -52,52 +48,6 @@ const CHAPTERS = [
   { id: "models", zh: "模型", en: "Models" },
   { id: "closing", zh: "加入", en: "Join" },
 ] as const;
-
-export function HaloScrollArea({
-  children,
-  axis = "y",
-  className = "",
-  viewportClassName = "",
-}: {
-  children: ReactNode;
-  axis?: "x" | "y" | "both";
-  className?: string;
-  viewportClassName?: string;
-}) {
-  return (
-    <ScrollArea.Root
-      className={`relative flex max-w-full min-w-0 flex-col overflow-hidden ${className}`}
-    >
-      <ScrollArea.Viewport
-        style={
-          axis === "y"
-            ? { overflow: "hidden scroll" }
-            : axis === "x"
-              ? { overflow: "scroll hidden" }
-              : { overflow: "scroll" }
-        }
-        className={`min-h-0 w-full flex-auto outline-none ${viewportClassName}`}
-      >
-        <ScrollArea.Content
-          style={axis === "y" ? { minWidth: 0, width: "100%" } : undefined}
-          className={axis === "y" ? "w-full min-w-0" : "min-w-full"}
-        >
-          {children}
-        </ScrollArea.Content>
-      </ScrollArea.Viewport>
-      {axis !== "x" ? (
-        <ScrollArea.Scrollbar orientation="vertical" className={`${TRACK_Y} max-md:hidden`}>
-          <ScrollArea.Thumb className={THUMB_Y} />
-        </ScrollArea.Scrollbar>
-      ) : null}
-      {axis !== "y" ? (
-        <ScrollArea.Scrollbar orientation="horizontal" className={TRACK_X}>
-          <ScrollArea.Thumb className={THUMB_X} />
-        </ScrollArea.Scrollbar>
-      ) : null}
-    </ScrollArea.Root>
-  );
-}
 
 export function PageScroll({ children }: { children: ReactNode }) {
   const { locale } = useI18n();
