@@ -15,14 +15,17 @@ import {
   decideTaskRouting,
   extractSpokenSummary,
   getReplayableCachedSteps,
+  isConcurrentSafeTool,
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
   isSubstantiveActionTool,
   openAgent,
   parseSoftResetIntent,
+  partitionToolCallBatch,
   resetFlowStateForTests,
   resolveReplaySpokenOutcome,
   resolveTargetCoords,
+  runWithConcurrencyLimit,
   selectHomeReusableWorkflows,
   shouldAutoContinueUnfinishedPlan,
   shouldDeferGuiBatchTool,
@@ -3569,4 +3572,100 @@ test("updater WebSocket push client reacts immediately to live release broadcast
     resetUpdaterStateForTests();
     await saveSettings({ ...settings(), autoUpdateEnabled: true });
   }
+});
+
+test("updater push bypasses cooldown after recent startup check, retries manifest lag, and surfaces prompt on silent download failure", async () => {
+  resetUpdaterStateForTests();
+  const memStore = new Map<string, string>();
+  let nowMs = 5_000_000;
+  let pkgCheckCalls = 0;
+
+  try {
+    setUpdaterAdaptersForTests({
+      shellInfo: () => ({ version: "0.1.15", build: 36, nshVersion: "0.9.0", packages: true }),
+      runningPackage: () => ({ version: "0.1.15", build: 36 }),
+      checkForUpdate: async () => null,
+      checkForPackage: async () => {
+        pkgCheckCalls += 1;
+        // Call 1: startup check finds nothing.
+        // Call 2: push arrives 1s later (within 15s cooldown), first manifest read lags -> null.
+        // Call 3: automatic push retry sees build 37!
+        if (pkgCheckCalls <= 2) return null;
+        return { version: "0.1.15", build: 37, notes: "推送版本 37", size: 200_000 };
+      },
+      downloadPackage: async () => {
+        throw new Error("transient network error");
+      },
+      showNotification: async () => {},
+      storageGet: async (k) => memStore.get(k) ?? null,
+      storageSet: async (k, v) => {
+        memStore.set(k, v);
+      },
+      now: () => nowMs,
+      eventCooldownMs: 15_000,
+      pushManifestRetryDelayMs: 10,
+    });
+
+    await saveSettings({ ...settings(), autoUpdateEnabled: true });
+
+    // Startup check runs at t=0 -> finds nothing, sets lastEventCheckAt
+    await checkForHaloUpdates({ quiet: true, reason: "startup" });
+    expect(pkgCheckCalls).toBe(1);
+
+    // 1 second later (WELL inside 15s cooldown!), a brand-new push arrives:
+    // MUST bypass cooldown, retry once past CDN lag, and STILL open prompt even if silent download fails!
+    nowMs += 1_000;
+    await handlePushReleaseEvent({
+      type: "release",
+      releaseKey: "package:0.1.15:37",
+      track: "package",
+      version: "0.1.15",
+      build: 37,
+      notes: "推送版本 37",
+    });
+    expect(pkgCheckCalls).toBe(3);
+    expect(updateState().status).toBe("available");
+    expect(updatePromptOpen()).toBe(true);
+  } finally {
+    resetUpdaterStateForTests();
+  }
+});
+
+test("Agent concurrent tool scheduler parallelizes contiguous read-only calls while keeping GUI mutations strictly serial", async () => {
+  expect(isConcurrentSafeTool("web_search")).toBe(true);
+  expect(isConcurrentSafeTool("web_fetch")).toBe(true);
+  expect(isConcurrentSafeTool("knowledge_search")).toBe(true);
+  expect(isConcurrentSafeTool("get_ui_tree")).toBe(true);
+  expect(isConcurrentSafeTool("mouse_click")).toBe(false);
+  expect(isConcurrentSafeTool("keyboard_type")).toBe(false);
+  expect(isConcurrentSafeTool("run_shell")).toBe(false);
+
+  const groups = partitionToolCallBatch([
+    { id: "c1", name: "web_search", arguments: { query: "a" } },
+    { id: "c2", name: "web_search", arguments: { query: "b" } },
+    { id: "c3", name: "knowledge_search", arguments: { query: "c" } },
+    { id: "c4", name: "mouse_click", arguments: { x: 10, y: 20 } },
+    { id: "c5", name: "web_fetch", arguments: { url: "https://a.test" } },
+    { id: "c6", name: "web_fetch", arguments: { url: "https://b.test" } },
+  ]);
+  expect(groups.length).toBe(3);
+  expect(groups[0].parallel).toBe(true);
+  expect(groups[0].calls.map((c) => c.id)).toEqual(["c1", "c2", "c3"]);
+  expect(groups[1].parallel).toBe(false);
+  expect(groups[1].calls.map((c) => c.id)).toEqual(["c4"]);
+  expect(groups[2].parallel).toBe(true);
+  expect(groups[2].calls.map((c) => c.id)).toEqual(["c5", "c6"]);
+
+  // Bounded concurrency preserves exact output order while respecting concurrency ceiling
+  let active = 0;
+  let peak = 0;
+  const out = await runWithConcurrencyLimit([30, 10, 25, 5, 15, 5], 3, async (delayMs, idx) => {
+    active += 1;
+    if (active > peak) peak = active;
+    await new Promise((r) => setTimeout(r, delayMs));
+    active -= 1;
+    return `r${idx}`;
+  });
+  expect(peak).toBe(3);
+  expect(out).toEqual(["r0", "r1", "r2", "r3", "r4", "r5"]);
 });

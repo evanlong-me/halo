@@ -149,18 +149,24 @@ fn check_automation_system_events(force_refresh: bool) -> String {
 pub fn check_all_permissions() -> Vec<PermissionItem> {
     #[cfg(target_os = "macos")]
     {
-        let ax = if ffi::is_accessibility_trusted() {
-            "granted"
-        } else {
-            "denied"
-        };
-        let screen = if ffi::preflight_screen_capture() {
-            "granted"
-        } else {
-            "denied"
-        };
-        let mic = crate::audio_native::check_microphone_auth();
-        let automation = check_automation_system_events(false);
+        // Probe all 4 TCC permissions concurrently so Automation's osascript check never stalls UI startup.
+        let (ax, screen, mic, automation) = std::thread::scope(|s| {
+            let auto_h = s.spawn(|| check_automation_system_events(false));
+            let mic_h = s.spawn(crate::audio_native::check_microphone_auth);
+            let ax_res = if ffi::is_accessibility_trusted() {
+                "granted"
+            } else {
+                "denied"
+            };
+            let screen_res = if ffi::preflight_screen_capture() {
+                "granted"
+            } else {
+                "denied"
+            };
+            let mic_res = mic_h.join().unwrap_or_else(|_| "unknown".into());
+            let auto_res = auto_h.join().unwrap_or_else(|_| "unknown".into());
+            (ax_res, screen_res, mic_res, auto_res)
+        });
 
         vec![
             PermissionItem {

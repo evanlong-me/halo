@@ -101,6 +101,7 @@ export interface CheckUpdateOptions {
   quiet?: boolean;
   reason?: UpdateTriggerSource;
   expectedReleaseKey?: string;
+  bypassCooldown?: boolean;
 }
 
 export interface DownloadUpdateFlowOptions {
@@ -146,6 +147,9 @@ export interface UpdaterAdapters {
   startupDelayMs: number;
   eventCooldownMs: number;
   pushPingIntervalMs: number;
+  pushPongTimeoutMs: number;
+  pushSyncIdleMs: number;
+  pushManifestRetryDelayMs: number;
   pushBaseReconnectMs: number;
   pushMaxReconnectMs: number;
   wakeReconnectDebounceMs: number;
@@ -192,6 +196,9 @@ const defaultAdapters: UpdaterAdapters = {
   startupDelayMs: 3_500,
   eventCooldownMs: 15_000,
   pushPingIntervalMs: 45_000,
+  pushPongTimeoutMs: 12_000,
+  pushSyncIdleMs: 120_000,
+  pushManifestRetryDelayMs: 1_500,
   pushBaseReconnectMs: 5_000,
   pushMaxReconnectMs: 5 * 60_000,
   wakeReconnectDebounceMs: 15_000,
@@ -245,6 +252,8 @@ let pushGeneration = 0;
 let activeSocket: UpdaterSocketLike | null = null;
 let pushReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pushPingTimer: ReturnType<typeof setInterval> | null = null;
+let pushPongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let lastServerActivityAt = 0;
 let pushReconnectAttempt = 0;
 let lastWakeReconnectAt = 0;
 let prefsLoaded = false;
@@ -545,11 +554,12 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
     return inFlightCheck;
   }
 
-  // Anti-loop cooldown for background/event checks (manual checks always run; push with a brand-new key always runs).
-  const isNewPushKey = Boolean(
-    reason === "push" && opts?.expectedReleaseKey && opts.expectedReleaseKey !== lastHandledPushKey,
+  // Anti-loop cooldown for background/event checks (manual checks and explicit push events bypass cooldown).
+  const isBypassed = Boolean(
+    opts?.bypassCooldown ||
+      (reason === "push" && opts?.expectedReleaseKey && opts.expectedReleaseKey !== lastHandledPushKey),
   );
-  if (quiet && !isNewPushKey && lastEventCheckAt > 0 && now - lastEventCheckAt < adapters.eventCooldownMs) {
+  if (quiet && !isBypassed && lastEventCheckAt > 0 && now - lastEventCheckAt < adapters.eventCooldownMs) {
     return false;
   }
 
@@ -1091,13 +1101,27 @@ export async function applyPreparedUpdateNow(): Promise<boolean> {
 async function runEventDrivenUpdateFlow(opts: {
   reason: UpdateTriggerSource;
   expectedReleaseKey?: string;
+  bypassCooldown?: boolean;
 }): Promise<boolean> {
   if (!settings().autoUpdateEnabled) return false;
-  const found = await checkForHaloUpdates({
+  let found = await checkForHaloUpdates({
     quiet: true,
     reason: opts.reason,
     expectedReleaseKey: opts.expectedReleaseKey,
+    bypassCooldown: opts.bypassCooldown,
   });
+
+  // If a real-time push arrived right as R2/CDN flipped `latest.json`, retry once briefly so we never miss it.
+  if (!found && opts.reason === "push" && opts.expectedReleaseKey && adapters.pushManifestRetryDelayMs > 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, adapters.pushManifestRetryDelayMs));
+    if (!settings().autoUpdateEnabled) return false;
+    found = await checkForHaloUpdates({
+      quiet: true,
+      reason: opts.reason,
+      expectedReleaseKey: opts.expectedReleaseKey,
+      bypassCooldown: true,
+    });
+  }
   if (!found) return false;
 
   const st = updateState();
@@ -1105,12 +1129,21 @@ async function runEventDrivenUpdateFlow(opts: {
     presentUpdatePromptIfAllowed({ force: false, sendSystemNotification: false });
     return true;
   }
-  if (st.status === "available" && st.canInstall) {
-    return downloadAndPrepareUpdate({
-      restartImmediately: false,
-      openPromptWhenReady: true,
-      silent: true,
-    });
+  if (st.status === "available") {
+    if (st.canInstall) {
+      const downloaded = await downloadAndPrepareUpdate({
+        restartImmediately: false,
+        openPromptWhenReady: true,
+        silent: true,
+      });
+      // If background download couldn't complete right now, still surface the install prompt once
+      // so a pushed update never silently vanishes behind the tray.
+      if (!downloaded && updateState().status === "available") {
+        presentUpdatePromptIfAllowed({ force: false, sendSystemNotification: false });
+      }
+      return downloaded;
+    }
+    presentUpdatePromptIfAllowed({ force: false, sendSystemNotification: false });
   }
   return true;
 }
@@ -1137,13 +1170,15 @@ export async function handlePushReleaseEvent(event: PushReleaseEvent | null | un
   // 2. Deduplicate already-ready, already-skipped, or already-in-progress same release.
   if (readyReleaseKey === event.releaseKey && updateState().status === "ready") {
     lastHandledPushKey = event.releaseKey;
+    presentUpdatePromptIfAllowed({ force: false, sendSystemNotification: false });
     return false;
   }
   if (skippedReleaseKey === event.releaseKey) {
     lastHandledPushKey = event.releaseKey;
     return false;
   }
-  if (lastHandledPushKey === event.releaseKey && updateState().releaseKey === event.releaseKey) {
+  const isBrandNewPushKey = lastHandledPushKey !== event.releaseKey;
+  if (!isBrandNewPushKey && updateState().releaseKey === event.releaseKey) {
     const curStatus = updateState().status;
     if (curStatus === "downloading" || curStatus === "installing" || curStatus === "ready") {
       return false;
@@ -1157,6 +1192,7 @@ export async function handlePushReleaseEvent(event: PushReleaseEvent | null | un
   return runEventDrivenUpdateFlow({
     reason: "push",
     expectedReleaseKey: event.releaseKey,
+    bypassCooldown: isBrandNewPushKey,
   });
 }
 
@@ -1167,8 +1203,27 @@ function setPushStatus(next: UpdatePushStatus): void {
   }
 }
 
+function clearPongWatchdog(): void {
+  if (pushPongTimeoutTimer) {
+    clearTimeout(pushPongTimeoutTimer);
+    pushPongTimeoutTimer = null;
+  }
+}
+
+function armPongWatchdog(gen: number, sock: UpdaterSocketLike): void {
+  clearPongWatchdog();
+  if (adapters.pushPongTimeoutMs <= 0) return;
+  pushPongTimeoutTimer = setTimeout(() => {
+    pushPongTimeoutTimer = null;
+    if (gen !== pushGeneration || activeSocket !== sock) return;
+    // Zombie half-open TCP socket (e.g. after macOS sleep / Wi-Fi switch): force close & reconnect!
+    void sock.close(4000, "pong_timeout").catch(() => undefined);
+  }, adapters.pushPongTimeoutMs);
+}
+
 function stopPushClientOnly(): void {
   pushGeneration += 1;
+  clearPongWatchdog();
   if (pushReconnectTimer) {
     clearTimeout(pushReconnectTimer);
     pushReconnectTimer = null;
@@ -1233,17 +1288,24 @@ function connectPushClient(): void {
 
       activeSocket = sock;
       pushReconnectAttempt = 0;
+      lastServerActivityAt = adapters.now();
       setPushStatus("connected");
 
       pushPingTimer = setInterval(() => {
         if (gen !== pushGeneration || !activeSocket) return;
-        void activeSocket.write("ping").catch(() => undefined);
+        armPongWatchdog(gen, activeSocket);
+        void activeSocket.write("ping").catch(() => {
+          clearPongWatchdog();
+        });
       }, adapters.pushPingIntervalMs);
 
       while (gen === pushGeneration) {
         const frame = await sock.read();
         if (frame === null) break;
         if (gen !== pushGeneration) break;
+
+        lastServerActivityAt = adapters.now();
+        clearPongWatchdog();
 
         const text =
           typeof frame === "string"
@@ -1267,6 +1329,7 @@ function connectPushClient(): void {
     } catch {
       // Network offline / sleep / transient drop -> handled cleanly by exponential backoff below.
     } finally {
+      clearPongWatchdog();
       if (pushPingTimer && gen === pushGeneration) {
         clearInterval(pushPingTimer);
         pushPingTimer = null;
@@ -1283,17 +1346,36 @@ function connectPushClient(): void {
 }
 
 /**
- * Gently nudges WebSocket reconnection after macOS sleep/wake or window focus
- * ONLY when currently disconnected (debounced, never triggers blind HTTP polling).
+ * Gently nudges WebSocket reconnection or lightweight `sync` probe after macOS sleep/wake or
+ * window focus (debounced, never triggers blind HTTP polling).
  */
 export function nudgeUpdatePushConnection(): void {
   if (!engineStarted || !settings().autoUpdateEnabled) return;
-  if (updateState().pushStatus !== "disconnected") return;
   const now = adapters.now();
   if (now - lastWakeReconnectAt < adapters.wakeReconnectDebounceMs) return;
-  lastWakeReconnectAt = now;
-  pushReconnectAttempt = 0;
-  connectPushClient();
+
+  if (updateState().pushStatus === "disconnected") {
+    lastWakeReconnectAt = now;
+    pushReconnectAttempt = 0;
+    connectPushClient();
+    return;
+  }
+
+  // If supposedly connected but quiet for a while (e.g. after sleep), send a zero-cost `sync`
+  // frame with pong watchdog armed so a half-open socket is detected and recycled within seconds.
+  if (
+    updateState().pushStatus === "connected" &&
+    activeSocket &&
+    now - lastServerActivityAt >= adapters.pushSyncIdleMs
+  ) {
+    lastWakeReconnectAt = now;
+    const sock = activeSocket;
+    armPongWatchdog(pushGeneration, sock);
+    void sock.write("sync").catch(() => {
+      clearPongWatchdog();
+      void sock.close(4000, "sync_write_failed").catch(() => undefined);
+    });
+  }
 }
 
 export function setAutoUpdateEnabled(enabled: boolean): void {
@@ -1388,6 +1470,7 @@ export function resetUpdaterStateForTests(): void {
   enginePushUrl = DEFAULT_PUSH_URL;
   pushReconnectAttempt = 0;
   lastWakeReconnectAt = 0;
+  lastServerActivityAt = 0;
   prefsLoaded = false;
   updatePromptOpen.set(false);
   updateState.set(createInitialState());

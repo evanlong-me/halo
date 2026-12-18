@@ -808,8 +808,8 @@ mod tests {
         let shareable = dispatch("ensure_windows_shareable", "{}").unwrap();
         assert!(shareable.contains("\"ok\":true"));
 
-        // Capture visibility policy: Halo's own UI windows MUST stay visible ("what user sees, Halo sees"),
-        // while only synthetic `halo-cursor` overlays & third-party recorder HUDs are excluded.
+        // Global capture visibility policy: EVERY real window on screen (Halo, third-party, Control Center,
+        // recorders, meeting bars) stays visible! Only synthetic `halo-cursor` overlays are excluded.
         assert!(!mac_tools::should_exclude_capture_window(
             "Halo",
             "me.evanlong.halo",
@@ -834,6 +834,30 @@ mod tests {
             9999,
             3,
         ));
+        assert!(!mac_tools::should_exclude_capture_window(
+            "Recording Bar",
+            "pl.maketheweb.cleanshotx",
+            "CleanShot X",
+            7777,
+            9999,
+            25,
+        ));
+        assert!(!mac_tools::should_exclude_capture_window(
+            "Control Center",
+            "com.apple.controlcenter",
+            "Control Center",
+            5555,
+            9999,
+            100,
+        ));
+        assert!(!mac_tools::should_exclude_capture_window(
+            "Zoom Floating Bar",
+            "us.zoom.xos",
+            "zoom.us",
+            6666,
+            9999,
+            25,
+        ));
         assert!(mac_tools::should_exclude_capture_window(
             "__halo_cursor_overlay__",
             "",
@@ -849,22 +873,6 @@ mod tests {
             9999,
             9999,
             1000,
-        ));
-        assert!(mac_tools::should_exclude_capture_window(
-            "Recording Bar",
-            "pl.maketheweb.cleanshotx",
-            "CleanShot X",
-            7777,
-            9999,
-            25,
-        ));
-        assert!(!mac_tools::should_exclude_capture_window(
-            "CleanShot X Editor",
-            "pl.maketheweb.cleanshotx",
-            "CleanShot X",
-            7777,
-            9999,
-            0,
         ));
         let stop_stream = dispatch("stop_capture_stream", "{}").unwrap();
         assert!(stop_stream.contains("true"));

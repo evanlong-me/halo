@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { batch, signal } from "nsh";
 import {
   callModel,
   formatFriendlyError,
@@ -2336,6 +2336,48 @@ async function runLoop(
         }) + wrapUpNote;
 
       let response;
+      let streamBubbleId: string | null = null;
+      let streamRawText = "";
+      let lastStreamPaintAt = 0;
+      let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const flushStreamPreview = () => {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
+        }
+        if (signalRef.aborted || runId !== activeRunId) return;
+        const cleanPreview = parseVoiceToneTag(parsePointTag(streamRawText).spokenText)
+          .cleanText.replace(/\[(?:POINT|TONE)[^\]]*$/i, "")
+          .trim();
+        if (!cleanPreview) return;
+        lastStreamPaintAt = Date.now();
+        if (!streamBubbleId) {
+          streamBubbleId = appendTimeline({
+            kind: "assistant",
+            title: cleanPreview,
+          });
+        } else {
+          updateTimelineTitle(streamBubbleId, cleanPreview);
+        }
+      };
+
+      const onTextDelta = (delta: string) => {
+        if (!delta || signalRef.aborted || runId !== activeRunId) return;
+        streamRawText += delta;
+        const elapsed = Date.now() - lastStreamPaintAt;
+        if (elapsed >= 65) {
+          flushStreamPreview();
+        } else if (!streamFlushTimer) {
+          streamFlushTimer = setTimeout(flushStreamPreview, 65 - elapsed);
+        }
+      };
+
+      const onToolCallStart = (toolName: string) => {
+        if (signalRef.aborted || runId !== activeRunId) return;
+        agentStatusText.set(friendlyToolStatus(toolName));
+      };
+
       try {
         response = await callModel({
           preset,
@@ -2344,9 +2386,16 @@ async function runLoop(
           messages: liveMessages,
           tools,
           signal: signalRef,
+          onTextDelta,
+          onToolCallStart,
         });
       } catch (callErr) {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
+        }
         if (!signalRef.aborted && runId === activeRunId && isContextOverflowError(callErr)) {
+          streamRawText = "";
           agentStatusText.set("整理对话记录…");
           setCursorStatus("整理上下文…");
           const forced = await compactConversationIfNeeded({
@@ -2379,9 +2428,16 @@ async function runLoop(
             messages: liveMessages,
             tools,
             signal: signalRef,
+            onTextDelta,
+            onToolCallStart,
           });
         } else {
           throw callErr;
+        }
+      } finally {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
         }
       }
 
@@ -2395,10 +2451,14 @@ async function runLoop(
       const displayText = parsedTone.cleanText;
 
       if (displayText) {
-        appendTimeline({
-          kind: "assistant",
-          title: displayText,
-        });
+        if (streamBubbleId) {
+          updateTimelineTitle(streamBubbleId, displayText);
+        } else {
+          appendTimeline({
+            kind: "assistant",
+            title: displayText,
+          });
+        }
       }
 
       liveMessages.push({
@@ -2520,19 +2580,115 @@ async function runLoop(
       let ranAppLaunchInBatch = false;
       let capturedScreenAfterGuiMutation = false;
 
-      for (let tcIdx = 0; tcIdx < response.toolCalls.length; tcIdx++) {
-        const tc = response.toolCalls[tcIdx];
+      const toolGroups = partitionToolCallBatch(response.toolCalls);
+      let processedCount = 0;
+
+      for (const group of toolGroups) {
         if (signalRef.aborted || runId !== activeRunId) {
           appendMissingToolPlaceholders(
-            response.toolCalls.slice(tcIdx),
+            response.toolCalls.slice(processedCount),
             "Task stopped by user before tool execution.",
           );
           if (runId === activeRunId) {
-            agentStatus.set("idle");
-            agentStatusText.set("已停止");
+            batch(() => {
+              agentStatus.set("idle");
+              agentStatusText.set("已停止");
+            });
           }
           return;
         }
+
+        // High-concurrency read-only tool group (parallel web_search / web_fetch / knowledge_search / get_ui_tree)
+        if (group.parallel && group.calls.length >= 2) {
+          batch(() => {
+            if (replayStage() === "intent") {
+              replayStage.set("steps");
+            }
+            agentStatusText.set(`并行执行 ${group.calls.length} 项查询…`);
+          });
+
+          const settled = await runWithConcurrencyLimit(
+            group.calls,
+            MAX_CONCURRENT_TOOLS,
+            async (tc) => {
+              try {
+                const res = await executeTool(tc.name, tc.arguments, signalRef, sessionId);
+                return { tc, result: res, error: null as unknown };
+              } catch (err) {
+                return { tc, result: null as ToolExecOutcome | null, error: err };
+              }
+            },
+          );
+          if (runId !== activeRunId) return;
+
+          batch(() => {
+            for (const entry of settled) {
+              const { tc, result, error } = entry;
+              if (error || !result) {
+                const msg = error instanceof Error ? error.message : String(error ?? "Tool execution failed");
+                runHadToolFailure = true;
+                appendTimeline({ kind: "tool", title: `${tc.name} 失败`, detail: msg, ok: false });
+                liveMessages.push({
+                  role: "tool",
+                  toolCallId: tc.id,
+                  toolName: tc.name,
+                  content: JSON.stringify({ error: msg }),
+                });
+                continue;
+              }
+              if (tc.name === "capture_screen" && result.ok && ranGuiMutationInBatch) {
+                capturedScreenAfterGuiMutation = true;
+              }
+              if (isSubstantiveActionTool(tc.name)) {
+                runUsedSubstantiveTool = true;
+                promoteEphemeralAgent(sessionId, "deep");
+              }
+              if (tc.name === "web_search" && result.ok) {
+                runUsedWebSearch = true;
+              } else if (tc.name === "web_fetch" && result.ok) {
+                runUsedWebFetch = true;
+                try {
+                  const parsedFetch = JSON.parse(result.content) as {
+                    title?: string;
+                    url?: string;
+                    content?: string;
+                  };
+                  if (parsedFetch.url && parsedFetch.content && runFetchedSources.length < 3) {
+                    runFetchedSources.push({
+                      title: parsedFetch.title || parsedFetch.url,
+                      url: parsedFetch.url,
+                      content: parsedFetch.content.slice(0, 12_000),
+                    });
+                  }
+                } catch {
+                  // Ignore non-JSON fetch output
+                }
+              }
+              if (!result.ok) {
+                runHadToolFailure = true;
+              }
+              appendTimeline({
+                kind: "tool",
+                title: result.summary,
+                ok: result.ok,
+              });
+              liveMessages.push({
+                role: "tool",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: result.content,
+                images: result.images,
+              });
+            }
+          });
+
+          processedCount += group.calls.length;
+          continue;
+        }
+
+        const tc = group.calls[0];
+        const tcIdx = processedCount;
+        processedCount += 1;
 
         // Single-step visual verification barrier: after one UI-mutating GUI action executes,
         // refuse to blindly run additional UI-mutating actions in the same batch before the model
@@ -2569,10 +2725,12 @@ async function runLoop(
           continue;
         }
 
-        if (replayStage() === "intent") {
-          replayStage.set("steps");
-        }
-        agentStatusText.set(friendlyToolStatus(tc.name));
+        batch(() => {
+          if (replayStage() === "intent") {
+            replayStage.set("steps");
+          }
+          agentStatusText.set(friendlyToolStatus(tc.name));
+        });
         try {
           const result = await executeTool(tc.name, tc.arguments, signalRef, sessionId);
           if (runId !== activeRunId) return;
@@ -2816,6 +2974,89 @@ export function shouldDeferGuiBatchTool(
   nextToolName: string,
 ): boolean {
   return hasExecutedGuiMutation && isGuiStateMutationTool(nextToolName);
+}
+
+/**
+ * Strictly read-only, side-effect-free tools that can safely execute concurrently
+ * within a multi-tool LLM turn without racing on desktop focus, mouse, or persistent files.
+ */
+const CONCURRENT_SAFE_TOOLS = new Set([
+  "web_search",
+  "web_fetch",
+  "knowledge_search",
+  "knowledge_read",
+  "memory_recall",
+  "read_skill",
+  "clipboard_read",
+  "get_ui_tree",
+  "capture_screen",
+]);
+
+export const MAX_CONCURRENT_TOOLS = 4;
+
+export function isConcurrentSafeTool(toolName: string): boolean {
+  return CONCURRENT_SAFE_TOOLS.has(toolName.trim());
+}
+
+export interface ToolBatchGroup {
+  parallel: boolean;
+  calls: ToolCall[];
+}
+
+/**
+ * Partitions an ordered LLM tool-call batch into execution groups:
+ * - Contiguous runs of 2+ valid read-only tools execute concurrently (up to `MAX_CONCURRENT_TOOLS`).
+ * - Any stateful / GUI-mutating / invalid tool executes strictly serially in original order,
+ *   preserving Action Guard prompts and the single-step GUI visual verification barrier.
+ */
+export function partitionToolCallBatch(calls: readonly ToolCall[]): ToolBatchGroup[] {
+  const groups: ToolBatchGroup[] = [];
+  let pendingReadOnly: ToolCall[] = [];
+
+  const flushReadOnly = () => {
+    if (pendingReadOnly.length === 0) return;
+    groups.push({
+      parallel: pendingReadOnly.length >= 2,
+      calls: pendingReadOnly,
+    });
+    pendingReadOnly = [];
+  };
+
+  for (const tc of calls) {
+    const canParallel = Boolean(tc.name) && !tc.parseError && isConcurrentSafeTool(tc.name);
+    if (canParallel) {
+      pendingReadOnly.push(tc);
+    } else {
+      flushReadOnly();
+      groups.push({ parallel: false, calls: [tc] });
+    }
+  }
+  flushReadOnly();
+  return groups;
+}
+
+/** Runs async workers with a bounded concurrency limit while preserving exact input order. */
+export async function runWithConcurrencyLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const cap = Math.max(1, Math.min(limit, items.length));
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIdx;
+      if (idx >= items.length) return;
+      nextIdx += 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: cap }, () => runWorker()));
+  return results;
 }
 
 /**
@@ -3371,21 +3612,94 @@ export async function startRealtimeSession(
         let ranGuiMutation = false;
         let ranAppLaunchTool = false;
 
-        for (let i = 0; i < response.toolCalls.length; i++) {
-          const tc = response.toolCalls[i];
+        const voiceToolGroups = partitionToolCallBatch(response.toolCalls);
+        let voiceProcessed = 0;
+
+        for (const group of voiceToolGroups) {
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
-            pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
+            pushMissingToolPlaceholders(response.toolCalls.slice(voiceProcessed), { cancelled: true });
             return;
           }
           // If the user spoke a live steering instruction while an earlier tool in this batch ran,
           // stop running obsolete remaining tools in the batch so Halo reacts immediately!
-          if (i > 0 && liveTurnSteers.length > 0) {
-            pushMissingToolPlaceholders(response.toolCalls.slice(i), {
+          if (voiceProcessed > 0 && liveTurnSteers.length > 0) {
+            pushMissingToolPlaceholders(response.toolCalls.slice(voiceProcessed), {
               skipped: true,
               note: "User gave a live steering update; skipped remaining batched tools to respond immediately.",
             });
             break;
           }
+
+          if (group.parallel && group.calls.length >= 2) {
+            realtimeActionLabel.set(`并行查询 (${group.calls.length})…`);
+            const settled = await runWithConcurrencyLimit(
+              group.calls,
+              MAX_CONCURRENT_TOOLS,
+              async (tc) => {
+                try {
+                  const targetSessionId = isSubstantiveActionTool(tc.name)
+                    ? ensureVoiceTrajectory()
+                    : callSessionId;
+                  const outcome = await executeTool(
+                    tc.name,
+                    tc.arguments,
+                    turnAbort.signal,
+                    targetSessionId,
+                  );
+                  return { tc, outcome, error: null as unknown };
+                } catch (err) {
+                  return { tc, outcome: null as ToolExecOutcome | null, error: err };
+                }
+              },
+            );
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+              return;
+            }
+            batch(() => {
+              for (const entry of settled) {
+                const { tc, outcome, error } = entry;
+                if (error || !outcome) {
+                  const errMsg = error instanceof Error ? error.message : String(error ?? "Tool failed");
+                  appendTimeline({
+                    kind: "tool",
+                    title: `${tc.name} 失败`,
+                    detail: errMsg,
+                    ok: false,
+                  });
+                  liveConversation.push({
+                    role: "tool",
+                    toolCallId: tc.id,
+                    toolName: tc.name,
+                    content: JSON.stringify({ error: errMsg }),
+                  });
+                  continue;
+                }
+                appendTimeline({
+                  kind: "tool",
+                  title: outcome.summary,
+                  ok: outcome.ok,
+                });
+                liveConversation.push({
+                  role: "tool",
+                  toolCallId: tc.id,
+                  toolName: tc.name,
+                  content: outcome.content,
+                  images: outcome.images,
+                });
+              }
+              if (callSessionId) {
+                setSessionDuration(callSessionId, getLiveSessionDurationMs());
+              }
+            });
+            pruneOldScreenImages();
+            voiceProcessed += group.calls.length;
+            continue;
+          }
+
+          const tc = group.calls[0];
+          const i = voiceProcessed;
+          voiceProcessed += 1;
+
           // Hard single-step visual verification barrier: never blindly execute a second UI-mutating
           // action in the same turn before inspecting the real post-action screen frame!
           if (shouldDeferGuiBatchTool(ranGuiMutation, tc.name)) {

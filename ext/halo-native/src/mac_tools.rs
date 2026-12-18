@@ -350,40 +350,84 @@ fn query_active_system_overlays_meta(target_app_hint: Option<&str>) -> Vec<RawOv
 }
 
 #[cfg(target_os = "macos")]
+fn hydrate_single_overlay(
+    ov: RawOverlayMeta,
+    trusted: bool,
+    max_nodes_per_overlay: usize,
+    budget_ms_per_overlay: u64,
+    keep_empty: bool,
+) -> Option<SystemOverlayInfo> {
+    if ov.pid <= 0 {
+        return None;
+    }
+    let nodes = if trusted {
+        ffi::collect_ax_windows_tree(ov.pid, max_nodes_per_overlay, budget_ms_per_overlay)
+    } else {
+        Vec::new()
+    };
+    // Skip dormant background processes (e.g. screencaptureui when Cmd+Shift+5 is closed)
+    if !keep_empty && nodes.is_empty() && ov.window_count == 0 {
+        return None;
+    }
+    if !keep_empty && trusted && nodes.is_empty() {
+        return None;
+    }
+    Some(SystemOverlayInfo {
+        app_name: ov.app_name,
+        bundle_id: ov.bundle_id,
+        pid: ov.pid,
+        hidden_from_screenshot: ov.hidden_from_screenshot,
+        window_count: ov.window_count,
+        nodes: serde_json::to_value(nodes).unwrap_or(serde_json::Value::Array(vec![])),
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn hydrate_system_overlays(
     metas: Vec<RawOverlayMeta>,
     max_nodes_per_overlay: usize,
     budget_ms_per_overlay: u64,
     keep_empty: bool,
 ) -> Vec<SystemOverlayInfo> {
-    let trusted = ffi::is_accessibility_trusted();
-    let mut out = Vec::new();
-    for ov in metas {
-        if ov.pid <= 0 {
-            continue;
-        }
-        let nodes = if trusted {
-            ffi::collect_ax_windows_tree(ov.pid, max_nodes_per_overlay, budget_ms_per_overlay)
-        } else {
-            Vec::new()
-        };
-        // Skip dormant background processes (e.g. screencaptureui when Cmd+Shift+5 is closed)
-        if !keep_empty && nodes.is_empty() && ov.window_count == 0 {
-            continue;
-        }
-        if !keep_empty && trusted && nodes.is_empty() {
-            continue;
-        }
-        out.push(SystemOverlayInfo {
-            app_name: ov.app_name,
-            bundle_id: ov.bundle_id,
-            pid: ov.pid,
-            hidden_from_screenshot: ov.hidden_from_screenshot,
-            window_count: ov.window_count,
-            nodes: serde_json::to_value(nodes).unwrap_or(serde_json::Value::Array(vec![])),
-        });
+    if metas.is_empty() {
+        return Vec::new();
     }
-    out
+    let trusted = ffi::is_accessibility_trusted();
+    if metas.len() == 1 {
+        return metas
+            .into_iter()
+            .filter_map(|ov| {
+                hydrate_single_overlay(
+                    ov,
+                    trusted,
+                    max_nodes_per_overlay,
+                    budget_ms_per_overlay,
+                    keep_empty,
+                )
+            })
+            .collect();
+    }
+    // Hydrate multiple overlay AX trees concurrently across worker threads.
+    std::thread::scope(|s| {
+        let handles: Vec<_> = metas
+            .into_iter()
+            .map(|ov| {
+                s.spawn(move || {
+                    hydrate_single_overlay(
+                        ov,
+                        trusted,
+                        max_nodes_per_overlay,
+                        budget_ms_per_overlay,
+                        keep_empty,
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -465,67 +509,22 @@ pub fn ensure_windows_shareable() -> bool {
     }
 }
 
-/// Mirror of `halo_bridge.m`'s capture exclusion policy ("what the user sees, Halo sees"):
-/// - Halo's own UI windows (`me.evanlong.halo`: HUD, Settings, Board, Update Prompt, QuickLook) are NEVER excluded.
-/// - Only Halo's synthetic non-interactive cursor/circle overlay (`halo-cursor` / `__halo_*`) and
-///   third-party screen-recorder / meeting floating chrome HUDs are excluded.
+/// Mirror of `halo_bridge.m`'s global capture visibility policy ("what the user sees, Halo sees"):
+/// - EVERY real user, Halo, third-party, and macOS system window on screen stays visible!
+/// - ONLY Halo's own transparent synthetic cursor animation overlay (`halo-cursor` / `__halo_*`)
+///   is excluded from ScreenCaptureKit so the animated pointer never triggers false diff hashes.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn should_exclude_capture_window(
     title: &str,
-    bundle_id: &str,
+    _bundle_id: &str,
     app_name: &str,
     owner_pid: i32,
     cursor_pid: i32,
-    layer: i32,
+    _layer: i32,
 ) -> bool {
-    if title.starts_with("__halo_")
+    title.starts_with("__halo_")
         || (cursor_pid > 0 && owner_pid == cursor_pid)
         || app_name.eq_ignore_ascii_case("halo-cursor")
-    {
-        return true;
-    }
-
-    let lower_bid = bundle_id.trim().to_ascii_lowercase();
-    if lower_bid == "me.evanlong.halo" {
-        return false;
-    }
-
-    if lower_bid == "io.github.keycastr" || lower_bid == "com.keycastr" {
-        return true;
-    }
-
-    let is_recorder = matches!(
-        lower_bid.as_str(),
-        "com.apple.quicktimeplayerx"
-            | "com.obsproject.obs-studio"
-            | "com.loom.desktop"
-            | "com.wulkano.kap"
-            | "com.getkap"
-    ) || lower_bid.starts_with("pl.maketheweb.cleanshot")
-        || lower_bid.starts_with("com.cleanshot.")
-        || lower_bid.starts_with("com.timpler.screenstudio")
-        || lower_bid.starts_with("com.screenstudio")
-        || lower_bid.starts_with("com.techsmith.snagit")
-        || lower_bid.starts_with("com.techsmith.camtasia")
-        || lower_bid.starts_with("com.telestream.screenflow")
-        || lower_bid.starts_with("cc.ffitch.shottr")
-        || lower_bid.starts_with("com.snipaste")
-        || lower_bid.starts_with("com.tella.")
-        || lower_bid.starts_with("com.focusee")
-        || lower_bid.starts_with("com.rapidemo")
-        || lower_bid.starts_with("com.cap.desktop");
-
-    if is_recorder && layer > 0 {
-        return true;
-    }
-
-    if (lower_bid == "com.apple.controlcenter" || lower_bid == "com.apple.systemuiserver")
-        && layer > 25
-    {
-        return true;
-    }
-
-    false
 }
 
 pub fn stop_capture_stream() {
@@ -742,11 +741,19 @@ pub fn capture_screen(
                 if parsed.ok
                     && let Some(primary) = parsed.screens.first()
                 {
-                    let front = get_frontmost_info();
-                    let active_system_overlays = if !parsed.active_system_overlays.is_empty() {
-                        hydrate_system_overlays(parsed.active_system_overlays, 45, 160, false)
+                    let (front, active_system_overlays) = if parsed.active_system_overlays.is_empty() {
+                        (get_frontmost_info(), Vec::new())
                     } else {
-                        Vec::new()
+                        let raw_overlays = parsed.active_system_overlays;
+                        std::thread::scope(|s| {
+                            let front_h = s.spawn(get_frontmost_info);
+                            let overlays_h =
+                                s.spawn(move || hydrate_system_overlays(raw_overlays, 45, 160, false));
+                            (
+                                front_h.join().unwrap_or_else(|_| get_frontmost_info()),
+                                overlays_h.join().unwrap_or_default(),
+                            )
+                        })
                     };
                     return Ok(ScreenCaptureResult {
                         base64: primary.base64.clone(),
@@ -849,16 +856,32 @@ pub fn get_ui_tree(
             }
         }
 
-        let nodes = if trusted && front.pid > 0 {
-            ffi::collect_ax_tree(front.pid, max_nodes)
+        let (nodes, system_overlays) = if include_system_overlays {
+            let front_pid = front.pid;
+            std::thread::scope(|s| {
+                let primary_h = s.spawn(move || {
+                    if trusted && front_pid > 0 {
+                        ffi::collect_ax_tree(front_pid, max_nodes)
+                    } else {
+                        Vec::new()
+                    }
+                });
+                let overlays_h = s.spawn(|| {
+                    let metas = query_active_system_overlays_meta(None);
+                    hydrate_system_overlays(metas, 60, 180, false)
+                });
+                (
+                    primary_h.join().unwrap_or_default(),
+                    overlays_h.join().unwrap_or_default(),
+                )
+            })
         } else {
-            Vec::new()
-        };
-        let system_overlays = if include_system_overlays {
-            let metas = query_active_system_overlays_meta(None);
-            hydrate_system_overlays(metas, 60, 180, false)
-        } else {
-            Vec::new()
+            let n = if trusted && front.pid > 0 {
+                ffi::collect_ax_tree(front.pid, max_nodes)
+            } else {
+                Vec::new()
+            };
+            (n, Vec::new())
         };
         let ax_ms = t0.elapsed().as_millis() as u64;
         UiTreeResult {

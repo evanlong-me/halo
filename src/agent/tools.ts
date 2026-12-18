@@ -200,7 +200,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "capture_screen",
     description:
-      "Capture a fresh screenshot of the user's macOS screen(s), including Halo's own visible HUD, Settings, Board, and dialog windows ('what the user sees, Halo sees'). Returns image pixel dimensions and logical screen dimensions for each display (screen 1 is cursor focus).",
+      "Capture a fresh screenshot of everything visible on the user's macOS screen(s) — including all user apps, floating panels, Control Center, menu bar popovers, and Halo's own visible HUD/Settings/Board/dialog windows ('what the user sees, Halo sees'). Returns image pixel dimensions and logical screen dimensions for each display (screen 1 is cursor focus).",
     parameters: {
       type: "object",
       properties: {
