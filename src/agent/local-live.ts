@@ -136,9 +136,7 @@ export interface LocalSpeechPipelineOptions {
  */
 export class LocalSpeechPipeline {
   readonly turnGen: number;
-  private readonly stepIndex: number;
   private readonly deferPrematureCompletion: boolean;
-  private readonly isSpeakerActive: () => boolean;
   private readonly enqueueSink: (
     turnGen: number,
     clause: string,
@@ -157,9 +155,7 @@ export class LocalSpeechPipeline {
 
   constructor(opts: LocalSpeechPipelineOptions) {
     this.turnGen = opts.turnGen ?? nextLocalTurnGen();
-    this.stepIndex = opts.stepIndex ?? 0;
     this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
-    this.isSpeakerActive = opts.isSpeakerActive ?? isLocalSpeakerActive;
     this.enqueueSink =
       opts.enqueueSink ??
       (async (turnGen, clause, voice, instruct) => {
@@ -200,37 +196,23 @@ export class LocalSpeechPipeline {
   ): void {
     if (this.cancelled || !clause.trim()) return;
 
-    // During an action step (tool call already started), allow at most ONE concise, non-premature
-    // lead-in acknowledgement so voice accompanies the action instead of racing ahead of it.
-    if (this.toolCallStarted) {
-      if (
-        this.emittedClauseCount === 0 &&
-        clause.length <= 24 &&
-        !isPrematureCompletionClaim(clause) &&
-        !(this.stepIndex > 0 && this.isSpeakerActive())
-      ) {
-        this.enqueueNow(clause, toneInstruct);
+    // Lightweight premature-completion guard:
+    // Allow natural full-duplex narration/chat WHILE operating the mouse & keyboard freely,
+    // and only hold/skip explicit "already done!" completion claims when tool calls are pending.
+    if (this.deferPrematureCompletion && isPrematureCompletionClaim(clause)) {
+      if (this.toolCallStarted) {
+        return;
       }
-      return;
+      if (!isFinalFlush) {
+        this.heldClauses.push({ clause, toneInstruct });
+        return;
+      }
     }
 
-    if (!isFinalFlush) {
-      // Prevent premature "already done!" announcements before we know whether tool calls follow
-      if (this.deferPrematureCompletion && isPrematureCompletionClaim(clause)) {
-        this.heldClauses.push({ clause, toneInstruct });
-        return;
-      }
-      // On intermediate continuation steps (step >= 1), if audio from an earlier step is still
-      // playing, hold this clause until we know whether this step is the final answer (no backlog!)
-      if (this.stepIndex > 0 && this.isSpeakerActive()) {
-        this.heldClauses.push({ clause, toneInstruct });
-        return;
-      }
-      // If earlier clauses in this step are already held, keep ordering strictly FIFO
-      if (this.heldClauses.length > 0) {
-        this.heldClauses.push({ clause, toneInstruct });
-        return;
-      }
+    // Soft per-step cap during active tool execution: permit fluent live narration (up to 3 clauses
+    // per intermediate action step) without letting a single click queue an entire multi-paragraph essay.
+    if (this.toolCallStarted && this.emittedClauseCount >= 3) {
+      return;
     }
 
     this.enqueueNow(clause, toneInstruct);
@@ -240,15 +222,15 @@ export class LocalSpeechPipeline {
   markToolCallStarted(_toolName?: string): void {
     if (this.toolCallStarted) return;
     this.toolCallStarted = true;
-    // Discard any held premature completion or backlogged intermediate clauses
+    // Discard only premature completion claims held before tool execution began;
+    // normal live narration continues flowing smoothly alongside the action.
     this.heldClauses = [];
   }
 
   pushDelta(delta: string): string {
     if (this.cancelled) return this.chunker.displayText();
     const display = this.chunker.push(delta);
-    // Keep UI timeline synchronized: once tool calls start, don't let premature completion text flash ahead
-    if (display && !this.toolCallStarted) {
+    if (display) {
       this.onDisplayText?.(display);
     }
     return display;
@@ -265,9 +247,7 @@ export class LocalSpeechPipeline {
       }
     }
     const display = this.chunker.flush();
-    if (display && !hasToolCalls) {
-      this.onDisplayText?.(display);
-    } else if (display && hasToolCalls && !isPrematureCompletionClaim(display)) {
+    if (display) {
       this.onDisplayText?.(display);
     }
     await this.enqueueChain;
@@ -745,7 +725,9 @@ export async function startLocalLiveSession(params: {
           // Live Full-Duplex mode
           if (!realtimeLiveMuted()) {
             const toolsRunning = Boolean(params.isExecutingTools?.());
-            if (bargeIn || (!prevGateOpen && gateOpen && (speakerActive || params.isAssistantBusy()))) {
+            // Only barge-in to silence AI's outgoing voice when AI is actually speaking.
+            // Never abort an active multi-step desktop task on a brief cough/noise while AI is silently thinking!
+            if (bargeIn || (!prevGateOpen && gateOpen && speakerActive)) {
               interruptLocalSpeech();
               state.callbacks.onBargeIn?.();
             }

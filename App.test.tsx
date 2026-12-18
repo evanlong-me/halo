@@ -23,6 +23,7 @@ import {
   resolveReplaySpokenOutcome,
   resolveTargetCoords,
   selectHomeReusableWorkflows,
+  shouldAutoContinueUnfinishedPlan,
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   startTask,
@@ -2627,7 +2628,7 @@ test("isLiveActionCancelIntent matches short stop/cancel commands and ignores lo
   expect(isLiveActionCancelIntent("stop the background music app")).toBe(false);
 });
 
-test("Action-Synced LocalSpeechPipeline blocks premature completion before tools and suppresses backlogged intermediate speech", async () => {
+test("Full-Duplex LocalSpeechPipeline allows fluent speech while operating tools and blocks premature completion claims", async () => {
   expect(isPrematureCompletionClaim("已经帮你打开设置了！")).toBe(true);
   expect(isPrematureCompletionClaim("搞定了，已经切到深色模式。")).toBe(true);
   expect(isPrematureCompletionClaim("All done, switched to dark mode.")).toBe(true);
@@ -2638,12 +2639,11 @@ test("Action-Synced LocalSpeechPipeline blocks premature completion before tools
     spoken.push({ turnGen, clause });
   };
 
-  // Case 1: Model prematurely claims "已经帮你点开设置了！" right before a tool call -> MUST NOT speak it!
+  // Case 1: Model prematurely claims "已经帮你点开设置了！" right before a tool call -> skipped!
   const step0 = new LocalSpeechPipeline({
     turnGen: 500,
     stepIndex: 0,
     deferPrematureCompletion: true,
-    isSpeakerActive: () => false,
     enqueueSink: sink,
   });
   step0.pushDelta("已经帮你点开设置了！");
@@ -2651,46 +2651,72 @@ test("Action-Synced LocalSpeechPipeline blocks premature completion before tools
   await step0.finish(true);
   expect(spoken.length).toBe(0);
 
-  // Case 2: Valid present-tense lead-in accompanies tool call, then tool starts -> speaks lead-in, drops extra chatter
+  // Case 2: Full-duplex live narration WHILE executing tools flows naturally (not locked at 24 chars!)
   const step0Good = new LocalSpeechPipeline({
     turnGen: 501,
     stepIndex: 0,
     deferPrematureCompletion: true,
-    isSpeakerActive: () => false,
     enqueueSink: sink,
   });
-  step0Good.pushDelta("好，我先帮你打开设置。");
+  step0Good.pushDelta("好嘞，我先把系统设置拉起来。");
   step0Good.markToolCallStarted("open_app");
-  step0Good.pushDelta("顺便再多说两句多余的话。");
+  step0Good.pushDelta("顺便帮你看一眼外观设置在哪里。");
   await step0Good.finish(true);
-  expect(spoken.length).toBe(1);
-  expect(spoken[0]).toEqual({ turnGen: 501, clause: "好，我先帮你打开设置。" });
+  expect(spoken.length).toBe(2);
+  expect(spoken[0]).toEqual({ turnGen: 501, clause: "好嘞，我先把系统设置拉起来。" });
+  expect(spoken[1]).toEqual({ turnGen: 501, clause: "顺便帮你看一眼外观设置在哪里。" });
 
-  // Case 3: Intermediate step 1 while step 0 is STILL speaking -> suppressed if it has tool calls (no voice backlog!)
-  const step1Busy = new LocalSpeechPipeline({
+  // Case 3: Intermediate step 1 while previous step is still speaking STILL speaks live updates on the same turnGen!
+  const step1Live = new LocalSpeechPipeline({
     turnGen: 501,
     stepIndex: 1,
     deferPrematureCompletion: true,
     isSpeakerActive: () => true,
     enqueueSink: sink,
   });
-  step1Busy.pushDelta("我现在继续点击外观菜单。");
-  step1Busy.markToolCallStarted("mouse_click");
-  await step1Busy.finish(true);
-  expect(spoken.length).toBe(1);
+  step1Live.pushDelta("我点开外观菜单给你切深色。");
+  step1Live.markToolCallStarted("mouse_click");
+  await step1Live.finish(true);
+  expect(spoken.length).toBe(3);
+  expect(spoken[2]).toEqual({ turnGen: 501, clause: "我点开外观菜单给你切深色。" });
 
-  // Case 4: Final step 2 (zero tool calls) releases the held completion summary on the SAME shared turnGen!
+  // Case 4: Final step 2 (zero tool calls) releases the completion summary on the SAME shared turnGen!
   const step2Final = new LocalSpeechPipeline({
     turnGen: 501,
     stepIndex: 2,
     deferPrematureCompletion: true,
-    isSpeakerActive: () => true,
     enqueueSink: sink,
   });
   step2Final.pushDelta("搞定了，已经给你切到深色模式啦！");
   await step2Final.finish(false);
-  expect(spoken.length).toBe(2);
-  expect(spoken[1]).toEqual({ turnGen: 501, clause: "搞定了，已经给你切到深色模式啦！" });
+  expect(spoken.length).toBe(4);
+  expect(spoken[3]).toEqual({ turnGen: 501, clause: "搞定了，已经给你切到深色模式啦！" });
+});
+
+test("shouldAutoContinueUnfinishedPlan keeps long tasks running on narrative pauses while respecting user questions", () => {
+  const plan = [
+    { title: "打开浏览器", status: "done" as const },
+    { title: "检索资料并整理摘要", status: "in_progress" as const },
+    { title: "写入笔记并汇报", status: "pending" as const },
+  ];
+
+  const cont = shouldAutoContinueUnfinishedPlan(plan, "好，浏览器已经打开了，接下来我开始整理资料。", 0);
+  expect(cont.shouldContinue).toBe(true);
+  expect(cont.remainingTitles).toEqual(["检索资料并整理摘要", "写入笔记并汇报"]);
+
+  // Must pause cleanly when genuinely asking the user a question or for login
+  expect(shouldAutoContinueUnfinishedPlan(plan, "请问你要用哪个账号登录？", 0).shouldContinue).toBe(false);
+  expect(shouldAutoContinueUnfinishedPlan(plan, "这里需要你先扫码登录一下。", 0).shouldContinue).toBe(false);
+
+  // Respects max auto-continue budget (3) and completed plans
+  expect(shouldAutoContinueUnfinishedPlan(plan, "继续处理中", 3).shouldContinue).toBe(false);
+  expect(
+    shouldAutoContinueUnfinishedPlan(
+      [{ title: "完成", status: "done" }],
+      "全部完成了",
+      0,
+    ).shouldContinue,
+  ).toBe(false);
 });
 
 test("StreamingSpeechChunker handles split code fences across deltas and hides incomplete inline tags", () => {

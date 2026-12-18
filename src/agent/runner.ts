@@ -305,6 +305,36 @@ export interface CaptureMeta {
   logicalHeight: number;
 }
 
+const PLAN_AWAITING_USER_RE =
+  /(?:[?？]\s*$|请先登录|需要你(?:先)?(?:扫码|登录|输入|确认|选择|授权)|请确认|请你选择|要继续吗|要不要|请问|告诉我|需要密码|验证码|请扫码|\b(?:please\s+(?:log\s*in|sign\s*in|confirm|choose|verify)|let\s+me\s+know|which\s+one|would\s+you\s+like)\b)/i;
+
+/**
+ * Prevents multi-step long tasks from stopping prematurely mid-plan when the model emits a
+ * narrative status update with zero tool calls while planned steps remain unfinished.
+ * Respects genuine user questions / login / confirmation prompts cleanly.
+ */
+export function shouldAutoContinueUnfinishedPlan(
+  plan: TaskPlanStep[],
+  replyText: string,
+  autoContinueCount: number,
+): { shouldContinue: boolean; remainingTitles: string[] } {
+  if (autoContinueCount >= 3 || plan.length === 0) {
+    return { shouldContinue: false, remainingTitles: [] };
+  }
+  const remaining = plan.filter((s) => s.status === "pending" || s.status === "in_progress");
+  if (remaining.length === 0) {
+    return { shouldContinue: false, remainingTitles: [] };
+  }
+  const trimmed = replyText.trim();
+  if (trimmed && PLAN_AWAITING_USER_RE.test(trimmed)) {
+    return { shouldContinue: false, remainingTitles: [] };
+  }
+  return {
+    shouldContinue: true,
+    remainingTitles: remaining.map((s) => s.title),
+  };
+}
+
 const DEFAULT_LONG_TASK_TURN_CAP = 60;
 
 let activeRunId = 0;
@@ -822,10 +852,10 @@ function buildSystemPrompt(
 
   const liveRules = liveVoiceMode
     ? [
-        "LIVE VOICE MODE: You are speaking directly with the user in real-time voice while seeing and operating their Mac screen.",
-        "ACTION-VOICE SYNC (知行合一): Keep spoken words strictly synchronized with real-time desktop actions—NEVER let speech run ahead of actions.",
-        "- When calling desktop tools (`mouse_click`, `keyboard_type`, `open_app`, `open_url`, `mouse_scroll`, `run_shell`, MCP, skills): emit AT MOST one brief 4-10 char present-tense lead-in WITH your tool call (e.g. '好，我点开设置' or '我帮你输一下'), or stay silent on rapid continuation steps. NEVER claim an action is already finished ('已经打开了/已经搞定了/完成了') in the same response as a tool call.",
-        "- Wait until tool results confirm the screen state has actually changed; ONLY on the final step (with zero tool calls) speak a natural, concise summary of the completed outcome.",
+        "LIVE VOICE MODE: You are speaking directly with the user in full-duplex real-time voice while seeing and operating their Mac screen.",
+        "FULL-DUPLEX VOICE + ACTION (知行合一): Speak naturally WITH the user WHILE operating their Mac screen—give lively, concise present-tense narration as you click, scroll, type, or open apps (e.g. '好嘞，我先帮你打开设置', '我点开外观看看', '正在帮你搜一下'), just like a smart companion sitting beside them.",
+        "- Describe actions in present/progressive tense while calling tools; do NOT claim an action is already finished ('已经打开了/已经搞定了') before the tool returns and you verify it on the live shared screen.",
+        "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, narrating key progress naturally along the way, and wrap up cleanly once the final screen state confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
         dialectStyle,
@@ -2074,6 +2104,7 @@ async function runLoop(
   } | null = null;
   let spokeInPreviousToolTurn = false;
   let turnCount = 0;
+  let autoContinueCount = 0;
   let runUsedWebSearch = false;
   let runUsedWebFetch = false;
   let runUsedSubstantiveTool = false;
@@ -2244,6 +2275,20 @@ async function runLoop(
       }
 
       if (response.toolCalls.length === 0) {
+        // Prevent long tasks from stopping prematurely mid-plan when the model merely narrated progress
+        const autoCont = shouldAutoContinueUnfinishedPlan(
+          liveTaskPlan(),
+          displayText,
+          autoContinueCount,
+        );
+        if (autoCont.shouldContinue && turnCount < maxTurns - 1) {
+          autoContinueCount += 1;
+          liveMessages.push({
+            role: "user",
+            text: `[System: your task plan still has unfinished steps (${autoCont.remainingTitles.slice(0, 4).join("、")}). Continue executing the next step directly via tools unless you genuinely need user input, or mark finished steps done via update_plan.]`,
+          });
+          continue;
+        }
         // Mark any still-in-progress plan steps cleanly if the model wrapped up
         if (liveTaskPlan().some((st) => st.status === "in_progress")) {
           liveTaskPlan.update((prev) =>
@@ -2662,10 +2707,15 @@ export async function startRealtimeSession(
   let callSessionId: string | null = null;
   let turnIntentMerged = false;
   let liveConversation: ChatMessage[] = [];
+  let liveVoiceMemorySummary = "";
+  let liveVoiceCompactedCount = 0;
+  let liveVoiceOriginalGoal = "";
   let activeTurnAbort: AbortController | null = null;
   let activeSpeech: LocalSpeechPipeline | null = null;
+  let activeSharedTurnGen = nextLocalTurnGen();
   let isTurnBusy = false;
   let isExecutingTools = false;
+  let activeStepIndex = 0;
   let turnRunSeq = 0;
   let activeTurnRunId = 0;
   let turnExecutionChain: Promise<void> = Promise.resolve();
@@ -2724,9 +2774,6 @@ export async function startRealtimeSession(
         }
       }
     }
-    if (liveConversation.length > 24) {
-      liveConversation = sanitizeMessageHistory(liveConversation.slice(-18));
-    }
   };
 
   const runVoiceTurn = async (spokenText: string, myTurnRunId: number) => {
@@ -2737,15 +2784,24 @@ export async function startRealtimeSession(
     const onSessionAbort = () => turnAbort.abort("session_stopped");
     sessionAbort.signal.addEventListener("abort", onSessionAbort, { once: true });
 
-    // Single monotonic turnGen shared across ALL steps in this user turn so multi-step
-    // speech queues seamlessly without abrupt step-to-step audio cutoffs.
-    const sharedTurnGen = nextLocalTurnGen();
+    // Single monotonic turnGen shared across steps in this turn so multi-step speech flows
+    // smoothly without abrupt step-to-step audio cutoffs; bumped automatically after barge-in/steer.
+    activeSharedTurnGen = nextLocalTurnGen();
+    liveVoiceOriginalGoal = spokenText;
+    liveTaskPlan.set([]);
 
     isTurnBusy = true;
     isExecutingTools = false;
+    activeStepIndex = 0;
     liveTurnSteers.length = 0;
     realtimeLiveStatus.set("思考中…");
     syncLiveCursorState("thinking");
+
+    let lastFailedSig = "";
+    let repeatFailCount = 0;
+    let lastActionSig = "";
+    let repeatSameActionCount = 0;
+    let autoContinueCount = 0;
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
@@ -2764,11 +2820,17 @@ export async function startRealtimeSession(
       liveConversation.push(obsMsg);
       pruneOldScreenImages();
 
-      const maxSteps = Math.max(12, settings().maxSteps || 20);
+      const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
+      let completedCleanly = false;
+
       for (let step = 0; step < maxSteps; step++) {
+        activeStepIndex = step;
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
         if (liveTurnSteers.length > 0) {
+          // Advance turnGen after consuming a mid-task user steer so any earlier barge-in
+          // never mutes Halo's reply to the user's new guidance!
+          activeSharedTurnGen = nextLocalTurnGen();
           const mergedSteer = liveTurnSteers.splice(0, liveTurnSteers.length).join("\n");
           const steerObs = await captureLiveSharedScreenMessage(
             `[用户通话中实时补充/纠偏]: ${mergedSteer}`,
@@ -2778,63 +2840,170 @@ export async function startRealtimeSession(
           pruneOldScreenImages();
         }
 
-        if (step > 0 && !isLocalSpeakerActive()) {
-          realtimeLiveStatus.set("思考中…");
-          syncLiveCursorState("thinking");
-        }
-
-        let streamingAssistantId: string | null = null;
-        const speech = new LocalSpeechPipeline({
-          turnGen: sharedTurnGen,
-          stepIndex: step,
-          contextHint: spokenText,
-          deferPrematureCompletion: tools.length > 0,
-          isSpeakerActive: isLocalSpeakerActive,
-          onDisplayText: (display) => {
-            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-            if (!streamingAssistantId) {
-              streamingAssistantId = appendTimeline({ kind: "assistant", title: display });
-            } else {
-              updateTimelineTitle(streamingAssistantId, display);
-            }
-          },
-          onPoint: (point) => {
-            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-            resetLiveCursorStateCache();
-            const sid = ensureVoiceTrajectory();
-            triggerCursorPointFromTag(point, undefined, sid, "normalized");
-            setSessionDuration(sid, Date.now() - callStartedAt);
-          },
-          onSpeakingStart: () => {
-            if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
-              realtimeLiveStatus.set("说话中…");
-              if (!isExecutingTools) {
-                syncLiveCursorState("speaking");
-              }
-            }
-          },
-        });
-        activeSpeech = speech;
-
-        const systemPrompt = buildSystemPrompt(effectiveVision, true, spokenText, callSessionId);
-        const response = await callModel({
+        // Full Agent long-task context hygiene: heal tool pairs + rolling compaction so long tasks
+        // NEVER lose the original goal or crash with context overflow mid-way.
+        liveConversation = sanitizeMessageHistory(liveConversation);
+        const baseSystemPrompt = buildSystemPrompt(
+          effectiveVision,
+          true,
+          liveVoiceOriginalGoal || spokenText,
+          callSessionId,
+        );
+        const compacted = await compactConversationIfNeeded({
           preset,
           creds,
-          systemPrompt,
-          messages: sanitizeMessageHistory(liveConversation),
-          tools,
-          thinkingLevelOverride: thinkingLevel,
+          baseSystemPrompt,
+          messages: liveConversation,
+          existingSummary: liveVoiceMemorySummary,
+          compactedCount: liveVoiceCompactedCount,
+          originalGoal: liveVoiceOriginalGoal,
+          plan: liveTaskPlan(),
           signal: turnAbort.signal,
-          onTextDelta: (delta) => {
-            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-            speech.pushDelta(delta);
-          },
-          onToolCallStart: (toolName) => {
-            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-            speech.markToolCallStarted(toolName);
-            realtimeActionLabel.set(friendlyToolStatus(toolName));
-          },
         });
+        if (compacted.usage) {
+          if (callSessionId) {
+            recordSessionTokenUsage(callSessionId, compacted.usage, activeModelName);
+          } else {
+            pendingUsage.push({ usage: compacted.usage, model: activeModelName });
+          }
+        }
+        if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+        liveConversation = compacted.messages;
+        if (compacted.compacted) {
+          liveVoiceMemorySummary = compacted.memorySummary;
+          liveVoiceCompactedCount = compacted.compactedCount;
+        }
+
+        if (step > 0 && !isLocalSpeakerActive()) {
+          const planHint = buildPlanProgressLabel("思考中…");
+          realtimeLiveStatus.set(planHint);
+          syncLiveCursorState("thinking", { label: planHint });
+        }
+
+        const wrapUpNote =
+          step >= maxSteps - 2
+            ? "\n\n[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
+            : "";
+        const effectivePrompt =
+          buildEffectiveSystemPrompt(baseSystemPrompt, liveVoiceMemorySummary, {
+            originalGoal: liveVoiceOriginalGoal,
+            plan: liveTaskPlan(),
+          }) + wrapUpNote;
+
+        const createStepSpeech = () => {
+          let streamingAssistantId: string | null = null;
+          const speech = new LocalSpeechPipeline({
+            turnGen: activeSharedTurnGen,
+            stepIndex: step,
+            contextHint: spokenText,
+            deferPrematureCompletion: tools.length > 0,
+            isSpeakerActive: isLocalSpeakerActive,
+            onDisplayText: (display) => {
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (!streamingAssistantId) {
+                streamingAssistantId = appendTimeline({ kind: "assistant", title: display });
+              } else {
+                updateTimelineTitle(streamingAssistantId, display);
+              }
+            },
+            onPoint: (point) => {
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              resetLiveCursorStateCache();
+              const sid = ensureVoiceTrajectory();
+              triggerCursorPointFromTag(point, undefined, sid, "normalized");
+              setSessionDuration(sid, Date.now() - callStartedAt);
+            },
+            onSpeakingStart: () => {
+              if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+                realtimeLiveStatus.set("说话中…");
+                if (!isExecutingTools) {
+                  syncLiveCursorState("speaking");
+                }
+              }
+            },
+          });
+          return { speech, getStreamingId: () => streamingAssistantId };
+        };
+
+        let { speech, getStreamingId } = createStepSpeech();
+        activeSpeech = speech;
+
+        let response;
+        try {
+          response = await callModel({
+            preset,
+            creds,
+            systemPrompt: effectivePrompt,
+            messages: liveConversation,
+            tools,
+            thinkingLevelOverride: thinkingLevel,
+            signal: turnAbort.signal,
+            onTextDelta: (delta) => {
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              speech.pushDelta(delta);
+            },
+            onToolCallStart: (toolName) => {
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              speech.markToolCallStarted(toolName);
+              realtimeActionLabel.set(friendlyToolStatus(toolName));
+            },
+          });
+        } catch (callErr) {
+          if (
+            !turnAbort.signal.aborted &&
+            activeTurnRunId === myTurnRunId &&
+            isContextOverflowError(callErr)
+          ) {
+            realtimeLiveStatus.set("整理上下文…");
+            syncLiveCursorState("thinking", { label: "整理上下文…" });
+            const forced = await compactConversationIfNeeded({
+              preset,
+              creds,
+              baseSystemPrompt,
+              messages: liveConversation,
+              existingSummary: liveVoiceMemorySummary,
+              compactedCount: liveVoiceCompactedCount,
+              originalGoal: liveVoiceOriginalGoal,
+              plan: liveTaskPlan(),
+              signal: turnAbort.signal,
+              force: true,
+            });
+            if (forced.usage && callSessionId) {
+              recordSessionTokenUsage(callSessionId, forced.usage, activeModelName);
+            }
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+            liveConversation = forced.messages;
+            liveVoiceMemorySummary = forced.memorySummary;
+            liveVoiceCompactedCount = forced.compactedCount;
+            const retryBundle = createStepSpeech();
+            speech = retryBundle.speech;
+            getStreamingId = retryBundle.getStreamingId;
+            activeSpeech = speech;
+            response = await callModel({
+              preset,
+              creds,
+              systemPrompt: buildEffectiveSystemPrompt(baseSystemPrompt, liveVoiceMemorySummary, {
+                originalGoal: liveVoiceOriginalGoal,
+                plan: liveTaskPlan(),
+              }),
+              messages: liveConversation,
+              tools,
+              thinkingLevelOverride: thinkingLevel,
+              signal: turnAbort.signal,
+              onTextDelta: (delta) => {
+                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+                speech.pushDelta(delta);
+              },
+              onToolCallStart: (toolName) => {
+                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+                speech.markToolCallStarted(toolName);
+                realtimeActionLabel.set(friendlyToolStatus(toolName));
+              },
+            });
+          } else {
+            throw callErr;
+          }
+        }
 
         const hasToolCalls = response.toolCalls.length > 0;
         const finalDisplay = await speech.finish(hasToolCalls);
@@ -2852,6 +3021,7 @@ export async function startRealtimeSession(
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
         const cleanReply = finalDisplay || parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
+        const streamingAssistantId = getStreamingId();
         if (cleanReply) {
           if (!hasToolCalls) {
             if (!streamingAssistantId) {
@@ -2881,6 +3051,30 @@ export async function startRealtimeSession(
         });
 
         if (!hasToolCalls) {
+          // If the user steered while the final reply was streaming, keep the turn alive to handle it!
+          if (liveTurnSteers.length > 0 && step < maxSteps - 1) {
+            continue;
+          }
+          // Auto-continue if the multi-step plan still has unfinished steps and the model didn't ask a question
+          const autoCont = shouldAutoContinueUnfinishedPlan(
+            liveTaskPlan(),
+            cleanReply,
+            autoContinueCount,
+          );
+          if (autoCont.shouldContinue && step < maxSteps - 1) {
+            autoContinueCount += 1;
+            liveConversation.push({
+              role: "user",
+              text: `[System: your task plan still has unfinished steps (${autoCont.remainingTitles.slice(0, 4).join("、")}). Continue executing the next step directly via tools unless you genuinely need user input, or mark finished steps done via update_plan.]`,
+            });
+            continue;
+          }
+          if (liveTaskPlan().some((st) => st.status === "in_progress")) {
+            liveTaskPlan.update((prev) =>
+              prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
+            );
+          }
+          completedCleanly = true;
           break;
         }
 
@@ -2931,11 +3125,45 @@ export async function startRealtimeSession(
             if (callSessionId) {
               setSessionDuration(callSessionId, Date.now() - callStartedAt);
             }
+
+            // Anti-stuck self-healing parity with runLoop
+            const sig = `${tc.name}:${JSON.stringify(tc.arguments)}`;
+            let finalContent = outcome.content;
+            if (!outcome.ok) {
+              if (sig === lastFailedSig) {
+                repeatFailCount += 1;
+              } else {
+                lastFailedSig = sig;
+                repeatFailCount = 1;
+              }
+              if (repeatFailCount >= 3) {
+                finalContent +=
+                  "\n[System hint: this exact tool call failed 3 times consecutively; switch to a different approach or ask the user.]";
+                repeatFailCount = 0;
+              }
+              lastActionSig = "";
+              repeatSameActionCount = 0;
+            } else {
+              lastFailedSig = "";
+              repeatFailCount = 0;
+              if (tc.name !== "mouse_scroll" && tc.name !== "wait" && sig === lastActionSig) {
+                repeatSameActionCount += 1;
+              } else {
+                lastActionSig = sig;
+                repeatSameActionCount = 1;
+              }
+              if (repeatSameActionCount >= 4) {
+                finalContent +=
+                  "\n[System hint: you repeated this exact tool call 4 times in a row. Check the live shared screen and switch strategy if stuck.]";
+                repeatSameActionCount = 0;
+              }
+            }
+
             liveConversation.push({
               role: "tool",
               toolCallId: tc.id,
               toolName: tc.name,
-              content: outcome.content,
+              content: finalContent,
               images: outcome.images,
             });
             pruneOldScreenImages();
@@ -3000,6 +3228,12 @@ export async function startRealtimeSession(
           realtimeActionLabel.set("");
         }
       }
+
+      if (!completedCleanly && !turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+        const capNote = "这个任务步骤比较多，我已经先推进到这里了，你直接说「继续」我就接着往下做。";
+        appendTimeline({ kind: "system", title: "已达单次长任务安全轮次上限", detail: capNote, ok: true });
+        void speakTextIfReady(capNote, true);
+      }
     } catch (err) {
       if (!turnAbort.signal.aborted && !sessionAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
         const msg = formatFriendlyError(err);
@@ -3013,6 +3247,7 @@ export async function startRealtimeSession(
         activeSpeech = null;
         isTurnBusy = false;
         isExecutingTools = false;
+        activeStepIndex = 0;
         realtimeActionRunning.set(false);
         realtimeActionLabel.set("");
         if (realtimeLiveActive()) {
@@ -3075,12 +3310,16 @@ export async function startRealtimeSession(
     const cleanPrompt = text.trim();
     if (!cleanPrompt) return;
 
-    if (isExecutingTools && isTurnBusy) {
+    const multiStepTaskInProgress =
+      isTurnBusy && (isExecutingTools || activeStepIndex > 0 || liveTaskPlan().length > 0);
+    if (multiStepTaskInProgress) {
       if (isLiveActionCancelIntent(cleanPrompt)) {
         cancelLiveActionOnly();
         void speakTextIfReady("好，停下来了。", true);
         return;
       }
+      // Seamlessly inject live speech into the running multi-step task so long tasks never break
+      // mid-way and AI can talk back while adapting its next action!
       liveTurnSteers.push(cleanPrompt);
       appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
       return;
@@ -3095,6 +3334,10 @@ export async function startRealtimeSession(
         .catch(() => undefined)
         .then(() => {
           liveConversation = [];
+          liveVoiceMemorySummary = "";
+          liveVoiceCompactedCount = 0;
+          liveVoiceOriginalGoal = "";
+          liveTaskPlan.set([]);
         });
       if (liveRealtimeTranscriptBuffer.length > 0) {
         const flushed = liveRealtimeTranscriptBuffer.splice(
@@ -3149,12 +3392,11 @@ export async function startRealtimeSession(
       isExecutingTools: () => isExecutingTools,
       callbacks: {
         onBargeIn: () => {
+          // Only silence AI's outgoing TTS voice and advance turnGen for subsequent replies;
+          // NEVER blindly abort a running multi-step task before ASR confirms user intent!
           activeSpeech?.cancel();
           activeSpeech = null;
-          if (isTurnBusy && !isExecutingTools) {
-            activeTurnRunId = ++turnRunSeq;
-            activeTurnAbort?.abort("barge_in");
-          }
+          activeSharedTurnGen = nextLocalTurnGen();
         },
         onUserUtterance: handleIncomingUserInput,
         onSystemNote: (title, detail, ok) => {
