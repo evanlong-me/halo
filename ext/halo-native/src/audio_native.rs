@@ -1300,11 +1300,26 @@ pub fn stream_audio_soft_barge_in() {
     }
 }
 
+pub fn stream_audio_barged_turn_gen() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        STREAM_OUT_BARGED_TURN_GEN.load(Ordering::Acquire)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 pub fn stream_audio_stop() {
     #[cfg(target_os = "macos")]
     {
         if cfg!(test) {
             return;
+        }
+        let active_gen = STREAM_OUT_ACTIVE_TURN_GEN.load(Ordering::Acquire);
+        if active_gen > 0 {
+            STREAM_OUT_BARGED_TURN_GEN.fetch_max(active_gen, Ordering::AcqRel);
         }
         STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
         PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);

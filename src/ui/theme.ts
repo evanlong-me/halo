@@ -7,6 +7,7 @@ export interface ThemePalette {
   bgRowHover: string;
   bgPillActive: string;
   bgPillSubtle: string;
+  bgKeycap: string;
   bgSubtleSurface: string;
   bgCard: string;
   bgCardHover: string;
@@ -37,6 +38,7 @@ export interface ThemePalette {
   textPrimary: string;
   textBody: string;
   textSecondary: string;
+  textKeycap: string;
   textMuted: string;
   textFaint: string;
 
@@ -77,7 +79,7 @@ const SHARED_METRICS = {
   segmentHeight: 30,
   iconBtnSize: 28,
   iconBtnSizeSm: 24,
-  keycapHeight: 22,
+  keycapHeight: 20,
   headerHeight: 44,
   footerHeight: 44,
   font: "'Maple Mono NF CN', 'PingFang SC', Menlo, monospace",
@@ -91,6 +93,7 @@ export const DARK_THEME: ThemePalette = {
   bgRowHover: "rgba(255, 255, 255, 0.068)",
   bgPillActive: "rgba(255, 255, 255, 0.13)",
   bgPillSubtle: "rgba(255, 255, 255, 0.06)",
+  bgKeycap: "rgba(255, 255, 255, 0.085)",
   bgSubtleSurface: "rgba(255, 255, 255, 0.028)",
   bgCard: "rgba(255, 255, 255, 0.032)",
   bgCardHover: "rgba(255, 255, 255, 0.06)",
@@ -104,6 +107,7 @@ export const DARK_THEME: ThemePalette = {
   textPrimary: "#F5F5F7",
   textBody: "#D4D4D8",
   textSecondary: "#A1A1AA",
+  textKeycap: "#A1A1AA",
   textMuted: "#71717A",
   textFaint: "#52525B",
 
@@ -135,6 +139,7 @@ export const LIGHT_THEME: ThemePalette = {
   bgRowHover: "rgba(0, 0, 0, 0.052)",
   bgPillActive: "rgba(0, 0, 0, 0.095)",
   bgPillSubtle: "rgba(0, 0, 0, 0.048)",
+  bgKeycap: "rgba(0, 0, 0, 0.058)",
   bgSubtleSurface: "rgba(0, 0, 0, 0.026)",
   bgCard: "rgba(255, 255, 255, 0.56)",
   bgCardHover: "rgba(255, 255, 255, 0.80)",
@@ -148,6 +153,7 @@ export const LIGHT_THEME: ThemePalette = {
   textPrimary: "#18181B",
   textBody: "#27272A",
   textSecondary: "#52525B",
+  textKeycap: "#52525B",
   textMuted: "#71717A",
   textFaint: "#A1A1AA",
 
@@ -180,6 +186,11 @@ export const THEME = SHARED_METRICS;
 
 export const TEXT_BASE = {
   fontFamily: SHARED_METRICS.font,
+  fontSmoothing: "antialiased" as const,
+} as const;
+
+// Native macOS system UI font (SF Pro + PingFang SC fallback) for crisp keycap glyphs (⌘ ⇧ ⌥ ⌃ ⎋)
+export const TEXT_KBD = {
   fontSmoothing: "antialiased" as const,
 } as const;
 

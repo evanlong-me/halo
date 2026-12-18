@@ -4,6 +4,7 @@ import { Native } from "../native";
 import {
   inferContextVoiceInstruct,
   isLocalVoiceReady,
+  isPrematureCompletionClaim,
   refreshVoiceStatus,
   StreamingSpeechChunker,
   type ParsedPointTag,
@@ -95,65 +96,178 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
 }
 
 let globalTurnSeq = 100;
+let latestSpeakerActive = false;
 
 export function nextLocalTurnGen(): number {
   globalTurnSeq += 1;
   return globalTurnSeq;
 }
 
+export function isLocalSpeakerActive(): boolean {
+  return latestSpeakerActive;
+}
+
+export interface LocalSpeechPipelineOptions {
+  /** Shared turn generation ID across multi-step actions within one user turn (prevents step-to-step audio cutoff). */
+  turnGen?: number;
+  /** Zero-based step index inside the current turn. */
+  stepIndex?: number;
+  contextHint?: string;
+  /** When true, holds premature "already done!" claims until finish(false) confirms no tool call is pending. */
+  deferPrematureCompletion?: boolean;
+  /** Live CoreAudio speaking probe used to avoid queueing redundant intermediate narration while previous speech is still playing. */
+  isSpeakerActive?: () => boolean;
+  onDisplayText?: (text: string) => void;
+  onPoint?: (point: ParsedPointTag) => void;
+  onSpeakingStart?: () => void;
+  /** Optional custom sink for deterministic unit testing. */
+  enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<void>;
+}
+
+/**
+ * Action-Synced Speech Pipeline (知行合一语音同步管线):
+ * - Shares one monotonic `turnGen` across multi-step desktop actions so clauses never cut each other off.
+ * - Holds premature completion claims ("已经打开了 / 搞定了") until `finish(hasToolCalls=false)` confirms
+ *   the action has actually completed, preventing "mouth ahead of mouse" (消息在前面跑，操作在后面追).
+ * - Immediately locks further narration once `markToolCallStarted()` fires during an action step (at most
+ *   one brief lead-in acknowledgement accompanies the mouse click/action).
+ * - Suppresses redundant intermediate-step narration on step >= 1 when CoreAudio is still speaking so voice
+ *   never falls behind fast multi-step cursor actions.
+ */
 export class LocalSpeechPipeline {
   readonly turnGen: number;
+  private readonly stepIndex: number;
+  private readonly deferPrematureCompletion: boolean;
+  private readonly isSpeakerActive: () => boolean;
+  private readonly enqueueSink: (
+    turnGen: number,
+    clause: string,
+    voice: string,
+    instruct: string,
+  ) => Promise<void>;
   private cancelled = false;
+  private toolCallStarted = false;
+  private emittedClauseCount = 0;
+  private heldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private chunker: StreamingSpeechChunker;
   private contextHint: string;
   private enqueueChain: Promise<void> = Promise.resolve();
   private onSpeakingStart?: () => void;
+  private onDisplayText?: (text: string) => void;
 
-  constructor(opts: {
-    contextHint?: string;
-    onDisplayText?: (text: string) => void;
-    onPoint?: (point: ParsedPointTag) => void;
-    onSpeakingStart?: () => void;
-  }) {
-    this.turnGen = nextLocalTurnGen();
+  constructor(opts: LocalSpeechPipelineOptions) {
+    this.turnGen = opts.turnGen ?? nextLocalTurnGen();
+    this.stepIndex = opts.stepIndex ?? 0;
+    this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
+    this.isSpeakerActive = opts.isSpeakerActive ?? isLocalSpeakerActive;
+    this.enqueueSink =
+      opts.enqueueSink ??
+      (async (turnGen, clause, voice, instruct) => {
+        await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+      });
     this.contextHint = opts.contextHint ?? "";
     this.onSpeakingStart = opts.onSpeakingStart;
+    this.onDisplayText = opts.onDisplayText;
+
     this.chunker = new StreamingSpeechChunker({
       onPoint: opts.onPoint,
       onClause: (clause, toneInstruct) => {
         if (this.cancelled) return;
-        const voice = settings().localTtsVoice || "Vivian";
-        const instruct =
-          toneInstruct || inferContextVoiceInstruct(clause, this.contextHint, voice);
-        this.enqueueChain = this.enqueueChain
-          .then(async () => {
-            if (this.cancelled) return;
-            this.onSpeakingStart?.();
-            await Native.voiceTtsEnqueue(this.turnGen, clause, voice, instruct).catch(
-              () => undefined,
-            );
-          })
-          .catch(() => undefined);
+        this.handleChunkerClause(clause, toneInstruct, false);
       },
     });
-    this.onDisplayText = opts.onDisplayText;
   }
 
-  private onDisplayText?: (text: string) => void;
+  private enqueueNow(clause: string, toneInstruct: string | null): void {
+    if (this.cancelled || !clause.trim()) return;
+    this.emittedClauseCount += 1;
+    const voice = settings().localTtsVoice || "Vivian";
+    const instruct =
+      toneInstruct || inferContextVoiceInstruct(clause, this.contextHint, voice);
+    this.enqueueChain = this.enqueueChain
+      .then(async () => {
+        if (this.cancelled) return;
+        this.onSpeakingStart?.();
+        await this.enqueueSink(this.turnGen, clause, voice, instruct).catch(() => undefined);
+      })
+      .catch(() => undefined);
+  }
+
+  private handleChunkerClause(
+    clause: string,
+    toneInstruct: string | null,
+    isFinalFlush: boolean,
+  ): void {
+    if (this.cancelled || !clause.trim()) return;
+
+    // During an action step (tool call already started), allow at most ONE concise, non-premature
+    // lead-in acknowledgement so voice accompanies the action instead of racing ahead of it.
+    if (this.toolCallStarted) {
+      if (
+        this.emittedClauseCount === 0 &&
+        clause.length <= 24 &&
+        !isPrematureCompletionClaim(clause) &&
+        !(this.stepIndex > 0 && this.isSpeakerActive())
+      ) {
+        this.enqueueNow(clause, toneInstruct);
+      }
+      return;
+    }
+
+    if (!isFinalFlush) {
+      // Prevent premature "already done!" announcements before we know whether tool calls follow
+      if (this.deferPrematureCompletion && isPrematureCompletionClaim(clause)) {
+        this.heldClauses.push({ clause, toneInstruct });
+        return;
+      }
+      // On intermediate continuation steps (step >= 1), if audio from an earlier step is still
+      // playing, hold this clause until we know whether this step is the final answer (no backlog!)
+      if (this.stepIndex > 0 && this.isSpeakerActive()) {
+        this.heldClauses.push({ clause, toneInstruct });
+        return;
+      }
+      // If earlier clauses in this step are already held, keep ordering strictly FIFO
+      if (this.heldClauses.length > 0) {
+        this.heldClauses.push({ clause, toneInstruct });
+        return;
+      }
+    }
+
+    this.enqueueNow(clause, toneInstruct);
+  }
+
+  /** Called immediately when the LLM SSE stream starts emitting a tool call. */
+  markToolCallStarted(_toolName?: string): void {
+    if (this.toolCallStarted) return;
+    this.toolCallStarted = true;
+    // Discard any held premature completion or backlogged intermediate clauses
+    this.heldClauses = [];
+  }
 
   pushDelta(delta: string): string {
     if (this.cancelled) return this.chunker.displayText();
     const display = this.chunker.push(delta);
-    if (display) {
+    // Keep UI timeline synchronized: once tool calls start, don't let premature completion text flash ahead
+    if (display && !this.toolCallStarted) {
       this.onDisplayText?.(display);
     }
     return display;
   }
 
-  async finish(): Promise<string> {
+  async finish(hasToolCalls = false): Promise<string> {
     if (this.cancelled) return this.chunker.displayText();
+    if (hasToolCalls) {
+      this.markToolCallStarted();
+    } else if (this.heldClauses.length > 0) {
+      const pending = this.heldClauses.splice(0, this.heldClauses.length);
+      for (const item of pending) {
+        this.enqueueNow(item.clause, item.toneInstruct);
+      }
+    }
     const display = this.chunker.flush();
-    if (display) {
+    if (display && !hasToolCalls) {
+      this.onDisplayText?.(display);
+    } else if (display && hasToolCalls && !isPrematureCompletionClaim(display)) {
       this.onDisplayText?.(display);
     }
     await this.enqueueChain;
@@ -162,6 +276,7 @@ export class LocalSpeechPipeline {
 
   cancel(): void {
     this.cancelled = true;
+    this.heldClauses = [];
     void Native.voiceStopSpeak().catch(() => undefined);
   }
 }
@@ -253,6 +368,7 @@ export async function stopLocalLiveSession(): Promise<void> {
   realtimeLiveMuted.set(false);
   realtimeLiveStatus.set("未连接");
   realtimeLiveTranscript.set("");
+  latestSpeakerActive = false;
 
   await Native.voiceStopSpeak().catch(() => undefined);
   await Native.voiceStreamStop().catch(() => undefined);
@@ -263,7 +379,8 @@ export async function startLocalLiveSession(params: {
   interactionMode: LocalRealtimeMode;
   callbacks: LocalLiveCallbacks;
   isAssistantBusy: () => boolean;
-}): Promise<void> {
+  isExecutingTools?: () => boolean;
+}): Promise<boolean> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) {
     await stopLocalLiveSession();
   }
@@ -274,6 +391,7 @@ export async function startLocalLiveSession(params: {
   realtimePttHolding.set(params.interactionMode === "ptt");
   realtimeLiveStatus.set("准备本地语音…");
   realtimeLiveTranscript.set("");
+  latestSpeakerActive = false;
   pendingPttCommitAfterConnect = false;
   pendingPttCancelDuringConnect = false;
 
@@ -291,10 +409,24 @@ export async function startLocalLiveSession(params: {
       "前往「设置 → 声音」下载语音听写与方言发声模型即可开启本地实时语音。",
       false,
     );
-    return;
+    return false;
   }
 
   const sessionId = ++sessionSeq;
+  // 300ms pre-roll ring @ 16kHz PCM16 (9600 bytes)
+  const preRoll: Uint8Array[] = [];
+  let preRollBytes = 0;
+  const MAX_PREROLL_BYTES = 9600;
+  // Safety cap: 30 seconds continuous speech @ 16kHz PCM16 (960,000 bytes)
+  const MAX_LIVE_UTTERANCE_BYTES = 960_000;
+  let liveSpeechChunks: Uint8Array[] = [];
+  let liveSpeechBytes = 0;
+  let prevGateOpen = false;
+  let prevSpeaking = false;
+
+  const asrQueue: Uint8Array[] = [];
+  let drainingAsrQueue = false;
+
   const state: LocalLiveSessionState = {
     id: sessionId,
     mode: params.interactionMode,
@@ -305,10 +437,22 @@ export async function startLocalLiveSession(params: {
     transcribing: false,
     onMuteChanged: (muted) => {
       if (muted) {
+        // Clear partial capture buffers so unmuting never stitches pre-mute audio onto new speech
+        liveSpeechChunks = [];
+        liveSpeechBytes = 0;
+        preRoll.length = 0;
+        preRollBytes = 0;
+        prevGateOpen = false;
         realtimeLiveStatus.set("已静音");
-        void Native.virtualCursor({ cmd: "mode", mode: "waveform", level: 0.02, follow: true, label: "已静音" }).catch(
-          () => undefined,
-        );
+        if (!params.isExecutingTools?.()) {
+          void Native.virtualCursor({
+            cmd: "mode",
+            mode: "waveform",
+            level: 0.02,
+            follow: true,
+            label: "已静音",
+          }).catch(() => undefined);
+        }
       } else {
         realtimeLiveStatus.set("聆听中…");
       }
@@ -336,7 +480,7 @@ export async function startLocalLiveSession(params: {
         realtimeLiveStatus.set("松手待命");
         return;
       }
-      await transcribeAndDispatch(pcm);
+      enqueueAsrPcm(pcm);
     },
     cancelPttTurn: () => {
       state.pttHolding = false;
@@ -349,31 +493,51 @@ export async function startLocalLiveSession(params: {
 
   activeSession = state;
 
-  const transcribeAndDispatch = async (pcm16k: Uint8Array) => {
-    if (state.stopped || pcm16k.byteLength < 5120) return;
-    state.transcribing = true;
-    realtimeLiveStatus.set("识别中…");
+  const enqueueAsrPcm = (pcm16k: Uint8Array) => {
+    if (state.stopped || activeSession?.id !== sessionId || pcm16k.byteLength < 5120) return;
+    if (asrQueue.length >= 2) {
+      asrQueue.shift();
+    }
+    asrQueue.push(pcm16k);
+    if (!drainingAsrQueue) {
+      void drainAsrQueue();
+    }
+  };
+
+  const drainAsrQueue = async () => {
+    if (drainingAsrQueue) return;
+    drainingAsrQueue = true;
     try {
-      const b64 = bytesToBase64(pcm16k);
-      const res = await Native.voiceTranscribePcm(b64, 16000);
-      const text = (res.text ?? "").trim();
-      if (state.stopped || activeSession?.id !== sessionId) return;
-      if (text) {
-        realtimeLiveTranscript.set(text);
-        state.callbacks.onUserUtterance(text);
-      } else {
-        realtimeLiveStatus.set(state.mode === "ptt" ? "松手待命" : "聆听中…");
-      }
-    } catch (err) {
-      if (!state.stopped) {
-        state.callbacks.onSystemNote?.(
-          "本地语音识别失败",
-          err instanceof Error ? err.message : String(err),
-          false,
-        );
+      while (!state.stopped && activeSession?.id === sessionId && asrQueue.length > 0) {
+        const pcm16k = asrQueue.shift();
+        if (!pcm16k || pcm16k.byteLength < 5120) continue;
+        state.transcribing = true;
+        realtimeLiveStatus.set("识别中…");
+        try {
+          const b64 = bytesToBase64(pcm16k);
+          const res = await Native.voiceTranscribePcm(b64, 16000);
+          const text = (res.text ?? "").trim();
+          if (state.stopped || activeSession?.id !== sessionId) return;
+          if (text) {
+            realtimeLiveTranscript.set(text);
+            state.callbacks.onUserUtterance(text);
+          } else if (!params.isAssistantBusy() && !latestSpeakerActive) {
+            realtimeLiveStatus.set(state.mode === "ptt" ? "松手待命" : "聆听中…");
+          }
+        } catch (err) {
+          if (!state.stopped) {
+            state.callbacks.onSystemNote?.(
+              "本地语音识别失败",
+              err instanceof Error ? err.message : String(err),
+              false,
+            );
+          }
+        } finally {
+          state.transcribing = false;
+        }
       }
     } finally {
-      state.transcribing = false;
+      drainingAsrQueue = false;
     }
   };
 
@@ -382,13 +546,13 @@ export async function startLocalLiveSession(params: {
     await Native.voiceStreamStart(16000);
     if (state.stopped || activeSession?.id !== sessionId) {
       await Native.voiceStreamStop().catch(() => undefined);
-      return;
+      return false;
     }
 
     realtimeLiveConnecting.set(false);
     realtimeConnected.set(true);
     realtimeLiveActive.set(true);
-    realtimeLiveStatus.set(params.interactionMode === "ptt" ? "聆听中…" : "聆听中…");
+    realtimeLiveStatus.set("聆听中…");
 
     if (params.interactionMode === "ptt") {
       if (pendingPttCancelDuringConnect) {
@@ -400,96 +564,125 @@ export async function startLocalLiveSession(params: {
       }
     }
 
-    // 300ms pre-roll ring @ 16kHz PCM16 (9600 bytes)
-    const preRoll: Uint8Array[] = [];
-    let preRollBytes = 0;
-    const MAX_PREROLL_BYTES = 9600;
-    let liveSpeechChunks: Uint8Array[] = [];
-    let prevGateOpen = false;
-    let prevSpeaking = false;
+    // Run full-duplex polling loop asynchronously so callers resolve as soon as the mic is live
+    void (async () => {
+      try {
+        while (!state.stopped && activeSession?.id === sessionId) {
+          await new Promise((r) => setTimeout(r, 30));
+          if (state.stopped || activeSession?.id !== sessionId) break;
 
-    while (!state.stopped && activeSession?.id === sessionId) {
-      await new Promise((r) => setTimeout(r, 30));
-      if (state.stopped || activeSession?.id !== sessionId) break;
+          const poll = await Native.voiceStreamPoll().catch(() => null);
+          if (!poll || state.stopped) break;
 
-      const poll = await Native.voiceStreamPoll().catch(() => null);
-      if (!poll || state.stopped) break;
+          const rawChunks = (poll.chunks ?? []).map(base64ToBytes).filter((c) => c.byteLength > 0);
+          const gateOpen = Boolean(poll.gateOpen);
+          const bargeIn = Boolean(poll.bargeIn);
+          const speakerActive = Boolean(poll.speaking);
+          latestSpeakerActive = speakerActive;
 
-      const rawChunks = (poll.chunks ?? []).map(base64ToBytes).filter((c) => c.byteLength > 0);
-      const gateOpen = Boolean(poll.gateOpen);
-      const bargeIn = Boolean(poll.bargeIn);
-      const speakerActive = Boolean(poll.speaking);
+          if (speakerActive !== prevSpeaking) {
+            prevSpeaking = speakerActive;
+            if (speakerActive && !realtimeLiveMuted()) {
+              realtimeLiveStatus.set("说话中…");
+            } else if (!speakerActive && !params.isAssistantBusy() && !state.transcribing) {
+              realtimeLiveStatus.set(
+                realtimeLiveMuted()
+                  ? "已静音"
+                  : state.mode === "ptt" && !state.pttHolding
+                    ? "松手待命"
+                    : "聆听中…",
+              );
+            }
+          }
 
-      if (speakerActive !== prevSpeaking) {
-        prevSpeaking = speakerActive;
-        if (speakerActive && !realtimeLiveMuted()) {
-          realtimeLiveStatus.set("说话中…");
-        } else if (!speakerActive && !params.isAssistantBusy() && !state.transcribing) {
-          realtimeLiveStatus.set(
-            realtimeLiveMuted()
-              ? "已静音"
-              : state.mode === "ptt" && !state.pttHolding
-                ? "松手待命"
-                : "聆听中…",
+          if (state.mode === "ptt") {
+            if (state.pttHolding && rawChunks.length > 0) {
+              state.pttChunks.push(...rawChunks);
+              if (!params.isExecutingTools?.()) {
+                void Native.virtualCursor({
+                  cmd: "mode",
+                  mode: "waveform",
+                  level: Math.max(0.08, poll.level),
+                  follow: true,
+                  label: "聆听中…",
+                }).catch(() => undefined);
+              }
+            }
+            continue;
+          }
+
+          // Live Full-Duplex mode
+          if (!realtimeLiveMuted()) {
+            const toolsRunning = Boolean(params.isExecutingTools?.());
+            if (bargeIn || (!prevGateOpen && gateOpen && (speakerActive || params.isAssistantBusy()))) {
+              interruptLocalSpeech();
+              state.callbacks.onBargeIn?.();
+            }
+
+            if (gateOpen) {
+              if (!prevGateOpen && preRoll.length > 0) {
+                for (const c of preRoll) {
+                  liveSpeechChunks.push(c);
+                  liveSpeechBytes += c.byteLength;
+                }
+              }
+              for (const c of rawChunks) {
+                liveSpeechChunks.push(c);
+                liveSpeechBytes += c.byteLength;
+              }
+              // Never rip the virtual cursor away from an active desktop click/typing operation
+              if (!toolsRunning) {
+                void Native.virtualCursor({
+                  cmd: "mode",
+                  mode: "waveform",
+                  level: Math.max(0.08, poll.level),
+                  follow: true,
+                  label: "聆听中…",
+                }).catch(() => undefined);
+              }
+              if (liveSpeechBytes >= MAX_LIVE_UTTERANCE_BYTES) {
+                const pcm = concatBytes(liveSpeechChunks);
+                liveSpeechChunks = [];
+                liveSpeechBytes = 0;
+                enqueueAsrPcm(pcm);
+              }
+            } else {
+              if (prevGateOpen && liveSpeechChunks.length > 0) {
+                const pcm = concatBytes(liveSpeechChunks);
+                liveSpeechChunks = [];
+                liveSpeechBytes = 0;
+                if (pcm.byteLength >= 7680) {
+                  enqueueAsrPcm(pcm);
+                }
+              }
+              for (const c of rawChunks) {
+                preRoll.push(c);
+                preRollBytes += c.byteLength;
+                while (preRollBytes > MAX_PREROLL_BYTES && preRoll.length > 0) {
+                  const dropped = preRoll.shift();
+                  preRollBytes -= dropped?.byteLength ?? 0;
+                }
+              }
+            }
+          }
+          prevGateOpen = gateOpen;
+        }
+      } catch (err) {
+        if (!state.stopped) {
+          params.callbacks.onSystemNote?.(
+            "本地语音流中断",
+            err instanceof Error ? err.message : String(err),
+            false,
           );
         }
-      }
-
-      if (state.mode === "ptt") {
-        if (state.pttHolding && rawChunks.length > 0) {
-          state.pttChunks.push(...rawChunks);
-          void Native.virtualCursor({
-            cmd: "mode",
-            mode: "waveform",
-            level: Math.max(0.08, poll.level),
-            follow: true,
-            label: "聆听中…",
-          }).catch(() => undefined);
-        }
-        continue;
-      }
-
-      // Live Full-Duplex mode
-      if (!realtimeLiveMuted()) {
-        if (bargeIn || (!prevGateOpen && gateOpen && (speakerActive || params.isAssistantBusy()))) {
-          interruptLocalSpeech();
-          state.callbacks.onBargeIn?.();
-        }
-
-        if (gateOpen) {
-          if (!prevGateOpen && preRoll.length > 0) {
-            liveSpeechChunks.push(...preRoll);
-          }
-          if (rawChunks.length > 0) {
-            liveSpeechChunks.push(...rawChunks);
-          }
-          void Native.virtualCursor({
-            cmd: "mode",
-            mode: "waveform",
-            level: Math.max(0.08, poll.level),
-            follow: true,
-            label: "聆听中…",
-          }).catch(() => undefined);
-        } else {
-          if (prevGateOpen && liveSpeechChunks.length > 0) {
-            const pcm = concatBytes(liveSpeechChunks);
-            liveSpeechChunks = [];
-            if (pcm.byteLength >= 7680 && !state.transcribing) {
-              void transcribeAndDispatch(pcm);
-            }
-          }
-          for (const c of rawChunks) {
-            preRoll.push(c);
-            preRollBytes += c.byteLength;
-            while (preRollBytes > MAX_PREROLL_BYTES && preRoll.length > 0) {
-              const dropped = preRoll.shift();
-              preRollBytes -= dropped?.byteLength ?? 0;
-            }
-          }
+      } finally {
+        if (activeSession?.id === sessionId) {
+          await stopLocalLiveSession();
         }
       }
-      prevGateOpen = gateOpen;
-    }
+    })();
+
+    return true;
   } catch (err) {
     if (!state.stopped) {
       params.callbacks.onSystemNote?.(
@@ -498,9 +691,9 @@ export async function startLocalLiveSession(params: {
         false,
       );
     }
-  } finally {
     if (activeSession?.id === sessionId) {
       await stopLocalLiveSession();
     }
+    return false;
   }
 }

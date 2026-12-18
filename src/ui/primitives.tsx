@@ -2,8 +2,8 @@ import { cleanup, Image, signal, Text, View, type ImageAsset } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import { playSfx } from "../agent/sfx";
-import { formatHotkeySymbol } from "../llm/providers";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST, TRANSITION_SMOOTH } from "./theme";
+import { splitHotkeyTokens } from "../llm/providers";
+import { TEXT_BASE, TEXT_KBD, THEME, theme, TRANSITION_FAST, TRANSITION_SMOOTH } from "./theme";
 
 export function SectionTitle(props: { text: string; right?: string; icon?: ImageAsset }) {
   return (
@@ -515,33 +515,48 @@ export function PillToggle(props: {
 }
 
 export function Keycap(props: { label: string }) {
+  const tokens = () => splitHotkeyTokens(props.label);
   return (
     <View
       style={{
-        height: THEME.keycapHeight,
-        minWidth: 26,
-        paddingHorizontal: 7,
-        borderRadius: 5,
-        borderCurve: "continuous",
-        backgroundColor: theme().bgPillSubtle,
-        borderWidth: 0.5,
-        borderColor: theme().divider,
+        flexDirection: "row",
         alignItems: "center",
-        justifyContent: "center",
+        gap: 3,
         flexShrink: 0,
       }}
     >
-      <Text
-        style={{
-          ...TEXT_BASE,
-          fontSize: 10.5,
-          fontWeight: "500",
-          color: theme().textPrimary,
-          numberOfLines: 1,
+      <Each of={tokens()} key={(t, i) => `${i}_${t}`}>
+        {(token) => {
+          const isSingleChar = () => Array.from(token()).length <= 1;
+          return (
+            <View
+              style={{
+                height: THEME.keycapHeight,
+                minWidth: THEME.keycapHeight,
+                paddingHorizontal: isSingleChar() ? 4 : 5.5,
+                borderRadius: 4,
+                borderCurve: "continuous",
+                backgroundColor: theme().bgKeycap,
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <Text
+                style={{
+                  ...TEXT_KBD,
+                  fontSize: 11.5,
+                  fontWeight: "500",
+                  color: theme().textKeycap,
+                  numberOfLines: 1,
+                }}
+              >
+                {token()}
+              </Text>
+            </View>
+          );
         }}
-      >
-        {formatHotkeySymbol(props.label)}
-      </Text>
+      </Each>
     </View>
   );
 }

@@ -855,8 +855,15 @@ mod tests {
         }
         assert_eq!(total_aec_bytes, far_end.len() * 2);
 
-        // 4. Sustained near-end speech during AI playback triggers barge_in
+        // 4. Short non-speech transient during AI playback must NOT false-barge-in,
+        //    while sustained near-end speech MUST open VAD gate & trigger barge_in.
         let mut fe_barge = voice_dsp::VoiceFrontEnd::new(16_000);
+        let short_click: Vec<i16> = (0..480) // 30ms click burst
+            .map(|i| if i % 2 == 0 { 10_000 } else { -10_000 })
+            .collect();
+        let r_click = fe_barge.process_chunk(&to_bytes(&short_click), 16_000, 0.05);
+        assert!(!r_click.barge_in, "short transient noise must not false-trigger barge_in");
+
         let loud_speech: Vec<i16> = (0..3200) // 200ms @ 16kHz
             .map(|i| {
                 let t = i as f32 / 16_000.0;

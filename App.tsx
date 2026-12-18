@@ -250,7 +250,9 @@ function HaloApp() {
         { type: "separator" },
         {
           label: "退出 Halo",
-          onSelect: () => Application.quit(),
+          onSelect: () => {
+            void stopRealtimeLiveCall().finally(() => Application.quit());
+          },
         },
       ],
     });

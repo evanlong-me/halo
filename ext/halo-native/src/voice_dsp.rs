@@ -335,7 +335,15 @@ impl VoiceFrontEnd {
             let energy_thresh = (self.noise_floor * 2.2)
                 .max(if ai_speaking { 0.020 } else { 0.0085 });
             let vad_prob_thresh = if ai_speaking { 0.55 } else { 0.35 };
-            let is_voiced = rms >= energy_thresh && (self.last_earshot_prob >= vad_prob_thresh || rms >= energy_thresh * 2.6);
+            // While AI is speaking, require neural VAD confirmation (or very strong sustained
+            // near-field vocal energy >= 0.18 RMS for 120ms+) so keyboard taps, mouse clicks,
+            // and residual speaker echoes never false-barge-in.
+            let is_voiced = if ai_speaking {
+                rms >= energy_thresh && (self.last_earshot_prob >= vad_prob_thresh || rms >= 0.18)
+            } else {
+                rms >= energy_thresh
+                    && (self.last_earshot_prob >= vad_prob_thresh || rms >= energy_thresh * 2.6)
+            };
 
             if is_voiced {
                 self.speech_onset_10ms = self.speech_onset_10ms.saturating_add(1);

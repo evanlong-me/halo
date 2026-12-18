@@ -600,6 +600,7 @@ async function fetchJsonWithRetry(params: {
 
     const reqCtrl = new AbortController();
     let timedOut = false;
+    let deliveredAnyEvent = false;
     const onExternalAbort = () => reqCtrl.abort();
     params.signal?.addEventListener("abort", onExternalAbort, { once: true });
     const timer = setTimeout(() => {
@@ -648,7 +649,7 @@ async function fetchJsonWithRetry(params: {
       lastError = timedOut
         ? new Error(`模型请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`)
         : err;
-      if (attempt < MAX_TRANSIENT_RETRIES) {
+      if (!deliveredAnyEvent && attempt < MAX_TRANSIENT_RETRIES) {
         const backoffMs = attempt === 0 ? 900 : 2_200;
         await sleepAbortable(backoffMs, params.signal);
         continue;
@@ -755,6 +756,7 @@ async function fetchSseOrJsonWithRetry(params: {
 
     const reqCtrl = new AbortController();
     let timedOut = false;
+    let deliveredAnyEvent = false;
     const onExternalAbort = () => reqCtrl.abort();
     params.signal?.addEventListener("abort", onExternalAbort, { once: true });
     const timer = setTimeout(() => {
@@ -794,32 +796,55 @@ async function fetchSseOrJsonWithRetry(params: {
 
       const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
       const reader = resp.body?.getReader?.();
+      const emitSse = (ev: { event: string | null; data: Record<string, unknown> }) => {
+        deliveredAnyEvent = true;
+        params.onSseEvent?.(ev.event, ev.data);
+      };
+
       if (contentType.includes("text/event-stream") && reader) {
         const decoder = new TextDecoder();
         const parser = new SseLineParser();
         while (true) {
+          if (params.signal?.aborted) {
+            void reader.cancel().catch(() => undefined);
+            throw new Error("Aborted");
+          }
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
             const textChunk = decoder.decode(value, { stream: true });
             for (const ev of parser.push(textChunk)) {
-              params.onSseEvent(ev.event, ev.data);
+              emitSse(ev);
             }
           }
         }
         const tail = decoder.decode(new Uint8Array(), { stream: false });
         if (tail) {
           for (const ev of parser.push(tail)) {
-            params.onSseEvent(ev.event, ev.data);
+            emitSse(ev);
           }
         }
         for (const ev of parser.flush()) {
-          params.onSseEvent(ev.event, ev.data);
+          emitSse(ev);
         }
         return { ok: true, status: resp.status, data: {}, streamed: true };
       }
 
       const rawText = await resp.text().catch(() => "");
+      const looksLikeSse =
+        contentType.includes("text/event-stream") ||
+        /^(?:event:|data:)/m.test(rawText.trimStart());
+      if (looksLikeSse && rawText.trim().length > 0) {
+        const parser = new SseLineParser();
+        for (const ev of parser.push(rawText)) {
+          emitSse(ev);
+        }
+        for (const ev of parser.flush()) {
+          emitSse(ev);
+        }
+        return { ok: true, status: resp.status, data: {}, streamed: true };
+      }
+
       let data: Record<string, unknown> = {};
       if (rawText) {
         try {
@@ -839,7 +864,7 @@ async function fetchSseOrJsonWithRetry(params: {
       lastError = timedOut
         ? new Error(`模型请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`)
         : err;
-      if (attempt < MAX_TRANSIENT_RETRIES) {
+      if (!deliveredAnyEvent && attempt < MAX_TRANSIENT_RETRIES) {
         const backoffMs = attempt === 0 ? 900 : 2_200;
         await sleepAbortable(backoffMs, params.signal);
         continue;
@@ -1279,6 +1304,8 @@ function stripThinkingFields(body: Record<string, unknown>): Record<string, unkn
   return next;
 }
 
+const unsupportedStreamOptionsCache = new Set<string>();
+
 async function callOpenAI(params: {
   providerId: string;
   baseUrl: string;
@@ -1290,27 +1317,36 @@ async function callOpenAI(params: {
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  onToolCallStart?: (toolName: string) => void;
 }): Promise<ModelResponse> {
   const apiMessages = formatOpenAIMessages(params.systemPrompt, params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
   const wantStream = Boolean(params.onTextDelta);
 
-  const baseBody: Record<string, unknown> = {
-    model: params.model,
-    messages: apiMessages,
-    ...(wantStream ? { stream: true, stream_options: { include_usage: true } } : {}),
+  const buildBaseBody = (): Record<string, unknown> => {
+    const b: Record<string, unknown> = {
+      model: params.model,
+      messages: apiMessages,
+      ...(wantStream
+        ? unsupportedStreamOptionsCache.has(cacheKey)
+          ? { stream: true }
+          : { stream: true, stream_options: { include_usage: true } }
+        : {}),
+    };
+    if (params.tools.length > 0) {
+      b.tools = params.tools.map((t) => ({
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+      b.tool_choice = "auto";
+    }
+    return b;
   };
-  if (params.tools.length > 0) {
-    baseBody.tools = params.tools.map((t) => ({
-      type: "function",
-      function: {
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters,
-      },
-    }));
-    baseBody.tool_choice = "auto";
-  }
+  let baseBody = buildBaseBody();
 
   const applyPatch = (downgrade = false): Record<string, unknown> => {
     if (unsupportedThinkingCache.has(cacheKey)) return baseBody;
@@ -1336,6 +1372,7 @@ async function callOpenAI(params: {
   let streamText = "";
   const streamToolMap = new Map<number, { id: string; name: string; argsBuf: string }>();
   let streamUsage: TokenUsage | undefined;
+  let notifiedToolStart = false;
 
   const onOpenAISse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
@@ -1344,11 +1381,6 @@ async function callOpenAI(params: {
         const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
         const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
         if (!delta) return;
-        const contentPart = extractOpenAIText(delta.content);
-        if (contentPart) {
-          streamText += contentPart;
-          params.onTextDelta?.(contentPart);
-        }
         const tcDeltas = delta.tool_calls as Array<Record<string, unknown>> | undefined;
         if (Array.isArray(tcDeltas)) {
           for (const tc of tcDeltas) {
@@ -1365,7 +1397,16 @@ async function callOpenAI(params: {
               if (typeof fn.arguments === "string" && fn.arguments) cur.argsBuf += fn.arguments;
             }
             streamToolMap.set(idx, cur);
+            if (!notifiedToolStart) {
+              notifiedToolStart = true;
+              params.onToolCallStart?.(cur.name.trim() || "tool");
+            }
           }
+        }
+        const contentPart = extractOpenAIText(delta.content);
+        if (contentPart) {
+          streamText += contentPart;
+          params.onTextDelta?.(contentPart);
         }
       }
     : undefined;
@@ -1378,6 +1419,30 @@ async function callOpenAI(params: {
     signal: params.signal,
     onSseEvent: onOpenAISse,
   });
+
+  if (
+    wantStream &&
+    !res.ok &&
+    res.status === 400 &&
+    !unsupportedStreamOptionsCache.has(cacheKey) &&
+    /stream_options|include_usage|unknown parameter|unrecognized/i.test(
+      String((res.data.error as Record<string, unknown> | undefined)?.message || res.data.message || ""),
+    )
+  ) {
+    unsupportedStreamOptionsCache.add(cacheKey);
+    baseBody = buildBaseBody();
+    body = applyPatch(false);
+    streamText = "";
+    streamToolMap.clear();
+    notifiedToolStart = false;
+    res = await fetchSseOrJsonWithRetry({
+      url: `${params.baseUrl}/chat/completions`,
+      headers,
+      body: JSON.stringify(body),
+      signal: params.signal,
+      onSseEvent: onOpenAISse,
+    });
+  }
 
   if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
     const errObj = res.data.error as Record<string, unknown> | undefined;
@@ -1441,10 +1506,6 @@ async function callOpenAI(params: {
 
   const choices = data.choices as Array<Record<string, unknown>> | undefined;
   const first = choices?.[0]?.message as Record<string, unknown> | undefined;
-  const text = extractOpenAIText(first?.content);
-  if (text && wantStream) {
-    params.onTextDelta?.(text);
-  }
   const rawCalls = first?.tool_calls as Array<Record<string, unknown>> | undefined;
 
   const toolCalls: ToolCall[] = (rawCalls ?? []).map((tc, idx) => {
@@ -1457,6 +1518,15 @@ async function callOpenAI(params: {
       parseError: parsed.parseError,
     };
   });
+
+  if (wantStream && toolCalls.length > 0 && !notifiedToolStart) {
+    notifiedToolStart = true;
+    params.onToolCallStart?.(toolCalls[0].name || "tool");
+  }
+  const text = extractOpenAIText(first?.content);
+  if (text && wantStream) {
+    params.onTextDelta?.(text);
+  }
 
   const usage =
     extractOpenAITokenUsage(data) ??
@@ -1476,6 +1546,7 @@ async function callAnthropic(params: {
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  onToolCallStart?: (toolName: string) => void;
 }): Promise<ModelResponse> {
   const apiMessages = formatAnthropicMessages(params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
@@ -1518,6 +1589,7 @@ async function callAnthropic(params: {
   const streamToolBlocks = new Map<number, { id: string; name: string; inputBuf: string }>();
   let streamInputTokens = 0;
   let streamOutputTokens = 0;
+  let notifiedToolStart = false;
 
   const onAnthropicSse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
@@ -1530,11 +1602,16 @@ async function callAnthropic(params: {
           const idx = typeof chunk.index === "number" ? chunk.index : 0;
           const block = chunk.content_block as Record<string, unknown> | undefined;
           if (block?.type === "tool_use") {
+            const toolName = typeof block.name === "string" ? block.name : "";
             streamToolBlocks.set(idx, {
               id: typeof block.id === "string" ? block.id : `toolu_${Date.now()}_${idx}`,
-              name: typeof block.name === "string" ? block.name : "",
+              name: toolName,
               inputBuf: "",
             });
+            if (!notifiedToolStart) {
+              notifiedToolStart = true;
+              params.onToolCallStart?.(toolName.trim() || "tool");
+            }
           }
         } else if (typ === "content_block_delta") {
           const idx = typeof chunk.index === "number" ? chunk.index : 0;
@@ -1628,6 +1705,10 @@ async function callAnthropic(params: {
   }
 
   const text = texts.join("\n");
+  if (wantStream && toolCalls.length > 0 && !notifiedToolStart) {
+    notifiedToolStart = true;
+    params.onToolCallStart?.(toolCalls[0].name || "tool");
+  }
   if (text && wantStream) {
     params.onTextDelta?.(text);
   }
@@ -1649,6 +1730,7 @@ async function callGemini(params: {
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  onToolCallStart?: (toolName: string) => void;
 }): Promise<ModelResponse> {
   const contents = formatGeminiContents(params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
@@ -1692,6 +1774,7 @@ async function callGemini(params: {
   let streamText = "";
   const streamToolCalls: ToolCall[] = [];
   let streamUsage: TokenUsage | undefined;
+  let notifiedToolStart = false;
 
   const onGeminiSse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
@@ -1701,23 +1784,28 @@ async function callGemini(params: {
         const content = candidates[0]?.content as Record<string, unknown> | undefined;
         const parts = (content?.parts as Array<Record<string, unknown>> | undefined) ?? [];
         for (const part of parts) {
-          if (typeof part.text === "string" && !part.thought) {
-            streamText += part.text;
-            params.onTextDelta?.(part.text);
-          }
           if (part.functionCall && typeof part.functionCall === "object") {
             const fc = part.functionCall as Record<string, unknown>;
             const parsed = parseToolArgs(fc.args);
             const rawId = typeof fc.id === "string" && fc.id.trim() ? fc.id.trim() : undefined;
+            const fnName = typeof fc.name === "string" ? fc.name.trim() : "";
             streamToolCalls.push({
               id: rawId ?? `gem_${Date.now()}_${streamToolCalls.length}`,
-              name: typeof fc.name === "string" ? fc.name.trim() : "",
+              name: fnName,
               arguments: parsed.args,
               parseError: parsed.parseError,
               geminiCallId: rawId,
               thoughtSignature:
                 typeof part.thoughtSignature === "string" ? part.thoughtSignature : undefined,
             });
+            if (!notifiedToolStart) {
+              notifiedToolStart = true;
+              params.onToolCallStart?.(fnName || "tool");
+            }
+          }
+          if (typeof part.text === "string" && !part.thought) {
+            streamText += part.text;
+            params.onTextDelta?.(part.text);
           }
         }
       }
@@ -1831,6 +1919,10 @@ async function callGemini(params: {
   }
 
   const text = texts.join("\n");
+  if (wantStream && toolCalls.length > 0 && !notifiedToolStart) {
+    notifiedToolStart = true;
+    params.onToolCallStart?.(toolCalls[0].name || "tool");
+  }
   if (text && wantStream) {
     params.onTextDelta?.(text);
   }
@@ -1850,6 +1942,7 @@ export async function callModel(params: {
   signal?: AbortSignal;
   thinkingLevelOverride?: ThinkingLevel;
   onTextDelta?: (delta: string) => void;
+  onToolCallStart?: (toolName: string) => void;
 }): Promise<ModelResponse> {
   const baseUrl = normalizeBaseUrl(params.creds.baseUrl, params.preset.defaultBaseUrl);
   const model = (params.creds.model || params.preset.defaultModel).trim();
@@ -1875,6 +1968,7 @@ export async function callModel(params: {
       thinkingLevel,
       signal: params.signal,
       onTextDelta: params.onTextDelta,
+      onToolCallStart: params.onToolCallStart,
     });
   }
   if (params.preset.protocol === "gemini") {
@@ -1889,6 +1983,7 @@ export async function callModel(params: {
       thinkingLevel,
       signal: params.signal,
       onTextDelta: params.onTextDelta,
+      onToolCallStart: params.onToolCallStart,
     });
   }
   return callOpenAI({
@@ -1902,6 +1997,7 @@ export async function callModel(params: {
     thinkingLevel,
     signal: params.signal,
     onTextDelta: params.onTextDelta,
+    onToolCallStart: params.onToolCallStart,
   });
 }
 

@@ -50,7 +50,7 @@ import {
   TRAJECTORY_TOOLS,
   type AgentSession,
 } from "./src/agent/sessions";
-import { isLiveActionCancelIntent } from "./src/agent/local-live";
+import { isLiveActionCancelIntent, LocalSpeechPipeline } from "./src/agent/local-live";
 import { getToolsForMode } from "./src/agent/tools";
 import {
   annotateOnBoard,
@@ -127,6 +127,7 @@ import {
 import {
   getVoiceDialectProfile,
   inferContextVoiceInstruct,
+  isPrematureCompletionClaim,
   LOCAL_VOICE_PROFILES,
   parsePointTag,
   parseVoiceToneTag,
@@ -164,6 +165,7 @@ import {
   setModelSlot,
   setModelSlotThinkingLevel,
   settings,
+  splitHotkeyTokens,
   updateActiveCredentials,
 } from "./src/llm/providers";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "./src/ui/MainView";
@@ -189,7 +191,8 @@ test("renders unified voice-first Halo HUD with minimalist dual shortcut hints",
   expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右 ⌥");
   expect(app.texts()).toContain("实时对话");
-  expect(app.texts()).toContain("⌥ Space");
+  expect(app.texts()).toContain("⌥");
+  expect(app.texts()).toContain("Space");
   expect(app.texts()).toContain("快捷指令");
   expect(app.texts()).not.toContain("右侧 Option");
   expect(app.texts()).not.toContain("Option + Space");
@@ -290,7 +293,8 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("更新后会自动保留全部系统权限");
   expect(app.texts()).toContain("语音快捷键");
   expect(app.texts()).toContain("实时对话");
-  expect(app.texts()).toContain("⌥ Space");
+  expect(app.texts()).toContain("⌥");
+  expect(app.texts()).toContain("Space");
   expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右 ⌥");
   expect(app.texts()).toContain("自定义按键");
@@ -557,6 +561,17 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
   expect(formatHotkeySymbol("Ctrl+Space")).toBe("⌃ Space");
   expect(formatHotkeySymbol("Esc")).toBe("⎋");
   expect(formatHotkeySymbol("CMD + SHIFT + 3")).toBe("⌘ ⇧ 3");
+  expect(splitHotkeyTokens("右侧 Option")).toEqual(["右 ⌥"]);
+  expect(splitHotkeyTokens("Option + Space")).toEqual(["⌥", "Space"]);
+  expect(splitHotkeyTokens("Ctrl + Shift + Space")).toEqual(["⌃", "⇧", "Space"]);
+  expect(splitHotkeyTokens("Esc")).toEqual(["⎋"]);
+  expect(splitHotkeyTokens("CMD + SHIFT + 3")).toEqual(["⌘", "⇧", "3"]);
+  expect(splitHotkeyTokens("fn")).toEqual(["fn"]);
+  expect(splitHotkeyTokens("")).toEqual([]);
+  expect(DARK_THEME.keycapHeight).toBe(20);
+  expect(LIGHT_THEME.keycapHeight).toBe(20);
+  expect(DARK_THEME.bgKeycap).toBeTruthy();
+  expect(LIGHT_THEME.bgKeycap).toBeTruthy();
 });
 
 test("parses voice tone tags and supports cache-first trajectory replay", () => {
@@ -2609,4 +2624,93 @@ test("isLiveActionCancelIntent matches short stop/cancel commands and ignores lo
   expect(isLiveActionCancelIntent("点击停止录制按钮")).toBe(false);
   expect(isLiveActionCancelIntent("把音乐暂停一下")).toBe(false);
   expect(isLiveActionCancelIntent("stop the background music app")).toBe(false);
+});
+
+test("Action-Synced LocalSpeechPipeline blocks premature completion before tools and suppresses backlogged intermediate speech", async () => {
+  expect(isPrematureCompletionClaim("已经帮你打开设置了！")).toBe(true);
+  expect(isPrematureCompletionClaim("搞定了，已经切到深色模式。")).toBe(true);
+  expect(isPrematureCompletionClaim("All done, switched to dark mode.")).toBe(true);
+  expect(isPrematureCompletionClaim("好，我帮你打开设置看下")).toBe(false);
+
+  const spoken: Array<{ turnGen: number; clause: string }> = [];
+  const sink = async (turnGen: number, clause: string) => {
+    spoken.push({ turnGen, clause });
+  };
+
+  // Case 1: Model prematurely claims "已经帮你点开设置了！" right before a tool call -> MUST NOT speak it!
+  const step0 = new LocalSpeechPipeline({
+    turnGen: 500,
+    stepIndex: 0,
+    deferPrematureCompletion: true,
+    isSpeakerActive: () => false,
+    enqueueSink: sink,
+  });
+  step0.pushDelta("已经帮你点开设置了！");
+  step0.markToolCallStarted("mouse_click");
+  await step0.finish(true);
+  expect(spoken.length).toBe(0);
+
+  // Case 2: Valid present-tense lead-in accompanies tool call, then tool starts -> speaks lead-in, drops extra chatter
+  const step0Good = new LocalSpeechPipeline({
+    turnGen: 501,
+    stepIndex: 0,
+    deferPrematureCompletion: true,
+    isSpeakerActive: () => false,
+    enqueueSink: sink,
+  });
+  step0Good.pushDelta("好，我先帮你打开设置。");
+  step0Good.markToolCallStarted("open_app");
+  step0Good.pushDelta("顺便再多说两句多余的话。");
+  await step0Good.finish(true);
+  expect(spoken.length).toBe(1);
+  expect(spoken[0]).toEqual({ turnGen: 501, clause: "好，我先帮你打开设置。" });
+
+  // Case 3: Intermediate step 1 while step 0 is STILL speaking -> suppressed if it has tool calls (no voice backlog!)
+  const step1Busy = new LocalSpeechPipeline({
+    turnGen: 501,
+    stepIndex: 1,
+    deferPrematureCompletion: true,
+    isSpeakerActive: () => true,
+    enqueueSink: sink,
+  });
+  step1Busy.pushDelta("我现在继续点击外观菜单。");
+  step1Busy.markToolCallStarted("mouse_click");
+  await step1Busy.finish(true);
+  expect(spoken.length).toBe(1);
+
+  // Case 4: Final step 2 (zero tool calls) releases the held completion summary on the SAME shared turnGen!
+  const step2Final = new LocalSpeechPipeline({
+    turnGen: 501,
+    stepIndex: 2,
+    deferPrematureCompletion: true,
+    isSpeakerActive: () => true,
+    enqueueSink: sink,
+  });
+  step2Final.pushDelta("搞定了，已经给你切到深色模式啦！");
+  await step2Final.finish(false);
+  expect(spoken.length).toBe(2);
+  expect(spoken[1]).toEqual({ turnGen: 501, clause: "搞定了，已经给你切到深色模式啦！" });
+});
+
+test("StreamingSpeechChunker handles split code fences across deltas and hides incomplete inline tags", () => {
+  const clauses: string[] = [];
+  const chunker = new StreamingSpeechChunker({
+    onClause: (c) => clauses.push(c),
+  });
+
+  // Incomplete tag during streaming must not flicker raw `[POINT:...` into displayText
+  const partialDisplay = chunker.push("你看右上角[POINT:420,18");
+  expect(partialDisplay).toBe("你看右上角");
+  const fullDisplay = chunker.push("0:按钮]这里，``");
+  expect(fullDisplay).toBe("你看右上角这里，``");
+
+  // Split triple backtick code fence across deltas (` `` ` + `` `ts\n... ``) must be suppressed from speech
+  chunker.push("`ts\nconst secret = 123;\n``");
+  chunker.push("`这就看清楚了。");
+  chunker.flush();
+
+  const joined = clauses.join("");
+  expect(joined.includes("secret")).toBe(false);
+  expect(joined.includes("你看右上角这里")).toBe(true);
+  expect(joined.includes("这就看清楚了")).toBe(true);
 });

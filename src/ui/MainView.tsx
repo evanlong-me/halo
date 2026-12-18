@@ -20,6 +20,7 @@ import {
   agentStatus,
   agentStatusText,
   backToAgentsHome,
+  injectRealtimeTextTurn,
   pendingActionGuard,
   realtimeActionRunning,
   realtimeLiveActive,
@@ -218,6 +219,9 @@ export function MainView(props: MainViewProps) {
     const val = text.trim();
     if (!val) return;
     voiceNotice.set(null);
+    if (realtimeLiveActive() && injectRealtimeTextTurn(val)) {
+      return;
+    }
     if (agentStatus() === "running" || agentStatus() === "paused") {
       steerTask(val);
       return;

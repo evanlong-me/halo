@@ -15,17 +15,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(target_os = "macos")]
 const QWEN_ASR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-qwen-asr"));
-
-pub use crate::audio_native::StreamMicPollResult;
 
 const QWEN_TTS_SCRIPT: &str = include_str!("../helper/halo_qwen_tts.py");
 
@@ -221,14 +219,6 @@ pub struct VoiceSpeakArgs {
     pub allow_system_fallback: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayPcmArgs {
-    pub base64_pcm: String,
-    pub sample_rate: Option<u32>,
-    pub turn_gen: Option<u64>,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeResult {
@@ -258,19 +248,98 @@ struct WarmAsrDaemon {
     stdout: BufReader<ChildStdout>,
 }
 
+/// Monotonic audio generation router that prevents cross-talk between turns AND ensures
+/// post-barge-in standalone `speak()` / new turns ALWAYS allocate an `audio_gen > barged_gen`.
+struct TtsTurnRouter {
+    last_js_turn: u64,
+    cancelled_js_turn_floor: u64,
+    active_audio_gen: u64,
+    next_audio_gen: u64,
+}
+
+impl TtsTurnRouter {
+    fn new() -> Self {
+        Self {
+            last_js_turn: 0,
+            cancelled_js_turn_floor: 0,
+            active_audio_gen: 0,
+            next_audio_gen: 1,
+        }
+    }
+
+    /// Maps an incoming JS streaming `turn_gen` to a native CoreAudio `audio_gen`.
+    /// Returns `None` if the JS turn is stale or was already barged-in on the mic thread.
+    fn resolve_js_turn(&mut self, js_turn: u64, barged_gen: u64) -> Option<(u64, bool)> {
+        if js_turn == 0 || js_turn <= self.cancelled_js_turn_floor || js_turn < self.last_js_turn {
+            return None;
+        }
+        if js_turn == self.last_js_turn && self.active_audio_gen > 0 {
+            if self.active_audio_gen <= barged_gen {
+                // This exact turn was already barged-in on the real-time mic thread:
+                // drop any remaining late clauses of this turn to prevent cross-talk.
+                self.cancelled_js_turn_floor = self.cancelled_js_turn_floor.max(js_turn);
+                self.active_audio_gen = 0;
+                return None;
+            }
+            return Some((self.active_audio_gen, false));
+        }
+        let fresh = self.next_audio_gen.max(barged_gen.saturating_add(1)).max(1);
+        self.next_audio_gen = fresh.saturating_add(1);
+        self.last_js_turn = js_turn;
+        self.active_audio_gen = fresh;
+        Some((fresh, true))
+    }
+
+    /// Allocates a strictly fresh `audio_gen` for standalone `speak()` (auditions, announcements),
+    /// fencing any earlier JS turn so late clauses can never cut in.
+    fn alloc_standalone(&mut self, barged_gen: u64) -> u64 {
+        self.cancelled_js_turn_floor = self.cancelled_js_turn_floor.max(self.last_js_turn);
+        let fresh = self.next_audio_gen.max(barged_gen.saturating_add(1)).max(1);
+        self.next_audio_gen = fresh.saturating_add(1);
+        self.active_audio_gen = fresh;
+        fresh
+    }
+
+    fn cancel_active(&mut self) {
+        self.cancelled_js_turn_floor = self.cancelled_js_turn_floor.max(self.last_js_turn);
+        self.active_audio_gen = 0;
+    }
+}
+
 static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::new();
 static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
 static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
 static ASR_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
 static TTS_CANCEL_STDIN: OnceLock<Mutex<Option<Arc<Mutex<ChildStdin>>>>> = OnceLock::new();
+static TTS_TURN_ROUTER: OnceLock<Mutex<TtsTurnRouter>> = OnceLock::new();
 static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 static ASR_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 static SPEAK_GEN: AtomicU64 = AtomicU64::new(0);
 static TTS_REQ_SEQ: AtomicU64 = AtomicU64::new(0);
 static CURRENT_TTS_TURN: AtomicU64 = AtomicU64::new(0);
-static SPEAKING_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TTS_SYNTH_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static SYSTEM_SAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
 static EXTRACTED_BINARIES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+
+fn tts_turn_router() -> &'static Mutex<TtsTurnRouter> {
+    TTS_TURN_ROUTER.get_or_init(|| Mutex::new(TtsTurnRouter::new()))
+}
+
+fn dec_tts_synth_in_flight() {
+    let mut cur = TTS_SYNTH_IN_FLIGHT.load(Ordering::SeqCst);
+    while cur > 0 {
+        match TTS_SYNTH_IN_FLIGHT.compare_exchange_weak(
+            cur,
+            cur - 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
 
 fn downloads_map() -> &'static Mutex<HashMap<String, ActiveDownload>> {
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -561,7 +630,8 @@ fn refresh_speaking_state() -> bool {
         }
     }
     afplay_active
-        || SPEAKING_ACTIVE.load(Ordering::Relaxed)
+        || SYSTEM_SAY_ACTIVE.load(Ordering::Relaxed)
+        || TTS_SYNTH_IN_FLIGHT.load(Ordering::Relaxed) > 0
         || crate::audio_native::stream_audio_is_active()
 }
 
@@ -1778,7 +1848,11 @@ pub fn transcribe_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<Trans
 pub fn stop_speaking() {
     SPEAK_GEN.fetch_add(1, Ordering::SeqCst);
     CURRENT_TTS_TURN.store(0, Ordering::SeqCst);
-    SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+    TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+    SYSTEM_SAY_ACTIVE.store(false, Ordering::SeqCst);
+    if let Ok(mut router) = tts_turn_router().lock() {
+        router.cancel_active();
+    }
     stream_audio_stop();
 
     if let Ok(cancel_slot) = tts_cancel_stdin_slot().lock()
@@ -1796,65 +1870,6 @@ pub fn stop_speaking() {
         let _ = child.wait();
         let _ = fs::remove_file(&wav_path);
     }
-}
-
-fn spawn_afplay_with_watcher(wav_path: PathBuf) -> Result<(), String> {
-    let _ = crate::cursor_daemon::send("status", None, None, Some("说话中…"));
-
-    let child = Command::new("/usr/bin/afplay")
-        .arg(&wav_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            let _ = fs::remove_file(&wav_path);
-            let _ = crate::cursor_daemon::send("hide", None, None, None);
-            format!("播放语音失败: {e}")
-        })?;
-
-    {
-        let mut guard = speaking_slot()
-            .lock()
-            .map_err(|_| "speaking lock poisoned".to_string())?;
-        *guard = Some((child, wav_path.clone()));
-    }
-
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(120));
-            let still_playing = {
-                if let Ok(mut guard) = speaking_slot().lock() {
-                    if let Some((ref mut c, ref p)) = *guard {
-                        if *p != wav_path {
-                            false
-                        } else {
-                            match c.try_wait() {
-                                Ok(Some(_)) | Err(_) => {
-                                    let _ = fs::remove_file(p);
-                                    *guard = None;
-                                    false
-                                }
-                                Ok(None) => true,
-                            }
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            };
-            if !still_playing {
-                let spk_active = speaking_slot().lock().map(|g| g.is_some()).unwrap_or(false);
-                if !spk_active {
-                    let _ = crate::cursor_daemon::send("hide", None, None, None);
-                }
-                break;
-            }
-        }
-    });
-
-    Ok(())
 }
 
 fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmTtsDaemon, String> {
@@ -1926,6 +1941,8 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
                             .get("turnId")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0);
+                        let is_done = parsed.get("done").and_then(|v| v.as_bool()) == Some(true)
+                            || parsed.get("ok").and_then(|v| v.as_bool()) == Some(false);
                         let active_turn = CURRENT_TTS_TURN.load(Ordering::SeqCst);
                         if turn_id == 0 || turn_id != active_turn {
                             continue;
@@ -1936,20 +1953,17 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
                                     .get("sampleRate")
                                     .and_then(|v| v.as_u64())
                                     .unwrap_or(24_000) as u32;
-                                SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
                                 let _ = stream_audio_play_with_gen(chunk_b64, sr, turn_id);
                             }
                             continue;
                         }
-                        if parsed.get("done").and_then(|v| v.as_bool()) == Some(true)
-                            && !crate::audio_native::stream_audio_is_active()
-                        {
-                            SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                        if is_done {
+                            dec_tts_synth_in_flight();
                         }
                     }
                 }
             }
-            SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+            TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
         });
 
         *slot = Some(WarmTtsDaemon {
@@ -1970,7 +1984,7 @@ fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> 
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
-            SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+            SYSTEM_SAY_ACTIVE.store(false, Ordering::SeqCst);
             let _ = crate::cursor_daemon::send("hide", None, None, None);
             format!("系统语音播报失败: {e}")
         })?;
@@ -2008,7 +2022,7 @@ fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> 
             };
             if !still_playing {
                 if SPEAK_GEN.load(Ordering::SeqCst) == my_gen {
-                    SPEAKING_ACTIVE.store(false, Ordering::SeqCst);
+                    SYSTEM_SAY_ACTIVE.store(false, Ordering::SeqCst);
                     let spk_active = speaking_slot().lock().map(|g| g.is_some()).unwrap_or(false);
                     if !spk_active {
                         let _ = crate::cursor_daemon::send("hide", None, None, None);
@@ -2019,6 +2033,84 @@ fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(), String> 
         }
     });
 
+    Ok(())
+}
+
+fn dispatch_tts_enqueue_with_audio_gen(
+    audio_gen: u64,
+    is_new_turn: bool,
+    cleaned: &str,
+    voice: Option<&str>,
+    instruct: Option<&str>,
+) -> Result<(), String> {
+    if is_new_turn {
+        let prev = CURRENT_TTS_TURN.swap(audio_gen, Ordering::SeqCst);
+        if prev != 0 && prev != audio_gen {
+            stream_audio_stop();
+        }
+        TTS_SYNTH_IN_FLIGHT.store(1, Ordering::SeqCst);
+    } else {
+        CURRENT_TTS_TURN.store(audio_gen, Ordering::SeqCst);
+        TTS_SYNTH_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let speaker = {
+        let s = voice.unwrap_or("Vivian").trim();
+        if s.is_empty() {
+            "Vivian".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let req_id = TTS_REQ_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let instruct_owned = instruct.map(|s| s.to_string());
+
+    let mut slot = tts_daemon_slot()
+        .lock()
+        .map_err(|_| {
+            dec_tts_synth_in_flight();
+            "tts daemon lock poisoned".to_string()
+        })?;
+    let daemon = match ensure_warm_tts_daemon(&mut slot) {
+        Ok(d) => d,
+        Err(e) => {
+            dec_tts_synth_in_flight();
+            return Err(e);
+        }
+    };
+    if CURRENT_TTS_TURN.load(Ordering::SeqCst) != audio_gen {
+        dec_tts_synth_in_flight();
+        return Ok(());
+    }
+
+    let req_json = serde_json::json!({
+        "cmd": "enqueue",
+        "reqId": req_id,
+        "turnId": audio_gen,
+        "text": cleaned,
+        "voice": speaker,
+        "stream": true,
+        "instruct": instruct_owned,
+    });
+    let line = format!("{req_json}\n");
+    let write_res = {
+        let mut stdin = daemon
+            .stdin
+            .lock()
+            .map_err(|_| {
+                dec_tts_synth_in_flight();
+                "tts stdin lock poisoned".to_string()
+            })?;
+        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
+    };
+    if let Err(e) = write_res {
+        dec_tts_synth_in_flight();
+        *slot = None;
+        if let Ok(mut c) = tts_cancel_stdin_slot().lock() {
+            *c = None;
+        }
+        return Err(format!("发送流式语音请求失败: {e}"));
+    }
     Ok(())
 }
 
@@ -2036,60 +2128,19 @@ pub fn tts_stream_enqueue(
         return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
     }
 
-    let prev_turn = CURRENT_TTS_TURN.swap(turn_gen, Ordering::SeqCst);
-    if prev_turn != 0 && prev_turn != turn_gen {
-        stream_audio_stop();
-    }
-    SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
-
-    let speaker = {
-        let s = voice.unwrap_or("Vivian").trim();
-        if s.is_empty() {
-            "Vivian".to_string()
-        } else {
-            s.to_string()
-        }
-    };
-    let req_id = TTS_REQ_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let instruct_owned = instruct.map(|s| s.to_string());
-
-    let mut slot = tts_daemon_slot()
-        .lock()
-        .map_err(|_| "tts daemon lock poisoned".to_string())?;
-    let daemon = ensure_warm_tts_daemon(&mut slot)?;
-    if CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_gen {
-        return Ok(());
-    }
-
-    let req_json = serde_json::json!({
-        "cmd": "enqueue",
-        "reqId": req_id,
-        "turnId": turn_gen,
-        "text": cleaned,
-        "voice": speaker,
-        "stream": true,
-        "instruct": instruct_owned,
-    });
-    let line = format!("{req_json}\n");
-    let write_res = {
-        let mut stdin = daemon
-            .stdin
+    let barged = crate::audio_native::stream_audio_barged_turn_gen();
+    let resolved = {
+        let mut router = tts_turn_router()
             .lock()
-            .map_err(|_| "tts stdin lock poisoned".to_string())?;
-        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
+            .map_err(|_| "tts turn router lock poisoned".to_string())?;
+        router.resolve_js_turn(turn_gen, barged)
     };
-    if let Err(e) = write_res {
-        *slot = None;
-        if let Ok(mut c) = tts_cancel_stdin_slot().lock() {
-            *c = None;
-        }
-        return Err(format!("发送流式语音请求失败: {e}"));
-    }
-    Ok(())
-}
+    let Some((audio_gen, is_new_turn)) = resolved else {
+        // Stale or already barged-in JS turn — silently drop to guarantee zero cross-talk.
+        return Ok(());
+    };
 
-pub fn tts_stream_cancel() {
-    stop_speaking();
+    dispatch_tts_enqueue_with_audio_gen(audio_gen, is_new_turn, &cleaned, voice, instruct)
 }
 
 pub fn speak(
@@ -2107,90 +2158,32 @@ pub fn speak(
         if allow_system_fallback && cfg!(target_os = "macos") && !cfg!(test) {
             stop_speaking();
             let my_gen = SPEAK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-            SPEAKING_ACTIVE.store(true, Ordering::SeqCst);
+            SYSTEM_SAY_ACTIVE.store(true, Ordering::SeqCst);
             return spawn_system_say_with_watcher(&cleaned_speech, my_gen);
         }
         return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
     }
 
     stop_speaking();
-    let my_gen = SPEAK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let barged = crate::audio_native::stream_audio_barged_turn_gen();
+    let audio_gen = {
+        let mut router = tts_turn_router()
+            .lock()
+            .map_err(|_| "tts turn router lock poisoned".to_string())?;
+        router.alloc_standalone(barged)
+    };
     let voice_owned = voice.map(|s| s.to_string());
     let instruct_owned = instruct.map(|s| s.to_string());
     std::thread::spawn(move || {
-        let _ = tts_stream_enqueue(
-            my_gen,
+        let _ = dispatch_tts_enqueue_with_audio_gen(
+            audio_gen,
+            true,
             &cleaned_speech,
             voice_owned.as_deref(),
             instruct_owned.as_deref(),
         );
     });
     Ok(())
-}
-
-/// Plays raw signed 16-bit little-endian mono PCM audio (e.g. 24 kHz from OpenAI/Gemini/Qwen Realtime APIs).
-pub fn play_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {
-    let pcm_bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_pcm.trim())
-        .map_err(|e| format!("PCM base64 解码失败: {e}"))?;
-    if pcm_bytes.is_empty() {
-        return Ok(());
-    }
-
-    stop_speaking();
-
-    let sr = sample_rate.clamp(8_000, 48_000);
-    let data_bytes = pcm_bytes.len() as u32;
-    let riff_size = 36 + data_bytes;
-
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let wav_path = std::env::temp_dir().join(format!("halo_rt_{}_{ts}.wav", std::process::id()));
-    {
-        let f = File::create(&wav_path).map_err(|e| format!("创建实时音频失败: {e}"))?;
-        let mut w = BufWriter::new(f);
-        w.write_all(b"RIFF").map_err(|e| e.to_string())?;
-        w.write_all(&riff_size.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(b"WAVE").map_err(|e| e.to_string())?;
-        w.write_all(b"fmt ").map_err(|e| e.to_string())?;
-        w.write_all(&16u32.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&sr.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&(sr * 2).to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&16u16.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(b"data").map_err(|e| e.to_string())?;
-        w.write_all(&data_bytes.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&pcm_bytes).map_err(|e| e.to_string())?;
-        w.flush().map_err(|e| e.to_string())?;
-    }
-
-    spawn_afplay_with_watcher(wav_path)
-}
-
-/// Starts continuous live PCM16 mono microphone streaming in-process (pure Rust CoreAudio).
-pub fn stream_mic_start(sample_rate: u32) -> Result<(), String> {
-    crate::audio_native::stream_mic_start(sample_rate)
-}
-
-pub fn stream_mic_poll() -> StreamMicPollResult {
-    crate::audio_native::stream_mic_poll()
-}
-
-pub fn stream_mic_set_muted(muted: bool) {
-    crate::audio_native::stream_mic_set_muted(muted);
-}
-
-pub fn stream_mic_stop() -> Result<(), String> {
-    crate::audio_native::stream_mic_stop()
-}
-
-/// Schedules a raw PCM16 LE mono base64 chunk into the in-process CoreAudio output ring.
-pub fn stream_audio_play(base64_pcm: &str, sample_rate: u32) -> Result<(), String> {
-    crate::audio_native::stream_audio_play_base64_with_gen(base64_pcm, sample_rate, 0)
 }
 
 /// Schedules a raw PCM16 LE mono base64 chunk tagged with a monotonic turn generation ID.
@@ -2207,12 +2200,36 @@ pub fn stream_audio_stop() {
     crate::audio_native::stream_audio_stop();
 }
 
-/// Probes real macOS Microphone TCC status ("granted" | "denied" | "unknown") in-process.
-pub fn check_microphone_auth() -> String {
-    crate::audio_native::check_microphone_auth()
-}
+#[cfg(test)]
+mod tests {
+    use super::TtsTurnRouter;
 
-/// Triggers macOS's native Microphone permission dialog in-process without opening System Settings.
-pub fn request_microphone_auth() {
-    crate::audio_native::request_microphone_auth();
+    #[test]
+    fn tts_turn_router_prevents_crosstalk_and_never_silences_after_barge_in() {
+        let mut r = TtsTurnRouter::new();
+        // Turn 101 starts -> audio_gen 1
+        assert_eq!(r.resolve_js_turn(101, 0), Some((1, true)));
+        // Same turn clause 2 -> reuses audio_gen 1 (no cutoff)
+        assert_eq!(r.resolve_js_turn(101, 0), Some((1, false)));
+        // User barges in on audio_gen 1 -> late clause 3 of 101 must be dropped!
+        assert_eq!(r.resolve_js_turn(101, 1), None);
+        // Standalone speak() after barge-in must get audio_gen > 1 (never silenced!)
+        let standalone = r.alloc_standalone(1);
+        assert!(standalone > 1);
+        // Stale turn 100 or 101 arriving late is still dropped
+        assert_eq!(r.resolve_js_turn(100, standalone), None);
+        assert_eq!(r.resolve_js_turn(101, standalone), None);
+        // New turn 102 after barge-in at `standalone` gets strictly fresh audio_gen > standalone
+        let (gen102, is_new) = r.resolve_js_turn(102, standalone).expect("turn 102 admitted");
+        assert!(is_new);
+        assert!(gen102 > standalone);
+        // Second clause of turn 102 reuses gen102 seamlessly
+        assert_eq!(r.resolve_js_turn(102, standalone), Some((gen102, false)));
+        // Explicit cancel_active drops late clauses of 102, while admitting 103
+        r.cancel_active();
+        assert_eq!(r.resolve_js_turn(102, gen102), None);
+        let (gen103, is_new_103) = r.resolve_js_turn(103, gen102).expect("turn 103 admitted");
+        assert!(is_new_103);
+        assert!(gen103 > gen102);
+    }
 }

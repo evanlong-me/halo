@@ -109,6 +109,28 @@ export function formatHotkeySymbol(raw: string): string {
     .join(" ");
 }
 
+export function splitHotkeyTokens(raw: string): string[] {
+  const formatted = formatHotkeySymbol(raw);
+  if (!formatted) return [];
+
+  const parts = formatted.split(/\s+/).filter(Boolean);
+  const tokens: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const cur = parts[i] ?? "";
+    const next = parts[i + 1] ?? "";
+    if (
+      (cur === "右" || cur === "左") &&
+      (next === "⌥" || next === "⌘" || next === "⇧" || next === "⌃")
+    ) {
+      tokens.push(`${cur} ${next}`);
+      i += 1;
+    } else {
+      tokens.push(cur);
+    }
+  }
+  return tokens;
+}
+
 export const DEFAULT_PTT_HOTKEY: PttHotkeyConfig = {
   mode: "single_modifier",
   keyCode: 61, // Right Option

@@ -7,7 +7,7 @@
 //   - Tactile click press-rebound + distinct left/right/drop concentric ripple rings synced to OS clicks
 //   - Live drag grab state + full-screen glowing drag vector path with start anchor & smooth fade
 //   - Animated directional scroll chevrons + pointer micro-nudge
-//   - Live typing caret indicator & crisp keycap pill feedback for hotkeys
+//   - Live typing caret indicator & clean inline status feedback for hotkeys
 //   - Quadratic Bezier arc swoop + LIVE 120Hz HAND-DRAWN CIRCLE TRACING (cmd: "circle" / "point")
 //   - Zero drop-shadow flat aesthetic with automatic Light/Dark macOS appearance polarity
 
@@ -29,7 +29,6 @@ static const NSTimeInterval kRippleDuration = 0.34;
 static const NSTimeInterval kClickPressDuration = 0.15;
 static const NSTimeInterval kTrailLifetime = 0.19;
 static const NSTimeInterval kScrollEffectDuration = 0.34;
-static const NSTimeInterval kHotkeyPopDuration = 0.18;
 static const NSTimeInterval kDragTrailFadeDuration = 0.28;
 
 typedef NS_ENUM(NSInteger, HaloVisualMode) {
@@ -469,14 +468,12 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, copy) NSString *imeName;
 @property(nonatomic, copy) NSString *cursorShape; // "arrow" | "ibeam" | "hand" | "grab"
 
-// Event-driven hotkey keycap state (kept until next semantic event or hide)
+// Event-driven hotkey status state (kept until next semantic event or hide)
 @property(nonatomic, assign) BOOL hotkeyActive;
-@property(nonatomic, assign) NSTimeInterval hotkeyBadgeStart;
 
 - (void)triggerRippleAt:(NSTimeInterval)now style:(HaloRippleStyle)style;
 - (BOOL)hasActiveRipplesAt:(NSTimeInterval)now;
 - (BOOL)hasActiveScrollAt:(NSTimeInterval)now;
-- (BOOL)hasActiveHotkeyPopAt:(NSTimeInterval)now;
 @end
 
 @implementation HaloCursorView
@@ -511,7 +508,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         _imeName = @"";
         _cursorShape = @"arrow";
         _hotkeyActive = NO;
-        _hotkeyBadgeStart = 0.0;
     }
     return self;
 }
@@ -559,10 +555,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         return NO;
     }
     return YES;
-}
-
-- (BOOL)hasActiveHotkeyPopAt:(NSTimeInterval)now {
-    return self.hotkeyActive && self.hotkeyBadgeStart > 0.0 && (now - self.hotkeyBadgeStart) < kHotkeyPopDuration;
 }
 
 - (CGPathRef)createPointerPathWithOrigin:(CGPoint)origin scale:(CGFloat)s angleDeg:(CGFloat)deg {
@@ -852,7 +844,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         }
     }
 
-    // 3. Status label / live typing caret / inline hotkey keycap tag
+    // 3. Status label / live typing caret / inline hotkey status copy
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {
         static NSFont *sCachedFont = nil;
         static NSFont *sCachedKeycapFont = nil;
@@ -862,10 +854,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             if (!sCachedFont) {
                 sCachedFont = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
             }
-            sCachedKeycapFont = [NSFont fontWithName:@"Maple Mono NF CN" size:10.5];
-            if (!sCachedKeycapFont) {
-                sCachedKeycapFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
-            }
+            // Native macOS system UI font (SF Pro) for crisp modifier/key glyphs (⌘ ⇧ ⌥ ⌃ ⎋ ↵)
+            sCachedKeycapFont = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
         });
         NSFont *font = sCachedFont;
 
@@ -908,68 +898,30 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             NSRect drawRect = NSMakeRect(textX, textY, bw + 2.0, sz.height + 2.0);
             [baseText drawInRect:drawRect withAttributes:pillAttrs];
         } else if (isHotkeyBadge) {
-            // Inline status copy with MainView-matched Keycap tag: "按下了 [⌘ C]…"
-            // Removes redundant outer container so the hotkey tag blends seamlessly into status text.
+            // Clean borderless, background-free inline hotkey copy ("按下了 ⌘ C…")
+            // with native SF Pro key glyphs aligned to the same typographic baseline.
             NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
-            NSDictionary *prefixAttrs = @{
+            NSMutableAttributedString *line = [[NSMutableAttributedString alloc] init];
+            [line appendAttributedString:[[NSAttributedString alloc] initWithString:@"按下了 "
+                                                                         attributes:@{
                 NSFontAttributeName: font,
                 NSForegroundColorAttributeName: inkColor,
-            };
-            NSString *prefixText = @"按下了";
-            NSSize prefixSz = [prefixText sizeWithAttributes:prefixAttrs];
-            CGFloat prefixY = anchorY - prefixSz.height * 0.5;
-            [prefixText drawInRect:NSMakeRect(textX, prefixY, prefixSz.width + 2.0, prefixSz.height + 4.0)
-                    withAttributes:prefixAttrs];
-
-            // Keycap tag styled identically to MainView's `Keycap` primitive:
-            // height 20, minWidth 26, padH 7, radius 5, 0.5pt divider border, 10.5pt Medium
-            NSTimeInterval hEl = now - self.hotkeyBadgeStart;
-            CGFloat pop = (hEl >= 0.0 && hEl < kHotkeyPopDuration)
-                ? (1.0 + 0.045 * sin((hEl / kHotkeyPopDuration) * M_PI))
-                : 1.0;
-
-            CGFloat keyTextR = lerpF(0.18, 0.88, dm);
-            CGFloat keyTextG = lerpF(0.18, 0.88, dm);
-            CGFloat keyTextB = lerpF(0.20, 0.90, dm);
-            NSDictionary *keyAttrs = @{
+            }]];
+            [line appendAttributedString:[[NSAttributedString alloc] initWithString:baseText
+                                                                         attributes:@{
                 NSFontAttributeName: sCachedKeycapFont,
-                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:keyTextR green:keyTextG blue:keyTextB alpha:0.96 * la],
-            };
-            NSSize keySz = [baseText sizeWithAttributes:keyAttrs];
-            CGFloat padX = 7.0;
-            CGFloat capH = 20.0 * pop;
-            CGFloat capW = fmax(26.0, keySz.width + padX * 2.0) * pop;
-            CGFloat maxCapW = fmax(32.0, kWindowWidth - (textX + prefixSz.width + 6.0) - 34.0);
-            capW = fmin(capW, maxCapW);
+                NSForegroundColorAttributeName: inkColor,
+                NSKernAttributeName: @0.3,
+            }]];
 
-            CGFloat capX = textX + prefixSz.width + 6.0;
-            CGRect capRect = CGRectMake(capX, anchorY - capH * 0.5, capW, capH);
-            CGPathRef cap = CGPathCreateWithRoundedRect(capRect, 5.0, 5.0, NULL);
-            CGContextSaveGState(ctx);
-            CGContextAddPath(ctx, cap);
-            CGFloat bgR = lerpF(0.95, 0.20, dm);
-            CGFloat bgG = lerpF(0.95, 0.20, dm);
-            CGFloat bgB = lerpF(0.96, 0.22, dm);
-            CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, lerpF(0.92, 0.88, dm) * la);
-            CGContextFillPath(ctx);
-            CGContextAddPath(ctx, cap);
-            CGFloat strokeR = lerpF(0.08, 1.0, dm);
-            CGFloat strokeG = lerpF(0.08, 1.0, dm);
-            CGFloat strokeB = lerpF(0.10, 1.0, dm);
-            CGContextSetRGBStrokeColor(ctx, strokeR, strokeG, strokeB, lerpF(0.14, 0.20, dm) * la);
-            CGContextSetLineWidth(ctx, 0.5);
-            CGContextStrokePath(ctx);
-            CGContextRestoreGState(ctx);
-            CGPathRelease(cap);
+            NSSize lineSz = [line size];
+            CGFloat maxTextW = fmax(40.0, kWindowWidth - textX - 28.0);
+            CGFloat clampedW = fmin(lineSz.width, maxTextW);
+            CGFloat lineY = anchorY - lineSz.height * 0.5;
+            [line drawInRect:NSMakeRect(textX, lineY, clampedW + 2.0, lineSz.height + 4.0)];
 
-            CGFloat drawKeyW = fmin(keySz.width, capW - 6.0);
-            CGFloat keyX = capX + (capW - drawKeyW) * 0.5;
-            CGFloat keyY = anchorY - keySz.height * 0.5;
-            [baseText drawInRect:NSMakeRect(keyX, keyY, drawKeyW + 2.0, keySz.height + 2.0)
-                  withAttributes:keyAttrs];
-
-            // Animated three-dot wave right after the inline keycap tag
-            CGFloat dotStartX = capX + capW + 3.0;
+            // Animated three-dot wave right after the inline hotkey copy
+            CGFloat dotStartX = textX + clampedW + 2.0;
             CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
             for (int d = 0; d < 3; d++) {
                 CGFloat dist = cycle - (CGFloat)d * 0.48;
@@ -983,7 +935,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
                     NSFontAttributeName: font,
                     NSForegroundColorAttributeName: dotColor,
                 };
-                NSRect dRect = NSMakeRect(dotStartX + d * 5.0, prefixY, 10.0, prefixSz.height + 4.0);
+                NSRect dRect = NSMakeRect(dotStartX + d * 5.0, lineY, 10.0, lineSz.height + 4.0);
                 [@"." drawInRect:dRect withAttributes:dAttrs];
             }
         } else {
@@ -1953,9 +1905,6 @@ static CGEventRef haloCursorMouseTapCallback(
     if ([self.cursorView hasActiveScrollAt:now]) {
         needsRedraw = YES;
     }
-    if ([self.cursorView hasActiveHotkeyPopAt:now]) {
-        needsRedraw = YES;
-    }
     if (self.cursorView.typingPulseTime > 0.0 && (now - self.cursorView.typingPulseTime) < 0.18) {
         needsRedraw = YES;
     }
@@ -2464,7 +2413,6 @@ static CGEventRef haloCursorMouseTapCallback(
         [self.cursorView setNeedsDisplay:YES];
     } else if ([cmd isEqualToString:@"hotkey"]) {
         self.cursorView.hotkeyActive = YES;
-        self.cursorView.hotkeyBadgeStart = now;
         self.clickStartTime = now;
         [self.cursorView setNeedsDisplay:YES];
     }

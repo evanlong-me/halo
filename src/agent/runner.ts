@@ -18,7 +18,9 @@ import {
   commitLocalPttRelease,
   interruptLocalSpeech,
   isLiveActionCancelIntent,
+  isLocalSpeakerActive,
   LocalSpeechPipeline,
+  nextLocalTurnGen,
   realtimeConnected,
   realtimeLiveActive,
   realtimeLiveConnecting,
@@ -169,24 +171,37 @@ export const activeReplayStepIndex = signal<number>(-1);
 export const replayStage = signal<ReplayStage>("idle");
 /** Count of trajectory steps already completed in the current replay run. */
 export const completedReplaySteps = signal<number>(0);
-/** Whether a full-duplex realtime session currently has an active delegated desktop operation. */
+/** Whether a full-duplex realtime session currently has an active desktop operation. */
 export const realtimeActionRunning = signal<boolean>(false);
-/** Live progress label of the active delegated desktop operation during a realtime session. */
+/** Live progress label of the active desktop operation during a realtime session. */
 export const realtimeActionLabel = signal<string>("");
 
+let activeLiveActionCancelHook: (() => boolean) | null = null;
+let activeLiveTextInjectHook: ((text: string) => void) | null = null;
+
+/** Routes typed text directly into an active live voice session when one is running. */
+export function injectRealtimeTextTurn(text: string): boolean {
+  const clean = text.trim();
+  if (!clean || !activeLiveTextInjectHook || !realtimeLiveActive()) return false;
+  activeLiveTextInjectHook(clean);
+  return true;
+}
+
 export function stopRealtimeActionOnly(): boolean {
-  const wasRunning = agentStatus() === "running" || agentStatus() === "paused";
-  if (wasRunning) {
+  const wasTaskRunning = agentStatus() === "running" || agentStatus() === "paused";
+  if (wasTaskRunning) {
     stopTask();
   }
+  const wasLiveActionRunning = activeLiveActionCancelHook ? activeLiveActionCancelHook() : false;
   resolveActionGuard(false);
   realtimeActionRunning.set(false);
   realtimeActionLabel.set("");
-  if (wasRunning) {
+  const stoppedAny = wasTaskRunning || wasLiveActionRunning;
+  if (stoppedAny) {
     playSfx("stop");
     clearVirtualCursorCircleOnly();
   }
-  return wasRunning;
+  return stoppedAny;
 }
 
 export interface PendingActionGuard {
@@ -803,8 +818,11 @@ function buildSystemPrompt(
 
   const liveRules = liveVoiceMode
     ? [
-        "LIVE VOICE MODE: You are speaking directly with the user in real-time voice while seeing their Mac screen.",
-        "ACT-FIRST + LIVE NARRATION: For Mac operations (clicking, typing, scrolling, opening apps/URLs, shell, MCP, skills), emit a short 4-12 character natural spoken acknowledgement WITH your tool call (e.g. '好，我帮你打开看下'), never give manual click instructions instead of acting.",
+        "LIVE VOICE MODE: You are speaking directly with the user in real-time voice while seeing and operating their Mac screen.",
+        "ACTION-VOICE SYNC (知行合一): Keep spoken words strictly synchronized with real-time desktop actions—NEVER let speech run ahead of actions.",
+        "- When calling desktop tools (`mouse_click`, `keyboard_type`, `open_app`, `open_url`, `mouse_scroll`, `run_shell`, MCP, skills): emit AT MOST one brief 4-10 char present-tense lead-in WITH your tool call (e.g. '好，我点开设置' or '我帮你输一下'), or stay silent on rapid continuation steps. NEVER claim an action is already finished ('已经打开了/已经搞定了/完成了') in the same response as a tool call.",
+        "- Wait until tool results confirm the screen state has actually changed; ONLY on the final step (with zero tool calls) speak a natural, concise summary of the completed outcome.",
+        "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
         dialectStyle,
       ]
@@ -834,8 +852,6 @@ function buildSystemPrompt(
 
 function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
   switch (name) {
-    case "delegate_desktop_task":
-      return "精准操控中…";
     case "update_plan":
       return buildPlanProgressLabel("规划步骤…");
     case "web_search":
@@ -2564,6 +2580,9 @@ export async function startRealtimeSession(
   let activeSpeech: LocalSpeechPipeline | null = null;
   let isTurnBusy = false;
   let isExecutingTools = false;
+  let turnRunSeq = 0;
+  let activeTurnRunId = 0;
+  let turnExecutionChain: Promise<void> = Promise.resolve();
   const liveTurnSteers: string[] = [];
   const sessionAbort = new AbortController();
 
@@ -2624,42 +2643,63 @@ export async function startRealtimeSession(
     }
   };
 
-  const runVoiceTurn = async (spokenText: string) => {
+  const runVoiceTurn = async (spokenText: string, myTurnRunId: number) => {
+    if (sessionAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+
     const turnAbort = new AbortController();
     activeTurnAbort = turnAbort;
     const onSessionAbort = () => turnAbort.abort("session_stopped");
     sessionAbort.signal.addEventListener("abort", onSessionAbort, { once: true });
+
+    // Single monotonic turnGen shared across ALL steps in this user turn so multi-step
+    // speech queues seamlessly without abrupt step-to-step audio cutoffs.
+    const sharedTurnGen = nextLocalTurnGen();
 
     isTurnBusy = true;
     isExecutingTools = false;
     liveTurnSteers.length = 0;
     realtimeLiveStatus.set("思考中…");
 
+    const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
+      for (const rem of remaining) {
+        liveConversation.push({
+          role: "tool",
+          toolCallId: rem.id,
+          toolName: rem.name || "unknown",
+          content: JSON.stringify(payload),
+        });
+      }
+    };
+
     try {
       const obsMsg = await captureObservationMessage(`User says (voice): ${spokenText}`);
-      if (turnAbort.signal.aborted) return;
+      if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       liveConversation.push(obsMsg);
       pruneOldScreenImages();
 
       const maxSteps = Math.max(12, settings().maxSteps || 20);
       for (let step = 0; step < maxSteps; step++) {
-        if (turnAbort.signal.aborted) return;
+        if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
         if (liveTurnSteers.length > 0) {
           const mergedSteer = liveTurnSteers.splice(0, liveTurnSteers.length).join("\n");
           const steerObs = await captureObservationMessage(
             `[用户通话中实时补充/纠偏]: ${mergedSteer}`,
           );
-          if (turnAbort.signal.aborted) return;
+          if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
           liveConversation.push(steerObs);
           pruneOldScreenImages();
         }
 
         let streamingAssistantId: string | null = null;
         const speech = new LocalSpeechPipeline({
+          turnGen: sharedTurnGen,
+          stepIndex: step,
           contextHint: spokenText,
+          deferPrematureCompletion: tools.length > 0,
+          isSpeakerActive: isLocalSpeakerActive,
           onDisplayText: (display) => {
-            if (turnAbort.signal.aborted) return;
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
             if (!streamingAssistantId) {
               streamingAssistantId = appendTimeline({ kind: "assistant", title: display });
             } else {
@@ -2667,13 +2707,13 @@ export async function startRealtimeSession(
             }
           },
           onPoint: (point) => {
-            if (turnAbort.signal.aborted) return;
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
             const sid = ensureVoiceTrajectory();
             triggerCursorPointFromTag(point, undefined, sid, "normalized");
             setSessionDuration(sid, Date.now() - callStartedAt);
           },
           onSpeakingStart: () => {
-            if (!turnAbort.signal.aborted) {
+            if (!turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
               realtimeLiveStatus.set("说话中…");
             }
           },
@@ -2690,11 +2730,18 @@ export async function startRealtimeSession(
           thinkingLevelOverride: thinkingLevel,
           signal: turnAbort.signal,
           onTextDelta: (delta) => {
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
             speech.pushDelta(delta);
+          },
+          onToolCallStart: (toolName) => {
+            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+            speech.markToolCallStarted(toolName);
+            realtimeActionLabel.set(friendlyToolStatus(toolName));
           },
         });
 
-        const finalDisplay = await speech.finish();
+        const hasToolCalls = response.toolCalls.length > 0;
+        const finalDisplay = await speech.finish(hasToolCalls);
         if (activeSpeech === speech) {
           activeSpeech = null;
         }
@@ -2706,52 +2753,49 @@ export async function startRealtimeSession(
             if (pendingUsage.length > 64) pendingUsage.shift();
           }
         }
-        if (turnAbort.signal.aborted) return;
+        if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
         const cleanReply = finalDisplay || parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
         if (cleanReply) {
-          if (!streamingAssistantId) {
-            appendTimeline({ kind: "assistant", title: cleanReply });
-          } else {
+          if (!hasToolCalls) {
+            if (!streamingAssistantId) {
+              appendTimeline({ kind: "assistant", title: cleanReply });
+            } else {
+              updateTimelineTitle(streamingAssistantId, cleanReply);
+            }
+            lastRealtimeCallOutcome = cleanReply;
+            liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
+            if (liveRealtimeTranscriptBuffer.length >= 12) {
+              const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
+              scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
+            }
+            if (callSessionId) {
+              saveSessionOutcome(callSessionId, cleanReply);
+              setSessionDuration(callSessionId, Date.now() - callStartedAt);
+            }
+          } else if (streamingAssistantId) {
             updateTimelineTitle(streamingAssistantId, cleanReply);
-          }
-          lastRealtimeCallOutcome = cleanReply;
-          liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
-          if (liveRealtimeTranscriptBuffer.length >= 12) {
-            const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
-            scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
-          }
-          if (callSessionId) {
-            saveSessionOutcome(callSessionId, cleanReply);
-            setSessionDuration(callSessionId, Date.now() - callStartedAt);
           }
         }
 
         liveConversation.push({
           role: "assistant",
           text: cleanReply || response.text,
-          toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
+          toolCalls: hasToolCalls ? response.toolCalls : undefined,
         });
 
-        if (response.toolCalls.length === 0) {
+        if (!hasToolCalls) {
           break;
         }
 
         isExecutingTools = true;
         realtimeActionRunning.set(true);
-        realtimeActionLabel.set("操作中…");
+        realtimeActionLabel.set(friendlyToolStatus(response.toolCalls[0]?.name || "操作中…"));
 
         for (let i = 0; i < response.toolCalls.length; i++) {
           const tc = response.toolCalls[i];
-          if (turnAbort.signal.aborted) {
-            for (const rem of response.toolCalls.slice(i)) {
-              liveConversation.push({
-                role: "tool",
-                toolCallId: rem.id,
-                toolName: rem.name || "unknown",
-                content: JSON.stringify({ cancelled: true }),
-              });
-            }
+          if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+            pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
             return;
           }
           if (!tc.name || tc.parseError) {
@@ -2801,14 +2845,9 @@ export async function startRealtimeSession(
                 title: "检测到人工移动鼠标，已跳过本次点击",
                 ok: true,
               });
-              liveConversation.push({
-                role: "tool",
-                toolCallId: tc.id,
-                toolName: tc.name,
-                content: JSON.stringify({
-                  paused: true,
-                  note: "User moved the physical mouse; pause desktop clicks and ask user if they want to continue.",
-                }),
+              pushMissingToolPlaceholders(response.toolCalls.slice(i), {
+                paused: true,
+                note: "User moved the physical mouse; pause desktop clicks and ask user if they want to continue.",
               });
               break;
             }
@@ -2827,111 +2866,147 @@ export async function startRealtimeSession(
             });
           }
         }
-        isExecutingTools = false;
-        realtimeActionRunning.set(false);
-        realtimeActionLabel.set("");
+        if (activeTurnRunId === myTurnRunId) {
+          isExecutingTools = false;
+          realtimeActionRunning.set(false);
+          realtimeActionLabel.set("");
+        }
       }
     } catch (err) {
-      if (!turnAbort.signal.aborted && !sessionAbort.signal.aborted) {
+      if (!turnAbort.signal.aborted && !sessionAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
         const msg = formatFriendlyError(err);
         appendTimeline({ kind: "system", title: "语音回复出错", detail: msg, ok: false });
         voiceNotice.set({ ok: false, text: msg });
       }
     } finally {
       sessionAbort.signal.removeEventListener("abort", onSessionAbort);
-      if (activeTurnAbort === turnAbort) activeTurnAbort = null;
-      activeSpeech = null;
-      isTurnBusy = false;
-      isExecutingTools = false;
-      realtimeActionRunning.set(false);
-      realtimeActionLabel.set("");
+      if (activeTurnRunId === myTurnRunId) {
+        if (activeTurnAbort === turnAbort) activeTurnAbort = null;
+        activeSpeech = null;
+        isTurnBusy = false;
+        isExecutingTools = false;
+        realtimeActionRunning.set(false);
+        realtimeActionLabel.set("");
+        if (!isLocalSpeakerActive() && realtimeLiveActive() && !realtimeLiveMuted()) {
+          realtimeLiveStatus.set(realtimeSessionMode() === "ptt" ? "松手待命" : "聆听中…");
+        }
+      }
     }
   };
+
+  const scheduleVoiceTurn = (effectiveSpoken: string) => {
+    const myTurnRunId = ++turnRunSeq;
+    activeTurnRunId = myTurnRunId;
+    if (isTurnBusy) {
+      activeSpeech?.cancel();
+      activeTurnAbort?.abort("preempted");
+    }
+    // Strictly serialize turn execution so an aborted previous turn always finishes its
+    // missing-tool placeholder cleanup BEFORE the next turn mutates `liveConversation`.
+    turnExecutionChain = turnExecutionChain
+      .catch(() => undefined)
+      .then(() => runVoiceTurn(effectiveSpoken, myTurnRunId));
+  };
+
+  const cancelLiveActionOnly = (): boolean => {
+    if (!isTurnBusy && !isExecutingTools && !realtimeActionRunning()) return false;
+    activeTurnRunId = ++turnRunSeq;
+    activeSpeech?.cancel();
+    activeSpeech = null;
+    activeTurnAbort?.abort("user_stop");
+    isExecutingTools = false;
+    realtimeActionRunning.set(false);
+    realtimeActionLabel.set("");
+    appendTimeline({ kind: "system", title: "已停止当前桌面操作", ok: true });
+    return true;
+  };
+
+  const handleIncomingUserInput = (text: string) => {
+    const cleanPrompt = text.trim();
+    if (!cleanPrompt) return;
+
+    if (isExecutingTools && isTurnBusy) {
+      if (isLiveActionCancelIntent(cleanPrompt)) {
+        cancelLiveActionOnly();
+        void speakTextIfReady("好，停下来了。", true);
+        return;
+      }
+      liveTurnSteers.push(cleanPrompt);
+      appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
+      return;
+    }
+
+    const resetIntent = parseSoftResetIntent(cleanPrompt);
+    if (resetIntent.isReset) {
+      activeTurnRunId = ++turnRunSeq;
+      activeSpeech?.cancel();
+      activeTurnAbort?.abort("reset");
+      turnExecutionChain = turnExecutionChain
+        .catch(() => undefined)
+        .then(() => {
+          liveConversation = [];
+        });
+      if (liveRealtimeTranscriptBuffer.length > 0) {
+        const flushed = liveRealtimeTranscriptBuffer.splice(
+          0,
+          liveRealtimeTranscriptBuffer.length,
+        );
+        scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
+      }
+      if (callSessionId) {
+        const prevCallSession = agents().find((a) => a.id === callSessionId);
+        if (prevCallSession) {
+          recordTaskEcho({
+            sessionId: prevCallSession.id,
+            prompt: prevCallSession.prompt,
+            outcome: prevCallSession.lastOutcome,
+            app: lastFrontmostApp,
+            completedAt: Date.now(),
+          });
+        }
+        callSessionId = null;
+        turnIntentMerged = false;
+      }
+      if (!resetIntent.remainingPrompt) {
+        recentTaskEchoes = [];
+        appendTimeline({ kind: "user", title: cleanPrompt });
+        void speakTextIfReady("好，我们重新开始。", true);
+        return;
+      }
+    }
+
+    const effectiveSpoken = resetIntent.isReset
+      ? resetIntent.remainingPrompt
+      : cleanPrompt;
+    lastSpokenPrompt = effectiveSpoken;
+    lastRealtimeCallPrompt = effectiveSpoken;
+    liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
+    appendTimeline({ kind: "user", title: effectiveSpoken });
+    scheduleVoiceTurn(effectiveSpoken);
+  };
+
+  activeLiveActionCancelHook = cancelLiveActionOnly;
+  activeLiveTextInjectHook = handleIncomingUserInput;
 
   if (interactionMode === "live") {
     playSfx("ptt_start");
   }
 
   try {
-    await startLocalLiveSession({
+    const started = await startLocalLiveSession({
       interactionMode,
       isAssistantBusy: () => isTurnBusy,
+      isExecutingTools: () => isExecutingTools,
       callbacks: {
         onBargeIn: () => {
           activeSpeech?.cancel();
           activeSpeech = null;
           if (isTurnBusy && !isExecutingTools) {
+            activeTurnRunId = ++turnRunSeq;
             activeTurnAbort?.abort("barge_in");
           }
         },
-        onUserUtterance: (text) => {
-          const cleanPrompt = text.trim();
-          if (!cleanPrompt) return;
-
-          if (isExecutingTools && isTurnBusy) {
-            if (isLiveActionCancelIntent(cleanPrompt)) {
-              activeSpeech?.cancel();
-              activeTurnAbort?.abort("user_stop");
-              isExecutingTools = false;
-              realtimeActionRunning.set(false);
-              realtimeActionLabel.set("");
-              appendTimeline({ kind: "system", title: "已按语音指令停止操作", ok: true });
-              void speakTextIfReady("好，停下来了。", true);
-              return;
-            }
-            liveTurnSteers.push(cleanPrompt);
-            appendTimeline({ kind: "user", title: `补充：${cleanPrompt}` });
-            return;
-          }
-
-          const resetIntent = parseSoftResetIntent(cleanPrompt);
-          if (resetIntent.isReset) {
-            activeSpeech?.cancel();
-            activeTurnAbort?.abort("reset");
-            liveConversation = [];
-            if (liveRealtimeTranscriptBuffer.length > 0) {
-              const flushed = liveRealtimeTranscriptBuffer.splice(
-                0,
-                liveRealtimeTranscriptBuffer.length,
-              );
-              scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
-            }
-            if (callSessionId) {
-              const prevCallSession = agents().find((a) => a.id === callSessionId);
-              if (prevCallSession) {
-                recordTaskEcho({
-                  sessionId: prevCallSession.id,
-                  prompt: prevCallSession.prompt,
-                  outcome: prevCallSession.lastOutcome,
-                  app: lastFrontmostApp,
-                  completedAt: Date.now(),
-                });
-              }
-              callSessionId = null;
-              turnIntentMerged = false;
-            }
-            if (!resetIntent.remainingPrompt) {
-              recentTaskEchoes = [];
-              appendTimeline({ kind: "user", title: cleanPrompt });
-              void speakTextIfReady("好，我们重新开始。", true);
-              return;
-            }
-          }
-
-          const effectiveSpoken = resetIntent.isReset
-            ? resetIntent.remainingPrompt
-            : cleanPrompt;
-          lastSpokenPrompt = effectiveSpoken;
-          lastRealtimeCallPrompt = effectiveSpoken;
-          liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
-          appendTimeline({ kind: "user", title: effectiveSpoken });
-
-          if (isTurnBusy) {
-            activeSpeech?.cancel();
-            activeTurnAbort?.abort("preempted");
-          }
-          void runVoiceTurn(effectiveSpoken);
-        },
+        onUserUtterance: handleIncomingUserInput,
         onSystemNote: (title, detail, ok) => {
           appendTimeline({ kind: "system", title, detail, ok });
           if (ok === false) {
@@ -2939,9 +3014,16 @@ export async function startRealtimeSession(
           }
         },
         onSessionStopped: () => {
+          if (activeLiveActionCancelHook === cancelLiveActionOnly) {
+            activeLiveActionCancelHook = null;
+          }
+          if (activeLiveTextInjectHook === handleIncomingUserInput) {
+            activeLiveTextInjectHook = null;
+          }
           if (!sessionAbort.signal.aborted) {
             sessionAbort.abort("session_stopped");
           }
+          activeTurnRunId = ++turnRunSeq;
           activeSpeech?.cancel();
           activeTurnAbort?.abort("session_stopped");
           realtimeActionRunning.set(false);
@@ -2949,10 +3031,25 @@ export async function startRealtimeSession(
         },
       },
     });
+    if (!started) {
+      if (activeLiveActionCancelHook === cancelLiveActionOnly) {
+        activeLiveActionCancelHook = null;
+      }
+      if (activeLiveTextInjectHook === handleIncomingUserInput) {
+        activeLiveTextInjectHook = null;
+      }
+      return;
+    }
     if (interactionMode === "live") {
       playSfx("call_start");
     }
   } catch (err) {
+    if (activeLiveActionCancelHook === cancelLiveActionOnly) {
+      activeLiveActionCancelHook = null;
+    }
+    if (activeLiveTextInjectHook === handleIncomingUserInput) {
+      activeLiveTextInjectHook = null;
+    }
     const msg = formatFriendlyError(err);
     playSfx("error");
     voiceNotice.set({ ok: false, text: msg || "无法启动实时对话" });

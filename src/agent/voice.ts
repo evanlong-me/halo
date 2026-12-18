@@ -363,6 +363,23 @@ export function inferContextVoiceInstruct(
   return profile.liveSpeechInstruct;
 }
 
+const PREMATURE_COMPLETION_CN_RE =
+  /(?:已经(?:帮你|给你|为你|把)?[^\s，。！？!?,.;；]{0,12}(?:打开|点开|点击|切换|切到|改好|设置好|保存|发送|输入|关闭|弄好|搞定|完成|操作|处理|找到|填好|启动)[^\s，。！？!?,.;；]{0,10}了|搞定了|完成了|都弄好了|已经好了|切过去了|发过去了|保存好了|点好了)/;
+
+const PREMATURE_COMPLETION_EN_RE =
+  /\b(?:i(?:'ve| have)\s+(?:already\s+)?(?:opened|clicked|switched|changed|saved|sent|typed|closed|updated|done|completed|finished)|all\s+done|all\s+set|it(?:'s| is)\s+(?:all\s+)?done)\b/i;
+
+/**
+ * Returns true if a spoken clause claims a desktop action is ALREADY finished.
+ * Used by the Action-Synced Speech Pipeline to hold back premature "already done!"
+ * claims until we confirm the LLM step actually has no pending tool calls.
+ */
+export function isPrematureCompletionClaim(clause: string): boolean {
+  const clean = clause.trim();
+  if (!clean) return false;
+  return PREMATURE_COMPLETION_CN_RE.test(clean) || PREMATURE_COMPLETION_EN_RE.test(clean);
+}
+
 /**
  * Incrementally consumes streamed LLM text deltas:
  *  - Extracts `[POINT:...]` tags for live cursor flight
@@ -372,6 +389,7 @@ export function inferContextVoiceInstruct(
 export class StreamingSpeechChunker {
   private rawBuf = "";
   private spokenPending = "";
+  private fenceCarry = "";
   private emittedFirst = false;
   private pointFired = false;
   private inCodeFence = false;
@@ -399,8 +417,7 @@ export class StreamingSpeechChunker {
       }
     }
 
-    // Hold back incomplete `[POINT:...` or `[TONE:...` or ``` fence prefixes
-    const cleaned = this.stripForSpeech(delta);
+    const cleaned = this.stripForSpeech(delta, false);
     if (cleaned) {
       this.spokenPending += cleaned;
       this.drainClauses(false);
@@ -409,19 +426,33 @@ export class StreamingSpeechChunker {
   }
 
   flush(): string {
+    const trailing = this.stripForSpeech("", true);
+    if (trailing) {
+      this.spokenPending += trailing;
+    }
     this.drainClauses(true);
     return this.displayText();
   }
 
   displayText(): string {
-    const noTone = parseVoiceToneTag(this.rawBuf).cleanText;
+    const noIncompleteTag = this.rawBuf.replace(/\[(?:POINT|TONE):[^\]]*$/i, "");
+    const noTone = parseVoiceToneTag(noIncompleteTag).cleanText;
     return parsePointTag(noTone).spokenText;
   }
 
-  private stripForSpeech(chunk: string): string {
-    // Re-sanitize from raw delta conservatively; complete tags may span chunks so track via rawBuf?
-    // Even simpler: clean line/tag artifacts safely by stripping complete tags from spokenPending directly.
-    let s = chunk;
+  private stripForSpeech(chunk: string, isFinal: boolean): string {
+    let s = this.fenceCarry + chunk;
+    this.fenceCarry = "";
+
+    // Hold trailing 1-2 backticks in case a ``` code fence is split across SSE chunks
+    if (!isFinal) {
+      const m = /(`{1,2})$/.exec(s);
+      if (m) {
+        this.fenceCarry = m[1];
+        s = s.slice(0, -m[1].length);
+      }
+    }
+
     if (s.includes("```")) {
       const parts = s.split("```");
       let kept = "";
