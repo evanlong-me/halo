@@ -339,6 +339,12 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let res = mac_tools::mouse_action(args)?;
             to_json(&res)
         }
+        "annotate_screen" => {
+            let args: mac_tools::AnnotateScreenPayload =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let res = mac_tools::annotate_screen(args)?;
+            to_json(&res)
+        }
         "screen_sweep_sample" => {
             let args: mac_tools::ScreenSweepSamplePayload =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
@@ -759,6 +765,48 @@ mod tests {
         let clear = dispatch("virtual_cursor", r#"{"cmd":"clear_all"}"#).unwrap();
         assert!(clear.contains("true"));
         assert!(!audio_native::stream_audio_is_active());
+    }
+
+    #[test]
+    fn annotation_trajectory_planner_and_dispatch_work_for_all_styles() {
+        for style in ["circle", "underline", "box", "arrow", "bracket"] {
+            let strokes = mac_tools::plan_annotation_strokes(
+                style, 720.0, 450.0, 140.0, 56.0, 0.0, 0.0, 1440.0, 900.0, 1.2,
+            );
+            assert!(!strokes.is_empty(), "style {style} should produce strokes");
+            for s in &strokes {
+                assert!(s.len() >= 10, "style {style} stroke should be dense for 120Hz cursor tracing");
+                for &(x, y) in s {
+                    assert!((12.0..=1428.0).contains(&x), "x={x} out of screen bounds for {style}");
+                    assert!((12.0..=888.0).contains(&y), "y={y} out of screen bounds for {style}");
+                }
+            }
+        }
+        // Multi-stroke styles emit separate subpaths for natural pen-up hops
+        assert_eq!(
+            mac_tools::plan_annotation_strokes("underline", 720.0, 450.0, 260.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            2
+        );
+        assert_eq!(
+            mac_tools::plan_annotation_strokes("bracket", 720.0, 450.0, 80.0, 220.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            2
+        );
+        assert_eq!(
+            mac_tools::plan_annotation_strokes("arrow", 720.0, 450.0, 36.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            3
+        );
+        let fast = mac_tools::compute_annotation_draw_duration_ms(400.0, Some("fast"));
+        let bal = mac_tools::compute_annotation_draw_duration_ms(400.0, Some("balanced"));
+        let slow = mac_tools::compute_annotation_draw_duration_ms(400.0, Some("cinematic"));
+        assert!(fast < bal && bal < slow);
+
+        let res = dispatch(
+            "annotate_screen",
+            r#"{"x":640,"y":360,"width":120,"height":48,"style":"circle","label":"设置入口","holdSeconds":5.0,"speed":"balanced"}"#,
+        )
+        .unwrap();
+        assert!(res.contains(r#""ok":true"#));
+        assert!(res.contains(r#""style":"circle""#));
     }
 
     #[test]

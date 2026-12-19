@@ -117,6 +117,10 @@ export const pendingCursorFlyRequest = signal<BoardCursorFlyRequest | null>(null
 let nativeIoEnabled = true;
 let itemSeq = 1;
 let annSeq = 1;
+let lastRenderedVersion = 0;
+let lastAnnotationDrawnVersion = 0;
+let renderWaiters: Array<{ targetVersion: number; resolve: () => void }> = [];
+let annotationDrawWaiters: Array<{ targetVersion: number; resolve: () => void }> = [];
 
 export function setBoardNativeIoEnabledForTests(enabled: boolean): void {
   nativeIoEnabled = enabled;
@@ -138,6 +142,93 @@ export function resetBoardStateForTests(): void {
   pendingCursorFlyRequest.set(null);
   itemSeq = 1;
   annSeq = 1;
+  lastRenderedVersion = 0;
+  lastAnnotationDrawnVersion = 0;
+  for (const w of renderWaiters.splice(0, renderWaiters.length)) w.resolve();
+  for (const w of annotationDrawWaiters.splice(0, annotationDrawWaiters.length)) w.resolve();
+}
+
+export function notifyBoardRendered(version: number): void {
+  if (!Number.isFinite(version) || version <= 0) return;
+  if (version > lastRenderedVersion) {
+    lastRenderedVersion = version;
+  }
+  const remaining: typeof renderWaiters = [];
+  for (const w of renderWaiters) {
+    if (lastRenderedVersion >= w.targetVersion) {
+      w.resolve();
+    } else {
+      remaining.push(w);
+    }
+  }
+  renderWaiters = remaining;
+}
+
+export function notifyBoardAnnotationDrawn(version: number): void {
+  if (!Number.isFinite(version) || version <= 0) return;
+  if (version > lastAnnotationDrawnVersion) {
+    lastAnnotationDrawnVersion = version;
+  }
+  const remaining: typeof annotationDrawWaiters = [];
+  for (const w of annotationDrawWaiters) {
+    if (lastAnnotationDrawnVersion >= w.targetVersion) {
+      w.resolve();
+    } else {
+      remaining.push(w);
+    }
+  }
+  annotationDrawWaiters = remaining;
+}
+
+/**
+ * Waits until Halo Board finishes painting newly presented cards or drawing a hand-drawn SVG
+ * annotation stroke, so spoken narration naturally follows the finished visual instead of racing
+ * ahead of an unrendered card or mid-draw stroke. Immediately aborts on `signal`.
+ */
+export async function waitForBoardVisualSettle(
+  kind: "present" | "annotate",
+  targetVersion: number,
+  opts?: { firstOpen?: boolean; signal?: AbortSignal; maxWaitMs?: number },
+): Promise<{ settled: boolean; waitedMs: number }> {
+  if (!nativeIoEnabled || opts?.signal?.aborted) {
+    return { settled: !opts?.signal?.aborted, waitedMs: 0 };
+  }
+  const t0 = Date.now();
+  const alreadySettled =
+    kind === "present"
+      ? lastRenderedVersion >= targetVersion
+      : lastAnnotationDrawnVersion >= targetVersion;
+  if (alreadySettled) {
+    return { settled: true, waitedMs: 0 };
+  }
+  const fallbackCap =
+    opts?.maxWaitMs ??
+    (kind === "annotate" ? 680 : opts?.firstOpen ? 620 : 420);
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (settled: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      opts?.signal?.removeEventListener("abort", onAbort);
+      if (kind === "present") {
+        renderWaiters = renderWaiters.filter((w) => w !== waiter);
+      } else {
+        annotationDrawWaiters = annotationDrawWaiters.filter((w) => w !== waiter);
+      }
+      resolve({ settled, waitedMs: Date.now() - t0 });
+    };
+    const onAbort = () => finish(false);
+    const waiter = { targetVersion, resolve: () => finish(true) };
+    if (kind === "present") {
+      renderWaiters.push(waiter);
+    } else {
+      annotationDrawWaiters.push(waiter);
+    }
+    opts?.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => finish(true), Math.max(80, fallbackCap));
+  });
 }
 
 export function bumpBoardVersion(): void {
@@ -435,8 +526,11 @@ export async function presentOnBoard(params: {
   layout: EffectiveBoardLayout;
   count: number;
   warnings: string[];
+  version: number;
+  wasAlreadyOpen: boolean;
 }> {
   await ensureBoardServerOrigin();
+  const wasAlreadyOpen = boardOpen();
 
   const mode = params.mode ?? "replace";
   const prevItems = mode === "replace" ? [] : [...boardItems()];
@@ -497,6 +591,8 @@ export async function presentOnBoard(params: {
     layout: effLayout,
     count: prevItems.length,
     warnings,
+    version: boardStateVersion(),
+    wasAlreadyOpen,
   };
 }
 
@@ -516,7 +612,10 @@ export function annotateOnBoard(params: {
   ok: boolean;
   annotationId: string;
   count: number;
+  version: number;
+  wasAlreadyOpen: boolean;
 } {
+  const wasAlreadyOpen = boardOpen();
   const items = boardItems();
   const targetId =
     params.targetItemId?.trim() ||
@@ -569,6 +668,8 @@ export function annotateOnBoard(params: {
     ok: true,
     annotationId: id,
     count: boardAnnotations().length,
+    version: boardStateVersion(),
+    wasAlreadyOpen,
   };
 }
 

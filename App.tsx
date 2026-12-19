@@ -71,7 +71,7 @@ import {
   stopBackgroundUpdateChecks,
   updateState,
 } from "./src/agent/updater";
-import { refreshVoiceStatus } from "./src/agent/voice";
+import { outcomeSpeaking, refreshVoiceStatus, voiceStatus } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
 import { getControlProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
@@ -143,7 +143,9 @@ function HaloApp() {
   const isBusy = () =>
     agentStatus() === "running" ||
     agentStatus() === "paused" ||
-    isRealtimeActivelyBusy();
+    isRealtimeActivelyBusy() ||
+    outcomeSpeaking() ||
+    voiceStatus().speaking;
 
   const authGateActive = () => desktopAvailable && !isAccountAuthorized();
 

@@ -16,6 +16,8 @@ import {
   controlBoard,
   ensureBoardServerOrigin,
   getBoardSnapshot,
+  notifyBoardAnnotationDrawn,
+  notifyBoardRendered,
   updateBoardItemFreeformGeometry,
   type BoardLayout,
 } from "../agent/board";
@@ -87,6 +89,14 @@ export function BoardWindow() {
             },
           }),
         );
+        break;
+      }
+      case "rendered": {
+        notifyBoardRendered(Number(msg.version ?? 0));
+        break;
+      }
+      case "annotation_drawn": {
+        notifyBoardAnnotationDrawn(Number(msg.version ?? 0));
         break;
       }
       case "resize": {

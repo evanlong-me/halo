@@ -583,6 +583,9 @@ export function buildBoardWebViewHtml(): string {
   let compareSliderMode = true;
   let resizeTimer = null;
   let lastStructureSig = "";
+  let renderNotifyTimer = null;
+  let annNotifyTimer = null;
+  const animatedAnnotationIds = new Set();
 
   function postToHost(payload) {
     try {
@@ -1135,15 +1138,42 @@ export function buildBoardWebViewHtml(): string {
     }
 
     stageEl.appendChild(svg);
-    for (const p of svg.querySelectorAll("path.ann-stroke")) {
-      try {
-        const len = Math.max(24, Math.ceil(p.getTotalLength()));
-        p.setAttribute("stroke-dasharray", String(len));
-        p.setAttribute("stroke-dashoffset", String(len));
-      } catch (_) {
-        p.setAttribute("stroke-dasharray", "600");
-        p.setAttribute("stroke-dashoffset", "600");
+    let hasFreshAnimatedStroke = false;
+    const currentAnnIds = new Set(anns.map((a) => a.id));
+    for (const oldId of Array.from(animatedAnnotationIds)) {
+      if (!currentAnnIds.has(oldId)) animatedAnnotationIds.delete(oldId);
+    }
+    const paths = svg.querySelectorAll("path.ann-stroke");
+    let pathIdx = 0;
+    for (const ann of anns) {
+      if (ann.kind === "highlight" || ann.kind === "spotlight" || ann.kind === "note") continue;
+      const p = paths[pathIdx++];
+      if (!p) continue;
+      const isFresh = !animatedAnnotationIds.has(ann.id);
+      if (isFresh) {
+        animatedAnnotationIds.add(ann.id);
+        hasFreshAnimatedStroke = true;
+        try {
+          const len = Math.max(24, Math.ceil(p.getTotalLength()));
+          p.setAttribute("stroke-dasharray", String(len));
+          p.setAttribute("stroke-dashoffset", String(len));
+        } catch (_) {
+          p.setAttribute("stroke-dasharray", "600");
+          p.setAttribute("stroke-dashoffset", "600");
+        }
+      } else {
+        p.style.animation = "none";
+        p.removeAttribute("stroke-dasharray");
+        p.removeAttribute("stroke-dashoffset");
       }
+    }
+
+    if (typeof state.version === "number" && state.version > 0) {
+      const targetVer = state.version;
+      clearTimeout(annNotifyTimer);
+      annNotifyTimer = setTimeout(() => {
+        postToHost({ type: "annotation_drawn", version: targetVer });
+      }, hasFreshAnimatedStroke ? 490 : 80);
     }
   }
 
@@ -1201,6 +1231,9 @@ export function buildBoardWebViewHtml(): string {
       updateCardSpotlightClasses();
       requestAnimationFrame(() => {
         renderAnnotations();
+        if (typeof state.version === "number" && state.version > 0) {
+          postToHost({ type: "rendered", version: state.version });
+        }
       });
       return;
     }
@@ -1246,6 +1279,13 @@ export function buildBoardWebViewHtml(): string {
     requestAnimationFrame(() => {
       renderAnnotations();
       scheduleResizeReport();
+      if (typeof state.version === "number" && state.version > 0) {
+        const targetVer = state.version;
+        clearTimeout(renderNotifyTimer);
+        renderNotifyTimer = setTimeout(() => {
+          postToHost({ type: "rendered", version: targetVer });
+        }, 240);
+      }
     });
   }
 

@@ -26,6 +26,7 @@ import {
   assessToolRisk,
   buildGuiTraceEntry,
   buildWorkingMemoryEchoSection,
+  decidePreToolSpeechGate,
   decideTaskRouting,
   extractSpokenSummary,
   getReplayableCachedSteps,
@@ -34,6 +35,7 @@ import {
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
   isSubstantiveActionTool,
+  isVisualTeardownToolCall,
   MAX_AX_SNAP_RADIUS_PX,
   openAgent,
   parseSoftResetIntent,
@@ -88,7 +90,9 @@ import {
   waitForLocalSpeechIdle,
 } from "./src/agent/local-live";
 import {
+  batchCursorUpdates,
   beginSpatialCursorAction,
+  clearCursorActivitiesByPrefix,
   clearCursorActivity,
   CURSOR_PRIORITY,
   endSpatialCursorAction,
@@ -96,9 +100,11 @@ import {
   isSpatialCursorDwellActive,
   releaseSpatialCursorDwell,
   resetCursorCoordinatorForTests,
+  retainSpatialCursorDwell,
   sanitizeSingleLineCursorLabel,
   setCursorActivity,
   setCursorDispatchSinkForTests,
+  setNativeCursorTransportForTests,
 } from "./src/agent/cursor-status";
 import {
   buildFeedbackPayload,
@@ -140,10 +146,13 @@ import {
   computeIdealBoardSize,
   controlBoard,
   inferBoardItemKindFromPath,
+  notifyBoardAnnotationDrawn,
+  notifyBoardRendered,
   presentOnBoard,
   resetBoardStateForTests,
   resolveEffectiveBoardLayout,
   setBoardNativeIoEnabledForTests,
+  waitForBoardVisualSettle,
 } from "./src/agent/board";
 import { buildBoardWebViewHtml } from "./src/ui/boardHtml";
 import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "./src/agent/mcp";
@@ -5034,6 +5043,180 @@ test("multi-style screen annotations, tool spoken_text playback, self-demo pacin
   }
 });
 
+test("visual_first timing syncs real-cursor annotations, Halo Board settle handshake, teardown speech protection, and System One rules", async () => {
+  // 1. Tag parser & System One deterministic rules for visual_first (screen annotation & Halo Board)
+  expect(parseTimingTag("[TIMING:visual_first] 你看这里就是设置按钮。")).toEqual({
+    cleanText: "你看这里就是设置按钮。",
+    timingMode: "visual_first",
+  });
+  const circleRule = decideTurnTimingByRules({ utterance: "帮我把右上角的设置按钮圈出来" });
+  expect(circleRule.timingMode).toBe("visual_first");
+  expect(circleRule.isHardVisualFirst).toBe(true);
+  expect(circleRule.pace).toBe("steady");
+
+  const boardRule = decideTurnTimingByRules({ utterance: "用小黑板展示一下今天的三项重点" });
+  expect(boardRule.timingMode).toBe("visual_first");
+  expect(boardRule.isHardVisualFirst).toBe(true);
+
+  const openBoardFollowup = decideTurnTimingByRules({
+    utterance: "再详细讲解一下第二点",
+    boardOpen: true,
+  });
+  expect(openBoardFollowup.timingMode).toBe("visual_first");
+
+  // Hard visual_first protects explicit annotation/board turns from accidental downgrade to act_first
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => ({
+      ok: true,
+      device: "gpu",
+      latencyMs: 28,
+      answers: {
+        timing_mode: { value: "act_first", confidence: 0.91 },
+        speech_pace: { value: "steady", confidence: 0.85 },
+        complexity: { value: "normal", confidence: 0.8 },
+      },
+    }),
+  });
+  try {
+    const protectedVisual = await decideLiveTurnProfile({
+      utterance: "把导出按钮圈出来告诉我",
+      boardOpen: false,
+    });
+    expect(protectedVisual.timingMode).toBe("visual_first");
+  } finally {
+    setSystemOneAdapterForTests(null);
+  }
+
+  // 2. LocalSpeechPipeline holds narration under visual_first until visual drawing completes
+  const spokenOrder: string[] = [];
+  const pVisual = new LocalSpeechPipeline({
+    turnGen: 901,
+    stepIndex: 0,
+    initialTimingMode: "visual_first",
+    enqueueSink: async (_gen, clause) => {
+      spokenOrder.push(clause);
+      return true;
+    },
+  });
+  pVisual.pushDelta("你看右上角这个齿轮图标，点进去就能改快捷键。");
+  pVisual.markToolCallStarted("annotate_screen");
+  await pVisual.finish(true, ["annotate_screen"]);
+  // MUST NOT speak before annotate_screen finishes drawing!
+  expect(spokenOrder).toEqual([]);
+  expect(pVisual.hasHeldVisualSpeech()).toBe(true);
+  // Once drawing finishes, releaseHeldVisualSpeech flows cleanly into TTS
+  const released = await pVisual.releaseHeldVisualSpeech();
+  expect(released).toBe(true);
+  expect(spokenOrder.join("")).toBe("你看右上角这个齿轮图标，点进去就能改快捷键。");
+
+  // 3. visual_first step calling a non-visual prep tool (e.g. web_search) still speaks its transition
+  const prepSpoken: string[] = [];
+  const pPrep = new LocalSpeechPipeline({
+    turnGen: 902,
+    stepIndex: 0,
+    initialTimingMode: "visual_first",
+    enqueueSink: async (_gen, clause) => {
+      prepSpoken.push(clause);
+      return true;
+    },
+  });
+  pPrep.pushDelta("好，我先查一下资料，等会列在小黑板上给你看。");
+  pPrep.markToolCallStarted("web_search");
+  await pPrep.finish(true, ["web_search"]);
+  expect(prepSpoken.join("")).toBe("好，我先查一下资料，等会列在小黑板上给你看。");
+
+  // 4. Unified pre-tool speech gate protects board teardown, multi-beat visuals, and four timing modes
+  expect(isVisualTeardownToolCall("board_control", { action: "hide" })).toBe(true);
+  expect(isVisualTeardownToolCall("board_control", { action: "clear" })).toBe(true);
+  expect(isVisualTeardownToolCall("board_control", { action: "show" })).toBe(false);
+  expect(isVisualTeardownToolCall("end_voice_session")).toBe(true);
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "concurrent",
+      toolCalls: [{ name: "board_control", arguments: { action: "hide" } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "concurrent",
+      toolCalls: [{ name: "annotate_screen", arguments: { x: 500, y: 300, label: "按钮" } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: true,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "visual_first",
+      toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 300 } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "act_first",
+      toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 300 } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("none");
+
+  // 5. Halo Board visual settle handshake resolves immediately upon WebView rendered/annotation_drawn ack
+  resetBoardStateForTests();
+  setBoardNativeIoEnabledForTests(true);
+  try {
+    const presentWait = waitForBoardVisualSettle("present", 3, { maxWaitMs: 800 });
+    setTimeout(() => notifyBoardRendered(3), 15);
+    const presentRes = await presentWait;
+    expect(presentRes.settled).toBe(true);
+    expect(presentRes.waitedMs).toBeLessThan(300);
+
+    const annWait = waitForBoardVisualSettle("annotate", 4, { maxWaitMs: 800 });
+    setTimeout(() => notifyBoardAnnotationDrawn(4), 15);
+    const annRes = await annWait;
+    expect(annRes.settled).toBe(true);
+    expect(annRes.waitedMs).toBeLessThan(300);
+  } finally {
+    setBoardNativeIoEnabledForTests(false);
+    resetBoardStateForTests();
+  }
+
+  // 6. Board WebView HTML emits rendered/annotation_drawn acks & avoids re-animating old strokes
+  const html = buildBoardWebViewHtml();
+  expect(html).toContain("annotation_drawn");
+  expect(html).toContain("animatedAnnotationIds");
+  expect(html).toContain('type: "rendered"');
+
+  // 7. Tools expose spoken_text on board_present and wait_for_speech across board/annotate/nav tools
+  const tools = getToolsForMode(true, { liveScreenShare: true, liveVoiceMode: true });
+  const boardPresentProps = (
+    tools.find((t) => t.name === "board_present")?.parameters as {
+      properties?: Record<string, unknown>;
+    }
+  )?.properties;
+  expect(boardPresentProps?.spoken_text).toBeDefined();
+  expect(boardPresentProps?.wait_for_speech).toBeDefined();
+  for (const name of ["board_annotate", "board_control", "annotate_screen", "open_app", "keyboard_hotkey"]) {
+    const props = (
+      tools.find((t) => t.name === name)?.parameters as {
+        properties?: Record<string, unknown>;
+      }
+    )?.properties;
+    expect(props?.wait_for_speech).toBeDefined();
+  }
+});
+
 test("desktop beta account enforces top-100 eligibility, strict 1-device lock, and anti-tamper gate", async () => {
   const keychain = new Map<string, string>();
   const fpA = "a".repeat(64);
@@ -5201,4 +5384,101 @@ test("desktop beta account enforces top-100 eligibility, strict 1-device lock, a
   expect(mapAuthErrorMessage("not_beta_eligible", { position: 135, limit: 100 })).toContain("#135");
   await signOutDesktopAccount();
   resetAccountStateForTest();
+});
+
+test("atomic cursor batch teardown emits a single hide with zero stale mode flashes", () => {
+  resetCursorCoordinatorForTests();
+  const dispatched: Array<{ cmd: string; label?: string }> = [];
+  setCursorDispatchSinkForTests((payload) => {
+    dispatched.push({ cmd: payload.cmd, label: payload.label });
+  });
+
+  try {
+    // Simulate Halo self-closing via `end_voice_session` while live_voice + fg_task + dwell are active
+    setCursorActivity({
+      id: "live_voice",
+      label: "思考中…",
+      mode: "live",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+    });
+    setCursorActivity({
+      id: "fg_task",
+      label: "结束实时对话…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+    });
+    retainSpatialCursorDwell();
+    dispatched.length = 0;
+
+    batchCursorUpdates(
+      () => {
+        clearCursorActivity("live_voice", { force: true });
+        clearCursorActivity("fg_task");
+        clearCursorActivitiesByPrefix("tool:");
+        releaseSpatialCursorDwell({ force: true });
+      },
+      { force: true },
+    );
+
+    expect(dispatched).toEqual([{ cmd: "hide", label: undefined }]);
+  } finally {
+    setCursorDispatchSinkForTests(null);
+    resetCursorCoordinatorForTests();
+  }
+});
+
+test("serialized native cursor transport strictly orders hide after in-flight mode and coalesces stale modes", async () => {
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests(null);
+
+  const started: Array<{ cmd: string; label?: string }> = [];
+  const completed: Array<{ cmd: string; label?: string }> = [];
+  let releaseFirst!: () => void;
+  let firstCall = true;
+
+  setNativeCursorTransportForTests(async (payload) => {
+    const entry = { cmd: payload.cmd, label: payload.label };
+    started.push(entry);
+    if (firstCall) {
+      firstCall = false;
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    }
+    completed.push(entry);
+  });
+
+  try {
+    // 1. First mode IPC enters transport and stays in flight
+    setCursorActivity({
+      id: "live_voice",
+      label: "思考中…",
+      mode: "live",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+    });
+    // 2. While first IPC is still in flight, an intermediate mode update and then hide arrive
+    setCursorActivity({
+      id: "fg_task",
+      label: "结束实时对话…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+    });
+    clearCursorActivity("fg_task");
+    clearCursorActivity("live_voice", { force: true });
+
+    // Hide must NOT start concurrently before the first in-flight IPC settles
+    expect(started).toEqual([{ cmd: "mode", label: "思考中…" }]);
+
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Stale intermediate mode updates coalesced directly into hide, arriving strictly AFTER mode
+    expect(completed).toEqual([
+      { cmd: "mode", label: "思考中…" },
+      { cmd: "hide", label: undefined },
+    ]);
+  } finally {
+    setNativeCursorTransportForTests(null);
+    resetCursorCoordinatorForTests();
+  }
 });

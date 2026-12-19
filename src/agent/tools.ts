@@ -441,6 +441,11 @@ export const ALL_TOOLS: ToolSpec[] = [
           items: { type: "string" },
           description: "Key combination list",
         },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: wait for current spoken narration to finish before pressing this shortcut.",
+        },
       },
       required: ["keys"],
     },
@@ -470,6 +475,11 @@ export const ALL_TOOLS: ToolSpec[] = [
       type: "object",
       properties: {
         name: { type: "string" },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: wait for current spoken narration to finish before switching apps.",
+        },
       },
       required: ["name"],
     },
@@ -516,7 +526,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "board_present",
     description:
-      "Show or update Halo's floating visual board (Halo Board) with short cards, Markdown, code, media, files, or HTML. Keep content concise; use mode='append' or 'update' to reveal points progressively while speaking.",
+      "Show or update Halo's floating visual board (Halo Board) with short cards, Markdown, code, media, files, or HTML. Waits until the card finishes rendering before returning so voice narration flows naturally right after display. Keep content concise; use mode='append' or 'update' to reveal points progressively one beat at a time.",
     parameters: {
       type: "object",
       properties: {
@@ -552,6 +562,16 @@ export const ALL_TOOLS: ToolSpec[] = [
             },
           },
         },
+        spoken_text: {
+          type: "string",
+          description:
+            "Optional brief spoken line played naturally RIGHT AFTER the board card finishes rendering.",
+        },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: wait for prior spoken narration to finish before updating the board.",
+        },
       },
       required: ["items"],
     },
@@ -559,7 +579,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "board_annotate",
     description:
-      "Draw an animated hand-drawn annotation (circle, arrow, underline, highlight, box, note, spotlight) inside Halo Board.",
+      "Draw an animated hand-drawn annotation (circle, arrow, underline, highlight, box, note, spotlight) inside Halo Board. Waits until the hand-drawn stroke finishes animating before returning so speech naturally follows the finished drawing.",
     parameters: {
       type: "object",
       properties: {
@@ -591,14 +611,19 @@ export const ALL_TOOLS: ToolSpec[] = [
         spotlight: { type: "boolean", description: "Dim other cards to focus the target" },
         spoken_text: {
           type: "string",
-          description: "Optional brief spoken line to play aloud with the annotation",
+          description: "Optional brief spoken line played naturally AFTER the annotation stroke finishes drawing.",
+        },
+        wait_for_speech: {
+          type: "boolean",
+          description: "Optional: wait for prior spoken narration to finish before drawing this annotation.",
         },
       },
     },
   },
   {
     name: "board_control",
-    description: "Control Halo Board: show, hide, clear, change layout, resize, toggle pin, remove an item, or clear annotations.",
+    description:
+      "Control Halo Board: show, hide, clear, change layout, resize, toggle pin, remove an item, or clear annotations. Hide/clear/remove actions automatically wait for active speech to finish so the board never vanishes mid-sentence.",
     parameters: {
       type: "object",
       properties: {
@@ -614,6 +639,10 @@ export const ALL_TOOLS: ToolSpec[] = [
         height: { type: "number" },
         item_id: { type: "string" },
         pinned: { type: "boolean" },
+        wait_for_speech: {
+          type: "boolean",
+          description: "Optional: explicitly wait for current spoken narration to finish before applying this control.",
+        },
       },
       required: ["action"],
     },
@@ -621,7 +650,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "annotate_screen",
     description:
-      "Move the macOS mouse near a UI element and draw a smooth animated hand-drawn screen annotation (non-blocking, click-through) without clicking. Supports multiple natural trajectories via `style` (`auto`, `circle`, `underline`, `box`, `arrow`, `bracket`).",
+      "Smoothly glide the real macOS mouse cursor along the annotation trajectory and draw a hand-drawn screen annotation frame-by-frame (non-blocking, click-through) without clicking. Waits until the cursor finishes tracing the full stroke before returning so voice narration flows naturally right after drawing. Supports `style`: `auto`, `circle`, `underline`, `box`, `arrow`, `bracket`.",
     parameters: {
       type: "object",
       properties: {
@@ -648,7 +677,13 @@ export const ALL_TOOLS: ToolSpec[] = [
         label: { type: "string", description: "Short caption shown beside the annotation" },
         spoken_text: {
           type: "string",
-          description: "Optional brief spoken line to play aloud with the annotation",
+          description:
+            "Optional brief spoken line played naturally RIGHT AFTER the real cursor finishes drawing this annotation.",
+        },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: wait for prior spoken narration to finish before drawing this annotation.",
         },
       },
       required: ["x", "y", "label", "coordinate_space"],

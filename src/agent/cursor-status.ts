@@ -113,6 +113,8 @@ export function formatCompactCursorSnapshot(
   };
 }
 
+export type VirtualCursorCommandPayload = Parameters<typeof Native.virtualCursor>[0];
+
 const activitySlots = new Map<string, CursorActivitySlot>();
 let transientTimer: ReturnType<typeof setTimeout> | null = null;
 let spatialDwellTimer: ReturnType<typeof setTimeout> | null = null;
@@ -121,6 +123,45 @@ let spatialDwellActive = false;
 let lastDispatchedKey = "";
 let cursorSuspendedForCircle = false;
 let activeSpatialActionToken = 0;
+let batchDepth = 0;
+let batchDirty = false;
+let batchForce = false;
+
+// Strictly serializes native `virtual_cursor` bridge calls so Rust's multi-threaded blocking
+// pool can NEVER reorder an older `mode`/`status` command after a newer `hide` command.
+let nativeCursorTransport: (payload: VirtualCursorCommandPayload) => Promise<unknown> = (payload) =>
+  Native.virtualCursor(payload);
+const pendingNativePayloads: VirtualCursorCommandPayload[] = [];
+let nativeDispatchDraining = false;
+
+function isCoalescableCursorSnapshotCmd(cmd: string): boolean {
+  return cmd === "mode" || cmd === "status";
+}
+
+function enqueueNativeVirtualCursor(payload: VirtualCursorCommandPayload): void {
+  const last = pendingNativePayloads[pendingNativePayloads.length - 1];
+  if (
+    last &&
+    isCoalescableCursorSnapshotCmd(last.cmd) &&
+    (isCoalescableCursorSnapshotCmd(payload.cmd) || payload.cmd === "hide")
+  ) {
+    pendingNativePayloads[pendingNativePayloads.length - 1] = payload;
+  } else {
+    pendingNativePayloads.push(payload);
+  }
+  if (nativeDispatchDraining) return;
+  nativeDispatchDraining = true;
+  void (async () => {
+    try {
+      while (pendingNativePayloads.length > 0) {
+        const next = pendingNativePayloads.shift()!;
+        await nativeCursorTransport(next).catch(() => undefined);
+      }
+    } finally {
+      nativeDispatchDraining = false;
+    }
+  })();
+}
 
 function clearSpatialDwellTimers(): void {
   if (spatialDwellTimer) {
@@ -133,18 +174,28 @@ function clearSpatialDwellTimers(): void {
   }
 }
 
-let dispatchSink: (payload: Parameters<typeof Native.virtualCursor>[0]) => void = (payload) => {
-  void Native.virtualCursor(payload).catch(() => undefined);
+let dispatchSink: (payload: VirtualCursorCommandPayload) => void = (payload) => {
+  enqueueNativeVirtualCursor(payload);
 };
 
+export function dispatchCursorCommand(payload: VirtualCursorCommandPayload): void {
+  dispatchSink(payload);
+}
+
 export function setCursorDispatchSinkForTests(
-  sink: ((payload: Parameters<typeof Native.virtualCursor>[0]) => void) | null,
+  sink: ((payload: VirtualCursorCommandPayload) => void) | null,
 ): void {
   dispatchSink =
     sink ??
     ((payload) => {
-      void Native.virtualCursor(payload).catch(() => undefined);
+      enqueueNativeVirtualCursor(payload);
     });
+}
+
+export function setNativeCursorTransportForTests(
+  transport: ((payload: VirtualCursorCommandPayload) => Promise<unknown>) | null,
+): void {
+  nativeCursorTransport = transport ?? ((payload) => Native.virtualCursor(payload));
 }
 
 export function resetCursorCoordinatorForTests(): void {
@@ -158,6 +209,34 @@ export function resetCursorCoordinatorForTests(): void {
   lastDispatchedKey = "";
   cursorSuspendedForCircle = false;
   activeSpatialActionToken = 0;
+  batchDepth = 0;
+  batchDirty = false;
+  batchForce = false;
+  pendingNativePayloads.length = 0;
+  nativeDispatchDraining = false;
+}
+
+/**
+ * Batches multiple cursor slot mutations (e.g. session teardown clearing `live_voice`, `fg_task`,
+ * `tool:*`, and spatial dwell) into a single atomic flush so intermediate stale states are never
+ * emitted before `hide`.
+ */
+export function batchCursorUpdates(fn: () => void, opts?: { force?: boolean }): void {
+  batchDepth += 1;
+  try {
+    fn();
+  } finally {
+    batchDepth = Math.max(0, batchDepth - 1);
+    if (batchDepth === 0) {
+      const shouldFlush = batchDirty || Boolean(opts?.force);
+      const shouldForce = batchForce || Boolean(opts?.force);
+      batchDirty = false;
+      batchForce = false;
+      if (shouldFlush) {
+        flushCursorStatus({ force: shouldForce });
+      }
+    }
+  }
 }
 
 export function isSpatialCursorDwellActive(): boolean {
@@ -271,6 +350,13 @@ export function getActiveCursorSnapshot(): CompactCursorSnapshot {
 }
 
 export function flushCursorStatus(opts?: { force?: boolean }): void {
+  if (batchDepth > 0) {
+    batchDirty = true;
+    if (opts?.force) {
+      batchForce = true;
+    }
+    return;
+  }
   const snap = formatCompactCursorSnapshot(activitySlots.values());
   if (!snap.visible) {
     cursorSuspendedForCircle = false;
@@ -329,6 +415,10 @@ export function setCursorActivity(
 }
 
 export function clearCursorActivity(id: string, opts?: { force?: boolean }): void {
+  if (id === "transient_feedback" && transientTimer) {
+    clearTimeout(transientTimer);
+    transientTimer = null;
+  }
   const existed = activitySlots.delete(id);
   if (existed || opts?.force) {
     flushCursorStatus(opts);

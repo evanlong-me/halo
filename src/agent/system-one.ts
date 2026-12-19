@@ -7,7 +7,7 @@
  * stutters) with 0ms deterministic high-confidence rule fallback.
  *
  * One concurrent call evaluates multiple structured decisions at once:
- *  - `timing_mode`: `speak_first` (先说后做) | `concurrent` (边说边做) | `act_first` (先做后说)
+ *  - `timing_mode`: `speak_first` (先说后做) | `visual_first` (先画/先展后说) | `concurrent` (边说边做) | `act_first` (先做后说)
  *  - `speech_pace`: `snappy` (轻快干脆) | `steady` (从容讲解) | `cautious` (沉稳确认)
  *  - `task_routing`: `continue` | `new_task` (drops stale screenshots on topic switch -> saves 3K–15K tokens)
  *  - `complexity`: `trivial` | `normal` | `complex` (adaptive `thinkingLevel` throttling)
@@ -46,6 +46,8 @@ export interface LiveTurnProfileInput {
   activeWindowTitle?: string;
   recentGoal?: string;
   hasActivePlan?: boolean;
+  /** Whether Halo Board (小黑板) is currently open on screen. */
+  boardOpen?: boolean;
   /** Optional task routing context when a prior live/PTT task exists. */
   taskRoutingInput?: TaskRoutingInput | null;
   /** Optional timeout cap in ms (default 220ms, hidden inside LLM TTFT). */
@@ -160,6 +162,12 @@ const CAUTIOUS_CONTEXT_RE =
 const COMPLEX_TASK_RE =
   /(?:对比|比较|分析|总结.*并|整理.*并|重构|排查|诊断|写一份|写一个|设计|规划|方案|报告|调研|多个|批量|所有|全部|步骤|然后.*再|并且.*再|\b(?:compare|analyze|refactor|diagnose|debug|design|plan|report|research|multiple|batch|all\s+of)\b)/i;
 
+const CN_VISUAL_FIRST_RE =
+  /(?:小黑板|白板|画圈|圈出来|圈一下|圈出|标出来|标注一下|标一下|画线|画条线|画个框|框出来|框一下|指给我看|指一下|指出来|在哪里|在哪儿|点哪(?:个|里)|哪个按钮|帮我指|高亮(?:一下|出来)?|列在(?:黑板|小黑板|看板)|展示(?:在|到)小黑板|用小黑板)/;
+
+const EN_VISUAL_FIRST_RE =
+  /(?:halo\s*board|whiteboard|show\s+(?:it\s+)?on\s+(?:the\s+)?board|circle\s+(?:it|that|the)|highlight\s+(?:it|that|the)|annotate\s+(?:the\s+)?screen|point\s+(?:out|to)\s+(?:it|that|the|where)|where\s+is\s+(?:the|that)\s+(?:button|icon|setting|option|menu))/i;
+
 const EXPLAIN_OR_DEMO_HINT_RE =
   /(?:介绍|讲解|演示|说明|解释|为什么|怎么回事|原理|看看|读一下|总结|讲讲|聊聊|告诉我|\b(?:explain|introduce|demo|walkthrough|why|how\s+does|summarize|tell\s+me)\b)/i;
 
@@ -169,12 +177,15 @@ export interface RuleTimingResult {
   confidence: number;
   /** True when user explicitly demanded strict speak-before-act pacing or farewell; model should not override to act_first. */
   isHardSpeakFirst: boolean;
+  /** True when user explicitly asked for screen annotation or Halo Board visual presentation; model should not downgrade to act_first. */
+  isHardVisualFirst: boolean;
   reason: string;
 }
 
 export function decideTurnTimingByRules(input: {
   utterance: string;
   recentGoal?: string;
+  boardOpen?: boolean;
 }): RuleTimingResult {
   const clean = input.utterance.replace(/\s+/g, " ").trim();
   const combined = `${input.recentGoal ?? ""}\n${clean}`;
@@ -191,7 +202,20 @@ export function decideTurnTimingByRules(input: {
       pace: isCautious ? "cautious" : "steady",
       confidence: 0.94,
       isHardSpeakFirst: true,
+      isHardVisualFirst: false,
       reason: "explicit_speak_first_or_farewell",
+    };
+  }
+
+  // Explicit screen annotation or Halo Board presentation: draw/render first, then speak cleanly
+  if (CN_VISUAL_FIRST_RE.test(clean) || EN_VISUAL_FIRST_RE.test(clean)) {
+    return {
+      timingMode: "visual_first",
+      pace: isCautious ? "cautious" : "steady",
+      confidence: 0.9,
+      isHardSpeakFirst: false,
+      isHardVisualFirst: true,
+      reason: "explicit_visual_annotation_or_board",
     };
   }
 
@@ -202,7 +226,25 @@ export function decideTurnTimingByRules(input: {
       pace: "steady",
       confidence: 0.84,
       isHardSpeakFirst: false,
+      isHardVisualFirst: false,
       reason: "walkthrough_context_carry",
+    };
+  }
+
+  // Ongoing board/annotation follow-up while Halo Board is open
+  if (
+    input.boardOpen &&
+    EXPLAIN_OR_DEMO_HINT_RE.test(clean) &&
+    !CN_INSTANT_ACT_FIRST_RE.test(clean) &&
+    !EN_INSTANT_ACT_FIRST_RE.test(clean)
+  ) {
+    return {
+      timingMode: "visual_first",
+      pace: isCautious ? "cautious" : "steady",
+      confidence: 0.8,
+      isHardSpeakFirst: false,
+      isHardVisualFirst: false,
+      reason: "active_board_presentation_carry",
     };
   }
 
@@ -217,6 +259,7 @@ export function decideTurnTimingByRules(input: {
       pace: isCautious ? "cautious" : "snappy",
       confidence: 0.88,
       isHardSpeakFirst: false,
+      isHardVisualFirst: false,
       reason: "instant_single_action_rule",
     };
   }
@@ -227,6 +270,7 @@ export function decideTurnTimingByRules(input: {
       pace: "cautious",
       confidence: 0.72,
       isHardSpeakFirst: false,
+      isHardVisualFirst: false,
       reason: "cautious_default_concurrent",
     };
   }
@@ -237,6 +281,7 @@ export function decideTurnTimingByRules(input: {
     pace,
     confidence: 0.65,
     isHardSpeakFirst: false,
+    isHardVisualFirst: false,
     reason: "default_concurrent",
   };
 }
@@ -351,6 +396,7 @@ export async function decideLiveTurnProfile(
   const ruleTiming = decideTurnTimingByRules({
     utterance: input.utterance,
     recentGoal: input.recentGoal,
+    boardOpen: input.boardOpen,
   });
   const ruleComplexity = decideComplexityByRules(input.utterance, Boolean(input.hasActivePlan));
   const ruleTaskRouting = input.taskRoutingInput
@@ -379,17 +425,19 @@ export async function decideLiveTurnProfile(
     input.activeWindowTitle ? `当前窗口: ${input.activeWindowTitle.trim().slice(0, 80)}` : "",
     input.recentGoal ? `上一轮任务: ${input.recentGoal.trim().slice(0, 140)}` : "",
     input.hasActivePlan ? "当前状态: 存在进行中的多步计划" : "",
+    input.boardOpen ? "小黑板状态: 当前已打开展示中" : "",
   ].filter(Boolean);
 
   const questions: Record<string, SystemOneQuestionSpec> = {
     timing_mode: {
       type: "choice",
       prompt:
-        "判断助手对这条语音指令的最佳说话与操作时序：\n" +
+        "判断助手对这条指令的最佳说话与视觉/操作时序：\n" +
         "A=先说后做(录屏谢幕/教学演示/要求说完介绍完再点/道别挂断/切走正在讲的页面)\n" +
-        "B=边说边做(普通多步桌面任务/搜索整理/画圈指路/纯闲聊问答)\n" +
-        "C=先做后说(简短瞬时操控如静音暂停切歌滚屏关弹窗打开软件/需先执行看结果再汇报)",
-      options: { A: "speak_first", B: "concurrent", C: "act_first" },
+        "B=先画或先展后说(画圈画线指路/标注屏幕位置/在小黑板展示卡片或对比并讲解，需画完展示完再自然说话)\n" +
+        "C=边说边做(普通多步桌面任务/搜索整理/纯闲聊问答)\n" +
+        "D=先做后说(简短瞬时操控如静音暂停切歌滚屏关弹窗打开软件/需先执行看结果再汇报)",
+      options: { A: "speak_first", B: "visual_first", C: "concurrent", D: "act_first" },
     },
     speech_pace: {
       type: "choice",
@@ -434,7 +482,7 @@ export async function decideLiveTurnProfile(
   const timingAns = readConfidentAnswer(
     localRes.answers,
     "timing_mode",
-    ["speak_first", "concurrent", "act_first"] as const,
+    ["speak_first", "visual_first", "concurrent", "act_first"] as const,
     0.62,
   );
   const paceAns = readConfidentAnswer(
@@ -466,6 +514,7 @@ export async function decideLiveTurnProfile(
   if (timingAns) {
     const canApply =
       !ruleTiming.isHardSpeakFirst &&
+      !(ruleTiming.isHardVisualFirst && timingAns.value === "act_first") &&
       // Require slightly higher confidence (0.68) to suppress speech via `act_first`
       (timingAns.value !== "act_first" || timingAns.confidence >= 0.68);
     if (canApply) {

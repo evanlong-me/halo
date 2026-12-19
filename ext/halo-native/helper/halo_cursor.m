@@ -26,6 +26,7 @@ static const CGFloat kHotspotY = 48.0;
 
 #define MAX_RIPPLES 6
 #define MAX_TRAIL_POINTS 48
+#define MAX_TRACE_POINTS 512
 static const NSTimeInterval kRippleDuration = 0.34;
 static const NSTimeInterval kClickPressDuration = 0.15;
 static const NSTimeInterval kTrailLifetime = 0.19;
@@ -72,6 +73,11 @@ typedef struct {
     CGPoint ptCG;
     NSTimeInterval time;
 } TrailSample;
+
+typedef struct {
+    CGPoint ptCG;
+    BOOL moveTo;
+} TracePoint;
 
 static BOOL haloIsSystemDarkMode(void) {
     NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
@@ -301,6 +307,8 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
 @interface HaloCircleOverlayView : NSView {
     TrailSample _trail[MAX_TRAIL_POINTS];
     int _trailCount;
+    TracePoint _tracePoints[MAX_TRACE_POINTS];
+    int _traceCount;
 }
 @property(nonatomic, assign) CGPoint screenOriginCG; // Top-left of this screen in global CG coords
 @property(nonatomic, assign) CGPoint centerCG;
@@ -312,6 +320,7 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
 @property(nonatomic, assign) CGFloat strokeAlpha;    // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat darkMix;        // 0.0 = Light, 1.0 = Dark
 @property(nonatomic, assign) CGFloat breathPhase;
+@property(nonatomic, assign) BOOL useLiveTrace;      // True when Rust streams real-cursor 120Hz trace points
 @property(nonatomic, copy) NSString *hintLabel;      // Independent hint pill anchored cleanly near annotation
 @property(nonatomic, assign) CGFloat hintAlpha;      // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat hintOffsetY;    // Gentle upward float during slow fade-out
@@ -326,6 +335,9 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
 - (BOOL)pruneTrailAtTime:(NSTimeInterval)now;
 - (BOOL)hasTrailSamples;
 - (void)clearTrail;
+- (void)resetLiveTrace;
+- (void)appendLiveTracePointCG:(CGPoint)ptCG moveTo:(BOOL)moveTo;
+- (BOOL)hasLiveTrace;
 - (NSRect)computeActiveDirtyRect;
 @end
 
@@ -375,6 +387,29 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
     _trailCount = 0;
 }
 
+- (void)resetLiveTrace {
+    _traceCount = 0;
+}
+
+- (void)appendLiveTracePointCG:(CGPoint)ptCG moveTo:(BOOL)moveTo {
+    if (_traceCount >= MAX_TRACE_POINTS) {
+        return;
+    }
+    if (!moveTo && _traceCount > 0) {
+        CGPoint prev = _tracePoints[_traceCount - 1].ptCG;
+        if (hypot(ptCG.x - prev.x, ptCG.y - prev.y) < 0.6) {
+            return;
+        }
+    }
+    _tracePoints[_traceCount].ptCG = ptCG;
+    _tracePoints[_traceCount].moveTo = moveTo || (_traceCount == 0);
+    _traceCount += 1;
+}
+
+- (BOOL)hasLiveTrace {
+    return _traceCount > 0;
+}
+
 - (CGRect)computeHintPillRectForWidth:(CGFloat)pillW height:(CGFloat)pillH {
     CGFloat viewW = self.bounds.size.width;
     CGFloat viewH = self.bounds.size.height;
@@ -395,13 +430,25 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
             pillY = localCenter.y - self.ry - pillH - 10.0 + self.hintOffsetY;
         }
     } else if (self.annotationStyle == HaloAnnotationStyleArrow) {
-        HaloArrowGeom g = haloComputeArrowGeom(localCenter, self.rx, self.ry, self.bounds.size, self.strokeSeed);
-        BOOL tailIsLeft = g.tail.x <= g.tip.x;
-        pillX = tailIsLeft ? (g.tail.x - pillW - 10.0) : (g.tail.x + 10.0);
-        if (pillX < 12.0 || pillX + pillW > viewW - 12.0) {
-            pillX = g.tail.x - pillW * 0.5;
+        CGPoint arrowTail;
+        CGPoint arrowTip;
+        if (self.useLiveTrace && _traceCount >= 2) {
+            arrowTail = CGPointMake(
+                _tracePoints[0].ptCG.x - self.screenOriginCG.x,
+                _tracePoints[0].ptCG.y - self.screenOriginCG.y
+            );
+            arrowTip = localCenter;
+        } else {
+            HaloArrowGeom g = haloComputeArrowGeom(localCenter, self.rx, self.ry, self.bounds.size, self.strokeSeed);
+            arrowTail = g.tail;
+            arrowTip = g.tip;
         }
-        pillY = g.tail.y - pillH * 0.5 + self.hintOffsetY;
+        BOOL tailIsLeft = arrowTail.x <= arrowTip.x;
+        pillX = tailIsLeft ? (arrowTail.x - pillW - 10.0) : (arrowTail.x + 10.0);
+        if (pillX < 12.0 || pillX + pillW > viewW - 12.0) {
+            pillX = arrowTail.x - pillW * 0.5;
+        }
+        pillY = arrowTail.y - pillH * 0.5 + self.hintOffsetY;
     } else {
         if (pillX + pillW + 12.0 > viewW) {
             pillX = localCenter.x - self.rx - 14.0 - pillW;
@@ -440,7 +487,24 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
         NSRect dragRect = NSMakeRect(minX, minY, maxX - minX, maxY - minY);
         r = NSIsEmptyRect(r) ? dragRect : NSUnionRect(r, dragRect);
     }
-    if (self.drawProgress > 0.005 && self.strokeAlpha > 0.005) {
+    if (self.useLiveTrace && _traceCount > 0 && self.strokeAlpha > 0.005) {
+        CGFloat minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+        for (int i = 0; i < _traceCount; i++) {
+            CGFloat lx = _tracePoints[i].ptCG.x - self.screenOriginCG.x;
+            CGFloat ly = _tracePoints[i].ptCG.y - self.screenOriginCG.y;
+            if (lx < minX) minX = lx;
+            if (ly < minY) minY = ly;
+            if (lx > maxX) maxX = lx;
+            if (ly > maxY) maxY = ly;
+        }
+        NSRect traceRect = NSMakeRect(minX - 28.0, minY - 28.0, (maxX - minX) + 56.0, (maxY - minY) + 56.0);
+        r = NSIsEmptyRect(r) ? traceRect : NSUnionRect(r, traceRect);
+        if (self.hintLabel.length > 0 && self.hintAlpha > 0.005) {
+            CGRect pr = [self computeHintPillRectForWidth:286.0 height:34.0];
+            NSRect pillRect = NSMakeRect(pr.origin.x - 10.0, pr.origin.y - 10.0, pr.size.width + 20.0, pr.size.height + 20.0);
+            r = NSUnionRect(r, pillRect);
+        }
+    } else if (self.drawProgress > 0.005 && self.strokeAlpha > 0.005) {
         CGFloat cx = self.centerCG.x - self.screenOriginCG.x;
         CGFloat cy = self.centerCG.y - self.screenOriginCG.y;
         NSRect strokeRect;
@@ -709,7 +773,7 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
     }
 
     // 3. Multi-style natural hand-drawn screen annotation & floating hint pill
-    if (self.drawProgress <= 0.005 || self.strokeAlpha <= 0.005) return;
+    if ((!self.useLiveTrace && self.drawProgress <= 0.005) || (self.useLiveTrace && _traceCount == 0) || self.strokeAlpha <= 0.005) return;
 
     CGPoint localCenter = CGPointMake(
         self.centerCG.x - self.screenOriginCG.x,
@@ -721,7 +785,27 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
     CGFloat prog = fmax(0.0, fmin(1.0, self.drawProgress));
     CGFloat seed = self.strokeSeed;
 
-    if (self.annotationStyle == HaloAnnotationStyleUnderline) {
+    if (self.useLiveTrace) {
+        BOOL hasSegment = NO;
+        CGPoint prevLocal = CGPointZero;
+        for (int i = 0; i < _traceCount; i++) {
+            CGPoint lp = CGPointMake(
+                _tracePoints[i].ptCG.x - self.screenOriginCG.x,
+                _tracePoints[i].ptCG.y - self.screenOriginCG.y
+            );
+            if (i == 0 || _tracePoints[i].moveTo) {
+                CGPathMoveToPoint(path, NULL, lp.x, lp.y);
+                prevLocal = lp;
+            } else {
+                CGPathAddLineToPoint(path, NULL, lp.x, lp.y);
+                prevLocal = lp;
+                hasSegment = YES;
+            }
+        }
+        if (!hasSegment && _traceCount == 1) {
+            CGPathAddLineToPoint(path, NULL, prevLocal.x + 0.5, prevLocal.y + 0.5);
+        }
+    } else if (self.annotationStyle == HaloAnnotationStyleUnderline) {
         CGFloat viewH = self.bounds.size.height;
         CGFloat baseY = fmin(viewH - 16.0, localCenter.y + fmin(self.ry, 34.0) + 5.0);
         CGFloat x0 = localCenter.x - self.rx;
@@ -2098,6 +2182,8 @@ static CGEventRef haloCursorMouseTapCallback(
 
 - (void)clearCircleOnly {
     self.circlePhase = HaloCirclePhaseNone;
+    self.circleView.useLiveTrace = NO;
+    [self.circleView resetLiveTrace];
     self.circleView.drawProgress = 0.0;
     self.circleView.strokeAlpha = 0.0;
     self.circleView.hintAlpha = 0.0;
@@ -2307,25 +2393,39 @@ static CGEventRef haloCursorMouseTapCallback(
 
     // 1A. Hand-Drawn Circle & Slow-Fade Prompt State Machine (draws cleanly on full-screen overlay)
     if (self.circlePhase == HaloCirclePhaseDraw) {
-        NSTimeInterval elapsed = now - self.circlePhaseStart;
-        CGFloat drawDur = 0.36;
-        CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / drawDur));
-        CGFloat eased = easeInOutNatural(lin);
+        if (self.circleView.useLiveTrace) {
+            // Driven 1:1 by Rust's real-cursor 120Hz `annotate_point` stream;
+            // only keep a safety fallback in case a caller aborts without `annotate_finish`.
+            self.circleView.breathPhase = (CGFloat)(now * 3.0);
+            if (now - self.circlePhaseStart >= 6.0) {
+                self.circlePhase = HaloCirclePhaseHold;
+                self.circlePhaseStart = now;
+                self.circleView.drawProgress = 1.0;
+                self.circleView.hintAlpha = 1.0;
+                self.circleView.hintOffsetY = 0.0;
+                needsCircleRedraw = YES;
+            }
+        } else {
+            NSTimeInterval elapsed = now - self.circlePhaseStart;
+            CGFloat drawDur = 0.36;
+            CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / drawDur));
+            CGFloat eased = easeInOutNatural(lin);
 
-        self.circleView.drawProgress = eased;
-        self.circleView.strokeAlpha = 1.0;
-        self.circleView.breathPhase = (CGFloat)(now * 3.0);
-        CGFloat hintFadeIn = (eased > 0.55) ? fmin(1.0, (eased - 0.55) / 0.45) : 0.0;
-        self.circleView.hintAlpha = hintFadeIn * hintFadeIn * (3.0 - 2.0 * hintFadeIn);
-        self.circleView.hintOffsetY = (1.0 - self.circleView.hintAlpha) * 4.0;
-        needsCircleRedraw = YES;
+            self.circleView.drawProgress = eased;
+            self.circleView.strokeAlpha = 1.0;
+            self.circleView.breathPhase = (CGFloat)(now * 3.0);
+            CGFloat hintFadeIn = (eased > 0.55) ? fmin(1.0, (eased - 0.55) / 0.45) : 0.0;
+            self.circleView.hintAlpha = hintFadeIn * hintFadeIn * (3.0 - 2.0 * hintFadeIn);
+            self.circleView.hintOffsetY = (1.0 - self.circleView.hintAlpha) * 4.0;
+            needsCircleRedraw = YES;
 
-        if (lin >= 1.0) {
-            self.circlePhase = HaloCirclePhaseHold;
-            self.circlePhaseStart = now;
-            self.circleView.drawProgress = 1.0;
-            self.circleView.hintAlpha = 1.0;
-            self.circleView.hintOffsetY = 0.0;
+            if (lin >= 1.0) {
+                self.circlePhase = HaloCirclePhaseHold;
+                self.circlePhaseStart = now;
+                self.circleView.drawProgress = 1.0;
+                self.circleView.hintAlpha = 1.0;
+                self.circleView.hintOffsetY = 0.0;
+            }
         }
     } else if (self.circlePhase == HaloCirclePhaseHold) {
         // Throttle subtle breathing pulse to ~30Hz (indistinguishable visually, cuts full-screen
@@ -2740,6 +2840,116 @@ static CGEventRef haloCursorMouseTapCallback(
         return;
     }
 
+    if ([cmd isEqualToString:@"refresh_circle_hold"]) {
+        if (self.circlePhase != HaloCirclePhaseNone
+            && (self.circleView.drawProgress > 0.01 || [self.circleView hasLiveTrace])) {
+            self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 4.8;
+            if (self.circlePhase == HaloCirclePhaseHold || self.circlePhase == HaloCirclePhaseFade) {
+                self.circlePhase = HaloCirclePhaseHold;
+                self.circlePhaseStart = now;
+                self.circleView.strokeAlpha = 1.0;
+                self.circleView.hintAlpha = 1.0;
+                self.circleView.hintOffsetY = 0.0;
+                [self invalidateCircleOverlayDirtyRect];
+                [self ensureAnimTimerRunning];
+            }
+        }
+        return;
+    }
+
+    if ([cmd isEqualToString:@"annotate_start"] && nx && ny) {
+        self.circleCommandTime = now;
+        CGPoint center = CGPointMake(nx.doubleValue, ny.doubleValue);
+        CGFloat rx = nw ? fmax(24.0, fmin(440.0, nw.doubleValue * 0.5 + 14.0)) : 46.0;
+        CGFloat ry = nh ? fmax(20.0, fmin(300.0, nh.doubleValue * 0.5 + 12.0)) : 28.0;
+
+        [self positionCircleOverlayForCGPoint:center];
+        [self ensureOverlayVisibleAtCGPoint:center];
+        CGPoint localCenter = CGPointMake(
+            center.x - self.circleView.screenOriginCG.x,
+            center.y - self.circleView.screenOriginCG.y
+        );
+        HaloAnnotationStyle resolvedStyle = haloResolveAnnotationStyle(
+            styleStr,
+            localCenter,
+            rx,
+            ry,
+            self.circleView.bounds.size,
+            @"circle"
+        );
+
+        self.circleCenter = center;
+        self.circleRx = rx;
+        self.circleRy = ry;
+        self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 5.2;
+        self.circlePhase = HaloCirclePhaseDraw;
+        self.circlePhaseStart = now;
+        self.circleView.useLiveTrace = YES;
+        [self.circleView resetLiveTrace];
+        self.circleView.centerCG = center;
+        self.circleView.rx = rx;
+        self.circleView.ry = ry;
+        self.circleView.annotationStyle = resolvedStyle;
+        self.circleView.strokeSeed = fmod(center.x * 0.037 + center.y * 0.053 + now, 6.28318);
+        self.circleView.drawProgress = 0.01;
+        self.circleView.strokeAlpha = 1.0;
+        self.circleView.hintAlpha = 0.0;
+        self.circleView.hintOffsetY = 4.0;
+        self.circleView.hintLabel = label ?: @"";
+        self.circleView.lastPaintedDirtyRect = NSZeroRect;
+        [self.circleView setNeedsDisplay:YES];
+        [self.circleWindow orderFrontRegardless];
+        [self ensureAnimTimerRunning];
+        return;
+    }
+
+    if ([cmd isEqualToString:@"annotate_point"] && nx && ny) {
+        if (self.circlePhase != HaloCirclePhaseDraw || !self.circleView.useLiveTrace) {
+            return;
+        }
+        CGPoint pt = CGPointMake(nx.doubleValue, ny.doubleValue);
+        NSNumber *newStrokeNum = [dict[@"newStroke"] isKindOfClass:[NSNumber class]] ? dict[@"newStroke"] : nil;
+        NSNumber *progNum = [dict[@"progress"] isKindOfClass:[NSNumber class]] ? dict[@"progress"] : nil;
+        BOOL isNewStroke = newStrokeNum ? newStrokeNum.boolValue : NO;
+        [self.circleView appendLiveTracePointCG:pt moveTo:isNewStroke];
+        CGFloat prog = progNum ? fmax(0.02, fmin(1.0, progNum.doubleValue)) : 0.5;
+        self.circleView.drawProgress = prog;
+        self.circleView.strokeAlpha = 1.0;
+        self.circleView.breathPhase = (CGFloat)(now * 3.0);
+        CGFloat hintFadeIn = (prog > 0.62) ? fmin(1.0, (prog - 0.62) / 0.38) : 0.0;
+        self.circleView.hintAlpha = hintFadeIn * hintFadeIn * (3.0 - 2.0 * hintFadeIn);
+        self.circleView.hintOffsetY = (1.0 - self.circleView.hintAlpha) * 4.0;
+        self.curX = pt.x;
+        self.curY = pt.y;
+        self.targetX = pt.x;
+        self.targetY = pt.y;
+        if (self.desiredVisible) {
+            [self updateWindowFrame];
+        }
+        [self invalidateCircleOverlayDirtyRect];
+        return;
+    }
+
+    if ([cmd isEqualToString:@"annotate_finish"]) {
+        if (self.circlePhase == HaloCirclePhaseDraw && self.circleView.useLiveTrace) {
+            self.circlePhase = HaloCirclePhaseHold;
+            self.circlePhaseStart = now;
+            if (holdNum) {
+                self.circleHoldSec = fmax(1.2, holdNum.doubleValue);
+            }
+            if (label != nil) {
+                self.circleView.hintLabel = label;
+            }
+            self.circleView.drawProgress = 1.0;
+            self.circleView.strokeAlpha = 1.0;
+            self.circleView.hintAlpha = 1.0;
+            self.circleView.hintOffsetY = 0.0;
+            [self invalidateCircleOverlayDirtyRect];
+            [self ensureAnimTimerRunning];
+        }
+        return;
+    }
+
     if ([cmd isEqualToString:@"clear_all"]) {
         [self clearCircleOverlay];
         [self startDissolveHideAt:now saveResume:NO];
@@ -2956,6 +3166,8 @@ static CGEventRef haloCursorMouseTapCallback(
         self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 3.2;
         self.circlePhase = HaloCirclePhaseDraw;
         self.circlePhaseStart = now;
+        self.circleView.useLiveTrace = NO;
+        [self.circleView resetLiveTrace];
         self.circleView.centerCG = center;
         self.circleView.rx = rx;
         self.circleView.ry = ry;

@@ -1779,6 +1779,544 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AnnotateScreenPayload {
+    pub x: f64,
+    pub y: f64,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub style: Option<String>, // "auto" | "circle" | "underline" | "box" | "arrow" | "bracket"
+    pub label: Option<String>,
+    pub hold_seconds: Option<f64>,
+    pub speed: Option<String>, // "fast" | "balanced" | "cinematic"
+    pub logical_origin_x: Option<f64>,
+    pub logical_origin_y: Option<f64>,
+    pub logical_width: Option<f64>,
+    pub logical_height: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotateScreenResult {
+    pub ok: bool,
+    pub logical_x: f64,
+    pub logical_y: f64,
+    pub end_x: f64,
+    pub end_y: f64,
+    pub style: String,
+    pub drawn_ms: u64,
+    pub cancelled: bool,
+}
+
+fn hand_drawn_circle_pt(cx: f64, cy: f64, rx: f64, ry: f64, t: f64, seed: f64) -> (f64, f64) {
+    let start_angle = -0.72 + 0.35 * seed.sin();
+    let theta = start_angle + t * (std::f64::consts::PI * 2.0 * 1.07);
+    let wobble = 1.0
+        + 0.034 * (2.0 * theta + 0.65 + seed * 0.7).sin()
+        + 0.022 * (3.0 * theta - 0.45 - seed * 0.5).cos()
+        + 0.012 * (5.0 * theta + 1.10 + seed).sin();
+    let tail_tuck = if t > 0.90 {
+        1.0 - 0.045 * ((t - 0.90) / 0.10)
+    } else {
+        1.0
+    };
+    let r_scale = wobble * tail_tuck;
+    (cx + theta.cos() * rx * r_scale, cy + theta.sin() * ry * r_scale)
+}
+
+fn hand_drawn_box_pt(cx: f64, cy: f64, rx: f64, ry: f64, u: f64, seed: f64) -> (f64, f64) {
+    let x0 = cx - rx;
+    let x1 = cx + rx;
+    let y0 = cy - ry;
+    let y1 = cy + ry;
+    let cr = (rx.min(ry) * 0.34).min(14.0);
+    let w = ((x1 - x0) - 2.0 * cr).max(4.0);
+    let h = ((y1 - y0) - 2.0 * cr).max(4.0);
+    let arc = std::f64::consts::FRAC_PI_2 * cr;
+    let perim = 2.0 * (w + h) + 4.0 * arc;
+    let mut s = (u * perim * 1.03) % perim;
+
+    let (px, py) = if s < w {
+        (x0 + cr + s, y0)
+    } else if {
+        s -= w;
+        s < arc
+    } {
+        let a = -std::f64::consts::FRAC_PI_2 + (s / arc.max(0.01)) * std::f64::consts::FRAC_PI_2;
+        (x1 - cr + a.cos() * cr, y0 + cr + a.sin() * cr)
+    } else if {
+        s -= arc;
+        s < h
+    } {
+        (x1, y0 + cr + s)
+    } else if {
+        s -= h;
+        s < arc
+    } {
+        let a = (s / arc.max(0.01)) * std::f64::consts::FRAC_PI_2;
+        (x1 - cr + a.cos() * cr, y1 - cr + a.sin() * cr)
+    } else if {
+        s -= arc;
+        s < w
+    } {
+        (x1 - cr - s, y1)
+    } else if {
+        s -= w;
+        s < arc
+    } {
+        let a = std::f64::consts::FRAC_PI_2 + (s / arc.max(0.01)) * std::f64::consts::FRAC_PI_2;
+        (x0 + cr + a.cos() * cr, y1 - cr + a.sin() * cr)
+    } else if {
+        s -= arc;
+        s < h
+    } {
+        (x0, y1 - cr - s)
+    } else {
+        s -= h;
+        let a = std::f64::consts::PI + (s / arc.max(0.01)) * std::f64::consts::FRAC_PI_2;
+        (x0 + cr + a.cos() * cr, y0 + cr + a.sin() * cr)
+    };
+    let wob_x = 1.6 * (u * std::f64::consts::PI * 6.0 + seed).sin();
+    let wob_y = 1.6 * (u * std::f64::consts::PI * 5.0 - seed * 0.8).cos();
+    (px + wob_x, py + wob_y)
+}
+
+fn quad_bezier_pt(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), t: f64) -> (f64, f64) {
+    let u = 1.0 - t;
+    (
+        u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0,
+        u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1,
+    )
+}
+
+/// Resolves an organic hand-drawn annotation style when caller passed `"auto"` or omitted it.
+pub fn resolve_annotation_style_native(
+    style_opt: Option<&str>,
+    local_cx: f64,
+    local_cy: f64,
+    rx: f64,
+    ry: f64,
+    screen_w: f64,
+    screen_h: f64,
+) -> &'static str {
+    if let Some(raw) = style_opt {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "circle" | "ellipse" => return "circle",
+            "underline" | "line" => return "underline",
+            "box" | "rect" | "frame" => return "box",
+            "arrow" | "pointer" => return "arrow",
+            "bracket" | "brace" => return "bracket",
+            _ => {}
+        }
+    }
+    let safe_rx = rx.max(1.0);
+    let safe_ry = ry.max(1.0);
+    let aspect = safe_rx / safe_ry;
+    let inv_aspect = safe_ry / safe_rx;
+    if aspect >= 2.65 && rx >= 90.0 && ry <= 52.0 {
+        return "underline";
+    }
+    if inv_aspect >= 2.05 && ry >= 72.0 {
+        return "bracket";
+    }
+    if rx >= 104.0 && ry >= 66.0 {
+        return "box";
+    }
+    let near_edge = local_cx < rx + 18.0
+        || local_cx > screen_w - rx - 18.0
+        || local_cy < ry + 18.0
+        || local_cy > screen_h - ry - 18.0;
+    if (rx <= 34.0 && ry <= 30.0) || near_edge {
+        return "arrow";
+    }
+    "circle"
+}
+
+/// Generates one or more smooth hand-drawn pen strokes in macOS global logical coordinates
+/// clamped cleanly inside the target display bounds so the real system mouse traces the exact
+/// ink path frame-by-frame.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_annotation_strokes(
+    style: &str,
+    cx: f64,
+    cy: f64,
+    box_w: f64,
+    box_h: f64,
+    origin_x: f64,
+    origin_y: f64,
+    screen_w: f64,
+    screen_h: f64,
+    seed: f64,
+) -> Vec<Vec<(f64, f64)>> {
+    let rx = (box_w * 0.5 + 14.0).clamp(24.0, 440.0);
+    let ry = (box_h * 0.5 + 12.0).clamp(20.0, 300.0);
+    let min_x = origin_x + 12.0;
+    let max_x = (origin_x + screen_w - 12.0).max(min_x + 4.0);
+    let min_y = origin_y + 12.0;
+    let max_y = (origin_y + screen_h - 12.0).max(min_y + 4.0);
+    let clamp_pt = |(px, py): (f64, f64)| -> (f64, f64) {
+        (px.clamp(min_x, max_x), py.clamp(min_y, max_y))
+    };
+
+    match style {
+        "underline" => {
+            let base_y = (cy + ry.min(34.0) + 5.0).min(origin_y + screen_h - 18.0);
+            let x0 = cx - rx;
+            let x1 = cx + rx;
+            let mut main = Vec::with_capacity(49);
+            for i in 0..=48 {
+                let t = (i as f64) / 48.0;
+                let px = x0 + (x1 - x0) * t;
+                let arch = -2.4 * (t * std::f64::consts::PI).sin()
+                    + 1.5 * (t * std::f64::consts::PI * 2.8 + seed).sin();
+                main.push(clamp_pt((px, base_y + arch)));
+            }
+            let ax0 = x0 + (x1 - x0) * 0.22;
+            let ax1 = x0 + (x1 - x0) * 0.84;
+            let mut accent = Vec::with_capacity(21);
+            for i in 0..=20 {
+                let t = (i as f64) / 20.0;
+                let px = ax0 + (ax1 - ax0) * t;
+                let py = base_y + 6.5
+                    - 1.4 * (t * std::f64::consts::PI).sin()
+                    + 0.8 * (t * std::f64::consts::PI * 2.0 + seed).cos();
+                accent.push(clamp_pt((px, py)));
+            }
+            vec![main, accent]
+        }
+        "box" => {
+            let mut stroke = Vec::with_capacity(97);
+            for i in 0..=96 {
+                let u = (i as f64) / 96.0;
+                stroke.push(clamp_pt(hand_drawn_box_pt(cx, cy, rx, ry, u, seed)));
+            }
+            vec![stroke]
+        }
+        "arrow" => {
+            let local_cx = cx - origin_x;
+            let local_cy = cy - origin_y;
+            let mut dir_x: f64 = if local_cx > screen_w * 0.62 {
+                -1.0
+            } else if local_cx < screen_w * 0.30 {
+                1.0
+            } else {
+                -0.82
+            };
+            let mut dir_y: f64 = if local_cy < screen_h * 0.28 {
+                0.85
+            } else if local_cy > screen_h * 0.78 {
+                -0.85
+            } else {
+                0.62
+            };
+            let len = dir_x.hypot(dir_y).max(0.001);
+            dir_x /= len;
+            dir_y /= len;
+
+            let gap = (rx.min(ry) * 0.52).clamp(14.0, 34.0);
+            let shaft_len = 86.0 + 12.0 * seed.sin();
+            let tip = clamp_pt((cx + dir_x * gap, cy + dir_y * gap));
+            let tail = clamp_pt((tip.0 + dir_x * shaft_len, tip.1 + dir_y * shaft_len));
+            let vx = tip.0 - tail.0;
+            let vy = tip.1 - tail.1;
+            let seg_len = vx.hypot(vy);
+            let (perp_x, perp_y) = if seg_len > 1.0 {
+                (-vy / seg_len, vx / seg_len)
+            } else {
+                (0.0, -1.0)
+            };
+            let bend_sign = if dir_x < 0.0 { -1.0 } else { 1.0 };
+            let bend = (seg_len * 0.26).min(28.0) * bend_sign;
+            let ctrl = clamp_pt((
+                (tail.0 + tip.0) * 0.5 + perp_x * bend,
+                (tail.1 + tip.1) * 0.5 + perp_y * bend,
+            ));
+
+            let mut shaft = Vec::with_capacity(41);
+            for i in 0..=40 {
+                let t = (i as f64) / 40.0;
+                shaft.push(clamp_pt(quad_bezier_pt(tail, ctrl, tip, t)));
+            }
+
+            let angle = (tip.1 - ctrl.1).atan2(tip.0 - ctrl.0);
+            let head_len = 15.5;
+            let w1 = angle + std::f64::consts::PI - 0.48;
+            let w2 = angle + std::f64::consts::PI + 0.48;
+            let mut wing1 = Vec::with_capacity(11);
+            let mut wing2 = Vec::with_capacity(11);
+            for i in 0..=10 {
+                let t = (i as f64) / 10.0;
+                wing1.push(clamp_pt((
+                    tip.0 + w1.cos() * head_len * t,
+                    tip.1 + w1.sin() * head_len * t,
+                )));
+                wing2.push(clamp_pt((
+                    tip.0 + w2.cos() * head_len * t,
+                    tip.1 + w2.sin() * head_len * t,
+                )));
+            }
+            vec![shaft, wing1, wing2]
+        }
+        "bracket" => {
+            let x0 = cx - rx;
+            let x1 = cx + rx;
+            let y0 = cy - ry;
+            let y1 = cy + ry;
+            let serif = (rx * 0.28).clamp(10.0, 18.0);
+            let mut left = Vec::with_capacity(33);
+            let mut right = Vec::with_capacity(33);
+            for i in 0..=32 {
+                let t = (i as f64) / 32.0;
+                let lp = if t < 0.16 {
+                    let u = t / 0.16;
+                    (x0 + serif * (1.0 - u), y0 + (u * std::f64::consts::PI).sin())
+                } else if t < 0.84 {
+                    let u = (t - 0.16) / 0.68;
+                    (
+                        x0 - 3.2 * (u * std::f64::consts::PI).sin()
+                            + (u * std::f64::consts::PI * 3.0 + seed).sin(),
+                        y0 + (y1 - y0) * u,
+                    )
+                } else {
+                    let u = (t - 0.84) / 0.16;
+                    (x0 + serif * u, y1 - (u * std::f64::consts::PI).sin())
+                };
+                left.push(clamp_pt(lp));
+
+                let rp = if t < 0.16 {
+                    let u = t / 0.16;
+                    (x1 - serif * (1.0 - u), y0 + (u * std::f64::consts::PI).sin())
+                } else if t < 0.84 {
+                    let u = (t - 0.16) / 0.68;
+                    (
+                        x1 + 3.2 * (u * std::f64::consts::PI).sin()
+                            + (u * std::f64::consts::PI * 3.0 + seed).cos(),
+                        y0 + (y1 - y0) * u,
+                    )
+                } else {
+                    let u = (t - 0.84) / 0.16;
+                    (x1 - serif * u, y1 - (u * std::f64::consts::PI).sin())
+                };
+                right.push(clamp_pt(rp));
+            }
+            vec![left, right]
+        }
+        _ => {
+            let mut stroke = Vec::with_capacity(97);
+            for i in 0..=96 {
+                let t = (i as f64) / 96.0;
+                stroke.push(clamp_pt(hand_drawn_circle_pt(cx, cy, rx, ry, t, seed)));
+            }
+            vec![stroke]
+        }
+    }
+}
+
+/// Computes natural hand-drawing duration (in ms) from total stroke arc length & speed profile.
+pub fn compute_annotation_draw_duration_ms(total_arc_px: f64, speed: Option<&str>) -> u64 {
+    let base = (290.0 + total_arc_px.max(1.0).sqrt() * 14.5 + total_arc_px * 0.085).clamp(360.0, 820.0);
+    let (scale, lo, hi) = match speed.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("fast") => (0.80, 300.0, 660.0),
+        Some("cinematic") | Some("slow") => (1.28, 460.0, 1050.0),
+        _ => (1.0, 360.0, 820.0),
+    };
+    (base * scale).clamp(lo, hi).round() as u64
+}
+
+pub fn annotate_screen(p: AnnotateScreenPayload) -> Result<AnnotateScreenResult, String> {
+    let box_w = p.width.unwrap_or(88.0).clamp(24.0, 960.0);
+    let box_h = p.height.unwrap_or(44.0).clamp(18.0, 680.0);
+    let hold_sec = p.hold_seconds.unwrap_or(5.6).clamp(1.2, 18.0);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let resolved = resolve_annotation_style_native(
+            p.style.as_deref(),
+            p.x,
+            p.y,
+            box_w * 0.5 + 14.0,
+            box_h * 0.5 + 12.0,
+            1440.0,
+            900.0,
+        );
+        return Ok(AnnotateScreenResult {
+            ok: true,
+            logical_x: p.x,
+            logical_y: p.y,
+            end_x: p.x,
+            end_y: p.y,
+            style: resolved.to_string(),
+            drawn_ms: 0,
+            cancelled: false,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let (main_w, main_h) = ffi::main_display_bounds();
+        let origin_x = p.logical_origin_x.unwrap_or(0.0);
+        let origin_y = p.logical_origin_y.unwrap_or(0.0);
+        let screen_w = p.logical_width.filter(|v| *v > 1.0).unwrap_or(main_w);
+        let screen_h = p.logical_height.filter(|v| *v > 1.0).unwrap_or(main_h);
+        let rx = (box_w * 0.5 + 14.0).clamp(24.0, 440.0);
+        let ry = (box_h * 0.5 + 12.0).clamp(20.0, 300.0);
+        let resolved_style = resolve_annotation_style_native(
+            p.style.as_deref(),
+            p.x - origin_x,
+            p.y - origin_y,
+            rx,
+            ry,
+            screen_w,
+            screen_h,
+        );
+
+        if cfg!(test) {
+            return Ok(AnnotateScreenResult {
+                ok: true,
+                logical_x: p.x,
+                logical_y: p.y,
+                end_x: p.x,
+                end_y: p.y,
+                style: resolved_style.to_string(),
+                drawn_ms: 0,
+                cancelled: false,
+            });
+        }
+
+        let lbl = p
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("这里");
+
+        // Graceful fallback if Accessibility permission is not yet granted: show overlay-only stroke
+        if !ffi::is_accessibility_trusted() {
+            let _ = crate::sfx_daemon::play("point");
+            let _ = cursor_daemon::send_full(
+                "circle",
+                Some(p.x),
+                Some(p.y),
+                Some(box_w),
+                Some(box_h),
+                None,
+                None,
+                None,
+                Some(lbl),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(hold_sec),
+                None,
+                Some(resolved_style),
+                None,
+                None,
+                None,
+            );
+            return Ok(AnnotateScreenResult {
+                ok: true,
+                logical_x: p.x,
+                logical_y: p.y,
+                end_x: p.x,
+                end_y: p.y,
+                style: resolved_style.to_string(),
+                drawn_ms: 0,
+                cancelled: false,
+            });
+        }
+
+        let t0 = Instant::now();
+        let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
+        let seed = ((p.x * 0.037 + p.y * 0.053) % std::f64::consts::TAU).abs();
+        let strokes = plan_annotation_strokes(
+            resolved_style,
+            p.x,
+            p.y,
+            box_w,
+            box_h,
+            origin_x,
+            origin_y,
+            screen_w,
+            screen_h,
+            seed,
+        );
+        let total_arc: f64 = strokes
+            .iter()
+            .flat_map(|s| s.windows(2))
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum();
+
+        let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
+        let (start_x, start_y) = strokes
+            .first()
+            .and_then(|s| s.first().copied())
+            .unwrap_or((p.x, p.y));
+        let speed_opt = p.speed.as_deref();
+        let approach_ms =
+            compute_glide_duration_ms_with_speed(anchor_x, anchor_y, start_x, start_y, speed_opt);
+        let draw_ms = compute_annotation_draw_duration_ms(total_arc, speed_opt);
+
+        let (completed, end_x, end_y) = ffi::mouse_trace_annotation_strokes(
+            anchor_x,
+            anchor_y,
+            &strokes,
+            approach_ms,
+            draw_ms,
+            |px, py| {
+                let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), false);
+            },
+            || {
+                let _ = crate::sfx_daemon::play("point");
+                let _ = cursor_daemon::send_annotate_start(
+                    p.x,
+                    p.y,
+                    box_w,
+                    box_h,
+                    resolved_style,
+                    Some(lbl),
+                    hold_sec,
+                );
+            },
+            |px, py, new_stroke, progress| {
+                let _ = cursor_daemon::send_annotate_point(px, py, new_stroke, progress);
+            },
+            || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
+        );
+
+        let (rx, ry) = ffi::cursor_location();
+        record_agent_cursor(rx, ry);
+
+        if !completed || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+            let _ = cursor_daemon::send("clear_circle", None, None, None);
+            return Ok(AnnotateScreenResult {
+                ok: false,
+                logical_x: p.x,
+                logical_y: p.y,
+                end_x,
+                end_y,
+                style: resolved_style.to_string(),
+                drawn_ms: t0.elapsed().as_millis() as u64,
+                cancelled: true,
+            });
+        }
+
+        let _ = cursor_daemon::send_annotate_finish(hold_sec, Some(lbl));
+        Ok(AnnotateScreenResult {
+            ok: true,
+            logical_x: p.x,
+            logical_y: p.y,
+            end_x: rx,
+            end_y: ry,
+            style: resolved_style.to_string(),
+            drawn_ms: t0.elapsed().as_millis() as u64,
+            cancelled: false,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProbePointPayload {
     pub x: f64,
     pub y: f64,

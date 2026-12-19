@@ -314,7 +314,7 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
   }
 }
 
-export type SpeechTimingMode = "speak_first" | "concurrent" | "act_first";
+export type SpeechTimingMode = "speak_first" | "visual_first" | "concurrent" | "act_first";
 export type SpeechPace = "snappy" | "steady" | "cautious";
 
 export interface ParsedVoiceTone {
@@ -328,17 +328,18 @@ export interface ParsedTimingTag {
 }
 
 /**
- * Strips optional `[TIMING:speak_first|concurrent|act_first]` directive emitted by the LLM
+ * Strips optional `[TIMING:speak_first|visual_first|concurrent|act_first]` directive emitted by the LLM
  * so spoken prose stays clean while signaling explicit speech-action synchronization intent.
  */
 export function parseTimingTag(raw: string): ParsedTimingTag {
-  const re = /\[TIMING:\s*(speak_first|concurrent|act_first)\s*\]/gi;
+  const re = /\[TIMING:\s*(speak_first|visual_first|concurrent|act_first)\s*\]/gi;
   let timingMode: SpeechTimingMode | null = null;
   const cleanText = raw
     .replace(re, (_m, inner: string) => {
       const normalized = String(inner ?? "").trim().toLowerCase();
       if (
         normalized === "speak_first" ||
+        normalized === "visual_first" ||
         normalized === "concurrent" ||
         normalized === "act_first"
       ) {
@@ -778,6 +779,43 @@ export function stopVoiceAll(): void {
   }
   stopSpeakingPolling();
   void Native.voiceStopSpeak().catch(() => undefined);
+}
+
+/**
+ * Waits until standalone TTS playback (`speakTextIfReady`, used in Control Mode) finishes
+ * speaking before advancing to the next visual annotation, board flip, or board hide.
+ * Immediately aborts if `signal` aborts.
+ */
+export async function waitForStandaloneSpeechIdle(
+  maxMs = 12_000,
+  signal?: AbortSignal,
+  opts?: { probeSpeaking?: () => Promise<boolean>; minGraceMs?: number },
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  const probe =
+    opts?.probeSpeaking ??
+    (async () => {
+      if (outcomeSpeaking()) {
+        const st = await refreshVoiceStatus().catch(() => voiceStatus());
+        return Boolean(st.speaking);
+      }
+      return Boolean(voiceStatus().speaking);
+    });
+  const minGrace = Math.max(0, opts?.minGraceMs ?? 120);
+  const startedAt = Date.now();
+  const deadline = startedAt + Math.max(120, Math.min(25_000, maxMs));
+  let sawBusy = outcomeSpeaking() || voiceStatus().speaking;
+  if (!sawBusy && minGrace === 0) return true;
+  while (!signal?.aborted && Date.now() < deadline) {
+    const busy = await probe();
+    if (busy) {
+      sawBusy = true;
+    } else if (sawBusy || Date.now() - startedAt >= minGrace) {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 85));
+  }
+  return !(await probe().catch(() => false));
 }
 
 export function formatBytes(bytes: number): string {

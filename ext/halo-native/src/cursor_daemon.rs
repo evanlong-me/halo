@@ -87,6 +87,10 @@ struct WireCommand<'a> {
     fps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mirror_system_cursor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_stroke: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<f64>,
 }
 
 #[cfg(target_os = "macos")]
@@ -299,7 +303,7 @@ pub fn send_full(
             .map_err(|_| "cursor daemon mutex poisoned".to_string())?;
 
         let is_clear_cmd = matches!(cmd, "hide" | "clear_circle" | "clear_all");
-        let is_passive_cmd = is_clear_cmd || cmd == "audio_level";
+        let is_passive_cmd = is_clear_cmd || cmd == "audio_level" || cmd == "refresh_circle_hold";
         if is_passive_cmd && guard.is_none() {
             return Ok(());
         }
@@ -385,6 +389,8 @@ pub fn send_full(
             badge: safe_badge_owned.as_deref(),
             fps: None,
             mirror_system_cursor,
+            new_stroke: None,
+            progress: None,
         };
         let mut line = serde_json::to_string(&wire)
             .map_err(|e| format!("serialize cursor command failed: {e}"))?;
@@ -599,6 +605,125 @@ pub fn send_hotkey(label: Option<&str>) -> Result<(), String> {
 #[allow(dead_code)]
 pub fn send_audio_level(_level: f64) -> Result<(), String> {
     Ok(())
+}
+
+/// Starts a live 120Hz real-cursor-traced screen annotation stroke on `halo-cursor`'s overlay.
+#[allow(clippy::too_many_arguments)]
+pub fn send_annotate_start(
+    cx: f64,
+    cy: f64,
+    width: f64,
+    height: f64,
+    style: &str,
+    label: Option<&str>,
+    hold_seconds: f64,
+) -> Result<(), String> {
+    send_full(
+        "annotate_start",
+        Some(cx),
+        Some(cy),
+        Some(width),
+        Some(height),
+        None,
+        None,
+        None,
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(hold_seconds),
+        None,
+        Some(style),
+        None,
+        None,
+        None,
+    )
+}
+
+/// Streams a single 120Hz real-cursor vertex directly into `halo-cursor`'s live annotation path.
+pub fn send_annotate_point(x: f64, y: f64, new_stroke: bool, progress: f64) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (x, y, new_stroke, progress);
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return Ok(());
+        }
+        let mut guard = DAEMON
+            .lock()
+            .map_err(|_| "cursor daemon mutex poisoned".to_string())?;
+        let Some(state) = guard.as_mut() else {
+            return Ok(());
+        };
+        state.last_x = x;
+        state.last_y = y;
+        let wire = WireCommand {
+            cmd: "annotate_point",
+            x: Some(x),
+            y: Some(y),
+            width: None,
+            height: None,
+            dx: None,
+            dy: None,
+            duration: None,
+            label: None,
+            mode: None,
+            level: None,
+            follow: None,
+            force_follow: None,
+            resume_from_last: None,
+            hold_seconds: None,
+            shape: None,
+            style: None,
+            ime: None,
+            badge: None,
+            fps: None,
+            mirror_system_cursor: None,
+            new_stroke: Some(new_stroke),
+            progress: Some(progress.clamp(0.0, 1.0)),
+        };
+        let mut line = serde_json::to_string(&wire)
+            .map_err(|e| format!("serialize annotate_point failed: {e}"))?;
+        line.push('\n');
+        if let Some(child) = state.child.as_mut()
+            && let Some(stdin) = child.stdin.as_mut()
+        {
+            let _ = stdin.write_all(line.as_bytes());
+            let _ = stdin.flush();
+        }
+        Ok(())
+    }
+}
+
+/// Finishes a live traced annotation and transitions it cleanly into the breathing hold + fade state.
+pub fn send_annotate_finish(hold_seconds: f64, label: Option<&str>) -> Result<(), String> {
+    send_full(
+        "annotate_finish",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(hold_seconds),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {

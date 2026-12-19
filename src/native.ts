@@ -161,6 +161,17 @@ export interface MouseActionResult {
   actionMs?: number;
 }
 
+export interface AnnotateScreenResult {
+  ok: boolean;
+  logicalX: number;
+  logicalY: number;
+  endX: number;
+  endY: number;
+  style: string;
+  drawnMs: number;
+  cancelled: boolean;
+}
+
 export interface ScreenSweepSampleEntry {
   index: number;
   tag: string;
@@ -471,6 +482,20 @@ export const Native = {
     modifiers?: string[];
     speed?: "fast" | "balanced" | "cinematic";
   }) => callBridge<MouseActionResult>("mouse_action", args),
+  annotateScreen: (args: {
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    style?: "auto" | "circle" | "underline" | "box" | "arrow" | "bracket";
+    label?: string;
+    holdSeconds?: number;
+    speed?: "fast" | "balanced" | "cinematic";
+    logicalOriginX?: number;
+    logicalOriginY?: number;
+    logicalWidth?: number;
+    logicalHeight?: number;
+  }) => callBridge<AnnotateScreenResult>("annotate_screen", args),
   screenSweepSample: (args: {
     mode: "scrub" | "scroll" | "probe";
     fromX: number;
@@ -511,6 +536,7 @@ export const Native = {
       | "circle"
       | "mode"
       | "clear_circle"
+      | "refresh_circle_hold"
       | "clear_all";
     x?: number;
     y?: number;

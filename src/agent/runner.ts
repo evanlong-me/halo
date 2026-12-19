@@ -48,6 +48,7 @@ import {
   clearCursorActivitiesByPrefix,
   clearCursorActivity,
   CURSOR_PRIORITY,
+  dispatchCursorCommand,
   endSpatialCursorAction,
   flashCursorStatus,
   invalidateCursorSyncCache,
@@ -137,6 +138,7 @@ import {
 } from "./system-one";
 import {
   isSystemOneReady,
+  outcomeSpeaking,
   parsePointTag,
   parseTimingTag,
   parseVoiceToneTag,
@@ -144,7 +146,9 @@ import {
   speakTextIfReady,
   stopVoiceAll,
   voiceNotice,
+  waitForStandaloneSpeechIdle,
   type ParsedPointTag,
+  type SpeechTimingMode,
 } from "./voice";
 import {
   createRunId,
@@ -161,9 +165,11 @@ import { prepareFeedbackDraft, type FeedbackCategory } from "./feedback";
 import { webFetch, webSearch } from "./web";
 import {
   annotateOnBoard,
+  boardOpen,
   buildBoardContextSummary,
   controlBoard,
   presentOnBoard,
+  waitForBoardVisualSettle,
   type BoardAnnotationKind,
   type BoardLayout,
   type PresentBoardItemInput,
@@ -495,7 +501,7 @@ function setCursorStatus(
 ): void {
   if (coords) {
     invalidateCursorSyncCache();
-    void Native.virtualCursor({
+    dispatchCursorCommand({
       cmd: mode ? "mode" : "status",
       label,
       x: coords.x,
@@ -504,7 +510,7 @@ function setCursorStatus(
       follow,
       forceFollow: extra?.forceFollow,
       resumeFromLast: extra?.resumeFromLast,
-    }).catch(() => undefined);
+    });
     return;
   }
   const slotId = extra?.slotId ?? "fg_task";
@@ -612,7 +618,7 @@ function circleVirtualCursorAt(
   style: ScreenAnnotationStyle = "auto",
 ): void {
   invalidateCursorSyncCache();
-  void Native.virtualCursor({
+  dispatchCursorCommand({
     cmd: "circle",
     x,
     y,
@@ -621,7 +627,7 @@ function circleVirtualCursorAt(
     label,
     holdSeconds,
     style,
-  }).catch(() => undefined);
+  });
 }
 
 export interface ResolvedCoordTarget {
@@ -742,6 +748,13 @@ function scaleScreenPointToGlobal(
   return { x: resolved.logicalX, y: resolved.logicalY };
 }
 
+function refreshVirtualCursorCircleHold(holdSeconds = 5.6): void {
+  dispatchCursorCommand({
+    cmd: "refresh_circle_hold",
+    holdSeconds,
+  });
+}
+
 function triggerCursorPointFromTag(
   parsed: ParsedPointTag,
   explicitScreen?: CapturedScreen | null,
@@ -757,17 +770,25 @@ function triggerCursorPointFromTag(
     coordMode,
   );
   const label = parsed.label || "这里";
-  // Glide the real macOS system mouse smoothly to the pointed element right as voice mentions it,
-  // alongside a natural hand-drawn pointer/highlight (enables smooth step-by-step narration).
-  void Native.mouseAction({
-    action: "move",
+  const screenMeta = explicitScreen ?? lastCaptureScreens[0] ?? lastCaptureMeta;
+  // Trace the hand-drawn arrow/annotation frame-by-frame with the real macOS mouse cursor
+  setCursorCircleHoldActive(true);
+  void Native.annotateScreen({
     x: globalPt.x,
     y: globalPt.y,
-    coordinateSpace: "logical",
+    width: 76,
+    height: 44,
+    style: "arrow",
     label,
-    speed: "fast",
-  }).catch(() => undefined);
-  circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.2, "arrow");
+    holdSeconds: 5.2,
+    speed: settings().mouseSpeed,
+    logicalOriginX: screenMeta?.logicalOriginX,
+    logicalOriginY: screenMeta?.logicalOriginY,
+    logicalWidth: screenMeta?.logicalWidth,
+    logicalHeight: screenMeta?.logicalHeight,
+  }).catch(() => {
+    circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.2, "arrow");
+  });
   if (sessionId) {
     appendRecordedStep(sessionId, {
       kind: "annotate",
@@ -789,7 +810,7 @@ function hideVirtualCursor(): void {
 
 function clearVirtualCursorCircleOnly(): void {
   setCursorCircleHoldActive(false);
-  void Native.virtualCursor({ cmd: "clear_circle" }).catch(() => undefined);
+  dispatchCursorCommand({ cmd: "clear_circle" });
 }
 
 function clearVirtualCursorAll(): void {
@@ -1075,7 +1096,7 @@ const AGENT_RESEARCH_TOOLS_RULE =
   "Use available web, memory, knowledge-base, skill, and MCP tools directly whenever relevant.";
 
 const BOARD_USAGE_RULE =
-  "HALO BOARD (小黑板): Halo's own floating visual board (`board_present`, `board_annotate`, `board_control`) for showing media, files, code, comparisons, or key points. Keep cards short, visual, and scannable—never dump walls of text. When explaining multiple points, reveal or update cards progressively step-by-step as you talk, highlight key spots naturally, and hide the board when finished.";
+  "HALO BOARD (小黑板): Halo's own floating visual board (`board_present`, `board_annotate`, `board_control`) for showing media, files, code, comparisons, or key points. Keep cards short, visual, and scannable—never dump walls of text. Reveal or annotate ONE beat at a time so Halo finishes rendering/drawing before speaking about it, and let the final spoken line finish before hiding or clearing the board.";
 
 const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
@@ -1112,8 +1133,9 @@ function buildSystemPrompt(
     ? [
         "LIVE VOICE & PACING: You are conversing naturally in real-time voice while seeing and operating the screen together.",
         "- **先做后说 (`[TIMING:act_first]`)**: Quick instant controls (mute, pause/play, scroll, open/close) or actions requiring visual verification first—act immediately, then report concisely.",
+        "- **先画/先展后说 (`[TIMING:visual_first]`)**: Screen annotations (`annotate_screen`) and Halo Board presentations (`board_present` / `board_annotate`). Halo finishes tracing the real-cursor annotation or rendering the board card/stroke BEFORE speaking that beat so voice never jumps ahead of visuals; reveal one point per beat and finish speaking before advancing or hiding the board.",
         "- **边说边做 (`[TIMING:concurrent]`)**: Ordinary multi-step tasks or searches—speak concisely alongside actions without reading coordinates aloud.",
-        "- **先说后做 (`[TIMING:speak_first]`)**: Walkthroughs, introductions, capability demos, screen recordings, closing remarks, or farewells. Pace like a real person: present one beat at a time, pair your voice naturally with screen annotations or progressive board cards, let each point finish before the next click or transition, and finish speaking before switching away or stopping.",
+        "- **先说后做 (`[TIMING:speak_first]`)**: Walkthroughs, introductions, capability demos, screen recordings, closing remarks, or farewells. Pace like a real person: present one beat at a time, let each spoken point finish before clicking, switching away, or stopping.",
         "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up or says goodbye, say a brief warm farewell and call `end_voice_session` in the same turn.",
         "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
         SPOKEN_OUTPUT_NOTE,
@@ -1561,7 +1583,6 @@ async function executeToolBody(
   // Explicit wait_for_speech pacing gate when requested by any interactive/visual tool call
   if (
     args.wait_for_speech === true &&
-    realtimeLiveActive() &&
     (name.startsWith("mouse_") ||
       name === "screen_sweep_sample" ||
       name === "annotate_screen" ||
@@ -1571,7 +1592,11 @@ async function executeToolBody(
       name === "open_app" ||
       name === "keyboard_hotkey")
   ) {
-    await waitForLocalSpeechIdle(15_000, signalRef);
+    if (realtimeLiveActive()) {
+      await waitForLocalSpeechIdle(15_000, signalRef);
+    } else if (outcomeSpeaking()) {
+      await waitForStandaloneSpeechIdle(12_000, signalRef);
+    }
     if (signalRef?.aborted) {
       throw new Error("Aborted");
     }
@@ -2589,6 +2614,7 @@ async function executeToolBody(
           : "replace";
       const layout =
         typeof args.layout === "string" ? (args.layout as BoardLayout) : undefined;
+      const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
       const res = await presentOnBoard({
         title: typeof args.title === "string" ? args.title : undefined,
         subtitle: typeof args.subtitle === "string" ? args.subtitle : undefined,
@@ -2596,10 +2622,24 @@ async function executeToolBody(
         mode,
         items: rawItems,
       });
+      // Wait for Halo Board's panel & card enter animation to visibly settle before returning
+      // so accompanying speech always starts naturally right after the card appears.
+      const settle = await waitForBoardVisualSettle("present", res.version, {
+        firstOpen: !res.wasAlreadyOpen,
+        signal: signalRef,
+      });
       return {
         ok: res.ok,
         summary: `小黑板展示 ${res.itemIds.length} 项 (${res.layout})`,
-        content: JSON.stringify(res),
+        content: JSON.stringify({
+          ok: res.ok,
+          itemIds: res.itemIds,
+          layout: res.layout,
+          count: res.count,
+          warnings: res.warnings,
+          renderedMs: settle.waitedMs,
+        }),
+        spokenText: spokenText || undefined,
       };
     }
 
@@ -2630,10 +2670,21 @@ async function executeToolBody(
         replace: Boolean(args.replace),
         spotlight: Boolean(args.spotlight),
       });
+      // Wait for the hand-drawn SVG annotation stroke inside Halo Board to finish drawing
+      // before returning so voice narration naturally follows the completed drawing.
+      const settle = await waitForBoardVisualSettle("annotate", res.version, {
+        firstOpen: !res.wasAlreadyOpen,
+        signal: signalRef,
+      });
       return {
         ok: res.ok,
         summary: `小黑板标注${typeof args.label === "string" && args.label ? ` "${args.label}"` : ""}`,
-        content: JSON.stringify(res),
+        content: JSON.stringify({
+          ok: res.ok,
+          annotationId: res.annotationId,
+          count: res.count,
+          drawnMs: settle.waitedMs,
+        }),
         spokenText: spokenText || undefined,
       };
     }
@@ -2688,17 +2739,43 @@ async function executeToolBody(
         }
       }
       const style = resolveScreenAnnotationStyle(args.style, boxW, boxH, label);
-      // Glide the real macOS system mouse smoothly to the element and trace a natural hand-drawn annotation.
-      await Native.mouseAction({
-        action: "move",
-        x: finalX,
-        y: finalY,
-        coordinateSpace: "logical",
-        label,
-        speed: s.mouseSpeed,
-      }).catch(() => undefined);
+      const screenMeta = target.screenMeta ?? lastCaptureScreens[0] ?? lastCaptureMeta;
+      // Smoothly glide the real macOS system cursor along the annotation trajectory and draw
+      // frame-by-frame at 120Hz, awaiting completion before returning so voice flows right after.
+      const spatialToken = beginSpatialCursorAction(label);
+      let drawRes: Awaited<ReturnType<typeof Native.annotateScreen>>;
+      try {
+        drawRes = await Native.annotateScreen({
+          x: finalX,
+          y: finalY,
+          width: boxW,
+          height: boxH,
+          style,
+          label,
+          holdSeconds: 5.6,
+          speed: s.mouseSpeed,
+          logicalOriginX: screenMeta?.logicalOriginX,
+          logicalOriginY: screenMeta?.logicalOriginY,
+          logicalWidth: screenMeta?.logicalWidth,
+          logicalHeight: screenMeta?.logicalHeight,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
+      if (!drawRes.ok || drawRes.cancelled) {
+        return {
+          ok: false,
+          summary: `已取消屏幕标注 "${label}"`,
+          content: JSON.stringify({
+            ok: false,
+            cancelled: true,
+            x: finalX,
+            y: finalY,
+            style,
+          }),
+        };
+      }
       setCursorCircleHoldActive(true);
-      circleVirtualCursorAt(finalX, finalY, label, boxW, boxH, 5.6, style);
       return {
         ok: true,
         summary: `屏幕标注 "${label}" (${style})`,
@@ -2709,7 +2786,8 @@ async function executeToolBody(
           width: boxW,
           height: boxH,
           style,
-          spokeSimultaneously: Boolean(spokenText),
+          drawnMs: drawRes.drawnMs,
+          spokeAfterDraw: Boolean(spokenText),
         }),
         annotatedTarget: { x: finalX, y: finalY, width: boxW, height: boxH, label, style },
         spokenText: spokenText || undefined,
@@ -2842,7 +2920,9 @@ async function executeToolBody(
     case "wait_for_speech": {
       const maxMs = Math.min(Math.max(Number(args.max_ms ?? 15_000), 500), 25_000);
       const t0 = Date.now();
-      const finished = await waitForLocalSpeechIdle(maxMs, signalRef);
+      const finished = realtimeLiveActive()
+        ? await waitForLocalSpeechIdle(maxMs, signalRef)
+        : await waitForStandaloneSpeechIdle(maxMs, signalRef);
       const waitedMs = Date.now() - t0;
       return {
         ok: true,
@@ -2864,8 +2944,8 @@ async function executeToolBody(
         };
       }
       if (realtimeLiveActive() || realtimeLiveConnecting()) {
-        // Trigger the exact same end-session flow as pressing the live-toggle end shortcut.
-        void stopRealtimeLiveCall();
+        // Trigger and await the exact same end-session flow as pressing the live-toggle end shortcut.
+        await stopRealtimeLiveCall();
       }
       return {
         ok: true,
@@ -3074,6 +3154,24 @@ async function runLoop(
   const runStartedAt = Date.now();
   const activeModelName = (creds.model || preset.defaultModel || "").trim();
 
+  // Launch local System One timing & vocal-pace judgment in parallel with first LLM TTFT
+  // so Control Mode speech pacing, board reveals, and screen annotations share the same natural rhythm.
+  const controlGoalForTiming = liveOriginalGoal || runSessionObj()?.prompt || "";
+  const controlTurnProfileBox: { current: LiveTurnProfileDecision | null } = { current: null };
+  if (controlGoalForTiming && (forceSpeakOutcome || s.autoSpeakOutcome)) {
+    void decideLiveTurnProfile({
+      utterance: controlGoalForTiming,
+      frontmostApp: lastFrontmostApp,
+      hasActivePlan: liveTaskPlan().length > 0,
+      boardOpen: boardOpen(),
+      timeoutMs: 220,
+    })
+      .then((profile) => {
+        controlTurnProfileBox.current = profile;
+      })
+      .catch(() => undefined);
+  }
+
   logEvent({
     level: "info",
     module: "session",
@@ -3192,8 +3290,10 @@ async function runLoop(
           streamFlushTimer = null;
         }
         if (signalRef.aborted || runId !== activeRunId) return;
-        const cleanPreview = parseVoiceToneTag(parsePointTag(streamRawText).spokenText)
-          .cleanText.replace(/\[(?:POINT|TONE)[^\]]*$/i, "")
+        const cleanPreview = parseVoiceToneTag(
+          parseTimingTag(parsePointTag(streamRawText).spokenText).cleanText,
+        )
+          .cleanText.replace(/\[(?:POINT|TONE|TIMING)[^\]]*$/i, "")
           .trim();
         if (!cleanPreview) return;
         lastStreamPaintAt = Date.now();
@@ -3378,7 +3478,8 @@ async function runLoop(
       if (signalRef.aborted || runId !== activeRunId) return;
 
       const parsedPoint = parsePointTag(response.text);
-      const parsedTone = parseVoiceToneTag(parsedPoint.spokenText);
+      const parsedTiming = parseTimingTag(parsedPoint.spokenText);
+      const parsedTone = parseVoiceToneTag(parsedTiming.cleanText);
       const displayText = parsedTone.cleanText;
 
       if (displayText) {
@@ -3472,27 +3573,24 @@ async function runLoop(
           const lastUserText =
             liveOriginalGoal ||
             ([...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "");
-          // If an earlier tool call drew an annotation, refresh its hold RIGHT as speech starts
+          // If an earlier tool call already traced an annotation, gently extend its hold
+          // WITHOUT re-drawing or flashing it from scratch!
           if (lastAnnotatedTarget && parsedPoint.x === null) {
             setCursorCircleHoldActive(true);
-            circleVirtualCursorAt(
-              lastAnnotatedTarget.x,
-              lastAnnotatedTarget.y,
-              lastAnnotatedTarget.label,
-              lastAnnotatedTarget.width,
-              lastAnnotatedTarget.height,
-              5.6,
-              lastAnnotatedTarget.style ?? "auto",
-            );
+            refreshVirtualCursorCircleHold(5.6);
           }
           if (forceSpeakOutcome || settings().autoSpeakOutcome) {
             handoffToSpeech = true;
             const spokenText = extractSpokenSummary(displayText) || displayText;
+            const paceInstruct =
+              parsedTone.toneInstruct ??
+              resolvePaceVoiceInstruct(controlTurnProfileBox.current?.pace) ??
+              undefined;
             void speakTextIfReady(
               spokenText,
               forceSpeakOutcome,
               undefined,
-              undefined,
+              paceInstruct,
               lastUserText,
               forceSpeakOutcome,
             );
@@ -3725,6 +3823,23 @@ async function runLoop(
           agentStatusText.set(friendlyToolStatus(tc.name));
         });
         try {
+          // Control Mode speech-visual beat sync: wait for active narration from an earlier
+          // annotation/board beat before drawing the next annotation, flipping/replacing the board,
+          // or hiding/clearing Halo Board!
+          if (
+            (spokeInPreviousToolTurn || outcomeSpeaking()) &&
+            (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
+              isVisualTeardownToolCall(tc.name, tc.arguments))
+          ) {
+            await waitForStandaloneSpeechIdle(12_000, signalRef);
+            if (signalRef.aborted || runId !== activeRunId) {
+              appendMissingToolPlaceholders(
+                response.toolCalls.slice(tcIdx),
+                "Task stopped by user before tool execution.",
+              );
+              return;
+            }
+          }
           const result = await executeTool(tc.name, tc.arguments, signalRef);
           if (runId !== activeRunId) return;
 
@@ -3780,7 +3895,12 @@ async function runLoop(
             runHadToolFailure = true;
           }
 
-          if ((tc.name === "annotate_screen" || tc.name === "board_annotate") && result.ok) {
+          if (
+            (tc.name === "annotate_screen" ||
+              tc.name === "board_present" ||
+              tc.name === "board_annotate") &&
+            result.ok
+          ) {
             if (tc.name === "annotate_screen") {
               pointedToTarget = true;
               if (result.annotatedTarget) {
@@ -3795,11 +3915,13 @@ async function runLoop(
               });
               if (forceSpeakOutcome || settings().autoSpeakOutcome) {
                 spokeInPreviousToolTurn = true;
+                const paceInstruct =
+                  resolvePaceVoiceInstruct(controlTurnProfileBox.current?.pace) ?? undefined;
                 void speakTextIfReady(
                   result.spokenText,
                   forceSpeakOutcome,
                   undefined,
-                  undefined,
+                  paceInstruct,
                   liveOriginalGoal,
                   forceSpeakOutcome,
                 );
@@ -4010,7 +4132,7 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "open_path",
 ]);
 
-/** Visual companion tools that naturally appear in sync with the current beat's narration. */
+/** Visual companion tools that naturally draw/render FIRST, then flow seamlessly into narration. */
 const LIVE_VISUAL_COMPANION_TOOLS = new Set([
   "annotate_screen",
   "board_present",
@@ -4027,6 +4149,105 @@ const LIVE_SPEAK_FIRST_GATED_TOOLS = new Set([
   "board_control",
   "end_voice_session",
 ]);
+
+const BOARD_TEARDOWN_ACTIONS = new Set([
+  "hide",
+  "clear",
+  "remove_item",
+  "clear_annotations",
+]);
+
+/**
+ * Returns true when a tool tears down visible content or ends the live session
+ * (e.g. hiding/clearing Halo Board or hanging up), which MUST ALWAYS wait for active
+ * speech to finish so visuals never vanish mid-sentence.
+ */
+export function isVisualTeardownToolCall(
+  toolName: string,
+  args?: Record<string, unknown>,
+): boolean {
+  if (toolName === "end_voice_session") return true;
+  if (toolName === "board_control") {
+    const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
+    return BOARD_TEARDOWN_ACTIONS.has(action);
+  }
+  return false;
+}
+
+export type PreToolSpeechGate = "wait_idle" | "wait_audio_start_or_backlog" | "none";
+
+/**
+ * Unified four-state pre-tool speech synchronization policy (`speak_first` / `visual_first` /
+ * `concurrent` / `act_first`) used across live voice and visual companion beats:
+ *  - Explicit `wait_for_speech: true` or visual teardown (`board_control(hide/clear)`, `end_voice_session`)
+ *    ALWAYS waits for speech idle so content never vanishes mid-sentence.
+ *  - Visual presentation tools (`annotate_screen`, `board_present`, `board_annotate`) ALWAYS wait for
+ *    any *prior* beat's active speech to finish before drawing the next circle or flipping the board.
+ *  - Under `speak_first`, mutating/navigation/click tools wait for speech idle before committing.
+ *  - Under `visual_first`, mutating/navigation tools wait for visual narration to finish before leaving.
+ *  - Under `concurrent`, GUI/mouse actions perform crisp lead-in onset sync + anti-drift backlog capping.
+ *  - Under `act_first`, non-teardown actions execute with 0ms speech delay.
+ */
+export function decidePreToolSpeechGate(input: {
+  timingMode: SpeechTimingMode;
+  toolCalls: ReadonlyArray<{ name: string; arguments?: Record<string, unknown> }>;
+  hasEnqueuedSpeechInThisStep: boolean;
+  hasHeldVisualSpeechInThisStep: boolean;
+  priorOrCurrentSpeechBusy: boolean;
+}): PreToolSpeechGate {
+  if (!input.priorOrCurrentSpeechBusy || input.toolCalls.length === 0) {
+    return "none";
+  }
+  if (input.toolCalls.some((tc) => tc.arguments?.wait_for_speech === true)) {
+    return "wait_idle";
+  }
+  if (input.toolCalls.some((tc) => isVisualTeardownToolCall(tc.name, tc.arguments))) {
+    return "wait_idle";
+  }
+
+  const hasVisualPresentation = input.toolCalls.some((tc) =>
+    LIVE_VISUAL_COMPANION_TOOLS.has(tc.name),
+  );
+  const hasGuiOrMove = input.toolCalls.some(
+    (tc) => LIVE_GUI_MUTATION_TOOLS.has(tc.name) || tc.name === "mouse_move",
+  );
+  const hasSpeakFirstGated = input.toolCalls.some((tc) =>
+    LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name),
+  );
+  const hasStrictPostSpeech = input.toolCalls.some(
+    (tc) =>
+      LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name) &&
+      !LIVE_VISUAL_COMPANION_TOOLS.has(tc.name),
+  );
+
+  // Protect prior beat's speech before drawing a new screen annotation or updating Halo Board!
+  if (hasVisualPresentation) {
+    if (!input.hasEnqueuedSpeechInThisStep || input.hasHeldVisualSpeechInThisStep) {
+      return "wait_idle";
+    }
+    if (input.timingMode === "speak_first" && hasStrictPostSpeech) {
+      return "wait_idle";
+    }
+    return "wait_audio_start_or_backlog";
+  }
+
+  if (input.timingMode === "speak_first" && hasSpeakFirstGated) {
+    if (hasStrictPostSpeech || !input.hasEnqueuedSpeechInThisStep) {
+      return "wait_idle";
+    }
+    return "wait_audio_start_or_backlog";
+  }
+
+  if (input.timingMode === "visual_first" && hasGuiOrMove) {
+    return "wait_idle";
+  }
+
+  if (input.timingMode === "concurrent" && hasGuiOrMove) {
+    return "wait_audio_start_or_backlog";
+  }
+
+  return "none";
+}
 
 const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
 
@@ -4929,7 +5150,7 @@ export async function startRealtimeSession(
         if (sideRequestedEndSession) {
           await waitForLocalSpeechIdle(10_000, sideAbort.signal, { minGraceMs: 260 });
           if (!sideAbort.signal.aborted && sideReplySeq === mySideId && (realtimeLiveActive() || realtimeLiveConnecting())) {
-            void stopRealtimeLiveCall();
+            await stopRealtimeLiveCall();
           }
         }
       } catch {
@@ -5071,6 +5292,7 @@ export async function startRealtimeSession(
     const ruleTimingFallback = decideTurnTimingByRules({
       utterance: spokenText,
       recentGoal: prevGoalForTurn,
+      boardOpen: boardOpen(),
     });
     const hasPriorLiveTurn = liveConversation.length >= 2 && Boolean(prevGoalForTurn);
     const turnProfileBox: { current: LiveTurnProfileDecision | null } = { current: null };
@@ -5079,6 +5301,7 @@ export async function startRealtimeSession(
       frontmostApp: lastFrontmostApp,
       recentGoal: prevGoalForTurn,
       hasActivePlan: liveTaskPlan().length > 0,
+      boardOpen: boardOpen(),
       taskRoutingInput: hasPriorLiveTurn
         ? {
             prompt: spokenText,
@@ -5292,16 +5515,16 @@ export async function startRealtimeSession(
 
         const createStepSpeech = () => {
           let streamingAssistantId: string | null = null;
-          // Step 0 races concurrent System One decision; on Step 1+, carry `speak_first` across
-          // multi-step walkthroughs while switching `act_first` back to `concurrent` so post-action
-          // verified replies stream immediately with minimum TTFA.
+          // Step 0 races concurrent System One decision; on Step 1+, carry `speak_first` and
+          // `visual_first` across multi-step walkthroughs/board presentations while switching
+          // `act_first` back to `concurrent` so post-action verified replies stream with low TTFA.
           const curProfile = turnProfileBox.current;
-          const stepInitialTiming =
+          const resolvedTurnMode = curProfile?.timingMode ?? ruleTimingFallback.timingMode;
+          const stepInitialTiming: SpeechTimingMode =
             step === 0
-              ? (curProfile?.timingMode ?? ruleTimingFallback.timingMode)
-              : curProfile?.timingMode === "speak_first" ||
-                  ruleTimingFallback.timingMode === "speak_first"
-                ? "speak_first"
+              ? resolvedTurnMode
+              : resolvedTurnMode === "speak_first" || resolvedTurnMode === "visual_first"
+                ? resolvedTurnMode
                 : "concurrent";
           const stepTurnPaceInstruct = resolvePaceVoiceInstruct(
             curProfile?.pace ?? ruleTimingFallback.pace,
@@ -5527,7 +5750,10 @@ export async function startRealtimeSession(
         }
 
         const hasToolCalls = response.toolCalls.length > 0;
-        const finalDisplay = await speech.finish(hasToolCalls);
+        const finalDisplay = await speech.finish(
+          hasToolCalls,
+          response.toolCalls.map((tc) => tc.name),
+        );
         if (activeSpeech === speech) {
           activeSpeech = null;
         }
@@ -5643,54 +5869,32 @@ export async function startRealtimeSession(
           break;
         }
 
-        // Three-state speech-action synchronization (`speak_first` / `concurrent` / `act_first`):
-        // 1) `speak_first`: finish prior narration before switching visual focus or acting;
-        //    visual companion tools (`annotate_screen` / `board_present` / `board_annotate`)
-        //    sync lead-in with the CURRENT step's speech so voice & visuals appear together,
-        //    while mutating/exit actions (`mouse_click`, `open_app`, `end_voice_session`, etc.)
-        //    wait for ALL current speech to finish before committing.
-        // 2) `act_first`: zero speech wait — execute immediately and report after verification.
-        // 3) `concurrent`: brief lead-in sync (<= 240ms) + anti-drift pacing (< 2.8s audio backlog).
+        // Four-state speech-action & visual synchronization (`speak_first` / `visual_first` /
+        // `concurrent` / `act_first`) via `decidePreToolSpeechGate`:
         const hasGuiMutationTool = response.toolCalls.some((tc) =>
           LIVE_GUI_MUTATION_TOOLS.has(tc.name),
         );
-        const hasSpeakFirstGatedTool = response.toolCalls.some((tc) =>
-          LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name),
-        );
-        const hasStrictPostSpeechTool = response.toolCalls.some(
-          (tc) =>
-            LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name) &&
-            !LIVE_VISUAL_COMPANION_TOOLS.has(tc.name),
-        );
-        const explicitToolWaitForSpeech = response.toolCalls.some(
-          (tc) => tc.arguments?.wait_for_speech === true,
-        );
         const effectiveTimingMode = speech.getEffectiveTimingMode();
         const priorOrCurrentSpeechActive = speech.hasEnqueuedSpeech() || isLocalSpeechBusy();
+        const preToolGate = decidePreToolSpeechGate({
+          timingMode: effectiveTimingMode,
+          toolCalls: response.toolCalls,
+          hasEnqueuedSpeechInThisStep: speech.hasEnqueuedSpeech(),
+          hasHeldVisualSpeechInThisStep: speech.hasHeldVisualSpeech(),
+          priorOrCurrentSpeechBusy: priorOrCurrentSpeechActive,
+        });
         if (
-          priorOrCurrentSpeechActive &&
+          preToolGate !== "none" &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          if (explicitToolWaitForSpeech) {
+          if (preToolGate === "wait_idle") {
             await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
-          } else if (effectiveTimingMode === "speak_first" && hasSpeakFirstGatedTool) {
-            if (hasStrictPostSpeechTool || !speech.hasEnqueuedSpeech()) {
-              // Wait for prior beat (or current beat before clicking/switching/stopping) to finish cleanly
-              await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
-            } else {
-              // Visual companion paired with this step's narration: wait briefly for audio onset so voice & visual sync
-              if (!isLocalSpeakerActive()) {
-                await speech.waitForAudioStart(240, turnAbort.signal);
-              } else {
-                await waitForLocalSpeechBacklogBelow(1200, 2400, 4500, turnAbort.signal);
-              }
-            }
-          } else if (effectiveTimingMode === "concurrent" && hasGuiMutationTool) {
+          } else if (preToolGate === "wait_audio_start_or_backlog") {
             if (!isLocalSpeakerActive()) {
               await speech.waitForAudioStart(240, turnAbort.signal);
             } else {
-              await waitForLocalSpeechBacklogBelow(1400, 2800, 4500, turnAbort.signal);
+              await waitForLocalSpeechBacklogBelow(1200, 2600, 4500, turnAbort.signal);
             }
           }
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -5877,10 +6081,15 @@ export async function startRealtimeSession(
             continue;
           }
           try {
+            // Inter-tool speech beat gate: whenever an earlier visual tool in THIS batch already
+            // started speaking, wait for that beat to finish cleanly before drawing the next
+            // annotation, updating/hiding the board, or (in speak_first/visual_first) acting!
             if (
               spokeToolTextInBatch &&
-              effectiveTimingMode === "speak_first" &&
-              LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)
+              (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
+                isVisualTeardownToolCall(tc.name, tc.arguments) ||
+                ((effectiveTimingMode === "speak_first" || effectiveTimingMode === "visual_first") &&
+                  LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)))
             ) {
               await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
               if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
@@ -5929,29 +6138,61 @@ export async function startRealtimeSession(
             if (outcome.ok && tc.name === "mouse_move") {
               ranHoverTool = true;
             }
+            // Post-visual natural speech handoff ("画完/展示完再自然衔接说话"):
+            // If `board_present` is immediately followed by `board_annotate` in the SAME batch,
+            // wait until `board_annotate` also finishes drawing before releasing the held narration!
+            const nextToolInBatch = response.toolCalls[i + 1];
+            const deferHeldSpeechForPairedBoardAnnotate =
+              tc.name === "board_present" && nextToolInBatch?.name === "board_annotate";
             if (
               outcome.ok &&
-              (tc.name === "annotate_screen" || tc.name === "board_annotate") &&
-              outcome.spokenText
+              LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) &&
+              !deferHeldSpeechForPairedBoardAnnotate
             ) {
-              const spokeToolText = await speech.speakImmediate(outcome.spokenText);
-              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
-                pushMissingToolPlaceholders(response.toolCalls.slice(i + 1), { cancelled: true });
-                return;
+              if (speech.hasHeldVisualSpeech()) {
+                const released = await speech.releaseHeldVisualSpeech();
+                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+                  pushMissingToolPlaceholders(response.toolCalls.slice(i + 1), { cancelled: true });
+                  return;
+                }
+                if (released) {
+                  spokeToolTextInBatch = true;
+                  turnHasSpokenOrActed = true;
+                  const spokenFull = speech.getSpokenText() || cleanReply;
+                  lastSpokenTurnState = {
+                    turnGen: speech.turnGen,
+                    clauses: speech.getEnqueuedClauses(),
+                    fullText: spokenFull,
+                    startedAt: Date.now(),
+                  };
+                  if (spokenFull) {
+                    liveRealtimeTranscriptBuffer.push({ role: "assistant", text: spokenFull });
+                    if (callSessionId) {
+                      saveSessionOutcome(callSessionId, spokenFull);
+                    }
+                  }
+                }
               }
-              if (spokeToolText) {
-                spokeToolTextInBatch = true;
-                turnHasSpokenOrActed = true;
-                lastSpokenTurnState = {
-                  turnGen: speech.turnGen,
-                  clauses: speech.getEnqueuedClauses(),
-                  fullText: outcome.spokenText,
-                  startedAt: Date.now(),
-                };
-                appendTimeline({ kind: "assistant", title: outcome.spokenText });
-                liveRealtimeTranscriptBuffer.push({ role: "assistant", text: outcome.spokenText });
-                if (callSessionId) {
-                  saveSessionOutcome(callSessionId, outcome.spokenText);
+              if (outcome.spokenText) {
+                const spokeToolText = await speech.speakImmediate(outcome.spokenText);
+                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+                  pushMissingToolPlaceholders(response.toolCalls.slice(i + 1), { cancelled: true });
+                  return;
+                }
+                if (spokeToolText) {
+                  spokeToolTextInBatch = true;
+                  turnHasSpokenOrActed = true;
+                  lastSpokenTurnState = {
+                    turnGen: speech.turnGen,
+                    clauses: speech.getEnqueuedClauses(),
+                    fullText: outcome.spokenText,
+                    startedAt: Date.now(),
+                  };
+                  appendTimeline({ kind: "assistant", title: outcome.spokenText });
+                  liveRealtimeTranscriptBuffer.push({ role: "assistant", text: outcome.spokenText });
+                  if (callSessionId) {
+                    saveSessionOutcome(callSessionId, outcome.spokenText);
+                  }
                 }
               }
             }
@@ -6038,6 +6279,28 @@ export async function startRealtimeSession(
               toolName: tc.name,
               content: JSON.stringify({ error: errMsg }),
             });
+          }
+        }
+
+        // Safety net: if any held visual narration remained unreleased after the batch (e.g. a
+        // paired board_annotate errored), release it cleanly unless the turn was aborted.
+        if (
+          speech.hasHeldVisualSpeech() &&
+          !turnAbort.signal.aborted &&
+          activeTurnRunId === myTurnRunId
+        ) {
+          const released = await speech.releaseHeldVisualSpeech();
+          if (released) {
+            turnHasSpokenOrActed = true;
+            const spokenFull = speech.getSpokenText() || cleanReply;
+            if (spokenFull) {
+              lastSpokenTurnState = {
+                turnGen: speech.turnGen,
+                clauses: speech.getEnqueuedClauses(),
+                fullText: spokenFull,
+                startedAt: Date.now(),
+              };
+            }
           }
         }
 
@@ -6845,11 +7108,18 @@ export async function startRealtimeSession(
           activeStepAbort = null;
           activeTurnAbort?.abort("session_stopped");
           activeTurnAbort = null;
+          const wasExecuting = isExecutingTools || realtimeActionRunning();
           isTurnBusy = false;
           isExecutingTools = false;
           realtimeActionRunning.set(false);
+          liveTaskPlan.set([]);
+          if (wasExecuting) {
+            void Native.cancelActiveExecution().catch(() => undefined);
+          }
           clearCursorActivity("fg_task");
           clearCursorActivitiesByPrefix("tool:");
+          clearCursorActivity("spatial_action");
+          clearCursorActivity("transient_feedback");
           releaseSpatialCursorDwell({ force: true });
         },
       },
@@ -6909,28 +7179,43 @@ export async function startRealtimeSession(
 }
 
 let liveToggleInFlight = false;
+let activeStopLiveCallPromise: Promise<void> | null = null;
 
 export async function stopRealtimeLiveCall(): Promise<void> {
-  const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
-  realtimeActionRunning.set(false);
-  await stopLocalLiveSession();
-  if (lastRealtimeCallPrompt || lastRealtimeCallOutcome) {
-    recordTaskEcho({
-      sessionId: `live_${Date.now()}`,
-      prompt: lastRealtimeCallPrompt,
-      outcome: lastRealtimeCallOutcome,
-      app: lastFrontmostApp,
-      completedAt: Date.now(),
-    });
-    lastRealtimeCallPrompt = "";
-    lastRealtimeCallOutcome = "";
+  if (activeStopLiveCallPromise) {
+    await activeStopLiveCallPromise;
+    return;
   }
-  if (liveRealtimeTranscriptBuffer.length > 0) {
-    const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
-    scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
-  }
-  if (wasActive) {
-    playSfx("call_end");
+  const stopPromise = (async () => {
+    const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
+    realtimeActionRunning.set(false);
+    await stopLocalLiveSession();
+    if (lastRealtimeCallPrompt || lastRealtimeCallOutcome) {
+      recordTaskEcho({
+        sessionId: `live_${Date.now()}`,
+        prompt: lastRealtimeCallPrompt,
+        outcome: lastRealtimeCallOutcome,
+        app: lastFrontmostApp,
+        completedAt: Date.now(),
+      });
+      lastRealtimeCallPrompt = "";
+      lastRealtimeCallOutcome = "";
+    }
+    if (liveRealtimeTranscriptBuffer.length > 0) {
+      const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
+      scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
+    }
+    if (wasActive) {
+      playSfx("call_end");
+    }
+  })();
+  activeStopLiveCallPromise = stopPromise;
+  try {
+    await stopPromise;
+  } finally {
+    if (activeStopLiveCallPromise === stopPromise) {
+      activeStopLiveCallPromise = null;
+    }
   }
 }
 
@@ -6938,6 +7223,9 @@ export async function toggleRealtimeLiveCall(): Promise<void> {
   if (liveToggleInFlight) return;
   liveToggleInFlight = true;
   try {
+    if (activeStopLiveCallPromise) {
+      await activeStopLiveCallPromise;
+    }
     if (realtimeLiveActive() || realtimeLiveConnecting()) {
       const curMode = realtimeSessionMode();
       await stopRealtimeLiveCall();

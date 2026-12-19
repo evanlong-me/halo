@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { settings } from "../llm/providers";
 import { Native } from "../native";
 import {
+  batchCursorUpdates,
   clearCursorActivity,
   CURSOR_PRIORITY,
   invalidateCursorSyncCache,
@@ -445,13 +446,22 @@ export interface LocalSpeechPipelineOptions {
   enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<boolean | void>;
 }
 
+/** Visual presentation & annotation tools whose accompanying narration should play AFTER drawing/rendering finishes. */
+export const VISUAL_COMPANION_TOOL_NAMES = new Set([
+  "annotate_screen",
+  "board_present",
+  "board_annotate",
+]);
+
 /**
- * Full-Duplex Action-Synced Speech Pipeline (三态时序同步管线 · 先说后做 / 边说边做 / 先做后说):
+ * Full-Duplex Action-Synced Speech Pipeline (四态时序同步管线 · 先说后做 / 先画先展后说 / 边说边做 / 先做后说):
  * - Shares one monotonic `turnGen` across multi-step desktop actions so clauses never cut each other off.
- * - Supports three explicit timing modes:
+ * - Supports four explicit timing modes:
  *   1) `speak_first`: streams narration immediately and signals caller to wait for speech idle before mutating GUI/apps.
- *   2) `concurrent`: streams narration fluidly alongside real mouse/keyboard actions with anti-drift pacing.
- *   3) `act_first`: optimistically buffers pre-action narration until `toolCalls` arrive (silently dropping filler)
+ *   2) `visual_first`: holds narration while drawing screen annotations or rendering Halo Board cards/strokes,
+ *      then releases held clauses naturally right AFTER the visual finishes (zero premature voice jump-ahead!).
+ *   3) `concurrent`: streams narration fluidly alongside real mouse/keyboard actions with anti-drift pacing.
+ *   4) `act_first`: optimistically buffers pre-action narration until `toolCalls` arrive (silently dropping filler)
  *      or `finish(false)` confirms a pure Q&A reply (releasing all buffered clauses in exact order).
  * - Holds premature completion claims ("已经打开了 / 搞定了") until `finish(hasToolCalls=false)` confirms
  *   the action has actually completed, preventing "mouth ahead of mouse".
@@ -472,6 +482,8 @@ export class LocalSpeechPipeline {
   private cancelled = false;
   private interrupted = false;
   private toolCallStarted = false;
+  private sawVisualToolCall = false;
+  private sawNonVisualToolCall = false;
   private flushingFinal = false;
   private timingMode: SpeechTimingMode;
   private explicitLlmTimingMode: SpeechTimingMode | null = null;
@@ -482,6 +494,7 @@ export class LocalSpeechPipeline {
   private emittedClauseCount = 0;
   private spokenClauses: string[] = [];
   private heldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
+  private visualHeldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private chunker: StreamingSpeechChunker;
   private contextHint: string;
   private enqueueChain: Promise<void> = Promise.resolve();
@@ -578,6 +591,30 @@ export class LocalSpeechPipeline {
 
   hasEnqueuedSpeech(): boolean {
     return this.emittedClauseCount > 0;
+  }
+
+  hasHeldVisualSpeech(): boolean {
+    return this.visualHeldClauses.length > 0;
+  }
+
+  sawVisualCompanionTool(): boolean {
+    return this.sawVisualToolCall;
+  }
+
+  /**
+   * Releases narration clauses held during `visual_first` (or visual tool co-occurrence) right
+   * AFTER the real cursor finished drawing `annotate_screen` or Halo Board finished rendering/drawing.
+   */
+  async releaseHeldVisualSpeech(): Promise<boolean> {
+    if (this.cancelled || this.visualHeldClauses.length === 0) return false;
+    const pending = this.visualHeldClauses.splice(0, this.visualHeldClauses.length);
+    const beforeCount = this.emittedClauseCount;
+    for (const item of pending) {
+      if (this.cancelled) break;
+      this.enqueueNow(item.clause, item.toneInstruct);
+    }
+    await this.enqueueChain;
+    return this.emittedClauseCount > beforeCount;
   }
 
   getSpokenText(): string {
@@ -705,6 +742,22 @@ export class LocalSpeechPipeline {
     if (this.cancelled || !clause.trim()) return;
     const effectiveMode = this.getEffectiveTimingMode();
 
+    // `visual_first`: hold narration while streaming until visual drawing/board rendering finishes
+    // (or release immediately on finish(false) if this turns out to be pure Q&A without visual tools).
+    if (effectiveMode === "visual_first") {
+      if (!isFinalFlush || (this.toolCallStarted && this.sawVisualToolCall)) {
+        this.visualHeldClauses.push({ clause, toneInstruct });
+        return;
+      }
+    }
+
+    // Dynamic visual-sync guard: if a visual tool (`annotate_screen` / `board_present` / `board_annotate`)
+    // already started before any clause was spoken, hold this beat's narration until drawing finishes!
+    if (this.toolCallStarted && this.sawVisualToolCall && this.emittedClauseCount === 0) {
+      this.visualHeldClauses.push({ clause, toneInstruct });
+      return;
+    }
+
     // `act_first` optimistic holding: buffer narration while waiting to see if this step calls tools.
     // If tools run, drop pre-action filler silently; if no tools run (pure Q&A), release cleanly on finish(false).
     if (effectiveMode === "act_first") {
@@ -743,14 +796,27 @@ export class LocalSpeechPipeline {
   }
 
   /** Called immediately when the LLM SSE stream starts emitting a tool call. */
-  markToolCallStarted(_toolName?: string): void {
-    if (this.toolCallStarted) return;
+  markToolCallStarted(toolName?: string): void {
+    const cleanName = typeof toolName === "string" ? toolName.trim() : "";
+    if (cleanName) {
+      if (VISUAL_COMPANION_TOOL_NAMES.has(cleanName)) {
+        this.sawVisualToolCall = true;
+      } else {
+        this.sawNonVisualToolCall = true;
+      }
+    }
+    const firstStart = !this.toolCallStarted;
     this.toolCallStarted = true;
     // Settle any pending pre-decision clauses now that tool execution is confirmed
     this.settlePendingDecisionWait();
-    // Discard held `act_first` pre-action filler and premature completion claims;
-    // normal `concurrent` / `speak_first` narration already enqueued continues smoothly.
-    this.heldClauses = [];
+    if (this.sawVisualToolCall && !this.sawNonVisualToolCall && this.heldClauses.length > 0) {
+      // Preserve narration buffered before a visual tool call so it speaks cleanly right after drawing!
+      this.visualHeldClauses.push(...this.heldClauses.splice(0, this.heldClauses.length));
+    } else if (firstStart || this.sawNonVisualToolCall) {
+      // Discard held `act_first` pre-action filler and premature completion claims;
+      // normal `concurrent` / `speak_first` narration already enqueued continues smoothly.
+      this.heldClauses = [];
+    }
   }
 
   pushDelta(delta: string): string {
@@ -762,23 +828,56 @@ export class LocalSpeechPipeline {
     return display;
   }
 
-  async finish(hasToolCalls = false): Promise<string> {
+  async finish(hasToolCalls = false, toolNames?: readonly string[]): Promise<string> {
     if (this.cancelled) return this.chunker.displayText();
+    if (Array.isArray(toolNames)) {
+      for (const tn of toolNames) {
+        if (VISUAL_COMPANION_TOOL_NAMES.has(tn)) {
+          this.sawVisualToolCall = true;
+        } else if (tn) {
+          this.sawNonVisualToolCall = true;
+        }
+      }
+    }
     this.settlePendingDecisionWait();
     if (hasToolCalls) {
       this.markToolCallStarted();
-    } else if (this.heldClauses.length > 0) {
-      const pending = this.heldClauses.splice(0, this.heldClauses.length);
-      for (const item of pending) {
-        this.enqueueNow(item.clause, item.toneInstruct);
+    } else {
+      if (this.heldClauses.length > 0) {
+        const pending = this.heldClauses.splice(0, this.heldClauses.length);
+        for (const item of pending) {
+          this.enqueueNow(item.clause, item.toneInstruct);
+        }
+      }
+      if (this.visualHeldClauses.length > 0) {
+        const visualPending = this.visualHeldClauses.splice(0, this.visualHeldClauses.length);
+        for (const item of visualPending) {
+          this.enqueueNow(item.clause, item.toneInstruct);
+        }
       }
     }
     this.flushingFinal = true;
     const display = this.chunker.flush();
     this.flushingFinal = false;
-    if (!hasToolCalls && this.heldClauses.length > 0) {
-      const trailingPending = this.heldClauses.splice(0, this.heldClauses.length);
-      for (const item of trailingPending) {
+    if (!hasToolCalls) {
+      if (this.heldClauses.length > 0) {
+        const trailingPending = this.heldClauses.splice(0, this.heldClauses.length);
+        for (const item of trailingPending) {
+          this.enqueueNow(item.clause, item.toneInstruct);
+        }
+      }
+      if (this.visualHeldClauses.length > 0) {
+        const trailingVisual = this.visualHeldClauses.splice(0, this.visualHeldClauses.length);
+        for (const item of trailingVisual) {
+          this.enqueueNow(item.clause, item.toneInstruct);
+        }
+      }
+    } else if (!this.sawVisualToolCall && this.visualHeldClauses.length > 0) {
+      // `visual_first` turn called a prep/search/read tool first (no visual tool in THIS step):
+      // speak its non-premature transition cleanly instead of going awkwardly silent!
+      const prepPending = this.visualHeldClauses.splice(0, this.visualHeldClauses.length);
+      for (const item of prepPending) {
+        if (this.deferPrematureCompletion && isPrematureCompletionClaim(item.clause)) continue;
         this.enqueueNow(item.clause, item.toneInstruct);
       }
     }
@@ -821,6 +920,7 @@ export class LocalSpeechPipeline {
     this.clearDecisionWaitTimer();
     this.pendingPreDecisionClauses = [];
     this.heldClauses = [];
+    this.visualHeldClauses = [];
     void Native.voiceStopSpeak().catch(() => undefined);
   }
 }
@@ -1044,32 +1144,59 @@ export function cancelLocalPttTurn(): void {
   }
 }
 
+let stopLocalLiveInFlight: Promise<void> | null = null;
+
 export async function stopLocalLiveSession(): Promise<void> {
   pendingPttCommitAfterConnect = false;
   pendingPttCancelDuringConnect = false;
   const cur = activeSession;
   activeSession = null;
-  if (cur) {
-    cur.stopped = true;
-    cur.clearPendingIncomplete();
-    cur.callbacks.onSessionStopped?.();
-  }
-  realtimeLiveConnecting.set(false);
-  realtimeLiveActive.set(false);
-  realtimeSessionMode.set("idle");
-  realtimePttHolding.set(false);
-  realtimePttStandby.set(false);
-  realtimeLiveMuted.set(false);
-  realtimeLiveStatus.set("未连接");
-  latestSpeakerActive = false;
-  latestTtsInFlight = false;
-  latestBufferedMs = 0;
-  clearCursorActivity("live_voice", { force: true });
-  resetLiveCursorStateCache();
 
-  await Native.voiceStopSpeak().catch(() => undefined);
-  await Native.voiceStreamStop().catch(() => undefined);
-  await Native.stopCaptureStream().catch(() => undefined);
+  // Tear down live session state and ALL session-owned cursor slots atomically inside a single
+  // cursor batch — clearing `live_voice` BEFORE `onSessionStopped` runs — so closing mid-tool
+  // (e.g. Halo calling `end_voice_session`) emits ONE clean `hide` instead of flashing a stale
+  // `mode` IPC right before `hide`.
+  batchCursorUpdates(
+    () => {
+      realtimeLiveConnecting.set(false);
+      realtimeLiveActive.set(false);
+      realtimeSessionMode.set("idle");
+      realtimePttHolding.set(false);
+      realtimePttStandby.set(false);
+      realtimeLiveMuted.set(false);
+      realtimeLiveStatus.set("未连接");
+      latestSpeakerActive = false;
+      latestTtsInFlight = false;
+      latestBufferedMs = 0;
+      clearCursorActivity("live_voice", { force: true });
+      if (cur) {
+        cur.stopped = true;
+        cur.clearPendingIncomplete();
+        cur.callbacks.onSessionStopped?.();
+      }
+      resetLiveCursorStateCache();
+    },
+    { force: true },
+  );
+
+  if (stopLocalLiveInFlight) {
+    await stopLocalLiveInFlight;
+    return;
+  }
+
+  const teardown = (async () => {
+    await Native.voiceStopSpeak().catch(() => undefined);
+    await Native.voiceStreamStop().catch(() => undefined);
+    await Native.stopCaptureStream().catch(() => undefined);
+  })();
+  stopLocalLiveInFlight = teardown;
+  try {
+    await teardown;
+  } finally {
+    if (stopLocalLiveInFlight === teardown) {
+      stopLocalLiveInFlight = null;
+    }
+  }
 }
 
 export async function startLocalLiveSession(params: {
