@@ -756,21 +756,39 @@ export const ALL_TOOLS: ToolSpec[] = [
       },
     },
   },
+  {
+    name: "end_voice_session",
+    description:
+      "Gracefully end the active live voice session (equivalent to triggering the live-session end shortcut) AFTER finishing your farewell sentence. Call this whenever you understand from the user's natural speech that they are saying goodbye, wrapping up, or have nothing else for now. Speak a brief warm farewell in the same turn; Halo will finish speaking it before hanging up.",
+    parameters: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "Optional brief semantic reason (e.g. 'user_farewell', 'nothing_else_needed').",
+        },
+      },
+    },
+  },
 ];
 
 export function getToolsForMode(
   visionEnabled: boolean,
-  opts?: { liveScreenShare?: boolean },
+  opts?: { liveScreenShare?: boolean; liveVoiceMode?: boolean },
 ): ToolSpec[] {
   const mcpTools = getActiveMcpToolSpecs();
+  const includeVoiceSessionTools = Boolean(opts?.liveVoiceMode || opts?.liveScreenShare);
+  const baseTools = includeVoiceSessionTools
+    ? ALL_TOOLS
+    : ALL_TOOLS.filter((t) => t.name !== "end_voice_session");
   if (!visionEnabled) {
     return [
-      ...ALL_TOOLS.filter((t) => t.name !== "capture_screen" && t.name !== "screen_sweep_sample"),
+      ...baseTools.filter((t) => t.name !== "capture_screen" && t.name !== "screen_sweep_sample"),
       ...mcpTools,
     ];
   }
   const core = opts?.liveScreenShare
-    ? ALL_TOOLS.map((t) =>
+    ? baseTools.map((t) =>
         t.name === "capture_screen"
           ? {
               ...t,
@@ -779,6 +797,6 @@ export function getToolsForMode(
             }
           : t,
       )
-    : ALL_TOOLS;
+    : baseTools;
   return [...core, ...mcpTools];
 }

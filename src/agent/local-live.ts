@@ -91,22 +91,68 @@ export function isIncompleteTrailingUtterance(text: string): boolean {
   const clean = trimmed.replace(/[。，,、\s…\.]+$/g, "").trim();
   if (!clean) return false;
   if (isLiveActionCancelIntent(clean)) return false;
-  if (ACTION_GUARD_APPROVE_RE.test(clean) || ACTION_GUARD_REJECT_RE.test(clean)) return false;
   if (CN_INCOMPLETE_TRAILING_RE.test(clean)) return true;
   if (EN_INCOMPLETE_TRAILING_RE.test(clean)) return true;
   return false;
 }
 
-const ACTION_GUARD_APPROVE_RE =
-  /^(?:好|好的|可以|行|确认|允许|同意|执行|执行吧|继续|继续执行|没问题|嗯好|ok|okay|yes|yeah|confirm|approve|proceed|go ahead)(?:[，。！？!,.?\s]*)$/i;
+export type SemanticVoiceDirectiveKind =
+  | "guard_approve"
+  | "guard_reject"
+  | "cancel_task"
+  | "steer_task"
+  | "end_session";
 
-const ACTION_GUARD_REJECT_RE =
-  /^(?:不|不要|不行|拒绝|跳过|取消|算了|别执行|不要执行|别做|先别|no|nope|reject|deny|skip|cancel|don't)(?:[，。！？!,.?\s]*)$/i;
+const SEMANTIC_VOICE_DIRECTIVE_TAGS: ReadonlyArray<{
+  tag: string;
+  kind: SemanticVoiceDirectiveKind;
+}> = [
+  { tag: "[GUARD_APPROVE]", kind: "guard_approve" },
+  { tag: "[GUARD_REJECT]", kind: "guard_reject" },
+  { tag: "[CANCEL_TASK]", kind: "cancel_task" },
+  { tag: "[STEER_TASK]", kind: "steer_task" },
+  { tag: "[END_SESSION]", kind: "end_session" },
+];
+
+export const MAX_SEMANTIC_DIRECTIVE_TAG_LEN = 16;
+
+/**
+ * Parses an optional leading semantic control tag emitted by Halo's LLM (`[GUARD_APPROVE]`,
+ * `[GUARD_REJECT]`, `[CANCEL_TASK]`, `[STEER_TASK]`, `[END_SESSION]`), returning whether
+ * the stream prefix is still potentially forming a tag (`pending: true`) or resolved.
+ */
+export function parseSemanticVoiceDirective(
+  buffer: string,
+  isFinal = false,
+): {
+  pending: boolean;
+  directive: SemanticVoiceDirectiveKind | null;
+  spokenText: string;
+} {
+  const trimmed = buffer.trimStart();
+  for (const entry of SEMANTIC_VOICE_DIRECTIVE_TAGS) {
+    if (trimmed.startsWith(entry.tag)) {
+      return {
+        pending: false,
+        directive: entry.kind,
+        spokenText: trimmed.slice(entry.tag.length).trimStart(),
+      };
+    }
+  }
+  if (!isFinal && trimmed.startsWith("[") && trimmed.length < MAX_SEMANTIC_DIRECTIVE_TAG_LEN) {
+    const couldMatch = SEMANTIC_VOICE_DIRECTIVE_TAGS.some((entry) =>
+      entry.tag.startsWith(trimmed),
+    );
+    if (couldMatch) {
+      return { pending: true, directive: null, spokenText: "" };
+    }
+  }
+  return { pending: false, directive: null, spokenText: buffer };
+}
 
 export type RealtimeInterruptKind =
   | "noise"
-  | "action_guard_approve"
-  | "action_guard_reject"
+  | "action_guard_semantic"
   | "cancel"
   | "soft_reset"
   | "steer"
@@ -125,6 +171,9 @@ export interface RealtimeInterruptContext {
 
 /**
  * Unified intent router for Realtime voice & text interruptions:
+ * - While a high-risk Action Guard dialog is awaiting user decision, EVERY non-noise spoken reply
+ *   is routed to `action_guard_semantic` for true LLM semantic understanding (ZERO hardcoded
+ *   approve/reject keywords!).
  * - Normal interruptions / unrelated questions (`normal_interrupt`) NEVER abort, pause, or pollute
  *   an ongoing background/multi-step task; they are answered on a concurrent side channel.
  * - ONLY explicit task steering (`steer`) adjusts/redirects the active task, preserving its plan & goal.
@@ -139,8 +188,7 @@ export function classifyRealtimeInterruption(
     return "noise";
   }
   if (ctx.hasPendingActionGuard) {
-    if (ACTION_GUARD_APPROVE_RE.test(clean)) return "action_guard_approve";
-    if (ACTION_GUARD_REJECT_RE.test(clean)) return "action_guard_reject";
+    return "action_guard_semantic";
   }
   if (ctx.isSoftReset) {
     return "soft_reset";

@@ -71,6 +71,7 @@ import {
   isLiveActionCancelIntent,
   isLivePivotOrInterruptIntent,
   LocalSpeechPipeline,
+  parseSemanticVoiceDirective,
   waitForLocalSpeechIdle,
 } from "./src/agent/local-live";
 import {
@@ -3873,19 +3874,20 @@ test("classifyRealtimeInterruption cleanly separates normal side interruptions f
     expect(classifyRealtimeInterruption(phrase, { hasActiveTask: true })).toBe("cancel");
   }
 
-  // 5. Action Guard voice confirmation & rejection
+  // 5. Action Guard voice replies ALWAYS route to pure LLM semantic interpretation (no hardcoded keywords!)
+  for (const utterance of [
+    "没事那个缓存本来就要删，放手干吧",
+    "算了太危险了先别动",
+    "这条命令会影响我桌面上的文件吗？",
+    "go ahead and run it",
+  ]) {
+    expect(
+      classifyRealtimeInterruption(utterance, { hasActiveTask: true, hasPendingActionGuard: true }),
+    ).toBe("action_guard_semantic");
+  }
   expect(
-    classifyRealtimeInterruption("确认", { hasActiveTask: true, hasPendingActionGuard: true }),
-  ).toBe("action_guard_approve");
-  expect(
-    classifyRealtimeInterruption("执行吧", { hasActiveTask: true, hasPendingActionGuard: true }),
-  ).toBe("action_guard_approve");
-  expect(
-    classifyRealtimeInterruption("不要执行", { hasActiveTask: true, hasPendingActionGuard: true }),
-  ).toBe("action_guard_reject");
-  expect(
-    classifyRealtimeInterruption("跳过", { hasActiveTask: true, hasPendingActionGuard: true }),
-  ).toBe("action_guard_reject");
+    classifyRealtimeInterruption("嗯", { hasActiveTask: true, hasPendingActionGuard: true }),
+  ).toBe("noise");
 
   // 6. Soft reset takes precedence over cancel/pivot, and noise is always filtered
   expect(
@@ -4623,4 +4625,36 @@ test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/reje
   const mouseClick = tools.find((t) => t.name === "mouse_click");
   expect(Object.keys((mouseMove?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("wait_for_speech");
   expect(Object.keys((mouseClick?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("wait_for_speech");
+
+  // Semantic farewell `end_voice_session` tool is exposed in live voice mode (with or without vision) and hidden in text mode
+  expect(tools.find((t) => t.name === "end_voice_session")).toBeDefined();
+  expect(getToolsForMode(false, { liveVoiceMode: true }).find((t) => t.name === "end_voice_session")).toBeDefined();
+  expect(getToolsForMode(true).find((t) => t.name === "end_voice_session")).toBeUndefined();
+
+  // Semantic voice directive stream parser cleanly handles partial prefixes, guard decisions, farewell, and plain speech
+  expect(parseSemanticVoiceDirective("[GUARD_", false)).toEqual({
+    pending: true,
+    directive: null,
+    spokenText: "",
+  });
+  expect(parseSemanticVoiceDirective("[GUARD_APPROVE] 好，这就帮你执行。", false)).toEqual({
+    pending: false,
+    directive: "guard_approve",
+    spokenText: "好，这就帮你执行。",
+  });
+  expect(parseSemanticVoiceDirective("[GUARD_REJECT] 好的，已取消这步。", false)).toEqual({
+    pending: false,
+    directive: "guard_reject",
+    spokenText: "好的，已取消这步。",
+  });
+  expect(parseSemanticVoiceDirective("[END_SESSION] 好嘞，有事随时叫我，拜拜！", false)).toEqual({
+    pending: false,
+    directive: "end_session",
+    spokenText: "好嘞，有事随时叫我，拜拜！",
+  });
+  expect(parseSemanticVoiceDirective("这条命令只会清理缓存目录，确认要继续吗？", false)).toEqual({
+    pending: false,
+    directive: null,
+    spokenText: "这条命令只会清理缓存目录，确认要继续吗？",
+  });
 });

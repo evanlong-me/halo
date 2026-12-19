@@ -24,6 +24,7 @@ import {
   isRealtimeActivelyBusy,
   LocalSpeechPipeline,
   nextLocalTurnGen,
+  parseSemanticVoiceDirective,
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
@@ -814,6 +815,8 @@ function friendlyToolStatus(name: string): string {
       return "稍候…";
     case "wait_for_speech":
       return "等播报说完…";
+    case "end_voice_session":
+      return "结束对话…";
     case "run_shell":
       return "处理中…";
     default:
@@ -1031,6 +1034,7 @@ function buildSystemPrompt(
         "- STEP-BY-STEP PACING CONTROL: Whenever the user asks for a guided walkthrough, screen-recording demo, or strict timing ('鼠标走一步、语音介绍一步', '介绍完再点下一个', '说完谢幕语再停录屏'), pass `wait_for_speech: true` on the next `mouse_move`/`mouse_click` OR call `wait_for_speech` before a critical click (such as stopping screen recording) so your spoken sentence finishes cleanly before the mouse moves or clicks! You can also embed `[POINT:x,y:label]` inline to glide the real mouse to each element as you introduce it.",
         "- FAST/SLOW DUAL-LOOP & VISUAL VERIFICATION: Keep strict single-step verification for app launches, toggles (play/pause ▶/⏸, mute, switch, checkbox), and uncertain clicks; for smooth deterministic flows (e.g. click input -> Cmd+A -> type -> Enter, consecutive scrolls/nav keys, or hover -> click), chain them cleanly in one turn! For searching along a video progress bar/slider or scanning a long page, prefer `screen_sweep_sample` to scan 5-6 points in one smooth sweep. NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/扫一下' while acting is completely fine).",
         "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the cut-off sentence, pivot seamlessly to the user's new intent, and respond or act right away.",
+        "- SEMANTIC FAREWELL & AUTO-END SESSION (语义道别自动退场): Rely strictly on natural semantic understanding (never wait for a rigid keyword). Whenever you understand that the user is saying goodbye, wrapping up, or has nothing else for now (e.g. expressing farewell, 'all set for now', 'talk later', etc.), say a brief warm farewell AND call `end_voice_session` in the same turn so Halo finishes speaking goodbye and automatically ends the live session.",
         "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, chatting naturally along the way if helpful and wrapping up once the screen visibly confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
@@ -1124,6 +1128,8 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "等待中…";
     case "wait_for_speech":
       return "等待播报完成…";
+    case "end_voice_session":
+      return "结束实时对话…";
     default:
       if (isMcpToolName(name)) {
         const parts = name.split("__");
@@ -2270,7 +2276,7 @@ async function executeToolBody(
       const risk = assessToolRisk("run_shell", args);
       if (risk.requiresConfirmation) {
         if (realtimeLiveActive()) {
-          const promptText = `高风险命令，说确认或点一下继续：${risk.title}`;
+          const promptText = `这步涉及高风险命令，我已经弹出确认窗了。同意的话直接跟我说一声，或者点弹窗允许。`;
           if (activeLiveTurnSpeakHook) {
             activeLiveTurnSpeakHook(promptText);
           } else {
@@ -2728,12 +2734,35 @@ async function executeToolBody(
       };
     }
 
+    case "end_voice_session": {
+      // Wait for Halo's farewell sentence to finish speaking naturally before closing the session
+      // (260ms grace ensures CoreAudio/TTS poll ticks observe the just-enqueued goodbye speech).
+      // If the user interrupts mid-goodbye (`signalRef.aborted`), keep the live call open!
+      await waitForLocalSpeechIdle(10_000, signalRef, { minGraceMs: 260 });
+      if (signalRef?.aborted) {
+        return {
+          ok: true,
+          summary: "用户打断道别，继续对话",
+          content: JSON.stringify({ ended: false, interruptedByUser: true }),
+        };
+      }
+      if (realtimeLiveActive() || realtimeLiveConnecting()) {
+        // Trigger the exact same end-session flow as pressing the live-toggle end shortcut.
+        void stopRealtimeLiveCall();
+      }
+      return {
+        ok: true,
+        summary: "已结束实时语音会话",
+        content: JSON.stringify({ ended: true }),
+      };
+    }
+
     default:
       if (isMcpToolName(name)) {
         const risk = assessToolRisk(name, args);
         if (risk.requiresConfirmation) {
           if (realtimeLiveActive()) {
-            const promptText = `高风险扩展操作，说确认或点一下继续：${risk.title}`;
+            const promptText = `这步涉及敏感外部操作，我已经弹出确认窗了。同意的话直接跟我说一声，或者点弹窗允许。`;
             if (activeLiveTurnSpeakHook) {
               activeLiveTurnSpeakHook(promptText);
             } else {
@@ -4425,7 +4454,10 @@ export async function startRealtimeSession(
   const effectiveVision = creds.visionEnabled;
   // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
   // omit `capture_screen` so the model never wastes a round-trip taking manual screenshots.
-  const tools = getToolsForMode(effectiveVision, { liveScreenShare: effectiveVision });
+  const tools = getToolsForMode(effectiveVision, {
+    liveScreenShare: effectiveVision,
+    liveVoiceMode: true,
+  });
   const callStartedAt = Date.now();
   markUserInteraction(callStartedAt);
   liveRealtimeTranscriptBuffer = [];
@@ -4630,10 +4662,11 @@ export async function startRealtimeSession(
           "你是 Halo 的实时语音伴随对话通道。当前后台正在独立运行一项操作任务，用户在一边插话。",
           `当前后台任务：${bgTaskSummary}`,
           recentTurns ? `最近几句对话上下文：\n${recentTurns}` : "",
-          "路由判断规则（极重要）：",
-          "1. 如果用户其实是在**取消/停止**当前任务（如说不做了、停下来、取消吧），请**只在回复最开头输出 `[CANCEL_TASK]`**，系统会立刻帮你停掉任务，紧跟一句简短自然的回应（如「好，已经停下了」）。",
-          "2. 如果用户其实是在**修改当前任务的步骤、要求、目标或操作方向**，请**只在回复最开头输出 `[STEER_TASK]`**，系统会立刻打断旧动作并把用户这句话交给主执行器热更新计划执行，紧跟一句简短自然的回应（如「好，马上改」）。严禁回复「正在进行中暂时没办法改」或反问用户重说！",
-          "3. 如果只是纯闲聊、问时间/知识/屏幕信息且不影响后台任务，则不要加任何标签，像朋友一样自然陪聊即可。",
+          "路由判断规则（完全基于自然语义理解，不要死板匹配关键词）：",
+          "1. 如果用户表达了要**结束整个实时语音会话/道别/暂时没事了**（例如告别、先这样、不用了你歇着吧等），请**只在回复最开头输出 `[END_SESSION]`**，紧跟一句简短自然的道别（Halo 会在你说完后再自动挂断退出）。",
+          "2. 如果用户其实是在**取消/停止**当前任务（但不一定是挂断会话），请**只在回复最开头输出 `[CANCEL_TASK]`**，系统会立刻帮你停掉任务，紧跟一句简短自然的回应（如「好，已经停下了」）。",
+          "3. 如果用户其实是在**修改当前任务的步骤、要求、目标或操作方向**，请**只在回复最开头输出 `[STEER_TASK]`**，系统会立刻打断旧动作并把用户这句话交给主执行器热更新计划执行，紧跟一句简短自然的回应（如「好，马上改」）。严禁回复「正在进行中暂时没办法改」或反问用户重说！",
+          "4. 如果只是纯闲聊、问时间/知识/屏幕信息且不影响后台任务，则不要加任何标签，像朋友一样自然陪聊即可。",
           SPOKEN_OUTPUT_NOTE,
         ]
           .filter(Boolean)
@@ -4649,7 +4682,12 @@ export async function startRealtimeSession(
 
         let sideControlBuffer = "";
         let sideControlResolved = false;
-        const dispatchSideAction = (kind: "cancel" | "steer") => {
+        let sideRequestedEndSession = false;
+        const dispatchSideAction = (kind: "cancel" | "steer" | "end_session") => {
+          if (kind === "end_session") {
+            sideRequestedEndSession = true;
+            return;
+          }
           if (kind === "cancel") {
             liveTurnSteers.length = 0;
             liveTaskPlan.set([]);
@@ -4689,45 +4727,34 @@ export async function startRealtimeSession(
             if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
             if (!sideControlResolved) {
               sideControlBuffer += delta;
-              const trimmedLead = sideControlBuffer.trimStart();
-              if (trimmedLead.startsWith("[CANCEL_TASK]")) {
-                sideControlResolved = true;
-                dispatchSideAction("cancel");
-                const rest = trimmedLead.slice("[CANCEL_TASK]".length).trimStart();
-                if (rest) sideSpeech.pushDelta(rest);
-                return;
-              }
-              if (trimmedLead.startsWith("[STEER_TASK]")) {
-                sideControlResolved = true;
-                dispatchSideAction("steer");
-                const rest = trimmedLead.slice("[STEER_TASK]".length).trimStart();
-                if (rest) sideSpeech.pushDelta(rest);
-                return;
-              }
-              // Hold at most 14 chars while checking whether a leading `[CANCEL_TASK]` / `[STEER_TASK]` tag is arriving
-              if (trimmedLead.startsWith("[") && trimmedLead.length < 14) {
+              const parsed = parseSemanticVoiceDirective(sideControlBuffer, false);
+              if (parsed.pending) {
                 return;
               }
               sideControlResolved = true;
-              sideSpeech.pushDelta(sideControlBuffer);
+              if (parsed.directive === "cancel_task") {
+                dispatchSideAction("cancel");
+              } else if (parsed.directive === "steer_task") {
+                dispatchSideAction("steer");
+              } else if (parsed.directive === "end_session") {
+                dispatchSideAction("end_session");
+              }
+              if (parsed.spokenText) sideSpeech.pushDelta(parsed.spokenText);
               return;
             }
             sideSpeech.pushDelta(delta);
           },
         });
         if (!sideControlResolved && sideControlBuffer) {
-          const trimmedLead = sideControlBuffer.trimStart();
-          if (trimmedLead.startsWith("[CANCEL_TASK]")) {
+          const parsed = parseSemanticVoiceDirective(sideControlBuffer, true);
+          if (parsed.directive === "cancel_task") {
             dispatchSideAction("cancel");
-            const rest = trimmedLead.slice("[CANCEL_TASK]".length).trimStart();
-            if (rest) sideSpeech.pushDelta(rest);
-          } else if (trimmedLead.startsWith("[STEER_TASK]")) {
+          } else if (parsed.directive === "steer_task") {
             dispatchSideAction("steer");
-            const rest = trimmedLead.slice("[STEER_TASK]".length).trimStart();
-            if (rest) sideSpeech.pushDelta(rest);
-          } else {
-            sideSpeech.pushDelta(sideControlBuffer);
+          } else if (parsed.directive === "end_session") {
+            dispatchSideAction("end_session");
           }
+          if (parsed.spokenText) sideSpeech.pushDelta(parsed.spokenText);
           sideControlResolved = true;
         }
         const finalDisplay = await sideSpeech.finish(false);
@@ -4735,7 +4762,7 @@ export async function startRealtimeSession(
         const cleanReply = (
           finalDisplay || parseVoiceToneTag(parsePointTag(res.text).spokenText).cleanText
         )
-          .replace(/^\s*\[(?:CANCEL_TASK|STEER_TASK)\]\s*/i, "")
+          .replace(/^\s*\[(?:CANCEL_TASK|STEER_TASK|END_SESSION)\]\s*/i, "")
           .trim();
         if (sideSpeech.hasEnqueuedSpeech() && cleanReply) {
           lastSpokenTurnState = {
@@ -4750,6 +4777,12 @@ export async function startRealtimeSession(
         }
         if (cleanReply) {
           liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
+        }
+        if (sideRequestedEndSession) {
+          await waitForLocalSpeechIdle(10_000, sideAbort.signal, { minGraceMs: 260 });
+          if (!sideAbort.signal.aborted && sideReplySeq === mySideId && (realtimeLiveActive() || realtimeLiveConnecting())) {
+            void stopRealtimeLiveCall();
+          }
         }
       } catch {
         // Silent on abort / transient side-channel failure so background task stays undisturbed
@@ -6064,18 +6097,122 @@ export async function startRealtimeSession(
       data: { intent, textPreview: cleanPrompt.slice(0, 100) },
     });
 
-    if (intent === "action_guard_approve") {
-      appendTimeline({ kind: "user", title: `语音确认：${cleanPrompt}` });
-      resolveActionGuard(true);
-      enqueueLiveSystemVoice("好，继续执行。");
-      return;
-    }
+    /**
+     * Pure LLM semantic voice confirmation while a high-risk Action Guard dialog is awaiting user
+     * authorization (ZERO hardcoded approve/reject keyword lists). Understands consent, refusal,
+     * or clarifying questions naturally in any phrasing or dialect.
+     */
+    const runSemanticActionGuardInterpreter = (
+      spokenText: string,
+      guard: PendingActionGuard,
+    ) => {
+      cancelSideChannelReply();
+      const mySideId = ++sideReplySeq;
+      const sideTurnGen = nextLocalTurnGen();
+      activeSideTurnGen = sideTurnGen;
+      const sideAbort = new AbortController();
+      activeSideAbort = sideAbort;
+      const onSessionAbort = () => sideAbort.abort("session_stopped");
+      sessionAbort.signal.addEventListener("abort", onSessionAbort, { once: true });
 
-    if (intent === "action_guard_reject") {
-      appendTimeline({ kind: "user", title: `语音取消：${cleanPrompt}` });
-      resolveActionGuard(false);
-      enqueueLiveSystemVoice("好的，已跳过这步操作。");
-      return;
+      appendTimeline({ kind: "user", title: spokenText });
+      realtimeLiveStatus.set("理解确认意图…");
+
+      void (async () => {
+        let streamingId: string | null = null;
+        const guardSpeech = new LocalSpeechPipeline({
+          turnGen: sideTurnGen,
+          stepIndex: 0,
+          contextHint: spokenText,
+          deferPrematureCompletion: false,
+          onDisplayText: (display) => {
+            if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+            if (!streamingId) {
+              streamingId = appendTimeline({ kind: "assistant", title: display });
+            } else {
+              updateTimelineTitle(streamingId, display);
+            }
+          },
+        });
+        activeSideSpeech = guardSpeech;
+
+        try {
+          const guardPrompt = [
+            "你是 Halo 的高风险操作语义确认引擎。当前系统正弹出独立置顶确认窗，等待用户决定是否放行以下操作：",
+            `- 操作类型：${guard.toolName}`,
+            `- 风险说明：${guard.title}`,
+            `- 具体内容：${guard.detail}`,
+            "",
+            "请完全基于自然语义理解用户刚才说的话（严禁死板匹配关键词），按以下规则回复：",
+            "1. 如果用户明确表达了同意、允许、授权、放心继续执行的意思（无论怎么表达或用什么方言），请**只在回复最开头输出 `[GUARD_APPROVE]`**，紧跟一句极短自然的回应（如「好，这就执行」）。",
+            "2. 如果用户明确表达了拒绝、取消、先别做、跳过、太危险等不同意执行的意思，请**只在回复最开头输出 `[GUARD_REJECT]`**，紧跟一句简短自然的回应（如「好的，已经取消这步操作」）。",
+            "3. 如果用户是在追问细节、确认影响范围、犹豫提问，或者说了一句与授权无关的话，则**不要输出任何标签**（弹窗保持打开继续等待），直接简短清晰地回答用户的问题并询问是否放行。",
+            SPOKEN_OUTPUT_NOTE,
+          ].join("\n");
+
+          let ctrlBuf = "";
+          let ctrlResolved = false;
+          const applyGuardDecision = (decision: "guard_approve" | "guard_reject") => {
+            if (pendingActionGuard()?.id !== guard.id) return;
+            if (decision === "guard_approve") {
+              playSfx("confirm");
+              resolveActionGuard(true);
+            } else {
+              playSfx("stop");
+              resolveActionGuard(false);
+            }
+          };
+
+          await callModel({
+            preset,
+            creds,
+            systemPrompt: guardPrompt,
+            messages: [{ role: "user", text: spokenText }],
+            tools: [],
+            thinkingLevelOverride: "minimal",
+            signal: sideAbort.signal,
+            onTextDelta: (delta) => {
+              if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+              if (!ctrlResolved) {
+                ctrlBuf += delta;
+                const parsed = parseSemanticVoiceDirective(ctrlBuf, false);
+                if (parsed.pending) return;
+                ctrlResolved = true;
+                if (parsed.directive === "guard_approve" || parsed.directive === "guard_reject") {
+                  applyGuardDecision(parsed.directive);
+                }
+                if (parsed.spokenText) guardSpeech.pushDelta(parsed.spokenText);
+                return;
+              }
+              guardSpeech.pushDelta(delta);
+            },
+          });
+
+          if (!ctrlResolved && ctrlBuf) {
+            const parsed = parseSemanticVoiceDirective(ctrlBuf, true);
+            if (parsed.directive === "guard_approve" || parsed.directive === "guard_reject") {
+              applyGuardDecision(parsed.directive);
+            }
+            if (parsed.spokenText) guardSpeech.pushDelta(parsed.spokenText);
+            ctrlResolved = true;
+          }
+          await guardSpeech.finish(false);
+        } catch {
+          // Non-fatal: floating confirmation window stays visible so user can still click or speak again
+        } finally {
+          sessionAbort.signal.removeEventListener("abort", onSessionAbort);
+          if (activeSideSpeech === guardSpeech) activeSideSpeech = null;
+          if (activeSideAbort === sideAbort) activeSideAbort = null;
+        }
+      })();
+    };
+
+    if (intent === "action_guard_semantic") {
+      const activeGuard = pendingActionGuard();
+      if (activeGuard) {
+        runSemanticActionGuardInterpreter(cleanPrompt, activeGuard);
+        return;
+      }
     }
 
     if (intent === "cancel") {

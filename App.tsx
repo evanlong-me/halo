@@ -73,6 +73,7 @@ import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { FeedbackDraftCard } from "./src/ui/FeedbackDraftCard";
 import { MainView } from "./src/ui/MainView";
 import { BoardWindow } from "./src/ui/BoardWindow";
+import { ActionGuardWindow } from "./src/ui/ActionGuardWindow";
 import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
 import { boardOpen, controlBoard } from "./src/agent/board";
 import { PermissionsView } from "./src/ui/PermissionsView";
@@ -538,6 +539,7 @@ function HaloApp() {
       </View>
     </Window>
     <If when={desktopAvailable}>
+      <ActionGuardWindow />
       <BoardWindow />
       <UpdatePromptWindow />
     </If>

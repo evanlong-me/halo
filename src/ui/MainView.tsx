@@ -24,7 +24,6 @@ import {
   extractSpokenSummary,
   injectRealtimeTextTurn,
   liveTimeline,
-  pendingActionGuard,
   realtimeActionRunning,
   realtimeLiveActive,
   realtimeLiveConnecting,
@@ -33,7 +32,6 @@ import {
   realtimePttHolding,
   realtimePttStandby,
   realtimeSessionMode,
-  resolveActionGuard,
   resumeTask,
   retryLastTask,
   startTask,
@@ -761,71 +759,6 @@ export function MainView(props: MainViewProps) {
           <TrajectoryDetailView />
         </If>
       </Scroll>
-
-      {/* Action Guard Confirmation Strip */}
-      <If when={pendingActionGuard() !== null}>
-        <View
-          style={{
-            minHeight: 44,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: 16,
-            paddingVertical: 8,
-            backgroundColor: theme().bgSubtleSurface,
-            borderTopWidth: 1,
-            borderColor: theme().divider,
-            gap: 10,
-          }}
-        >
-          <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <StatusDot color={theme().amber} size={5} pulse />
-              <Text
-                style={{
-                  ...TEXT_BASE,
-                  fontSize: 11.5,
-                  fontWeight: "600",
-                  color: theme().textPrimary,
-                  numberOfLines: 1,
-                }}
-              >
-                {pendingActionGuard()?.title ?? "确认执行关键操作"}
-              </Text>
-            </View>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10.5,
-                color: theme().textMuted,
-                numberOfLines: 1,
-              }}
-            >
-              {pendingActionGuard()?.detail ?? ""}
-            </Text>
-          </View>
-          <View style={{ flexDirection: "row", gap: 6, flexShrink: 0 }}>
-            <UIButton
-              label="确认执行"
-              variant="primary"
-              size="sm"
-              onPress={() => {
-                playSfx("confirm");
-                resolveActionGuard(true);
-              }}
-            />
-            <UIButton
-              label="跳过"
-              variant="danger"
-              size="sm"
-              onPress={() => {
-                playSfx("stop");
-                resolveActionGuard(false);
-              }}
-            />
-          </View>
-        </View>
-      </If>
 
       {/* Auto-Update Strip */}
       <If
