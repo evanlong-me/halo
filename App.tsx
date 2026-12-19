@@ -25,6 +25,7 @@ import {
   stopAutoDreamMonitor,
 } from "./src/agent/evolution";
 import { loadKnowledgeStore } from "./src/agent/knowledge";
+import { logEvent, scheduleLogRetentionPrune } from "./src/agent/logger";
 import { loadMemoryStore } from "./src/agent/memory";
 import {
   loadProactiveBudget,
@@ -69,6 +70,7 @@ import { getControlProvider, loadSettings, settings } from "./src/llm/providers"
 import { Native, type PermissionItem } from "./src/native";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
+import { FeedbackDraftCard } from "./src/ui/FeedbackDraftCard";
 import { MainView } from "./src/ui/MainView";
 import { BoardWindow } from "./src/ui/BoardWindow";
 import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
@@ -117,6 +119,14 @@ function HaloApp() {
         void syncPttConfig();
       }
     } catch (err) {
+      logEvent({
+        level: "warn",
+        module: "system",
+        event: "permissions.probe_failed",
+        ok: false,
+        msg: "Permission probe failed",
+        error: err,
+      });
       console.warn("Permission probe failed:", err);
     }
   };
@@ -127,6 +137,7 @@ function HaloApp() {
     isRealtimeActivelyBusy();
 
   if (desktopAvailable) {
+    scheduleLogRetentionPrune();
     void Native.ensureWindowsShareable().catch(() => undefined);
     effect(() => {
       if (!isBusy()) {
@@ -523,6 +534,7 @@ function HaloApp() {
             onBack={() => activeTab.set("main")}
           />
         </If>
+        <FeedbackDraftCard />
       </View>
     </Window>
     <If when={desktopAvailable}>

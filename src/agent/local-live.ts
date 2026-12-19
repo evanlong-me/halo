@@ -7,6 +7,7 @@ import {
   invalidateCursorSyncCache,
   setCursorActivity,
 } from "./cursor-status";
+import { logEvent } from "./logger";
 import {
   inferContextVoiceInstruct,
   isLocalVoiceReady,
@@ -1039,11 +1040,32 @@ export async function startLocalLiveSession(params: {
           syncLiveCursorState("transcribing");
         }
         try {
+          const asrStartedAt = Date.now();
+          const audioMs = Math.round((pcm16k.byteLength / (16000 * 2)) * 1000);
           const b64 = bytesToBase64(pcm16k);
           const res = await Native.voiceTranscribePcm(b64, 16000);
+          const asrMs = Date.now() - asrStartedAt;
           const text = (res.text ?? "").trim();
           if (state.stopped || activeSession?.id !== sessionId) return;
-          if (text && !isLikelyNoiseTranscript(text)) {
+          const isNoise = !text || isLikelyNoiseTranscript(text);
+          logEvent({
+            level: isNoise ? "debug" : "info",
+            module: "asr",
+            event: "asr.transcribe",
+            mode: state.mode === "ptt" ? "ptt" : "realtime",
+            ok: res.ok !== false,
+            durationMs: asrMs,
+            msg: isNoise
+              ? `ASR ignored (${text ? "noise" : "empty"}, ${audioMs}ms audio)`
+              : `ASR transcribed ${text.length} chars (${asrMs}ms)`,
+            data: {
+              audioMs,
+              chars: text.length,
+              ...(text ? { textPreview: text.slice(0, 100) } : {}),
+              ...(isNoise ? { filteredReason: text ? "noise" : "empty" } : {}),
+            },
+          });
+          if (!isNoise) {
             if (pendingIncompleteTimer) {
               clearTimeout(pendingIncompleteTimer);
               pendingIncompleteTimer = null;
@@ -1075,6 +1097,15 @@ export async function startLocalLiveSession(params: {
             }
           }
         } catch (err) {
+          logEvent({
+            level: "error",
+            module: "asr",
+            event: "asr.transcribe_error",
+            mode: state.mode === "ptt" ? "ptt" : "realtime",
+            ok: false,
+            msg: "Local ASR transcription failed",
+            error: err,
+          });
           if (!state.stopped) {
             state.callbacks.onSystemNote?.(
               "本地语音识别失败",

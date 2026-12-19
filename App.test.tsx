@@ -78,6 +78,34 @@ import {
   setCursorActivity,
   setCursorDispatchSinkForTests,
 } from "./src/agent/cursor-status";
+import {
+  buildFeedbackPayload,
+  cancelPendingFeedbackDraft,
+  collectModelConfigSummary,
+  feedbackNotice,
+  parseMacOsSystemVersionPlist,
+  pendingFeedbackDraft,
+  prepareFeedbackDraft,
+  resetFeedbackStateForTest,
+  setFeedbackAdaptersForTest,
+  submitPendingFeedbackDraft,
+  updatePendingFeedbackDraft,
+} from "./src/agent/feedback";
+import {
+  createRunId,
+  createTurnId,
+  flushLoggerWrites,
+  formatLocalDateKey,
+  logEvent,
+  logFilePathForDate,
+  queryLogs,
+  redactString,
+  redactValue,
+  resetLoggerStateForTest,
+  setActiveLogContext,
+  setLoggerAdaptersForTest,
+  summarizeToolArgsForLog,
+} from "./src/agent/logger";
 import { getToolsForMode } from "./src/agent/tools";
 import {
   annotateOnBoard,
@@ -362,7 +390,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("本地语音音色");
   expect(app.texts()).toContain("Vivian");
   expect(app.texts()).toContain("试听");
-  expect(app.texts()).toContain("方言口语协同");
+  expect(app.texts()).not.toContain("方言口语协同");
   expect(app.texts()).toContain("自动朗读结果");
   expect(app.texts()).toContain("操作音效");
   expect(app.texts()).toContain("离线语音包");
@@ -2662,20 +2690,24 @@ test("StreamingSpeechChunker splits first clause aggressively, extracts POINT/TO
   expect(finalDisplay.includes("[TONE")).toBe(false);
 });
 
-test("LOCAL_VOICE_PROFILES covers Mandarin, Sichuanese (Eric), and Beijing (Dylan) bilingual story auditions", () => {
+test("LOCAL_VOICE_PROFILES keeps voice metadata without hardcoded dialect prompt rules or slang examples", () => {
   const eric = getVoiceDialectProfile("Eric");
   expect(eric.id).toBe("Eric");
   expect(eric.isDialect).toBe(true);
   expect(eric.dialectLabel.includes("四川话")).toBe(true);
-  expect(eric.previewStory.includes("vintage coffee machine")).toBe(true);
-  expect(eric.previewStory.includes("welcome back, old friend")).toBe(true);
-  expect(eric.systemStylePrompt.includes("四川")).toBe(true);
+  expect(eric.systemStylePrompt).toBe("");
+  expect(eric.previewStory.includes("vintage pocket watch")).toBe(true);
+  expect(eric.previewStory.includes("修巴适")).toBe(false);
+  expect(eric.liveSpeechInstruct.includes("摆龙门阵")).toBe(false);
   expect(inferContextVoiceInstruct("你好", "", "Eric")).toBe(eric.liveSpeechInstruct);
+  expect(inferContextVoiceInstruct("报错了没找到", "", "Eric")).toContain("沉稳平和");
 
   const dylan = getVoiceDialectProfile("Dylan");
   expect(dylan.isDialect).toBe(true);
   expect(dylan.dialectLabel.includes("北京话")).toBe(true);
-  expect(dylan.previewStory.includes("vintage pocket watch")).toBe(true);
+  expect(dylan.systemStylePrompt).toBe("");
+  expect(dylan.previewStory.includes("拾掇利索")).toBe(false);
+  expect(dylan.liveSpeechInstruct.includes("北京话")).toBe(false);
 
   const vivian = LOCAL_VOICE_PROFILES.vivian;
   expect(vivian.isDialect).toBe(false);
@@ -4015,4 +4047,209 @@ test("spatial mouse & annotate tools require explicit coordinate_space and build
   expect(trace.frameSource).toBe("scstream_fresh");
   expect(trace.screenChanged).toBe(true);
   expect(trace.activatedBeforeClick).toBe(true);
+});
+
+test("structured logger redacts secrets, rotates daily JSONL paths, and queries by sessionId/module/level", async () => {
+  resetLoggerStateForTest();
+  const fakeFiles = new Map<string, string>();
+  const fixedNow = Date.UTC(2026, 11, 19, 8, 30, 0);
+
+  setLoggerAdaptersForTest({
+    now: () => fixedNow,
+    appendJsonl: async (path, line) => {
+      fakeFiles.set(path, `${fakeFiles.get(path) ?? ""}${line}\n`);
+    },
+    readText: async (path) => {
+      const content = fakeFiles.get(path);
+      return content !== undefined
+        ? { ok: true, exists: true, content }
+        : { ok: true, exists: false, content: "" };
+    },
+    pruneExpired: async () => undefined,
+  });
+
+  try {
+    // Redaction unit checks
+    const redactedText = redactString(
+      "curl -H 'Authorization: Bearer secret_token_123456' https://user:mypass@api.example.com/v1?api_key=sk-proj-abcdef1234567890abcd",
+      { anonymizePaths: true },
+    );
+    expect(redactedText).not.toContain("secret_token_123456");
+    expect(redactedText).not.toContain("mypass");
+    expect(redactedText).not.toContain("sk-proj-abcdef1234567890abcd");
+    expect(redactedText).toContain("[REDACTED]");
+
+    const redactedObj = redactValue({
+      apiKey: "sk-ant-1234567890abcdef123456",
+      nested: { cookie: "sid=secret", ok: true },
+      base64: "A".repeat(120),
+    }) as Record<string, unknown>;
+    expect(redactedObj.apiKey).toBe("[REDACTED]");
+    expect((redactedObj.nested as Record<string, unknown>).cookie).toBe("[REDACTED]");
+    expect(String(redactedObj.base64)).toContain("[BASE64:");
+
+    const shellArgs = summarizeToolArgsForLog("run_shell", {
+      command: "export OPENAI_API_KEY=sk-1234567890abcdefghij && echo hi",
+    });
+    expect(String(shellArgs.command)).not.toContain("sk-1234567890abcdefghij");
+
+    const clipArgs = summarizeToolArgsForLog("clipboard_write", { text: "super secret text" });
+    expect(clipArgs.textChars).toBe(17);
+    expect(JSON.stringify(clipArgs)).not.toContain("super secret text");
+
+    // Full-chain logging bound to sessionId / runId / turnId
+    const runId = createRunId("run");
+    const turnId = createTurnId(runId, 1);
+    setActiveLogContext({ sessionId: "agent_test_100", runId, turnId, mode: "control" });
+
+    logEvent({
+      module: "llm",
+      event: "llm.call",
+      ok: true,
+      durationMs: 420,
+      msg: "gpt-5.4 replied",
+      data: { apiKey: "sk-live-should-never-appear-123456", model: "gpt-5.4" },
+    });
+    logEvent({
+      level: "error",
+      module: "gui",
+      event: "gui.action",
+      ok: false,
+      durationMs: 35,
+      msg: "mouse_click missed button",
+      data: { screenChanged: false, hitRole: "AXGroup" },
+      error: new Error("Failed with Bearer super_secret_999999"),
+    });
+    logEvent({
+      sessionId: "agent_other_200",
+      runId: "run_other",
+      module: "asr",
+      event: "asr.transcribe",
+      ok: true,
+      durationMs: 90,
+      msg: "other session voice",
+    });
+
+    await flushLoggerWrites();
+    const expectedPath = logFilePathForDate(formatLocalDateKey(fixedNow));
+    const diskContent = fakeFiles.get(expectedPath) ?? "";
+    expect(diskContent.length).toBeGreaterThan(0);
+    expect(diskContent).not.toContain("sk-live-should-never-appear-123456");
+    expect(diskContent).not.toContain("super_secret_999999");
+
+    const queried = await queryLogs({
+      sessionId: "agent_test_100",
+      minLevel: "info",
+      view: "summary",
+    });
+    expect(queried.matchedCount).toBe(2);
+    expect(queried.errorCount).toBe(1);
+    expect(queried.runs).toContain(runId);
+    expect(queried.summaryByModule.llm?.maxDurationMs).toBe(420);
+    expect(queried.recentErrors.length).toBe(1);
+
+    const errOnly = await queryLogs({
+      sessionId: "agent_test_100",
+      modules: ["gui"],
+      minLevel: "error",
+    });
+    expect(errOnly.matchedCount).toBe(1);
+    expect(errOnly.entries[0]?.event).toBe("gui.action");
+  } finally {
+    resetLoggerStateForTest();
+  }
+});
+
+test("Halo exposes logs_query & feedback_prepare tools and cloud feedback builds redacted payload & submits cleanly", async () => {
+  resetLoggerStateForTest();
+  resetFeedbackStateForTest();
+
+  const tools = getToolsForMode(true);
+  expect(tools.some((t) => t.name === "logs_query")).toBe(true);
+  expect(tools.some((t) => t.name === "feedback_prepare")).toBe(true);
+
+  const parsedOs = parseMacOsSystemVersionPlist(
+    `<plist><dict><key>ProductVersion</key><string>15.3.1</string><key>ProductBuildVersion</key><string>24D70</string></dict></plist>`,
+  );
+  expect(parsedOs).toEqual({ osVersion: "15.3.1", osBuild: "24D70" });
+
+  // Model config summary must never leak API keys or raw endpoints
+  const modelCfg = collectModelConfigSummary();
+  expect(Object.keys(modelCfg)).not.toContain("apiKey");
+  expect(Object.keys(modelCfg)).not.toContain("baseUrl");
+
+  const fixedNow = Date.UTC(2026, 11, 19, 9, 0, 0);
+  setLoggerAdaptersForTest({
+    now: () => fixedNow,
+    appendJsonl: async () => undefined,
+    readText: async () => ({ ok: true, exists: false, content: "" }),
+    pruneExpired: async () => undefined,
+  });
+
+  logEvent({
+    level: "error",
+    module: "tool",
+    event: "tool.error",
+    sessionId: "agent_fb_001",
+    runId: "run_fb_001",
+    ok: false,
+    msg: "Failed reading /Users/alice/Desktop/secret.txt with sk-1234567890abcdefghij",
+  });
+
+  let capturedUrl = "";
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody = "";
+
+  setFeedbackAdaptersForTest({
+    endpoint: "https://halo.evanlong.me/api/feedback",
+    readSystemVersionPlist: async () =>
+      `<plist><dict><key>ProductVersion</key><string>15.4</string><key>ProductBuildVersion</key><string>24E10</string></dict></plist>`,
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(url);
+      capturedHeaders = (init?.headers as Record<string, string>) ?? {};
+      capturedBody = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({ ok: true, ticketId: "FB-20261219-TEST", receivedAt: "2026-12-19T09:00:01Z" }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch,
+  });
+
+  try {
+    const draft = await prepareFeedbackDraft({
+      sessionId: "agent_fb_001",
+      source: "agent_prefilled",
+      category: "gui_accuracy",
+      title: "点击按钮未生效",
+      description: "排查日志发现 /Users/alice/project 路径触发异常",
+      includeLogs: true,
+    });
+    expect(pendingFeedbackDraft()?.draftId).toBe(draft.draftId);
+    expect(draft.logEntries.length).toBe(1);
+    expect(draft.environment.osVersion).toBe("15.4");
+
+    const payload = buildFeedbackPayload(draft);
+    const payloadStr = JSON.stringify(payload);
+    expect(payloadStr).not.toContain("/Users/alice/");
+    expect(payloadStr).not.toContain("sk-1234567890abcdefghij");
+    expect(payload.logs.attached).toBe(true);
+
+    updatePendingFeedbackDraft({ title: "用户修改后的标题" });
+    expect(pendingFeedbackDraft()?.title).toBe("用户修改后的标题");
+
+    const submitRes = await submitPendingFeedbackDraft();
+    expect(submitRes.ok).toBe(true);
+    expect(submitRes.ticketId).toBe("FB-20261219-TEST");
+    expect(capturedUrl).toBe("https://halo.evanlong.me/api/feedback");
+    expect(capturedHeaders["X-Idempotency-Key"]).toBe(draft.draftId);
+    expect(capturedHeaders["X-Halo-Client"]).toContain("desktop/");
+    expect(JSON.parse(capturedBody).title).toBe("用户修改后的标题");
+    expect(pendingFeedbackDraft()).toBeNull();
+    expect(feedbackNotice()?.ticketId).toBe("FB-20261219-TEST");
+
+    cancelPendingFeedbackDraft();
+  } finally {
+    resetLoggerStateForTest();
+    resetFeedbackStateForTest();
+  }
 });

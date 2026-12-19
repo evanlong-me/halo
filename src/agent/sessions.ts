@@ -82,6 +82,10 @@ export interface AgentSession {
   autoSkillSlug?: string;
   /** Whether the user steered or manually intervened during this session. */
   hadUserCorrection?: boolean;
+  /** Most recent trace runId bound to `~/.halo/logs/halo-YYYY-MM-DD.jsonl` for one-click log lookup. */
+  lastRunId?: string;
+  /** Concise redacted error summary if the latest run failed. */
+  lastErrorSummary?: string;
 }
 
 export const TRAJECTORY_TOOLS = new Set([
@@ -131,8 +135,12 @@ export function activeAgent(): AgentSession | null {
   return findAgentById(activeAgentId());
 }
 
-function nextAgentId(): string {
+export function generateSessionId(): string {
   return `agent_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function nextAgentId(): string {
+  return generateSessionId();
 }
 
 function makeTitle(prompt: string): string {
@@ -211,6 +219,12 @@ function prepareForDisk(list: AgentSession[]): AgentSession[] {
         ? { autoSkillSlug: a.autoSkillSlug.trim().slice(0, 80) }
         : {}),
       ...(a.hadUserCorrection ? { hadUserCorrection: true } : {}),
+      ...(typeof a.lastRunId === "string" && a.lastRunId.trim()
+        ? { lastRunId: a.lastRunId.trim().slice(0, 64) }
+        : {}),
+      ...(typeof a.lastErrorSummary === "string" && a.lastErrorSummary.trim()
+        ? { lastErrorSummary: a.lastErrorSummary.trim().slice(0, 240) }
+        : {}),
     };
   });
 
@@ -328,6 +342,12 @@ export async function loadAgents(): Promise<void> {
                 ? { autoSkillSlug: item.autoSkillSlug.trim().slice(0, 80) }
                 : {}),
               ...(item.hadUserCorrection === true ? { hadUserCorrection: true } : {}),
+              ...(typeof item.lastRunId === "string" && item.lastRunId.trim()
+                ? { lastRunId: item.lastRunId.trim().slice(0, 64) }
+                : {}),
+              ...(typeof item.lastErrorSummary === "string" && item.lastErrorSummary.trim()
+                ? { lastErrorSummary: item.lastErrorSummary.trim().slice(0, 240) }
+                : {}),
             };
           })
           // Drop legacy empty placeholder sessions that recorded zero steps and no outcome
@@ -361,11 +381,12 @@ function buildNewSession(
   prompt: string,
   mode: SessionMode,
   actionKind?: ActionSessionKind,
+  explicitId?: string,
 ): AgentSession {
   const now = Date.now();
   const cleanPrompt = prompt.trim();
   return {
-    id: nextAgentId(),
+    id: explicitId?.trim() || nextAgentId(),
     title: makeTitle(cleanPrompt),
     prompt: cleanPrompt,
     mode,
@@ -382,8 +403,9 @@ export function createAgent(
   prompt: string,
   mode: SessionMode,
   actionKind?: ActionSessionKind,
+  explicitId?: string,
 ): AgentSession {
-  const session = buildNewSession(prompt, mode, actionKind);
+  const session = buildNewSession(prompt, mode, actionKind, explicitId);
   const next = [session, ...agents()].slice(0, MAX_SAVED_AGENTS);
   agents.set(next);
   activeAgentId.set(session.id);

@@ -33,7 +33,6 @@ import {
   saveSettings,
   setAutoSpeakOutcome,
   setLiveToggleEnabled,
-  setLocalDialectStyleEnabled,
   setLocalTtsVoice,
   setPttEnabled,
   setSoundEffectsEnabled,
@@ -361,35 +360,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                         onPress={() => void previewLocalVoice(settings().localTtsVoice)}
                       />
                     </View>
-                  </View>
-
-                  <View
-                    style={{
-                      minHeight: 46,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <View style={{ gap: 1 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        方言口语协同
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        选四川话 / 北京话时同步引导地道口语用词
-                      </Text>
-                    </View>
-                    <PillToggle
-                      enabled={() => settings().localDialectStyleEnabled}
-                      onPress={() => {
-                        const next = !settings().localDialectStyleEnabled;
-                        setLocalDialectStyleEnabled(next);
-                        playSfx("confirm");
-                      }}
-                    />
                   </View>
 
                   <View

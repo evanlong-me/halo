@@ -573,6 +573,87 @@ export const ALL_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "logs_query",
+    description:
+      "Read-only diagnostic query over Halo's local structured JSONL logs (`~/.halo/logs/halo-YYYY-MM-DD.jsonl`, already redacted). Use this autonomously whenever the user asks why a recent action/session failed, clicked wrong, stalled, or errored, or to inspect latency/tool/ASR/GUI-verification telemetry for a specific history record. (Diagnostic tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description:
+            "History record / session ID (e.g. 'agent_...'), or 'current' for the active session, or 'latest' for the most recent saved session.",
+        },
+        run_id: {
+          type: "string",
+          description: "Optional specific run ID (e.g. 'run_...') to narrow down a replay or single execution.",
+        },
+        since_minutes: {
+          type: "number",
+          description: "Lookback window in minutes (default 60; up to 20160 = 14 days; auto-expands to 14 days when session_id or run_id is given).",
+        },
+        modules: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["session", "asr", "tts", "llm", "tool", "screen", "gui", "system"],
+          },
+          description: "Optional subset of modules to filter.",
+        },
+        min_level: {
+          type: "string",
+          enum: ["debug", "info", "warn", "error"],
+          description: "Minimum log level (default 'info').",
+        },
+        keyword: {
+          type: "string",
+          description: "Optional case-insensitive substring filter across event, message, error, and data.",
+        },
+        limit: {
+          type: "number",
+          description: "Max entries to return (1-100, default 40).",
+        },
+        view: {
+          type: "string",
+          enum: ["summary", "entries"],
+          description: "Default 'summary' returns compact aggregated counts + recent errors + concise entries; 'entries' includes fuller error stacks.",
+        },
+      },
+    },
+  },
+  {
+    name: "feedback_prepare",
+    description:
+      "Prepare a pre-filled cloud bug/issue feedback draft for the user to review and confirm in Halo's UI before submitting. NEVER submits silently without explicit user confirmation. Use after diagnosing a real issue with `logs_query` or when the user asks to report a bug/problem. (Diagnostic tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Optional history/session ID whose redacted logs should be attached (defaults to current or latest session).",
+        },
+        category: {
+          type: "string",
+          enum: ["bug", "gui_accuracy", "voice", "model", "performance", "other"],
+          description: "Issue category.",
+        },
+        title: {
+          type: "string",
+          description: "Concise Chinese or English issue title (<= 80 chars).",
+        },
+        description: {
+          type: "string",
+          description: "Clear pre-filled summary of symptom, repro context, and root-cause findings from logs.",
+        },
+        include_logs: {
+          type: "boolean",
+          description: "Whether to attach redacted session logs (default true).",
+        },
+      },
+      required: ["category", "title", "description"],
+    },
+  },
+  {
     name: "wait",
     description:
       "Wait briefly (50 - 1500ms). AVOID calling this tool unless a genuinely slow page load or transition is still incomplete; Halo executes clicks, drags, and typing synchronously with visible motion already.",

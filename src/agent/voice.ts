@@ -200,24 +200,20 @@ export const LOCAL_VOICE_PROFILES: Record<string, LocalVoiceProfile> = {
     label: "Eric",
     dialectLabel: "成都四川话 · 男声",
     isDialect: true,
-    previewStory:
-      "深秋的成都傍晚，玉林路巷子头那家老茶馆，老板刚把一台停了十年的 vintage coffee machine 修巴适了。蒸汽一冒起来，整条街的 neon lights 跟着亮了，空气头全是 espresso 的香味，安逸得很——welcome back, old friend.",
-    previewInstruct: "用地道自然的成都四川话讲故事，中英自然衔接，轻松巴适有画面感",
-    liveSpeechInstruct: "地道自然的成都四川话，口语轻松利落，像熟人摆龙门阵一样自然",
-    systemStylePrompt:
-      "VOICE STYLE (成都四川话): Reply in natural, conversational Sichuanese Chinese mixed naturally with English technical terms (e.g., use natural Sichuan phrasing like '要得', '巴适', '莫慌', '啥子', '安逸', '搞快点' without forcing archaic slang, and keep English brand/code/UI words intact).",
+    previewStory: TTS_PREVIEW_STORY,
+    previewInstruct: TTS_PREVIEW_INSTRUCT,
+    liveSpeechInstruct: "自然口语化，轻松利落，像身边的朋友聊天，中英自然衔接",
+    systemStylePrompt: "",
   },
   dylan: {
     id: "Dylan",
     label: "Dylan",
     dialectLabel: "北京话 · 男声",
     isDialect: true,
-    previewStory:
-      "深秋的北京傍晚，胡同口那家老修理铺，老师傅刚把一块停摆三十年的 vintage pocket watch 拾掇利索了。指针刚一走字儿，街面上的 neon lights 刷地全亮了，风一吹特舒坦，就像在跟你说：welcome back, old friend.",
-    previewInstruct: "用地道清亮的北京话讲故事，中英自然衔接，松弛有画面感",
-    liveSpeechInstruct: "清亮地道的北京话口语，利落热乎，像身边朋友聊天",
-    systemStylePrompt:
-      "VOICE STYLE (北京话): Reply in natural, brisk Beijing-flavored Mandarin mixed naturally with English technical terms.",
+    previewStory: TTS_PREVIEW_STORY,
+    previewInstruct: TTS_PREVIEW_INSTRUCT,
+    liveSpeechInstruct: "自然口语化，利落亲切，像身边的朋友聊天，中英自然衔接",
+    systemStylePrompt: "",
   },
   vivian: {
     id: "Vivian",
@@ -385,9 +381,6 @@ export function inferContextVoiceInstruct(
   voiceId?: string,
 ): string {
   const profile = getVoiceDialectProfile(voiceId ?? settings().localTtsVoice);
-  if (profile.isDialect) {
-    return profile.liveSpeechInstruct;
-  }
   const combined = `${contextHint}\n${text}`.toLowerCase();
   const reply = text.trim();
 

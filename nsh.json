@@ -2,7 +2,7 @@
   "name": "Halo",
   "id": "me.evanlong.halo",
   "version": "0.1.18",
-  "build": 39,
+  "build": 40,
   "icon": "assets/icon.png",
   "appearance": "system",
   "capabilities": {

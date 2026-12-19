@@ -69,6 +69,7 @@ import {
   createEphemeralAgent,
   deleteAgent,
   findAgentById,
+  generateSessionId,
   isSessionPersisted,
   promoteEphemeralAgent,
   recordSessionTokenUsage,
@@ -118,7 +119,6 @@ import {
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import {
-  getVoiceDialectProfile,
   parsePointTag,
   parseVoiceToneTag,
   speakTextIfReady,
@@ -126,6 +126,18 @@ import {
   voiceNotice,
   type ParsedPointTag,
 } from "./voice";
+import {
+  createRunId,
+  createTurnId,
+  logEvent,
+  patchActiveLogContext,
+  queryLogs,
+  setActiveLogContext,
+  summarizeToolArgsForLog,
+  type LogLevel,
+  type LogModule,
+} from "./logger";
+import { prepareFeedbackDraft, type FeedbackCategory } from "./feedback";
 import { webFetch, webSearch } from "./web";
 import {
   annotateOnBoard,
@@ -773,6 +785,10 @@ function friendlyToolStatus(name: string): string {
       return "更新计划…";
     case "load_skill":
       return "加载技能…";
+    case "logs_query":
+      return "查询诊断日志…";
+    case "feedback_prepare":
+      return "准备问题反馈…";
     case "wait":
       return "稍候…";
     case "run_shell":
@@ -945,6 +961,9 @@ const AGENT_RESEARCH_TOOLS_RULE =
 const BOARD_USAGE_RULE =
   "Use Halo Board (`board_present`, `board_annotate`, `board_control`) as your adaptive floating blackboard to display generated images/videos, multi-file comparisons, previews, rich explanations, or interactive HTML, and draw animated circles/arrows/spotlights while explaining.";
 
+const DIAGNOSTIC_LOG_RULE =
+  "SELF-DIAGNOSTICS & FEEDBACK: When the user asks why a recent action, click, voice command, or history task failed, missed, or errored, call `logs_query` first to inspect the redacted execution trace and pinpoint the root cause. When the user wants to report a bug/issue (or asks you to submit feedback after diagnosis), call `feedback_prepare` with a concise pre-filled summary so the user can review and confirm before sending.";
+
 function buildSystemPrompt(
   visionEnabled: boolean,
   liveVoiceMode = false,
@@ -971,12 +990,6 @@ function buildSystemPrompt(
       ? "Use `capture_screen` when visual inspection is needed (`coordinate_space: 'normalized'` 0..1000 or `'image'` + optional `screen: N`, or `'logical'` for `get_ui_tree` `(cx, cy)`)."
       : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
 
-  const s = settings();
-  const dialectStyle =
-    liveVoiceMode && s.localDialectStyleEnabled
-      ? getVoiceDialectProfile(s.localTtsVoice).systemStylePrompt
-      : "";
-
   const liveRules = liveVoiceMode
     ? [
         "LIVE VOICE MODE: You are speaking directly with the user in full-duplex real-time voice while seeing and operating their Mac screen.",
@@ -989,7 +1002,6 @@ function buildSystemPrompt(
         "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, then give ONE concise final wrap-up once the screen visibly confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
-        dialectStyle,
       ]
         .filter(Boolean)
         .join("\n\n")
@@ -1006,6 +1018,7 @@ function buildSystemPrompt(
     CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
     BOARD_USAGE_RULE,
+    DIAGNOSTIC_LOG_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     LONG_TASK_DISCIPLINE_RULE,
     obsHint,
@@ -1070,6 +1083,10 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "小黑板圈注…";
     case "board_control":
       return "调整小黑板…";
+    case "logs_query":
+      return "查询诊断日志…";
+    case "feedback_prepare":
+      return "准备问题反馈…";
     case "wait":
       return "等待中…";
     default:
@@ -1135,8 +1152,6 @@ export interface GuiTraceEntry extends GuiActionTraceMeta {
   roiChanged?: boolean;
 }
 
-const GUI_TRACE_PATH = "~/.halo/logs/gui-trace.jsonl";
-
 export function buildGuiTraceEntry(input: Omit<GuiTraceEntry, "ts">): GuiTraceEntry {
   return {
     ts: new Date().toISOString(),
@@ -1144,11 +1159,49 @@ export function buildGuiTraceEntry(input: Omit<GuiTraceEntry, "ts">): GuiTraceEn
   };
 }
 
-function recordGuiTraceAsync(entry: GuiTraceEntry): void {
+function recordGuiTraceAsync(
+  entry: GuiTraceEntry,
+  ctx?: { sessionId?: string; runId?: string; turnId?: string },
+): void {
   try {
-    void Native.fsAppendJsonl(GUI_TRACE_PATH, JSON.stringify(entry), 2 * 1024 * 1024).catch(
-      () => undefined,
-    );
+    const changed = Boolean(entry.screenChanged || entry.roiChanged);
+    logEvent({
+      level: !entry.ok ? "error" : entry.haloOccluded || !changed ? "warn" : "info",
+      module: "gui",
+      event: "gui.action",
+      sessionId: ctx?.sessionId,
+      runId: ctx?.runId,
+      turnId: ctx?.turnId,
+      step: entry.step,
+      mode: entry.mode === "live" ? "realtime" : "control",
+      ok: entry.ok,
+      durationMs: entry.actionMs,
+      msg: `${entry.tool}${entry.label ? ` (${entry.label})` : ""}${entry.windowApp ? ` @ ${entry.windowApp}` : ""} · screenChanged=${Boolean(entry.screenChanged)}`,
+      data: {
+        tool: entry.tool,
+        ...(entry.label ? { label: entry.label } : {}),
+        ...(entry.requestedSpace ? { requestedSpace: entry.requestedSpace } : {}),
+        ...(entry.rawCoords ? { rawCoords: entry.rawCoords } : {}),
+        ...(entry.resolvedCoords ? { resolvedCoords: entry.resolvedCoords } : {}),
+        ...(entry.axSnapped ? { axSnapped: true, axSnapDeltaPx: entry.axSnapDeltaPx, axSnapTitle: entry.axSnapTitle } : {}),
+        ...(entry.windowApp ? { windowApp: entry.windowApp } : {}),
+        ...(entry.windowWasInactive ? { windowWasInactive: true } : {}),
+        ...(entry.activatedBeforeClick ? { activatedBeforeClick: true } : {}),
+        ...(entry.haloOccluded ? { haloOccluded: true } : {}),
+        ...(entry.hitRole ? { hitRole: entry.hitRole } : {}),
+        ...(entry.hitTitle ? { hitTitle: entry.hitTitle } : {}),
+        ...(entry.hitValue ? { hitValue: entry.hitValue } : {}),
+        ...(typeof entry.hitSelected === "boolean" ? { hitSelected: entry.hitSelected } : {}),
+        ...(entry.frontmostBefore ? { frontmostBefore: entry.frontmostBefore } : {}),
+        ...(entry.frontmostAfter ? { frontmostAfter: entry.frontmostAfter } : {}),
+        ...(entry.frameSource ? { frameSource: entry.frameSource } : {}),
+        ...(typeof entry.frameAgeMs === "number" ? { frameAgeMs: entry.frameAgeMs } : {}),
+        ...(typeof entry.captureMs === "number" ? { captureMs: entry.captureMs } : {}),
+        ...(entry.frameHash ? { frameHash: entry.frameHash } : {}),
+        ...(typeof entry.screenChanged === "boolean" ? { screenChanged: entry.screenChanged } : {}),
+        ...(typeof entry.roiChanged === "boolean" ? { roiChanged: entry.roiChanged } : {}),
+      },
+    });
   } catch {
     // Non-fatal in test/headless environments
   }
@@ -1302,6 +1355,53 @@ async function snapRealtimeClickToAxTree(
 }
 
 async function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  signalRef?: AbortSignal,
+  opts?: { skipCursorHint?: boolean },
+): Promise<ToolExecOutcome> {
+  const startedAt = Date.now();
+  try {
+    const outcome = await executeToolBody(name, args, signalRef, opts);
+    if (name !== "logs_query") {
+      logEvent({
+        level: outcome.ok ? "info" : "warn",
+        module: "tool",
+        event: "tool.exec",
+        ok: outcome.ok,
+        durationMs: Date.now() - startedAt,
+        msg: `${name}: ${outcome.summary}`,
+        data: {
+          tool: name,
+          isMcp: isMcpToolName(name),
+          argsSummary: summarizeToolArgsForLog(name, args),
+          resultSummary: outcome.summary.slice(0, 160),
+          ...(outcome.ok ? {} : { errorPreview: outcome.content.slice(0, 240) }),
+        },
+      });
+    }
+    return outcome;
+  } catch (err) {
+    const isHumanTakeover = err instanceof Error && err.message === "__HUMAN_TAKEOVER__";
+    logEvent({
+      level: isHumanTakeover ? "warn" : "error",
+      module: "tool",
+      event: isHumanTakeover ? "tool.human_takeover" : "tool.error",
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      msg: isHumanTakeover ? `${name}: paused by human mouse takeover` : `${name} threw an error`,
+      data: {
+        tool: name,
+        isMcp: isMcpToolName(name),
+        argsSummary: summarizeToolArgsForLog(name, args),
+      },
+      ...(isHumanTakeover ? {} : { error: err }),
+    });
+    throw err;
+  }
+}
+
+async function executeToolBody(
   name: string,
   args: Record<string, unknown>,
   signalRef?: AbortSignal,
@@ -2301,6 +2401,104 @@ async function executeTool(
       };
     }
 
+    case "logs_query": {
+      const validModules = new Set<LogModule>([
+        "session",
+        "asr",
+        "tts",
+        "llm",
+        "tool",
+        "screen",
+        "gui",
+        "system",
+      ]);
+      const rawModules = Array.isArray(args.modules)
+        ? args.modules.map(String).filter((m): m is LogModule => validModules.has(m as LogModule))
+        : undefined;
+      const rawLevel = typeof args.min_level === "string" ? args.min_level.trim() : undefined;
+      const minLevel: LogLevel | undefined =
+        rawLevel === "debug" || rawLevel === "info" || rawLevel === "warn" || rawLevel === "error"
+          ? rawLevel
+          : undefined;
+      const res = await queryLogs({
+        sessionId: typeof args.session_id === "string" ? args.session_id : undefined,
+        runId: typeof args.run_id === "string" ? args.run_id : undefined,
+        sinceMinutes: typeof args.since_minutes === "number" ? args.since_minutes : undefined,
+        modules: rawModules,
+        minLevel,
+        keyword: typeof args.keyword === "string" ? args.keyword : undefined,
+        limit: typeof args.limit === "number" ? Math.min(100, Math.max(1, Math.round(args.limit))) : 40,
+        view: args.view === "entries" ? "entries" : "summary",
+      });
+      // Keep tool output within a crisp ~6KB context budget
+      let serialized = JSON.stringify(res);
+      if (serialized.length > 6000 && res.entries.length > 8) {
+        const compact = {
+          ...res,
+          truncated: true,
+          entries: res.entries.slice(-Math.max(8, Math.floor(res.entries.length / 2))),
+        };
+        serialized = JSON.stringify(compact);
+        if (serialized.length > 6000) {
+          serialized = JSON.stringify({
+            ...compact,
+            entries: compact.entries.slice(-8).map((e) => ({
+              ts: e.ts,
+              level: e.level,
+              module: e.module,
+              event: e.event,
+              ok: e.ok,
+              durationMs: e.durationMs,
+              msg: e.msg,
+              ...(e.error ? { error: e.error.message } : {}),
+            })),
+          });
+        }
+      }
+      return {
+        ok: true,
+        summary: `查到 ${res.matchedCount} 条日志（报错 ${res.errorCount}）`,
+        content: serialized,
+      };
+    }
+
+    case "feedback_prepare": {
+      const validCats = new Set<FeedbackCategory>([
+        "bug",
+        "gui_accuracy",
+        "voice",
+        "model",
+        "performance",
+        "other",
+      ]);
+      const rawCat = String(args.category ?? "bug").trim() as FeedbackCategory;
+      const category: FeedbackCategory = validCats.has(rawCat) ? rawCat : "bug";
+      const title = String(args.title ?? "").trim() || "使用问题反馈";
+      const description = String(args.description ?? "").trim();
+      const sessionIdArg = typeof args.session_id === "string" ? args.session_id.trim() : undefined;
+      const includeLogs = typeof args.include_logs === "boolean" ? args.include_logs : true;
+      const draft = await prepareFeedbackDraft({
+        sessionId: sessionIdArg,
+        source: "agent_prefilled",
+        category,
+        title,
+        description,
+        includeLogs,
+      });
+      return {
+        ok: true,
+        summary: `已生成反馈草稿（附带 ${draft.logEntries.length} 条脱敏日志）`,
+        content: JSON.stringify({
+          status: "awaiting_user_confirmation",
+          draftId: draft.draftId,
+          sessionId: draft.sessionId,
+          attachedLogCount: draft.includeLogs ? draft.logEntries.length : 0,
+          estimatedBytes: draft.estimatedBytes,
+          note: "Feedback draft is now displayed in Halo's UI. Do NOT claim it has been submitted yet—tell the user they can review, edit, and click '确认提交' in the card.",
+        }),
+      };
+    }
+
     case "wait": {
       const ms = Math.min(Math.max(Number(args.ms ?? 120), 50), 1500);
       await sleepAbortable(ms, signalRef);
@@ -2380,10 +2578,26 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
   const images: ImageAttachment[] = [];
 
   if (creds.visionEnabled) {
+    const capStartedAt = Date.now();
     try {
       const cap = await Native.captureScreen(1920, false, {
         quality: 0.85,
         aspectAlign: preset.protocol === "anthropic",
+      });
+      logEvent({
+        level: "debug",
+        module: "screen",
+        event: "screen.capture",
+        ok: true,
+        durationMs: cap.captureMs ?? Date.now() - capStartedAt,
+        msg: `Captured ${cap.frontmostApp || "Desktop"} (${cap.imageWidth}x${cap.imageHeight})`,
+        data: {
+          frameSource: cap.frameSource || "single_shot",
+          imageSize: `${cap.imageWidth}x${cap.imageHeight}`,
+          frontmostApp: cap.frontmostApp || "Desktop",
+          screenCount: Math.max(1, Array.isArray(cap.screens) ? cap.screens.length : 1),
+          ...(cap.frameHash ? { frameHash: cap.frameHash } : {}),
+        },
       });
       lastCaptureMeta = {
         imageWidth: cap.imageWidth,
@@ -2411,7 +2625,16 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
         const overlaySummary = JSON.stringify(cap.activeSystemOverlays).slice(0, 2600);
         turnContext += `\nActive macOS system overlays (click buttons using exact logical (cx, cy) with coordinate_space='logical'): ${overlaySummary}`;
       }
-    } catch {
+    } catch (capErr) {
+      logEvent({
+        level: "warn",
+        module: "screen",
+        event: "screen.capture_fallback",
+        ok: false,
+        durationMs: Date.now() - capStartedAt,
+        msg: "Screen capture failed; falling back to UI tree",
+        error: capErr,
+      });
       const tree = await Native.getUiTree(80).catch(() => null);
       if (tree) {
         turnContext += `\nScreen capture unavailable; UI tree (coordinateSpace=logical): ${JSON.stringify(tree).slice(0, 4000)}`;
@@ -2435,8 +2658,18 @@ async function runLoop(
   runId: number,
   sessionId: string,
   forceSpeakOutcome = false,
+  isReplay = false,
 ): Promise<void> {
   if (runId !== activeRunId) return;
+
+  const traceRunId = createRunId(isReplay ? "replay" : "run");
+  const traceMode = isReplay ? "replay" : "control";
+  setActiveLogContext({ sessionId, runId: traceRunId, mode: traceMode });
+  updateAgent(sessionId, (prev) => ({
+    ...prev,
+    lastRunId: traceRunId,
+    lastErrorSummary: undefined,
+  }));
 
   const s = settings();
   const { preset, creds } = getControlProvider();
@@ -2481,6 +2714,22 @@ async function runLoop(
   const runStartedAt = Date.now();
   const activeModelName = (creds.model || preset.defaultModel || "").trim();
 
+  logEvent({
+    level: "info",
+    module: "session",
+    event: "session.start",
+    sessionId,
+    runId: traceRunId,
+    mode: traceMode,
+    msg: `Started ${traceMode} run (${activeModelName || preset.id})`,
+    data: {
+      provider: preset.id,
+      model: activeModelName,
+      visionEnabled: effectiveVision,
+      promptPreview: (liveOriginalGoal || runSessionObj()?.prompt || "").slice(0, 140),
+    },
+  });
+
   try {
     while (true) {
       if (signalRef.aborted || runId !== activeRunId) {
@@ -2505,6 +2754,8 @@ async function runLoop(
       }
 
       turnCount += 1;
+      const traceTurnId = createTurnId(traceRunId, turnCount);
+      patchActiveLogContext({ turnId: traceTurnId, step: turnCount });
       if (turnCount > maxTurns) {
         const capSummary =
           "任务已达到单次连续执行步数上限，为避免无限循环已自动暂停。可输入「继续」接着推进未完成步骤。";
@@ -2596,8 +2847,12 @@ async function runLoop(
         }
       };
 
+      const llmStartedAt = Date.now();
+      let llmFirstDeltaAt = 0;
+      let llmCompactedRetry = false;
       const onTextDelta = (delta: string) => {
         if (!delta || signalRef.aborted || runId !== activeRunId) return;
+        if (!llmFirstDeltaAt) llmFirstDeltaAt = Date.now();
         streamRawText += delta;
         const elapsed = Date.now() - lastStreamPaintAt;
         if (elapsed >= 65) {
@@ -2609,6 +2864,7 @@ async function runLoop(
 
       const onToolCallStart = (toolName: string) => {
         if (signalRef.aborted || runId !== activeRunId) return;
+        if (!llmFirstDeltaAt) llmFirstDeltaAt = Date.now();
         const label = friendlyToolStatus(toolName);
         agentStatusText.set(label);
         setCursorStatus(label, undefined, "spinner");
@@ -2631,6 +2887,19 @@ async function runLoop(
           streamFlushTimer = null;
         }
         if (!signalRef.aborted && runId === activeRunId && isContextOverflowError(callErr)) {
+          llmCompactedRetry = true;
+          logEvent({
+            level: "warn",
+            module: "llm",
+            event: "llm.context_overflow_retry",
+            sessionId,
+            runId: traceRunId,
+            turnId: traceTurnId,
+            step: turnCount,
+            mode: traceMode,
+            msg: `Context overflow on ${activeModelName || preset.id}; compacting & retrying`,
+            data: { provider: preset.id, model: activeModelName },
+          });
           streamRawText = "";
           agentStatusText.set("整理对话记录…");
           setCursorStatus("整理上下文…");
@@ -2668,6 +2937,21 @@ async function runLoop(
             onToolCallStart,
           });
         } else {
+          logEvent({
+            level: "error",
+            module: "llm",
+            event: "llm.call_error",
+            sessionId,
+            runId: traceRunId,
+            turnId: traceTurnId,
+            step: turnCount,
+            mode: traceMode,
+            ok: false,
+            durationMs: Date.now() - llmStartedAt,
+            msg: `Model call failed (${preset.id}/${activeModelName})`,
+            data: { provider: preset.id, model: activeModelName, thinkingLevel: creds.thinkingLevel },
+            error: callErr,
+          });
           throw callErr;
         }
       } finally {
@@ -2676,6 +2960,35 @@ async function runLoop(
           streamFlushTimer = null;
         }
       }
+
+      logEvent({
+        level: "info",
+        module: "llm",
+        event: "llm.call",
+        sessionId,
+        runId: traceRunId,
+        turnId: traceTurnId,
+        step: turnCount,
+        mode: traceMode,
+        ok: true,
+        durationMs: Date.now() - llmStartedAt,
+        msg: `${activeModelName || preset.id} replied (${response.toolCalls.length} tools, ${Date.now() - llmStartedAt}ms)`,
+        data: {
+          provider: preset.id,
+          model: activeModelName,
+          thinkingLevel: creds.thinkingLevel,
+          ...(llmFirstDeltaAt ? { ttftMs: llmFirstDeltaAt - llmStartedAt } : {}),
+          ...(response.usage
+            ? {
+                inputTokens: response.usage.inputTokens,
+                outputTokens: response.usage.outputTokens,
+                cachedTokens: response.usage.cachedTokens ?? 0,
+              }
+            : {}),
+          toolCalls: response.toolCalls.map((t) => t.name).slice(0, 8),
+          ...(llmCompactedRetry ? { compacted: true } : {}),
+        },
+      });
 
       if (response.usage) {
         recordSessionTokenUsage(sessionId, response.usage, activeModelName);
@@ -2812,6 +3125,18 @@ async function runLoop(
             }
           }
         }
+        logEvent({
+          level: "info",
+          module: "session",
+          event: "session.complete",
+          sessionId,
+          runId: traceRunId,
+          mode: traceMode,
+          ok: true,
+          durationMs: Date.now() - runStartedAt,
+          msg: `Completed ${traceMode} run in ${turnCount} turn(s)`,
+          data: { turns: turnCount, recordedSteps: recordedStepCount, hadToolFailure: runHadToolFailure },
+        });
         return;
       }
 
@@ -2820,6 +3145,9 @@ async function runLoop(
       let ranGuiMutationInBatch = false;
       let ranAppLaunchInBatch = false;
       let capturedScreenAfterGuiMutation = false;
+      let controlBatchGuiTrace: GuiActionTraceMeta | null = null;
+      let controlBatchGuiOk = true;
+      const controlFrontmostBefore = lastFrontmostApp;
 
       const toolGroups = partitionToolCallBatch(response.toolCalls);
       let processedCount = 0;
@@ -2997,6 +3325,8 @@ async function runLoop(
           if (result.ok && isGuiStateMutationTool(tc.name)) {
             ranGuiMutationInBatch = true;
             capturedScreenAfterGuiMutation = false;
+            controlBatchGuiOk = result.ok;
+            controlBatchGuiTrace = result.guiTrace ?? { tool: tc.name };
             if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
               ranAppLaunchInBatch = true;
             }
@@ -3151,6 +3481,26 @@ async function runLoop(
           requireFreshAfterAction: true,
           freshWaitBudgetMs: ranAppLaunchInBatch ? 650 : 260,
         });
+        if (controlBatchGuiTrace) {
+          recordGuiTraceAsync(
+            buildGuiTraceEntry({
+              mode: "control",
+              turnId: turnCount,
+              step: turnCount,
+              ok: controlBatchGuiOk,
+              ...controlBatchGuiTrace,
+              frontmostBefore: controlFrontmostBefore || undefined,
+              frontmostAfter: freshFrame?.frontmostApp || lastFrontmostApp || undefined,
+              frameSource: freshFrame?.frameSource,
+              frameAgeMs: freshFrame?.frameAgeMs,
+              captureMs: freshFrame?.captureMs,
+              frameHash: freshFrame?.frameHash,
+              screenChanged: freshFrame?.screenChanged,
+              roiChanged: freshFrame?.roiChanged,
+            }),
+            { sessionId, runId: traceRunId, turnId: traceTurnId },
+          );
+        }
         if (freshFrame && !signalRef.aborted && runId === activeRunId && liveMessages.length > 0) {
           const lastIdx = liveMessages.length - 1;
           const lastMsg = liveMessages[lastIdx];
@@ -3172,6 +3522,23 @@ async function runLoop(
       return;
     }
     const msg = formatFriendlyError(err);
+    logEvent({
+      level: "error",
+      module: "session",
+      event: "session.error",
+      sessionId,
+      runId: traceRunId,
+      mode: traceMode,
+      ok: false,
+      durationMs: Date.now() - runStartedAt,
+      msg: `Run failed: ${msg}`,
+      error: err,
+    });
+    updateAgent(sessionId, (prev) => ({
+      ...prev,
+      lastRunId: traceRunId,
+      lastErrorSummary: msg.slice(0, 220),
+    }));
     lastFailedTaskPrompt = liveOriginalGoal || runSessionObj()?.prompt || "";
     lastCompletedAt = Date.now();
     lastCompletedApp = lastFrontmostApp;
@@ -3258,6 +3625,7 @@ const CONCURRENT_SAFE_TOOLS = new Set([
   "clipboard_read",
   "get_ui_tree",
   "capture_screen",
+  "logs_query",
 ]);
 
 export const MAX_CONCURRENT_TOOLS = 4;
@@ -3351,6 +3719,7 @@ async function grabLiveSharedScreenFrame(opts?: {
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
+  const capStartedAt = Date.now();
   try {
     const cap = await Native.captureScreen(1920, false, {
       cursorOnly: true,
@@ -3361,6 +3730,14 @@ async function grabLiveSharedScreenFrame(opts?: {
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
     });
     if (!cap.base64 && (!Array.isArray(cap.screens) || cap.screens.length === 0)) {
+      logEvent({
+        level: "warn",
+        module: "screen",
+        event: "screen.frame_empty",
+        ok: false,
+        durationMs: Date.now() - capStartedAt,
+        msg: "Live shared screen frame returned empty",
+      });
       return null;
     }
     lastCaptureMeta = {
@@ -3391,6 +3768,24 @@ async function grabLiveSharedScreenFrame(opts?: {
     if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
       metaLine += `\nActive macOS system overlays (click via logical (cx, cy)): ${JSON.stringify(cap.activeSystemOverlays).slice(0, 2000)}`;
     }
+    logEvent({
+      level: "debug",
+      module: "screen",
+      event: opts?.requireFreshAfterAction ? "screen.post_action_frame" : "screen.live_frame",
+      ok: true,
+      durationMs: cap.captureMs ?? Date.now() - capStartedAt,
+      msg: `${frameSource} ${cap.frontmostApp || "Desktop"} (${cap.imageWidth}x${cap.imageHeight})${opts?.requireFreshAfterAction ? ` changed=${screenChanged}` : ""}`,
+      data: {
+        frameSource,
+        ...(typeof cap.frameAgeMs === "number" ? { frameAgeMs: cap.frameAgeMs } : {}),
+        ...(typeof cap.captureMs === "number" ? { captureMs: cap.captureMs } : {}),
+        imageSize: `${cap.imageWidth}x${cap.imageHeight}`,
+        frontmostApp: cap.frontmostApp || "Desktop",
+        ...(cap.frameHash ? { frameHash: cap.frameHash } : {}),
+        screenChanged,
+        roiChanged,
+      },
+    });
     return {
       images,
       metaLine,
@@ -3403,7 +3798,16 @@ async function grabLiveSharedScreenFrame(opts?: {
       frontmostApp: cap.frontmostApp || "",
       frontmostWindow: cap.frontmostWindow || "",
     };
-  } catch {
+  } catch (err) {
+    logEvent({
+      level: "warn",
+      module: "screen",
+      event: "screen.live_frame_error",
+      ok: false,
+      durationMs: Date.now() - capStartedAt,
+      msg: "Failed to grab live shared screen frame",
+      error: err,
+    });
     return null;
   }
 }
@@ -3465,6 +3869,29 @@ export async function startRealtimeSession(
   const pendingUsage: Array<{ usage: TokenUsage; model: string }> = [];
   let lastSpokenPrompt = "";
   let callSessionId: string | null = null;
+  let traceSessionId = generateSessionId();
+  let callRunId = createRunId(interactionMode === "ptt" ? "ptt" : "live");
+  const liveTraceMode = interactionMode === "ptt" ? "ptt" : "realtime";
+  setActiveLogContext({
+    sessionId: traceSessionId,
+    runId: callRunId,
+    mode: liveTraceMode,
+  });
+  logEvent({
+    level: "info",
+    module: "session",
+    event: "session.start",
+    sessionId: traceSessionId,
+    runId: callRunId,
+    mode: liveTraceMode,
+    msg: `Started ${liveTraceMode} voice session (${activeModelName || preset.id})`,
+    data: {
+      provider: preset.id,
+      model: activeModelName,
+      visionEnabled: effectiveVision,
+      voice: settings().localTtsVoice || "Vivian",
+    },
+  });
   let sessionActiveDurationMs = 0;
   let lastTurnCompletedAt = 0;
   let lastTurnCompletedApp = "";
@@ -3671,8 +4098,14 @@ export async function startRealtimeSession(
 
   const ensureVoiceTrajectory = (): string => {
     if (!callSessionId) {
-      const created = createAgent(lastSpokenPrompt || "实时语音任务", "realtime", "realtime");
+      const created = createAgent(
+        lastSpokenPrompt || "实时语音任务",
+        "realtime",
+        "realtime",
+        traceSessionId,
+      );
       callSessionId = created.id;
+      updateAgent(created.id, (prev) => ({ ...prev, lastRunId: callRunId }));
       turnIntentMerged = Boolean(lastSpokenPrompt.trim());
       if (pendingUsage.length > 0) {
         for (const item of pendingUsage.splice(0, pendingUsage.length)) {
@@ -3712,6 +4145,28 @@ export async function startRealtimeSession(
     if (sessionAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
     const turnStartedAt = Date.now();
+    const voiceTurnId = createTurnId(callRunId, myTurnRunId);
+    setActiveLogContext({
+      sessionId: callSessionId ?? traceSessionId,
+      runId: callRunId,
+      turnId: voiceTurnId,
+      step: 0,
+      mode: liveTraceMode,
+    });
+    logEvent({
+      level: "info",
+      module: "session",
+      event: "session.turn_start",
+      sessionId: callSessionId ?? traceSessionId,
+      runId: callRunId,
+      turnId: voiceTurnId,
+      mode: liveTraceMode,
+      msg: `Voice turn ${myTurnRunId}: ${spokenText.slice(0, 100)}`,
+      data: {
+        interruptedPivot: Boolean(turnOpts?.interruptedPivot),
+        coalesceReplace: Boolean(turnOpts?.coalesceReplace),
+      },
+    });
     // Never leak token usage from prior casual Q&A turns into a later trajectory session
     if (!callSessionId) {
       pendingUsage.length = 0;
@@ -3789,6 +4244,12 @@ export async function startRealtimeSession(
 
       for (let step = 0; step < maxSteps; step++) {
         activeStepIndex = step;
+        patchActiveLogContext({
+          sessionId: callSessionId ?? traceSessionId,
+          runId: callRunId,
+          turnId: voiceTurnId,
+          step,
+        });
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
         if (liveTurnSteers.length > 0) {
@@ -3909,6 +4370,9 @@ export async function startRealtimeSession(
         activeSpeech = speech;
 
         let response;
+        const liveLlmStartedAt = Date.now();
+        let liveLlmFirstDeltaAt = 0;
+        let liveLlmCompacted = false;
         try {
           response = await callModel({
             preset,
@@ -3920,10 +4384,12 @@ export async function startRealtimeSession(
             signal: stepAbort.signal,
             onTextDelta: (delta) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.pushDelta(delta);
             },
             onToolCallStart: (toolName) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.markToolCallStarted(toolName);
               const label = friendlyToolStatus(toolName);
               realtimeLiveStatus.set(label);
@@ -3950,6 +4416,18 @@ export async function startRealtimeSession(
             activeTurnRunId === myTurnRunId &&
             isContextOverflowError(callErr)
           ) {
+            liveLlmCompacted = true;
+            logEvent({
+              level: "warn",
+              module: "llm",
+              event: "llm.context_overflow_retry",
+              sessionId: callSessionId ?? traceSessionId,
+              runId: callRunId,
+              turnId: voiceTurnId,
+              step,
+              mode: liveTraceMode,
+              msg: `Live context overflow on ${activeModelName || preset.id}; compacting`,
+            });
             realtimeLiveStatus.set("整理上下文…");
             syncLiveCursorState("thinking", {
               label: "整理上下文…",
@@ -4018,6 +4496,23 @@ export async function startRealtimeSession(
               },
             });
           } else {
+            if (!stepAbort.signal.aborted) {
+              logEvent({
+                level: "error",
+                module: "llm",
+                event: "llm.call_error",
+                sessionId: callSessionId ?? traceSessionId,
+                runId: callRunId,
+                turnId: voiceTurnId,
+                step,
+                mode: liveTraceMode,
+                ok: false,
+                durationMs: Date.now() - liveLlmStartedAt,
+                msg: `Live model call failed (${preset.id}/${activeModelName})`,
+                data: { provider: preset.id, model: activeModelName, thinkingLevel },
+                error: callErr,
+              });
+            }
             throw callErr;
           }
         } finally {
@@ -4038,6 +4533,34 @@ export async function startRealtimeSession(
             if (pendingUsage.length > 64) pendingUsage.shift();
           }
         }
+        logEvent({
+          level: "info",
+          module: "llm",
+          event: "llm.call",
+          sessionId: callSessionId ?? traceSessionId,
+          runId: callRunId,
+          turnId: voiceTurnId,
+          step,
+          mode: liveTraceMode,
+          ok: true,
+          durationMs: Date.now() - liveLlmStartedAt,
+          msg: `Live ${activeModelName || preset.id} replied (${response.toolCalls.length} tools, ${Date.now() - liveLlmStartedAt}ms)`,
+          data: {
+            provider: preset.id,
+            model: activeModelName,
+            thinkingLevel,
+            ...(liveLlmFirstDeltaAt ? { ttftMs: liveLlmFirstDeltaAt - liveLlmStartedAt } : {}),
+            ...(response.usage
+              ? {
+                  inputTokens: response.usage.inputTokens,
+                  outputTokens: response.usage.outputTokens,
+                  cachedTokens: response.usage.cachedTokens ?? 0,
+                }
+              : {}),
+            toolCalls: response.toolCalls.map((t) => t.name).slice(0, 8),
+            ...(liveLlmCompacted ? { compacted: true } : {}),
+          },
+        });
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
         const cleanReply = finalDisplay || parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
@@ -4415,6 +4938,11 @@ export async function startRealtimeSession(
                 screenChanged: freshFrame?.screenChanged,
                 roiChanged: freshFrame?.roiChanged,
               }),
+              {
+                sessionId: callSessionId ?? traceSessionId,
+                runId: callRunId,
+                turnId: voiceTurnId,
+              },
             );
           }
           if (
@@ -4491,6 +5019,26 @@ export async function startRealtimeSession(
     } catch (err) {
       if (!turnAbort.signal.aborted && !sessionAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
         const msg = formatFriendlyError(err);
+        logEvent({
+          level: "error",
+          module: "session",
+          event: "session.voice_turn_error",
+          sessionId: callSessionId ?? traceSessionId,
+          runId: callRunId,
+          turnId: voiceTurnId,
+          mode: liveTraceMode,
+          ok: false,
+          durationMs: Date.now() - turnStartedAt,
+          msg: `Voice turn failed: ${msg}`,
+          error: err,
+        });
+        if (callSessionId) {
+          updateAgent(callSessionId, (prev) => ({
+            ...prev,
+            lastRunId: callRunId,
+            lastErrorSummary: msg.slice(0, 220),
+          }));
+        }
         appendTimeline({ kind: "system", title: "语音回复出错", detail: msg, ok: false });
         voiceNotice.set({ ok: false, text: msg });
         flashCursorStatus("语音回复出错");
@@ -4631,6 +5179,17 @@ export async function startRealtimeSession(
       return;
     }
 
+    logEvent({
+      level: "debug",
+      module: "asr",
+      event: "asr.intent_routed",
+      sessionId: callSessionId ?? traceSessionId,
+      runId: callRunId,
+      mode: liveTraceMode,
+      msg: `Voice input routed as ${intent}`,
+      data: { intent, textPreview: cleanPrompt.slice(0, 100) },
+    });
+
     if (intent === "action_guard_approve") {
       appendTimeline({ kind: "user", title: `语音确认：${cleanPrompt}` });
       resolveActionGuard(true);
@@ -4714,6 +5273,9 @@ export async function startRealtimeSession(
           });
         }
         callSessionId = null;
+        traceSessionId = generateSessionId();
+        callRunId = createRunId(interactionMode === "ptt" ? "ptt" : "live");
+        setActiveLogContext({ sessionId: traceSessionId, runId: callRunId, mode: liveTraceMode });
         sessionActiveDurationMs = 0;
         turnIntentMerged = false;
       }
@@ -4837,6 +5399,9 @@ export async function startRealtimeSession(
           });
         }
         callSessionId = null;
+        traceSessionId = generateSessionId();
+        callRunId = createRunId("ptt");
+        setActiveLogContext({ sessionId: traceSessionId, runId: callRunId, mode: liveTraceMode });
         sessionActiveDurationMs = 0;
         pendingUsage.length = 0;
       }
@@ -5272,7 +5837,7 @@ export async function startTask(
   if (runId !== activeRunId) return;
 
   liveMessages.push(initialMsg);
-  void runLoop(runId, sessionId, Boolean(opts?.forceSpeakOutcome));
+  void runLoop(runId, sessionId, Boolean(opts?.forceSpeakOutcome), Boolean(opts?.isReplay));
 }
 
 export async function retryLastTask(): Promise<void> {
