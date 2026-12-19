@@ -215,9 +215,22 @@ import {
   LOCAL_VOICE_PROFILES,
   normalizeMarkdownForDisplay,
   parsePointTag,
+  parseTimingTag,
   parseVoiceToneTag,
+  resolvePaceVoiceInstruct,
   StreamingSpeechChunker,
 } from "./src/agent/voice";
+import {
+  decideActionGuardVoiceReply,
+  decideComplexityByRules,
+  decideLiveInterruption,
+  decideLiveTurnProfile,
+  decideProactiveClipboardValue,
+  decideTurnTimingByRules,
+  isSystemOneCircuitOpen,
+  resetSystemOneCircuitBreaker,
+  setSystemOneAdapterForTests,
+} from "./src/agent/system-one";
 import {
   SseLineParser,
   buildThinkingPatch,
@@ -4673,4 +4686,248 @@ test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/reje
     directive: null,
     spokenText: "这条命令只会清理缓存目录，确认要继续吗？",
   });
+});
+
+test("three-state LocalSpeechPipeline handles act_first buffering, pure Q&A release, speak_first override, and turn-locked pace instruct", async () => {
+  // 1. Tag parser cleanly strips [TIMING:...] without touching spoken prose
+  expect(parseTimingTag("[TIMING:speak_first] 大家好，这一步演示结束后再停录屏。")).toEqual({
+    cleanText: "大家好，这一步演示结束后再停录屏。",
+    timingMode: "speak_first",
+  });
+  expect(parseTimingTag("[TIMING:act_first] 好，马上静音。")).toEqual({
+    cleanText: "好，马上静音。",
+    timingMode: "act_first",
+  });
+
+  // 2. `act_first` + pending tool calls: silently drops pre-action filler (zero TTS enqueued!)
+  const actFirstDropped: string[] = [];
+  const pActTool = new LocalSpeechPipeline({
+    turnGen: 801,
+    stepIndex: 0,
+    initialTimingMode: "act_first",
+    enqueueSink: async (_gen, clause) => {
+      actFirstDropped.push(clause);
+      return true;
+    },
+  });
+  pActTool.pushDelta("好的，我马上帮你点一下静音按钮。");
+  pActTool.markToolCallStarted("mouse_click");
+  await pActTool.finish(true);
+  expect(actFirstDropped).toEqual([]);
+  expect(pActTool.hasEnqueuedSpeech()).toBe(false);
+
+  // 3. `act_first` + NO tool calls (pure Q&A): releases ALL held clauses in exact sentence order
+  const actFirstChat: string[] = [];
+  const pActChat = new LocalSpeechPipeline({
+    turnGen: 802,
+    stepIndex: 0,
+    initialTimingMode: "act_first",
+    enqueueSink: async (_gen, clause) => {
+      actFirstChat.push(clause);
+      return true;
+    },
+  });
+  pActChat.pushDelta("今天北京晴天，最高温度二十度。");
+  pActChat.pushDelta("晚上稍微有点凉，记得带件外套。");
+  await pActChat.finish(false);
+  expect(actFirstChat.join("")).toBe("今天北京晴天，最高温度二十度。晚上稍微有点凉，记得带件外套。");
+
+  // 4. Concurrent System One promise resolves before finish + locks turn pace instruct for clause coalescing
+  const seenInstructs: string[] = [];
+  const pConcurrent = new LocalSpeechPipeline({
+    turnGen: 803,
+    stepIndex: 0,
+    initialTimingMode: "concurrent",
+    timingDecisionPromise: Promise.resolve({ timingMode: "speak_first", pace: "steady" }),
+    timingWaitBudgetMs: 120,
+    enqueueSink: async (_gen, _clause, _voice, instruct) => {
+      seenInstructs.push(instruct);
+      return true;
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  pConcurrent.pushDelta("先介绍一下这里的功能。");
+  pConcurrent.pushDelta("介绍完我再帮你点进去。");
+  await pConcurrent.finish(true);
+  expect(pConcurrent.getEffectiveTimingMode()).toBe("speak_first");
+  expect(seenInstructs.length).toBe(2);
+  expect(seenInstructs[0]).toBe(resolvePaceVoiceInstruct("steady"));
+  expect(seenInstructs[1]).toBe(seenInstructs[0]);
+
+  // 5. Explicit LLM `[TIMING:speak_first]` tag overrides initial `act_first` immediately
+  const explicitClauses: string[] = [];
+  const pExplicit = new LocalSpeechPipeline({
+    turnGen: 804,
+    stepIndex: 0,
+    initialTimingMode: "act_first",
+    enqueueSink: async (_gen, clause) => {
+      explicitClauses.push(clause);
+      return true;
+    },
+  });
+  pExplicit.pushDelta("[TIMING:speak_first] 这一段讲完之后，我们再停止录屏。");
+  pExplicit.markToolCallStarted("mouse_click");
+  await pExplicit.finish(true);
+  expect(pExplicit.getEffectiveTimingMode()).toBe("speak_first");
+  expect(explicitClauses.join("")).toBe("这一段讲完之后，我们再停止录屏。");
+});
+
+test("Local SystemOneRouter evaluates rules, Qwen3-0.6B single-pass answers, hard speak_first guard, interruptions, guard approvals, proactive filter, and circuit breaker", async () => {
+  setSystemOneAdapterForTests(null);
+
+  // 1. Deterministic 0ms rules
+  expect(decideTurnTimingByRules({ utterance: "鼠标走一步、语音介绍一步" }).timingMode).toBe("speak_first");
+  expect(decideTurnTimingByRules({ utterance: "说完谢幕语再停录屏" }).isHardSpeakFirst).toBe(true);
+  expect(decideTurnTimingByRules({ utterance: "先这样吧，拜拜" }).timingMode).toBe("speak_first");
+  expect(decideTurnTimingByRules({ utterance: "静音" }).timingMode).toBe("act_first");
+  expect(decideTurnTimingByRules({ utterance: "帮我往下滚一点" }).timingMode).toBe("act_first");
+  expect(decideTurnTimingByRules({ utterance: "帮我整理这三个方案并对比优缺点" }).timingMode).toBe("concurrent");
+  expect(decideComplexityByRules("静音")).toBe("trivial");
+  expect(decideComplexityByRules("帮我对比这三份报价单并整理一个总结方案")).toBe("complex");
+
+  // 2. Local Qwen3-0.6B adapter overrides ambiguous timing + reports task_routing + respects hard speak_first lock
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => ({
+      ok: true,
+      device: "gpu",
+      latencyMs: 34,
+      answers: {
+        timing_mode: { value: "act_first", confidence: 0.89 },
+        speech_pace: { value: "snappy", confidence: 0.85 },
+        complexity: { value: "trivial", confidence: 0.91 },
+        task_routing: { value: "new_task", confidence: 0.82 },
+      },
+    }),
+  });
+
+  const ambiguous = await decideLiveTurnProfile({
+    utterance: "把右上角那个小铃铛关了吧",
+    frontmostApp: "Chrome",
+    recentGoal: "查一下机票价格",
+    taskRoutingInput: {
+      prompt: "把右上角那个小铃铛关了吧",
+      hasActiveLiveContext: true,
+      liveContextStatus: "idle",
+      lastCompletedAt: Date.now() - 10_000,
+      lastCompletedApp: "Chrome",
+      currentFrontmostApp: "Chrome",
+      nowMs: Date.now(),
+    },
+  });
+  expect(ambiguous.source).toBe("local_qwen3");
+  expect(ambiguous.timingMode).toBe("act_first");
+  expect(ambiguous.taskRouting).toBe("new_task");
+  expect(ambiguous.complexity).toBe("trivial");
+
+  // Hard speak_first user directive MUST NOT be downgraded to act_first by 0.6B model
+  const protectedWalkthrough = await decideLiveTurnProfile({
+    utterance: "先讲完这段再停录屏",
+  });
+  expect(protectedWalkthrough.timingMode).toBe("speak_first");
+
+  // 3. Interruption routing: standalone "停" stays 0ms rule fast-path; nuanced mid-task utterance uses local model
+  let localInterruptCalls = 0;
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => {
+      localInterruptCalls += 1;
+      return {
+        ok: true,
+        device: "cpu",
+        latencyMs: 78,
+        answers: {
+          interruption_kind: { value: "steer", confidence: 0.86 },
+        },
+      };
+    },
+  });
+
+  const fastCancel = await decideLiveInterruption({
+    text: "停",
+    ctx: { hasActiveTask: true },
+  });
+  expect(fastCancel.kind).toBe("cancel");
+  expect(fastCancel.source).toBe("rules");
+  expect(localInterruptCalls).toBe(0);
+
+  const nuancedSteer = await decideLiveInterruption({
+    text: "发给老王那边就行",
+    ctx: { hasActiveTask: true },
+    activeGoal: "给同事发周报",
+  });
+  expect(nuancedSteer.kind).toBe("steer");
+  expect(nuancedSteer.source).toBe("local_qwen3");
+  expect(localInterruptCalls).toBe(1);
+
+  // 4. Fast local Action Guard semantic approval (0.78 threshold)
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => ({
+      ok: true,
+      device: "gpu",
+      latencyMs: 31,
+      answers: {
+        guard_decision: { value: "approve", confidence: 0.92 },
+      },
+    }),
+  });
+  const approved = await decideActionGuardVoiceReply({
+    spokenReply: "嗯可以，放行吧",
+    guardTitle: "高风险终端命令",
+    guardDetail: "rm -rf ./dist",
+  });
+  expect(approved?.decision).toBe("approve");
+
+  // Low-confidence guard reply returns null so caller falls back to full LLM
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => ({
+      ok: true,
+      device: "gpu",
+      latencyMs: 29,
+      answers: {
+        guard_decision: { value: "approve", confidence: 0.61 },
+      },
+    }),
+  });
+  const uncertain = await decideActionGuardVoiceReply({
+    spokenReply: "这个删了会怎么样啊",
+    guardTitle: "高风险终端命令",
+    guardDetail: "rm -rf ./dist",
+  });
+  expect(uncertain).toBeNull();
+
+  // 5. Proactive clipboard 0-token local pre-filter
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => ({
+      ok: true,
+      device: "gpu",
+      latencyMs: 26,
+      answers: {
+        clip_action: { value: "ignore", confidence: 0.88 },
+      },
+    }),
+  });
+  const noisyClip = await decideProactiveClipboardValue({
+    clipboardText: "INFO 2026-12-19 server started listening on 127.0.0.1:8080",
+    heuristicKind: "translate",
+  });
+  expect(noisyClip.worthPrepping).toBe(false);
+
+  // 6. Circuit breaker trips cleanly after 3 consecutive failures and falls back to rules
+  resetSystemOneCircuitBreaker();
+  setSystemOneAdapterForTests({
+    isReady: () => true,
+    decide: async () => ({ ok: false, error: "timeout(220ms)" }),
+  });
+  for (let i = 0; i < 3; i++) {
+    const res = await decideLiveTurnProfile({ utterance: "静音" });
+    expect(res.source).toBe("rules");
+    expect(res.timingMode).toBe("act_first");
+  }
+  expect(isSystemOneCircuitOpen()).toBe(true);
+
+  setSystemOneAdapterForTests(null);
 });

@@ -200,12 +200,35 @@ export interface VoiceModelState {
   error: string | null;
 }
 
+export type LocalModelId = "asr" | "tts" | "system_one";
+
 export interface VoiceStatusResult {
   asr: VoiceModelState;
   tts: VoiceModelState;
+  systemOne?: VoiceModelState;
   recording: boolean;
   speaking: boolean;
   voices: VoicePresetOption[];
+}
+
+export interface SystemOneQuestionSpec {
+  type: "choice" | "noul";
+  prompt: string;
+  options: Record<string, string>;
+}
+
+export interface SystemOneQuestionAnswer {
+  value: string;
+  confidence: number;
+  probs?: Record<string, number>;
+}
+
+export interface SystemOneDecideResult {
+  ok: boolean;
+  device?: "gpu" | "cpu";
+  latencyMs?: number;
+  answers?: Record<string, SystemOneQuestionAnswer>;
+  error?: string;
 }
 
 export interface TranscribeResult {
@@ -498,13 +521,23 @@ export const Native = {
     mirrorSystemCursor?: boolean;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
-  voiceDownload: (model: "asr" | "tts") =>
+  voiceDownload: (model: LocalModelId) =>
     callBridge<VoiceStatusResult>("voice_download", { model }),
-  voiceCancelDownload: (model: "asr" | "tts") =>
+  voiceCancelDownload: (model: LocalModelId) =>
     callBridge<VoiceStatusResult>("voice_cancel_download", { model }),
-  voiceDeleteModel: (model: "asr" | "tts") =>
+  voiceDeleteModel: (model: LocalModelId) =>
     callBridge<VoiceStatusResult>("voice_delete_model", { model }),
   voicePrewarm: () => callBridge<{ ok: boolean }>("voice_prewarm"),
+  systemOneDecide: (
+    state: string,
+    questions: Record<string, SystemOneQuestionSpec>,
+    timeoutMs = 220,
+  ) =>
+    callBridge<SystemOneDecideResult>("system_one_decide", {
+      state,
+      questions,
+      timeoutMs,
+    }),
   voiceTranscribePcm: (base64Pcm: string, sampleRate = 16000) =>
     callBridge<TranscribeResult>("voice_transcribe_pcm", { base64Pcm, sampleRate }),
   voiceTtsEnqueue: (turnGen: number, text: string, voice?: string, instruct?: string) =>

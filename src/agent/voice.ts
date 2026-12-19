@@ -1,6 +1,12 @@
 import { signal } from "nsh";
 import { settings } from "../llm/providers";
-import { Native, type CapturedScreen, type VoiceStatusResult } from "../native";
+import {
+  Native,
+  type CapturedScreen,
+  type LocalModelId,
+  type VoiceModelState,
+  type VoiceStatusResult,
+} from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
@@ -22,6 +28,18 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
     status: "not_downloaded",
     downloadedBytes: 0,
     totalBytes: 3_080_141_659,
+    progress: 0,
+    speedBytesPerSec: 0,
+    sourceLabel: "",
+    currentFile: "",
+    error: null,
+  },
+  systemOne: {
+    id: "system_one",
+    name: "Qwen3 0.6B GGUF (Q4_K_M)",
+    status: "not_downloaded",
+    downloadedBytes: 0,
+    totalBytes: 408_128_126,
     progress: 0,
     speedBytesPerSec: 0,
     sourceLabel: "",
@@ -74,23 +92,22 @@ function stopDownloadPolling(): void {
 function applyVoiceStatus(next: VoiceStatusResult): void {
   const normalized: VoiceStatusResult = {
     ...next,
+    systemOne: next.systemOne ?? DEFAULT_VOICE_STATUS.systemOne,
     voices: Array.isArray(next.voices) ? next.voices : [],
   };
   if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
     voiceStatus.set(normalized);
   }
-  const anyDownloading =
-    normalized.asr.status === "downloading" || normalized.tts.status === "downloading";
-  if (anyDownloading) {
-    const pct =
-      normalized.asr.status === "downloading" && normalized.tts.status === "downloading"
-        ? Math.round(((normalized.asr.progress + normalized.tts.progress) / 2) * 100)
-        : normalized.asr.status === "downloading"
-          ? Math.round(normalized.asr.progress * 100)
-          : Math.round(normalized.tts.progress * 100);
+  const activeDownloads = [normalized.asr, normalized.tts, normalized.systemOne].filter(
+    (m): m is VoiceModelState => Boolean(m && m.status === "downloading"),
+  );
+  if (activeDownloads.length > 0) {
+    const pct = Math.round(
+      (activeDownloads.reduce((sum, m) => sum + m.progress, 0) / activeDownloads.length) * 100,
+    );
     setCursorActivity({
       id: "bg_voice_download",
-      label: pct > 0 ? `下载语音包 ${pct}%` : "下载语音包…",
+      label: pct > 0 ? `下载本地模型 ${pct}%` : "下载本地模型…",
       mode: "spinner",
       priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
       isWork: true,
@@ -141,7 +158,11 @@ export function isLocalVoiceReady(): boolean {
   return isAsrReady() && isTtsReady();
 }
 
-export async function downloadVoiceModel(model: "asr" | "tts"): Promise<void> {
+export function isSystemOneReady(): boolean {
+  return voiceStatus().systemOne?.status === "ready";
+}
+
+export async function downloadVoiceModel(model: LocalModelId): Promise<void> {
   voiceNotice.set(null);
   try {
     const next = await Native.voiceDownload(model);
@@ -154,7 +175,7 @@ export async function downloadVoiceModel(model: "asr" | "tts"): Promise<void> {
   }
 }
 
-export async function cancelVoiceDownload(model: "asr" | "tts"): Promise<void> {
+export async function cancelVoiceDownload(model: LocalModelId): Promise<void> {
   try {
     const next = await Native.voiceCancelDownload(model);
     applyVoiceStatus(next);
@@ -166,7 +187,7 @@ export async function cancelVoiceDownload(model: "asr" | "tts"): Promise<void> {
   }
 }
 
-export async function deleteVoiceModel(model: "asr" | "tts"): Promise<void> {
+export async function deleteVoiceModel(model: LocalModelId): Promise<void> {
   try {
     const next = await Native.voiceDeleteModel(model);
     applyVoiceStatus(next);
@@ -293,9 +314,66 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
   }
 }
 
+export type SpeechTimingMode = "speak_first" | "concurrent" | "act_first";
+export type SpeechPace = "snappy" | "steady" | "cautious";
+
 export interface ParsedVoiceTone {
   cleanText: string;
   toneInstruct: string | null;
+}
+
+export interface ParsedTimingTag {
+  cleanText: string;
+  timingMode: SpeechTimingMode | null;
+}
+
+/**
+ * Strips optional `[TIMING:speak_first|concurrent|act_first]` directive emitted by the LLM
+ * so spoken prose stays clean while signaling explicit speech-action synchronization intent.
+ */
+export function parseTimingTag(raw: string): ParsedTimingTag {
+  const re = /\[TIMING:\s*(speak_first|concurrent|act_first)\s*\]/gi;
+  let timingMode: SpeechTimingMode | null = null;
+  const cleanText = raw
+    .replace(re, (_m, inner: string) => {
+      const normalized = String(inner ?? "").trim().toLowerCase();
+      if (
+        normalized === "speak_first" ||
+        normalized === "concurrent" ||
+        normalized === "act_first"
+      ) {
+        timingMode = normalized;
+      }
+      return "";
+    })
+    .replace(/([^\n\r])[ \t]{2,}/g, "$1 ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { cleanText, timingMode };
+}
+
+/**
+ * Maps a turn-level SpeechPace from System One to a stable Qwen3-TTS CustomVoice `instruct`.
+ * Keeping `instruct` constant across clauses within the same turn preserves `halo_qwen_tts.py`'s
+ * clause-coalescing Metal KV cache optimization (eliminating ~450ms inter-clause prefills).
+ */
+export function resolvePaceVoiceInstruct(
+  pace: SpeechPace | null | undefined,
+  voiceId?: string,
+): string | null {
+  if (!pace) return null;
+  const profile = getVoiceDialectProfile(voiceId ?? settings().localTtsVoice);
+  if (pace === "snappy") {
+    return "自然口语化，轻快干脆不拖沓，像身边的朋友利落聊天，中英自然衔接";
+  }
+  if (pace === "steady") {
+    return "清晰从容，语速适中略缓，有自然的讲解停顿感，中英自然衔接";
+  }
+  if (pace === "cautious") {
+    return "沉稳平和，语速放缓、重点清晰，像朋友耐心确认细节，中英自然衔接";
+  }
+  return profile.liveSpeechInstruct;
 }
 
 /**
@@ -436,15 +514,23 @@ export class StreamingSpeechChunker {
   private pointFired = false;
   private inCodeFence = false;
   private latestTone: string | null = null;
+  private latestTiming: SpeechTimingMode | null = null;
   private onClause: (clause: string, toneInstruct: string | null) => void;
   private onPoint?: (point: ParsedPointTag) => void;
+  private onTimingTag?: (mode: SpeechTimingMode) => void;
 
   constructor(opts: {
     onClause: (clause: string, toneInstruct: string | null) => void;
     onPoint?: (point: ParsedPointTag) => void;
+    onTimingTag?: (mode: SpeechTimingMode) => void;
   }) {
     this.onClause = opts.onClause;
     this.onPoint = opts.onPoint;
+    this.onTimingTag = opts.onTimingTag;
+  }
+
+  getTimingTag(): SpeechTimingMode | null {
+    return this.latestTiming;
   }
 
   push(delta: string): string {
@@ -477,8 +563,9 @@ export class StreamingSpeechChunker {
   }
 
   displayText(): string {
-    const noIncompleteTag = this.rawBuf.replace(/\[(?:POINT|TONE):[^\]]*$/i, "");
-    const noTone = parseVoiceToneTag(noIncompleteTag).cleanText;
+    const noIncompleteTag = this.rawBuf.replace(/\[(?:POINT|TONE|TIMING):[^\]]*$/i, "");
+    const noTiming = parseTimingTag(noIncompleteTag).cleanText;
+    const noTone = parseVoiceToneTag(noTiming).cleanText;
     return parsePointTag(noTone).spokenText;
   }
 
@@ -514,7 +601,12 @@ export class StreamingSpeechChunker {
   }
 
   private sanitizeClause(raw: string): string {
-    const toneParsed = parseVoiceToneTag(raw);
+    const timingParsed = parseTimingTag(raw);
+    if (timingParsed.timingMode && timingParsed.timingMode !== this.latestTiming) {
+      this.latestTiming = timingParsed.timingMode;
+      this.onTimingTag?.(timingParsed.timingMode);
+    }
+    const toneParsed = parseVoiceToneTag(timingParsed.cleanText);
     if (toneParsed.toneInstruct) {
       this.latestTone = toneParsed.toneInstruct;
     }
@@ -526,7 +618,7 @@ export class StreamingSpeechChunker {
   }
 
   private drainClauses(isFinal: boolean): void {
-    // Never split while an unclosed `[POINT:` or `[TONE:` bracket is pending unless final
+    // Never split while an unclosed `[POINT:`, `[TONE:`, or `[TIMING:` bracket is pending unless final
     if (!isFinal) {
       const openBracket = this.spokenPending.lastIndexOf("[");
       const closeBracket = this.spokenPending.lastIndexOf("]");
@@ -535,9 +627,14 @@ export class StreamingSpeechChunker {
       }
     }
 
-    // Strip any complete `[TONE:...]` and `[POINT:...]` tags BEFORE punctuation matching
-    // so colons inside `[TONE:xxx]` or `[POINT:x,y:label]` never trigger premature splits.
-    const toneParsed = parseVoiceToneTag(this.spokenPending);
+    // Strip any complete `[TIMING:...]`, `[TONE:...]` and `[POINT:...]` tags BEFORE punctuation matching
+    // so colons inside directives never trigger premature splits.
+    const timingParsed = parseTimingTag(this.spokenPending);
+    if (timingParsed.timingMode && timingParsed.timingMode !== this.latestTiming) {
+      this.latestTiming = timingParsed.timingMode;
+      this.onTimingTag?.(timingParsed.timingMode);
+    }
+    const toneParsed = parseVoiceToneTag(timingParsed.cleanText);
     if (toneParsed.toneInstruct) {
       this.latestTone = toneParsed.toneInstruct;
     }
@@ -595,7 +692,7 @@ export async function speakTextIfReady(
   contextHint?: string,
   allowSystemFallback = false,
 ): Promise<boolean> {
-  const { cleanText, toneInstruct } = parseVoiceToneTag(text);
+  const { cleanText, toneInstruct } = parseVoiceToneTag(parseTimingTag(text).cleanText);
   if (!cleanText) return false;
   if (!force && !settings().autoSpeakOutcome) return false;
   if (!isTtsReady()) {

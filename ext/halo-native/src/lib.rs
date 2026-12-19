@@ -9,6 +9,7 @@ mod mcp_stdio;
 mod permissions;
 mod ptt_daemon;
 mod sfx_daemon;
+mod system_one;
 mod voice;
 mod voice_dsp;
 mod workspace_fs;
@@ -392,6 +393,15 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "voice_prewarm" => {
             voice::prewarm_voice_engines_async();
             Ok(r#"{"ok":true}"#.to_string())
+        }
+        "system_one_decide" => {
+            let args: system_one::SystemOneDecideArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&voice::system_one_decide(
+                &args.state,
+                args.questions,
+                args.timeout_ms.unwrap_or(220),
+            ))
         }
         "voice_transcribe_pcm" => {
             let args: VoiceTranscribePcmArgs =

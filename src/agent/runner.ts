@@ -128,8 +128,18 @@ import {
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import {
+  decideActionGuardVoiceReply,
+  decideLiveInterruption,
+  decideLiveTurnProfile,
+  decideTurnTimingByRules,
+  type LiveTurnProfileDecision,
+} from "./system-one";
+import {
+  isSystemOneReady,
   parsePointTag,
+  parseTimingTag,
   parseVoiceToneTag,
+  resolvePaceVoiceInstruct,
   speakTextIfReady,
   stopVoiceAll,
   voiceNotice,
@@ -1029,9 +1039,10 @@ function buildSystemPrompt(
   const liveRules = liveVoiceMode
     ? [
         "LIVE VOICE MODE: You are chatting directly with the user in full-duplex real-time voice while seeing and operating their Mac screen together.",
-        "NATURAL CHAT-WHILE-ACTING & STEP-PACED RHYTHM (边操作边说话 & 鼠标走一步、语音介绍一步):",
-        "- Talk like a relaxed, responsive companion sitting right beside the user—speak naturally BEFORE, DURING, and AFTER real mouse actions so voice and hands flow together seamlessly. Never artificially stay silent during steps or force robotic coordinate readouts ('我现在点击 X, Y').",
-        "- STEP-BY-STEP PACING CONTROL: Whenever the user asks for a guided walkthrough, screen-recording demo, or strict timing ('鼠标走一步、语音介绍一步', '介绍完再点下一个', '说完谢幕语再停录屏'), pass `wait_for_speech: true` on the next `mouse_move`/`mouse_click` OR call `wait_for_speech` before a critical click (such as stopping screen recording) so your spoken sentence finishes cleanly before the mouse moves or clicks! You can also embed `[POINT:x,y:label]` inline to glide the real mouse to each element as you introduce it.",
+        "SPEECH-ACTION TIMING DISCIPLINE (三态时序 · 先说后做 / 边说边做 / 先做后说):",
+        "- **先做后说 (`[TIMING:act_first]`)**: For short, instant desktop commands (mute, pause/play, next track, scroll, close popup, open/switch app, refresh) OR actions whose outcome must be visually verified before reporting, invoke the tool directly WITHOUT verbose pre-action filler, then report concisely after the post-action screen confirms success.",
+        "- **边说边做 (`[TIMING:concurrent]`)**: For multi-step workflows, searches, or screen sweeps, speak naturally and concisely alongside actions so voice and hands flow smoothly without robotic coordinate readouts ('我现在点击 X, Y').",
+        "- **先说后做 (`[TIMING:speak_first]`)**: Whenever doing a guided walkthrough, screen-recording demo, closing remarks before stopping recording, switching away from a screen you are currently explaining, or saying goodbye (`end_voice_session`), prefix `[TIMING:speak_first]` (or pass `wait_for_speech: true` / call `wait_for_speech`) so Halo finishes speaking cleanly BEFORE clicking, typing, or switching apps. You can also embed `[POINT:x,y:label]` inline to glide the real mouse to each element as you introduce it.",
         "- FAST/SLOW DUAL-LOOP & VISUAL VERIFICATION: Keep strict single-step verification for app launches, toggles (play/pause ▶/⏸, mute, switch, checkbox), and uncertain clicks; for smooth deterministic flows (e.g. click input -> Cmd+A -> type -> Enter, consecutive scrolls/nav keys, or hover -> click), chain them cleanly in one turn! For searching along a video progress bar/slider or scanning a long page, prefer `screen_sweep_sample` to scan 5-6 points in one smooth sweep. NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/扫一下' while acting is completely fine).",
         "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the cut-off sentence, pivot seamlessly to the user's new intent, and respond or act right away.",
         "- SEMANTIC FAREWELL & AUTO-END SESSION (语义道别自动退场): Rely strictly on natural semantic understanding (never wait for a rigid keyword). Whenever you understand that the user is saying goodbye, wrapping up, or has nothing else for now (e.g. expressing farewell, 'all set for now', 'talk later', etc.), say a brief warm farewell AND call `end_voice_session` in the same turn so Halo finishes speaking goodbye and automatically ends the live session.",
@@ -3880,6 +3891,14 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "open_path",
 ]);
 
+/** All desktop/app/navigation tools that must wait for speech completion under `speak_first` timing. */
+const LIVE_SPEAK_FIRST_GATED_TOOLS = new Set([
+  ...LIVE_GUI_MUTATION_TOOLS,
+  "mouse_move",
+  "annotate_screen",
+  "end_voice_session",
+]);
+
 const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
 
 const FAST_LOOP_MAX_GUI_STEPS = 4;
@@ -4913,8 +4932,40 @@ export async function startRealtimeSession(
     // Single monotonic turnGen shared across steps in this turn so multi-step speech flows
     // smoothly without abrupt step-to-step audio cutoffs; bumped automatically after barge-in/steer.
     activeSharedTurnGen = nextLocalTurnGen();
+    const prevGoalForTurn = liveVoiceOriginalGoal;
     liveVoiceOriginalGoal = spokenText;
     liveTaskPlan.set([]);
+
+    // Launch local System One (Qwen3-0.6B-4bit, 0-token, ~30-60ms) IN PARALLEL with screen capture
+    // & main LLM TTFT so speech-action timing (`speak_first` / `concurrent` / `act_first`), vocal
+    // pace, and complexity resolve with ~0ms perceived latency.
+    const ruleTimingFallback = decideTurnTimingByRules({
+      utterance: spokenText,
+      recentGoal: prevGoalForTurn,
+    });
+    const hasPriorLiveTurn = liveConversation.length >= 2 && Boolean(prevGoalForTurn);
+    const turnProfileBox: { current: LiveTurnProfileDecision | null } = { current: null };
+    const turnProfilePromise = decideLiveTurnProfile({
+      utterance: spokenText,
+      frontmostApp: lastFrontmostApp,
+      recentGoal: prevGoalForTurn,
+      hasActivePlan: liveTaskPlan().length > 0,
+      taskRoutingInput: hasPriorLiveTurn
+        ? {
+            prompt: spokenText,
+            hasActiveLiveContext: true,
+            liveContextStatus: "idle",
+            lastCompletedAt: lastTurnCompletedAt,
+            lastCompletedApp: lastTurnCompletedApp,
+            currentFrontmostApp: lastFrontmostApp,
+            nowMs: Date.now(),
+          }
+        : null,
+      timeoutMs: 220,
+    }).then((profile) => {
+      turnProfileBox.current = profile;
+      return profile;
+    });
 
     isTurnBusy = true;
     isExecutingTools = false;
@@ -4976,16 +5027,30 @@ export async function startRealtimeSession(
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
       if (obsRes.frontmostApp) lastFedFrontmostApp = obsRes.frontmostApp;
+      // If local System One already detected an unrelated topic switch (`new_task`), drop stale
+      // historical screen frames before appending the fresh turn frame to save 3K–15K input tokens.
+      const settledProfile = turnProfileBox.current;
+      if (settledProfile?.source === "local_qwen3" && settledProfile.taskRouting === "new_task") {
+        for (let idx = 0; idx < liveConversation.length; idx++) {
+          const prevMsg = liveConversation[idx];
+          if (prevMsg.role !== "assistant" && prevMsg.images && prevMsg.images.length > 0) {
+            liveConversation[idx] = { ...prevMsg, images: undefined };
+          }
+        }
+      }
       liveConversation.push(obsRes.msg);
       lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
       let completedCleanly = false;
-      // Keep real-time voice & continuous desktop operations ultra-responsive:
-      // ALWAYS force `"minimal"` thinking level in live turns (avoids 3-4s hidden reasoning stalls
-      // on every step) and cache `baseSystemPrompt` across steps so API prefix caching stays warm!
-      const liveThinkingLevel = "minimal" as const;
+      // Adaptive thinking level: stay `"minimal"` by default for ultra-low live latency,
+      // and only nudge up to `"low"` on complex requests when user's configured level permits it.
+      const configuredThinking = creds.thinkingLevel ?? "low";
+      const liveThinkingLevel: "minimal" | "low" =
+        turnProfileBox.current?.complexity === "complex" && configuredThinking !== "minimal"
+          ? "low"
+          : "minimal";
       let cachedBaseSystemPrompt = buildSystemPrompt(
         effectiveVision,
         true,
@@ -5098,10 +5163,34 @@ export async function startRealtimeSession(
 
         const createStepSpeech = () => {
           let streamingAssistantId: string | null = null;
+          // Step 0 races concurrent System One decision; on Step 1+, carry `speak_first` across
+          // multi-step walkthroughs while switching `act_first` back to `concurrent` so post-action
+          // verified replies stream immediately with minimum TTFA.
+          const curProfile = turnProfileBox.current;
+          const stepInitialTiming =
+            step === 0
+              ? (curProfile?.timingMode ?? ruleTimingFallback.timingMode)
+              : curProfile?.timingMode === "speak_first" ||
+                  ruleTimingFallback.timingMode === "speak_first"
+                ? "speak_first"
+                : "concurrent";
+          const stepTurnPaceInstruct = resolvePaceVoiceInstruct(
+            curProfile?.pace ?? ruleTimingFallback.pace,
+          );
           const speech = new LocalSpeechPipeline({
             turnGen: activeSharedTurnGen,
             stepIndex: step,
             contextHint: spokenText,
+            initialTimingMode: stepInitialTiming,
+            timingDecisionPromise:
+              step === 0 && !curProfile
+                ? turnProfilePromise.then((p) => ({
+                    timingMode: p.timingMode,
+                    pace: p.pace,
+                  }))
+                : undefined,
+            timingWaitBudgetMs: 180,
+            turnPaceInstruct: stepTurnPaceInstruct,
             deferPrematureCompletion: tools.length > 0,
             isSpeakerActive: isLocalSpeakerActive,
             enqueueSink: async (turnGen, clause, voice, instruct) => {
@@ -5351,7 +5440,10 @@ export async function startRealtimeSession(
         });
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
-        const cleanReply = finalDisplay || parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
+        const cleanReply =
+          finalDisplay ||
+          parseVoiceToneTag(parseTimingTag(parsePointTag(response.text).spokenText).cleanText)
+            .cleanText;
         const streamingAssistantId = getStreamingId();
         if (speech.hasEnqueuedSpeech() && cleanReply) {
           lastSpokenTurnState = {
@@ -5422,24 +5514,36 @@ export async function startRealtimeSession(
           break;
         }
 
-        // Speech-action rhythm synchronization ("边操作边说话" + anti-drift pacing):
-        // 1) When this step has lead-in speech and CoreAudio isn't playing yet, wait briefly (<= 240ms)
-        //    so the opening syllable lands right as the real macOS mouse begins gliding.
-        // 2) When continuous narrated steps already queued a large audio backlog (> 2.8s), pace gently
-        //    until it drains below 1.4s so the real mouse never races 10-20s ahead of the voice.
+        // Three-state speech-action synchronization (`speak_first` / `concurrent` / `act_first`):
+        // 1) `speak_first`: finish queued narration cleanly before clicking, typing, or switching apps.
+        // 2) `act_first`: zero speech wait — execute immediately and report after post-action verification.
+        // 3) `concurrent`: brief lead-in sync (<= 240ms) + anti-drift pacing (< 2.8s audio backlog).
         const hasGuiMutationTool = response.toolCalls.some((tc) =>
           LIVE_GUI_MUTATION_TOOLS.has(tc.name),
         );
+        const hasSpeakFirstGatedTool = response.toolCalls.some((tc) =>
+          LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name),
+        );
+        const explicitToolWaitForSpeech = response.toolCalls.some(
+          (tc) => tc.arguments?.wait_for_speech === true,
+        );
+        const effectiveTimingMode = speech.getEffectiveTimingMode();
         if (
-          hasGuiMutationTool &&
           speech.hasEnqueuedSpeech() &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          if (!isLocalSpeakerActive()) {
-            await speech.waitForAudioStart(240, turnAbort.signal);
-          } else {
-            await waitForLocalSpeechBacklogBelow(1400, 2800, 4500, turnAbort.signal);
+          if (
+            (effectiveTimingMode === "speak_first" || explicitToolWaitForSpeech) &&
+            hasSpeakFirstGatedTool
+          ) {
+            await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+          } else if (effectiveTimingMode === "concurrent" && hasGuiMutationTool) {
+            if (!isLocalSpeakerActive()) {
+              await speech.waitForAudioStart(240, turnAbort.signal);
+            } else {
+              await waitForLocalSpeechBacklogBelow(1400, 2800, 4500, turnAbort.signal);
+            }
           }
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
         }
@@ -6076,26 +6180,32 @@ export async function startRealtimeSession(
 
     const nowMs = Date.now();
     const resetIntent = parseSoftResetIntent(cleanPrompt);
-    const intent = classifyRealtimeInterruption(cleanPrompt, {
+    const interruptCtx = {
       hasActiveTask: hasAnyActiveBackgroundTask(),
       hasPendingActionGuard: pendingActionGuard() !== null,
       isSoftReset: resetIntent.isReset,
-    });
+    };
+    const initialIntent = classifyRealtimeInterruption(cleanPrompt, interruptCtx);
 
-    if (intent === "noise") {
+    if (initialIntent === "noise") {
       return;
     }
 
-    logEvent({
-      level: "debug",
-      module: "asr",
-      event: "asr.intent_routed",
-      sessionId: callSessionId ?? traceSessionId,
-      runId: callRunId,
-      mode: liveTraceMode,
-      msg: `Voice input routed as ${intent}`,
-      data: { intent, textPreview: cleanPrompt.slice(0, 100) },
-    });
+    const dispatchResolvedIntent = (intent: ReturnType<typeof classifyRealtimeInterruption>) => {
+      if (sessionAbort.signal.aborted || intent === "noise") {
+        return;
+      }
+
+      logEvent({
+        level: "debug",
+        module: "asr",
+        event: "asr.intent_routed",
+        sessionId: callSessionId ?? traceSessionId,
+        runId: callRunId,
+        mode: liveTraceMode,
+        msg: `Voice input routed as ${intent}`,
+        data: { intent, textPreview: cleanPrompt.slice(0, 100) },
+      });
 
     /**
      * Pure LLM semantic voice confirmation while a high-risk Action Guard dialog is awaiting user
@@ -6162,6 +6272,23 @@ export async function startRealtimeSession(
               resolveActionGuard(false);
             }
           };
+
+          // Fast 0-token local System One semantic approval (~35ms) before falling back to cloud LLM
+          const localGuard = await decideActionGuardVoiceReply({
+            spokenReply: spokenText,
+            guardTitle: guard.title,
+            guardDetail: guard.detail,
+            timeoutMs: 180,
+          });
+          if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+          if (localGuard && (localGuard.decision === "approve" || localGuard.decision === "reject")) {
+            const approved = localGuard.decision === "approve";
+            applyGuardDecision(approved ? "guard_approve" : "guard_reject");
+            const ack = approved ? "好，这就执行。" : "好的，已经取消这步操作。";
+            guardSpeech.pushDelta(ack);
+            await guardSpeech.finish(false);
+            return;
+          }
 
           await callModel({
             preset,
@@ -6428,9 +6555,36 @@ export async function startRealtimeSession(
     lastRealtimeCallPrompt = effectiveSpoken;
     liveRealtimeTranscriptBuffer.push({ role: "user", text: effectiveSpoken });
     appendTimeline({ kind: "user", title: effectiveSpoken });
-    scheduleVoiceTurn(effectiveSpoken, {
-      interruptedPivot: Boolean(lastInterruptedAssistantSnippet),
-    });
+      scheduleVoiceTurn(effectiveSpoken, {
+        interruptedPivot: Boolean(lastInterruptedAssistantSnippet),
+      });
+    };
+
+    // When a background/multi-step task is running and local Qwen3-0.6B System One is ready,
+    // semantically disambiguate nuanced mid-task interruptions (`steer` / `pivot` / `normal_interrupt`)
+    // within <= 180ms; unambiguous fast paths (`cancel`, `soft_reset`, `action_guard_semantic`, `new_turn`)
+    // dispatch synchronously with 0ms added latency.
+    if (
+      interruptCtx.hasActiveTask &&
+      isSystemOneReady() &&
+      (initialIntent === "steer" ||
+        initialIntent === "pivot" ||
+        initialIntent === "normal_interrupt")
+    ) {
+      const currentPlanTitle = liveTaskPlan().find((st) => st.status === "in_progress")?.title;
+      void decideLiveInterruption({
+        text: cleanPrompt,
+        ctx: interruptCtx,
+        activeGoal: liveVoiceOriginalGoal,
+        currentStepHint: currentPlanTitle,
+        timeoutMs: 180,
+      })
+        .then((res) => dispatchResolvedIntent(res.kind))
+        .catch(() => dispatchResolvedIntent(initialIntent));
+      return;
+    }
+
+    dispatchResolvedIntent(initialIntent);
   };
 
   activeLiveActionCancelHook = cancelLiveActionOnly;

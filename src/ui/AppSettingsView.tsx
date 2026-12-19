@@ -614,6 +614,111 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   </View>
                 </View>
               </View>
+
+              <View>
+                <SettingsGroupHeader title="本地决策引擎" icon={downloadIcon} right="纯 Rust · 0 Token" />
+                <View style={settingsCardStyle()}>
+                  {/* Local System One Decision Model (Pure Rust Candle + GGUF) */}
+                  <View
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 11,
+                      gap: 8,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                      }}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                          <StatusDot
+                            color={
+                              voiceStatus().systemOne?.status === "ready"
+                                ? theme().emerald
+                                : voiceStatus().systemOne?.status === "downloading"
+                                  ? theme().amber
+                                  : voiceStatus().systemOne?.status === "error"
+                                    ? theme().rose
+                                    : theme().textFaint
+                            }
+                            size={4.5}
+                            pulse={voiceStatus().systemOne?.status === "downloading"}
+                          />
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 12,
+                              fontWeight: "500",
+                              color: theme().textPrimary,
+                            }}
+                          >
+                            实时决策 · Qwen3 0.6B GGUF
+                          </Text>
+                        </View>
+                        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                          {voiceStatus().systemOne?.status === "downloading"
+                            ? voiceStatus().systemOne?.currentFile.startsWith("正在")
+                              ? voiceStatus().systemOne?.currentFile
+                              : [
+                                  `下载中 ${Math.round((voiceStatus().systemOne?.progress ?? 0) * 100)}%`,
+                                  formatSpeed(voiceStatus().systemOne?.speedBytesPerSec ?? 0),
+                                  voiceStatus().systemOne?.sourceLabel,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                            : voiceStatus().systemOne?.status === "ready"
+                              ? `已就绪 · ${formatBytes(voiceStatus().systemOne?.downloadedBytes ?? 0)}（纯本地 0 Token）`
+                              : voiceStatus().systemOne?.status === "error"
+                                ? voiceStatus().systemOne?.error || "下载失败，请重试"
+                                : `本地时序 / 打断 / 省 Token · 约 ${formatBytes(voiceStatus().systemOne?.totalBytes ?? 408_128_126)}`}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <If
+                          when={
+                            !voiceStatus().systemOne ||
+                            voiceStatus().systemOne?.status === "not_downloaded" ||
+                            voiceStatus().systemOne?.status === "error"
+                          }
+                        >
+                          <UIButton
+                            label="下载"
+                            variant="secondary"
+                            size="md"
+                            onPress={() => void downloadVoiceModel("system_one")}
+                          />
+                        </If>
+                        <If when={voiceStatus().systemOne?.status === "downloading"}>
+                          <UIButton
+                            label="取消"
+                            variant="danger"
+                            size="md"
+                            onPress={() => void cancelVoiceDownload("system_one")}
+                          />
+                        </If>
+                        <If when={voiceStatus().systemOne?.status === "ready"}>
+                          <IconButton
+                            icon={trashIcon}
+                            danger
+                            onPress={() => void deleteVoiceModel("system_one")}
+                          />
+                        </If>
+                      </View>
+                    </View>
+                    <If when={voiceStatus().systemOne?.status === "downloading"}>
+                      <HairlineProgress
+                        total={100}
+                        filled={Math.round((voiceStatus().systemOne?.progress ?? 0) * 100)}
+                      />
+                    </If>
+                  </View>
+                </View>
+              </View>
             </View>
           </If>
 

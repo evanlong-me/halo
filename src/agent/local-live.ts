@@ -14,8 +14,11 @@ import {
   isPrematureCompletionClaim,
   refreshVoiceStatus,
   registerLiveCursorOwnerCheck,
+  resolvePaceVoiceInstruct,
   StreamingSpeechChunker,
   type ParsedPointTag,
+  type SpeechPace,
+  type SpeechTimingMode,
 } from "./voice";
 
 export type LocalRealtimeMode = "live" | "ptt";
@@ -410,12 +413,25 @@ export function isCriticalMidActionSpeech(text: string): boolean {
   return CRITICAL_MID_ACTION_SPEECH_RE.test(clean);
 }
 
+export interface LocalSpeechTimingDecision {
+  timingMode: SpeechTimingMode;
+  pace?: SpeechPace | null;
+}
+
 export interface LocalSpeechPipelineOptions {
   /** Shared turn generation ID across multi-step actions within one user turn (prevents step-to-step audio cutoff). */
   turnGen?: number;
   /** Zero-based step index inside the current turn. */
   stepIndex?: number;
   contextHint?: string;
+  /** Initial fallback timing mode before an async System One decision or explicit `[TIMING:...]` tag lands. */
+  initialTimingMode?: SpeechTimingMode;
+  /** Optional concurrent System One decision promise raced against LLM TTFT (0ms perceived overhead). */
+  timingDecisionPromise?: Promise<LocalSpeechTimingDecision | null>;
+  /** Max ms to wait if the first spoken clause arrives before `timingDecisionPromise` resolves (default 180ms). */
+  timingWaitBudgetMs?: number;
+  /** Optional turn-locked Qwen3-TTS instruct derived from System One `pace` (preserves clause coalescing). */
+  turnPaceInstruct?: string | null;
   /** When true, holds premature "already done!" claims until finish(false) confirms no tool call is pending. */
   deferPrematureCompletion?: boolean;
   /** Optional explicit cap on clauses spoken during a step that emits tool calls. */
@@ -430,9 +446,13 @@ export interface LocalSpeechPipelineOptions {
 }
 
 /**
- * Full-Duplex Action-Synced Speech Pipeline (边操作边说话 · 节奏同步管线):
+ * Full-Duplex Action-Synced Speech Pipeline (三态时序同步管线 · 先说后做 / 边说边做 / 先做后说):
  * - Shares one monotonic `turnGen` across multi-step desktop actions so clauses never cut each other off.
- * - Streams spoken narration fluidly alongside real mouse/keyboard actions (no legacy quiet-step gate).
+ * - Supports three explicit timing modes:
+ *   1) `speak_first`: streams narration immediately and signals caller to wait for speech idle before mutating GUI/apps.
+ *   2) `concurrent`: streams narration fluidly alongside real mouse/keyboard actions with anti-drift pacing.
+ *   3) `act_first`: optimistically buffers pre-action narration until `toolCalls` arrive (silently dropping filler)
+ *      or `finish(false)` confirms a pure Q&A reply (releasing all buffered clauses in exact order).
  * - Holds premature completion claims ("已经打开了 / 搞定了") until `finish(hasToolCalls=false)` confirms
  *   the action has actually completed, preventing "mouth ahead of mouse".
  */
@@ -442,6 +462,7 @@ export class LocalSpeechPipeline {
   private readonly deferPrematureCompletion: boolean;
   private readonly maxToolStepClauses?: number;
   private readonly isSpeakerActiveProbe?: () => boolean;
+  private readonly timingWaitBudgetMs: number;
   private readonly enqueueSink: (
     turnGen: number,
     clause: string,
@@ -451,6 +472,13 @@ export class LocalSpeechPipeline {
   private cancelled = false;
   private interrupted = false;
   private toolCallStarted = false;
+  private flushingFinal = false;
+  private timingMode: SpeechTimingMode;
+  private explicitLlmTimingMode: SpeechTimingMode | null = null;
+  private turnPaceInstruct: string | null;
+  private awaitingTimingDecision = false;
+  private decisionWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingPreDecisionClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private emittedClauseCount = 0;
   private spokenClauses: string[] = [];
   private heldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
@@ -466,6 +494,9 @@ export class LocalSpeechPipeline {
     this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
     this.maxToolStepClauses = opts.maxToolStepClauses;
     this.isSpeakerActiveProbe = opts.isSpeakerActive;
+    this.timingMode = opts.initialTimingMode ?? "concurrent";
+    this.timingWaitBudgetMs = Math.max(0, Math.min(800, opts.timingWaitBudgetMs ?? 180));
+    this.turnPaceInstruct = opts.turnPaceInstruct?.trim() || null;
     this.enqueueSink =
       opts.enqueueSink ??
       (async (turnGen, clause, voice, instruct) => {
@@ -476,13 +507,73 @@ export class LocalSpeechPipeline {
     this.onSpeakingStart = opts.onSpeakingStart;
     this.onDisplayText = opts.onDisplayText;
 
+    if (opts.timingDecisionPromise) {
+      this.awaitingTimingDecision = true;
+      opts.timingDecisionPromise
+        .then((decision) => {
+          if (this.cancelled) return;
+          if (decision) {
+            this.applyTimingDecision(decision.timingMode, decision.pace);
+          }
+          this.settlePendingDecisionWait();
+        })
+        .catch(() => {
+          if (this.cancelled) return;
+          this.settlePendingDecisionWait();
+        });
+    }
+
     this.chunker = new StreamingSpeechChunker({
       onPoint: opts.onPoint,
+      onTimingTag: (mode) => {
+        if (this.cancelled) return;
+        this.explicitLlmTimingMode = mode;
+        // Explicit LLM `[TIMING:...]` tag resolves timing immediately without waiting for System One
+        if (this.awaitingTimingDecision) {
+          this.settlePendingDecisionWait();
+        }
+      },
       onClause: (clause, toneInstruct) => {
         if (this.cancelled) return;
-        this.handleChunkerClause(clause, toneInstruct, false);
+        this.handleChunkerClause(clause, toneInstruct, this.flushingFinal);
       },
     });
+  }
+
+  private applyTimingDecision(mode: SpeechTimingMode, pace?: SpeechPace | null): void {
+    this.timingMode = mode;
+    if (!this.turnPaceInstruct && pace) {
+      this.turnPaceInstruct = resolvePaceVoiceInstruct(pace);
+    }
+  }
+
+  private clearDecisionWaitTimer(): void {
+    if (this.decisionWaitTimer) {
+      clearTimeout(this.decisionWaitTimer);
+      this.decisionWaitTimer = null;
+    }
+  }
+
+  private settlePendingDecisionWait(): void {
+    this.clearDecisionWaitTimer();
+    if (!this.awaitingTimingDecision) return;
+    this.awaitingTimingDecision = false;
+    if (this.cancelled || this.pendingPreDecisionClauses.length === 0) {
+      this.pendingPreDecisionClauses = [];
+      return;
+    }
+    const queued = this.pendingPreDecisionClauses.splice(0, this.pendingPreDecisionClauses.length);
+    for (const item of queued) {
+      this.handleResolvedClause(item.clause, item.toneInstruct, this.flushingFinal);
+    }
+  }
+
+  getEffectiveTimingMode(): SpeechTimingMode {
+    return this.explicitLlmTimingMode ?? this.timingMode;
+  }
+
+  getTurnPaceInstruct(): string | null {
+    return this.turnPaceInstruct;
   }
 
   hasEnqueuedSpeech(): boolean {
@@ -525,8 +616,11 @@ export class LocalSpeechPipeline {
     this.emittedClauseCount += 1;
     this.spokenClauses.push(clause.trim());
     const voice = settings().localTtsVoice || "Vivian";
+    // Preserve turn-locked pace instruct when set so Qwen3-TTS coalesces clauses cleanly without KV stall
     const instruct =
-      toneInstruct || inferContextVoiceInstruct(clause, this.contextHint, voice);
+      toneInstruct ||
+      this.turnPaceInstruct ||
+      inferContextVoiceInstruct(clause, this.contextHint, voice);
     this.enqueueChain = this.enqueueChain
       .then(async () => {
         if (this.cancelled) return;
@@ -553,7 +647,13 @@ export class LocalSpeechPipeline {
             ok: true,
             durationMs: Date.now() - t0,
             msg: `TTS enqueued (${voice}, ${clause.length} chars, turnGen=${this.turnGen})`,
-            data: { turnGen: this.turnGen, stepIndex: this.stepIndex, voice, chars: clause.length },
+            data: {
+              turnGen: this.turnGen,
+              stepIndex: this.stepIndex,
+              voice,
+              chars: clause.length,
+              timingMode: this.getEffectiveTimingMode(),
+            },
           });
           this.onSpeakingStart?.();
         } catch (err) {
@@ -578,6 +678,44 @@ export class LocalSpeechPipeline {
     isFinalFlush: boolean,
   ): void {
     if (this.cancelled || !clause.trim()) return;
+
+    if (this.awaitingTimingDecision && !isFinalFlush) {
+      this.pendingPreDecisionClauses.push({ clause, toneInstruct });
+      if (!this.decisionWaitTimer) {
+        if (this.timingWaitBudgetMs <= 0) {
+          this.settlePendingDecisionWait();
+        } else {
+          this.decisionWaitTimer = setTimeout(() => {
+            this.decisionWaitTimer = null;
+            this.settlePendingDecisionWait();
+          }, this.timingWaitBudgetMs);
+        }
+      }
+      return;
+    }
+
+    this.handleResolvedClause(clause, toneInstruct, isFinalFlush);
+  }
+
+  private handleResolvedClause(
+    clause: string,
+    toneInstruct: string | null,
+    isFinalFlush: boolean,
+  ): void {
+    if (this.cancelled || !clause.trim()) return;
+    const effectiveMode = this.getEffectiveTimingMode();
+
+    // `act_first` optimistic holding: buffer narration while waiting to see if this step calls tools.
+    // If tools run, drop pre-action filler silently; if no tools run (pure Q&A), release cleanly on finish(false).
+    if (effectiveMode === "act_first") {
+      if (this.toolCallStarted) {
+        return;
+      }
+      if (!isFinalFlush) {
+        this.heldClauses.push({ clause, toneInstruct });
+        return;
+      }
+    }
 
     // Lightweight premature-completion guard:
     // Allow natural full-duplex narration/chat WHILE operating the real mouse & keyboard freely,
@@ -608,8 +746,10 @@ export class LocalSpeechPipeline {
   markToolCallStarted(_toolName?: string): void {
     if (this.toolCallStarted) return;
     this.toolCallStarted = true;
-    // Discard only premature completion claims held before tool execution began;
-    // normal live narration continues flowing smoothly alongside the action.
+    // Settle any pending pre-decision clauses now that tool execution is confirmed
+    this.settlePendingDecisionWait();
+    // Discard held `act_first` pre-action filler and premature completion claims;
+    // normal `concurrent` / `speak_first` narration already enqueued continues smoothly.
     this.heldClauses = [];
   }
 
@@ -624,6 +764,7 @@ export class LocalSpeechPipeline {
 
   async finish(hasToolCalls = false): Promise<string> {
     if (this.cancelled) return this.chunker.displayText();
+    this.settlePendingDecisionWait();
     if (hasToolCalls) {
       this.markToolCallStarted();
     } else if (this.heldClauses.length > 0) {
@@ -632,7 +773,15 @@ export class LocalSpeechPipeline {
         this.enqueueNow(item.clause, item.toneInstruct);
       }
     }
+    this.flushingFinal = true;
     const display = this.chunker.flush();
+    this.flushingFinal = false;
+    if (!hasToolCalls && this.heldClauses.length > 0) {
+      const trailingPending = this.heldClauses.splice(0, this.heldClauses.length);
+      for (const item of trailingPending) {
+        this.enqueueNow(item.clause, item.toneInstruct);
+      }
+    }
     if (display) {
       this.onDisplayText?.(display);
     }
@@ -643,6 +792,8 @@ export class LocalSpeechPipeline {
   cancel(): void {
     this.cancelled = true;
     this.interrupted = true;
+    this.clearDecisionWaitTimer();
+    this.pendingPreDecisionClauses = [];
     this.heldClauses = [];
     void Native.voiceStopSpeak().catch(() => undefined);
   }

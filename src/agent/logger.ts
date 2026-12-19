@@ -11,6 +11,7 @@ export type LogModule =
   | "tool"
   | "screen"
   | "gui"
+  | "system_one"
   | "system";
 
 export type LogMode = "control" | "realtime" | "ptt" | "replay";
@@ -128,6 +129,7 @@ const VALID_MODULES = new Set<LogModule>([
   "tool",
   "screen",
   "gui",
+  "system_one",
   "system",
 ]);
 
