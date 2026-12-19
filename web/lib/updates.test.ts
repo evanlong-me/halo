@@ -14,6 +14,8 @@ test("sanitizeUpdateKey accepts valid artifact paths and rejects traversal", () 
     "v0.1.2/me.evanlong.halo-2.nshpkg",
   );
   assert.equal(sanitizeUpdateKey(["..", "secret.txt"]), null);
+  assert.equal(sanitizeUpdateKey(["_private", "feedback", "2026-12", "FB-1.json"]), null);
+  assert.equal(sanitizeUpdateKey(["feedback", "2026-12", "FB-1.json"]), null);
   assert.equal(sanitizeUpdateKey(["latest.json?foo=1"]), null);
   assert.equal(sanitizeUpdateKey([]), null);
 });

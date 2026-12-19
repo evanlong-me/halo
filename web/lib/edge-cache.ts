@@ -60,6 +60,11 @@ export interface R2GetOptionsLike {
 export interface R2BucketLike {
   head(key: string): Promise<R2ObjectLike | null>;
   get(key: string, options?: R2GetOptionsLike): Promise<R2ObjectLike | null>;
+  put?(
+    key: string,
+    value: string | ArrayBuffer | Uint8Array,
+    options?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
 }
 
 export interface DurableObjectStubLike {

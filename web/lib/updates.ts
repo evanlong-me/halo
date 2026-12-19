@@ -4,19 +4,24 @@ export interface ParsedByteRange {
 }
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+const BLOCKED_UPDATE_PREFIXES = new Set(["feedback", "_private", "private"]);
 
 /**
  * Normalizes and validates an update artifact path (e.g. ["latest.json"] or ["v0.1.1", "Halo-0.1.1-macos-arm64.tar.gz"]).
- * Returns null if any segment is empty, contains traversal (".."), or has disallowed characters.
+ * Returns null if any segment is empty, contains traversal (".."), starts with "_", targets a private prefix,
+ * or has disallowed characters.
  */
 export function sanitizeUpdateKey(segments: readonly string[] | undefined): string | null {
   if (!segments || segments.length === 0 || segments.length > 4) {
     return null;
   }
   const clean: string[] = [];
-  for (const raw of segments) {
-    const seg = raw.trim();
-    if (!seg || seg === "." || seg === ".." || !SAFE_SEGMENT_RE.test(seg)) {
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!.trim();
+    if (!seg || seg === "." || seg === ".." || seg.startsWith("_") || !SAFE_SEGMENT_RE.test(seg)) {
+      return null;
+    }
+    if (i === 0 && BLOCKED_UPDATE_PREFIXES.has(seg.toLowerCase())) {
       return null;
     }
     clean.push(seg);
