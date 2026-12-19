@@ -57,6 +57,13 @@ import {
   type WorkingMemoryEcho,
 } from "./src/agent/runner";
 import {
+  handleWorkspaceWatchEvent,
+  liveSyncStatus,
+  onWorkspaceSyncEvent,
+  workspaceContextVersion,
+} from "./src/agent/live-sync";
+import { soulContent } from "./src/agent/memory";
+import {
   activeAgent,
   agents,
   appendSessionPrompt,
@@ -422,13 +429,16 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("跟随当前输入法打字");
   expect(app.texts()).not.toContain("独立模拟光标");
   expect(app.texts()).not.toContain("更新后会自动保留全部系统权限");
-  expect(app.texts()).toContain("语音快捷键");
+  expect(app.texts()).toContain("快捷键");
+  expect(app.texts()).toContain("按 Esc 取消录制");
   expect(app.texts()).toContain("实时对话");
   expect(app.texts()).toContain("⌥");
   expect(app.texts()).toContain("Space");
   expect(app.texts()).toContain("按住说话");
   expect(app.texts()).toContain("右 ⌥");
-  expect(app.texts()).toContain("自定义按键");
+  expect(app.texts()).toContain("显示或隐藏窗口");
+  expect(app.texts()).toContain("停止或返回");
+  expect(app.texts().filter((t) => t === "自定义按键").length).toBe(4);
   expect(app.texts()).not.toContain("已就绪");
   expect(app.texts()).not.toContain("模型与服务");
   expect(app.texts()).not.toContain("海外");
@@ -464,10 +474,10 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("版本更新");
   expect(app.texts()).toContain("系统权限");
   expect(app.texts()).toContain("管理权限");
-  expect(app.texts()).toContain("快捷键");
-  expect(app.texts()).toContain("显示或隐藏窗口");
-  expect(app.texts()).toContain("停止或返回");
-  expect(app.texts().filter((t) => t === "自定义按键").length).toBe(4);
+  expect(app.texts()).not.toContain("快捷键");
+  expect(app.texts()).not.toContain("显示或隐藏窗口");
+  expect(app.texts()).not.toContain("停止或返回");
+  expect(app.texts().filter((t) => t === "自定义按键").length).toBe(0);
 });
 
 test("opens permissions view exclusively and shows core permissions", async () => {
@@ -5667,4 +5677,102 @@ test("window_toggle and stop_back defaults and GlobalShortcut string conversion 
       label: "F6",
     }),
   ).toBe("f6");
+});
+
+test("event-driven live sync dispatches targeted domain reloads and bumps reactive context version without polling", async () => {
+  const calls: string[] = [];
+  const fakeDeps = {
+    refreshSkills: async () => {
+      calls.push("skills");
+    },
+    reloadMcpFromDisk: async () => {
+      calls.push("mcp_halo");
+    },
+    scanExternalMcp: async () => {
+      calls.push("mcp_external");
+    },
+    reloadMemoryFromDisk: async () => {
+      calls.push("agent_memory");
+    },
+    reloadKnowledgeFromDisk: async (opts?: { includeExternal?: boolean }) => {
+      calls.push(opts?.includeExternal ? "agent_kb_ext" : "agent_kb");
+    },
+  };
+
+  const notifications: string[][] = [];
+  const unsub = onWorkspaceSyncEvent((n) => notifications.push(n.domains));
+
+  try {
+    const startCount = liveSyncStatus().eventCount;
+
+    // 1. Skills-only event only triggers skills refresh
+    const d1 = await handleWorkspaceWatchEvent(
+      {
+        stopped: false,
+        seq: 1,
+        domains: ["skills"],
+        sources: ["skills"],
+        paths: ["/Users/demo/.halo/skills/foo/SKILL.md"],
+      },
+      fakeDeps,
+    );
+    expect(d1).toEqual(["skills"]);
+    expect(calls).toEqual(["skills"]);
+
+    // 2. MCP external + halo event dispatches both MCP handlers without touching skills/agent
+    calls.length = 0;
+    const d2 = await handleWorkspaceWatchEvent(
+      {
+        stopped: false,
+        seq: 2,
+        domains: ["mcp"],
+        sources: ["mcp_halo", "mcp_external"],
+        paths: ["/Users/demo/.halo/mcp.json", "/Users/demo/.cursor/mcp.json"],
+      },
+      fakeDeps,
+    );
+    expect(d2).toEqual(["mcp"]);
+    expect(calls).toEqual(["mcp_halo", "mcp_external"]);
+
+    // 3. Agent memory + external knowledge vault event dispatches memory & external knowledge
+    calls.length = 0;
+    const d3 = await handleWorkspaceWatchEvent(
+      {
+        stopped: false,
+        seq: 3,
+        domains: ["agent"],
+        sources: ["agent_memory", "agent_knowledge_external"],
+        paths: ["/Users/demo/.halo/memory/SOUL.md", "/Users/demo/Vault/note.md"],
+      },
+      fakeDeps,
+    );
+    expect(d3).toEqual(["agent"]);
+    expect(calls).toEqual(["agent_memory", "agent_kb_ext"]);
+
+    // 4. Stopped event is safely ignored
+    calls.length = 0;
+    const d4 = await handleWorkspaceWatchEvent(
+      { stopped: true, seq: 4, domains: ["skills"], sources: ["skills"], paths: [] },
+      fakeDeps,
+    );
+    expect(d4).toEqual([]);
+    expect(calls).toEqual([]);
+
+    expect(liveSyncStatus().eventCount).toBe(startCount + 3);
+    expect(notifications.length).toBe(3);
+
+    // 5. Reactive signal mutation immediately bumps workspaceContextVersion for active Agent hot-refresh
+    const v0 = workspaceContextVersion();
+    const prevSoul = soulContent();
+    soulContent.set(`${prevSoul}\n- live sync test`);
+    const v1 = workspaceContextVersion();
+    expect(v1).toBeGreaterThan(v0);
+    soulContent.set(prevSoul);
+
+    const prevSkills = discoveredSkills();
+    discoveredSkills.set([...prevSkills]);
+    expect(workspaceContextVersion()).toBeGreaterThan(v1);
+  } finally {
+    unsub();
+  }
 });

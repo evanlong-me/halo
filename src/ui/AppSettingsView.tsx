@@ -307,7 +307,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             <UIButton
               label="一键下载必需"
               variant="primary"
-              size="sm"
+              size="md"
               onPress={() => {
                 playSfx("confirm");
                 void downloadRequiredVoiceModels();
@@ -356,11 +356,12 @@ export function AppSettingsView(props: AppSettingsViewProps) {
       <View style={settingsCardStyle()}>
         <View
           style={{
-            minHeight: 50,
+            minHeight: 46,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
+            paddingVertical: 7,
             gap: 8,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
@@ -461,7 +462,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   : "试听"
               }
               variant="secondary"
-              size="sm"
+              size="md"
               disabled={() => !isTtsReady()}
               onPress={() => void previewLocalVoice(settings().localTtsVoice)}
             />
@@ -581,14 +582,17 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const renderHotkeySlot = (opts: {
     target: VoiceHotkeyTarget;
     title: string;
-    enabled: () => boolean;
-    onToggleEnabled: () => void;
+    enabled?: () => boolean;
+    onToggleEnabled?: () => void;
+    keyLabel?: () => string;
     current: () => PttHotkeyConfig;
     defaultSpec: PttHotkeyConfig;
     borderedBottom?: boolean;
   }) => {
     const isCapturing = () => pttCapturingTarget() === opts.target;
     const isCustomized = () => !isSameHotkey(opts.current(), opts.defaultSpec);
+    const isEnabled = () => (opts.enabled ? opts.enabled() : true);
+    const displayKey = () => (opts.keyLabel ? opts.keyLabel() : opts.current().label);
     return (
       <View
         style={{
@@ -600,7 +604,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           gap: 10,
           borderBottomWidth: opts.borderedBottom ? 1 : 0,
           borderColor: theme().dividerSoft,
-          opacity: opts.enabled() ? 1 : 0.6,
+          opacity: isEnabled() ? 1 : 0.6,
           transitionProperty: "opacity",
           transitionDuration: "180ms",
           transitionTimingFunction: "ease-out",
@@ -617,7 +621,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           >
             {opts.title}
           </Text>
-          <Keycap label={opts.current().label} />
+          <Keycap label={displayKey()} />
         </View>
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -625,7 +629,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             <UIButton
               label="恢复默认"
               variant="ghost"
-              size="sm"
+              size="md"
               onPress={() => resetHotkeyToDefault(opts.target)}
             />
           </If>
@@ -633,16 +637,19 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             label={isCapturing() ? "请按键…" : "自定义按键"}
             variant="secondary"
             size="md"
+            minWidth={84}
             active={isCapturing}
             tone={() => (isCapturing() ? "amber" : "default")}
             onPress={() => toggleCaptureForTarget(opts.target)}
           />
-          <PillToggle
-            enabled={opts.enabled}
-            onPress={opts.onToggleEnabled}
-            onLabel="开启"
-            offLabel="关闭"
-          />
+          <If when={Boolean(opts.enabled && opts.onToggleEnabled)}>
+            <PillToggle
+              enabled={() => (opts.enabled ? opts.enabled() : true)}
+              onPress={() => opts.onToggleEnabled?.()}
+              onLabel="开启"
+              offLabel="关闭"
+            />
+          </If>
         </View>
       </View>
     );
@@ -705,7 +712,14 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                     }}
                   >
                     <View style={{ flex: 1, gap: 1 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 12,
+                          fontWeight: "500",
+                          color: theme().textPrimary,
+                        }}
+                      >
                         移动鼠标自动暂停
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
@@ -727,7 +741,12 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
 
               <View>
-                <SettingsGroupHeader title="语音快捷键" icon={keyboardIcon} />
+                <SettingsGroupHeader
+                  title="快捷键"
+                  icon={keyboardIcon}
+                  right="按 Esc 取消录制"
+                  dotColor={pttCapturingTarget() ? theme().amber : undefined}
+                />
                 <View style={settingsCardStyle()}>
                   {renderHotkeySlot({
                     target: "live_toggle",
@@ -755,12 +774,27 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                     },
                     current: () => settings().pttHotkey,
                     defaultSpec: DEFAULT_PTT_HOTKEY,
+                    borderedBottom: true,
+                  })}
+                  {renderHotkeySlot({
+                    target: "window_toggle",
+                    title: "显示或隐藏窗口",
+                    keyLabel: () => props.shortcutLabel() || settings().windowToggleHotkey.label,
+                    current: () => settings().windowToggleHotkey,
+                    defaultSpec: DEFAULT_WINDOW_TOGGLE_HOTKEY,
+                    borderedBottom: true,
+                  })}
+                  {renderHotkeySlot({
+                    target: "stop_back",
+                    title: "停止或返回",
+                    current: () => settings().stopBackHotkey,
+                    defaultSpec: DEFAULT_STOP_BACK_HOTKEY,
                     borderedBottom: !isLocalVoiceReady(),
                   })}
                   <If when={!isLocalVoiceReady()}>
                     <View
                       style={{
-                        minHeight: 40,
+                        minHeight: 46,
                         flexDirection: "row",
                         alignItems: "center",
                         justifyContent: "space-between",
@@ -791,7 +825,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       <UIButton
                         label={voiceReadiness().actionLabel}
                         variant="ghost"
-                        size="sm"
+                        size="md"
                         tone={() => (voiceReadiness().hasError ? "rose" : "amber")}
                         onPress={() => {
                           playSfx("confirm");
@@ -890,7 +924,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           <UIButton
                             label="刷新状态"
                             variant="secondary"
-                            size="sm"
+                            size="md"
                             onPress={() => {
                               playSfx("confirm");
                               void refreshAccountHeartbeat({ silent: false });
@@ -899,7 +933,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           <UIButton
                             label="退出登录"
                             variant="ghost"
-                            size="sm"
+                            size="md"
                             onPress={() => {
                               playSfx("back");
                               void signOutDesktopAccount();
@@ -928,17 +962,17 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
-                      minHeight: 48,
+                      minHeight: 46,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
-                      paddingVertical: 10,
+                      paddingVertical: 8,
                       gap: 10,
                     }}
                   >
                     <View style={{ gap: 2 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
                         系统权限
                       </Text>
                       <Text
@@ -962,89 +996,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       }}
                     />
                   </View>
-                </View>
-              </View>
-
-              <View>
-                <SettingsGroupHeader title="快捷键" icon={keyboardIcon} right="按 Esc 取消录制" />
-                <View style={settingsCardStyle()}>
-                  <Each
-                    of={[
-                      {
-                        id: "window_toggle" as VoiceHotkeyTarget,
-                        label: "显示或隐藏窗口",
-                        keys: () => props.shortcutLabel() || settings().windowToggleHotkey.label,
-                        current: () => settings().windowToggleHotkey,
-                        defaultSpec: DEFAULT_WINDOW_TOGGLE_HOTKEY,
-                      },
-                      {
-                        id: "ptt" as VoiceHotkeyTarget,
-                        label: "按住说话",
-                        keys: () => settings().pttHotkey.label,
-                        current: () => settings().pttHotkey,
-                        defaultSpec: DEFAULT_PTT_HOTKEY,
-                      },
-                      {
-                        id: "live_toggle" as VoiceHotkeyTarget,
-                        label: "实时对话",
-                        keys: () => settings().liveToggleHotkey.label,
-                        current: () => settings().liveToggleHotkey,
-                        defaultSpec: DEFAULT_LIVE_TOGGLE_HOTKEY,
-                      },
-                      {
-                        id: "stop_back" as VoiceHotkeyTarget,
-                        label: "停止或返回",
-                        keys: () => settings().stopBackHotkey.label,
-                        current: () => settings().stopBackHotkey,
-                        defaultSpec: DEFAULT_STOP_BACK_HOTKEY,
-                      },
-                    ]}
-                    key={(r) => r.id}
-                  >
-                    {(row, idx) => {
-                      const isCapturing = () => pttCapturingTarget() === row().id;
-                      const isCustomized = () => !isSameHotkey(row().current(), row().defaultSpec);
-                      return (
-                        <View
-                          style={{
-                            minHeight: 44,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            paddingHorizontal: 14,
-                            gap: 10,
-                            borderBottomWidth: idx() < 3 ? 1 : 0,
-                            borderColor: theme().dividerSoft,
-                          }}
-                        >
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-                            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>
-                              {row().label}
-                            </Text>
-                            <Keycap label={row().keys()} />
-                          </View>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                            <If when={isCustomized() && !isCapturing()}>
-                              <UIButton
-                                label="恢复默认"
-                                variant="ghost"
-                                size="sm"
-                                onPress={() => resetHotkeyToDefault(row().id)}
-                              />
-                            </If>
-                            <UIButton
-                              label={isCapturing() ? "请按键…" : "自定义按键"}
-                              variant="secondary"
-                              size="sm"
-                              active={isCapturing}
-                              tone={() => (isCapturing() ? "amber" : "default")}
-                              onPress={() => toggleCaptureForTarget(row().id)}
-                            />
-                          </View>
-                        </View>
-                      );
-                    }}
-                  </Each>
                 </View>
               </View>
             </View>

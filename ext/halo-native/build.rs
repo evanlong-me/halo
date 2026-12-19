@@ -7,6 +7,7 @@ fn main() {
             "Carbon",
             "CoreGraphics",
             "CoreFoundation",
+            "CoreServices",
             "CoreMedia",
             "CoreVideo",
             "ApplicationServices",

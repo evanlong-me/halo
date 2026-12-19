@@ -93,6 +93,7 @@ import {
   type TimelineItem,
 } from "./sessions";
 import { getToolsForMode } from "./tools";
+import { workspaceContextVersion } from "./live-sync";
 import { executeMcpTool, isMcpToolName } from "./mcp";
 import {
   buildKnowledgePromptSection,
@@ -3113,9 +3114,10 @@ async function runLoop(
   const s = settings();
   const { preset, creds } = getControlProvider();
   const effectiveVision = creds.visionEnabled;
-  const tools = getToolsForMode(effectiveVision);
+  let tools = getToolsForMode(effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
-  const baseSystemPrompt = buildSystemPrompt(
+  let lastContextVersion = workspaceContextVersion();
+  let baseSystemPrompt = buildSystemPrompt(
     effectiveVision,
     false,
     liveOriginalGoal || runSessionObj()?.prompt || "",
@@ -3196,6 +3198,19 @@ async function runLoop(
           agentStatusText.set("已停止");
         }
         return;
+      }
+
+      // Hot-refresh Skills / MCP tools / Agent prompt if an event-driven workspace update arrived
+      const curCtxVer = workspaceContextVersion();
+      if (curCtxVer !== lastContextVersion) {
+        lastContextVersion = curCtxVer;
+        tools = getToolsForMode(effectiveVision);
+        baseSystemPrompt = buildSystemPrompt(
+          effectiveVision,
+          false,
+          liveOriginalGoal || runSessionObj()?.prompt || "",
+          sessionId,
+        );
       }
 
       // Inject any mid-flight user steering messages queued while Halo was executing tools
@@ -4836,10 +4851,11 @@ export async function startRealtimeSession(
   const effectiveVision = creds.visionEnabled;
   // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
   // omit `capture_screen` so the model never wastes a round-trip taking manual screenshots.
-  const tools = getToolsForMode(effectiveVision, {
+  let tools = getToolsForMode(effectiveVision, {
     liveScreenShare: effectiveVision,
     liveVoiceMode: true,
   });
+  let lastLiveToolsContextVersion = workspaceContextVersion();
   const callStartedAt = Date.now();
   markUserInteraction(callStartedAt);
   liveRealtimeTranscriptBuffer = [];
@@ -5426,6 +5442,14 @@ export async function startRealtimeSession(
         liveVoiceOriginalGoal || spokenText,
         callSessionId,
       );
+      let cachedPromptContextVersion = workspaceContextVersion();
+      if (cachedPromptContextVersion !== lastLiveToolsContextVersion) {
+        lastLiveToolsContextVersion = cachedPromptContextVersion;
+        tools = getToolsForMode(effectiveVision, {
+          liveScreenShare: effectiveVision,
+          liveVoiceMode: true,
+        });
+      }
 
       for (let step = 0; step < maxSteps; step++) {
         activeStepIndex = step;
@@ -5436,6 +5460,23 @@ export async function startRealtimeSession(
           step,
         });
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+
+        // Hot-refresh live voice Skills / MCP tools / Agent prompt when an event-driven update arrives
+        const curLiveCtxVer = workspaceContextVersion();
+        if (curLiveCtxVer !== cachedPromptContextVersion) {
+          cachedPromptContextVersion = curLiveCtxVer;
+          lastLiveToolsContextVersion = curLiveCtxVer;
+          tools = getToolsForMode(effectiveVision, {
+            liveScreenShare: effectiveVision,
+            liveVoiceMode: true,
+          });
+          cachedBaseSystemPrompt = buildSystemPrompt(
+            effectiveVision,
+            true,
+            liveVoiceOriginalGoal || spokenText,
+            callSessionId,
+          );
+        }
 
         if (liveTurnSteers.length > 0) {
           // Advance turnGen after consuming a mid-task user steer so any earlier barge-in

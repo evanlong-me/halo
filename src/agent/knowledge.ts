@@ -146,6 +146,8 @@ function deriveSummaryFromContent(content: string): string {
 
 let kbDiskChain: Promise<void> = Promise.resolve();
 let kbDiskIoEnabled = true;
+let lastSelfWrittenManifest = "";
+let lastSelfWriteManifestAt = 0;
 
 export function setKnowledgeDiskIoEnabledForTests(enabled: boolean): void {
   kbDiskIoEnabled = enabled;
@@ -160,13 +162,80 @@ async function persistManifest(notes: KnowledgeNoteMeta[]): Promise<void> {
     // Non-fatal
   }
   if (!kbDiskIoEnabled) return;
+  const serialized = JSON.stringify(sorted, null, 2);
   kbDiskChain = kbDiskChain
     .then(async () => {
-      await Native.fsWriteText(KB_MANIFEST_JSON_PATH, JSON.stringify(sorted, null, 2));
+      lastSelfWrittenManifest = serialized;
+      lastSelfWriteManifestAt = Date.now();
+      await Native.fsWriteText(KB_MANIFEST_JSON_PATH, serialized);
       await Native.fsWriteText(KB_INDEX_MD_PATH, renderIndexMarkdown(sorted));
     })
     .catch(() => undefined);
   await kbDiskChain;
+}
+
+/**
+ * Event-driven reloader for built-in `~/.halo/knowledge/` and mounted external vaults.
+ * Invalidates in-memory note body cache so external Markdown edits take effect immediately.
+ */
+export async function reloadKnowledgeFromDisk(opts?: {
+  includeExternal?: boolean;
+}): Promise<{ manifestChanged: boolean; externalRescanned: boolean }> {
+  let manifestChanged = false;
+  let externalRescanned = false;
+
+  noteBodyCache.clear();
+
+  try {
+    const disk = await Native.fsReadText(KB_MANIFEST_JSON_PATH, 512 * 1024);
+    if (disk.ok && disk.exists && disk.content.trim()) {
+      const trimmed = disk.content.trim();
+      const isEcho =
+        Boolean(lastSelfWrittenManifest) &&
+        trimmed === lastSelfWrittenManifest.trim() &&
+        Date.now() - lastSelfWriteManifestAt < 5_000;
+      if (!isEcho) {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          const valid = parsed
+            .filter(
+              (n): n is KnowledgeNoteMeta =>
+                Boolean(
+                  n &&
+                    typeof n === "object" &&
+                    typeof n.slug === "string" &&
+                    typeof n.title === "string",
+                ),
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+          if (JSON.stringify(valid) !== JSON.stringify(knowledgeNotes())) {
+            knowledgeNotes.set(valid);
+            manifestChanged = true;
+            try {
+              await Storage.setItem(KB_MANIFEST_STORAGE_KEY, JSON.stringify(valid));
+            } catch {
+              // Non-fatal
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed/mid-edit manifest JSON
+  }
+
+  if (opts?.includeExternal) {
+    const extDirs = settings().knowledgeExternalDirs;
+    if (extDirs.length > 0) {
+      await scanExternalKnowledgeDirs(extDirs);
+      externalRescanned = true;
+    } else if (externalKnowledgeNotes().length > 0) {
+      externalKnowledgeNotes.set([]);
+      externalRescanned = true;
+    }
+  }
+
+  return { manifestChanged, externalRescanned };
 }
 
 async function persistRawClips(clips: RawKnowledgeClipMeta[]): Promise<void> {

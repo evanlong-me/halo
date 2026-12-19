@@ -14,6 +14,7 @@ mod system_one;
 mod voice;
 mod voice_dsp;
 mod workspace_fs;
+mod workspace_watcher;
 
 use nsh_core::prelude::*;
 use serde::Deserialize;
@@ -227,6 +228,19 @@ struct FsWriteArgs {
 #[serde(rename_all = "camelCase")]
 struct DiscoverSkillsArgs {
     extra_dirs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceWatchStartArgs {
+    extra_skill_dirs: Option<Vec<String>>,
+    knowledge_external_dirs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceWatchNextArgs {
+    after_seq: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -637,6 +651,23 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         }
         "mcp_stdio_stop_all" => {
             mcp_stdio::stop_all_servers();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "workspace_watch_start" => {
+            let args: WorkspaceWatchStartArgs = parse_or_default(payload)?;
+            to_json(&workspace_watcher::start_watch(
+                &args.extra_skill_dirs.unwrap_or_default(),
+                &args.knowledge_external_dirs.unwrap_or_default(),
+            ))
+        }
+        "workspace_watch_next" => {
+            let args: WorkspaceWatchNextArgs = parse_or_default(payload)?;
+            to_json(&workspace_watcher::wait_next_event(
+                args.after_seq.unwrap_or(0),
+            ))
+        }
+        "workspace_watch_stop" => {
+            workspace_watcher::stop_watch();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "security_device_identity" => to_json(&security::device_identity()),

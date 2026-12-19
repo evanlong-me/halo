@@ -387,6 +387,30 @@ export interface McpCallToolResult {
   error?: string | null;
 }
 
+export type WorkspaceWatchDomain = "skills" | "mcp" | "agent";
+
+export type WorkspaceWatchSource =
+  | "skills"
+  | "mcp_halo"
+  | "mcp_external"
+  | "agent_memory"
+  | "agent_knowledge"
+  | "agent_knowledge_external";
+
+export interface WorkspaceWatchStartResult {
+  ok: boolean;
+  seq: number;
+  watchedRoots: string[];
+}
+
+export interface WorkspaceWatchEvent {
+  stopped: boolean;
+  seq: number;
+  domains: WorkspaceWatchDomain[];
+  sources: WorkspaceWatchSource[];
+  paths: string[];
+}
+
 export interface BoardServerInfo {
   ok: boolean;
   origin: string;
@@ -699,6 +723,17 @@ export const Native = {
     }),
   mcpStdioStop: (id: string) => callBridge<{ ok: boolean }>("mcp_stdio_stop", { id }),
   mcpStdioStopAll: () => callBridge<{ ok: boolean }>("mcp_stdio_stop_all"),
+  workspaceWatchStart: (opts?: {
+    extraSkillDirs?: string[];
+    knowledgeExternalDirs?: string[];
+  }) =>
+    callBridge<WorkspaceWatchStartResult>("workspace_watch_start", {
+      extraSkillDirs: opts?.extraSkillDirs ?? [],
+      knowledgeExternalDirs: opts?.knowledgeExternalDirs ?? [],
+    }),
+  workspaceWatchNext: (afterSeq: number) =>
+    callBridge<WorkspaceWatchEvent>("workspace_watch_next", { afterSeq }),
+  workspaceWatchStop: () => callBridge<{ ok: boolean }>("workspace_watch_stop"),
   securityDeviceIdentity: () =>
     callBridge<DeviceHardwareIdentity>("security_device_identity"),
   securityRuntimeIntegrity: () =>

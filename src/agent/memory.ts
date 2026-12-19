@@ -248,6 +248,8 @@ export async function saveSoulContent(
   }
   if (memoryDiskIoEnabled) {
     try {
+      lastSelfWrittenSoul = clean;
+      lastSelfWriteSoulAt = Date.now();
       await Native.fsWriteText(SOUL_MD_PATH, `${clean}\n`);
     } catch {
       // Non-fatal in headless test environments
@@ -260,6 +262,10 @@ let diskSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let diskSyncChain: Promise<void> = Promise.resolve();
 let soulFileVerified = false;
 let memoryDiskIoEnabled = true;
+let lastSelfWrittenSoul = "";
+let lastSelfWriteSoulAt = 0;
+let lastSelfWrittenMemoriesJson = "";
+let lastSelfWriteMemAt = 0;
 
 export function setMemoryDiskIoEnabledForTests(enabled: boolean): void {
   memoryDiskIoEnabled = enabled;
@@ -268,13 +274,18 @@ export function setMemoryDiskIoEnabledForTests(enabled: boolean): void {
 async function writeMemoryFilesNow(items: MemoryItem[], profile: MemoryProfile): Promise<void> {
   if (!memoryDiskIoEnabled) return;
   try {
-    await Native.fsWriteText(MEMORIES_JSON_PATH, JSON.stringify({ profile, items }, null, 2));
+    const serialized = JSON.stringify({ profile, items }, null, 2);
+    lastSelfWrittenMemoriesJson = serialized;
+    lastSelfWriteMemAt = Date.now();
+    await Native.fsWriteText(MEMORIES_JSON_PATH, serialized);
     await Native.fsWriteText(PROFILE_MD_PATH, renderProfileMarkdown(profile));
     await Native.fsWriteText(MEMORY_MD_PATH, renderMemoriesMarkdown(items));
     if (!soulFileVerified) {
       const soulCheck = await Native.fsReadText(SOUL_MD_PATH, 16 * 1024);
       if (!soulCheck.exists) {
         const initial = getSoulContent();
+        lastSelfWrittenSoul = initial.trim();
+        lastSelfWriteSoulAt = Date.now();
         await Native.fsWriteText(SOUL_MD_PATH, `${initial}\n`);
       } else if (soulCheck.content.trim()) {
         soulContent.set(soulCheck.content.trim());
@@ -284,6 +295,95 @@ async function writeMemoryFilesNow(items: MemoryItem[], profile: MemoryProfile):
   } catch {
     // Non-fatal in headless test environments
   }
+}
+
+/**
+ * Event-driven disk reloader for Agent memory & SOUL (`~/.halo/memory/`).
+ * Safely ignores Halo's own recent writes and malformed mid-edit files.
+ */
+export async function reloadMemoryFromDisk(): Promise<{
+  soulChanged: boolean;
+  memoryChanged: boolean;
+}> {
+  let soulChanged = false;
+  let memoryChanged = false;
+
+  try {
+    const diskSoul = await Native.fsReadText(SOUL_MD_PATH, 16 * 1024);
+    if (diskSoul.ok && diskSoul.exists && diskSoul.content.trim()) {
+      const trimmed = diskSoul.content.trim();
+      const isEcho =
+        trimmed === lastSelfWrittenSoul && Date.now() - lastSelfWriteSoulAt < 5_000;
+      if (!isEcho && trimmed !== soulContent().trim()) {
+        soulContent.set(trimmed);
+        soulFileVerified = true;
+        soulChanged = true;
+        try {
+          await Storage.setItem(SOUL_STORAGE_KEY, trimmed);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+  } catch {
+    // Ignore transient read error
+  }
+
+  try {
+    const diskMem = await Native.fsReadText(MEMORIES_JSON_PATH, 512 * 1024);
+    if (diskMem.ok && diskMem.exists && diskMem.content.trim()) {
+      const trimmed = diskMem.content.trim();
+      const isEcho =
+        Boolean(lastSelfWrittenMemoriesJson) &&
+        trimmed === lastSelfWrittenMemoriesJson.trim() &&
+        Date.now() - lastSelfWriteMemAt < 5_000;
+      if (!isEcho) {
+        const parsed = JSON.parse(trimmed) as {
+          profile?: Partial<MemoryProfile>;
+          items?: MemoryItem[];
+        };
+        if (parsed && typeof parsed === "object") {
+          if (Array.isArray(parsed.items)) {
+            const validItems = parsed.items.filter(
+              (m): m is MemoryItem =>
+                Boolean(
+                  m &&
+                    typeof m === "object" &&
+                    typeof m.id === "string" &&
+                    typeof m.content === "string",
+                ),
+            );
+            const sorted = [...validItems].sort((a, b) => b.updatedAt - a.updatedAt);
+            if (JSON.stringify(sorted) !== JSON.stringify(memories())) {
+              memories.set(sorted);
+              memoryChanged = true;
+              try {
+                await Storage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(sorted));
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+          if (parsed.profile && typeof parsed.profile === "object") {
+            const nextProfile: MemoryProfile = { ...defaultProfile(), ...parsed.profile };
+            if (JSON.stringify(nextProfile) !== JSON.stringify(memoryProfile())) {
+              memoryProfile.set(nextProfile);
+              memoryChanged = true;
+              try {
+                await Storage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile));
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed/mid-edit JSON
+  }
+
+  return { soulChanged, memoryChanged };
 }
 
 function scheduleMemoryDiskSync(): void {

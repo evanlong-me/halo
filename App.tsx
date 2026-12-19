@@ -33,6 +33,7 @@ import {
   stopAutoDreamMonitor,
 } from "./src/agent/evolution";
 import { loadKnowledgeStore } from "./src/agent/knowledge";
+import { startWorkspaceLiveSync, stopWorkspaceLiveSync } from "./src/agent/live-sync";
 import { logEvent, scheduleLogRetentionPrune } from "./src/agent/logger";
 import { loadMemoryStore } from "./src/agent/memory";
 import {
@@ -216,6 +217,7 @@ function HaloApp() {
       });
       startProactiveMonitor(() => isBusy() || authGateActive());
       startAutoDreamMonitor(() => isBusy() || authGateActive());
+      startWorkspaceLiveSync();
     }
   });
   void loadAgents();
@@ -360,6 +362,7 @@ function HaloApp() {
       stopBackgroundUpdateChecks();
       stopProactiveMonitor();
       stopAutoDreamMonitor();
+      stopWorkspaceLiveSync();
     });
 
     effect(() => {

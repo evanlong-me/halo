@@ -133,19 +133,35 @@ export function getEnabledSkills(): DiscoveredSkillFile[] {
   return discoveredSkills().filter((s) => !disabled.has(s.id.toLowerCase()));
 }
 
+let skillsRefreshInFlight: Promise<DiscoveredSkillFile[]> | null = null;
+let skillsRefreshQueued = false;
+
 export async function refreshSkills(): Promise<DiscoveredSkillFile[]> {
-  skillsLoading.set(true);
-  try {
-    const list = await Native.skillsDiscover(settings().extraSkillDirs);
-    discoveredSkills.set(Array.isArray(list) ? list : []);
-    skillsLoaded.set(true);
-    return discoveredSkills();
-  } catch (err) {
-    console.warn("Failed to discover skills:", err);
-    return discoveredSkills();
-  } finally {
-    skillsLoading.set(false);
+  if (skillsRefreshInFlight) {
+    skillsRefreshQueued = true;
+    return skillsRefreshInFlight;
   }
+
+  skillsRefreshInFlight = (async () => {
+    skillsLoading.set(true);
+    try {
+      do {
+        skillsRefreshQueued = false;
+        const list = await Native.skillsDiscover(settings().extraSkillDirs);
+        discoveredSkills.set(Array.isArray(list) ? list : []);
+        skillsLoaded.set(true);
+      } while (skillsRefreshQueued);
+      return discoveredSkills();
+    } catch (err) {
+      console.warn("Failed to discover skills:", err);
+      return discoveredSkills();
+    } finally {
+      skillsLoading.set(false);
+      skillsRefreshInFlight = null;
+    }
+  })();
+
+  return skillsRefreshInFlight;
 }
 
 export function toggleSkillEnabled(skillId: string): void {

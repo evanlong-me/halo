@@ -220,6 +220,23 @@ function serializeToStandardMcpJson(list: McpServerConfig[]): string {
   return JSON.stringify({ mcpServers: mcpServersObj }, null, 2);
 }
 
+let lastSelfWrittenMcpJson = "";
+let lastSelfWriteMcpAt = 0;
+
+function mcpConfigFingerprint(srv: McpServerConfig): string {
+  return JSON.stringify({
+    id: srv.id,
+    transport: srv.transport,
+    enabled: srv.enabled,
+    url: srv.url ?? "",
+    headers: srv.headers ?? null,
+    command: srv.command ?? "",
+    args: srv.args ?? [],
+    env: srv.env ?? null,
+    cwd: srv.cwd ?? "",
+  });
+}
+
 async function persistMcpServers(list: McpServerConfig[]): Promise<void> {
   mcpServers.set(list);
   try {
@@ -228,9 +245,132 @@ async function persistMcpServers(list: McpServerConfig[]): Promise<void> {
     console.warn("Failed to persist MCP servers to Storage:", err);
   }
   try {
-    await Native.fsWriteText(HALO_MCP_JSON_PATH, serializeToStandardMcpJson(list));
+    const serialized = serializeToStandardMcpJson(list);
+    lastSelfWrittenMcpJson = serialized;
+    lastSelfWriteMcpAt = Date.now();
+    await Native.fsWriteText(HALO_MCP_JSON_PATH, serialized);
   } catch {
     // Non-fatal in headless test environments
+  }
+}
+
+/**
+ * Event-driven disk reconciler for `~/.halo/mcp.json`.
+ * Triggered by macOS FSEvents when the file is edited externally; safely ignores Halo's own
+ * recent writes and malformed/mid-edit JSON, and reconnects only changed enabled servers.
+ */
+export async function reloadMcpServersFromDisk(opts?: {
+  autoSync?: boolean;
+}): Promise<{ changed: boolean; added: number; updated: number; removed: number }> {
+  try {
+    const fileRes = await Native.fsReadText(HALO_MCP_JSON_PATH, 256 * 1024);
+    if (!fileRes.ok || !fileRes.exists || !fileRes.content.trim()) {
+      return { changed: false, added: 0, updated: 0, removed: 0 };
+    }
+    const rawText = fileRes.content.trim();
+    if (
+      lastSelfWrittenMcpJson &&
+      rawText === lastSelfWrittenMcpJson.trim() &&
+      Date.now() - lastSelfWriteMcpAt < 5_000
+    ) {
+      return { changed: false, added: 0, updated: 0, removed: 0 };
+    }
+
+    const parsedFile = JSON.parse(rawText) as {
+      mcpServers?: Record<string, Record<string, unknown>>;
+    };
+    if (!parsedFile || typeof parsedFile !== "object" || !parsedFile.mcpServers || typeof parsedFile.mcpServers !== "object") {
+      return { changed: false, added: 0, updated: 0, removed: 0 };
+    }
+
+    const prevList = mcpServers();
+    const prevById = new Map(prevList.map((s) => [s.id, s]));
+    const nextList: McpServerConfig[] = [];
+    const seenIds = new Set<string>();
+    const toSync: McpServerConfig[] = [];
+    const toStopIds: string[] = [];
+
+    let added = 0;
+    let updated = 0;
+
+    for (const [key, entry] of Object.entries(parsedFile.mcpServers)) {
+      if (!entry || typeof entry !== "object") continue;
+      const cfg = parseExternalServerEntry(key, entry);
+      if (!cfg || seenIds.has(cfg.id)) continue;
+      seenIds.add(cfg.id);
+
+      const prev = prevById.get(cfg.id);
+      const merged: McpServerConfig = prev
+        ? {
+            ...cfg,
+            name: prev.name || cfg.name,
+            description: prev.description,
+          }
+        : cfg;
+      nextList.push(merged);
+
+      if (!prev) {
+        added += 1;
+        if (merged.enabled) toSync.push(merged);
+      } else if (mcpConfigFingerprint(prev) !== mcpConfigFingerprint(merged)) {
+        updated += 1;
+        if (prev.transport === "stdio") {
+          toStopIds.push(prev.id);
+        }
+        if (merged.enabled) {
+          toSync.push(merged);
+        }
+      }
+    }
+
+    let removed = 0;
+    for (const prev of prevList) {
+      if (!seenIds.has(prev.id)) {
+        removed += 1;
+        if (prev.transport === "stdio") {
+          toStopIds.push(prev.id);
+        }
+      }
+    }
+
+    if (added === 0 && updated === 0 && removed === 0) {
+      return { changed: false, added: 0, updated: 0, removed: 0 };
+    }
+
+    mcpServers.set(nextList);
+    try {
+      await Storage.setItem(STORAGE_KEY, JSON.stringify(nextList));
+    } catch {
+      // Non-fatal
+    }
+
+    // Stop stale stdio servers and clean up runtime states for removed/disabled entries
+    for (const stopId of toStopIds) {
+      void Native.mcpStdioStop(stopId).catch(() => undefined);
+    }
+    const nextRt = { ...mcpRuntimeStates() };
+    for (const prev of prevList) {
+      if (!seenIds.has(prev.id)) {
+        delete nextRt[prev.id];
+      }
+    }
+    for (const srv of nextList) {
+      if (!srv.enabled && nextRt[srv.id]) {
+        nextRt[srv.id] = { id: srv.id, status: "idle", tools: [], error: undefined };
+      }
+    }
+    mcpRuntimeStates.set(nextRt);
+
+    if (opts?.autoSync !== false && settings().mcpEnabled) {
+      for (const srv of toSync) {
+        void syncMcpServer(srv);
+      }
+    }
+
+    return { changed: true, added, updated, removed };
+  } catch {
+    // Ignore malformed JSON while user is still editing `~/.halo/mcp.json`
+    return { changed: false, added: 0, updated: 0, removed: 0 };
   }
 }
 

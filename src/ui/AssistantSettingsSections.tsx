@@ -60,6 +60,7 @@ import {
   skillsLoading,
   toggleSkillEnabled,
 } from "../agent/skills";
+import { liveSyncStatus } from "../agent/live-sync";
 import {
   applyPreparedUpdateNow,
   cancelActiveDownload,
@@ -837,6 +838,7 @@ export function SkillsAndMcpSettingsSection() {
           title="技能"
           icon={layersIcon}
           right={`${getEnabledSkills().length}/${skills().length}`}
+          dotColor={settings().skillsEnabled && liveSyncStatus().active ? theme().emerald : undefined}
         />
         <View style={settingsCardStyle()}>
           <View
@@ -955,6 +957,7 @@ export function SkillsAndMcpSettingsSection() {
           title="扩展工具"
           icon={terminalIcon}
           right={`${activeToolsCount()} 个可用`}
+          dotColor={settings().mcpEnabled && liveSyncStatus().active ? theme().emerald : undefined}
         />
         <View style={settingsCardStyle()}>
           <View
