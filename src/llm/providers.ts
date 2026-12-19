@@ -180,6 +180,91 @@ export function isVisionModel(model: string): boolean {
   return !TEXT_ONLY_MODELS.has(clean);
 }
 
+const LOCAL_MODEL_EXACT_RE =
+  /^(?:system[-_]?one|qwen3-0\.6b-gguf|qwen3-(?:asr|tts)(?:-[a-z0-9._-]+)?|halo-qwen-(?:asr|tts)|local-whisper|whisper-local)$/i;
+const LOCAL_MODEL_PREFIX_RE =
+  /^(?:local|ollama|lmstudio|lm-studio|mlx|mlx-community|llamacpp|llama\.cpp|vllm-local)\//i;
+const LOCAL_MODEL_WEIGHT_SUFFIX_RE =
+  /(?:\.gguf|-gguf|-mlx|-4bit|-8bit|-q\d+_[a-z0-9_]+)$/i;
+const OLLAMA_MODEL_TAG_RE =
+  /^[a-z0-9][a-z0-9._-]*:(?:latest|\d+(?:\.\d+)?[bm](?:-[a-z0-9._-]+)?|q\d+_[a-z0-9_]+|fp16|bf16|f16|int4|int8)$/i;
+
+/**
+ * Returns true when `rawUrl` points to a local machine, loopback, mDNS `.local`,
+ * or private LAN host (e.g. Ollama `127.0.0.1:11434`, LM Studio `localhost:1234`,
+ * MLX / vLLM / llama.cpp on local or LAN hosts).
+ */
+export function isLocalBaseUrl(rawUrl: string | undefined | null): boolean {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "file:" || parsed.protocol === "unix:") return true;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host.endsWith(".local") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when a model identifier unmistakably refers to an on-device / local
+ * runtime model (built-in System One / ASR / TTS, Ollama tags, GGUF / MLX weights).
+ * Cloud API models such as `qwen3.6-plus` or `deepseek-v4` return false.
+ */
+export function isLocalModelName(rawModel: string | undefined | null): boolean {
+  const clean = (rawModel ?? "").trim();
+  if (!clean) return false;
+  return (
+    LOCAL_MODEL_EXACT_RE.test(clean) ||
+    LOCAL_MODEL_PREFIX_RE.test(clean) ||
+    LOCAL_MODEL_WEIGHT_SUFFIX_RE.test(clean) ||
+    OLLAMA_MODEL_TAG_RE.test(clean)
+  );
+}
+
+/**
+ * Unified check for whether an LLM call targets a local / on-device model rather than
+ * a metered cloud API, used to keep task token statistics strictly cloud-only.
+ */
+export function isLocalModelEndpoint(params: {
+  baseUrl?: string | null;
+  defaultBaseUrl?: string | null;
+  model?: string | null;
+  providerId?: string | null;
+}): boolean {
+  const effectiveUrl = (params.baseUrl ?? "").trim() || (params.defaultBaseUrl ?? "").trim();
+  if (effectiveUrl && isLocalBaseUrl(effectiveUrl)) {
+    return true;
+  }
+  return isLocalModelName(params.model);
+}
+
 export const PROVIDERS: ProviderPreset[] = [
   {
     id: "openai",

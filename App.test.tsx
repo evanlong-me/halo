@@ -281,6 +281,9 @@ import {
   formatHotkeySymbol,
   getBackgroundProvider,
   getControlProvider,
+  isLocalBaseUrl,
+  isLocalModelEndpoint,
+  isLocalModelName,
   saveSettings,
   setModelSlot,
   setModelSlotThinkingLevel,
@@ -1233,7 +1236,44 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
   expect(dragProps.button?.enum).toContain("right");
   expect(Boolean(dragProps.modifiers)).toBe(true);
 
-  // Per-session aggregation & reset
+  // Per-session aggregation, local-model exclusion & reset
+  expect(isLocalBaseUrl("http://127.0.0.1:11434/v1")).toBe(true);
+  expect(isLocalBaseUrl("http://localhost:1234/v1")).toBe(true);
+  expect(isLocalBaseUrl("http://[::1]:8080/v1")).toBe(true);
+  expect(isLocalBaseUrl("http://mac-studio.local:11434/v1")).toBe(true);
+  expect(isLocalBaseUrl("http://192.168.1.42:8000/v1")).toBe(true);
+  expect(isLocalBaseUrl("https://api.openai.com/v1")).toBe(false);
+  expect(isLocalBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1")).toBe(false);
+  expect(isLocalBaseUrl("https://openrouter.ai/api/v1")).toBe(false);
+
+  expect(isLocalModelName("qwen3:8b")).toBe(true);
+  expect(isLocalModelName("llama3.2:latest")).toBe(true);
+  expect(isLocalModelName("ollama/qwen2.5-vl")).toBe(true);
+  expect(isLocalModelName("mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit")).toBe(true);
+  expect(isLocalModelName("Qwen3-0.6B-Q4_K_M.gguf")).toBe(true);
+  expect(isLocalModelName("system_one")).toBe(true);
+  expect(isLocalModelName("qwen3.6-plus")).toBe(false);
+  expect(isLocalModelName("deepseek-v4")).toBe(false);
+  expect(isLocalModelName("gpt-6.2-sol")).toBe(false);
+  expect(isLocalModelName("openai/gpt-4o:free")).toBe(false);
+
+  expect(
+    isLocalModelEndpoint({
+      providerId: "custom",
+      baseUrl: "",
+      defaultBaseUrl: "http://127.0.0.1:11434/v1",
+      model: "my-local-model",
+    }),
+  ).toBe(true);
+  expect(
+    isLocalModelEndpoint({
+      providerId: "custom",
+      baseUrl: "https://openrouter.ai/api/v1",
+      defaultBaseUrl: "http://127.0.0.1:11434/v1",
+      model: "openai/gpt-4o:free",
+    }),
+  ).toBe(false);
+
   const baseline = getTotalHistoryTokens();
   const s = createAgent("测试 Token 统计会话", "control");
   try {
@@ -1242,10 +1282,30 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
       { inputTokens: 1000, outputTokens: 250, totalTokens: 1250, cachedTokens: 200 },
       "gpt-6.2-sol",
     );
+    // Local model calls (tagged local, local endpoint, or Ollama/local weight name) MUST be excluded
+    recordSessionTokenUsage(
+      s.id,
+      { inputTokens: 9000, outputTokens: 1000, totalTokens: 10000, cachedTokens: 0, local: true },
+      "gpt-6.2-sol",
+    );
+    recordSessionTokenUsage(
+      s.id,
+      { inputTokens: 4000, outputTokens: 500, totalTokens: 4500, cachedTokens: 0 },
+      "my-local-bg",
+      { baseUrl: "http://127.0.0.1:11434/v1", providerId: "custom", isBackground: true },
+    );
+    recordSessionTokenUsage(
+      s.id,
+      { inputTokens: 2000, outputTokens: 300, totalTokens: 2300, cachedTokens: 0 },
+      "qwen3:8b",
+      { isBackground: true },
+    );
+    // Cloud background call adds tokens while preserving the primary cloud model name
     recordSessionTokenUsage(
       s.id,
       { inputTokens: 500, outputTokens: 150, totalTokens: 650, cachedTokens: 0, estimated: true },
-      "gpt-6.2-sol",
+      "gpt-6-luna",
+      { isBackground: true },
     );
     setSessionDuration(s.id, 3200);
     const updated = agents().find((a) => a.id === s.id);
@@ -1398,6 +1458,27 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
         },
       ],
     },
+    {
+      id: "agent_seeded_local_tok",
+      title: "本地 Ollama 整理备忘",
+      prompt: "用本地模型整理备忘",
+      mode: "control",
+      createdAt: now - 5000,
+      updatedAt: now - 4000,
+      stepCount: 0,
+      lastOutcome: "已整理完成。",
+      lastDurationMs: 1200,
+      tokenUsage: {
+        inputTokens: 8000,
+        outputTokens: 1999,
+        totalTokens: 9999,
+        cachedTokens: 0,
+        calls: 2,
+        estimated: false,
+        model: "qwen3:8b",
+      },
+      recordedSteps: [],
+    },
   ];
 
   const app = await open("./App.tsx", {
@@ -1436,6 +1517,19 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
   expect(app.texts()).not.toContain("输入 · Safari");
   expect(app.texts()).not.toContain('输入 "Halo"');
   expect(app.texts().some((t) => t.includes("480") && t.includes("64"))).toBe(false);
+
+  // Verify trajectory list cumulative total & local-model detail exclude local model tokens
+  await app.press("返回");
+  await app.waitFor("轨迹", { timeout: 3000 });
+  await app.press("轨迹");
+  await app.waitFor("本地 Ollama 整理备忘", { timeout: 3000 });
+  expect(app.texts()).toContain("2 条 · 累计 1.6k tok");
+  expect(app.texts()).not.toContain("10k tok");
+  expect(app.texts()).not.toContain("11.5k tok");
+  await app.press("本地 Ollama 整理备忘");
+  await app.waitFor("用本地模型整理备忘", { timeout: 3000 });
+  expect(app.texts()).not.toContain("Token 消耗");
+  expect(app.texts()).not.toContain("qwen3:8b");
 });
 
 test("sanitizes MCP JSON Schemas for Gemini and formats raw API errors into friendly Chinese", () => {
@@ -2094,24 +2188,11 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
     },
   ];
 
-  // Unit-check filter helper across action categories (no "chat" filter), multi-keyword search, and keyword chips
-  expect(filterTrajectorySessions(seeded, "all", "").length).toBe(5);
-  expect(filterTrajectorySessions(seeded, "desktop", "").map((s) => s.id)).toEqual([
-    "traj_1",
-    "traj_4",
-  ]);
-  expect(filterTrajectorySessions(seeded, "realtime", "").map((s) => s.id)).toEqual(["traj_2"]);
-  expect(filterTrajectorySessions(seeded, "deep", "").map((s) => s.id)).toEqual([
-    "traj_3",
-    "traj_5",
-  ]);
-  expect(filterTrajectorySessions(seeded, "all", "WeChat").map((s) => s.id)).toEqual(["traj_4"]);
-  expect(filterTrajectorySessions(seeded, "all", "Safari 天气").map((s) => s.id)).toEqual([
-    "traj_1",
-  ]);
-  expect(filterTrajectorySessions(seeded, "all", "", "wechat").map((s) => s.id)).toEqual([
-    "traj_4",
-  ]);
+  // Unit-check multi-keyword search and keyword chips (4 fixed category tabs removed)
+  expect(filterTrajectorySessions(seeded, "").length).toBe(5);
+  expect(filterTrajectorySessions(seeded, "WeChat").map((s) => s.id)).toEqual(["traj_4"]);
+  expect(filterTrajectorySessions(seeded, "Safari 天气").map((s) => s.id)).toEqual(["traj_1"]);
+  expect(filterTrajectorySessions(seeded, "", "wechat").map((s) => s.id)).toEqual(["traj_4"]);
   expect(extractTopTrajectoryKeywords(seeded).map((k) => k.label)).toEqual(["Safari", "WeChat"]);
 
   const app = await open("./App.tsx", {
@@ -2135,9 +2216,9 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   await app.press("查看更多");
   await app.waitFor("清空全部", { timeout: 3000 });
   expect(app.texts()).toContain("任务轨迹");
-  expect(app.texts()).toContain("桌面流程");
-  expect(app.texts()).toContain("深度执行");
-  expect(app.texts()).toContain("实时协作");
+  // The 4 fixed category filter tabs ("全部" / "桌面流程" / "深度执行" / "实时协作") are removed
+  expect(app.texts()).not.toContain("全部");
+  expect(app.texts()).not.toContain("桌面流程");
   expect(app.texts()).not.toContain("对话");
   expect(app.texts()).toContain("Safari");
   expect(app.texts()).toContain("WeChat");
@@ -2153,13 +2234,6 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   // Toggle chip off to restore all items
   await app.press("WeChat");
   await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });
-
-  // Filter by 桌面流程
-  await app.press("桌面流程");
-  expect(app.texts()).toContain("最新任务一：打开 Safari");
-  expect(app.texts()).toContain("较早任务四：整理微信文件");
-  expect(app.texts()).not.toContain("最新任务二：实时语音聊天");
-  expect(app.texts()).not.toContain("较早任务五：备份笔记");
 
   // Open detail directly inside dedicated page and return back to trajectory list
   await app.press("较早任务四：整理微信文件");
@@ -2226,12 +2300,12 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
   expect(topKws.some((k) => k.label === "Safari")).toBe(true);
 
   const t0 = Date.now();
-  const exactMatch = filterTrajectorySessions(bigList, "all", "季度财报汇总 9876");
-  const wechatDesktop = filterTrajectorySessions(bigList, "desktop", "", "wechat");
+  const exactMatch = filterTrajectorySessions(bigList, "季度财报汇总 9876");
+  const wechatHits = filterTrajectorySessions(bigList, "", "wechat");
   const elapsedMs = Date.now() - t0;
 
   expect(exactMatch.map((s) => s.id)).toEqual(["bulk_9876"]);
-  expect(wechatDesktop.length).toBeGreaterThan(1000);
+  expect(wechatHits.length).toBeGreaterThan(1000);
   expect(elapsedMs).toBeLessThan(250);
 
   // Verify end-to-end 10,000-item load + Home 3-item reusable workflow cap + virtualized <List> rendering

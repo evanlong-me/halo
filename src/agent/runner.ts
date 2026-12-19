@@ -3246,7 +3246,11 @@ async function runLoop(
       });
 
       if (compacted.usage) {
-        recordSessionTokenUsage(sessionId, compacted.usage, activeModelName);
+        recordSessionTokenUsage(sessionId, compacted.usage, activeModelName, {
+          baseUrl: creds.baseUrl,
+          defaultBaseUrl: preset.defaultBaseUrl,
+          providerId: preset.id,
+        });
       }
       if (signalRef.aborted || runId !== activeRunId) return;
 
@@ -3391,7 +3395,11 @@ async function runLoop(
             force: true,
           });
           if (forced.usage) {
-            recordSessionTokenUsage(sessionId, forced.usage, activeModelName);
+            recordSessionTokenUsage(sessionId, forced.usage, activeModelName, {
+              baseUrl: creds.baseUrl,
+              defaultBaseUrl: preset.defaultBaseUrl,
+              providerId: preset.id,
+            });
           }
           if (signalRef.aborted || runId !== activeRunId) return;
           if (controlStepAbort.signal.aborted && controlStepAbort.signal.reason === "steered") {
@@ -3473,7 +3481,11 @@ async function runLoop(
       });
 
       if (response.usage) {
-        recordSessionTokenUsage(sessionId, response.usage, activeModelName);
+        recordSessionTokenUsage(sessionId, response.usage, activeModelName, {
+          baseUrl: creds.baseUrl,
+          defaultBaseUrl: preset.defaultBaseUrl,
+          providerId: preset.id,
+        });
       }
       if (signalRef.aborted || runId !== activeRunId) return;
 
@@ -3554,7 +3566,8 @@ async function runLoop(
             hadUserCorrection: liveHadUserCorrection,
             correctionNotes: [...liveCorrectionNotes],
             recoveredFromErrors: runHadToolFailure,
-            onUsage: (u) => recordSessionTokenUsage(sessionId, u, activeModelName),
+            onUsage: (u, bgModel) =>
+              recordSessionTokenUsage(sessionId, u, bgModel, { isBackground: true }),
           });
         }
         const completedNow = Date.now();
@@ -5209,7 +5222,11 @@ export async function startRealtimeSession(
       turnIntentMerged = Boolean(lastSpokenPrompt.trim());
       if (pendingUsage.length > 0) {
         for (const item of pendingUsage.splice(0, pendingUsage.length)) {
-          recordSessionTokenUsage(created.id, item.usage, item.model);
+          recordSessionTokenUsage(created.id, item.usage, item.model, {
+            baseUrl: creds.baseUrl,
+            defaultBaseUrl: preset.defaultBaseUrl,
+            providerId: preset.id,
+          });
         }
       }
       return created.id;
@@ -5470,7 +5487,11 @@ export async function startRealtimeSession(
         });
         if (compacted.usage) {
           if (callSessionId) {
-            recordSessionTokenUsage(callSessionId, compacted.usage, activeModelName);
+            recordSessionTokenUsage(callSessionId, compacted.usage, activeModelName, {
+              baseUrl: creds.baseUrl,
+              defaultBaseUrl: preset.defaultBaseUrl,
+              providerId: preset.id,
+            });
           } else {
             pendingUsage.push({ usage: compacted.usage, model: activeModelName });
           }
@@ -5673,7 +5694,11 @@ export async function startRealtimeSession(
             });
             if (forced.usage) {
               if (callSessionId) {
-                recordSessionTokenUsage(callSessionId, forced.usage, activeModelName);
+                recordSessionTokenUsage(callSessionId, forced.usage, activeModelName, {
+                  baseUrl: creds.baseUrl,
+                  defaultBaseUrl: preset.defaultBaseUrl,
+                  providerId: preset.id,
+                });
               } else {
                 pendingUsage.push({ usage: forced.usage, model: activeModelName });
               }
@@ -5759,7 +5784,11 @@ export async function startRealtimeSession(
         }
         if (response.usage) {
           if (callSessionId) {
-            recordSessionTokenUsage(callSessionId, response.usage, activeModelName);
+            recordSessionTokenUsage(callSessionId, response.usage, activeModelName, {
+              baseUrl: creds.baseUrl,
+              defaultBaseUrl: preset.defaultBaseUrl,
+              providerId: preset.id,
+            });
           } else {
             pendingUsage.push({ usage: response.usage, model: activeModelName });
             if (pendingUsage.length > 64) pendingUsage.shift();

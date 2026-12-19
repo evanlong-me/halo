@@ -17,6 +17,7 @@ import {
   activeAgent,
   agents,
   formatTokenCount,
+  getCloudSessionTokenUsage,
   type AgentSession,
 } from "../agent/sessions";
 import { playSfx } from "../agent/sfx";
@@ -25,7 +26,6 @@ import {
   footerBarStyle,
   inputBoxStyle,
   PageHeader,
-  SegmentedControl,
   settingsCardStyle,
   SvgIcon,
   UIButton,
@@ -35,8 +35,6 @@ import {
   TrajectoryDetailView,
   TrajectorySessionCard,
 } from "./TrajectoryViews";
-
-export type TrajectoryFilter = "all" | "desktop" | "deep" | "realtime";
 
 export interface TrajectoriesViewProps {
   detailOpen: () => boolean;
@@ -54,7 +52,6 @@ export interface TrajectoryKeywordChip {
 
 interface IndexedTrajectory {
   session: AgentSession;
-  category: Exclude<TrajectoryFilter, "all">;
   searchBlob: string;
   keywords: string[];
   keywordSet: Set<string>;
@@ -87,12 +84,10 @@ function getIndexedTrajectory(session: AgentSession): IndexedTrajectory {
   const cached = sessionIndexCache.get(session);
   if (cached) return cached;
 
-  const category: Exclude<TrajectoryFilter, "all"> =
-    session.mode === "realtime" ? "realtime" : session.stepCount > 0 ? "desktop" : "deep";
-
   const parts: string[] = [session.title, session.prompt, session.lastOutcome];
-  if (session.tokenUsage?.model) {
-    parts.push(session.tokenUsage.model);
+  const cloudUsage = getCloudSessionTokenUsage(session.tokenUsage);
+  if (cloudUsage?.model) {
+    parts.push(cloudUsage.model);
   }
   if (session.autoSkillSlug) {
     parts.push(session.autoSkillSlug);
@@ -132,7 +127,6 @@ function getIndexedTrajectory(session: AgentSession): IndexedTrajectory {
 
   const indexed: IndexedTrajectory = {
     session,
-    category,
     searchBlob: parts.join("\n").toLowerCase(),
     keywords,
     keywordSet,
@@ -174,14 +168,13 @@ function parseQueryTokens(query: string): string[] {
 
 function filterIndexedTrajectories(
   indexedList: readonly IndexedTrajectory[],
-  filter: TrajectoryFilter,
   query: string,
   activeKeyword = "",
 ): AgentSession[] {
   const tokens = parseQueryTokens(query);
   const kw = activeKeyword.trim().toLowerCase();
 
-  if (filter === "all" && tokens.length === 0 && !kw) {
+  if (tokens.length === 0 && !kw) {
     const all = new Array<AgentSession>(indexedList.length);
     for (let i = 0; i < indexedList.length; i += 1) {
       all[i] = indexedList[i]!.session;
@@ -192,7 +185,6 @@ function filterIndexedTrajectories(
   const out: AgentSession[] = [];
   for (let i = 0; i < indexedList.length; i += 1) {
     const item = indexedList[i]!;
-    if (filter !== "all" && item.category !== filter) continue;
     if (kw && !item.keywordSet.has(kw) && !item.searchBlob.includes(kw)) continue;
     let matched = true;
     for (let t = 0; t < tokens.length; t += 1) {
@@ -210,7 +202,6 @@ function filterIndexedTrajectories(
 
 export function filterTrajectorySessions(
   list: readonly AgentSession[],
-  filter: TrajectoryFilter,
   query: string,
   activeKeyword = "",
 ): AgentSession[] {
@@ -218,7 +209,7 @@ export function filterTrajectorySessions(
   for (let i = 0; i < list.length; i += 1) {
     indexed[i] = getIndexedTrajectory(list[i]!);
   }
-  return filterIndexedTrajectories(indexed, filter, query, activeKeyword);
+  return filterIndexedTrajectories(indexed, query, activeKeyword);
 }
 
 function toListSource<T>(items: readonly T[]): ReadonlyListSource<T> {
@@ -232,7 +223,6 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
   const queryInput = signal("");
   const debouncedQuery = signal("");
   const activeKeyword = signal("");
-  const filter = signal<TrajectoryFilter>("all");
   const confirmClearAll = signal(false);
 
   let listRef: ListRef | null = null;
@@ -315,7 +305,6 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
     queryInput.set("");
     debouncedQuery.set("");
     activeKeyword.set("");
-    filter.set("all");
     scrollToTop();
   };
 
@@ -334,7 +323,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
       const s = raw[i]!;
       const idx = getIndexedTrajectory(s);
       indexed[i] = idx;
-      totalTokens += s.tokenUsage?.totalTokens ?? 0;
+      totalTokens += getCloudSessionTokenUsage(s.tokenUsage)?.totalTokens ?? 0;
       totalSteps += s.stepCount;
       const kws = idx.keywords;
       for (let j = 0; j < kws.length; j += 1) {
@@ -368,7 +357,6 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
   const filteredSessions = computed(() =>
     filterIndexedTrajectories(
       dataset().indexed,
-      filter(),
       debouncedQuery(),
       activeKeyword(),
     ),
@@ -381,7 +369,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
   const showingDetail = () => props.detailOpen() && activeAgent() !== null;
   const currentSession = () => activeAgent();
   const isFiltered = () =>
-    Boolean(debouncedQuery().trim()) || Boolean(activeKeyword()) || filter() !== "all";
+    Boolean(debouncedQuery().trim()) || Boolean(activeKeyword());
 
   const headerRightText = () => {
     const { totalCount, totalTokens } = dataset();
@@ -496,21 +484,6 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
               </Each>
             </Scroll>
           </If>
-
-          <SegmentedControl<TrajectoryFilter>
-            value={filter}
-            onChange={(next) => {
-              cancelClearConfirm();
-              filter.set(next);
-              scrollToTop();
-            }}
-            options={[
-              { value: "all", label: "全部" },
-              { value: "desktop", label: "桌面流程" },
-              { value: "deep", label: "深度执行" },
-              { value: "realtime", label: "实时协作" },
-            ]}
-          />
         </View>
 
         <List

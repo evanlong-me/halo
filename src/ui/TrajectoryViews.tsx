@@ -38,6 +38,7 @@ import {
   formatDurationMs,
   formatRelativeTime,
   formatTokenCount,
+  getCloudSessionTokenUsage,
   getTotalHistoryTokens,
   type AgentSession,
   type RecordedStep,
@@ -380,7 +381,7 @@ export interface TrajectorySessionCardProps {
 
 export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
   const a = props.session;
-  const usage = () => a().tokenUsage;
+  const usage = () => getCloudSessionTokenUsage(a().tokenUsage);
   const preview = () => a().lastOutcome.slice(0, 140).trim().replace(/\s+/g, " ");
   const isBusy = () => agentStatus() === "running";
 
@@ -734,7 +735,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
   const liveSystemAlerts = () => liveTimeline().filter((i) => i.kind === "system");
   const liveToolLogs = () => liveTimeline().filter((i) => i.kind === "tool");
 
-  const usage = () => currentSession()?.tokenUsage;
+  const usage = () => getCloudSessionTokenUsage(currentSession()?.tokenUsage);
   const breakdown = () => (usage() ? computeTokenBreakdown(usage()!) : null);
   const steps = () => currentSession()?.recordedSteps ?? [];
   const stepKindChips = () => summarizeStepKindChips(steps());

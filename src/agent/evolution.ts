@@ -279,7 +279,7 @@ export function schedulePostTaskEvolution(params: {
   hadUserCorrection: boolean;
   correctionNotes?: string[];
   recoveredFromErrors: boolean;
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage, model?: string) => void;
 }): void {
   const s = settings();
   if (!s.autoEvolutionEnabled || !hasBackgroundCredentials()) return;
@@ -365,7 +365,7 @@ export function schedulePostTaskEvolution(params: {
  */
 export function scheduleRealtimeCallEvolution(params: {
   transcriptTurns: Array<{ role: "user" | "assistant"; text: string }>;
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage, model?: string) => void;
 }): void {
   const s = settings();
   if (!s.autoEvolutionEnabled || !s.memoryEnabled || !s.memoryAutoExtract) return;
@@ -413,7 +413,7 @@ async function autoCompileKnowledgeFromTurn(params: {
   userPrompt: string;
   assistantReply: string;
   fetchedSources?: Array<{ title: string; url: string; content: string }>;
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage, model?: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
   const { preset, creds } = getBackgroundProvider();
@@ -452,7 +452,7 @@ async function autoCompileKnowledgeFromTurn(params: {
     thinkingLevelOverride: "minimal",
     signal: params.signal,
   });
-  if (res.usage) params.onUsage?.(res.usage);
+  if (res.usage) params.onUsage?.(res.usage, (creds.model || preset.defaultModel).trim());
 
   const match = res.text.trim().match(/\{[\s\S]*\}/);
   if (!match) return;
@@ -498,7 +498,7 @@ async function learnFromCorrection(params: {
   userPrompt: string;
   assistantReply: string;
   correctionNotes: string[];
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage, model?: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
   const { preset, creds } = getBackgroundProvider();
@@ -531,7 +531,7 @@ async function learnFromCorrection(params: {
     thinkingLevelOverride: "minimal",
     signal: params.signal,
   });
-  if (res.usage) params.onUsage?.(res.usage);
+  if (res.usage) params.onUsage?.(res.usage, (creds.model || preset.defaultModel).trim());
 
   const match = res.text.trim().match(/\{[\s\S]*\}/);
   if (!match) return;
@@ -576,7 +576,7 @@ async function learnFromCorrection(params: {
 async function crystallizeSkillFromSession(params: {
   session: AgentSession;
   correctionNotes: string[];
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage, model?: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
   const { preset, creds } = getBackgroundProvider();
@@ -611,7 +611,7 @@ async function crystallizeSkillFromSession(params: {
     thinkingLevelOverride: "minimal",
     signal: params.signal,
   });
-  if (res.usage) params.onUsage?.(res.usage);
+  if (res.usage) params.onUsage?.(res.usage, (creds.model || preset.defaultModel).trim());
 
   const match = res.text.trim().match(/\{[\s\S]*\}/);
   if (!match) return;

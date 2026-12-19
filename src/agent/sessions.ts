@@ -1,5 +1,6 @@
 import { computed, Storage, signal } from "nsh";
 import type { TokenUsage } from "../llm/client";
+import { isLocalModelEndpoint, isLocalModelName } from "../llm/providers";
 export type SessionMode = "control" | "realtime";
 
 export interface TimelineItem {
@@ -173,9 +174,21 @@ function filterTrajectorySteps(raw: unknown): RecordedStep[] {
   );
 }
 
+export function getCloudSessionTokenUsage(
+  usage: SessionTokenUsage | undefined,
+): SessionTokenUsage | undefined {
+  if (!usage) return undefined;
+  if (usage.model && isLocalModelName(usage.model)) return undefined;
+  if (usage.totalTokens <= 0 && usage.calls <= 0) return undefined;
+  return usage;
+}
+
 function sanitizeTokenUsage(raw: unknown): SessionTokenUsage | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;
+  if (obj.local === true) return undefined;
+  const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim().slice(0, 80) : undefined;
+  if (model && isLocalModelName(model)) return undefined;
   const inputTokens = Math.max(0, Math.round(Number(obj.inputTokens ?? 0) || 0));
   const outputTokens = Math.max(0, Math.round(Number(obj.outputTokens ?? 0) || 0));
   const reportedTotal = Math.max(0, Math.round(Number(obj.totalTokens ?? 0) || 0));
@@ -190,7 +203,7 @@ function sanitizeTokenUsage(raw: unknown): SessionTokenUsage | undefined {
     cachedTokens,
     calls: Math.max(1, calls),
     estimated: Boolean(obj.estimated),
-    model: typeof obj.model === "string" && obj.model.trim() ? obj.model.trim().slice(0, 80) : undefined,
+    model,
   };
 }
 
@@ -557,24 +570,52 @@ export function resetSessionTokenUsage(id: string): void {
   }));
 }
 
+export interface RecordTokenUsageOptions {
+  /** Explicitly mark whether this call targeted a local model. */
+  isLocal?: boolean;
+  /** Provider endpoint metadata for local-host detection when `usage.local` was not pre-tagged. */
+  baseUrl?: string | null;
+  defaultBaseUrl?: string | null;
+  providerId?: string | null;
+  /** True for post-task background calls so they never overwrite the primary cloud model badge. */
+  isBackground?: boolean;
+}
+
 export function recordSessionTokenUsage(
   id: string | null | undefined,
   usage: TokenUsage | undefined,
   model?: string,
+  opts?: RecordTokenUsageOptions,
 ): void {
   if (!id || !usage) return;
+  if (
+    usage.local === true ||
+    opts?.isLocal === true ||
+    isLocalModelEndpoint({
+      baseUrl: opts?.baseUrl,
+      defaultBaseUrl: opts?.defaultBaseUrl,
+      providerId: opts?.providerId,
+      model,
+    })
+  ) {
+    return;
+  }
   const safeInput = Math.max(0, Math.round(usage.inputTokens || 0));
   const safeOutput = Math.max(0, Math.round(usage.outputTokens || 0));
   const safeTotal = Math.max(Math.max(0, Math.round(usage.totalTokens || 0)), safeInput + safeOutput);
   if (safeTotal <= 0) return;
   const safeCached = Math.min(safeInput, Math.max(0, Math.round(usage.cachedTokens ?? 0)));
+  const cleanModel = model?.trim() || undefined;
   updateAgent(id, (s) => {
-    const prev = s.tokenUsage;
+    const prev = getCloudSessionTokenUsage(s.tokenUsage);
     const prevCalls = prev?.calls ?? 0;
     const nextInput = (prev?.inputTokens ?? 0) + safeInput;
     const nextOutput = (prev?.outputTokens ?? 0) + safeOutput;
     const nextTotal = Math.max((prev?.totalTokens ?? 0) + safeTotal, nextInput + nextOutput);
     const nextCached = Math.min(nextInput, (prev?.cachedTokens ?? 0) + safeCached);
+    const nextModel = opts?.isBackground
+      ? prev?.model || cleanModel
+      : cleanModel || prev?.model;
     return {
       ...s,
       updatedAt: Date.now(),
@@ -585,7 +626,7 @@ export function recordSessionTokenUsage(
         cachedTokens: nextCached,
         calls: prevCalls + 1,
         estimated: prevCalls === 0 ? Boolean(usage.estimated) : Boolean(prev?.estimated || usage.estimated),
-        model: model?.trim() || prev?.model,
+        model: nextModel,
       },
     };
   });
@@ -603,7 +644,7 @@ export function setSessionDuration(id: string | null | undefined, durationMs: nu
 const totalHistoryTokensComputed = computed(() => {
   let sum = 0;
   for (const a of agents()) {
-    sum += a.tokenUsage?.totalTokens ?? 0;
+    sum += getCloudSessionTokenUsage(a.tokenUsage)?.totalTokens ?? 0;
   }
   return sum;
 });

@@ -993,7 +993,7 @@ export async function consolidateMemoryFromTurn(params: {
   creds: ProviderCredentials;
   userPrompt: string;
   assistantReply: string;
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage, model?: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
   const s = settings();
@@ -1040,7 +1040,7 @@ export async function consolidateMemoryFromTurn(params: {
       signal: params.signal,
     });
     if (res.usage) {
-      params.onUsage?.(res.usage);
+      params.onUsage?.(res.usage, (params.creds.model || params.preset.defaultModel).trim());
     }
 
     const raw = res.text.trim();

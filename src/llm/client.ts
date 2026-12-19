@@ -1,5 +1,6 @@
 import {
   inferModelCapabilities,
+  isLocalModelEndpoint,
   normalizeThinkingLevel,
   setFetchedProviderModels,
   type ModelCatalogEntry,
@@ -399,6 +400,8 @@ export interface TokenUsage {
   totalTokens: number;
   cachedTokens?: number;
   estimated?: boolean;
+  /** True when the call targeted a local / on-device model (excluded from cloud token totals). */
+  local?: boolean;
 }
 
 export interface ModelResponse {
@@ -2048,49 +2051,65 @@ export async function callModel(params: {
     throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
   }
 
-  if (params.preset.protocol === "anthropic") {
-    return callAnthropic({
-      providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-    });
-  }
-  if (params.preset.protocol === "gemini") {
-    return callGemini({
-      providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-    });
-  }
-  return callOpenAI({
-    providerId: params.preset.id,
+  const isLocal = isLocalModelEndpoint({
     baseUrl,
-    apiKey: params.creds.apiKey,
+    defaultBaseUrl: params.preset.defaultBaseUrl,
+    providerId: params.preset.id,
     model,
-    systemPrompt: params.systemPrompt,
-    messages: params.messages,
-    tools: params.tools,
-    thinkingLevel,
-    signal: params.signal,
-    onTextDelta: params.onTextDelta,
-    onToolCallStart: params.onToolCallStart,
   });
+
+  let res: ModelResponse;
+  if (params.preset.protocol === "anthropic") {
+    res = await callAnthropic({
+      providerId: params.preset.id,
+      baseUrl,
+      apiKey: params.creds.apiKey,
+      model,
+      systemPrompt: params.systemPrompt,
+      messages: params.messages,
+      tools: params.tools,
+      thinkingLevel,
+      signal: params.signal,
+      onTextDelta: params.onTextDelta,
+      onToolCallStart: params.onToolCallStart,
+    });
+  } else if (params.preset.protocol === "gemini") {
+    res = await callGemini({
+      providerId: params.preset.id,
+      baseUrl,
+      apiKey: params.creds.apiKey,
+      model,
+      systemPrompt: params.systemPrompt,
+      messages: params.messages,
+      tools: params.tools,
+      thinkingLevel,
+      signal: params.signal,
+      onTextDelta: params.onTextDelta,
+      onToolCallStart: params.onToolCallStart,
+    });
+  } else {
+    res = await callOpenAI({
+      providerId: params.preset.id,
+      baseUrl,
+      apiKey: params.creds.apiKey,
+      model,
+      systemPrompt: params.systemPrompt,
+      messages: params.messages,
+      tools: params.tools,
+      thinkingLevel,
+      signal: params.signal,
+      onTextDelta: params.onTextDelta,
+      onToolCallStart: params.onToolCallStart,
+    });
+  }
+
+  if (isLocal && res.usage) {
+    res = {
+      ...res,
+      usage: { ...res.usage, local: true },
+    };
+  }
+  return res;
 }
 
 const NON_CHAT_MODEL_RE =
