@@ -4870,6 +4870,16 @@ export async function startRealtimeSession(
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
       let completedCleanly = false;
+      // Keep real-time voice & continuous desktop operations ultra-responsive:
+      // ALWAYS force `"minimal"` thinking level in live turns (avoids 3-4s hidden reasoning stalls
+      // on every step) and cache `baseSystemPrompt` across steps so API prefix caching stays warm!
+      const liveThinkingLevel = "minimal" as const;
+      let cachedBaseSystemPrompt = buildSystemPrompt(
+        effectiveVision,
+        true,
+        liveVoiceOriginalGoal || spokenText,
+        callSessionId,
+      );
 
       for (let step = 0; step < maxSteps; step++) {
         activeStepIndex = step;
@@ -4905,17 +4915,18 @@ export async function startRealtimeSession(
           if (steerObs.frontmostApp) lastFedFrontmostApp = steerObs.frontmostApp;
           liveConversation.push(steerObs.msg);
           pruneOldScreenImages();
+          cachedBaseSystemPrompt = buildSystemPrompt(
+            effectiveVision,
+            true,
+            liveVoiceOriginalGoal || spokenText,
+            callSessionId,
+          );
         }
 
         // Full Agent long-task context hygiene: heal tool pairs + rolling compaction so long tasks
         // NEVER lose the original goal or crash with context overflow mid-way.
         liveConversation = sanitizeMessageHistory(liveConversation);
-        const baseSystemPrompt = buildSystemPrompt(
-          effectiveVision,
-          true,
-          liveVoiceOriginalGoal || spokenText,
-          callSessionId,
-        );
+        const baseSystemPrompt = cachedBaseSystemPrompt;
         const compacted = await compactConversationIfNeeded({
           preset,
           creds,
@@ -4942,12 +4953,6 @@ export async function startRealtimeSession(
           liveVoiceCompactedCount = compacted.compactedCount;
         }
 
-        if (step > 0 && !isLocalSpeakerActive()) {
-          const planHint = buildPlanProgressLabel("思考中…");
-          realtimeLiveStatus.set(planHint);
-          syncLiveCursorState("thinking", { label: planHint, keepDetached: turnUsedSpatialMouse });
-        }
-
         const wrapUpNote =
           step >= maxSteps - 2
             ? "\n\n[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
@@ -4964,6 +4969,20 @@ export async function startRealtimeSession(
         activeStepAbort = stepAbort;
         const onTurnAbortForStep = () => stepAbort.abort(turnAbort.signal.reason || "turn_aborted");
         turnAbort.signal.addEventListener("abort", onTurnAbortForStep, { once: true });
+
+        // Avoid flashing "思考中…" on every fast continuous step; only show it if an LLM call
+        // genuinely takes >420ms before the first text or tool delta arrives.
+        let slowThinkHintTimer: ReturnType<typeof setTimeout> | null = null;
+        if (step > 0 && !isLocalSpeakerActive()) {
+          const planHint = buildPlanProgressLabel("继续推进…");
+          slowThinkHintTimer = setTimeout(() => {
+            slowThinkHintTimer = null;
+            if (!stepAbort.signal.aborted && activeTurnRunId === myTurnRunId && !isExecutingTools) {
+              realtimeLiveStatus.set(planHint);
+              syncLiveCursorState("thinking", { label: planHint, keepDetached: turnUsedSpatialMouse });
+            }
+          }, 420);
+        }
 
         const createStepSpeech = () => {
           let streamingAssistantId: string | null = null;
@@ -5026,15 +5045,23 @@ export async function startRealtimeSession(
             systemPrompt: effectivePrompt,
             messages: liveConversation,
             tools,
-            thinkingLevelOverride: thinkingLevel,
+            thinkingLevelOverride: liveThinkingLevel,
             signal: stepAbort.signal,
             onTextDelta: (delta) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (slowThinkHintTimer) {
+                clearTimeout(slowThinkHintTimer);
+                slowThinkHintTimer = null;
+              }
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.pushDelta(delta);
             },
             onToolCallStart: (toolName) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (slowThinkHintTimer) {
+                clearTimeout(slowThinkHintTimer);
+                slowThinkHintTimer = null;
+              }
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.markToolCallStarted(toolName);
               const label = friendlyToolStatus(toolName);
@@ -5125,7 +5152,7 @@ export async function startRealtimeSession(
               }),
               messages: liveConversation,
               tools,
-              thinkingLevelOverride: thinkingLevel,
+              thinkingLevelOverride: liveThinkingLevel,
               signal: stepAbort.signal,
               onTextDelta: (delta) => {
                 if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -5155,13 +5182,17 @@ export async function startRealtimeSession(
                 ok: false,
                 durationMs: Date.now() - liveLlmStartedAt,
                 msg: `Live model call failed (${preset.id}/${activeModelName})`,
-                data: { provider: preset.id, model: activeModelName, thinkingLevel },
+                data: { provider: preset.id, model: activeModelName, thinkingLevel: liveThinkingLevel },
                 error: callErr,
               });
             }
             throw callErr;
           }
         } finally {
+          if (slowThinkHintTimer) {
+            clearTimeout(slowThinkHintTimer);
+            slowThinkHintTimer = null;
+          }
           turnAbort.signal.removeEventListener("abort", onTurnAbortForStep);
           if (activeStepAbort === stepAbort) activeStepAbort = null;
         }
@@ -5194,7 +5225,7 @@ export async function startRealtimeSession(
           data: {
             provider: preset.id,
             model: activeModelName,
-            thinkingLevel,
+            thinkingLevel: liveThinkingLevel,
             ...(liveLlmFirstDeltaAt ? { ttftMs: liveLlmFirstDeltaAt - liveLlmStartedAt } : {}),
             ...(response.usage
               ? {

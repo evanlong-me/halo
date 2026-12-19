@@ -1524,6 +1524,15 @@ test("defaults all providers to minimal thinking level and maps thinking patches
       level: "high",
     }),
   ).toEqual({ thinking: { type: "enabled" }, reasoning_effort: "high" });
+
+  expect(
+    buildThinkingPatch({
+      protocol: "openai",
+      providerId: "custom",
+      model: "qwen3-vl-local",
+      level: "minimal",
+    }),
+  ).toEqual({ reasoning_effort: "minimal", enable_thinking: false });
 });
 
 test("resolves all horizontal header statuses inline beside logo with accurate live state", () => {
@@ -4159,12 +4168,33 @@ test("pickAxSnapCandidate strictly enforces 72pt local micro-snap radius, reject
 });
 
 test("isIncompleteTrailingUtterance holds unfinished half-sentences while passing complete commands with 0ms delay, and actionable mid-task directives steer instead of dropping to side-channel", () => {
-  // Incomplete half-sentences -> hold briefly to stitch continuation
-  for (const frag of ["帮我把", "打开那个", "点一下那个", "把刚才", "然后", "那个", "open the", "can you"]) {
+  // Incomplete half-sentences (including ASR-appended trailing "。") -> hold briefly to stitch continuation
+  for (const frag of [
+    "帮我把",
+    "打开那个",
+    "点一下那个",
+    "把刚才",
+    "然后",
+    "那个",
+    "兄弟，把你所有记忆和。",
+    "还有我们之前的。",
+    "open the",
+    "can you",
+  ]) {
     expect(isIncompleteTrailingUtterance(frag)).toBe(true);
   }
   // Complete commands & short stops -> 0ms wait
-  for (const full of ["停", "确认", "打开微信", "播放周杰伦的稻香", "点一下发送", "帮我把窗口关掉", "open Safari"]) {
+  for (const full of [
+    "停",
+    "停。",
+    "确认",
+    "打开微信",
+    "打开微信。",
+    "播放周杰伦的稻香",
+    "点一下发送",
+    "帮我把窗口关掉",
+    "open Safari",
+  ]) {
     expect(isIncompleteTrailingUtterance(full)).toBe(false);
   }
 

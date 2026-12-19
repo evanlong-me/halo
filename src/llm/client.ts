@@ -1350,7 +1350,13 @@ export function buildThinkingPatch(params: {
     return { reasoning_effort: effective === "medium" ? "medium" : effective };
   }
 
-  // OpenAI, MiniMax, Custom OpenAI-compatible
+  // OpenAI, MiniMax, Custom OpenAI-compatible (local vLLM / Ollama / LM Studio / MLX)
+  if (params.providerId === "custom" && effective === "minimal") {
+    return {
+      reasoning_effort: effective,
+      enable_thinking: false,
+    };
+  }
   return {
     reasoning_effort: effective,
   };

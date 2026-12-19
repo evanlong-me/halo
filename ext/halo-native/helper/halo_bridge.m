@@ -2149,10 +2149,12 @@ char *halo_window_at_point_json(double x, double y, int32_t self_pid, int32_t cu
                 [lowerBid isEqualToString:@"com.apple.notificationcenterui"] ||
                 [lowerBid isEqualToString:@"com.apple.dock"] ||
                 [lowerBid isEqualToString:@"com.apple.windowmanager"];
+            NSNumber *winNum = info[(NSString *)kCGWindowNumber];
             NSString *winName = info[(NSString *)kCGWindowName];
             return copyJsonCString(@{
                 @"found": @YES,
                 @"pid": @(pid),
+                @"windowNumber": @(winNum ? winNum.longLongValue : 0),
                 @"appName": appName ?: @"",
                 @"bundleId": bundleId ?: @"",
                 @"windowTitle": [winName isKindOfClass:[NSString class]] ? winName : @"",

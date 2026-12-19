@@ -82,9 +82,14 @@ const EN_INCOMPLETE_TRAILING_RE =
  * while complete commands ("停", "打开微信", "点播放") execute with 0ms added wait.
  */
 export function isIncompleteTrailingUtterance(text: string): boolean {
-  const clean = text.replace(/[，,、\s…\.]+$/g, "").trim();
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  // Strong terminal punctuation (`！`, `？`, `!`, `?`) clearly closes an utterance;
+  // Qwen3-ASR routinely appends a trailing `。` even onto mid-sentence pause fragments
+  // (e.g. "兄弟，把你所有记忆和。"), so strip `。` before testing trailing-fragment rules.
+  if (/[！？!?]$/.test(trimmed)) return false;
+  const clean = trimmed.replace(/[。，,、\s…\.]+$/g, "").trim();
   if (!clean) return false;
-  if (/[。！？!?]$/.test(text.trim())) return false;
   if (isLiveActionCancelIntent(clean)) return false;
   if (ACTION_GUARD_APPROVE_RE.test(clean) || ACTION_GUARD_REJECT_RE.test(clean)) return false;
   if (CN_INCOMPLETE_TRAILING_RE.test(clean)) return true;

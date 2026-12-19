@@ -1022,6 +1022,8 @@ struct WindowAtPointInfo {
     #[serde(default)]
     pid: i32,
     #[serde(default)]
+    window_number: i64,
+    #[serde(default)]
     app_name: String,
     #[serde(default)]
     layer: i32,
@@ -1425,11 +1427,13 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             p.action.as_str(),
             "click" | "double_click" | "triple_click" | "right_click" | "middle_click"
         );
-        let win_at_pt = if is_click_action || p.action == "drag" || p.action == "right_drag" {
-            query_window_at_point(lx, ly)
-        } else {
-            WindowAtPointInfo::default()
-        };
+        let win_at_pt = query_window_at_point(lx, ly);
+        let (target_pid, target_window) =
+            if win_at_pt.found && !win_at_pt.is_halo_self && win_at_pt.pid > 0 {
+                (win_at_pt.pid, win_at_pt.window_number)
+            } else {
+                (0, 0)
+            };
         let window_was_inactive = win_at_pt.found && !win_at_pt.is_frontmost;
         let halo_occluded = win_at_pt.found && win_at_pt.is_halo_self;
         let mut activated_before_click = false;
@@ -1495,9 +1499,9 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             }
         };
 
-        // Native 120Hz lockstep execution: OS pointer glides continuously along a natural curved
-        // trajectory while mirroring the real macOS system cursor in real time, then fires the
-        // tactile click / drag / trackpad scroll only AFTER arrival (cancellable at any frame).
+        // Isolated virtual 120Hz glide rendered in Halo's minimalist white vector aesthetic without
+        // disturbing the user's real physical mouse; hover & scroll target the window directly via
+        // `CGEventPostToPid` (with window-ID stamping), while click/drag isolate only the atomic press.
         match p.action.as_str() {
             "move" => {
                 let lbl = p.label.as_deref().unwrap_or("移动中…");
@@ -1507,8 +1511,10 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     lx,
                     ly,
                     glide_ms,
+                    target_pid,
+                    target_window,
                     |px, py| {
-                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some(shape), true);
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some(shape), false);
                     },
                     |ax, ay| {
                         let _ = cursor_daemon::send_with_shape_and_mirror(
@@ -1568,7 +1574,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     clicks,
                     mod_flags,
                     |px, py| {
-                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some(shape), true);
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some(shape), false);
                     },
                     |_| {
                         let _ = cursor_daemon::send_with_shape_and_mirror(
@@ -1577,12 +1583,11 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                             Some(ly),
                             Some(lbl),
                             Some(shape),
-                            Some(true),
+                            Some(false),
                         );
                         let _ = crate::sfx_daemon::play("click");
                     },
                     || {
-                        // Lock resolved cursor snapshot BEFORE RealCursorIsolationGuard restores real mouse
                         let _ = cursor_daemon::send_with_shape_and_mirror(
                             "glide_step",
                             Some(lx),
@@ -1629,7 +1634,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                             py,
                             Some(lbl),
                             Some(approach_shape),
-                            true,
+                            false,
                         );
                     },
                     |sx, sy| {
@@ -1639,7 +1644,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                             Some(sy),
                             Some(lbl),
                             Some(dragging_shape),
-                            Some(true),
+                            Some(false),
                         );
                         let _ = crate::sfx_daemon::play("click");
                     },
@@ -1650,11 +1655,10 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                             Some(sy),
                             Some(lbl),
                             Some(dragging_shape),
-                            Some(true),
+                            Some(false),
                         );
                     },
                     |ex, ey| {
-                        // Lock cursor state BEFORE RealCursorIsolationGuard restores real mouse
                         let _ = cursor_daemon::send_with_shape_and_mirror(
                             "drag_end",
                             Some(ex),
@@ -1694,10 +1698,12 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     lx,
                     ly,
                     glide_ms,
+                    target_pid,
+                    target_window,
                     dx,
                     dy,
                     |px, py| {
-                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), true);
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), false);
                     },
                     |total_dur_sec| {
                         let _ = cursor_daemon::send_scroll_ex(
@@ -1707,7 +1713,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                             dy as f64,
                             Some(total_dur_sec),
                             Some(lbl),
-                            Some(true),
+                            Some(false),
                         );
                     },
                     || {
@@ -2005,6 +2011,13 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
         let settle_ms = p.settle_ms.unwrap_or(150).clamp(50, 500) as i32;
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
         let approach_ms = compute_glide_duration_ms_with_speed(anchor_x, anchor_y, lx1, ly1, Some("balanced"));
+        let sweep_win = query_window_at_point(lx1, ly1);
+        let (target_pid, target_window) =
+            if sweep_win.found && !sweep_win.is_halo_self && sweep_win.pid > 0 {
+                (sweep_win.pid, sweep_win.window_number)
+            } else {
+                (0, 0)
+            };
         let _action_epoch = GuiActionEpochGuard::begin_at(false, lx1, ly1);
 
         let mut captured_imgs: Vec<OwnedCgImage> = Vec::with_capacity(9);
@@ -2026,11 +2039,13 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                 lx1,
                 ly1,
                 approach_ms,
+                target_pid,
+                target_window,
                 step_dx,
                 step_dy,
                 samples,
                 |px, py| {
-                    let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), true);
+                    let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), false);
                 },
                 |dur_sec| {
                     let _ = cursor_daemon::send_scroll_ex(
@@ -2040,7 +2055,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                         step_dy as f64,
                         Some(dur_sec),
                         Some(lbl),
-                        Some(true),
+                        Some(false),
                     );
                 },
                 |idx| {
@@ -2117,13 +2132,15 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                 approach_ms,
                 seg_ms,
                 hold_button,
+                target_pid,
+                target_window,
                 |px, py| {
                     let _ = cursor_daemon::send_glide_step(
                         px,
                         py,
                         Some(lbl),
                         Some(if hold_button { "open_hand" } else { "hand" }),
-                        true,
+                        false,
                     );
                 },
                 |sx, sy| {
@@ -2133,7 +2150,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                         Some(sy),
                         Some(lbl),
                         Some("closed_hand"),
-                        Some(true),
+                        Some(false),
                     );
                 },
                 |px, py| {
@@ -2144,10 +2161,10 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                             Some(py),
                             Some(lbl),
                             Some("closed_hand"),
-                            Some(true),
+                            Some(false),
                         );
                     } else {
-                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("hand"), true);
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("hand"), false);
                     }
                 },
                 |idx, sx, sy| {

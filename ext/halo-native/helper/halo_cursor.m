@@ -126,85 +126,6 @@ static NSString *haloDetectActiveImeTag(void) {
     return tag;
 }
 
-static NSCursor *haloNativeCursorForSemanticShape(NSString *shape) {
-    if (shape.length == 0 || [shape isEqualToString:@"arrow"]) {
-        return [NSCursor arrowCursor];
-    }
-    if ([shape isEqualToString:@"hand"] || [shape isEqualToString:@"pointing_hand"]) {
-        return [NSCursor pointingHandCursor];
-    }
-    if ([shape isEqualToString:@"open_hand"]) {
-        return [NSCursor openHandCursor];
-    }
-    if ([shape isEqualToString:@"closed_hand"] || [shape isEqualToString:@"grab"]) {
-        return [NSCursor closedHandCursor];
-    }
-    if ([shape isEqualToString:@"ibeam"]) {
-        return [NSCursor IBeamCursor];
-    }
-    if ([shape isEqualToString:@"ibeam_vertical"]) {
-        return [NSCursor IBeamCursorForVerticalLayout];
-    }
-    if ([shape isEqualToString:@"crosshair"]) {
-        return [NSCursor crosshairCursor];
-    }
-    if ([shape isEqualToString:@"resize_ew"]) {
-        return [NSCursor resizeLeftRightCursor];
-    }
-    if ([shape isEqualToString:@"resize_ns"]) {
-        return [NSCursor resizeUpDownCursor];
-    }
-    if ([shape isEqualToString:@"not_allowed"]) {
-        return [NSCursor operationNotAllowedCursor];
-    }
-    if ([shape isEqualToString:@"drag_copy"]) {
-        return [NSCursor dragCopyCursor];
-    }
-    if ([shape isEqualToString:@"drag_link"]) {
-        return [NSCursor dragLinkCursor];
-    }
-    if ([shape isEqualToString:@"context_menu"]) {
-        return [NSCursor contextualMenuCursor];
-    }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-    if ([shape isEqualToString:@"zoom_in"]) {
-        SEL sel = NSSelectorFromString(@"zoomInCursor");
-        if ([NSCursor respondsToSelector:sel]) {
-            id c = [NSCursor performSelector:sel];
-            if ([c isKindOfClass:[NSCursor class]]) return (NSCursor *)c;
-        }
-    }
-    if ([shape isEqualToString:@"zoom_out"]) {
-        SEL sel = NSSelectorFromString(@"zoomOutCursor");
-        if ([NSCursor respondsToSelector:sel]) {
-            id c = [NSCursor performSelector:sel];
-            if ([c isKindOfClass:[NSCursor class]]) return (NSCursor *)c;
-        }
-    }
-#pragma clang diagnostic pop
-    return nil;
-}
-
-static BOOL haloCursorLooksLikePlainArrow(NSCursor *cursor) {
-    if (!cursor || !cursor.image) return YES;
-    NSCursor *arrow = [NSCursor arrowCursor];
-    if (!arrow || !arrow.image) return NO;
-    NSSize aSz = arrow.image.size;
-    NSSize cSz = cursor.image.size;
-    NSPoint aHs = arrow.hotSpot;
-    NSPoint cHs = cursor.hotSpot;
-    if (fabs(aSz.width - cSz.width) < 1.5 && fabs(aSz.height - cSz.height) < 1.5
-        && fabs(aHs.x - cHs.x) < 1.5 && fabs(aHs.y - cHs.y) < 1.5) {
-        NSData *aTiff = arrow.image.TIFFRepresentation;
-        NSData *cTiff = cursor.image.TIFFRepresentation;
-        if (aTiff && cTiff && [aTiff isEqualToData:cTiff]) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 // Organic hand-drawn closed ellipse parametric point in CG top-left coordinates.
 // t in [0, 1] sweeps 1.07 full turns (natural hand-drawn pen overlap at closure).
 static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloat t) {
@@ -352,15 +273,16 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     return NSIntersectionRect(r, self.bounds);
 }
 
-- (void)drawDiagonalResizeCursorInContext:(CGContextRef)ctx
-                                   center:(CGPoint)c
-                                    scale:(CGFloat)scale
-                                 angleDeg:(CGFloat)deg {
+- (void)drawResizeCursorInContext:(CGContextRef)ctx
+                           center:(CGPoint)c
+                            scale:(CGFloat)scale
+                         angleDeg:(CGFloat)deg
+                          darkMix:(CGFloat)dm {
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, c.x, c.y);
     CGContextRotateCTM(ctx, deg * M_PI / 180.0);
-    CGFloat L = 7.6 * scale;
-    CGFloat head = 3.8 * scale;
+    CGFloat L = 7.8 * scale;
+    CGFloat head = 3.9 * scale;
     CGFloat shaft = 1.45 * scale;
 
     CGMutablePathRef p = CGPathCreateMutable();
@@ -376,17 +298,77 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGPathAddLineToPoint(p, NULL, -L + head, head);
     CGPathCloseSubpath(p);
 
+    // Halo white-fill + crisp dark adaptive outline aesthetic
     CGContextAddPath(ctx, p);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.96);
-    CGContextSetLineWidth(ctx, 2.2);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillPath(ctx);
+
+    CGFloat borderAlpha = lerpF(0.92, 0.34, dm);
+    CGContextAddPath(ctx, p);
+    CGContextSetRGBStrokeColor(ctx, lerpF(0.07, 0.0, dm), lerpF(0.07, 0.0, dm), lerpF(0.09, 0.0, dm), borderAlpha);
+    CGContextSetLineWidth(ctx, 1.35);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
     CGContextStrokePath(ctx);
 
-    CGContextAddPath(ctx, p);
-    CGContextSetRGBFillColor(ctx, 0.06, 0.06, 0.08, 0.98);
-    CGContextFillPath(ctx);
-
     CGPathRelease(p);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawCrosshairCursorInContext:(CGContextRef)ctx
+                              center:(CGPoint)c
+                               scale:(CGFloat)scale
+                             darkMix:(CGFloat)dm {
+    CGFloat arm = 7.5 * scale;
+    CGFloat gap = 2.0 * scale;
+    CGFloat outR = lerpF(1.0, 0.06, dm);
+    CGFloat outG = lerpF(1.0, 0.06, dm);
+    CGFloat outB = lerpF(1.0, 0.08, dm);
+    CGFloat fgR = lerpF(0.08, 0.98, dm);
+    CGFloat fgG = lerpF(0.08, 0.98, dm);
+    CGFloat fgB = lerpF(0.11, 1.00, dm);
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineWidth(ctx, 2.6);
+    CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.85);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - arm, c.y);
+    CGContextAddLineToPoint(ctx, c.x - gap, c.y);
+    CGContextMoveToPoint(ctx, c.x + gap, c.y);
+    CGContextAddLineToPoint(ctx, c.x + arm, c.y);
+    CGContextMoveToPoint(ctx, c.x, c.y - arm);
+    CGContextAddLineToPoint(ctx, c.x, c.y - gap);
+    CGContextMoveToPoint(ctx, c.x, c.y + gap);
+    CGContextAddLineToPoint(ctx, c.x, c.y + arm);
+    CGContextStrokePath(ctx);
+
+    CGContextSetLineWidth(ctx, 1.3);
+    CGContextSetRGBStrokeColor(ctx, fgR, fgG, fgB, 0.98);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - arm, c.y);
+    CGContextAddLineToPoint(ctx, c.x - gap, c.y);
+    CGContextMoveToPoint(ctx, c.x + gap, c.y);
+    CGContextAddLineToPoint(ctx, c.x + arm, c.y);
+    CGContextMoveToPoint(ctx, c.x, c.y - arm);
+    CGContextAddLineToPoint(ctx, c.x, c.y - gap);
+    CGContextMoveToPoint(ctx, c.x, c.y + gap);
+    CGContextAddLineToPoint(ctx, c.x, c.y + arm);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawNotAllowedBadgeAt:(CGPoint)c radius:(CGFloat)r inContext:(CGContextRef)ctx {
+    CGContextSaveGState(ctx);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.96);
+    CGContextFillEllipseInRect(ctx, CGRectMake(c.x - r - 0.8, c.y - r - 0.8, (r + 0.8) * 2.0, (r + 0.8) * 2.0));
+    CGContextSetRGBStrokeColor(ctx, 0.92, 0.28, 0.24, 0.96);
+    CGContextSetLineWidth(ctx, 1.5);
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(c.x - r + 0.8, c.y - r + 0.8, (r - 0.8) * 2.0, (r - 0.8) * 2.0));
+    CGFloat d = (r - 1.2) * 0.707;
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - d, c.y - d);
+    CGContextAddLineToPoint(ctx, c.x + d, c.y + d);
+    CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 }
 
@@ -848,15 +830,16 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGContextRestoreGState(ctx);
 }
 
-- (void)drawDiagonalResizeCursorInContext:(CGContextRef)ctx
-                                   center:(CGPoint)c
-                                    scale:(CGFloat)scale
-                                 angleDeg:(CGFloat)deg {
+- (void)drawResizeCursorInContext:(CGContextRef)ctx
+                           center:(CGPoint)c
+                            scale:(CGFloat)scale
+                         angleDeg:(CGFloat)deg
+                          darkMix:(CGFloat)dm {
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, c.x, c.y);
     CGContextRotateCTM(ctx, deg * M_PI / 180.0);
-    CGFloat L = 7.6 * scale;
-    CGFloat head = 3.8 * scale;
+    CGFloat L = 7.8 * scale;
+    CGFloat head = 3.9 * scale;
     CGFloat shaft = 1.45 * scale;
 
     CGMutablePathRef p = CGPathCreateMutable();
@@ -872,17 +855,77 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGPathAddLineToPoint(p, NULL, -L + head, head);
     CGPathCloseSubpath(p);
 
+    // Halo white-fill + crisp dark adaptive outline aesthetic
     CGContextAddPath(ctx, p);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.96);
-    CGContextSetLineWidth(ctx, 2.2);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillPath(ctx);
+
+    CGFloat borderAlpha = lerpF(0.92, 0.34, dm);
+    CGContextAddPath(ctx, p);
+    CGContextSetRGBStrokeColor(ctx, lerpF(0.07, 0.0, dm), lerpF(0.07, 0.0, dm), lerpF(0.09, 0.0, dm), borderAlpha);
+    CGContextSetLineWidth(ctx, 1.35);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
     CGContextStrokePath(ctx);
 
-    CGContextAddPath(ctx, p);
-    CGContextSetRGBFillColor(ctx, 0.06, 0.06, 0.08, 0.98);
-    CGContextFillPath(ctx);
-
     CGPathRelease(p);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawCrosshairCursorInContext:(CGContextRef)ctx
+                              center:(CGPoint)c
+                               scale:(CGFloat)scale
+                             darkMix:(CGFloat)dm {
+    CGFloat arm = 7.5 * scale;
+    CGFloat gap = 2.0 * scale;
+    CGFloat outR = lerpF(1.0, 0.06, dm);
+    CGFloat outG = lerpF(1.0, 0.06, dm);
+    CGFloat outB = lerpF(1.0, 0.08, dm);
+    CGFloat fgR = lerpF(0.08, 0.98, dm);
+    CGFloat fgG = lerpF(0.08, 0.98, dm);
+    CGFloat fgB = lerpF(0.11, 1.00, dm);
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineWidth(ctx, 2.6);
+    CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.85);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - arm, c.y);
+    CGContextAddLineToPoint(ctx, c.x - gap, c.y);
+    CGContextMoveToPoint(ctx, c.x + gap, c.y);
+    CGContextAddLineToPoint(ctx, c.x + arm, c.y);
+    CGContextMoveToPoint(ctx, c.x, c.y - arm);
+    CGContextAddLineToPoint(ctx, c.x, c.y - gap);
+    CGContextMoveToPoint(ctx, c.x, c.y + gap);
+    CGContextAddLineToPoint(ctx, c.x, c.y + arm);
+    CGContextStrokePath(ctx);
+
+    CGContextSetLineWidth(ctx, 1.3);
+    CGContextSetRGBStrokeColor(ctx, fgR, fgG, fgB, 0.98);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - arm, c.y);
+    CGContextAddLineToPoint(ctx, c.x - gap, c.y);
+    CGContextMoveToPoint(ctx, c.x + gap, c.y);
+    CGContextAddLineToPoint(ctx, c.x + arm, c.y);
+    CGContextMoveToPoint(ctx, c.x, c.y - arm);
+    CGContextAddLineToPoint(ctx, c.x, c.y - gap);
+    CGContextMoveToPoint(ctx, c.x, c.y + gap);
+    CGContextAddLineToPoint(ctx, c.x, c.y + arm);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawNotAllowedBadgeAt:(CGPoint)c radius:(CGFloat)r inContext:(CGContextRef)ctx {
+    CGContextSaveGState(ctx);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.96);
+    CGContextFillEllipseInRect(ctx, CGRectMake(c.x - r - 0.8, c.y - r - 0.8, (r + 0.8) * 2.0, (r + 0.8) * 2.0));
+    CGContextSetRGBStrokeColor(ctx, 0.92, 0.28, 0.24, 0.96);
+    CGContextSetLineWidth(ctx, 1.5);
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(c.x - r + 0.8, c.y - r + 0.8, (r - 0.8) * 2.0, (r - 0.8) * 2.0));
+    CGFloat d = (r - 1.2) * 0.707;
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - d, c.y - d);
+    CGContextAddLineToPoint(ctx, c.x + d, c.y + d);
+    CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 }
 
@@ -1091,93 +1134,129 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             CGContextRestoreGState(ctx);
         }
 
-        // Resolve authentic macOS cursor graphic:
-        // Priority 1: Live mirrored `[NSCursor currentSystemCursor]` snapshot captured while OS pointer is on target
-        // Priority 2: Complete native `NSCursor` semantic library (arrow, pointingHand, openHand, closedHand,
-        //             IBeam, IBeamVertical, crosshair, resizeLeftRight, resizeUpDown, operationNotAllowed,
-        //             dragCopy, dragLink, contextualMenu, zoomIn/zoomOut)
-        // Priority 3: Crisp Retina vector fallback for diagonal resize & animated busy wait
-        NSImage *drawImage = nil;
-        NSPoint drawHotSpot = NSZeroPoint;
-        BOOL useVectorDiagonalNWSE = NO;
-        BOOL useVectorDiagonalNESW = NO;
-        BOOL useVectorZoomIn = NO;
-        BOOL useVectorZoomOut = NO;
+        // Halo's signature minimalist white-fill / crisp-outline vector cursor across ALL semantic states
+        // (inherits every real macOS pointer state cleanly without drawing macOS's black system bitmap!).
+        BOOL isHand = [shape isEqualToString:@"hand"] || [shape isEqualToString:@"pointing_hand"];
+        BOOL isOpenHand = [shape isEqualToString:@"open_hand"];
+        BOOL isClosedHand = [shape isEqualToString:@"closed_hand"] || [shape isEqualToString:@"grab"];
+        BOOL isCrosshair = [shape isEqualToString:@"crosshair"];
+        BOOL isResizeEW = [shape isEqualToString:@"resize_ew"];
+        BOOL isResizeNS = [shape isEqualToString:@"resize_ns"];
+        BOOL isResizeNWSE = [shape isEqualToString:@"resize_nwse"];
+        BOOL isResizeNESW = [shape isEqualToString:@"resize_nesw"];
+        BOOL isZoomIn = [shape isEqualToString:@"zoom_in"];
+        BOOL isZoomOut = [shape isEqualToString:@"zoom_out"];
+        BOOL isNotAllowed = [shape isEqualToString:@"not_allowed"];
         BOOL showBusyOrb = [shape isEqualToString:@"busy"];
 
-        if (!self.typingActive && self.mirroredCursorImage != nil) {
-            drawImage = self.mirroredCursorImage;
-            drawHotSpot = self.mirroredCursorHotSpot;
-        } else if ([shape isEqualToString:@"resize_nwse"]) {
-            useVectorDiagonalNWSE = YES;
-        } else if ([shape isEqualToString:@"resize_nesw"]) {
-            useVectorDiagonalNESW = YES;
-        } else {
-            NSCursor *nativeCursor = haloNativeCursorForSemanticShape(showBusyOrb ? @"arrow" : shape);
-            if (nativeCursor && nativeCursor.image) {
-                drawImage = nativeCursor.image;
-                drawHotSpot = nativeCursor.hotSpot;
-            } else if ([shape isEqualToString:@"zoom_in"]) {
-                useVectorZoomIn = YES;
-            } else if ([shape isEqualToString:@"zoom_out"]) {
-                useVectorZoomOut = YES;
-            } else {
-                NSCursor *fallback = [NSCursor arrowCursor];
-                drawImage = fallback.image;
-                drawHotSpot = fallback.hotSpot;
-            }
-        }
-
-        if (useVectorDiagonalNWSE || useVectorDiagonalNESW) {
-            [self drawDiagonalResizeCursorInContext:ctx
-                                             center:hotspot
-                                              scale:combinedScale
-                                           angleDeg:(useVectorDiagonalNWSE ? 45.0 : -45.0)];
-            cursorRightExtent = 12.0 * combinedScale;
-        } else if (useVectorZoomIn || useVectorZoomOut) {
-            [self drawZoomCursorInContext:ctx
-                                   center:hotspot
-                                    scale:combinedScale
-                                   zoomIn:useVectorZoomIn];
-            cursorRightExtent = 14.0 * combinedScale;
-        } else if (drawImage != nil) {
-            NSSize imgSz = drawImage.size;
-            CGFloat imgScale = combinedScale;
-            CGFloat drawW = imgSz.width * imgScale;
-            CGFloat drawH = imgSz.height * imgScale;
-            NSRect dstRect = NSMakeRect(
-                hotspot.x - drawHotSpot.x * imgScale,
-                hotspot.y - drawHotSpot.y * imgScale,
-                drawW,
-                drawH
-            );
-            CGFloat rightSpan = (imgSz.width - drawHotSpot.x) * imgScale;
-            cursorRightExtent = fmax(9.0, fmin(26.0, rightSpan));
-
-            BOOL allowTilt = !isIBeam && ![shape hasPrefix:@"resize_"] && ![shape isEqualToString:@"crosshair"];
-            CGFloat appliedTilt = allowTilt ? self.tiltAngleDeg : 0.0;
-            CGFloat cursorAlpha = (self.typingActive && isIBeam)
-                ? (0.82 + 0.18 * sin(now * 6.5))
-                : 1.0;
+        if (isIBeam) {
+            // Halo's original slim, delicate hairline vector I-beam (horizontal or vertical layout)
+            CGFloat halfH = 6.2 * combinedScale;
+            CGFloat serifW = 2.3 * combinedScale;
+            CGFloat stemW = 1.0;
+            CGFloat caretBreath = self.typingActive ? (0.82 + 0.18 * sin(now * 6.5)) : 1.0;
+            CGFloat outR = lerpF(1.0, 0.06, dm);
+            CGFloat outG = lerpF(1.0, 0.06, dm);
+            CGFloat outB = lerpF(1.0, 0.08, dm);
+            CGFloat fgR = lerpF(0.08, 0.98, dm);
+            CGFloat fgG = lerpF(0.08, 0.98, dm);
+            CGFloat fgB = lerpF(0.11, 1.00, dm);
 
             CGContextSaveGState(ctx);
-            if (fabs(appliedTilt) > 0.05) {
+            if ([shape isEqualToString:@"ibeam_vertical"]) {
                 CGContextTranslateCTM(ctx, hotspot.x, hotspot.y);
-                CGContextRotateCTM(ctx, appliedTilt * M_PI / 180.0);
+                CGContextRotateCTM(ctx, M_PI * 0.5);
                 CGContextTranslateCTM(ctx, -hotspot.x, -hotspot.y);
             }
-            [drawImage drawInRect:dstRect
-                         fromRect:NSZeroRect
-                        operation:NSCompositingOperationSourceOver
-                         fraction:cursorAlpha
-                   respectFlipped:YES
-                            hints:@{NSImageHintInterpolation: @(NSImageInterpolationHigh)}];
+            CGContextSetLineCap(ctx, kCGLineCapButt);
+            CGContextSetLineWidth(ctx, stemW + 1.0);
+            CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.78 * caretBreath);
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH - 0.5);
+            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH + 0.5);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW - 0.5, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW + 0.5, hotspot.y - halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW - 0.5, hotspot.y + halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW + 0.5, hotspot.y + halfH);
+            CGContextStrokePath(ctx);
+
+            CGContextSetLineWidth(ctx, stemW);
+            CGContextSetRGBStrokeColor(ctx, fgR, fgG, fgB, 0.98 * caretBreath);
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y - halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y - halfH);
+            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y + halfH);
+            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y + halfH);
+            CGContextStrokePath(ctx);
+            CGContextRestoreGState(ctx);
+            cursorRightExtent = 8.0 * combinedScale;
+        } else if (isResizeEW || isResizeNS || isResizeNWSE || isResizeNESW) {
+            CGFloat deg = isResizeEW ? 0.0 : (isResizeNS ? 90.0 : (isResizeNWSE ? 45.0 : -45.0));
+            [self drawResizeCursorInContext:ctx center:hotspot scale:combinedScale angleDeg:deg darkMix:dm];
+            cursorRightExtent = 12.0 * combinedScale;
+        } else if (isCrosshair) {
+            [self drawCrosshairCursorInContext:ctx center:hotspot scale:combinedScale darkMix:dm];
+            cursorRightExtent = 11.0 * combinedScale;
+        } else if (isZoomIn || isZoomOut) {
+            [self drawZoomCursorInContext:ctx center:hotspot scale:combinedScale zoomIn:isZoomIn];
+            cursorRightExtent = 14.0 * combinedScale;
+        } else {
+            // Signature Halo minimalist white rounded-chevron vector cursor
+            CGFloat grabFactor = isClosedHand ? 0.92 : 1.0;
+            CGFloat s = 11.5 * combinedScale * grabFactor;
+            CGFloat pointerDeg = self.useAbsoluteAngle ? self.tiltAngleDeg : (-42.0 + self.tiltAngleDeg);
+            CGPathRef ptrPath = [self createPointerPathWithOrigin:hotspot scale:s angleDeg:pointerDeg];
+
+            // Pre-grab subtle halo ring for open_hand
+            if (isOpenHand && !self.isDragging) {
+                CGFloat r = 4.6 * combinedScale;
+                CGContextSaveGState(ctx);
+                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.55);
+                CGContextSetLineWidth(ctx, 1.25);
+                CGContextStrokeEllipseInRect(ctx, CGRectMake(hotspot.x - r, hotspot.y - r, r * 2.0, r * 2.0));
+                CGContextRestoreGState(ctx);
+            }
+
+            CGContextSaveGState(ctx);
+            CGContextAddPath(ctx, ptrPath);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+            CGContextFillPath(ctx);
             CGContextRestoreGState(ctx);
 
-            if (showBusyOrb) {
-                CGPoint orbCenter = CGPointMake(hotspot.x + 14.5 * imgScale, hotspot.y + 15.5 * imgScale);
-                [self drawBusyOrbAt:orbCenter radius:5.0 * imgScale now:now inContext:ctx];
-                cursorRightExtent = fmax(cursorRightExtent, 22.0 * imgScale);
+            CGFloat borderAlpha = lerpF(0.92, 0.28, dm);
+            if (isHand || isClosedHand) {
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, ptrPath);
+                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.92);
+                CGContextSetLineWidth(ctx, isClosedHand ? 1.65 : 1.45);
+                CGContextSetLineJoin(ctx, kCGLineJoinRound);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+            } else if (borderAlpha > 0.01) {
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, ptrPath);
+                CGFloat br = lerpF(0.07, 0.0, dm);
+                CGFloat bg = lerpF(0.07, 0.0, dm);
+                CGFloat bb = lerpF(0.09, 0.0, dm);
+                CGContextSetRGBStrokeColor(ctx, br, bg, bb, borderAlpha);
+                CGContextSetLineWidth(ctx, 1.35);
+                CGContextSetLineJoin(ctx, kCGLineJoinRound);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+            }
+            CGPathRelease(ptrPath);
+            cursorRightExtent = 14.5 * combinedScale;
+
+            if (isNotAllowed) {
+                CGPoint bCenter = CGPointMake(hotspot.x + 14.0 * combinedScale, hotspot.y + 15.0 * combinedScale);
+                [self drawNotAllowedBadgeAt:bCenter radius:4.8 * combinedScale inContext:ctx];
+                cursorRightExtent = fmax(cursorRightExtent, 21.0 * combinedScale);
+            } else if (showBusyOrb) {
+                CGPoint orbCenter = CGPointMake(hotspot.x + 14.0 * combinedScale, hotspot.y + 15.0 * combinedScale);
+                [self drawBusyOrbAt:orbCenter radius:4.8 * combinedScale now:now inContext:ctx];
+                cursorRightExtent = fmax(cursorRightExtent, 21.0 * combinedScale);
             }
         }
 
@@ -2031,33 +2110,9 @@ static CGEventRef haloCursorMouseTapCallback(
 }
 
 - (BOOL)refreshMirroredSystemCursor {
-    if (!self.mirrorSystemCursor || self.followMouse || self.cursorView.typingActive) {
-        return NO;
-    }
-    NSCursor *sys = [NSCursor currentSystemCursor];
-    if (!sys || !sys.image) {
-        return NO;
-    }
-    // During grab-style drags, if macOS reports plain arrow over an icon/slider/window,
-    // keep Halo's semantic closedHandCursor instead of overwriting it with an arrow.
-    NSString *semShape = self.cursorView.cursorShape ?: @"arrow";
-    BOOL semanticGrab = [semShape isEqualToString:@"closed_hand"] || [semShape isEqualToString:@"grab"];
-    if ((self.isDragging || semanticGrab) && haloCursorLooksLikePlainArrow(sys)) {
-        if (self.cursorView.mirroredCursorImage != nil) {
-            self.cursorView.mirroredCursorImage = nil;
-            self.cursorView.mirroredCursorHotSpot = NSZeroPoint;
-            return YES;
-        }
-        return NO;
-    }
-    NSImage *img = sys.image;
-    NSPoint hs = sys.hotSpot;
-    BOOL changed = (self.cursorView.mirroredCursorImage != img)
-        || fabs(self.cursorView.mirroredCursorHotSpot.x - hs.x) > 0.25
-        || fabs(self.cursorView.mirroredCursorHotSpot.y - hs.y) > 0.25;
-    self.cursorView.mirroredCursorImage = img;
-    self.cursorView.mirroredCursorHotSpot = hs;
-    return changed;
+    // Simulated cursor renders Halo's own isolated vector shapes strictly from semantic state,
+    // never mirroring or leaking the user's real hardware macOS cursor bitmap.
+    return NO;
 }
 
 - (void)tick:(NSTimer *)timer {
