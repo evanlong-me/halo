@@ -159,31 +159,36 @@ def synthesize_stream(
     voice: str,
     instruct: str | None,
     cancel_event: threading.Event,
+    is_turn_first: bool = True,
+    extra_req_ids: list[int] | None = None,
 ):
     speaker = (voice or "Vivian").strip() or "Vivian"
     default_sr = int(getattr(model, "sample_rate", 24000) or 24000)
     segments = split_sentences(text)
+    all_req_ids = [req_id] + list(extra_req_ids or [])
     if not segments:
-        emit({"reqId": req_id, "turnId": turn_id, "done": True, "cancelled": False})
+        for rid in all_req_ids:
+            emit({"reqId": rid, "turnId": turn_id, "done": True, "cancelled": False})
         return
 
     emitted_any = False
     cancelled = False
 
-    for seg in segments:
+    for seg_idx, seg in enumerate(segments):
         if cancel_event.is_set():
             cancelled = True
             break
         lang = detect_language(seg)
         token_cap = min(1280, max(160, len(seg) * 18))
-        # Compact streaming chunks across all sentence lengths keep Time-To-First-Audio snappy
-        # AND ensure mid-sentence barge-in cancellation releases MLX GPU within ~0.4-0.55s.
-        if len(seg) <= 28:
-            interval = 0.38
-        elif len(seg) <= 60:
-            interval = 0.48
+        # Adaptive two-stage streaming_interval (qwen3_tts uses int(interval * 12.5) tokens/chunk):
+        # - First segment of a fresh turn: 0.56s (7 tokens) for snappy ~0.55s TTFA without
+        #   over-fragmenting Metal speech-tokenizer decode calls.
+        # - Continuation segments/clauses while CoreAudio already has buffered audio: 0.88s
+        #   (11 tokens) for significantly higher RTF & silky prosody under concurrent GPU load.
+        if is_turn_first and seg_idx == 0:
+            interval = 0.56
         else:
-            interval = 0.55
+            interval = 0.88
         gen = _make_generator(
             model=model,
             text=seg,
@@ -224,9 +229,11 @@ def synthesize_stream(
             break
 
     if not emitted_any and not cancelled:
-        emit({"reqId": req_id, "turnId": turn_id, "ok": False, "error": "Qwen3-TTS generated empty audio"})
+        for rid in all_req_ids:
+            emit({"reqId": rid, "turnId": turn_id, "ok": False, "error": "Qwen3-TTS generated empty audio"})
     else:
-        emit({"reqId": req_id, "turnId": turn_id, "done": True, "cancelled": cancelled})
+        for rid in all_req_ids:
+            emit({"reqId": rid, "turnId": turn_id, "done": True, "cancelled": cancelled})
 
 
 def warmup_metal(model):
@@ -343,7 +350,10 @@ def main():
     reader_thread.start()
 
     completed_since_gc = 0
+    last_synth_turn_id = -1
     while True:
+        extra_req_ids: list[int] = []
+        is_turn_first = True
         with state_cond:
             while not pending_req and not should_quit:
                 if completed_since_gc >= 4:
@@ -373,6 +383,44 @@ def main():
                 )
                 continue
             if req is not None:
+                # Coalesce consecutive queued clauses for the SAME (turnId, voice, instruct)
+                # into a single continuous Qwen3-TTS inference (up to ~130 chars), eliminating
+                # redundant ~450ms Metal KV prefills and micro-pause stutters between clauses.
+                base_text = str(req.get("text", "")).strip()
+                base_voice = str(req.get("voice", "Vivian")).strip() or "Vivian"
+                base_instruct = req.get("instruct")
+                if req.get("cmd") == "enqueue" and req_turn > 0 and base_text:
+                    while pending_req:
+                        nxt = pending_req[0]
+                        if nxt is None or nxt.get("cmd") != "enqueue":
+                            break
+                        nxt_turn = int(nxt.get("turnId", 0) or 0)
+                        nxt_voice = str(nxt.get("voice", "Vivian")).strip() or "Vivian"
+                        nxt_instruct = nxt.get("instruct")
+                        nxt_text = str(nxt.get("text", "")).strip()
+                        if (
+                            nxt_turn != req_turn
+                            or nxt_voice != base_voice
+                            or nxt_instruct != base_instruct
+                        ):
+                            break
+                        if nxt_text and len(base_text) + len(nxt_text) > 130:
+                            break
+                        pending_req.pop(0)
+                        extra_req_ids.append(int(nxt.get("reqId", 0) or 0))
+                        if nxt_text:
+                            if (
+                                base_text[-1].isascii()
+                                and base_text[-1].isalnum()
+                                and nxt_text[0].isascii()
+                                and nxt_text[0].isalnum()
+                            ):
+                                base_text = f"{base_text} {nxt_text}"
+                            else:
+                                base_text = f"{base_text}{nxt_text}"
+                    req = dict(req)
+                    req["text"] = base_text
+                is_turn_first = req_turn <= 0 or req_turn != last_synth_turn_id
                 cancel_event.clear()
 
         if req is None:
@@ -385,8 +433,11 @@ def main():
             voice = str(req.get("voice", "Vivian")).strip() or "Vivian"
             instruct = req.get("instruct")
             if not text:
-                emit({"reqId": req_id, "turnId": turn_id, "done": True, "cancelled": False})
+                for rid in [req_id] + extra_req_ids:
+                    emit({"reqId": rid, "turnId": turn_id, "done": True, "cancelled": False})
                 continue
+            if turn_id > 0:
+                last_synth_turn_id = turn_id
             synthesize_stream(
                 model=model,
                 req_id=req_id,
@@ -395,11 +446,14 @@ def main():
                 voice=voice,
                 instruct=instruct,
                 cancel_event=cancel_event,
+                is_turn_first=is_turn_first,
+                extra_req_ids=extra_req_ids,
             )
         except Exception as exc:
             sys.stderr.write(traceback.format_exc() + "\n")
             sys.stderr.flush()
-            emit({"reqId": req_id, "turnId": turn_id, "ok": False, "error": str(exc)})
+            for rid in [req_id] + extra_req_ids:
+                emit({"reqId": rid, "turnId": turn_id, "ok": False, "error": str(exc)})
         finally:
             completed_since_gc += 1
 

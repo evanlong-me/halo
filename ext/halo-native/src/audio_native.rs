@@ -914,6 +914,7 @@ struct StreamOutShared {
     samples: VecDeque<i16>,
     sample_rate: u32,
     was_silent: bool,
+    rebuffering: bool,
     silent_buffers: u32,
     running: bool,
     disposing: bool,
@@ -997,6 +998,7 @@ extern "C" fn stream_out_callback(
             st.samples.clear();
             dst.fill(0);
             st.was_silent = true;
+            st.rebuffering = false;
             st.silent_buffers = st.silent_buffers.saturating_add(1);
             let pause = st.silent_buffers >= 80;
             if pause {
@@ -1006,48 +1008,84 @@ extern "C" fn stream_out_callback(
         } else if st.samples.is_empty() {
             dst.fill(0);
             st.silent_buffers = st.silent_buffers.saturating_add(1);
-            if st.silent_buffers >= 2 {
+            if !st.was_silent {
                 st.was_silent = true;
+                if crate::voice::is_tts_in_flight() {
+                    st.rebuffering = true;
+                }
             }
             // Auto-pause after ~1.6s of silence (80 * 20ms) so idle CPU = 0%
             let pause = st.silent_buffers >= 80;
             if pause {
                 st.running = false;
+                st.rebuffering = false;
             }
             (pause, st.play_gen, false)
         } else {
-            let n = st.samples.len().min(cap_samples);
-            for slot in dst.iter_mut().take(n) {
-                *slot = st.samples.pop_front().unwrap_or(0);
-            }
-            if n < cap_samples {
-                dst[n..].fill(0);
-            }
-            if st.was_silent && n > 1 {
-                let ramp = n.min(48);
-                for (i, sample) in dst.iter_mut().take(ramp).enumerate() {
-                    let gain = i as f32 / ramp as f32;
-                    *sample = ((*sample as f32) * gain) as i16;
+            // If we hit an underrun mid-utterance while MLX is still synthesizing, accumulate a
+            // small 180ms jitter cushion before resuming so brief GPU contention never turns into
+            // rapid-fire 20ms-on / 40ms-off choppy stutter.
+            let cushion_samples = ((st.sample_rate as usize) * 180) / 1000;
+            if st.rebuffering
+                && st.samples.len() < cushion_samples
+                && crate::voice::is_tts_in_flight()
+            {
+                dst.fill(0);
+                st.silent_buffers = st.silent_buffers.saturating_add(1);
+                let pause = st.silent_buffers >= 80;
+                if pause {
+                    st.running = false;
+                    st.rebuffering = false;
                 }
-                st.was_silent = false;
+                (pause, st.play_gen, false)
+            } else {
+                st.rebuffering = false;
+                let n = st.samples.len().min(cap_samples);
+                for slot in dst.iter_mut().take(n) {
+                    *slot = st.samples.pop_front().unwrap_or(0);
+                }
+                if st.was_silent && n > 1 {
+                    let ramp = n.min(48);
+                    for (i, sample) in dst.iter_mut().take(ramp).enumerate() {
+                        let gain = i as f32 / ramp as f32;
+                        *sample = ((*sample as f32) * gain) as i16;
+                    }
+                    st.was_silent = false;
+                }
+                if n < cap_samples {
+                    // Graceful ~2.6ms fade-out before silence so buffer underruns never click/pop.
+                    if n > 1 {
+                        let fade = n.min(64);
+                        let start = n - fade;
+                        for i in 0..fade {
+                            let gain = ((fade - 1 - i) as f32) / (fade as f32);
+                            dst[start + i] = ((dst[start + i] as f32) * gain) as i16;
+                        }
+                    }
+                    dst[n..].fill(0);
+                    st.was_silent = true;
+                    if crate::voice::is_tts_in_flight() {
+                        st.rebuffering = true;
+                    }
+                }
+                st.silent_buffers = 0;
+                // Feed live speaker render audio straight into WebRTC AEC3 reference queue
+                crate::voice_dsp::push_render_reference_pcm(&dst[..n], st.sample_rate);
+                // Track live speaker output RMS + 260ms acoustic tail for residual echo guard
+                let mut sum_sq = 0.0_f32;
+                for &s in dst.iter().take(n) {
+                    let v = s as f32 / 32768.0;
+                    sum_sq += v * v;
+                }
+                let out_rms = (sum_sq / (n.max(1) as f32)).sqrt();
+                if out_rms > 0.006 {
+                    let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
+                    let smoothed = prev * 0.55 + out_rms * 0.45;
+                    PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
+                    PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 260, Ordering::Relaxed);
+                }
+                (false, st.play_gen, false)
             }
-            st.silent_buffers = 0;
-            // Feed live speaker render audio straight into WebRTC AEC3 reference queue
-            crate::voice_dsp::push_render_reference_pcm(&dst[..n], st.sample_rate);
-            // Track live speaker output RMS + 320ms acoustic tail for residual echo guard
-            let mut sum_sq = 0.0_f32;
-            for &s in dst.iter().take(n) {
-                let v = s as f32 / 32768.0;
-                sum_sq += v * v;
-            }
-            let out_rms = (sum_sq / (n.max(1) as f32)).sqrt();
-            if out_rms > 0.006 {
-                let prev = f32::from_bits(PLAYBACK_RMS_BITS.load(Ordering::Relaxed));
-                let smoothed = prev * 0.55 + out_rms * 0.45;
-                PLAYBACK_RMS_BITS.store(smoothed.to_bits(), Ordering::Relaxed);
-                PLAYBACK_TAIL_UNTIL_MS.store(now_epoch_ms() + 260, Ordering::Relaxed);
-            }
-            (false, st.play_gen, false)
         }
     } else {
         (false, 0, true)
@@ -1097,6 +1135,7 @@ fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngine, String>
         samples: VecDeque::with_capacity(sr as usize * 2),
         sample_rate: sr,
         was_silent: true,
+        rebuffering: false,
         silent_buffers: 0,
         running: false,
         disposing: false,
@@ -1281,16 +1320,22 @@ pub fn stream_audio_play_pcm_with_gen(
             STREAM_OUT_ACTIVE_TURN_GEN.store(turn_gen, Ordering::Release);
         }
         STREAM_OUT_SOFT_STOP.store(false, Ordering::Release);
+        // Decode PCM16 samples outside the real-time shared mutex so the CoreAudio callback thread
+        // never contends with byte decoding or buffer reallocation.
+        let decoded: Vec<i16> = pcm_bytes
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
         let mut need_start = false;
         {
             let mut st = unsafe { &*eng.shared }
                 .lock()
                 .map_err(|_| "audio out shared lock poisoned".to_string())?;
-            for chunk in pcm_bytes.chunks_exact(2) {
-                st.samples.push_back(i16::from_le_bytes([chunk[0], chunk[1]]));
-            }
+            st.samples.reserve(decoded.len());
+            st.samples.extend(decoded);
             st.silent_buffers = 0;
             if !st.running {
+                st.rebuffering = false;
                 need_start = true;
             }
         }
@@ -1303,6 +1348,7 @@ pub fn stream_audio_play_pcm_with_gen(
                 if let Ok(mut st) = unsafe { &*e.shared }.lock() {
                     st.play_gen = st.play_gen.wrapping_add(1);
                     st.running = true;
+                    st.rebuffering = false;
                     st.last_callback_ms = now_epoch_ms();
                 }
                 unsafe {
@@ -1375,6 +1421,7 @@ pub fn stream_audio_soft_barge_in() {
     {
         st.samples.clear();
         st.was_silent = true;
+        st.rebuffering = false;
     }
 }
 
@@ -1410,6 +1457,7 @@ pub fn stream_audio_stop() {
                 st.play_gen = st.play_gen.wrapping_add(1);
                 st.running = false;
                 st.was_silent = true;
+                st.rebuffering = false;
                 st.silent_buffers = 0;
                 st.samples.clear();
             }
