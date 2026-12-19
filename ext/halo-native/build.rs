@@ -49,7 +49,7 @@ fn main() {
         println!("cargo:rustc-link-search=native={out_dir}");
         println!("cargo:rustc-link-lib=static=halo_macos_bridge");
 
-        // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + CoreGraphics + QuartzCore)
+        // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
         println!("cargo:rerun-if-changed=helper/halo_cursor.m");
         let cursor_bin = out_path.join("halo-cursor");
         let status = std::process::Command::new("/usr/bin/clang")
@@ -58,6 +58,8 @@ fn main() {
                 "-O2",
                 "-framework",
                 "AppKit",
+                "-framework",
+                "Carbon",
                 "-framework",
                 "CoreGraphics",
                 "-framework",

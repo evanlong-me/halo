@@ -393,6 +393,7 @@ export const Native = {
   virtualCursor: (args: {
     cmd:
       | "move"
+      | "glide_step"
       | "click"
       | "right_click"
       | "drag_start"
@@ -422,9 +423,29 @@ export const Native = {
     forceFollow?: boolean;
     resumeFromLast?: boolean;
     holdSeconds?: number;
-    shape?: "arrow" | "ibeam" | "hand" | "grab";
+    shape?:
+      | "arrow"
+      | "hand"
+      | "open_hand"
+      | "closed_hand"
+      | "grab"
+      | "ibeam"
+      | "ibeam_vertical"
+      | "crosshair"
+      | "resize_ew"
+      | "resize_ns"
+      | "resize_nwse"
+      | "resize_nesw"
+      | "not_allowed"
+      | "busy"
+      | "drag_copy"
+      | "drag_link"
+      | "context_menu"
+      | "zoom_in"
+      | "zoom_out";
     ime?: string;
     badge?: string;
+    mirrorSystemCursor?: boolean;
   }) => callBridge<{ ok: boolean }>("virtual_cursor", args),
   voiceStatus: () => callBridge<VoiceStatusResult>("voice_status"),
   voiceDownload: (model: "asr" | "tts") =>

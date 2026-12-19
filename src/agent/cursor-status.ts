@@ -90,8 +90,14 @@ export function formatCompactCursorSnapshot(
   const activeWorkSlots = list.filter((s) => s.isWork);
   const activeWorkCount = activeWorkSlots.length;
   // Count other concurrent active work items alongside the primary display.
-  // Passive states (listening/muted/transient flash) never inflate the badge count.
-  const otherWorkCount = primary.isWork ? Math.max(0, activeWorkCount - 1) : activeWorkCount;
+  // Passive states (listening/muted/transient flash) never inflate the badge count, and
+  // an active `spatial_action` represents the foreground task rather than a second concurrent task.
+  const otherWorkCount =
+    primary.id === "spatial_action"
+      ? activeWorkSlots.filter((s) => s.id !== "fg_task" && s.id !== "spatial_action").length
+      : primary.isWork
+        ? Math.max(0, activeWorkCount - 1)
+        : activeWorkCount;
   const badge = otherWorkCount > 0 ? `+${otherWorkCount}` : undefined;
   const anyDetached = list.some((s) => s.keepDetached && s.priority >= CURSOR_PRIORITY.FOREGROUND_TASK);
 
@@ -111,6 +117,7 @@ const activitySlots = new Map<string, CursorActivitySlot>();
 let transientTimer: ReturnType<typeof setTimeout> | null = null;
 let lastDispatchedKey = "";
 let cursorSuspendedForCircle = false;
+let activeSpatialActionToken = 0;
 
 let dispatchSink: (payload: Parameters<typeof Native.virtualCursor>[0]) => void = (payload) => {
   void Native.virtualCursor(payload).catch(() => undefined);
@@ -134,6 +141,44 @@ export function resetCursorCoordinatorForTests(): void {
   activitySlots.clear();
   lastDispatchedKey = "";
   cursorSuspendedForCircle = false;
+  activeSpatialActionToken = 0;
+}
+
+/**
+ * Reserves `CURSOR_PRIORITY.SPATIAL_ACTION` while a native mouse/keyboard action drives the
+ * virtual cursor directly at 120Hz. Prevents concurrent voice/background status updates from
+ * firing `forceFollow: true` mid-gesture, and guarantees a clean post-action status sync on end.
+ */
+export function beginSpatialCursorAction(label: string): number {
+  const token = ++activeSpatialActionToken;
+  const clean = sanitizeSingleLineCursorLabel(label) || "操作中";
+  if (transientTimer) {
+    clearTimeout(transientTimer);
+    transientTimer = null;
+    activitySlots.delete("transient_feedback");
+  }
+  cursorSuspendedForCircle = false;
+  activitySlots.set("spatial_action", {
+    id: "spatial_action",
+    label: clean,
+    mode: "pointer",
+    priority: CURSOR_PRIORITY.SPATIAL_ACTION,
+    keepDetached: true,
+    isWork: false,
+    resumeFromLast: false,
+    updatedAt: Date.now(),
+  });
+  // Invalidate cache without firing a redundant pre-action `mode` IPC (native action drives the cursor).
+  lastDispatchedKey = "";
+  return token;
+}
+
+/** Releases the spatial action reservation and immediately synchronizes the next cursor state. */
+export function endSpatialCursorAction(token: number): void {
+  if (token !== activeSpatialActionToken) return;
+  activitySlots.delete("spatial_action");
+  lastDispatchedKey = "";
+  flushCursorStatus({ force: true });
 }
 
 export function invalidateCursorSyncCache(): void {
@@ -275,6 +320,7 @@ export function clearAllCursorActivities(cmd: "hide" | "clear_all" = "clear_all"
   }
   activitySlots.clear();
   cursorSuspendedForCircle = false;
+  activeSpatialActionToken = 0;
   lastDispatchedKey = cmd;
   dispatchSink({ cmd });
 }

@@ -701,12 +701,37 @@ mod tests {
 
     #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
-        // Near-zero move has zero visual glide; cross-screen visual glide adapts cleanly (65..=155ms)
+        // Near-zero move has zero glide; distance-adaptive natural glide scales smoothly across speed profiles
         assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
+        let short = mac_tools::compute_glide_duration_ms(100.0, 100.0, 140.0, 100.0);
         let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
-        assert!((65..=155).contains(&mid));
         let far = mac_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
-        assert_eq!(far, 155);
+        assert!((150..=560).contains(&short));
+        assert!((150..=560).contains(&mid));
+        assert!(short < mid && mid < far);
+        assert_eq!(far, 560);
+
+        let mid_fast = mac_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("fast"));
+        let mid_cin = mac_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("cinematic"));
+        assert!((120..=440).contains(&mid_fast));
+        assert!((195..=720).contains(&mid_cin));
+        assert!(mid_fast < mid && mid < mid_cin);
+
+        // Drag duration is deliberately calmer than free pointer glide
+        let drag_mid = mac_tools::compute_drag_duration_ms(100.0, 100.0, 500.0, 100.0, Some("balanced"));
+        assert!(drag_mid >= mid && (220..=680).contains(&drag_mid));
+
+        // Natural ease curve & micro-arc Bezier endpoints + smooth monotonicity
+        assert_eq!(mac_tools::ease_in_out_natural(0.0), 0.0);
+        assert_eq!(mac_tools::ease_in_out_natural(1.0), 1.0);
+        assert!((mac_tools::ease_in_out_natural(0.5) - 0.5).abs() < 1e-9);
+        assert!(mac_tools::ease_in_out_natural(0.25) < 0.25);
+        assert!(mac_tools::ease_in_out_natural(0.75) > 0.75);
+        assert_eq!(mac_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 0.0), (10.0, 20.0));
+        assert_eq!(mac_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 1.0), (510.0, 20.0));
+        let (arc_mid_x, arc_mid_y) = mac_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 0.5);
+        assert!((arc_mid_x - 260.0).abs() < 1e-6);
+        assert!((arc_mid_y - 20.0).abs() > 2.0, "long glide should include a subtle perpendicular micro-arc");
 
         // Typing cadence slows slightly on punctuation and adapts for long texts
         let short_letter = mac_tools::compute_typing_delay_ms(20, 'a', 1);
@@ -744,18 +769,36 @@ mod tests {
             false
         ));
 
-        // Smooth eased scroll planner preserves exact pixel totals and tapers smoothly
+        // Native trackpad continuous scroll planner (active flick + momentum coast) preserves exact pixel totals
         let (empty_steps, empty_ms) = mac_tools::plan_smooth_scroll_steps(0, 0);
         assert!(empty_steps.is_empty());
         assert_eq!(empty_ms, 0);
 
+        let v_plan = mac_tools::plan_trackpad_scroll_gesture(0, -320);
+        assert!(!v_plan.active_frames.is_empty(), "trackpad gesture must have active flick frames");
+        assert!(!v_plan.momentum_frames.is_empty(), "normal trackpad flick must emit momentum coast frames");
+        assert_eq!(v_plan.step_ms, 8);
+        // Active flick lifts off at non-zero velocity and hands off continuously into momentum coast
+        let last_active_v = v_plan.active_frames.last().unwrap().dy_f.abs();
+        let first_mom_v = v_plan.momentum_frames.first().unwrap().dy_f.abs();
+        let last_mom_v = v_plan.momentum_frames.last().unwrap().dy_f.abs();
+        assert!(last_active_v > first_mom_v && first_mom_v > last_mom_v);
+        assert!(first_mom_v >= last_active_v * 0.85, "velocity handoff across active->momentum must be continuous");
+
         let (v_steps, v_ms) = mac_tools::plan_smooth_scroll_steps(0, -320);
-        assert!(v_steps.len() >= 16 && v_steps.len() <= 34);
+        assert!(v_steps.len() >= 24 && v_steps.len() <= 64);
         assert_eq!(v_ms, 8);
         let sum_vx: i32 = v_steps.iter().map(|s| s.0).sum();
         let sum_vy: i32 = v_steps.iter().map(|s| s.1).sum();
         assert_eq!(sum_vx, 0);
         assert_eq!(sum_vy, -320);
+        let sum_vy_f: f64 = v_plan
+            .active_frames
+            .iter()
+            .chain(v_plan.momentum_frames.iter())
+            .map(|f| f.dy_f)
+            .sum();
+        assert!((sum_vy_f - (-320.0)).abs() < 1e-6);
         // Deceleration tail must be gentler than peak mid-scroll velocity
         let max_abs_step = v_steps.iter().map(|s| s.1.abs()).max().unwrap_or(0);
         let last_abs_step = v_steps.last().map(|s| s.1.abs()).unwrap_or(999);
@@ -764,6 +807,15 @@ mod tests {
         let (h_steps, _) = mac_tools::plan_smooth_scroll_steps(210, -145);
         assert_eq!(h_steps.iter().map(|s| s.0).sum::<i32>(), 210);
         assert_eq!(h_steps.iter().map(|s| s.1).sum::<i32>(), -145);
+
+        // Micro-scroll (<28px) uses gentle direct finger nudge without spurious momentum flick
+        let micro_plan = mac_tools::plan_trackpad_scroll_gesture(0, -16);
+        assert!(!micro_plan.active_frames.is_empty());
+        assert!(micro_plan.momentum_frames.is_empty());
+        assert_eq!(
+            micro_plan.active_frames.iter().map(|f| f.dy_i).sum::<i32>(),
+            -16
+        );
 
         // Bilingual frontmost app matcher used by event-driven open_app confirmation
         let front_wechat = mac_tools::FrontmostInfo {

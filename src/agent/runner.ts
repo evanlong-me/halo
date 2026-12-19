@@ -38,10 +38,12 @@ import {
   type LocalRealtimeMode,
 } from "./local-live";
 import {
+  beginSpatialCursorAction,
   clearAllCursorActivities,
   clearCursorActivitiesByPrefix,
   clearCursorActivity,
   CURSOR_PRIORITY,
+  endSpatialCursorAction,
   flashCursorStatus,
   invalidateCursorSyncCache,
   setCursorActivity,
@@ -1729,20 +1731,26 @@ async function executeToolBody(
       const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
       const cursorLabel = rawLabel || "移动中…";
       const useLogical = target.coordinateSpace !== "image";
-      const res = await Native.mouseAction({
-        action: "move",
-        x: target.coordinateSpace === "image" ? x : target.logicalX,
-        y: target.coordinateSpace === "image" ? y : target.logicalY,
-        coordinateSpace: useLogical ? "logical" : "image",
-        imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
-        imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
-        logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
-        logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
-        logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
-        logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
-        label: cursorLabel,
-        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
-      });
+      const spatialToken = beginSpatialCursorAction(cursorLabel);
+      let res: Awaited<ReturnType<typeof Native.mouseAction>>;
+      try {
+        res = await Native.mouseAction({
+          action: "move",
+          x: target.coordinateSpace === "image" ? x : target.logicalX,
+          y: target.coordinateSpace === "image" ? y : target.logicalY,
+          coordinateSpace: useLogical ? "logical" : "image",
+          imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
+          imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
+          logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
+          logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
+          logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
+          logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
+          label: cursorLabel,
+          speed: s.mouseSpeed,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
       const stepLabel = rawLabel
         ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
         : `移动至 (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`;
@@ -1807,21 +1815,27 @@ async function executeToolBody(
       }
 
       const useLogical = Boolean(snappedAx) || target.coordinateSpace !== "image";
-      const res = await Native.mouseAction({
-        action,
-        x: snappedAx ? snappedAx.x : target.coordinateSpace === "image" ? x : target.logicalX,
-        y: snappedAx ? snappedAx.y : target.coordinateSpace === "image" ? y : target.logicalY,
-        coordinateSpace: useLogical ? "logical" : "image",
-        imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
-        imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
-        logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
-        logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
-        logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
-        logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
-        label: cursorLabel,
-        modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
-        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
-      });
+      const spatialToken = beginSpatialCursorAction(cursorLabel);
+      let res: Awaited<ReturnType<typeof Native.mouseAction>>;
+      try {
+        res = await Native.mouseAction({
+          action,
+          x: snappedAx ? snappedAx.x : target.coordinateSpace === "image" ? x : target.logicalX,
+          y: snappedAx ? snappedAx.y : target.coordinateSpace === "image" ? y : target.logicalY,
+          coordinateSpace: useLogical ? "logical" : "image",
+          imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
+          imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
+          logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
+          logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
+          logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
+          logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
+          label: cursorLabel,
+          modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
+          speed: s.mouseSpeed,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
       const stepLabel = rawLabel
         ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
         : `${action} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`;
@@ -1909,23 +1923,30 @@ async function executeToolBody(
         coordinateSpace: args.coordinate_space,
         screen: args.screen,
       });
-      const res = await Native.mouseAction({
-        action: dragButton === "right" ? "right_drag" : "drag",
-        x: target.coordinateSpace === "image" ? fx : target.logicalX,
-        y: target.coordinateSpace === "image" ? fy : target.logicalY,
-        x2: target.coordinateSpace === "image" ? tx : (target.logicalX2 ?? tx),
-        y2: target.coordinateSpace === "image" ? ty : (target.logicalY2 ?? ty),
-        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
-        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
-        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
-        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
-        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
-        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
-        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
-        label: dragButton === "right" ? "右键拖拽" : "拖拽",
-        modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
-        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
-      });
+      const dragLabel = dragButton === "right" ? "右键拖拽" : "拖拽";
+      const spatialToken = beginSpatialCursorAction(dragLabel);
+      let res: Awaited<ReturnType<typeof Native.mouseAction>>;
+      try {
+        res = await Native.mouseAction({
+          action: dragButton === "right" ? "right_drag" : "drag",
+          x: target.coordinateSpace === "image" ? fx : target.logicalX,
+          y: target.coordinateSpace === "image" ? fy : target.logicalY,
+          x2: target.coordinateSpace === "image" ? tx : (target.logicalX2 ?? tx),
+          y2: target.coordinateSpace === "image" ? ty : (target.logicalY2 ?? ty),
+          coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
+          imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
+          imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
+          logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
+          logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
+          logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
+          logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
+          label: dragLabel,
+          modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
+          speed: s.mouseSpeed,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
       return {
         ok: res.ok,
         summary: res.ok
@@ -1967,22 +1988,28 @@ async function executeToolBody(
           : dx >= 0
             ? "向左滚动"
             : "向右滚动";
-      const res = await Native.mouseAction({
-        action: "scroll",
-        x: target.coordinateSpace === "image" ? x : target.logicalX,
-        y: target.coordinateSpace === "image" ? y : target.logicalY,
-        dx,
-        dy,
-        coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
-        imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
-        imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
-        logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
-        logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
-        logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
-        logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
-        label: scrollDirLabel,
-        speed: realtimeLiveActive() ? "fast" : s.mouseSpeed,
-      });
+      const spatialToken = beginSpatialCursorAction(scrollDirLabel);
+      let res: Awaited<ReturnType<typeof Native.mouseAction>>;
+      try {
+        res = await Native.mouseAction({
+          action: "scroll",
+          x: target.coordinateSpace === "image" ? x : target.logicalX,
+          y: target.coordinateSpace === "image" ? y : target.logicalY,
+          dx,
+          dy,
+          coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
+          imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
+          imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
+          logicalOriginX: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginX : undefined,
+          logicalOriginY: target.coordinateSpace === "image" ? target.screenMeta?.logicalOriginY : undefined,
+          logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
+          logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
+          label: scrollDirLabel,
+          speed: s.mouseSpeed,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
       return {
         ok: res.ok,
         summary: res.ok ? `滚动 dy=${dy}` : "已取消滚动",
@@ -2004,10 +2031,16 @@ async function executeToolBody(
     case "keyboard_type": {
       const text = String(args.text ?? "");
       const pressEnter = Boolean(args.press_enter);
-      const res = await Native.keyboardType(text, pressEnter, {
-        useActiveIme: true,
-      });
       const label = `输入 "${text.slice(0, 24)}${text.length > 24 ? "…" : ""}"`;
+      const spatialToken = beginSpatialCursorAction(label);
+      let res: Awaited<ReturnType<typeof Native.keyboardType>>;
+      try {
+        res = await Native.keyboardType(text, pressEnter, {
+          useActiveIme: true,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
       const focusWarn =
         res.focusedEditable === false
           ? "Focused element did not report as editable; verify the target text input actually received the text before continuing."
@@ -2039,8 +2072,13 @@ async function executeToolBody(
 
     case "keyboard_hotkey": {
       const keys = Array.isArray(args.keys) ? args.keys.map(String) : [];
-      await Native.keyboardHotkey(keys);
       const label = `快捷键 ${keys.join("+")}`;
+      const spatialToken = beginSpatialCursorAction(label);
+      try {
+        await Native.keyboardHotkey(keys);
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
       return {
         ok: true,
         summary: label,

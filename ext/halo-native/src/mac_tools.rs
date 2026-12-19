@@ -969,6 +969,7 @@ pub struct MouseActionPayload {
     pub dy: Option<i32>,
     pub label: Option<String>,
     pub modifiers: Option<Vec<String>>,
+    pub speed: Option<String>, // "fast" | "balanced" | "cinematic"
 }
 
 #[derive(Debug, Serialize)]
@@ -1030,55 +1031,246 @@ fn query_window_at_point(x: f64, y: f64) -> WindowAtPointInfo {
         .unwrap_or_default()
 }
 
-/// Computes adaptive visual glide duration (in ms) for the decoupled 120Hz virtual cursor.
-/// Execution itself never blocks on this duration (0ms wait); the cursor smoothly glides visually.
-pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> u64 {
-    let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-    if dist < 6.0 {
-        return 0;
-    }
-    ((dist / 6800.0) * 1000.0).clamp(65.0, 155.0).round() as u64
+/// Natural blended cubic + quintic ease-in-out curve: gentle acceleration out of rest,
+/// fluid mid-flight cruise, and a soft cushioned stop with zero abrupt braking.
+pub fn ease_in_out_natural(t: f64) -> f64 {
+    let x = t.clamp(0.0, 1.0);
+    let cubic = if x < 0.5 {
+        4.0 * x * x * x
+    } else {
+        1.0 - (-2.0 * x + 2.0).powi(3) * 0.5
+    };
+    let quintic = x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+    0.55 * cubic + 0.45 * quintic
 }
 
-/// Plans a high-frequency (~125Hz), naturally eased trackpad-like scroll sequence whose integer
-/// deltas sum EXACTLY to `(dx, dy)` with zero rounding loss.
-/// Uses a smooth asymmetric S-curve (gentle responsive attack + silky cubic deceleration tail).
-pub fn plan_smooth_scroll_steps(dx: i32, dy: i32) -> (Vec<(i32, i32)>, u64) {
+/// Samples a point along a subtle human wrist-arc Quadratic Bezier path from `(from_x, from_y)`
+/// to `(to_x, to_y)` parameterized by `ease_in_out_natural(t_linear)`.
+/// Short micro-moves (`< 18px`) stay linear; longer moves bow subtly perpendicular to travel.
+pub fn sample_natural_arc_point(
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    t_linear: f64,
+) -> (f64, f64) {
+    let t = t_linear.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return (from_x, from_y);
+    }
+    if t >= 1.0 {
+        return (to_x, to_y);
+    }
+    let u = ease_in_out_natural(t);
+    let dx = to_x - from_x;
+    let dy = to_y - from_y;
+    let dist = dx.hypot(dy);
+    if dist < 18.0 {
+        return (from_x + dx * u, from_y + dy * u);
+    }
+    let mid_x = (from_x + to_x) * 0.5;
+    let mid_y = (from_y + to_y) * 0.5;
+    let nx = -dy / dist;
+    let ny = dx / dist;
+    let sign = if dx >= 0.0 { -1.0 } else { 1.0 };
+    let curve = (dist * 0.068).min(34.0) * sign;
+    let ctrl_x = mid_x + nx * curve;
+    let ctrl_y = mid_y + ny * curve;
+    let omt = 1.0 - u;
+    let px = omt * omt * from_x + 2.0 * omt * u * ctrl_x + u * u * to_x;
+    let py = omt * omt * from_y + 2.0 * omt * u * ctrl_y + u * u * to_y;
+    (px, py)
+}
+
+/// Computes natural, distance-adaptive continuous pointer glide duration (in ms) honoring the
+/// configured speed profile (`"fast"`, `"balanced"`, `"cinematic"`).
+/// Short distances feel nimble and crisp; cross-screen travel feels calm, readable, and fluid.
+pub fn compute_glide_duration_ms_with_speed(
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    speed: Option<&str>,
+) -> u64 {
+    let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
+    if dist < 4.0 {
+        return 0;
+    }
+    let base = (120.0 + dist.sqrt() * 10.2 + dist * 0.062).clamp(150.0, 560.0);
+    let (scale, lo, hi) = match speed.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("fast") => (0.78, 120.0, 440.0),
+        Some("cinematic") | Some("slow") => (1.28, 195.0, 720.0),
+        _ => (1.0, 150.0, 560.0),
+    };
+    (base * scale).clamp(lo, hi).round() as u64
+}
+
+/// Computes default (`"balanced"`) adaptive pointer glide duration (in ms).
+#[allow(dead_code)]
+pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> u64 {
+    compute_glide_duration_ms_with_speed(from_x, from_y, to_x, to_y, Some("balanced"))
+}
+
+/// Computes deliberate, distance-adaptive drag duration (in ms) so sliders, selections,
+/// window borders, and drag-and-drop targets track continuously without slipping.
+pub fn compute_drag_duration_ms(
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    speed: Option<&str>,
+) -> u64 {
+    let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
+    let base = (180.0 + dist.sqrt() * 12.5 + dist * 0.095).clamp(220.0, 680.0);
+    let (scale, lo, hi) = match speed.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("fast") => (0.80, 180.0, 540.0),
+        Some("cinematic") | Some("slow") => (1.28, 280.0, 860.0),
+        _ => (1.0, 220.0, 680.0),
+    };
+    (base * scale).clamp(lo, hi).round() as u64
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrackpadScrollFrame {
+    pub dx_f: f64,
+    pub dy_f: f64,
+    pub dx_i: i32,
+    pub dy_i: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackpadScrollPlan {
+    pub active_frames: Vec<TrackpadScrollFrame>,
+    pub momentum_frames: Vec<TrackpadScrollFrame>,
+    pub step_ms: u64,
+}
+
+impl TrackpadScrollPlan {
+    pub fn total_duration_sec(&self) -> f64 {
+        let frames = self.active_frames.len() + self.momentum_frames.len();
+        let overhead_ms = if self.momentum_frames.is_empty() { 18.0 } else { 24.0 };
+        (((frames as f64) * (self.step_ms as f64) + overhead_ms) / 1000.0).clamp(0.14, 0.90)
+    }
+}
+
+/// Plans an authentic macOS continuous trackpad two-finger scroll gesture split into:
+/// - `active_frames` (`MayBegin -> Began -> Changed -> Ended`): natural acceleration up to a
+///   non-zero finger lift-off velocity (~40–45% of travel), and
+/// - `momentum_frames` (`MomentumPhase = Begin -> Continue -> End`): C1 velocity-continuous
+///   exponential friction coast (~55–60% of travel) with sub-pixel `FixedPtDelta` and exact-sum
+///   `PointDelta`, allowing `NSScrollView`/WebKit/Chromium to handle inertia & elastic edge bounce.
+pub fn plan_trackpad_scroll_gesture(dx: i32, dy: i32) -> TrackpadScrollPlan {
+    const STEP_MS: u64 = 8; // ~125Hz native trackpad cadence
     if dx == 0 && dy == 0 {
+        return TrackpadScrollPlan {
+            active_frames: Vec::new(),
+            momentum_frames: Vec::new(),
+            step_ms: STEP_MS,
+        };
+    }
+
+    let mag = ((dx as f64).powi(2) + (dy as f64).powi(2)).sqrt();
+    let mut active_weights: Vec<f64> = Vec::new();
+    let mut momentum_weights: Vec<f64> = Vec::new();
+
+    if mag < 28.0 {
+        // Tiny micro-scroll: gentle direct finger nudge without momentum flick
+        let count = (mag / 4.0).clamp(6.0, 9.0).round() as usize;
+        for i in 0..count {
+            let t = (i as f64 + 0.5) / (count as f64);
+            // Smooth bell weight
+            let w = (std::f64::consts::PI * t).sin().max(0.18);
+            active_weights.push(w);
+        }
+    } else {
+        // Authentic two-finger trackpad flick + seamless momentum coast
+        let active_count = (8.0 + (mag / 95.0).min(7.0)).round() as usize; // 8..=15 frames (64..120ms)
+        for i in 0..active_count {
+            let t = (i as f64 + 1.0) / (active_count as f64);
+            // Smooth ramp-up to peak around 75% of contact, lifting off at ~0.88 velocity (no dead brake!)
+            let w = if t <= 0.75 {
+                let r = t / 0.75;
+                0.28 + 0.72 * (1.0 - (1.0 - r) * (1.0 - r))
+            } else {
+                let r = (t - 0.75) / 0.25;
+                1.0 - 0.12 * r * r
+            };
+            active_weights.push(w);
+        }
+
+        let liftoff_v = *active_weights.last().unwrap_or(&0.88);
+        let decay: f64 = (0.905 + (mag / 1800.0).min(0.032)).clamp(0.905, 0.937);
+        let mom_count = (18.0 + (mag / 30.0).min(28.0)).round() as usize; // 18..=46 frames (144..368ms)
+        let mut v = liftoff_v * decay;
+        for _ in 0..mom_count {
+            momentum_weights.push(v);
+            v *= decay;
+        }
+    }
+
+    let total_w: f64 = active_weights.iter().sum::<f64>() + momentum_weights.iter().sum::<f64>();
+    let total_frames = active_weights.len() + momentum_weights.len();
+    let dx_total = dx as f64;
+    let dy_total = dy as f64;
+
+    let mut active_frames = Vec::with_capacity(active_weights.len());
+    let mut momentum_frames = Vec::with_capacity(momentum_weights.len());
+    let mut acc_x_f = 0.0_f64;
+    let mut acc_y_f = 0.0_f64;
+    let mut emitted_x_i = 0_i32;
+    let mut emitted_y_i = 0_i32;
+
+    let mut emit_frame = |w: f64, is_last: bool| -> TrackpadScrollFrame {
+        let fx = dx_total * (w / total_w);
+        let fy = dy_total * (w / total_w);
+        acc_x_f += fx;
+        acc_y_f += fy;
+        let target_x_i = if is_last { dx } else { acc_x_f.round() as i32 };
+        let target_y_i = if is_last { dy } else { acc_y_f.round() as i32 };
+        let ix = target_x_i - emitted_x_i;
+        let iy = target_y_i - emitted_y_i;
+        emitted_x_i = target_x_i;
+        emitted_y_i = target_y_i;
+        TrackpadScrollFrame {
+            dx_f: fx,
+            dy_f: fy,
+            dx_i: ix,
+            dy_i: iy,
+        }
+    };
+
+    let active_len = active_weights.len();
+    for (idx, w) in active_weights.into_iter().enumerate() {
+        let is_last = idx + 1 == total_frames;
+        active_frames.push(emit_frame(w, is_last));
+    }
+    for (idx, w) in momentum_weights.into_iter().enumerate() {
+        let is_last = active_len + idx + 1 == total_frames;
+        momentum_frames.push(emit_frame(w, is_last));
+    }
+
+    TrackpadScrollPlan {
+        active_frames,
+        momentum_frames,
+        step_ms: STEP_MS,
+    }
+}
+
+/// Plans a high-frequency (~125Hz), naturally eased trackpad scroll sequence whose integer
+/// deltas sum EXACTLY to `(dx, dy)` with zero rounding loss.
+#[allow(dead_code)]
+pub fn plan_smooth_scroll_steps(dx: i32, dy: i32) -> (Vec<(i32, i32)>, u64) {
+    let plan = plan_trackpad_scroll_gesture(dx, dy);
+    if plan.active_frames.is_empty() && plan.momentum_frames.is_empty() {
         return (Vec::new(), 0);
     }
-    const STEP_MS: u64 = 8;
-    let mag = ((dx as f64).powi(2) + (dy as f64).powi(2)).sqrt();
-    let steps = (mag / 16.0).clamp(16.0, 34.0).round() as usize;
-    let mut out = Vec::with_capacity(steps);
-    let mut emitted_x = 0_i32;
-    let mut emitted_y = 0_i32;
-
-    for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let ease_in_out = if t < 0.5 {
-            4.0 * t * t * t
-        } else {
-            1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
-        };
-        let ease_out = 1.0 - (1.0 - t).powi(3);
-        let cdf = 0.65 * ease_in_out + 0.35 * ease_out;
-
-        let target_x = if i == steps {
-            dx
-        } else {
-            ((dx as f64) * cdf).round() as i32
-        };
-        let target_y = if i == steps {
-            dy
-        } else {
-            ((dy as f64) * cdf).round() as i32
-        };
-        out.push((target_x - emitted_x, target_y - emitted_y));
-        emitted_x = target_x;
-        emitted_y = target_y;
-    }
-    (out, STEP_MS)
+    let steps = plan
+        .active_frames
+        .iter()
+        .chain(plan.momentum_frames.iter())
+        .map(|f| (f.dx_i, f.dy_i))
+        .collect();
+    (steps, plan.step_ms)
 }
 
 /// Computes ultra-snappy, adaptive per-character streaming cadence (in milliseconds) for typing.
@@ -1211,9 +1403,9 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         let action_t0 = Instant::now();
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
         let mod_flags = parse_modifier_flags(p.modifiers.as_deref());
+        let speed_opt = p.speed.as_deref();
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
-        let glide_ms = compute_glide_duration_ms(anchor_x, anchor_y, lx, ly);
-        let glide_sec = glide_ms as f64 / 1000.0;
+        let glide_ms = compute_glide_duration_ms_with_speed(anchor_x, anchor_y, lx, ly, speed_opt);
 
         let is_click_action = matches!(
             p.action.as_str(),
@@ -1264,26 +1456,69 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         let shape = if p.action == "scroll" {
             "arrow"
         } else if let Some(ref probe) = ax_probe {
-            match probe.role.as_str() {
-                "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField"
-                | "AXComboBox" => "ibeam",
-                "AXButton" | "AXLink" | "AXMenuItem" | "AXTab" | "AXPopUpButton"
-                | "AXCheckBox" | "AXRadioButton" => "hand",
-                _ => ffi::probe_cursor_shape_at(lx, ly),
-            }
+            ffi::classify_ax_cursor_shape(&probe.role, probe.enabled, probe.w, probe.h)
+                .unwrap_or_else(|| ffi::probe_cursor_shape_at(lx, ly))
         } else {
             ffi::probe_cursor_shape_at(lx, ly)
         };
         let _action_epoch = GuiActionEpochGuard::begin_at(activated_before_click, lx, ly);
 
-        // Zero-delay execution: OS actions run immediately with 0ms artificial pre-wait,
-        // while the 120Hz virtual cursor glides smoothly on its own Bezier curve & triggers
-        // tactile click/scroll feedback cleanly upon arrival.
+        let cancelled_result = |cx: f64, cy: f64| -> MouseActionResult {
+            MouseActionResult {
+                ok: false,
+                logical_x: cx,
+                logical_y: cy,
+                window_app: None,
+                window_was_inactive: None,
+                activated_before_click: None,
+                halo_occluded: None,
+                hit_role: None,
+                hit_title: None,
+                hit_value: None,
+                hit_enabled: None,
+                hit_selected: None,
+                action_ms: Some(action_t0.elapsed().as_millis() as u64),
+            }
+        };
+
+        // Native 120Hz lockstep execution: OS pointer glides continuously along a natural curved
+        // trajectory while mirroring the real macOS system cursor in real time, then fires the
+        // tactile click / drag / trackpad scroll only AFTER arrival (cancellable at any frame).
         match p.action.as_str() {
             "move" => {
                 let lbl = p.label.as_deref().unwrap_or("移动中…");
-                let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some(shape));
-                ffi::mouse_move(lx, ly);
+                let completed = ffi::mouse_move_continuous(
+                    anchor_x,
+                    anchor_y,
+                    lx,
+                    ly,
+                    glide_ms,
+                    |px, py| {
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some(shape), true);
+                    },
+                    |ax, ay| {
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            "glide_step",
+                            Some(ax),
+                            Some(ay),
+                            Some(lbl),
+                            Some(shape),
+                            Some(false),
+                        );
+                    },
+                    || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
+                );
+                if !completed {
+                    let _ = cursor_daemon::send_with_shape_and_mirror(
+                        "status",
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(false),
+                    );
+                    return Ok(cancelled_result(lx, ly));
+                }
             }
             "click" | "double_click" | "triple_click" | "right_click" | "middle_click" => {
                 let button = match p.action.as_str() {
@@ -1309,53 +1544,116 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 } else {
                     "click"
                 };
-                ffi::mouse_click_with_cb(lx, ly, button, clicks, mod_flags, |_| {
-                    let _ = cursor_daemon::send_with_shape(
-                        click_cmd,
-                        Some(lx),
-                        Some(ly),
-                        Some(lbl),
-                        Some(shape),
-                    );
-                    let _ = crate::sfx_daemon::play("click");
-                });
+                let completed = ffi::mouse_click_with_cb(
+                    anchor_x,
+                    anchor_y,
+                    lx,
+                    ly,
+                    glide_ms,
+                    button,
+                    clicks,
+                    mod_flags,
+                    |px, py| {
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some(shape), true);
+                    },
+                    |_| {
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            click_cmd,
+                            Some(lx),
+                            Some(ly),
+                            Some(lbl),
+                            Some(shape),
+                            Some(true),
+                        );
+                        let _ = crate::sfx_daemon::play("click");
+                    },
+                    || {
+                        // Lock resolved cursor snapshot BEFORE RealCursorIsolationGuard restores real mouse
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            "glide_step",
+                            Some(lx),
+                            Some(ly),
+                            Some(lbl),
+                            Some(shape),
+                            Some(false),
+                        );
+                    },
+                    || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
+                );
+                if !completed {
+                    return Ok(cancelled_result(lx, ly));
+                }
             }
             "drag" | "right_drag" => {
                 let right_button = p.action == "right_drag";
                 let lx2 = lx2_opt.unwrap_or(lx);
                 let ly2 = ly2_opt.unwrap_or(ly);
                 let lbl = p.label.as_deref().unwrap_or(if right_button { "右键拖拽" } else { "拖拽" });
-                let _ = cursor_daemon::send_with_shape("drag_start", Some(lx), Some(ly), Some(lbl), Some("grab"));
-                let _ = crate::sfx_daemon::play("click");
-                ffi::mouse_drag(
+                let drag_ms = compute_drag_duration_ms(lx, ly, lx2, ly2, speed_opt);
+                let preserve_specialized_shape = matches!(
+                    shape,
+                    "resize_ew" | "resize_ns" | "resize_nwse" | "resize_nesw" | "ibeam" | "crosshair"
+                );
+                let approach_shape = if preserve_specialized_shape { shape } else { "open_hand" };
+                let dragging_shape = if preserve_specialized_shape { shape } else { "closed_hand" };
+                let end_shape = if preserve_specialized_shape { shape } else { "open_hand" };
+
+                let completed = ffi::mouse_drag(
+                    anchor_x,
+                    anchor_y,
                     lx,
                     ly,
                     lx2,
                     ly2,
+                    glide_ms,
+                    drag_ms,
                     right_button,
                     mod_flags,
+                    |px, py| {
+                        let _ = cursor_daemon::send_glide_step(
+                            px,
+                            py,
+                            Some(lbl),
+                            Some(approach_shape),
+                            true,
+                        );
+                    },
                     |sx, sy| {
-                        let _ = cursor_daemon::send_with_shape("drag_move", Some(sx), Some(sy), Some(lbl), Some("grab"));
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            "drag_start",
+                            Some(sx),
+                            Some(sy),
+                            Some(lbl),
+                            Some(dragging_shape),
+                            Some(true),
+                        );
+                        let _ = crate::sfx_daemon::play("click");
+                    },
+                    |sx, sy| {
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            "drag_move",
+                            Some(sx),
+                            Some(sy),
+                            Some(lbl),
+                            Some(dragging_shape),
+                            Some(true),
+                        );
+                    },
+                    |ex, ey| {
+                        // Lock cursor state BEFORE RealCursorIsolationGuard restores real mouse
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            "drag_end",
+                            Some(ex),
+                            Some(ey),
+                            Some(lbl),
+                            Some(end_shape),
+                            Some(false),
+                        );
                     },
                     || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
                 );
-                let _ = cursor_daemon::send_with_shape("drag_end", Some(lx2), Some(ly2), Some(lbl), Some("arrow"));
-                if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                    return Ok(MouseActionResult {
-                        ok: false,
-                        logical_x: lx2,
-                        logical_y: ly2,
-                        window_app: None,
-                        window_was_inactive: None,
-                        activated_before_click: None,
-                        halo_occluded: None,
-                        hit_role: None,
-                        hit_title: None,
-                        hit_value: None,
-                        hit_enabled: None,
-                        hit_selected: None,
-                        action_ms: Some(action_t0.elapsed().as_millis() as u64),
-                    });
+                if !completed || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return Ok(cancelled_result(lx2, ly2));
                 }
             }
             "scroll" => {
@@ -1376,58 +1674,42 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                         !t.is_empty() && t != "滚动"
                     })
                     .unwrap_or(default_lbl);
-                // Anchor the virtual cursor cleanly at (lx, ly) BEFORE posting OS scroll events
-                // so the pointer never glides across the screen concurrently while the page scrolls.
-                if glide_ms > 0 {
-                    let _ = cursor_daemon::send_move(lx, ly, glide_sec, Some(lbl), Some("arrow"));
-                    if !sleep_cancellable(glide_ms.min(130), my_gen) {
-                        return Ok(MouseActionResult {
-                            ok: false,
-                            logical_x: lx,
-                            logical_y: ly,
-                            window_app: None,
-                            window_was_inactive: None,
-                            activated_before_click: None,
-                            halo_occluded: None,
-                            hit_role: None,
-                            hit_title: None,
-                            hit_value: None,
-                            hit_enabled: None,
-                            hit_selected: None,
-                            action_ms: Some(action_t0.elapsed().as_millis() as u64),
-                        });
-                    }
-                }
-                let (planned_steps, step_ms) = plan_smooth_scroll_steps(dx, dy);
-                let scroll_dur_sec =
-                    ((planned_steps.len() as f64) * (step_ms as f64) / 1000.0).clamp(0.16, 0.45);
-                let _ = cursor_daemon::send_scroll(
+                let completed = ffi::mouse_scroll(
+                    anchor_x,
+                    anchor_y,
                     lx,
                     ly,
-                    dx as f64,
-                    dy as f64,
-                    Some(scroll_dur_sec),
-                    Some(lbl),
+                    glide_ms,
+                    dx,
+                    dy,
+                    |px, py| {
+                        let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), true);
+                    },
+                    |total_dur_sec| {
+                        let _ = cursor_daemon::send_scroll_ex(
+                            lx,
+                            ly,
+                            dx as f64,
+                            dy as f64,
+                            Some(total_dur_sec),
+                            Some(lbl),
+                            Some(true),
+                        );
+                    },
+                    || {
+                        let _ = cursor_daemon::send_with_shape_and_mirror(
+                            "glide_step",
+                            Some(lx),
+                            Some(ly),
+                            Some(lbl),
+                            Some("arrow"),
+                            Some(false),
+                        );
+                    },
+                    || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
                 );
-                ffi::mouse_scroll(lx, ly, dx, dy, || {
-                    INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen
-                });
-                if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                    return Ok(MouseActionResult {
-                        ok: false,
-                        logical_x: lx,
-                        logical_y: ly,
-                        window_app: None,
-                        window_was_inactive: None,
-                        activated_before_click: None,
-                        halo_occluded: None,
-                        hit_role: None,
-                        hit_title: None,
-                        hit_value: None,
-                        hit_enabled: None,
-                        hit_selected: None,
-                        action_ms: Some(action_t0.elapsed().as_millis() as u64),
-                    });
+                if !completed || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return Ok(cancelled_result(lx, ly));
                 }
             }
             other => return Err(format!("Unknown mouse action: {other}")),

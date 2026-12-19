@@ -27,15 +27,27 @@ mod mac {
     const kCGHIDEventTap: u32 = 0;
     const kCGEventSourceStatePrivate: i32 = -1;
     const kCGMouseEventClickState: u32 = 1;
+    const kCGMouseEventDeltaX: u32 = 4;
+    const kCGMouseEventDeltaY: u32 = 5;
     const kCGEventSourceUserData: u32 = 42;
     const kCGScrollEventUnitPixel: u32 = 0;
     const kCGScrollWheelEventIsContinuous: u32 = 88;
+    const kCGScrollWheelEventFixedPtDeltaAxis1: u32 = 93;
+    const kCGScrollWheelEventFixedPtDeltaAxis2: u32 = 94;
+    const kCGScrollWheelEventPointDeltaAxis1: u32 = 96;
+    const kCGScrollWheelEventPointDeltaAxis2: u32 = 97;
     const kCGScrollWheelEventScrollPhase: u32 = 99;
     const kCGScrollWheelEventMomentumPhase: u32 = 123;
+    const kCGScrollPhaseNone: i64 = 0;
     const kCGScrollPhaseBegan: i64 = 1;
     const kCGScrollPhaseChanged: i64 = 2;
     const kCGScrollPhaseEnded: i64 = 4;
     const kCGScrollPhaseCancelled: i64 = 8;
+    const kCGScrollPhaseMayBegin: i64 = 128;
+    const kCGMomentumScrollPhaseNone: i64 = 0;
+    const kCGMomentumScrollPhaseBegin: i64 = 1;
+    const kCGMomentumScrollPhaseContinue: i64 = 2;
+    const kCGMomentumScrollPhaseEnd: i64 = 3;
 
     /// Magic tag stamped into `kCGEventSourceUserData` on every synthetic Halo CGEvent so
     /// Halo's own hotkey tap (`ptt_daemon`) and cursor overlay (`halo-cursor`) never mistake
@@ -207,6 +219,7 @@ mod mac {
         );
         fn CGEventSetFlags(event: CGEventRef, flags: u64);
         fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+        fn CGEventSetDoubleValueField(event: CGEventRef, field: u32, value: f64);
         fn CGEventPost(tap: u32, event: CGEventRef);
 
         fn halo_pb_begin_transient_text(utf8_text: *const std::ffi::c_char, out_change_count: *mut i64) -> *mut c_void;
@@ -390,7 +403,7 @@ mod mac {
     /// Posts a tagged `kCGEventMouseMoved` at `(x, y)` using our private event source so
     /// macOS WindowServer immediately invokes `cursorUpdate:` for whatever window sits beneath
     /// the user's real physical pointer (clearing any leaked I-beam/edit cursor shape!).
-    fn post_tagged_mouse_moved(src_ptr: *const c_void, x: f64, y: f64) {
+    fn post_tagged_mouse_moved_delta(src_ptr: *const c_void, x: f64, y: f64, dx: f64, dy: f64) {
         unsafe {
             if let Some(ev) = CfOwned::new(CGEventCreateMouseEvent(
                 src_ptr,
@@ -399,9 +412,19 @@ mod mac {
                 kCGMouseButtonLeft,
             )) {
                 tag_event(ev.0);
+                let idx = dx.round() as i64;
+                let idy = dy.round() as i64;
+                if idx != 0 || idy != 0 {
+                    CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaX, idx);
+                    CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaY, idy);
+                }
                 CGEventPost(kCGHIDEventTap, ev.0);
             }
         }
+    }
+
+    fn post_tagged_mouse_moved(src_ptr: *const c_void, x: f64, y: f64) {
+        post_tagged_mouse_moved_delta(src_ptr, x, y, 0.0, 0.0);
     }
 
     /// Re-syncs the user's real physical cursor shape at its current location when it is
@@ -476,44 +499,188 @@ mod mac {
         }
     }
 
-    /// Moves the pointer to `(x, y)` and leaves hover state intact (unlike click, does NOT warp
-    /// away after 2ms, so hover menus, tooltips, and hover-revealed buttons stay open!).
-    pub fn mouse_move(x: f64, y: f64) {
-        let src = private_event_source();
-        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        warp_cursor(x, y);
-        post_tagged_mouse_moved(src_ptr, x, y);
-        thread::sleep(Duration::from_millis(16));
+    /// Streams genuine 120Hz tagged `kCGEventMouseMoved` frames along a natural eased micro-arc
+    /// curve from `(from_x, from_y)` to `(to_x, to_y)` using wall-clock pacing so apps receive
+    /// continuous native hover/enter/cursorUpdate feedback and the virtual cursor stays in lockstep.
+    /// Returns `true` if completed, or `false` if interrupted by `is_cancelled`.
+    #[allow(clippy::too_many_arguments)]
+    fn stream_pointer_glide<F, C>(
+        src_ptr: *const c_void,
+        mut guard: Option<&mut RealCursorIsolationGuard>,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        duration_ms: u64,
+        mut on_step: F,
+        mut is_cancelled: C,
+    ) -> bool
+    where
+        F: FnMut(f64, f64),
+        C: FnMut() -> bool,
+    {
+        if is_cancelled() {
+            return false;
+        }
+        if duration_ms == 0 {
+            if let Some(g) = guard.as_deref_mut() {
+                g.pump_physical_delta();
+            }
+            warp_cursor(to_x, to_y);
+            post_tagged_mouse_moved_delta(src_ptr, to_x, to_y, to_x - from_x, to_y - from_y);
+            on_step(to_x, to_y);
+            return true;
+        }
+
+        const FRAME_MS: u64 = 8; // ~125Hz native continuous event cadence
+        let total_dur = Duration::from_millis(duration_ms);
+        let t0 = Instant::now();
+        let mut prev_x = from_x;
+        let mut prev_y = from_y;
+
+        // Emit frame 0 so the OS pointer and overlay anchor smoothly at the start point.
+        warp_cursor(from_x, from_y);
+        post_tagged_mouse_moved_delta(src_ptr, from_x, from_y, 0.0, 0.0);
+        on_step(from_x, from_y);
+
+        let mut frame_idx: u64 = 1;
+        loop {
+            if is_cancelled() {
+                return false;
+            }
+            let target_t = Duration::from_millis(frame_idx.saturating_mul(FRAME_MS));
+            let sleep_target = if target_t < total_dur { target_t } else { total_dur };
+            let now_elapsed = t0.elapsed();
+            if sleep_target > now_elapsed {
+                thread::sleep(sleep_target - now_elapsed);
+            }
+            if is_cancelled() {
+                return false;
+            }
+            if let Some(g) = guard.as_deref_mut() {
+                g.pump_physical_delta();
+            }
+            let elapsed = t0.elapsed();
+            let raw_t = (elapsed.as_secs_f64() / total_dur.as_secs_f64()).clamp(0.0, 1.0);
+            let done = raw_t >= 1.0 || sleep_target >= total_dur;
+            let (px, py) = if done {
+                (to_x, to_y)
+            } else {
+                crate::mac_tools::sample_natural_arc_point(from_x, from_y, to_x, to_y, raw_t)
+            };
+            let dx = px - prev_x;
+            let dy = py - prev_y;
+            prev_x = px;
+            prev_y = py;
+            warp_cursor(px, py);
+            post_tagged_mouse_moved_delta(src_ptr, px, py, dx, dy);
+            on_step(px, py);
+            if done {
+                return true;
+            }
+            frame_idx += 1;
+        }
     }
 
-    /// Posts authentic mouse click event(s) at `(x, y)` (left / right / middle + optional modifiers)
-    /// with reliable frame-spanning timing (14ms hover settle -> 18ms press -> 12ms release settle)
-    /// so Electron, Chromium, WebKit, and native macOS controls never drop clicks or hover states,
-    /// then restores the user's real cursor position & visual shape cleanly.
-    pub fn mouse_click_with_cb<F>(
-        x: f64,
-        y: f64,
-        button: MouseButton,
-        clicks: u32,
-        modifiers: u64,
-        mut on_click: F,
-    ) where
-        F: FnMut(u32),
+    /// Moves the pointer continuously at 120Hz to `(to_x, to_y)` and leaves hover state intact
+    /// (unlike click/drag/scroll, does NOT snap back to an earlier position, so hover menus,
+    /// tooltips, and hover-revealed buttons stay open!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_move_continuous<F, A, C>(
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        glide_ms: u64,
+        on_step: F,
+        mut on_arrived: A,
+        is_cancelled: C,
+    ) -> bool
+    where
+        F: FnMut(f64, f64),
+        A: FnMut(f64, f64),
+        C: FnMut() -> bool,
     {
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let _guard = RealCursorIsolationGuard::enter(src_ptr);
+        let completed = stream_pointer_glide(
+            src_ptr,
+            None,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            glide_ms,
+            on_step,
+            is_cancelled,
+        );
+        if completed {
+            thread::sleep(Duration::from_millis(16));
+            on_arrived(to_x, to_y);
+        }
+        completed
+    }
+
+    /// Glides the pointer continuously at 120Hz from `(from_x, from_y)` to `(to_x, to_y)` inside
+    /// `RealCursorIsolationGuard`, settles briefly so hover/cursor updates settle, then posts
+    /// authentic mouse click event(s) (left / right / middle + optional modifiers).
+    /// Invokes `on_finish` BEFORE the isolation guard drops so the virtual cursor locks its shape
+    /// before the user's real physical mouse is restored. Returns `false` if cancelled mid-glide.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_click_with_cb<G, F, E, C>(
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        glide_ms: u64,
+        button: MouseButton,
+        clicks: u32,
+        modifiers: u64,
+        on_glide_step: G,
+        mut on_click: F,
+        mut on_finish: E,
+        mut is_cancelled: C,
+    ) -> bool
+    where
+        G: FnMut(f64, f64),
+        F: FnMut(u32),
+        E: FnMut(),
+        C: FnMut() -> bool,
+    {
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+
+        if !stream_pointer_glide(
+            src_ptr,
+            Some(&mut guard),
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            glide_ms,
+            on_glide_step,
+            &mut is_cancelled,
+        ) {
+            on_finish();
+            return false;
+        }
+
         let (down_type, up_type, btn) = match button {
             MouseButton::Right => (kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight),
             MouseButton::Middle => (kCGEventOtherMouseDown, kCGEventOtherMouseUp, kCGMouseButtonCenter),
             MouseButton::Left => (kCGEventLeftMouseDown, kCGEventLeftMouseUp, kCGMouseButtonLeft),
         };
-        let pt = CGPoint { x, y };
+        let pt = CGPoint { x: to_x, y: to_y };
         let count = clicks.clamp(1, 3);
         unsafe {
-            warp_cursor(x, y);
-            post_tagged_mouse_moved(src_ptr, x, y);
-            thread::sleep(Duration::from_millis(14));
+            // Brief hover settle so native controls & system cursor update before pressing
+            thread::sleep(Duration::from_millis(18));
+            if is_cancelled() {
+                on_finish();
+                return false;
+            }
+            guard.pump_physical_delta();
             for state in 1..=count {
                 on_click(state);
                 if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, pt, btn)) {
@@ -522,7 +689,7 @@ mod mac {
                     CGEventSetIntegerValueField(down.0, kCGMouseEventClickState, state as i64);
                     CGEventPost(kCGHIDEventTap, down.0);
                 }
-                thread::sleep(Duration::from_millis(18));
+                thread::sleep(Duration::from_millis(20));
                 if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, pt, btn)) {
                     tag_event(up.0);
                     CGEventSetFlags(up.0, modifiers);
@@ -530,30 +697,60 @@ mod mac {
                     CGEventPost(kCGHIDEventTap, up.0);
                 }
                 if state < count {
-                    thread::sleep(Duration::from_millis(38));
+                    thread::sleep(Duration::from_millis(42));
                 }
             }
         }
-        thread::sleep(Duration::from_millis(12));
+        thread::sleep(Duration::from_millis(14));
+        on_finish();
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn mouse_drag<F, C>(
+    pub fn mouse_drag<A, S, D, E, C>(
+        anchor_x: f64,
+        anchor_y: f64,
         from_x: f64,
         from_y: f64,
         to_x: f64,
         to_y: f64,
+        approach_ms: u64,
+        drag_ms: u64,
         right_button: bool,
         modifiers: u64,
-        mut on_step: F,
+        on_approach_step: A,
+        mut on_drag_start: S,
+        mut on_drag_step: D,
+        mut on_drag_end: E,
         mut is_cancelled: C,
-    ) where
-        F: FnMut(f64, f64),
+    ) -> bool
+    where
+        A: FnMut(f64, f64),
+        S: FnMut(f64, f64),
+        D: FnMut(f64, f64),
+        E: FnMut(f64, f64),
         C: FnMut() -> bool,
     {
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
         let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+
+        // Phase 1: Continuous 120Hz approach from current virtual cursor to drag start
+        if !stream_pointer_glide(
+            src_ptr,
+            Some(&mut guard),
+            anchor_x,
+            anchor_y,
+            from_x,
+            from_y,
+            approach_ms,
+            on_approach_step,
+            &mut is_cancelled,
+        ) {
+            on_drag_end(anchor_x, anchor_y);
+            return false;
+        }
+
         let (down_type, drag_type, up_type, btn) = if right_button {
             (
                 kCGEventRightMouseDown,
@@ -571,127 +768,292 @@ mod mac {
         };
         let start = CGPoint { x: from_x, y: from_y };
         let mut last_pt = start;
-        let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-        let steps = (dist / 36.0).clamp(8.0, 22.0).round() as usize;
-        let step_ms: u64 = 7;
+        let mut completed = true;
+
         unsafe {
-            warp_cursor(from_x, from_y);
-            post_tagged_mouse_moved(src_ptr, from_x, from_y);
-            thread::sleep(Duration::from_millis(12));
+            // Hover settle over the grab handle / border before pressing down
+            thread::sleep(Duration::from_millis(22));
+            if is_cancelled() {
+                on_drag_end(from_x, from_y);
+                return false;
+            }
+            guard.pump_physical_delta();
+            on_drag_start(from_x, from_y);
             if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, start, btn)) {
                 tag_event(down.0);
                 CGEventSetFlags(down.0, modifiers);
                 CGEventPost(kCGHIDEventTap, down.0);
             }
-            // Hold briefly so macOS apps & sliders reliably enter drag/selection mode
-            thread::sleep(Duration::from_millis(18));
-            for i in 1..=steps {
+            // Hold briefly so macOS apps, window borders, sliders & drag sessions reliably engage
+            thread::sleep(Duration::from_millis(28));
+
+            const FRAME_MS: u64 = 8; // ~125Hz continuous native MouseDragged cadence
+            let total_dur = Duration::from_millis(drag_ms.max(80));
+            let t0 = Instant::now();
+            let mut prev_x = from_x;
+            let mut prev_y = from_y;
+            let mut frame_idx: u64 = 1;
+
+            loop {
                 if is_cancelled() {
+                    completed = false;
+                    break;
+                }
+                let target_t = Duration::from_millis(frame_idx.saturating_mul(FRAME_MS));
+                let sleep_target = if target_t < total_dur { target_t } else { total_dur };
+                let now_elapsed = t0.elapsed();
+                if sleep_target > now_elapsed {
+                    thread::sleep(sleep_target - now_elapsed);
+                }
+                if is_cancelled() {
+                    completed = false;
                     break;
                 }
                 guard.pump_physical_delta();
-                let lin = i as f64 / steps as f64;
-                // Smooth cubic ease-in-out drag motion so user can clearly follow the drag
-                let t = if lin < 0.5 {
-                    4.0 * lin * lin * lin
+                let elapsed = t0.elapsed();
+                let raw_t = (elapsed.as_secs_f64() / total_dur.as_secs_f64()).clamp(0.0, 1.0);
+                let done = raw_t >= 1.0 || sleep_target >= total_dur;
+                let u = if done {
+                    1.0
                 } else {
-                    1.0 - (-2.0 * lin + 2.0).powi(3) * 0.5
+                    crate::mac_tools::ease_in_out_natural(raw_t)
                 };
-                let px = from_x + (to_x - from_x) * t;
-                let py = from_y + (to_y - from_y) * t;
+                let px = from_x + (to_x - from_x) * u;
+                let py = from_y + (to_y - from_y) * u;
+                let dx = px - prev_x;
+                let dy = py - prev_y;
+                prev_x = px;
+                prev_y = py;
                 let pt = CGPoint { x: px, y: py };
                 last_pt = pt;
-                on_step(px, py);
                 warp_cursor(px, py);
                 if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, drag_type, pt, btn)) {
                     tag_event(drag.0);
                     CGEventSetFlags(drag.0, modifiers);
+                    let idx = dx.round() as i64;
+                    let idy = dy.round() as i64;
+                    if idx != 0 || idy != 0 {
+                        CGEventSetIntegerValueField(drag.0, kCGMouseEventDeltaX, idx);
+                        CGEventSetIntegerValueField(drag.0, kCGMouseEventDeltaY, idy);
+                    }
                     CGEventPost(kCGHIDEventTap, drag.0);
                 }
-                thread::sleep(Duration::from_millis(step_ms));
+                on_drag_step(px, py);
+                if done {
+                    break;
+                }
+                frame_idx += 1;
             }
-            thread::sleep(Duration::from_millis(14));
-            // Always release mouse button cleanly even if cancelled mid-drag!
+
+            if completed {
+                // Settle briefly at destination so drop targets & window snaps register before release
+                thread::sleep(Duration::from_millis(22));
+            }
+            // ALWAYS release mouse button cleanly even if cancelled mid-drag!
             if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, last_pt, btn)) {
                 tag_event(up.0);
                 CGEventSetFlags(up.0, modifiers);
                 CGEventPost(kCGHIDEventTap, up.0);
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(16));
         }
+
+        // Lock virtual cursor final shape BEFORE RealCursorIsolationGuard restores real mouse
+        on_drag_end(last_pt.x, last_pt.y);
+        completed
     }
 
-    fn post_continuous_scroll_event(
+    #[allow(clippy::too_many_arguments)]
+    fn post_trackpad_scroll_event(
         src_ptr: *const c_void,
         pt: CGPoint,
-        step_x: i32,
-        step_y: i32,
-        phase: i64,
+        step_x_i: i32,
+        step_y_i: i32,
+        step_x_f: f64,
+        step_y_f: f64,
+        scroll_phase: i64,
+        momentum_phase: i64,
     ) {
         unsafe {
             if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
                 src_ptr,
                 kCGScrollEventUnitPixel,
                 2,
-                step_y,
-                step_x,
+                step_y_i,
+                step_x_i,
             )) {
                 tag_event(ev.0);
                 CGEventSetLocation(ev.0, pt);
                 CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventIsContinuous, 1);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventScrollPhase, phase);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventMomentumPhase, 0);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventPointDeltaAxis1, step_y_i as i64);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventPointDeltaAxis2, step_x_i as i64);
+                CGEventSetDoubleValueField(ev.0, kCGScrollWheelEventFixedPtDeltaAxis1, step_y_f);
+                CGEventSetDoubleValueField(ev.0, kCGScrollWheelEventFixedPtDeltaAxis2, step_x_f);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventScrollPhase, scroll_phase);
+                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventMomentumPhase, momentum_phase);
                 CGEventPost(kCGHIDEventTap, ev.0);
             }
         }
     }
 
-    pub fn mouse_scroll<C>(x: f64, y: f64, dx: i32, dy: i32, mut is_cancelled: C)
+    /// Glides smoothly at 120Hz from `(anchor_x, anchor_y)` to `(x, y)`, then emits a genuine
+    /// macOS continuous trackpad scroll gesture:
+    /// `MayBegin -> Began -> Changed (finger flick) -> Ended -> Momentum Begin -> Continue -> End`
+    /// with sub-pixel `FixedPtDelta` and exact-sum `PointDelta` so `NSScrollView`/WebKit/Chromium
+    /// natively apply authentic inertia damping and elastic edge rubber-band bounce.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_scroll<G, S, E, C>(
+        anchor_x: f64,
+        anchor_y: f64,
+        x: f64,
+        y: f64,
+        glide_ms: u64,
+        dx: i32,
+        dy: i32,
+        on_glide_step: G,
+        mut on_scroll_start: S,
+        mut on_scroll_end: E,
+        mut is_cancelled: C,
+    ) -> bool
     where
+        G: FnMut(f64, f64),
+        S: FnMut(f64),
+        E: FnMut(),
         C: FnMut() -> bool,
     {
-        let (steps, step_ms) = crate::mac_tools::plan_smooth_scroll_steps(dx, dy);
-        if steps.is_empty() {
-            return;
+        let plan = crate::mac_tools::plan_trackpad_scroll_gesture(dx, dy);
+        if plan.active_frames.is_empty() && plan.momentum_frames.is_empty() {
+            return true;
         }
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
         let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+
+        // Phase 1: Glide pointer smoothly onto the scroll target before touching the trackpad
+        if !stream_pointer_glide(
+            src_ptr,
+            Some(&mut guard),
+            anchor_x,
+            anchor_y,
+            x,
+            y,
+            glide_ms,
+            on_glide_step,
+            &mut is_cancelled,
+        ) {
+            on_scroll_end();
+            return false;
+        }
+
         let pt = CGPoint { x, y };
-        // Warp once before the eased trackpad-like scroll gesture so macOS routes every event
-        // cleanly to the scroll view under (x, y) while keeping the pointer anchored;
-        // `RealCursorIsolationGuard::drop` restores the user's physical cursor cleanly once at the end.
-        warp_cursor(x, y);
-        post_continuous_scroll_event(src_ptr, pt, 0, 0, kCGScrollPhaseBegan);
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(Duration::from_millis(14));
+        if is_cancelled() {
+            on_scroll_end();
+            return false;
+        }
+        let total_dur_sec = plan.total_duration_sec();
+        on_scroll_start(total_dur_sec);
+
+        // Phase 2: Authentic macOS trackpad finger contact + flick
+        // MayBegin (128) -> Began (1) -> Changed (2) ... -> Ended (4)
+        post_trackpad_scroll_event(src_ptr, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseMayBegin, kCGMomentumScrollPhaseNone);
+        thread::sleep(Duration::from_millis(6));
+        post_trackpad_scroll_event(src_ptr, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseBegan, kCGMomentumScrollPhaseNone);
+        thread::sleep(Duration::from_millis(6));
 
         let mut cancelled = false;
-        let total = steps.len();
-        for (idx, &(step_x, step_y)) in steps.iter().enumerate() {
+        let step_ms = plan.step_ms.max(4);
+        let active_t0 = Instant::now();
+        for (idx, frame) in plan.active_frames.iter().enumerate() {
             if is_cancelled() {
                 cancelled = true;
                 break;
             }
             guard.pump_physical_delta();
-            if step_x != 0 || step_y != 0 {
-                post_continuous_scroll_event(src_ptr, pt, step_x, step_y, kCGScrollPhaseChanged);
+            if frame.dx_i != 0 || frame.dy_i != 0 || frame.dx_f.abs() > 0.01 || frame.dy_f.abs() > 0.01 {
+                post_trackpad_scroll_event(
+                    src_ptr,
+                    pt,
+                    frame.dx_i,
+                    frame.dy_i,
+                    frame.dx_f,
+                    frame.dy_f,
+                    kCGScrollPhaseChanged,
+                    kCGMomentumScrollPhaseNone,
+                );
             }
-            if idx + 1 < total {
-                thread::sleep(Duration::from_millis(step_ms));
+            let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
+            let elapsed = active_t0.elapsed();
+            if next_target > elapsed {
+                thread::sleep(next_target - elapsed);
             }
         }
 
-        post_continuous_scroll_event(
+        post_trackpad_scroll_event(
             src_ptr,
             pt,
             0,
             0,
+            0.0,
+            0.0,
             if cancelled {
                 kCGScrollPhaseCancelled
             } else {
                 kCGScrollPhaseEnded
             },
+            kCGMomentumScrollPhaseNone,
         );
+
+        // Phase 3: Native macOS trackpad momentum coast (Begin -> Continue -> End)
+        // Gives NSScrollView / WebKit / Chromium authentic lift-off inertia and elastic edge bounce!
+        if !cancelled && !plan.momentum_frames.is_empty() {
+            thread::sleep(Duration::from_millis(4));
+            let mom_t0 = Instant::now();
+            let mut momentum_started = false;
+            for (idx, frame) in plan.momentum_frames.iter().enumerate() {
+                if is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                guard.pump_physical_delta();
+                let m_phase = if idx == 0 {
+                    momentum_started = true;
+                    kCGMomentumScrollPhaseBegin
+                } else {
+                    kCGMomentumScrollPhaseContinue
+                };
+                post_trackpad_scroll_event(
+                    src_ptr,
+                    pt,
+                    frame.dx_i,
+                    frame.dy_i,
+                    frame.dx_f,
+                    frame.dy_f,
+                    kCGScrollPhaseNone,
+                    m_phase,
+                );
+                let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
+                let elapsed = mom_t0.elapsed();
+                if next_target > elapsed {
+                    thread::sleep(next_target - elapsed);
+                }
+            }
+            if momentum_started {
+                post_trackpad_scroll_event(
+                    src_ptr,
+                    pt,
+                    0,
+                    0,
+                    0.0,
+                    0.0,
+                    kCGScrollPhaseNone,
+                    kCGMomentumScrollPhaseEnd,
+                );
+            }
+        }
+
+        on_scroll_end();
+        !cancelled
     }
 
     pub fn keyboard_hotkey(keycode: u16, flags: u64) {
@@ -819,8 +1181,60 @@ mod mac {
         }
     }
 
-    /// Probes the Accessibility element beneath `(x, y)` to choose the virtual cursor's shape
-    /// (`"ibeam"`, `"hand"`, or `"arrow"`) without touching the user's real hardware cursor.
+    pub fn classify_ax_cursor_shape(
+        role: &str,
+        enabled: Option<bool>,
+        w: Option<i32>,
+        h: Option<i32>,
+    ) -> Option<&'static str> {
+        let is_interactive = matches!(
+            role,
+            "AXButton"
+                | "AXLink"
+                | "AXMenuItem"
+                | "AXTab"
+                | "AXPopUpButton"
+                | "AXMenuButton"
+                | "AXCheckBox"
+                | "AXRadioButton"
+                | "AXDisclosureTriangle"
+                | "AXTextField"
+                | "AXSecureTextField"
+                | "AXTextArea"
+                | "AXSearchField"
+                | "AXComboBox"
+                | "AXSlider"
+                | "AXHandle"
+        );
+        if is_interactive && enabled == Some(false) {
+            return Some("not_allowed");
+        }
+        match role {
+            "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox" => {
+                Some("ibeam")
+            }
+            "AXButton"
+            | "AXLink"
+            | "AXMenuItem"
+            | "AXTab"
+            | "AXPopUpButton"
+            | "AXMenuButton"
+            | "AXCheckBox"
+            | "AXRadioButton"
+            | "AXDisclosureTriangle" => Some("hand"),
+            "AXSlider" | "AXHandle" | "AXValueIndicator" => Some("open_hand"),
+            "AXSplitter" => match (w, h) {
+                (Some(vw), Some(vh)) if vw > vh => Some("resize_ns"),
+                _ => Some("resize_ew"),
+            },
+            "AXGrowArea" => Some("resize_nwse"),
+            "AXBusyIndicator" | "AXProgressIndicator" => Some("busy"),
+            _ => None,
+        }
+    }
+
+    /// Probes the Accessibility element beneath `(x, y)` to choose a semantic fallback cursor shape
+    /// without touching the user's real hardware cursor.
     /// Uses a strict 50ms AX timeout and ignores Halo's own windows so high-load screen recording
     /// never stalls mouse injection.
     pub fn probe_cursor_shape_at(x: f64, y: f64) -> &'static str {
@@ -851,25 +1265,22 @@ mod mac {
         let role = copy_ax_attr(el.0, "AXRole")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
-        let classify_role = |r: &str| -> Option<&'static str> {
-            match r {
-                "AXTextField" | "AXSecureTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox" => {
-                    Some("ibeam")
-                }
-                "AXButton" | "AXLink" | "AXMenuItem" | "AXTab" | "AXPopUpButton" | "AXCheckBox"
-                | "AXRadioButton" => Some("hand"),
-                _ => None,
-            }
-        };
-        if let Some(kind) = classify_role(&role) {
+        let enabled = copy_ax_attr(el.0, "AXEnabled").and_then(|v| cf_bool_to_rust(v.0));
+        let (_, _, w, h) = read_ax_bounds(el.0);
+        if let Some(kind) = classify_ax_cursor_shape(&role, enabled, w, h) {
             return kind;
         }
-        // In browsers/Electron/WebKit, hit-testing an editable field often lands on inner AXStaticText/AXGroup
-        if let Some(parent) = copy_ax_attr(el.0, "AXParent")
-            && let Some(parent_role) = copy_ax_attr(parent.0, "AXRole").and_then(|v| cf_string_to_rust(v.0))
-            && let Some(kind) = classify_role(&parent_role)
-        {
-            return kind;
+        // In browsers/Electron/WebKit, hit-testing an editable field or control often lands on inner AXStaticText/AXGroup
+        if let Some(parent) = copy_ax_attr(el.0, "AXParent") {
+            let parent_role = copy_ax_attr(parent.0, "AXRole")
+                .and_then(|v| cf_string_to_rust(v.0))
+                .unwrap_or_default();
+            let parent_enabled =
+                copy_ax_attr(parent.0, "AXEnabled").and_then(|v| cf_bool_to_rust(v.0));
+            let (_, _, pw, ph) = read_ax_bounds(parent.0);
+            if let Some(kind) = classify_ax_cursor_shape(&parent_role, parent_enabled, pw, ph) {
+                return kind;
+            }
         }
         "arrow"
     }
@@ -945,6 +1356,10 @@ mod mac {
         pub cx: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub cy: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub w: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub h: Option<i32>,
     }
 
     /// Fast (<40ms) point Accessibility hit-test at global logical `(x, y)` for pre/post click
@@ -1004,6 +1419,8 @@ mod mac {
             owner_pid,
             cx,
             cy,
+            w: pw,
+            h: ph,
         })
     }
 

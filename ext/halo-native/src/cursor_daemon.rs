@@ -21,7 +21,7 @@ const HELPER_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-curso
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualCursorPayload {
-    pub cmd: String, // "move" | "click" | "right_click" | "drag_start" | "drag_move" | "drag_end" | "scroll" | "typing" | "hotkey" | "status" | "hide" | "point" | "circle" | "mode" | "clear_circle" | "clear_all"
+    pub cmd: String, // "move" | "glide_step" | "click" | "right_click" | "drag_start" | "drag_move" | "drag_end" | "scroll" | "typing" | "hotkey" | "status" | "hide" | "point" | "circle" | "mode" | "clear_circle" | "clear_all"
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
@@ -36,9 +36,10 @@ pub struct VirtualCursorPayload {
     pub force_follow: Option<bool>,
     pub resume_from_last: Option<bool>,
     pub hold_seconds: Option<f64>,
-    pub shape: Option<String>, // "arrow" | "ibeam" | "hand" | "grab"
+    pub shape: Option<String>, // "arrow" | "hand" | "open_hand" | "closed_hand" | "grab" | "ibeam" | "ibeam_vertical" | "crosshair" | "resize_ew" | "resize_ns" | "resize_nwse" | "resize_nesw" | "not_allowed" | "busy" | "drag_copy" | "drag_link" | "context_menu" | "zoom_in" | "zoom_out"
     pub ime: Option<String>,
     pub badge: Option<String>,
+    pub mirror_system_cursor: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,6 +82,8 @@ struct WireCommand<'a> {
     badge: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mirror_system_cursor: Option<bool>,
 }
 
 #[cfg(target_os = "macos")]
@@ -239,6 +242,7 @@ pub fn send_ex(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -262,6 +266,7 @@ pub fn send_full(
     shape: Option<&str>,
     ime: Option<&str>,
     badge: Option<&str>,
+    mirror_system_cursor: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -284,6 +289,7 @@ pub fn send_full(
             shape,
             ime,
             badge,
+            mirror_system_cursor,
         );
         return Ok(());
     }
@@ -336,6 +342,7 @@ pub fn send_full(
         let is_spatial_cmd = matches!(
             cmd,
             "move"
+                | "glide_step"
                 | "click"
                 | "right_click"
                 | "drag_start"
@@ -423,6 +430,7 @@ pub fn send_full(
             ime,
             badge: safe_badge_owned.as_deref(),
             fps: None,
+            mirror_system_cursor,
         };
         let mut line = serde_json::to_string(&wire)
             .map_err(|e| format!("serialize cursor command failed: {e}"))?;
@@ -455,6 +463,7 @@ pub fn send(cmd: &str, x: Option<f64>, y: Option<f64>, label: Option<&str>) -> R
     send_ex(cmd, x, y, label, None, None, None, None)
 }
 
+#[allow(dead_code)]
 pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>, shape: Option<&str>) -> Result<(), String> {
     send_full(
         "move",
@@ -475,9 +484,42 @@ pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>, shape: 
         shape,
         None,
         None,
+        None,
     )
 }
 
+/// Lockstep 120Hz glide frame driven directly by Rust's native continuous `CGEvent` stream.
+pub fn send_glide_step(
+    x: f64,
+    y: f64,
+    label: Option<&str>,
+    shape: Option<&str>,
+    mirror_system_cursor: bool,
+) -> Result<(), String> {
+    send_full(
+        "glide_step",
+        Some(x),
+        Some(y),
+        None,
+        None,
+        None,
+        None,
+        None,
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        shape,
+        None,
+        None,
+        Some(mirror_system_cursor),
+    )
+}
+
+#[allow(dead_code)]
 pub fn send_with_shape(
     cmd: &str,
     x: Option<f64>,
@@ -487,10 +529,42 @@ pub fn send_with_shape(
 ) -> Result<(), String> {
     send_full(
         cmd, x, y, None, None, None, None, None, label, None, None, None, None, None, None, shape,
-        None, None,
+        None, None, None,
     )
 }
 
+pub fn send_with_shape_and_mirror(
+    cmd: &str,
+    x: Option<f64>,
+    y: Option<f64>,
+    label: Option<&str>,
+    shape: Option<&str>,
+    mirror_system_cursor: Option<bool>,
+) -> Result<(), String> {
+    send_full(
+        cmd,
+        x,
+        y,
+        None,
+        None,
+        None,
+        None,
+        None,
+        label,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        shape,
+        None,
+        None,
+        mirror_system_cursor,
+    )
+}
+
+#[allow(dead_code)]
 pub fn send_scroll(
     x: f64,
     y: f64,
@@ -498,6 +572,18 @@ pub fn send_scroll(
     dy: f64,
     duration_sec: Option<f64>,
     label: Option<&str>,
+) -> Result<(), String> {
+    send_scroll_ex(x, y, dx, dy, duration_sec, label, None)
+}
+
+pub fn send_scroll_ex(
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    duration_sec: Option<f64>,
+    label: Option<&str>,
+    mirror_system_cursor: Option<bool>,
 ) -> Result<(), String> {
     send_full(
         "scroll",
@@ -518,6 +604,7 @@ pub fn send_scroll(
         Some("arrow"),
         None,
         None,
+        mirror_system_cursor,
     )
 }
 
@@ -541,6 +628,7 @@ pub fn send_typing(label: Option<&str>, ime: Option<&str>) -> Result<(), String>
         Some("ibeam"),
         ime,
         None,
+        Some(false),
     )
 }
 
@@ -563,6 +651,7 @@ pub fn send_audio_level(level: f64) -> Result<(), String> {
         None,
         None,
         Some(level),
+        None,
         None,
         None,
         None,
@@ -599,5 +688,6 @@ pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
         p.shape.as_deref(),
         p.ime.as_deref(),
         p.badge.as_deref(),
+        p.mirror_system_cursor,
     )
 }

@@ -73,8 +73,10 @@ import {
   LocalSpeechPipeline,
 } from "./src/agent/local-live";
 import {
+  beginSpatialCursorAction,
   clearCursorActivity,
   CURSOR_PRIORITY,
+  endSpatialCursorAction,
   formatCompactCursorSnapshot,
   resetCursorCoordinatorForTests,
   sanitizeSingleLineCursorLabel,
@@ -3947,6 +3949,76 @@ test("Unified cursor status coordinator keeps display strictly single-line compa
     expect(snap.label).toBe("搜索网页中…");
     expect(snap.badge).toBe("+2");
     expect(snap.activeWorkCount).toBe(3);
+  } finally {
+    setCursorDispatchSinkForTests(null);
+    resetCursorCoordinatorForTests();
+  }
+});
+
+test("beginSpatialCursorAction blocks mid-gesture forceFollow hijacks, avoids phantom +1 badge, and cleanly syncs post-action label", () => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests((payload) => {
+    dispatched.push(payload as unknown as Record<string, unknown>);
+  });
+
+  try {
+    // Active foreground task running before a spatial drag/scroll
+    setCursorActivity({
+      id: "fg_task",
+      label: "整理窗口中…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.FOREGROUND_TASK,
+      keepDetached: true,
+      isWork: true,
+    });
+    const beforeCount = dispatched.length;
+
+    // Starting a native spatial action reserves SPATIAL_ACTION without firing a redundant pre-action IPC
+    const token = beginSpatialCursorAction("拖拽");
+    expect(dispatched.length).toBe(beforeCount);
+
+    // Concurrent live voice update (priority 92, keepDetached: false) arrives mid-drag:
+    // MUST stay detached (no forceFollow hijack!) and MUST NOT falsely count fg_task as a +1 badge!
+    setCursorActivity({
+      id: "live_voice",
+      label: "听你说…",
+      mode: "waveform",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+      keepDetached: false,
+      isWork: false,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      mode: "pointer",
+      label: "拖拽",
+      badge: "",
+    });
+    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
+
+    // A genuine concurrent background task starts mid-drag -> badge accurately updates to "+1" while staying detached
+    setCursorActivity({
+      id: "bg_evolution",
+      label: "后台整理记忆…",
+      mode: "spinner",
+      priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
+      isWork: true,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      label: "拖拽",
+      badge: "+1",
+    });
+    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
+
+    // Ending the spatial action immediately invalidates cache and flushes the next active state cleanly (zero stale "拖拽")
+    endSpatialCursorAction(token);
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      mode: "waveform",
+      label: "听你说…",
+      badge: "+2",
+    });
   } finally {
     setCursorDispatchSinkForTests(null);
     resetCursorCoordinatorForTests();
