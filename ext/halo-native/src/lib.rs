@@ -48,6 +48,7 @@ struct CaptureArgs {
     skip_if_unchanged: Option<bool>,
     require_fresh_after_action: Option<bool>,
     fresh_wait_budget_ms: Option<u32>,
+    max_frame_age_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -297,6 +298,7 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                 args.skip_if_unchanged.unwrap_or(false),
                 args.require_fresh_after_action.unwrap_or(false),
                 args.fresh_wait_budget_ms,
+                args.max_frame_age_ms,
             )?;
             to_json(&res)
         }
@@ -998,15 +1000,16 @@ mod tests {
         let r_echo = fe_barge.process_chunk_with_speaking(&to_bytes(&residual_echo), 16_000, 0.25, true);
         assert!(!r_echo.barge_in, "residual speaker echo must not false-trigger barge_in");
 
-        // Inter-clause TTS active window (playback_rms == 0, tts_active == true) still rejects brief 100ms noise
-        let brief_100ms: Vec<i16> = (0..1600)
+        // Inter-clause TTS active window (playback_rms == 0, tts_active == true) rejects brief 30ms transient
+        // while allowing responsive 80ms short interjections ("停/等等") to barge in cleanly.
+        let brief_30ms: Vec<i16> = (0..480)
             .map(|i| {
                 let t = i as f32 / 16_000.0;
                 ((2.0 * std::f32::consts::PI * 240.0 * t).sin() * 0.30 * 32767.0) as i16
             })
             .collect();
-        let r_brief = fe_barge.process_chunk_with_speaking(&to_bytes(&brief_100ms), 16_000, 0.0, true);
-        assert!(!r_brief.barge_in, "brief 100ms burst during inter-clause TTS gap must not false-barge-in");
+        let r_brief = fe_barge.process_chunk_with_speaking(&to_bytes(&brief_30ms), 16_000, 0.0, true);
+        assert!(!r_brief.barge_in, "brief 30ms burst during inter-clause TTS gap must not false-barge-in");
 
         let mut fe_barge_ok = voice_dsp::VoiceFrontEnd::new(16_000);
         let loud_speech: Vec<i16> = (0..3200) // 200ms @ 16kHz

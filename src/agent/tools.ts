@@ -672,9 +672,19 @@ export function getToolsForMode(
   opts?: { liveScreenShare?: boolean },
 ): ToolSpec[] {
   const mcpTools = getActiveMcpToolSpecs();
-  const omitScreenshot = !visionEnabled || opts?.liveScreenShare === true;
-  const core = omitScreenshot
-    ? ALL_TOOLS.filter((t) => t.name !== "capture_screen")
+  if (!visionEnabled) {
+    return [...ALL_TOOLS.filter((t) => t.name !== "capture_screen"), ...mcpTools];
+  }
+  const core = opts?.liveScreenShare
+    ? ALL_TOOLS.map((t) =>
+        t.name === "capture_screen"
+          ? {
+              ...t,
+              description:
+                "Grab an immediate guaranteed-fresh real-time screen frame from Halo's live screen stream. Live frames are already pushed automatically when the user speaks, when the screen changes, and after actions—call this only when you want an instant fresh check (e.g. after a slow webpage or animation finishes loading).",
+            }
+          : t,
+      )
     : ALL_TOOLS;
   return [...core, ...mcpTools];
 }

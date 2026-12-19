@@ -18,9 +18,9 @@ import {
   classifyRealtimeInterruption,
   commitLocalPttRelease,
   interruptLocalSpeech,
+  isAsrTranscribingOrQueued,
   isLocalSpeakerActive,
   isRealtimeActivelyBusy,
-  isUserCurrentlySpeakingOrTranscribing,
   LocalSpeechPipeline,
   nextLocalTurnGen,
   realtimeLiveActive,
@@ -985,21 +985,21 @@ function buildSystemPrompt(
     : "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
 
   const obsHint = liveVoiceMode && visionEnabled
-    ? "LIVE SCREEN SHARE ACTIVE: You are continuously seeing the user's shared Mac screen stream in real time—each voice turn and each desktop action automatically streams the latest high-clarity frame (keeping both pre-action and post-action frames for visual comparison). NEVER ask to take screenshots; act directly using `coordinate_space: 'normalized'` (0..1000) for visual targets or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)`."
+    ? "LIVE REAL-TIME SCREEN ACTIVE: You are seeing live real-time frames of the user's shared Mac screen—fresh frames arrive automatically when the user speaks, whenever the screen changes between steps, and right after desktop actions (keeping pre-action and post-action frames for visual comparison). Act directly using `coordinate_space: 'normalized'` (0..1000) for visual targets or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)`. You can also call `capture_screen` anytime if an app or webpage finished loading asynchronously and you want a fresh frame immediately."
     : visionEnabled
       ? "Use `capture_screen` when visual inspection is needed (`coordinate_space: 'normalized'` 0..1000 or `'image'` + optional `screen: N`, or `'logical'` for `get_ui_tree` `(cx, cy)`)."
       : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
 
   const liveRules = liveVoiceMode
     ? [
-        "LIVE VOICE MODE: You are speaking directly with the user in full-duplex real-time voice while seeing and operating their Mac screen.",
-        "CONCISE VOICE + QUIET EXECUTION (少说废话，利落执行):",
-        "- On step 0 when starting a desktop task, give AT MOST ONE ultra-brief opening acknowledgement (<= 12 chars, e.g. '好，我来弄。' / '行，我打开看看。'), or call tools directly without filler.",
-        "- During intermediate routine desktop actions (clicking, scrolling, typing, hotkeys, clipboard_write, open_app, get_ui_tree), stay SILENT — output ZERO prose alongside routine intermediate tool calls instead of narrating every single click.",
-        "- Speak mid-task ONLY on genuine milestones, unexpected blockers/errors, or when you need user confirmation/input.",
-        "- STRICT SINGLE-STEP & VISUAL VERIFICATION: Emit AT MOST ONE UI-mutating desktop action per turn, then inspect the automatically attached post-action screen before taking the next step. Before clicking any toggle (such as play/pause ▶/⏸, mute, switch, checkbox), verify whether the target state is ALREADY active (e.g., if a song is already playing and showing a pause icon `||`, do NOT click play/pause again!). NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send succeeded before the latest post-action screen visibly confirms it.",
-        "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the abandoned train of thought, switch fluidly to the user's new direction, and give crisp, immediate guidance or start the new action right away.",
-        "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, then give ONE concise final wrap-up once the screen visibly confirms completion.",
+        "LIVE VOICE MODE: You are chatting directly with the user in full-duplex real-time voice while seeing and operating their Mac screen together.",
+        "NATURAL CHAT-WHILE-ACTING (边说边聊边操作):",
+        "- Talk like a relaxed, responsive friend sitting right beside the user—feel free to chat naturally, comment on what you see on screen, share your thinking, or react to the user's remarks BEFORE, DURING, and AFTER desktop actions. Do NOT force yourself to stay silent during intermediate steps or artificially squeeze replies into a rigid character/sentence count.",
+        "- Match the user's vibe and pacing naturally: keep it snappy when they want quick hands-on execution, and feel free to expand or banter when they are chatting, brainstorming, or looking at something together.",
+        "- Avoid robotic play-by-play narration ('我现在点击坐标 X, Y'); instead speak naturally about what's happening or continue the conversation smoothly while your hands work.",
+        "- STRICT SINGLE-STEP & VISUAL VERIFICATION: Emit AT MOST ONE UI-mutating desktop action per turn, then inspect the automatically attached live post-action frame before taking the next step. Before clicking any toggle (such as play/pause ▶/⏸, mute, switch, checkbox), verify whether the target state is ALREADY active (e.g., if a song is already playing and showing a pause icon `||`, do NOT click play/pause again!). NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/试试' while acting is completely fine).",
+        "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the cut-off sentence, pivot seamlessly to the user's new intent, and respond or act right away.",
+        "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, chatting naturally along the way if helpful and wrapping up once the screen visibly confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
         SPOKEN_OUTPUT_NOTE,
       ]
@@ -1015,7 +1015,7 @@ function buildSystemPrompt(
     boardSection,
     workingEchoSection,
     modeDesc,
-    CONCISE_FINAL_REPLY_RULE,
+    liveVoiceMode ? "" : CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
     BOARD_USAGE_RULE,
     DIAGNOSTIC_LOG_RULE,
@@ -1619,9 +1619,13 @@ async function executeToolBody(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
+      const inLiveVoice = realtimeLiveActive();
       const cap: ScreenCaptureResult = await Native.captureScreen(1920, false, {
+        cursorOnly: inLiveVoice,
+        useStreamCache: inLiveVoice,
         quality: 0.85,
         aspectAlign: preset.protocol === "anthropic",
+        ...(inLiveVoice ? { maxFrameAgeMs: 250 } : {}),
       });
       lastCaptureMeta = {
         imageWidth: cap.imageWidth,
@@ -3698,6 +3702,7 @@ export async function runWithConcurrencyLimit<T, R>(
 interface LiveSharedScreenFrame {
   images: ImageAttachment[];
   metaLine: string;
+  unchanged: boolean;
   screenChanged: boolean;
   roiChanged: boolean;
   frameSource: string;
@@ -3708,27 +3713,129 @@ interface LiveSharedScreenFrame {
   frontmostWindow: string;
 }
 
+const EXPLICIT_SCREEN_QUERY_RE =
+  /(?:屏幕|画面|界面|页面|窗口|按钮|图标|光标|上面|下面|左边|右边|右上角|左上角|右下角|左下角|这里|那里|这个|那个|帮我看|看一眼|看看现在|当前|报错|日志|代码|表格|图里|点哪|怎么点|在哪|screen|window|page|button|icon|look at|what'?s on|click|where is)/i;
+
+/** Returns true when the user utterance explicitly references or inspects the current screen. */
+export function isExplicitScreenQuery(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  return EXPLICIT_SCREEN_QUERY_RE.test(clean);
+}
+
 /**
- * Grabs the latest frame directly from Halo's persistent SCStream screen-share cache at
- * macOS sharpest adaptive resolution (1:1 logical up to 1920px, or Anthropic's native 1.15MP/1568px
- * ceiling — zero letterboxing, JPEG 0.85, real cursor hidden so icons are unobstructed).
+ * Decides whether a live screen frame can safely be deduplicated (skipping duplicate visual tokens)
+ * during back-to-back casual speech on a completely static screen, while guaranteeing fresh images
+ * whenever pixels changed, the frontmost app changed, or the user explicitly inspects the screen.
+ */
+export function shouldDedupeLiveScreenFrame(opts: {
+  prevFrameHash: string | null;
+  prevFrontmostApp: string;
+  nextFrameHash?: string;
+  nextFrontmostApp: string;
+  forceIncludeImage: boolean;
+  historyHasImage: boolean;
+}): boolean {
+  if (opts.forceIncludeImage || !opts.historyHasImage) return false;
+  if (!opts.prevFrameHash || !opts.nextFrameHash) return false;
+  if (opts.prevFrameHash !== opts.nextFrameHash) return false;
+  if (
+    opts.prevFrontmostApp &&
+    opts.nextFrontmostApp &&
+    opts.prevFrontmostApp !== opts.nextFrontmostApp
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Marks or appends the interrupted assistant reply in conversation history so the LLM knows
+ * exactly where the user cut in and NEVER continues reciting the unspoken remainder of an old reply.
+ */
+export function annotateInterruptedAssistantHistory(
+  messages: ChatMessage[],
+  spokenExcerpt?: string | null,
+): ChatMessage[] {
+  const marker = "[说到这里被用户插话打断，后半段未播完已作废，直接响应新意图，不要续念旧内容]";
+  const cleanExcerpt = (spokenExcerpt ?? "").trim();
+  const next = [...messages];
+  const lastIdx = next.length - 1;
+  const last = lastIdx >= 0 ? next[lastIdx] : null;
+
+  if (last && last.role === "assistant" && (!last.toolCalls || last.toolCalls.length === 0)) {
+    if (last.text.includes("被用户插话打断") || last.text.includes("被用户打断")) {
+      return next;
+    }
+    const base = cleanExcerpt || last.text.trim().slice(0, 60);
+    next[lastIdx] = {
+      ...last,
+      text: base ? `${base}… ${marker}` : marker,
+    };
+    return next;
+  }
+
+  if (cleanExcerpt) {
+    next.push({
+      role: "assistant",
+      text: `${cleanExcerpt}… ${marker}`,
+    });
+  }
+  return next;
+}
+
+/**
+ * Grabs a real-time frame from Halo's persistent 30fps damage-driven SCStream with freshness
+ * verification:
+ *  - `tier: "action"` -> crisp 1:1 logical up to 1920px, JPEG 0.85 (GUI clicking & visual verify)
+ *  - `tier: "chat"`   -> fast 1280px, JPEG 0.76 (live conversation & side-channel perception)
+ *  - `maxFrameAgeMs`  -> prevents stale cached frames after Space switches / idle stalls
  */
 async function grabLiveSharedScreenFrame(opts?: {
+  tier?: "chat" | "action";
   requireFreshAfterAction?: boolean;
   freshWaitBudgetMs?: number;
+  maxFrameAgeMs?: number;
+  prevFrameHash?: string;
+  skipIfUnchanged?: boolean;
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
+  const tier = opts?.tier ?? "action";
+  const maxWidth = tier === "chat" ? 1280 : 1920;
+  const quality = tier === "chat" ? 0.76 : 0.85;
+  const maxFrameAgeMs = opts?.requireFreshAfterAction
+    ? undefined
+    : (opts?.maxFrameAgeMs ?? 2500);
   const capStartedAt = Date.now();
   try {
-    const cap = await Native.captureScreen(1920, false, {
+    const cap = await Native.captureScreen(maxWidth, false, {
       cursorOnly: true,
       useStreamCache: true,
-      quality: 0.85,
+      quality,
       aspectAlign: preset.protocol === "anthropic",
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
+      maxFrameAgeMs,
+      prevFrameHash: opts?.prevFrameHash,
+      skipIfUnchanged: opts?.skipIfUnchanged ?? false,
     });
+    if (cap.unchanged) {
+      if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
+      return {
+        images: [],
+        metaLine: `Live screen unchanged (${cap.frontmostApp || lastFrontmostApp || "Desktop"}) [source=${cap.frameSource || "scstream_unchanged"}]`,
+        unchanged: true,
+        screenChanged: false,
+        roiChanged: false,
+        frameSource: cap.frameSource || "scstream_unchanged",
+        frameAgeMs: cap.frameAgeMs,
+        captureMs: cap.captureMs,
+        frameHash: cap.frameHash,
+        frontmostApp: cap.frontmostApp || lastFrontmostApp || "",
+        frontmostWindow: cap.frontmostWindow || "",
+      };
+    }
     if (!cap.base64 && (!Array.isArray(cap.screens) || cap.screens.length === 0)) {
       logEvent({
         level: "warn",
@@ -3760,11 +3867,11 @@ async function grabLiveSharedScreenFrame(opts?: {
         : [{ base64: cap.base64, mimeType: cap.mimeType }];
     const screenChanged = cap.screenChanged !== undefined ? Boolean(cap.screenChanged) : !cap.unchanged;
     const roiChanged = Boolean(cap.roiChanged);
-    const frameSource = cap.frameSource || "scstream_cache";
+    const frameSource = cap.frameSource || "scstream_live";
     const statusTag = opts?.requireFreshAfterAction
       ? ` [source=${frameSource}, screenChanged=${screenChanged}${roiChanged ? ", roiChanged=true" : ""}]`
-      : ` [source=${frameSource}]`;
-    let metaLine = `Live shared screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
+      : ` [source=${frameSource}${typeof cap.frameAgeMs === "number" ? `, age=${cap.frameAgeMs}ms` : ""}]`;
+    let metaLine = `Live real-time screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
     if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
       metaLine += `\nActive macOS system overlays (click via logical (cx, cy)): ${JSON.stringify(cap.activeSystemOverlays).slice(0, 2000)}`;
     }
@@ -3777,6 +3884,7 @@ async function grabLiveSharedScreenFrame(opts?: {
       msg: `${frameSource} ${cap.frontmostApp || "Desktop"} (${cap.imageWidth}x${cap.imageHeight})${opts?.requireFreshAfterAction ? ` changed=${screenChanged}` : ""}`,
       data: {
         frameSource,
+        tier,
         ...(typeof cap.frameAgeMs === "number" ? { frameAgeMs: cap.frameAgeMs } : {}),
         ...(typeof cap.captureMs === "number" ? { captureMs: cap.captureMs } : {}),
         imageSize: `${cap.imageWidth}x${cap.imageHeight}`,
@@ -3789,6 +3897,7 @@ async function grabLiveSharedScreenFrame(opts?: {
     return {
       images,
       metaLine,
+      unchanged: false,
       screenChanged,
       roiChanged,
       frameSource,
@@ -3812,16 +3921,64 @@ async function grabLiveSharedScreenFrame(opts?: {
   }
 }
 
-async function captureLiveSharedScreenMessage(promptPrefix: string): Promise<ChatMessage> {
-  const frame = await grabLiveSharedScreenFrame();
+async function captureLiveSharedScreenMessage(
+  promptPrefix: string,
+  opts?: {
+    tier?: "chat" | "action";
+    maxFrameAgeMs?: number;
+    prevFrameHash?: string | null;
+    prevFrontmostApp?: string;
+    forceIncludeImage?: boolean;
+    historyHasImage?: boolean;
+  },
+): Promise<{
+  msg: ChatMessage;
+  frameHash?: string;
+  frontmostApp?: string;
+  includedImage: boolean;
+}> {
+  const frame = await grabLiveSharedScreenFrame({
+    tier: opts?.tier ?? "action",
+    maxFrameAgeMs: opts?.maxFrameAgeMs ?? 2000,
+  });
   if (frame) {
+    const dedupe = shouldDedupeLiveScreenFrame({
+      prevFrameHash: opts?.prevFrameHash ?? null,
+      prevFrontmostApp: opts?.prevFrontmostApp ?? "",
+      nextFrameHash: frame.frameHash,
+      nextFrontmostApp: frame.frontmostApp,
+      forceIncludeImage: Boolean(opts?.forceIncludeImage),
+      historyHasImage: Boolean(opts?.historyHasImage),
+    });
+    if (dedupe) {
+      return {
+        msg: {
+          role: "user",
+          text: `${promptPrefix}\n[实时画面已核验：与上一帧完全一致，无视觉变化 (${frame.frontmostApp || "Desktop"}${frame.frontmostWindow ? ` · ${frame.frontmostWindow}` : ""})]`,
+        },
+        frameHash: frame.frameHash,
+        frontmostApp: frame.frontmostApp,
+        includedImage: false,
+      };
+    }
     return {
-      role: "user",
-      text: `${promptPrefix}\n${frame.metaLine}`,
-      images: frame.images,
+      msg: {
+        role: "user",
+        text: `${promptPrefix}\n${frame.metaLine}`,
+        images: frame.images,
+      },
+      frameHash: frame.frameHash,
+      frontmostApp: frame.frontmostApp,
+      includedImage: frame.images.length > 0,
     };
   }
-  return captureObservationMessage(promptPrefix);
+  const fallback = await captureObservationMessage(promptPrefix);
+  return {
+    msg: fallback,
+    includedImage: Boolean(
+      fallback.role !== "assistant" && Array.isArray(fallback.images) && fallback.images.length > 0,
+    ),
+  };
 }
 
 /**
@@ -3905,6 +4062,7 @@ export async function startRealtimeSession(
   let activeSpeech: LocalSpeechPipeline | null = null;
   let activeSideAbort: AbortController | null = null;
   let activeSideSpeech: LocalSpeechPipeline | null = null;
+  let activeSideTurnGen = 0;
   let sideReplySeq = 0;
   let activeSharedTurnGen = nextLocalTurnGen();
   let isTurnBusy = false;
@@ -3914,12 +4072,39 @@ export async function startRealtimeSession(
   let turnRunSeq = 0;
   let activeTurnRunId = 0;
   let lastInterruptedAssistantSnippet: string | null = null;
+  let lastSpokenTurnState: {
+    turnGen: number;
+    clauses: string[];
+    fullText: string;
+    startedAt: number;
+  } | null = null;
+  let lastFedFrameHash: string | null = null;
+  let lastFedFrontmostApp = "";
+  let lastSpeechPrewarmAt = 0;
   let lastUserInputAtMs = 0;
   let lastPendingUserText = "";
   let lastPushedUserMsgRef: ChatMessage | null = null;
   let turnExecutionChain: Promise<void> = Promise.resolve();
   const liveTurnSteers: string[] = [];
   const sessionAbort = new AbortController();
+
+  const isSideChannelAudioActive = (): boolean =>
+    Boolean(activeSideAbort) || (activeSideTurnGen > 0 && isLocalSpeakerActive());
+
+  const estimateInterruptedExcerpt = (): string => {
+    const activePartial =
+      activeSideSpeech?.getSpokenText().trim() ||
+      activeSpeech?.getSpokenText().trim() ||
+      "";
+    if (activePartial) return activePartial;
+    if (lastSpokenTurnState && isLocalSpeakerActive()) {
+      const elapsedSec = Math.max(0.2, (Date.now() - lastSpokenTurnState.startedAt) / 1000);
+      // Approximate ~4.8 Chinese chars/sec spoken rate so history reflects what the user actually heard
+      const estChars = Math.max(12, Math.min(lastSpokenTurnState.fullText.length, Math.round(elapsedSec * 4.8)));
+      return lastSpokenTurnState.fullText.slice(0, estChars).trim();
+    }
+    return "";
+  };
 
   const hasActiveRealtimeTask = (): boolean =>
     isTurnBusy && (isExecutingTools || activeStepIndex > 0 || liveTaskPlan().length > 0 || turnHasSpokenOrActed);
@@ -3951,8 +4136,9 @@ export async function startRealtimeSession(
   };
 
   const cancelSideChannelReply = (): boolean => {
-    const wasRunning = Boolean(activeSideAbort || activeSideSpeech);
+    const wasRunning = Boolean(activeSideAbort || activeSideSpeech || activeSideTurnGen > 0);
     sideReplySeq += 1;
+    activeSideTurnGen = 0;
     activeSideSpeech?.cancel();
     activeSideSpeech = null;
     activeSideAbort?.abort("interrupted");
@@ -3962,13 +4148,16 @@ export async function startRealtimeSession(
   };
 
   /**
-   * Concurrent side-channel reply for NORMAL interruptions (unrelated questions / chitchat)
-   * while a background or multi-step task is running. NEVER aborts, pauses, or pollutes the
-   * active background task's conversation, plan, or tool execution!
+   * Concurrent side-channel reply for NORMAL interruptions (unrelated questions / chitchat /
+   * screen commentary) while a background or multi-step task is running. Equipped with live
+   * real-time screen frames and recent conversation context, while NEVER aborting or polluting
+   * the active background task's plan or tool execution!
    */
   const runSideChannelReply = (spokenText: string) => {
     cancelSideChannelReply();
     const mySideId = ++sideReplySeq;
+    const sideTurnGen = nextLocalTurnGen();
+    activeSideTurnGen = sideTurnGen;
     const sideAbort = new AbortController();
     activeSideAbort = sideAbort;
     const onSessionAbort = () => sideAbort.abort("session_stopped");
@@ -3994,7 +4183,7 @@ export async function startRealtimeSession(
     void (async () => {
       let streamingId: string | null = null;
       const sideSpeech = new LocalSpeechPipeline({
-        turnGen: nextLocalTurnGen(),
+        turnGen: sideTurnGen,
         stepIndex: 0,
         contextHint: spokenText,
         deferPrematureCompletion: false,
@@ -4024,17 +4213,41 @@ export async function startRealtimeSession(
       activeSideSpeech = sideSpeech;
 
       try {
+        const recentTurns = liveRealtimeTranscriptBuffer
+          .slice(-6)
+          .map((t) => `${t.role === "user" ? "用户" : "Halo"}：${t.text.slice(0, 160)}`)
+          .join("\n");
+        const sideFrame = effectiveVision
+          ? await grabLiveSharedScreenFrame({
+              tier: isExplicitScreenQuery(spokenText) ? "action" : "chat",
+              maxFrameAgeMs: 2000,
+            })
+          : null;
+        if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+
         const sidePrompt = [
-          "你是 Halo 的实时语音快捷对话通道。当前后台正在独立运行一项任务，用户进行了一次普通口头打断/旁白提问。",
-          `当前后台任务（继续运行中，不受本次回复影响）：${bgTaskSummary}`,
-          "要求：用 1~2 句极其自然简短的口语直接回答用户的提问；不要假装停止或修改后台任务；如果用户其实是想改后台任务，顺口提醒一句可以直接说明怎么改即可。",
-        ].join("\n");
+          "你是 Halo 的实时语音伴随对话通道。当前后台正在独立运行一项操作任务，用户在一边顺口插话、闲聊或问屏幕上的内容。",
+          `当前后台任务（继续运行中，不受本次聊天影响）：${bgTaskSummary}`,
+          recentTurns ? `最近几句对话上下文：\n${recentTurns}` : "",
+          "风格要求：像坐在旁边的朋友一样自然松弛地陪聊、直接回应用户的话或结合最新实时画面解答；不用硬限制字数，也不要机械套话；不要假装停止或修改后台任务，如果用户其实是想改后台任务，顺口提一句直接说怎么改就行。",
+          SPOKEN_OUTPUT_NOTE,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const sideUserMsg: ChatMessage = sideFrame && sideFrame.images.length > 0
+          ? {
+              role: "user",
+              text: `${spokenText}\n${sideFrame.metaLine}`,
+              images: sideFrame.images,
+            }
+          : { role: "user", text: spokenText };
 
         const res = await callModel({
           preset,
           creds,
           systemPrompt: sidePrompt,
-          messages: [{ role: "user", text: spokenText }],
+          messages: [sideUserMsg],
           tools: [],
           thinkingLevelOverride: "minimal",
           signal: sideAbort.signal,
@@ -4047,6 +4260,14 @@ export async function startRealtimeSession(
         if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
         const cleanReply =
           finalDisplay || parseVoiceToneTag(parsePointTag(res.text).spokenText).cleanText;
+        if (sideSpeech.hasEnqueuedSpeech() && cleanReply) {
+          lastSpokenTurnState = {
+            turnGen: sideTurnGen,
+            clauses: sideSpeech.getEnqueuedClauses(),
+            fullText: cleanReply,
+            startedAt: Date.now(),
+          };
+        }
         if (cleanReply && !streamingId) {
           appendTimeline({ kind: "assistant", title: cleanReply });
         }
@@ -4223,20 +4444,30 @@ export async function startRealtimeSession(
       }
       const interruptedSnippet = lastInterruptedAssistantSnippet;
       lastInterruptedAssistantSnippet = null;
-      if (interruptedSnippet) {
-        liveConversation.push({
-          role: "assistant",
-          text: `${interruptedSnippet}… [说到这里被用户打断，未说完内容已作废]`,
-        });
+      if (interruptedSnippet || turnOpts?.interruptedPivot) {
+        liveConversation = annotateInterruptedAssistantHistory(liveConversation, interruptedSnippet);
       }
       const promptPrefix =
         turnOpts?.interruptedPivot || interruptedSnippet
           ? `User interrupted you and switched direction (voice): ${spokenText}`
           : `User says (voice): ${spokenText}`;
-      const obsMsg = await captureLiveSharedScreenMessage(promptPrefix);
+      const historyHasImage = liveConversation.some(
+        (m) => m.role !== "assistant" && Array.isArray(m.images) && m.images.length > 0,
+      );
+      const explicitScreen = isExplicitScreenQuery(spokenText);
+      const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
+        tier: explicitScreen ? "action" : "chat",
+        maxFrameAgeMs: explicitScreen ? 800 : 2000,
+        prevFrameHash: lastFedFrameHash,
+        prevFrontmostApp: lastFedFrontmostApp,
+        forceIncludeImage: explicitScreen || Boolean(turnOpts?.interruptedPivot),
+        historyHasImage,
+      });
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-      liveConversation.push(obsMsg);
-      lastPushedUserMsgRef = obsMsg;
+      if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
+      if (obsRes.frontmostApp) lastFedFrontmostApp = obsRes.frontmostApp;
+      liveConversation.push(obsRes.msg);
+      lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
@@ -4264,9 +4495,17 @@ export async function startRealtimeSession(
           });
           const steerObs = await captureLiveSharedScreenMessage(
             `[用户通话中实时引导/调整思路]: ${mergedSteer}`,
+            {
+              tier: "action",
+              maxFrameAgeMs: 800,
+              forceIncludeImage: true,
+              historyHasImage: true,
+            },
           );
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-          liveConversation.push(steerObs);
+          if (steerObs.frameHash) lastFedFrameHash = steerObs.frameHash;
+          if (steerObs.frontmostApp) lastFedFrontmostApp = steerObs.frontmostApp;
+          liveConversation.push(steerObs.msg);
           pruneOldScreenImages();
         }
 
@@ -4335,9 +4574,18 @@ export async function startRealtimeSession(
             stepIndex: step,
             contextHint: spokenText,
             deferPrematureCompletion: tools.length > 0,
-            deferIntermediateUntilNoToolCalls: step >= 1 && tools.length > 0,
-            maxToolStepClauses: step === 0 ? 1 : 0,
             isSpeakerActive: isLocalSpeakerActive,
+            enqueueSink: async (turnGen, clause, voice, instruct) => {
+              // Audio arbitration: never clobber an active concurrent side-channel reply
+              // answering the user's live interruption while this background step runs.
+              if (step >= 1 && isSideChannelAudioActive() && activeSideTurnGen !== turnGen) {
+                return;
+              }
+              if (activeSideTurnGen > 0 && !isSideChannelAudioActive()) {
+                activeSideTurnGen = 0;
+              }
+              await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+            },
             onDisplayText: (display) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
               if (!streamingAssistantId) {
@@ -4565,6 +4813,14 @@ export async function startRealtimeSession(
 
         const cleanReply = finalDisplay || parseVoiceToneTag(parsePointTag(response.text).spokenText).cleanText;
         const streamingAssistantId = getStreamingId();
+        if (speech.hasEnqueuedSpeech() && cleanReply) {
+          lastSpokenTurnState = {
+            turnGen: speech.turnGen,
+            clauses: speech.getEnqueuedClauses(),
+            fullText: cleanReply,
+            startedAt: Date.now(),
+          };
+        }
         if (cleanReply) {
           if (!hasToolCalls) {
             if (!streamingAssistantId) {
@@ -4582,8 +4838,13 @@ export async function startRealtimeSession(
               saveSessionOutcome(callSessionId, cleanReply);
               setSessionDuration(callSessionId, getLiveSessionDurationMs());
             }
-          } else if (streamingAssistantId) {
-            updateTimelineTitle(streamingAssistantId, cleanReply);
+          } else {
+            if (streamingAssistantId) {
+              updateTimelineTitle(streamingAssistantId, cleanReply);
+            }
+            if (speech.hasEnqueuedSpeech()) {
+              liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
+            }
           }
         }
 
@@ -4637,24 +4898,24 @@ export async function startRealtimeSession(
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
         }
 
-        // Pre-Action Speech Commit Gate: if the user started speaking or ASR is mid-transcription
-        // right before a GUI mutation fires, pause briefly (<= 900ms) so "stop!" or mid-flight
-        // target corrections abort the obsolete click BEFORE it hits the desktop!
+        // Lightweight Pre-Action ASR Commit Gate: ONLY pause briefly (<= 280ms) when an ASR chunk
+        // from a just-finished user utterance is actively in flight (in case they just said "stop!"
+        // or corrected the target), NEVER blocking desktop actions while the user chats casually.
         if (
           hasGuiMutationTool &&
-          isUserCurrentlySpeakingOrTranscribing() &&
+          isAsrTranscribingOrQueued() &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          const gateDeadline = Date.now() + 900;
+          const gateDeadline = Date.now() + 280;
           while (
             Date.now() < gateDeadline &&
-            isUserCurrentlySpeakingOrTranscribing() &&
+            isAsrTranscribingOrQueued() &&
             !turnAbort.signal.aborted &&
             activeTurnRunId === myTurnRunId &&
             liveTurnSteers.length === 0
           ) {
-            await sleepAbortable(40, turnAbort.signal);
+            await sleepAbortable(30, turnAbort.signal);
           }
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
             pushMissingToolPlaceholders(response.toolCalls, {
@@ -4905,9 +5166,11 @@ export async function startRealtimeSession(
           }
         }
 
-        // Event-driven post-action freshness barrier (zero hardcoded fixed sleep, zero silent
-        // screenshot fallback when SCStream is running): returns settled SCStream frame +
-        // explicit screenChanged/roiChanged telemetry + anti-rework diagnosis on unchanged clicks.
+        // Event-driven post-action freshness barrier (zero hardcoded fixed sleep):
+        //  - After GUI mutations: returns settled high-clarity SCStream frame + change telemetry.
+        //  - After non-GUI-mutation tools (mouse_move, wait, run_shell, get_ui_tree, etc.): runs
+        //    a fast change-driven live check and pushes the latest real-time frame whenever the
+        //    screen actually changed, so the model never operates on stale visuals.
         if (
           ranGuiMutation &&
           effectiveVision &&
@@ -4918,9 +5181,12 @@ export async function startRealtimeSession(
             keepDetached: turnUsedSpatialMouse,
           });
           const freshFrame = await grabLiveSharedScreenFrame({
+            tier: "action",
             requireFreshAfterAction: true,
-            freshWaitBudgetMs: ranAppLaunchTool ? 680 : 300,
+            freshWaitBudgetMs: ranAppLaunchTool ? 680 : 320,
           });
+          if (freshFrame?.frameHash) lastFedFrameHash = freshFrame.frameHash;
+          if (freshFrame?.frontmostApp) lastFedFrontmostApp = freshFrame.frontmostApp;
           if (batchGuiTrace) {
             recordGuiTraceAsync(
               buildGuiTraceEntry({
@@ -4989,6 +5255,41 @@ export async function startRealtimeSession(
                 ...lastMsg,
                 content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]${noChangeHint}`,
                 images: freshFrame.images,
+              };
+              pruneOldScreenImages();
+            }
+          }
+        } else if (
+          !ranGuiMutation &&
+          effectiveVision &&
+          !turnAbort.signal.aborted &&
+          activeTurnRunId === myTurnRunId &&
+          liveConversation.length > 0
+        ) {
+          const lastIdx = liveConversation.length - 1;
+          const lastMsg = liveConversation[lastIdx];
+          const batchAlreadyHasImage =
+            lastMsg?.role === "tool" && Array.isArray(lastMsg.images) && lastMsg.images.length > 0;
+          if (lastMsg && lastMsg.role === "tool" && !batchAlreadyHasImage) {
+            const deltaFrame = await grabLiveSharedScreenFrame({
+              tier: "action",
+              maxFrameAgeMs: 800,
+              prevFrameHash: lastFedFrameHash ?? undefined,
+              skipIfUnchanged: true,
+            });
+            if (
+              deltaFrame &&
+              !deltaFrame.unchanged &&
+              deltaFrame.images.length > 0 &&
+              !turnAbort.signal.aborted &&
+              activeTurnRunId === myTurnRunId
+            ) {
+              if (deltaFrame.frameHash) lastFedFrameHash = deltaFrame.frameHash;
+              if (deltaFrame.frontmostApp) lastFedFrontmostApp = deltaFrame.frontmostApp;
+              liveConversation[lastIdx] = {
+                ...lastMsg,
+                content: `${lastMsg.content}\n[Live real-time screen updated — visual change detected: ${deltaFrame.metaLine}]`,
+                images: deltaFrame.images,
               };
               pruneOldScreenImages();
             }
@@ -5091,11 +5392,13 @@ export async function startRealtimeSession(
     activeTurnRunId = myTurnRunId;
     lastUserInputAtMs = Date.now();
     lastPendingUserText = effectiveSpoken;
-    if (isTurnBusy) {
-      const partial = activeSpeech?.getSpokenText().trim() ?? "";
+    const wasPreemptingBusy = isTurnBusy;
+    if (wasPreemptingBusy) {
+      const partial = estimateInterruptedExcerpt();
       if (partial && !lastInterruptedAssistantSnippet) {
         lastInterruptedAssistantSnippet = partial;
       }
+      lastSpokenTurnState = null;
       activeSpeech?.cancel();
       activeSpeech = null;
       activeStepAbort?.abort("preempted");
@@ -5103,11 +5406,17 @@ export async function startRealtimeSession(
       activeTurnAbort?.abort("preempted");
       void Native.cancelActiveExecution().catch(() => undefined);
     }
-    // Strictly serialize turn execution so an aborted previous turn always finishes its
-    // missing-tool placeholder cleanup BEFORE the next turn mutates `liveConversation`.
-    turnExecutionChain = turnExecutionChain
-      .catch(() => undefined)
-      .then(() => runVoiceTurn(effectiveSpoken, myTurnRunId, opts));
+    // Wait briefly (<= 180ms when preempting a slow tool) so normal cleanup completes first
+    // without ever letting a sluggish shell/app tool block a fresh user voice intent!
+    const prevChain = turnExecutionChain.catch(() => undefined);
+    const gate = wasPreemptingBusy
+      ? Promise.race([prevChain, new Promise<void>((r) => setTimeout(r, 180))])
+      : prevChain;
+    turnExecutionChain = gate.then(() => {
+      if (activeTurnRunId !== myTurnRunId) return;
+      liveConversation = sanitizeMessageHistory(liveConversation);
+      return runVoiceTurn(effectiveSpoken, myTurnRunId, opts);
+    });
   };
 
   const cancelLiveActionOnly = (): boolean => {
@@ -5152,10 +5461,12 @@ export async function startRealtimeSession(
     const hadSide = cancelSideChannelReply();
     const hadSpeech = Boolean(activeSpeech) || isLocalSpeakerActive();
     if (!hadSide && !hadSpeech) return false;
-    const partial = activeSpeech?.getSpokenText().trim() ?? "";
+    const partial = estimateInterruptedExcerpt();
     if (partial) {
       lastInterruptedAssistantSnippet = partial;
+      liveConversation = annotateInterruptedAssistantHistory(liveConversation, partial);
     }
+    lastSpokenTurnState = null;
     activeSpeech?.cancel();
     activeSpeech = null;
     activeSharedTurnGen = nextLocalTurnGen();
@@ -5252,6 +5563,9 @@ export async function startRealtimeSession(
           liveVoiceCompactedCount = 0;
           liveVoiceOriginalGoal = "";
           lastPushedUserMsgRef = null;
+          lastFedFrameHash = null;
+          lastFedFrontmostApp = "";
+          lastSpokenTurnState = null;
           liveTaskPlan.set([]);
         });
       if (liveRealtimeTranscriptBuffer.length > 0) {
@@ -5432,17 +5746,27 @@ export async function startRealtimeSession(
       isAssistantBusy: () => isTurnBusy || Boolean(activeSideAbort),
       isExecutingTools: () => isExecutingTools,
       callbacks: {
+        onUserSpeechStart: () => {
+          // Pre-warm SCStream & content filter as soon as the user begins speaking so the live
+          // frame is hot and zero-latency when ASR completes a second later.
+          const now = Date.now();
+          if (effectiveVision && !sessionAbort.signal.aborted && now - lastSpeechPrewarmAt >= 1200) {
+            lastSpeechPrewarmAt = now;
+            void grabLiveSharedScreenFrame({ tier: "chat", maxFrameAgeMs: 1500 }).catch(
+              () => undefined,
+            );
+          }
+        },
         onBargeIn: () => {
           // Immediately silence outgoing TTS (both foreground & side-channel) in ANY state,
-          // WITHOUT destructively aborting an ongoing multi-step or background task before ASR
-          // classifies whether the user made a normal interruption, steering, or cancel!
-          const partial =
-            activeSideSpeech?.getSpokenText().trim() ||
-            activeSpeech?.getSpokenText().trim() ||
-            "";
+          // accurately capturing the interrupted spoken excerpt even after LLM streaming finished,
+          // WITHOUT destructively aborting an ongoing multi-step task before ASR classifies intent!
+          const partial = estimateInterruptedExcerpt();
           if (partial) {
             lastInterruptedAssistantSnippet = partial;
+            liveConversation = annotateInterruptedAssistantHistory(liveConversation, partial);
           }
+          lastSpokenTurnState = null;
           cancelSideChannelReply();
           activeSpeech?.cancel();
           activeSpeech = null;

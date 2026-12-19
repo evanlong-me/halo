@@ -589,7 +589,7 @@ static SCShareableContent *fetchShareableContentCached(
     BOOL *outTimedOut
 ) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (!forceRefresh && sCachedContent && (now - sCachedContentAt) < 0.45) {
+    if (!forceRefresh && sCachedContent && (now - sCachedContentAt) < 0.15) {
         if (outErr) *outErr = nil;
         if (outTimedOut) *outTimedOut = NO;
         return sCachedContent;
@@ -637,9 +637,9 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.colorSpaceName = kCGColorSpaceSRGB;
     if (forContinuousStream) {
-        // Damage-driven up to 20 FPS (50ms min interval): static screens emit 0 frames (0% CPU),
-        // while clicks, typing, menus, and window switches surface within 16-50ms instead of 500ms!
-        cfg.minimumFrameInterval = CMTimeMake(1, 20);
+        // Damage-driven up to 30 FPS (33ms min interval): static screens emit 0 frames (0% CPU),
+        // while clicks, typing, menus, and window switches surface within 16-33ms!
+        cfg.minimumFrameInterval = CMTimeMake(1, 30);
         cfg.queueDepth = 3;
     }
     return cfg;
@@ -786,6 +786,8 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 @property(nonatomic, assign) uint64_t lastReadSeq;
 @property(nonatomic, assign) CFAbsoluteTime latestFrameAt;
 @property(nonatomic, assign) CFAbsoluteTime lastFilterUpdateAt;
+@property(nonatomic, assign) pid_t lastFilterFrontPid;
+@property(nonatomic, assign) CFAbsoluteTime frontmostChangedAt;
 @end
 
 static os_unfair_lock sActionEpochLock = OS_UNFAIR_LOCK_INIT;
@@ -890,13 +892,22 @@ static int32_t sActionExpectWindowChange = 0;
                      showCursor:(BOOL)showCursor
                           error:(NSError **)outErr {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    pid_t frontPid = frontApp ? frontApp.processIdentifier : 0;
     if (self.running && self.stream &&
         self.displayID == display.displayID &&
         self.width == targetW &&
         self.height == targetH &&
         self.showCursor == showCursor) {
-        // Periodically refresh excluded windows filter (every ~2.5s) without restarting the stream
-        if ((now - self.lastFilterUpdateAt) >= 2.5) {
+        BOOL frontChanged = (frontPid > 0 && self.lastFilterFrontPid > 0 && frontPid != self.lastFilterFrontPid);
+        if (frontChanged) {
+            self.frontmostChangedAt = now;
+            self.lastFilterFrontPid = frontPid;
+        } else if (frontPid > 0 && self.lastFilterFrontPid == 0) {
+            self.lastFilterFrontPid = frontPid;
+        }
+        // Refresh excluded windows filter immediately on app switch or every ~1.2s without restarting stream
+        if (frontChanged || (now - self.lastFilterUpdateAt) >= 1.2) {
             self.lastFilterUpdateAt = now;
             [self.stream updateContentFilter:filter completionHandler:^(NSError *error) {
                 (void)error;
@@ -939,28 +950,67 @@ static int32_t sActionExpectWindowChange = 0;
     self.showCursor = showCursor;
     self.running = YES;
     self.lastFilterUpdateAt = now;
+    self.lastFilterFrontPid = frontPid;
+    self.frontmostChangedAt = 0.0;
+
+    // Wait briefly (<= 180ms) for the initial SCStream frame so live calls immediately get a
+    // real-time stream frame instead of falling back to a one-shot screenshot on startup/display switch.
+    CFAbsoluteTime firstFrameDeadline = CFAbsoluteTimeGetCurrent() + 0.18;
+    [_frameCond lock];
+    while (self.running && _latestBuffer == NULL) {
+        CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
+        if (cur >= firstFrameDeadline) break;
+        [_frameCond waitUntilDate:[NSDate dateWithTimeIntervalSinceReferenceDate:firstFrameDeadline]];
+    }
+    [_frameCond unlock];
     return YES;
 }
 
 - (CGImageRef)copyLatestImageWithSeq:(uint64_t *)outSeq
                     outFrameAgeMs:(int64_t *)outFrameAgeMs
                    unchangedSinceSeq:(uint64_t)expectedSeq
+                       maxFrameAgeMs:(int32_t)maxFrameAgeMs
                      outWasUnchanged:(BOOL *)outWasUnchanged {
     [_frameCond lock];
+    // If the frontmost app just changed and no SCStream damage frame has landed yet, wait briefly
+    // (<= 120ms) for the live damage frame before falling back to a fresh one-shot capture.
+    if (self.running && self.frontmostChangedAt > 0.0 && _latestFrameAt < self.frontmostChangedAt) {
+        CFAbsoluteTime waitDeadline = CFAbsoluteTimeGetCurrent() + 0.12;
+        while (self.running && _latestFrameAt < self.frontmostChangedAt) {
+            CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
+            if (cur >= waitDeadline) break;
+            [_frameCond waitUntilDate:[NSDate dateWithTimeIntervalSinceReferenceDate:waitDeadline]];
+        }
+    }
+
     uint64_t seq = _latestSeq;
     CFAbsoluteTime frameAt = _latestFrameAt;
-    if (expectedSeq > 0 && seq > 0 && seq == expectedSeq && _latestBuffer != NULL) {
+    int64_t ageMs = frameAt > 0.0
+        ? (int64_t)llround(fmax(0.0, (CFAbsoluteTimeGetCurrent() - frameAt) * 1000.0))
+        : -1;
+    BOOL staleByAppSwitch = (self.frontmostChangedAt > 0.0 && frameAt < self.frontmostChangedAt);
+    BOOL staleByAge = (maxFrameAgeMs > 0 && (ageMs < 0 || ageMs > (int64_t)maxFrameAgeMs));
+
+    if (_latestBuffer == NULL || staleByAppSwitch || staleByAge) {
         [_frameCond unlock];
         if (outSeq) *outSeq = seq;
-        if (outFrameAgeMs) *outFrameAgeMs = frameAt > 0.0 ? (int64_t)llround(fmax(0.0, (CFAbsoluteTimeGetCurrent() - frameAt) * 1000.0)) : -1;
+        if (outFrameAgeMs) *outFrameAgeMs = ageMs;
+        if (outWasUnchanged) *outWasUnchanged = NO;
+        return NULL;
+    }
+
+    if (expectedSeq > 0 && seq > 0 && seq == expectedSeq) {
+        [_frameCond unlock];
+        if (outSeq) *outSeq = seq;
+        if (outFrameAgeMs) *outFrameAgeMs = ageMs;
         if (outWasUnchanged) *outWasUnchanged = YES;
         return NULL;
     }
-    CVPixelBufferRef retained = _latestBuffer ? CVPixelBufferRetain(_latestBuffer) : NULL;
+    CVPixelBufferRef retained = CVPixelBufferRetain(_latestBuffer);
     [_frameCond unlock];
 
     if (outSeq) *outSeq = seq;
-    if (outFrameAgeMs) *outFrameAgeMs = frameAt > 0.0 ? (int64_t)llround(fmax(0.0, (CFAbsoluteTimeGetCurrent() - frameAt) * 1000.0)) : -1;
+    if (outFrameAgeMs) *outFrameAgeMs = ageMs;
     if (outWasUnchanged) *outWasUnchanged = NO;
     if (!retained) return NULL;
 
@@ -999,10 +1049,14 @@ static int32_t sActionExpectWindowChange = 0;
     if (endAt < startAt) {
         endAt = now;
     }
-    CFAbsoluteTime minFrameAt = (expectWin != 0) ? startAt : endAt;
+    // Always evaluate frames produced AFTER `startAt` (not `endAt`): fast clicks and multi-char
+    // typing often trigger WindowServer repaints BEFORE `GuiActionEpochGuard` drops at `endAt`,
+    // and comparing against `startSeq` + `startHash` / `startRoiHash` guarantees every real change
+    // is caught immediately instead of timing out with a false `scstream_unchanged`.
+    CFAbsoluteTime minFrameAt = startAt - 0.005;
     double budgetSec = (double)(budgetMs > 40 ? (budgetMs < 1500 ? budgetMs : 1500) : 280) / 1000.0;
     CFAbsoluteTime deadline = now + budgetSec;
-    const double settleQuietSec = (expectWin != 0) ? 0.11 : 0.07;
+    const double settleQuietSec = (expectWin != 0) ? 0.12 : 0.08;
 
     CVPixelBufferRef retained = NULL;
     uint64_t pickedSeq = 0;
@@ -1045,10 +1099,10 @@ static int32_t sActionExpectWindowChange = 0;
 
         CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
         if (detectedChange && _latestBuffer != NULL) {
-            // Let rapid multi-frame animations/menus settle briefly (<= 70ms quiet or max +140ms)
+            // Let rapid multi-frame animations/menus settle briefly (<= 80ms quiet or max +160ms)
             CFAbsoluteTime quietElapsed = cur - _latestFrameAt;
             CFAbsoluteTime sinceFirstChange = cur - firstChangeAt;
-            CFAbsoluteTime maxSettleSec = (expectWin != 0) ? 0.24 : 0.14;
+            CFAbsoluteTime maxSettleSec = (expectWin != 0) ? 0.30 : 0.16;
             if (quietElapsed >= settleQuietSec || sinceFirstChange >= maxSettleSec || cur >= deadline) {
                 retained = CVPixelBufferRetain(_latestBuffer);
                 pickedSeq = _latestSeq;
@@ -1312,7 +1366,8 @@ char *halo_capture_screens_json(
     uint64_t prev_frame_hash,
     int32_t skip_if_unchanged,
     int32_t require_fresh_after_action,
-    int32_t fresh_wait_budget_ms
+    int32_t fresh_wait_budget_ms,
+    int32_t max_frame_age_ms
 ) {
     @autoreleasepool {
         halo_ensure_windows_shareable();
@@ -1453,10 +1508,11 @@ char *halo_capture_screens_json(
                         } else {
                             BOOL streamUnchanged = NO;
                             int64_t age = 0;
-                            uint64_t checkSeq = (skip_if_unchanged != 0 && prev_frame_hash != 0) ? cache.lastReadSeq : 0;
+                            uint64_t checkSeq = (skip_if_unchanged != 0 && prev_frame_hash != 0 && max_frame_age_ms <= 0) ? cache.lastReadSeq : 0;
                             capturedImg = [cache copyLatestImageWithSeq:&seq
                                                           outFrameAgeMs:&age
                                                       unchangedSinceSeq:checkSeq
+                                                          maxFrameAgeMs:max_frame_age_ms
                                                         outWasUnchanged:&streamUnchanged];
                             frameAgeMs = age;
                             if (streamUnchanged) {
@@ -1466,7 +1522,7 @@ char *halo_capture_screens_json(
                                 frameSource = @"scstream_unchanged";
                             } else if (capturedImg) {
                                 cache.lastReadSeq = seq;
-                                frameSource = @"scstream_cache";
+                                frameSource = @"scstream_live";
                             }
                         }
                     } else if (streamErr) {
@@ -1478,7 +1534,9 @@ char *halo_capture_screens_json(
                     NSError *err = nil;
                     BOOL timedOut = NO;
                     capturedImg = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
-                    frameSource = (use_stream_cache && cursor_only) ? @"oneshot_fallback" : @"oneshot";
+                    frameSource = (use_stream_cache && cursor_only)
+                        ? (max_frame_age_ms > 0 ? @"oneshot_fresh" : @"oneshot_fallback")
+                        : @"oneshot";
                     frameAgeMs = 0;
                     if (err) lastCapErr = err;
                     if (timedOut) lastCapTimedOut = YES;

@@ -176,15 +176,14 @@ def synthesize_stream(
             break
         lang = detect_language(seg)
         token_cap = min(1280, max(160, len(seg) * 18))
-        # Short conversational lead-ins use crisp 0.55s streaming chunks for minimal Time-To-First-Audio
-        # so spoken guidance starts in sync with desktop cursor actions; longer prose uses wider chunks
-        # to eliminate redundant speech_tokenizer decoder overlap overhead.
+        # Compact streaming chunks across all sentence lengths keep Time-To-First-Audio snappy
+        # AND ensure mid-sentence barge-in cancellation releases MLX GPU within ~0.4-0.55s.
         if len(seg) <= 28:
-            interval = 0.45
+            interval = 0.38
         elif len(seg) <= 60:
-            interval = 0.75
+            interval = 0.48
         else:
-            interval = 1.15
+            interval = 0.55
         gen = _make_generator(
             model=model,
             text=seg,

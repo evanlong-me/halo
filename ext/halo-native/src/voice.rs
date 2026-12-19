@@ -1850,6 +1850,27 @@ pub fn transcribe_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<Trans
     }
 }
 
+/// Non-blocking barge-in cancellation safe to invoke directly from the real-time CoreAudio
+/// microphone callback thread: immediately fences the active TTS turn and dispatches a cancel
+/// command to the MLX daemon on a short-lived background thread without waiting for JS polling.
+pub fn cancel_tts_synthesis_nonblocking() {
+    CURRENT_TTS_TURN.store(0, Ordering::SeqCst);
+    TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+    if let Ok(mut router) = tts_turn_router().try_lock() {
+        router.cancel_active();
+    }
+    if let Ok(cancel_slot) = tts_cancel_stdin_slot().try_lock()
+        && let Some(stdin_arc) = cancel_slot.as_ref().cloned()
+    {
+        std::thread::spawn(move || {
+            if let Ok(mut stdin) = stdin_arc.lock() {
+                let _ = stdin.write_all(b"{\"cmd\":\"cancel\"}\n");
+                let _ = stdin.flush();
+            }
+        });
+    }
+}
+
 pub fn stop_speaking() {
     SPEAK_GEN.fetch_add(1, Ordering::SeqCst);
     CURRENT_TTS_TURN.store(0, Ordering::SeqCst);

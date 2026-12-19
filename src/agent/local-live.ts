@@ -41,10 +41,10 @@ const EN_PIVOT_INTENT_RE =
   /^(?:wait|hold on|actually|never\s*mind|scratch that|instead|forget that|switch to|let'?s\s+(?:do|check|try)|no,?\s+i\s+(?:mean|want))\b.+/i;
 
 const CN_EXPLICIT_ABANDON_PIVOT_RE =
-  /^(?:(?:先)?别(?:弄|做|查|找|管|点|搜|写|发)(?:这个|它|那个)?了|别管(?:这个|它|当前(?:任务)?)了|不用(?:弄|做|查|找|管|继续)(?:这个|它)?了?|算了[，,\s]+(?:帮我|给我|去|查|搜|打开|换|看|做|写)|换个(?:任务|方向|需求)|停一下[，,\s]+(?:帮我|去|换|做|查|打开))/;
+  /^(?:(?:先)?别(?:弄|做|查|找|管|点|搜|写|发)(?:这个|它|那个)?了|别管(?:这个|它|当前(?:任务)?)了|不用(?:弄|做|查|找|管|继续)(?:这个|它)?了?|算了[，,\s]+(?:帮我|给我|去|查|搜|打开|换|看|做|写)|换个(?:任务|方向|需求)|换个话题[，,\s]+(?:帮我|给我|去|查|搜|打开|看|写|发|做)|(?:先放一放|先不管(?:这个|它|前面)?|不用管(?:这个|它|前面)?了?|别继续(?:做|弄|查|点)?了)[，,\s]+.+|(?:先)?停一下[，,\s]+(?:帮我|去|换|做|查|打开|看))/;
 
 const EN_EXPLICIT_ABANDON_PIVOT_RE =
-  /^(?:forget that|scratch that|never\s*mind|abort that|drop that|stop that)[,\s]+.+/i;
+  /^(?:forget that|scratch that|never\s*mind|nevermind|abort that|drop that|stop that|leave that|switch topic|new topic)[,\s]+.+/i;
 
 const CN_SIDE_QUESTION_RE =
   /^(?:顺便问(?:一下|个)?|我(?:想问|要问|先问|问一下)|请问(?:一下)?|问个问题|话说|对了[，,\s]+.*(?:吗|呢|几|什么|谁|哪|怎么|为什么|[?？]$)|换个话题[，,\s]+.*(?:吗|呢|几|什么|谁|哪|怎么|为什么|[?？]$))/;
@@ -384,6 +384,10 @@ export class LocalSpeechPipeline {
     return this.spokenClauses.join("").trim();
   }
 
+  getEnqueuedClauses(): string[] {
+    return [...this.spokenClauses];
+  }
+
   wasInterrupted(): boolean {
     return this.interrupted;
   }
@@ -458,15 +462,17 @@ export class LocalSpeechPipeline {
       }
     }
 
-    // Action-synced backlog cap: prevent intermediate multi-step tool narration from queueing
-    // a multi-second audio backlog behind fast cursor actions.
+    // Gentle backlog guard: allow natural chat-while-acting across steps, only capping
+    // extreme multi-sentence queues while audio is already playing behind fast cursor actions.
     if (this.toolCallStarted) {
       const maxClauses =
         this.maxToolStepClauses !== undefined
           ? this.maxToolStepClauses
-          : this.stepIndex >= 1 && this.isSpeakerActiveProbe?.()
-            ? 1
-            : 2;
+          : this.stepIndex >= 1
+            ? this.isSpeakerActiveProbe?.()
+              ? 2
+              : 3
+            : 4;
       if (this.emittedClauseCount >= maxClauses) {
         return;
       }
@@ -530,6 +536,7 @@ export class LocalSpeechPipeline {
 
 export interface LocalLiveCallbacks {
   onUserUtterance: (text: string) => void;
+  onUserSpeechStart?: () => void;
   onBargeIn?: (reason?: "speech_barge_in" | "user_speech_start" | "ptt_press") => void;
   onSystemNote?: (title: string, detail?: string, ok?: boolean) => void;
   onSessionStopped?: () => void;
@@ -588,6 +595,17 @@ export function isUserCurrentlySpeakingOrTranscribing(): boolean {
   const cur = activeSession;
   if (!cur || cur.stopped) return false;
   return cur.userSpeaking || cur.pttHolding || cur.transcribing || cur.hasPendingAsr;
+}
+
+/**
+ * Returns true ONLY when an ASR transcription chunk is actively in flight or queued (i.e. the
+ * user just finished saying something that could be "stop!" / a target correction), without
+ * blocking desktop actions while the user is casually chatting mid-sentence.
+ */
+export function isAsrTranscribingOrQueued(): boolean {
+  const cur = activeSession;
+  if (!cur || cur.stopped) return false;
+  return cur.transcribing || cur.hasPendingAsr;
 }
 
 registerLiveCursorOwnerCheck(() => isRealtimeActivelyBusy());
@@ -1073,10 +1091,13 @@ export async function startLocalLiveSession(params: {
             const stitched = pendingIncompleteText ? `${pendingIncompleteText}${text}` : text;
             pendingIncompleteText = "";
 
-            // In live mode, hold clearly unfinished trailing fragments (e.g. "帮我把…", "点一下那个…")
-            // briefly (~700ms) so the user's continuation stitches seamlessly into one intent.
+            // In live mode when idle, hold clearly unfinished trailing fragments (e.g. "帮我把…",
+            // "点一下那个…") briefly (~450ms) so the user's continuation stitches seamlessly;
+            // never add extra hold latency while interrupting active speech/tasks.
             if (
               state.mode === "live" &&
+              !params.isAssistantBusy() &&
+              !latestSpeakerActive &&
               stitched.length <= 24 &&
               asrQueue.length === 0 &&
               isIncompleteTrailingUtterance(stitched)
@@ -1084,7 +1105,7 @@ export async function startLocalLiveSession(params: {
               pendingIncompleteText = stitched;
               pendingIncompleteTimer = setTimeout(() => {
                 flushPendingIncomplete();
-              }, 700);
+              }, 450);
               realtimeLiveStatus.set("继续说…");
             } else {
               state.callbacks.onUserUtterance(stitched);
@@ -1236,6 +1257,9 @@ export async function startLocalLiveSession(params: {
               interruptLocalSpeech();
               state.callbacks.onBargeIn?.("user_speech_start");
             }
+            if (gateOpen && !prevGateOpen) {
+              state.callbacks.onUserSpeechStart?.();
+            }
 
             state.userSpeaking = gateOpen;
             if (gateOpen && pendingIncompleteTimer) {
@@ -1269,7 +1293,8 @@ export async function startLocalLiveSession(params: {
                 const pcm = concatBytes(liveSpeechChunks);
                 liveSpeechChunks = [];
                 liveSpeechBytes = 0;
-                if (pcm.byteLength >= 7680) {
+                // 4800 bytes = 150ms @ 16kHz PCM16: preserves crisp short interjections ("停/好/不对")
+                if (pcm.byteLength >= 4800) {
                   enqueueAsrPcm(pcm);
                 } else {
                   restoreIdleStatusAndCursor();

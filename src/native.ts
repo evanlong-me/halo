@@ -334,6 +334,7 @@ export const Native = {
       skipIfUnchanged?: boolean;
       requireFreshAfterAction?: boolean;
       freshWaitBudgetMs?: number;
+      maxFrameAgeMs?: number;
     },
   ) =>
     callBridge<ScreenCaptureResult>("capture_screen", {
@@ -347,6 +348,7 @@ export const Native = {
       skipIfUnchanged: opts?.skipIfUnchanged ?? false,
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
+      maxFrameAgeMs: opts?.maxFrameAgeMs,
     }),
   ensureWindowsShareable: () =>
     callBridge<{ ok: boolean }>("ensure_windows_shareable"),

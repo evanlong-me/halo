@@ -331,7 +331,8 @@ impl VoiceFrontEnd {
         let available_10ms = self.capture_16k_accum.len() / AEC_FRAME_10MS;
         let mut out_16k: Vec<f32> = Vec::with_capacity(available_10ms * AEC_FRAME_10MS);
         let mut peak_rms = 0.0_f32;
-        let ai_speaking = tts_active || playback_rms > 0.003;
+        let speaker_audible = playback_rms > 0.003;
+        let ai_speaking = tts_active || speaker_audible;
         let silent_render = [0.0_f32; AEC_FRAME_10MS];
         let mut triggered_barge_in = false;
 
@@ -369,23 +370,24 @@ impl VoiceFrontEnd {
             peak_rms = peak_rms.max(rms);
             let vocal_ok = is_vocal_texture(&clean_10ms, rms);
 
-            // While AI is speaking (or in inter-clause synthesis gap), enforce echo-adaptive +
-            // noise-floor-adaptive energy, vocal acoustic texture, AND neural VAD sustained for
-            // >= 130ms so room noise, keyboard clicks, coughs, and residual speaker echoes never
-            // false-barge-in while crisp short commands ("停 / 等等 / stop") interrupt responsively.
-            let is_voiced = if ai_speaking {
-                let energy_thresh = (self.noise_floor * 3.4)
-                    .max(0.026)
-                    .max(playback_rms * 0.22);
-                let strong_nearfield = energy_thresh.max(0.18).max(playback_rms * 0.58);
+            // Distinguish real audible speaker playback (`speaker_audible`) from silent TTS
+            // synthesis pre-roll (`tts_active && !speaker_audible`): only apply echo-adaptive
+            // gating when acoustic speaker energy is actually present, and keep barge-in onset
+            // snappy (70ms during playback, 30ms when silent) so short interjections ("停/等等/不对")
+            // interrupt immediately without clipping opening syllables.
+            let is_voiced = if speaker_audible {
+                let energy_thresh = (self.noise_floor * 3.0)
+                    .max(0.018)
+                    .max(playback_rms * 0.18);
+                let strong_nearfield = energy_thresh.max(0.14).max(playback_rms * 0.48);
                 vocal_ok
                     && rms >= energy_thresh
-                    && (self.last_earshot_prob >= 0.62 || rms >= strong_nearfield)
+                    && (self.last_earshot_prob >= 0.55 || rms >= strong_nearfield)
             } else {
-                let energy_thresh = (self.noise_floor * 2.8).max(0.012);
+                let energy_thresh = (self.noise_floor * 2.6).max(0.011);
                 vocal_ok
                     && rms >= energy_thresh
-                    && (self.last_earshot_prob >= 0.48 || rms >= (energy_thresh * 3.5).max(0.08))
+                    && (self.last_earshot_prob >= 0.45 || rms >= (energy_thresh * 3.2).max(0.07))
             };
 
             // If user was already actively speaking when AI began talking, trigger immediate barge-in
@@ -396,13 +398,22 @@ impl VoiceFrontEnd {
 
             if is_voiced {
                 self.speech_onset_10ms = self.speech_onset_10ms.saturating_add(1);
-                let required_onset = if ai_speaking { 13 } else { 3 };
+                // 70ms during audible speaker output, 50ms during silent TTS pre-roll/inter-clause
+                // gap (rejects 30-40ms transient knocks while catching crisp short interjections),
+                // and 30ms when idle.
+                let required_onset = if speaker_audible {
+                    7
+                } else if tts_active {
+                    5
+                } else {
+                    3
+                };
                 if self.speech_active || self.speech_onset_10ms >= required_onset {
                     if !self.speech_active && ai_speaking {
                         triggered_barge_in = true;
                     }
                     self.speech_active = true;
-                    self.speech_hangover_10ms = 48; // 480 ms natural pause hangover
+                    self.speech_hangover_10ms = 32; // 320 ms crisp natural pause hangover
                 }
             } else {
                 let decay = 1;
@@ -505,5 +516,53 @@ pub fn process_live_mic_chunk_with_speaking(
             gate_open: false,
             barge_in: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synth_voiced_pcm16(ms: usize, amp: f32) -> Vec<u8> {
+        let samples = (WORK_SR as usize * ms) / 1000;
+        let mut out = Vec::with_capacity(samples * 2);
+        for i in 0..samples {
+            let t = i as f32 / WORK_SR as f32;
+            // Rich multi-harmonic human-like voiced waveform (220Hz + 440Hz + 660Hz)
+            let v = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.55
+                + (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.30
+                + (2.0 * std::f32::consts::PI * 660.0 * t).sin() * 0.15;
+            let q = (v * amp * 32767.0).clamp(-32768.0, 32767.0) as i16;
+            out.extend_from_slice(&q.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn silent_tts_preroll_triggers_snappy_barge_in_within_70ms_and_rejects_30ms_knock() {
+        let mut fe = VoiceFrontEnd::new(16_000);
+        let brief_30ms = synth_voiced_pcm16(30, 0.25);
+        let res_brief = fe.process_chunk_with_speaking(&brief_30ms, 16_000, 0.0, true);
+        assert!(!res_brief.barge_in, "30ms transient must not false-barge-in during TTS pre-roll");
+
+        let mut fe2 = VoiceFrontEnd::new(16_000);
+        // 80ms of clear speech while TTS is synthesizing (`tts_active=true`) but speaker is silent
+        let speech = synth_voiced_pcm16(80, 0.35);
+        let res = fe2.process_chunk_with_speaking(&speech, 16_000, 0.0, true);
+        assert!(res.gate_open, "should open VAD gate quickly during silent TTS pre-roll");
+        assert!(res.barge_in, "should trigger immediate barge-in within 80ms during silent TTS pre-roll");
+    }
+
+    #[test]
+    fn audible_playback_barge_in_triggers_within_80ms_and_rejects_quiet_noise() {
+        let mut fe = VoiceFrontEnd::new(16_000);
+        let quiet = synth_voiced_pcm16(80, 0.008);
+        let res_quiet = fe.process_chunk_with_speaking(&quiet, 16_000, 0.08, true);
+        assert!(!res_quiet.barge_in, "quiet residual signal must not false-barge-in");
+
+        let nearfield = synth_voiced_pcm16(80, 0.35);
+        let res_speech = fe.process_chunk_with_speaking(&nearfield, 16_000, 0.08, true);
+        assert!(res_speech.gate_open, "nearfield speech should open gate during playback");
+        assert!(res_speech.barge_in, "nearfield speech should trigger barge-in within 80ms");
     }
 }

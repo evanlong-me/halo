@@ -10,6 +10,7 @@ import {
   sanitizeMessageHistory,
 } from "./src/agent/context";
 import {
+  annotateInterruptedAssistantHistory,
   assessToolRisk,
   buildGuiTraceEntry,
   buildWorkingMemoryEchoSection,
@@ -17,6 +18,7 @@ import {
   extractSpokenSummary,
   getReplayableCachedSteps,
   isConcurrentSafeTool,
+  isExplicitScreenQuery,
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
   isSubstantiveActionTool,
@@ -31,6 +33,7 @@ import {
   runWithConcurrencyLimit,
   selectHomeReusableWorkflows,
   shouldAutoContinueUnfinishedPlan,
+  shouldDedupeLiveScreenFrame,
   shouldDeferGuiBatchTool,
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
@@ -2968,15 +2971,18 @@ test("StreamingSpeechChunker handles split code fences across deltas and hides i
   expect(joined.includes("这就看清楚了")).toBe(true);
 });
 
-test("live screen-share mode omits capture_screen tool and autoSpeakOutcome defaults to enabled", () => {
+test("live screen-share mode keeps capture_screen available for instant fresh frames and autoSpeakOutcome defaults to enabled", () => {
   const normalVisionTools = getToolsForMode(true).map((t) => t.name);
-  const liveSharedTools = getToolsForMode(true, { liveScreenShare: true }).map((t) => t.name);
+  const liveSharedTools = getToolsForMode(true, { liveScreenShare: true });
+  const liveNames = liveSharedTools.map((t) => t.name);
 
   expect(normalVisionTools.includes("capture_screen")).toBe(true);
-  expect(liveSharedTools.includes("capture_screen")).toBe(false);
-  expect(liveSharedTools.includes("mouse_click")).toBe(true);
-  expect(liveSharedTools.includes("keyboard_type")).toBe(true);
-  expect(liveSharedTools.includes("get_ui_tree")).toBe(true);
+  expect(liveNames.includes("capture_screen")).toBe(true);
+  expect(liveSharedTools.find((t) => t.name === "capture_screen")?.description).toContain("real-time");
+  expect(liveNames.includes("mouse_click")).toBe(true);
+  expect(liveNames.includes("keyboard_type")).toBe(true);
+  expect(liveNames.includes("get_ui_tree")).toBe(true);
+  expect(getToolsForMode(false, { liveScreenShare: true }).some((t) => t.name === "capture_screen")).toBe(false);
   expect(settings().autoSpeakOutcome).toBe(true);
 });
 
@@ -3093,9 +3099,9 @@ test("live interruption pivot detection, noise transcript filtering, speech sync
     },
   });
   step1Pipe.markToolCallStarted("mouse_click");
-  step1Pipe.pushDelta("第一句短播报。第二句会被限流避免积压。第三句也不会排队。");
+  step1Pipe.pushDelta("第一句边聊边操作。第二句也能顺畅接上。第三句才触发温和背压避免积压。");
   await step1Pipe.finish(true);
-  expect(step1Backlog.length).toBe(1);
+  expect(step1Backlog.length).toBe(2);
 
   // 4. Long-conversation sanitization strips empty assistant turns & merges consecutive OpenAI user turns
   const messyHistory: ChatMessage[] = [
@@ -3759,7 +3765,7 @@ test("classifyRealtimeInterruption cleanly separates normal side interruptions f
     classifyRealtimeInterruption("switch to Safari instead", { hasActiveTask: true }),
   ).toBe("steer");
 
-  // 3. Explicit abandon / topic pivot cleanly switches tasks
+  // 3. Explicit abandon / natural topic pivot cleanly switches tasks
   expect(
     classifyRealtimeInterruption("先别弄这个了，帮我看看日历", { hasActiveTask: true }),
   ).toBe("pivot");
@@ -3767,7 +3773,16 @@ test("classifyRealtimeInterruption cleanly separates normal side interruptions f
     classifyRealtimeInterruption("算了，帮我查一下明天的机票", { hasActiveTask: true }),
   ).toBe("pivot");
   expect(
+    classifyRealtimeInterruption("换个话题，帮我打开备忘录", { hasActiveTask: true }),
+  ).toBe("pivot");
+  expect(
+    classifyRealtimeInterruption("先放一放，帮我看下邮件", { hasActiveTask: true }),
+  ).toBe("pivot");
+  expect(
     classifyRealtimeInterruption("Forget that, open Slack", { hasActiveTask: true }),
+  ).toBe("pivot");
+  expect(
+    classifyRealtimeInterruption("Switch topic, open Calendar", { hasActiveTask: true }),
   ).toBe("pivot");
 
   // 4. Short stop / cancel commands including newly covered interjections
@@ -4252,4 +4267,94 @@ test("Halo exposes logs_query & feedback_prepare tools and cloud feedback builds
     resetLoggerStateForTest();
     resetFeedbackStateForTest();
   }
+});
+
+test("full-duplex interruption history annotation and live real-time frame deduplication work cleanly", () => {
+  // 1. Annotating an already-committed assistant reply replaces the unspoken tail with an explicit interruption marker
+  const historyWithCommitted: ChatMessage[] = [
+    { role: "user", text: "给我介绍一下 Rust 生命周期" },
+    {
+      role: "assistant",
+      text: "生命周期是 Rust 用来保证引用有效的机制。第一部分讲借用检查器，第二部分讲静态生命周期，第三部分讲高阶生命周期。",
+    },
+  ];
+  const marked = annotateInterruptedAssistantHistory(
+    historyWithCommitted,
+    "生命周期是 Rust 用来保证引用有效的机制。",
+  );
+  expect(marked.length).toBe(2);
+  expect(marked[1].role).toBe("assistant");
+  expect((marked[1] as { text: string }).text).toContain("生命周期是 Rust 用来保证引用有效的机制。");
+  expect((marked[1] as { text: string }).text).toContain("被用户插话打断");
+  expect((marked[1] as { text: string }).text).not.toContain("第三部分讲高阶生命周期");
+
+  // Re-annotating the same already-marked reply is idempotent
+  const markedAgain = annotateInterruptedAssistantHistory(marked, "重复调用");
+  expect(markedAgain).toEqual(marked);
+
+  // When interrupted mid-stream before assistant message was pushed, appends the interrupted partial turn
+  const midStreamHistory: ChatMessage[] = [{ role: "user", text: "讲个故事" }];
+  const appended = annotateInterruptedAssistantHistory(midStreamHistory, "从前有座山");
+  expect(appended.length).toBe(2);
+  expect(appended[1].role).toBe("assistant");
+  expect((appended[1] as { text: string }).text).toContain("从前有座山");
+  expect((appended[1] as { text: string }).text).toContain("被用户插话打断");
+
+  // 2. Explicit screen query detection
+  expect(isExplicitScreenQuery("你看屏幕上这个按钮怎么点")).toBe(true);
+  expect(isExplicitScreenQuery("帮我看一眼现在的报错")).toBe(true);
+  expect(isExplicitScreenQuery("What's on my screen right now?")).toBe(true);
+  expect(isExplicitScreenQuery("明天北京天气怎么样")).toBe(false);
+
+  // 3. Static-screen live frame dedup saves visual tokens during chitchat, never hides real changes
+  expect(
+    shouldDedupeLiveScreenFrame({
+      prevFrameHash: "12345",
+      prevFrontmostApp: "Chrome",
+      nextFrameHash: "12345",
+      nextFrontmostApp: "Chrome",
+      forceIncludeImage: false,
+      historyHasImage: true,
+    }),
+  ).toBe(true);
+  expect(
+    shouldDedupeLiveScreenFrame({
+      prevFrameHash: "12345",
+      prevFrontmostApp: "Chrome",
+      nextFrameHash: "99999",
+      nextFrontmostApp: "Chrome",
+      forceIncludeImage: false,
+      historyHasImage: true,
+    }),
+  ).toBe(false);
+  expect(
+    shouldDedupeLiveScreenFrame({
+      prevFrameHash: "12345",
+      prevFrontmostApp: "Chrome",
+      nextFrameHash: "12345",
+      nextFrontmostApp: "Cursor",
+      forceIncludeImage: false,
+      historyHasImage: true,
+    }),
+  ).toBe(false);
+  expect(
+    shouldDedupeLiveScreenFrame({
+      prevFrameHash: "12345",
+      prevFrontmostApp: "Chrome",
+      nextFrameHash: "12345",
+      nextFrontmostApp: "Chrome",
+      forceIncludeImage: true,
+      historyHasImage: true,
+    }),
+  ).toBe(false);
+  expect(
+    shouldDedupeLiveScreenFrame({
+      prevFrameHash: "12345",
+      prevFrontmostApp: "Chrome",
+      nextFrameHash: "12345",
+      nextFrontmostApp: "Chrome",
+      forceIncludeImage: false,
+      historyHasImage: false,
+    }),
+  ).toBe(false);
 });

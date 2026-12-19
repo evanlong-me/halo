@@ -1307,6 +1307,7 @@ pub fn stream_audio_soft_barge_in() {
     PLAYBACK_RMS_BITS.store(0, Ordering::Relaxed);
     PLAYBACK_TAIL_UNTIL_MS.store(0, Ordering::Relaxed);
     crate::voice_dsp::notify_playback_stopped();
+    crate::voice::cancel_tts_synthesis_nonblocking();
     if let Ok(mut guard) = stream_out_slot().try_lock()
         && let Some(eng) = guard.as_mut()
         && let Ok(mut st) = unsafe { &*eng.shared }.try_lock()

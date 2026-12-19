@@ -29,6 +29,7 @@ unsafe extern "C" {
         skip_if_unchanged: i32,
         require_fresh_after_action: i32,
         fresh_wait_budget_ms: i32,
+        max_frame_age_ms: i32,
     ) -> *mut std::ffi::c_char;
     fn halo_capture_stream_stop();
     fn halo_capture_mark_action_start(expect_window_change: i32);
@@ -659,6 +660,7 @@ pub fn capture_screen(
     skip_if_unchanged: bool,
     require_fresh_after_action: bool,
     fresh_wait_budget_ms: Option<u32>,
+    max_frame_age_ms: Option<u32>,
 ) -> Result<ScreenCaptureResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -673,6 +675,7 @@ pub fn capture_screen(
             skip_if_unchanged,
             require_fresh_after_action,
             fresh_wait_budget_ms,
+            max_frame_age_ms,
         );
         return Err("capture_screen is only supported on macOS".into());
     }
@@ -689,6 +692,7 @@ pub fn capture_screen(
         let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
         let prev_hash = prev_frame_hash.unwrap_or(0);
         let fresh_budget = fresh_wait_budget_ms.unwrap_or(260).clamp(60, 1500) as i32;
+        let max_age = max_frame_age_ms.unwrap_or(0).min(30_000) as i32;
 
         let mut last_err = String::from("ScreenCaptureKit returned empty response");
         let mut last_code = String::from("empty");
@@ -708,6 +712,7 @@ pub fn capture_screen(
                     i32::from(skip_if_unchanged && !require_fresh_after_action),
                     i32::from(require_fresh_after_action && attempt == 0),
                     fresh_budget,
+                    max_age,
                 )
             });
 
