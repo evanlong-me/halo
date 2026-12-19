@@ -1,6 +1,8 @@
 // Native macOS hardware binding, Keychain storage, and anti-reverse-engineering bridge.
 // Statically archived into libhalo_macos_bridge.a (compiled with -fvisibility=hidden in release).
 
+#import <CommonCrypto/CommonCryptor.h>
+#import <CommonCrypto/CommonHMAC.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
@@ -179,87 +181,96 @@ int32_t halo_sec_check_code_signature(void) {
 }
 
 // ============================================================================
-// macOS Keychain Storage (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+// Hardware-Bound Encrypted Local Vault Crypto Primitives
+// (Replaces legacy login.keychain-db SecItem* calls to eliminate per-update
+// macOS Keychain ACL password prompts on self-signed / OTA-updated builds.)
 // ============================================================================
 
-static NSString *const kHaloKeychainService = @"me.evanlong.halo.beta";
-
-int32_t halo_sec_keychain_set(const char *account, const char *value) {
-    @autoreleasepool {
-        if (!account || !value) return -1;
-        NSString *acct = [NSString stringWithUTF8String:account];
-        NSData *data = [[NSString stringWithUTF8String:value] dataUsingEncoding:NSUTF8StringEncoding];
-        if (!acct || !data) return -1;
-
-        NSDictionary *query = @{
-            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecAttrService: kHaloKeychainService,
-            (__bridge id)kSecAttrAccount: acct,
-        };
-
-        NSDictionary *updateAttrs = @{
-            (__bridge id)kSecValueData: data,
-            (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        };
-
-        OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)updateAttrs);
-        if (st == errSecItemNotFound) {
-            NSMutableDictionary *addQuery = [query mutableCopy];
-            addQuery[(__bridge id)kSecValueData] = data;
-            addQuery[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-            st = SecItemAdd((__bridge CFDictionaryRef)addQuery, NULL);
-        }
-        return (st == errSecSuccess) ? 1 : (int32_t)st;
-    }
+int32_t halo_sec_random_bytes(uint8_t *buf, size_t len) {
+    if (!buf || len == 0) return -1;
+    int status = SecRandomCopyBytes(kSecRandomDefault, len, buf);
+    return (status == errSecSuccess) ? 1 : -1;
 }
 
-int32_t halo_sec_keychain_get(const char *account, char *out_buf, size_t out_cap) {
-    @autoreleasepool {
-        if (out_buf && out_cap > 0) out_buf[0] = '\0';
-        if (!account || !out_buf || out_cap == 0) return -1;
-        NSString *acct = [NSString stringWithUTF8String:account];
-        if (!acct) return -1;
-
-        NSDictionary *query = @{
-            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecAttrService: kHaloKeychainService,
-            (__bridge id)kSecAttrAccount: acct,
-            (__bridge id)kSecReturnData: @YES,
-            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne,
-        };
-
-        CFTypeRef result = NULL;
-        OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-        if (st == errSecItemNotFound) {
-            return 0;
-        }
-        if (st != errSecSuccess || !result) {
-            return -1;
-        }
-
-        NSData *data = (__bridge_transfer NSData *)result;
-        if (![data isKindOfClass:[NSData class]]) {
-            return -1;
-        }
-        NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (!str) return -1;
-        copy_cstr(out_buf, out_cap, [str UTF8String]);
-        return 1;
+int32_t halo_sec_aes256_cbc_encrypt(
+    const uint8_t *key32,
+    const uint8_t *iv16,
+    const uint8_t *pt,
+    size_t pt_len,
+    uint8_t *out_buf,
+    size_t out_cap,
+    size_t *out_len
+) {
+    if (!key32 || !iv16 || !out_buf || !out_len) return -1;
+    if (pt_len > 0 && !pt) return -1;
+    size_t moved = 0;
+    CCCryptorStatus st = CCCrypt(
+        kCCEncrypt,
+        kCCAlgorithmAES,
+        kCCOptionPKCS7Padding,
+        key32,
+        kCCKeySizeAES256,
+        iv16,
+        pt,
+        pt_len,
+        out_buf,
+        out_cap,
+        &moved
+    );
+    if (st != kCCSuccess) {
+        *out_len = 0;
+        return -1;
     }
+    *out_len = moved;
+    return 1;
 }
 
-int32_t halo_sec_keychain_delete(const char *account) {
-    @autoreleasepool {
-        if (!account) return -1;
-        NSString *acct = [NSString stringWithUTF8String:account];
-        if (!acct) return -1;
-
-        NSDictionary *query = @{
-            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecAttrService: kHaloKeychainService,
-            (__bridge id)kSecAttrAccount: acct,
-        };
-        OSStatus st = SecItemDelete((__bridge CFDictionaryRef)query);
-        return (st == errSecSuccess || st == errSecItemNotFound) ? 1 : (int32_t)st;
+int32_t halo_sec_aes256_cbc_decrypt(
+    const uint8_t *key32,
+    const uint8_t *iv16,
+    const uint8_t *ct,
+    size_t ct_len,
+    uint8_t *out_buf,
+    size_t out_cap,
+    size_t *out_len
+) {
+    if (!key32 || !iv16 || !ct || ct_len == 0 || !out_buf || !out_len) return -1;
+    size_t moved = 0;
+    CCCryptorStatus st = CCCrypt(
+        kCCDecrypt,
+        kCCAlgorithmAES,
+        kCCOptionPKCS7Padding,
+        key32,
+        kCCKeySizeAES256,
+        iv16,
+        ct,
+        ct_len,
+        out_buf,
+        out_cap,
+        &moved
+    );
+    if (st != kCCSuccess) {
+        *out_len = 0;
+        return -1;
     }
+    *out_len = moved;
+    return 1;
+}
+
+int32_t halo_sec_hmac_sha256(
+    const uint8_t *key,
+    size_t key_len,
+    const uint8_t *data,
+    size_t data_len,
+    uint8_t *out32
+) {
+    if (!key || key_len == 0 || !out32) return -1;
+    if (data_len > 0 && !data) return -1;
+    CCHmac(kCCHmacAlgSHA256, key, key_len, data, data_len, out32);
+    return 1;
+}
+
+int32_t halo_sec_consttime_eq(const uint8_t *a, const uint8_t *b, size_t len) {
+    if (!a || !b) return 0;
+    return timingsafe_bcmp(a, b, len) == 0 ? 1 : 0;
 }

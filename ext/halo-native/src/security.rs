@@ -1,19 +1,25 @@
-//! Hardware-locked device identity, Keychain credential store, Ed25519 license
-//! verification, and macOS anti-reverse-engineering / runtime integrity checks.
+//! Hardware-locked device identity, hardware-bound encrypted local credential vault,
+//! Ed25519 license verification, and macOS anti-reverse-engineering / runtime integrity checks.
 
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::ffi::{CStr, CString};
+use std::collections::BTreeMap;
+use std::io::Write;
 use std::os::raw::c_char;
-use std::path::Path;
-use std::sync::Once;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::permissions;
+use crate::workspace_fs;
 
 const CLOCK_HWM_KEYCHAIN_ACCOUNT: &str = "clock_hwm";
+const VAULT_MAGIC: &[u8; 4] = b"HLV1";
+const VAULT_IV_LEN: usize = 16;
+const VAULT_TAG_LEN: usize = 32;
+const VAULT_MAX_FILE_BYTES: usize = 256 * 1024;
 
 // XOR-masked 32-byte Ed25519 license public key (unmasked at runtime to avoid plain string literals).
 const MASKED_LICENSE_PUBKEY: [u8; 32] = [
@@ -48,9 +54,34 @@ unsafe extern "C" {
     fn halo_sec_is_debugger_attached() -> i32;
     fn halo_sec_check_dyld_images(out_buf: *mut c_char, out_cap: usize) -> i32;
     fn halo_sec_check_code_signature() -> i32;
-    fn halo_sec_keychain_set(account: *const c_char, value: *const c_char) -> i32;
-    fn halo_sec_keychain_get(account: *const c_char, out_buf: *mut c_char, out_cap: usize) -> i32;
-    fn halo_sec_keychain_delete(account: *const c_char) -> i32;
+    fn halo_sec_random_bytes(buf: *mut u8, len: usize) -> i32;
+    fn halo_sec_aes256_cbc_encrypt(
+        key32: *const u8,
+        iv16: *const u8,
+        pt: *const u8,
+        pt_len: usize,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> i32;
+    fn halo_sec_aes256_cbc_decrypt(
+        key32: *const u8,
+        iv16: *const u8,
+        ct: *const u8,
+        ct_len: usize,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> i32;
+    fn halo_sec_hmac_sha256(
+        key: *const u8,
+        key_len: usize,
+        data: *const u8,
+        data_len: usize,
+        out32: *mut u8,
+    ) -> i32;
+    fn halo_sec_consttime_eq(a: *const u8, b: *const u8, len: usize) -> i32;
+    fn getuid() -> u32;
 }
 
 static HARDEN_ONCE: Once = Once::new();
@@ -301,25 +332,289 @@ pub fn check_runtime_integrity() -> RuntimeIntegrityReport {
     }
 }
 
+static VAULT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn vault_lock() -> &'static Mutex<()> {
+    VAULT_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn default_vault_path() -> PathBuf {
+    workspace_fs::home_dir()
+        .join("Library")
+        .join("Application Support")
+        .join("me.evanlong.halo")
+        .join(".vault")
+}
+
+fn current_uid_tag() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { getuid() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
+fn derive_vault_keys(device_fingerprint: &str, uid: u32) -> ([u8; 32], [u8; 32]) {
+    let fp = device_fingerprint.trim().to_lowercase();
+    let mut enc_hasher = Sha256::new();
+    enc_hasher.update(b"halo:vault:enc:v1:");
+    enc_hasher.update(fp.as_bytes());
+    enc_hasher.update(b":");
+    enc_hasher.update(uid.to_le_bytes());
+    let enc_key: [u8; 32] = enc_hasher.finalize().into();
+
+    let mut mac_hasher = Sha256::new();
+    mac_hasher.update(b"halo:vault:mac:v1:");
+    mac_hasher.update(fp.as_bytes());
+    mac_hasher.update(b":");
+    mac_hasher.update(uid.to_le_bytes());
+    let mac_key: [u8; 32] = mac_hasher.finalize().into();
+
+    (enc_key, mac_key)
+}
+
+#[cfg(target_os = "macos")]
+fn seal_vault_bytes(
+    plaintext: &[u8],
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+) -> Result<Vec<u8>, String> {
+    let mut iv = [0u8; VAULT_IV_LEN];
+    if unsafe { halo_sec_random_bytes(iv.as_mut_ptr(), iv.len()) } != 1 {
+        return Err("Failed to generate random IV for vault".into());
+    }
+    let mut ct = vec![0u8; plaintext.len() + 32];
+    let mut ct_len: usize = 0;
+    let rc = unsafe {
+        halo_sec_aes256_cbc_encrypt(
+            enc_key.as_ptr(),
+            iv.as_ptr(),
+            plaintext.as_ptr(),
+            plaintext.len(),
+            ct.as_mut_ptr(),
+            ct.len(),
+            &raw mut ct_len,
+        )
+    };
+    if rc != 1 || ct_len == 0 || ct_len > ct.len() {
+        return Err("Vault AES-256 encryption failed".into());
+    }
+    ct.truncate(ct_len);
+
+    // Encrypt-then-MAC: HMAC-SHA256 over magic || iv || ciphertext
+    let mut body = Vec::with_capacity(VAULT_MAGIC.len() + VAULT_IV_LEN + ct.len() + VAULT_TAG_LEN);
+    body.extend_from_slice(VAULT_MAGIC);
+    body.extend_from_slice(&iv);
+    body.extend_from_slice(&ct);
+
+    let mut tag = [0u8; VAULT_TAG_LEN];
+    if unsafe {
+        halo_sec_hmac_sha256(
+            mac_key.as_ptr(),
+            mac_key.len(),
+            body.as_ptr(),
+            body.len(),
+            tag.as_mut_ptr(),
+        )
+    } != 1
+    {
+        return Err("Vault HMAC-SHA256 failed".into());
+    }
+    body.extend_from_slice(&tag);
+    Ok(body)
+}
+
+#[cfg(target_os = "macos")]
+fn open_vault_bytes(
+    blob: &[u8],
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+) -> Option<Vec<u8>> {
+    let min_len = VAULT_MAGIC.len() + VAULT_IV_LEN + 16 + VAULT_TAG_LEN;
+    if blob.len() < min_len || blob.len() > VAULT_MAX_FILE_BYTES {
+        return None;
+    }
+    if &blob[..VAULT_MAGIC.len()] != VAULT_MAGIC {
+        return None;
+    }
+    let body_end = blob.len() - VAULT_TAG_LEN;
+    let body = &blob[..body_end];
+    let provided_tag = &blob[body_end..];
+
+    let mut expected_tag = [0u8; VAULT_TAG_LEN];
+    if unsafe {
+        halo_sec_hmac_sha256(
+            mac_key.as_ptr(),
+            mac_key.len(),
+            body.as_ptr(),
+            body.len(),
+            expected_tag.as_mut_ptr(),
+        )
+    } != 1
+    {
+        return None;
+    }
+    if unsafe { halo_sec_consttime_eq(expected_tag.as_ptr(), provided_tag.as_ptr(), VAULT_TAG_LEN) }
+        != 1
+    {
+        return None;
+    }
+
+    let iv = &body[VAULT_MAGIC.len()..VAULT_MAGIC.len() + VAULT_IV_LEN];
+    let ct = &body[VAULT_MAGIC.len() + VAULT_IV_LEN..];
+    if ct.is_empty() || ct.len() % 16 != 0 {
+        return None;
+    }
+
+    let mut pt = vec![0u8; ct.len() + 16];
+    let mut pt_len: usize = 0;
+    let rc = unsafe {
+        halo_sec_aes256_cbc_decrypt(
+            enc_key.as_ptr(),
+            iv.as_ptr(),
+            ct.as_ptr(),
+            ct.len(),
+            pt.as_mut_ptr(),
+            pt.len(),
+            &raw mut pt_len,
+        )
+    };
+    if rc != 1 || pt_len > pt.len() {
+        return None;
+    }
+    pt.truncate(pt_len);
+    Some(pt)
+}
+
+#[cfg(target_os = "macos")]
+fn read_vault_map(
+    path: &Path,
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+) -> BTreeMap<String, String> {
+    let Ok(blob) = std::fs::read(path) else {
+        return BTreeMap::new();
+    };
+    let Some(pt) = open_vault_bytes(&blob, enc_key, mac_key) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_slice::<BTreeMap<String, String>>(&pt).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn write_vault_map(
+    path: &Path,
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+    map: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create vault directory: {e}"))?;
+    }
+    let pt = serde_json::to_vec(map).map_err(|e| format!("Vault serialize failed: {e}"))?;
+    let sealed = seal_vault_bytes(&pt, enc_key, mac_key)?;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(
+        ".vault.tmp.{}.{}",
+        std::process::id(),
+        nonce
+    );
+    let tmp_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to open temp vault file: {e}"))?;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        f.write_all(&sealed)
+            .map_err(|e| format!("Failed to write vault file: {e}"))?;
+        let _ = f.sync_all();
+    }
+
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to commit vault file: {e}")
+    })?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn vault_set_at(
+    path: &Path,
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+    account: &str,
+    value: &str,
+) -> Result<(), String> {
+    let _guard = vault_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = read_vault_map(path, enc_key, mac_key);
+    map.insert(account.to_string(), value.to_string());
+    write_vault_map(path, enc_key, mac_key, &map)
+}
+
+#[cfg(target_os = "macos")]
+fn vault_get_at(
+    path: &Path,
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+    account: &str,
+) -> Option<String> {
+    let _guard = vault_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let map = read_vault_map(path, enc_key, mac_key);
+    map.get(account).cloned()
+}
+
+#[cfg(target_os = "macos")]
+fn vault_delete_at(
+    path: &Path,
+    enc_key: &[u8; 32],
+    mac_key: &[u8; 32],
+    account: &str,
+) -> Result<(), String> {
+    let _guard = vault_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = read_vault_map(path, enc_key, mac_key);
+    if map.remove(account).is_some() {
+        write_vault_map(path, enc_key, mac_key, &map)?;
+    }
+    Ok(())
+}
+
+/// Stores a credential in Halo's hardware-bound encrypted local vault (`0600`, AES-256-CBC +
+/// HMAC-SHA256 derived from this Mac's IOKit UUID/serial + UID). Avoids macOS legacy login
+/// Keychain ACL password prompts on self-signed / OTA-updated builds.
 pub fn keychain_set(account: &str, value: &str) -> Result<(), String> {
     if account.trim().is_empty() || account.len() > 128 {
         return Err("Invalid keychain account".into());
     }
     #[cfg(target_os = "macos")]
     {
-        let c_acct = CString::new(account).map_err(|_| "Invalid account string")?;
-        let c_val = CString::new(value).map_err(|_| "Invalid value string")?;
-        let rc = unsafe { halo_sec_keychain_set(c_acct.as_ptr(), c_val.as_ptr()) };
-        if rc == 1 {
-            Ok(())
-        } else {
-            Err(format!("Keychain set failed (OSStatus={rc})"))
-        }
+        let id = device_identity();
+        let (enc_key, mac_key) = derive_vault_keys(&id.device_fingerprint, current_uid_tag());
+        let path = default_vault_path();
+        vault_set_at(&path, &enc_key, &mac_key, account, value)
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (account, value);
-        Err("Keychain unavailable on this platform".into())
+        Err("Vault unavailable on this platform".into())
     }
 }
 
@@ -329,19 +624,10 @@ pub fn keychain_get(account: &str) -> Result<Option<String>, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let c_acct = CString::new(account).map_err(|_| "Invalid account string")?;
-        let mut buf = vec![0u8; 16 * 1024];
-        let rc = unsafe {
-            halo_sec_keychain_get(c_acct.as_ptr(), buf.as_mut_ptr() as *mut c_char, buf.len())
-        };
-        if rc == 0 {
-            Ok(None)
-        } else if rc == 1 {
-            let cstr = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) };
-            Ok(Some(cstr.to_string_lossy().into_owned()))
-        } else {
-            Err(format!("Keychain get failed (rc={rc})"))
-        }
+        let id = device_identity();
+        let (enc_key, mac_key) = derive_vault_keys(&id.device_fingerprint, current_uid_tag());
+        let path = default_vault_path();
+        Ok(vault_get_at(&path, &enc_key, &mac_key, account))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -356,13 +642,10 @@ pub fn keychain_delete(account: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let c_acct = CString::new(account).map_err(|_| "Invalid account string")?;
-        let rc = unsafe { halo_sec_keychain_delete(c_acct.as_ptr()) };
-        if rc == 1 {
-            Ok(())
-        } else {
-            Err(format!("Keychain delete failed (OSStatus={rc})"))
-        }
+        let id = device_identity();
+        let (enc_key, mac_key) = derive_vault_keys(&id.device_fingerprint, current_uid_tag());
+        let path = default_vault_path();
+        vault_delete_at(&path, &enc_key, &mac_key, account)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -546,5 +829,69 @@ mod tests {
         let bad_sig = verify_license_with_pubkey(&tampered, &sig_b64, &fp_a, &pk, now, None);
         assert!(!bad_sig.valid);
         assert_eq!(bad_sig.reason, "invalid_signature");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hardware_bound_vault_encrypts_authenticates_and_rejects_tamper_or_foreign_device() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "halo-vault-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let vault_path = tmp_dir.join(".vault");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let (enc_a, mac_a) = derive_vault_keys(&"a".repeat(64), 501);
+        let (enc_b, mac_b) = derive_vault_keys(&"b".repeat(64), 501);
+
+        // 1. Round-trip multi-account storage (beta_session + clock_hwm)
+        let secret_token = "halo_beta_token_super_secret_987654321";
+        vault_set_at(&vault_path, &enc_a, &mac_a, "beta_session", secret_token).unwrap();
+        vault_set_at(&vault_path, &enc_a, &mac_a, "clock_hwm", "1797702000").unwrap();
+
+        assert_eq!(
+            vault_get_at(&vault_path, &enc_a, &mac_a, "beta_session").as_deref(),
+            Some(secret_token)
+        );
+        assert_eq!(
+            vault_get_at(&vault_path, &enc_a, &mac_a, "clock_hwm").as_deref(),
+            Some("1797702000")
+        );
+
+        // 2. On-disk file is owner-only (0600) and never stores plaintext
+        let meta = std::fs::metadata(&vault_path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let raw_bytes = std::fs::read(&vault_path).unwrap();
+        assert!(raw_bytes.starts_with(VAULT_MAGIC));
+        assert!(
+            !raw_bytes.windows(secret_token.len()).any(|w| w == secret_token.as_bytes()),
+            "vault file must not contain plaintext token"
+        );
+
+        // 3. Copied to another Mac (different hardware fingerprint) -> rejected cleanly
+        assert_eq!(vault_get_at(&vault_path, &enc_b, &mac_b, "beta_session"), None);
+
+        // 4. Delete single account preserves sibling accounts
+        vault_delete_at(&vault_path, &enc_a, &mac_a, "beta_session").unwrap();
+        assert_eq!(vault_get_at(&vault_path, &enc_a, &mac_a, "beta_session"), None);
+        assert_eq!(
+            vault_get_at(&vault_path, &enc_a, &mac_a, "clock_hwm").as_deref(),
+            Some("1797702000")
+        );
+
+        // 5. Any single-bit tamper in ciphertext or MAC tag -> rejected cleanly
+        let mut corrupted = std::fs::read(&vault_path).unwrap();
+        let mid = corrupted.len() / 2;
+        corrupted[mid] ^= 0x01;
+        std::fs::write(&vault_path, &corrupted).unwrap();
+        assert_eq!(vault_get_at(&vault_path, &enc_a, &mac_a, "clock_hwm"), None);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
