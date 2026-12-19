@@ -20,7 +20,7 @@ import { Storage, signal } from "nsh";
 import { callModel, type TokenUsage } from "../llm/client";
 import { getBackgroundProvider, settings } from "../llm/providers";
 import { Native } from "../native";
-import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
+import { logEvent } from "./logger";
 import {
   archiveExpiredRawClips,
   knowledgeNotes,
@@ -198,13 +198,28 @@ export function resetEvolutionStateForTests(): void {
   };
 }
 
+const BACKGROUND_EVOLUTION_TIMEOUT_MS = 20_000;
+
+function createBackgroundTimeoutSignal(timeoutMs = BACKGROUND_EVOLUTION_TIMEOUT_MS): {
+  signal: AbortSignal;
+  clear: () => void;
+} {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort("evolution_timeout"), timeoutMs);
+  return {
+    signal: ctrl.signal,
+    clear: () => clearTimeout(timer),
+  };
+}
+
 /**
- * Enqueues a silent background task into the single serial evolution queue so background jobs
- * never compete with one another or block foreground interactions.
+ * Enqueues a truly silent background task into the single serial evolution queue so background
+ * jobs never compete with one another, never pop floating cursor status after disconnect, and
+ * never stall the queue indefinitely.
  */
 export function enqueueEvolutionTask(
-  task: () => Promise<void>,
-  cursorLabel?: string,
+  task: (signal: AbortSignal) => Promise<void>,
+  taskName = "background_evolution",
 ): Promise<void> {
   if (!settings().autoEvolutionEnabled) {
     return Promise.resolve();
@@ -212,21 +227,32 @@ export function enqueueEvolutionTask(
   evolutionQueue = evolutionQueue
     .then(async () => {
       if (!settings().autoEvolutionEnabled) return;
-      if (cursorLabel) {
-        setCursorActivity({
-          id: "bg_evolution",
-          label: cursorLabel,
-          mode: "spinner",
-          priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
-          isWork: true,
-        });
-      }
+      const startedAt = Date.now();
+      const timeout = createBackgroundTimeoutSignal();
       try {
-        await task();
+        await task(timeout.signal);
+        logEvent({
+          level: "debug",
+          module: "system",
+          event: "evolution.task",
+          ok: true,
+          durationMs: Date.now() - startedAt,
+          msg: `Background evolution finished: ${taskName}`,
+          data: { taskName },
+        });
+      } catch (err) {
+        logEvent({
+          level: "warn",
+          module: "system",
+          event: "evolution.task",
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          msg: `Background evolution aborted/failed: ${taskName}`,
+          data: { taskName, timedOut: timeout.signal.aborted },
+          error: err,
+        });
       } finally {
-        if (cursorLabel) {
-          clearCursorActivity("bg_evolution");
-        }
+        timeout.clear();
       }
     })
     .catch(() => {
@@ -258,7 +284,7 @@ export function schedulePostTaskEvolution(params: {
   const s = settings();
   if (!s.autoEvolutionEnabled || !hasBackgroundCredentials()) return;
 
-  void enqueueEvolutionTask(async () => {
+  void enqueueEvolutionTask(async (signal) => {
     const { preset, creds } = getBackgroundProvider();
     const prompt = params.userPrompt.trim();
     const reply = params.assistantReply.trim();
@@ -272,6 +298,7 @@ export function schedulePostTaskEvolution(params: {
         userPrompt: prompt,
         assistantReply: reply,
         onUsage: params.onUsage,
+        signal,
       });
       if (prompt.length >= 10) {
         await appendDailyJournalEntry({
@@ -282,6 +309,7 @@ export function schedulePostTaskEvolution(params: {
 
     // 2. Correction learning (steerTask / human takeover -> locked `lesson` + optional SOUL tweak)
     if (
+      !signal.aborted &&
       s.memoryEnabled &&
       (params.hadUserCorrection || params.recoveredFromErrors) &&
       consumeEvolutionBudget()
@@ -291,6 +319,7 @@ export function schedulePostTaskEvolution(params: {
         assistantReply: reply,
         correctionNotes: params.correctionNotes ?? [],
         onUsage: params.onUsage,
+        signal,
       });
     }
 
@@ -300,17 +329,18 @@ export function schedulePostTaskEvolution(params: {
       (params.usedWebFetch ||
         (params.usedWebSearch && reply.length >= 220) ||
         reply.length >= 340);
-    if (worthKnowledge && consumeEvolutionBudget()) {
+    if (!signal.aborted && worthKnowledge && consumeEvolutionBudget()) {
       await autoCompileKnowledgeFromTurn({
         userPrompt: prompt,
         assistantReply: reply,
         fetchedSources: params.fetchedSources,
         onUsage: params.onUsage,
+        signal,
       });
     }
 
     // 4. Procedural skill crystallization for repeated or complex successful trajectories
-    if (s.skillsEnabled && params.session && consumeEvolutionBudget()) {
+    if (!signal.aborted && s.skillsEnabled && params.session && consumeEvolutionBudget()) {
       const steps = params.session.recordedSteps.length;
       const replays = params.session.replayCount ?? 0;
       const eligible =
@@ -322,10 +352,11 @@ export function schedulePostTaskEvolution(params: {
           session: params.session,
           correctionNotes: params.correctionNotes ?? [],
           onUsage: params.onUsage,
+          signal,
         });
       }
     }
-  }, "后台整理记忆…");
+  }, "post_task_evolution");
 }
 
 /**
@@ -339,6 +370,7 @@ export function scheduleRealtimeCallEvolution(params: {
   const s = settings();
   if (!s.autoEvolutionEnabled || !s.memoryEnabled || !s.memoryAutoExtract) return;
   if (!hasBackgroundCredentials() || params.transcriptTurns.length === 0) return;
+  if (!canConsumeEvolutionBudget()) return;
 
   const userJoined = params.transcriptTurns
     .filter((t) => t.role === "user")
@@ -354,7 +386,7 @@ export function scheduleRealtimeCallEvolution(params: {
     .slice(0, 1000);
   if (userJoined.length < 6 || !assistantJoined) return;
 
-  void enqueueEvolutionTask(async () => {
+  void enqueueEvolutionTask(async (signal) => {
     if (!consumeEvolutionBudget()) return;
     const { preset, creds } = getBackgroundProvider();
     await consolidateMemoryFromTurn({
@@ -363,7 +395,9 @@ export function scheduleRealtimeCallEvolution(params: {
       userPrompt: `[实时语音通话] ${userJoined}`,
       assistantReply: assistantJoined,
       onUsage: params.onUsage,
+      signal,
     });
+    if (signal.aborted) return;
     await appendDailyJournalEntry({
       summary: `[语音通话] ${userJoined.slice(0, 90)}`,
       tags: ["语音"],
@@ -372,7 +406,7 @@ export function scheduleRealtimeCallEvolution(params: {
       kind: "memory_consolidate",
       summary: `已从实时语音通话静默提炼记忆 (${params.transcriptTurns.length} 句)`,
     });
-  }, "后台沉淀通话记忆…");
+  }, "realtime_call_memory");
 }
 
 async function autoCompileKnowledgeFromTurn(params: {
@@ -380,6 +414,7 @@ async function autoCompileKnowledgeFromTurn(params: {
   assistantReply: string;
   fetchedSources?: Array<{ title: string; url: string; content: string }>;
   onUsage?: (usage: TokenUsage) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
   const { preset, creds } = getBackgroundProvider();
   const existingHits = searchKnowledge(`${params.userPrompt} ${params.assistantReply.slice(0, 200)}`, {
@@ -414,6 +449,8 @@ async function autoCompileKnowledgeFromTurn(params: {
     systemPrompt,
     messages: [{ role: "user", text: userText }],
     tools: [],
+    thinkingLevelOverride: "minimal",
+    signal: params.signal,
   });
   if (res.usage) params.onUsage?.(res.usage);
 
@@ -462,6 +499,7 @@ async function learnFromCorrection(params: {
   assistantReply: string;
   correctionNotes: string[];
   onUsage?: (usage: TokenUsage) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
   const { preset, creds } = getBackgroundProvider();
   const currentSoul = getSoulContent();
@@ -490,6 +528,8 @@ async function learnFromCorrection(params: {
     systemPrompt,
     messages: [{ role: "user", text: userText }],
     tools: [],
+    thinkingLevelOverride: "minimal",
+    signal: params.signal,
   });
   if (res.usage) params.onUsage?.(res.usage);
 
@@ -537,6 +577,7 @@ async function crystallizeSkillFromSession(params: {
   session: AgentSession;
   correctionNotes: string[];
   onUsage?: (usage: TokenUsage) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
   const { preset, creds } = getBackgroundProvider();
   const stepsText = params.session.recordedSteps
@@ -567,6 +608,8 @@ async function crystallizeSkillFromSession(params: {
     systemPrompt,
     messages: [{ role: "user", text: userText }],
     tools: [],
+    thinkingLevelOverride: "minimal",
+    signal: params.signal,
   });
   if (res.usage) params.onUsage?.(res.usage);
 
@@ -831,92 +874,83 @@ export async function runAutoDreamIfDue(opts?: {
   let distilledCount = 0;
   let archivedRawCount = 0;
 
-  setCursorActivity({
-    id: "bg_evolution",
-    label: "后台归档整理…",
-    mode: "spinner",
-    priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
-    isWork: true,
-  });
-  try {
-    // 1. Archive expired raw knowledge clips (> 30d & already compiled into active notes)
-    const rawArchive = await archiveExpiredRawClips(30, now);
-    archivedRawCount = rawArchive.archivedCount;
-    if (archivedRawCount > 0) {
-      await appendEvolutionLog({
-        kind: "raw_ttl_archive",
-        summary: `已将 ${archivedRawCount} 份超 30 天且已编译的原始剪藏移入冷归档`,
-      });
-    }
-
-    // 2. Merge-before-Delete distillation for similar unprotected memory fragments
-    if (hasBackgroundCredentials() && canConsumeEvolutionBudget()) {
-      const cluster = selectDistillationCandidateCluster(memories());
-      if (cluster.length >= 3 && consumeEvolutionBudget()) {
-        const { preset, creds } = getBackgroundProvider();
-        const res = await distillMemoryClusterAtomically(cluster, async (items) => {
-          const listText = items
-            .map((m) => `- id:${m.id} (${new Date(m.updatedAt).toISOString().slice(0, 10)}) ${m.content}`)
-            .join("\n");
-          const modelRes = await callModel({
-            preset,
-            creds,
-            systemPrompt: [
-              "You are Halo's lossless memory distiller (Merge-before-Delete).",
-              "Merge redundant/similar memory fragments into ONE concise, comprehensive Chinese rule/fact that preserves ALL meaningful details and resolves contradictions in favor of newer entries.",
-              "NEVER drop distinct important constraints. Return STRICT JSON only:",
-              `{"mergedContent":"concise unified Chinese statement","tags":["tag"],"importance":4,"absorbedIds":["id1","id2"]}`,
-              "If the entries are genuinely unrelated and should NOT be merged, return `{\"absorbedIds\":[]}`.",
-            ].join("\n"),
-            messages: [{ role: "user", text: listText }],
-            tools: [],
-          });
-          const match = modelRes.text.trim().match(/\{[\s\S]*\}/);
-          if (!match) return null;
-          return JSON.parse(match[0]);
-        });
-        if (res.ok) {
-          distilledCount = res.absorbedCount;
-        }
-      }
-
-      // 3. Refresh currentFocus from recent project memories if needed
-      const recentProjects = memories()
-        .filter((m) => m.category === "project")
-        .slice(0, 3)
-        .map((m) => m.content);
-      if (recentProjects.length > 0 && knowledgeNotes().length >= 0 && consumeEvolutionBudget()) {
-        const { preset, creds } = getBackgroundProvider();
-        try {
-          const focusRes = await callModel({
-            preset,
-            creds,
-            systemPrompt:
-              "Summarize the user's single clearest current main focus in <= 18 Chinese characters (plain text only, no quotes or punctuation).",
-            messages: [{ role: "user", text: recentProjects.join("\n") }],
-            tools: [],
-          });
-          const cleanFocus = focusRes.text.trim().replace(/^["'「]|["'」]$/g, "").slice(0, 24);
-          if (cleanFocus.length >= 2) {
-            await updateMemoryProfile({ currentFocus: cleanFocus });
-          }
-        } catch {
-          // Non-fatal
-        }
-      }
-    }
-
-    quotaState = {
-      ...quotaState,
-      lastDreamAt: now,
-      memoriesAtLastDream: memories().length,
-    };
-    await persistQuota();
-
-    return { ran: true, distilledCount, archivedRawCount };
-  } finally {
-    clearCursorActivity("bg_evolution");
+  // 1. Archive expired raw knowledge clips (> 30d & already compiled into active notes)
+  const rawArchive = await archiveExpiredRawClips(30, now);
+  archivedRawCount = rawArchive.archivedCount;
+  if (archivedRawCount > 0) {
+    await appendEvolutionLog({
+      kind: "raw_ttl_archive",
+      summary: `已将 ${archivedRawCount} 份超 30 天且已编译的原始剪藏移入冷归档`,
+    });
   }
+
+  // 2. Merge-before-Delete distillation for similar unprotected memory fragments
+  if (hasBackgroundCredentials() && canConsumeEvolutionBudget()) {
+    const cluster = selectDistillationCandidateCluster(memories());
+    if (cluster.length >= 3 && consumeEvolutionBudget()) {
+      const { preset, creds } = getBackgroundProvider();
+      const res = await distillMemoryClusterAtomically(cluster, async (items) => {
+        const listText = items
+          .map((m) => `- id:${m.id} (${new Date(m.updatedAt).toISOString().slice(0, 10)}) ${m.content}`)
+          .join("\n");
+        const modelRes = await callModel({
+          preset,
+          creds,
+          systemPrompt: [
+            "You are Halo's lossless memory distiller (Merge-before-Delete).",
+            "Merge redundant/similar memory fragments into ONE concise, comprehensive Chinese rule/fact that preserves ALL meaningful details and resolves contradictions in favor of newer entries.",
+            "NEVER drop distinct important constraints. Return STRICT JSON only:",
+            `{"mergedContent":"concise unified Chinese statement","tags":["tag"],"importance":4,"absorbedIds":["id1","id2"]}`,
+            "If the entries are genuinely unrelated and should NOT be merged, return `{\"absorbedIds\":[]}`.",
+          ].join("\n"),
+          messages: [{ role: "user", text: listText }],
+          tools: [],
+          thinkingLevelOverride: "minimal",
+        });
+        const match = modelRes.text.trim().match(/\{[\s\S]*\}/);
+        if (!match) return null;
+        return JSON.parse(match[0]);
+      });
+      if (res.ok) {
+        distilledCount = res.absorbedCount;
+      }
+    }
+
+    // 3. Refresh currentFocus from recent project memories if needed
+    const recentProjects = memories()
+      .filter((m) => m.category === "project")
+      .slice(0, 3)
+      .map((m) => m.content);
+    if (recentProjects.length > 0 && knowledgeNotes().length >= 0 && consumeEvolutionBudget()) {
+      const { preset, creds } = getBackgroundProvider();
+      try {
+        const focusRes = await callModel({
+          preset,
+          creds,
+          systemPrompt:
+            "Summarize the user's single clearest current main focus in <= 18 Chinese characters (plain text only, no quotes or punctuation).",
+          messages: [{ role: "user", text: recentProjects.join("\n") }],
+          tools: [],
+          thinkingLevelOverride: "minimal",
+        });
+        const cleanFocus = focusRes.text.trim().replace(/^["'「]|["'」]$/g, "").slice(0, 24);
+        if (cleanFocus.length >= 2) {
+          await updateMemoryProfile({ currentFocus: cleanFocus });
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
+  quotaState = {
+    ...quotaState,
+    lastDreamAt: now,
+    memoriesAtLastDream: memories().length,
+  };
+  await persistQuota();
+
+  return { ran: true, distilledCount, archivedRawCount };
 }
 
 export function startAutoDreamMonitor(isBusy: () => boolean): void {
@@ -924,7 +958,7 @@ export function startAutoDreamMonitor(isBusy: () => boolean): void {
   dreamTimer = setInterval(() => {
     void enqueueEvolutionTask(async () => {
       await runAutoDreamIfDue({ isBusy });
-    });
+    }, "auto_dream");
   }, DREAM_CHECK_INTERVAL_MS);
 }
 

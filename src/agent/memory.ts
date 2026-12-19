@@ -994,6 +994,7 @@ export async function consolidateMemoryFromTurn(params: {
   userPrompt: string;
   assistantReply: string;
   onUsage?: (usage: TokenUsage) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
   const s = settings();
   if (!s.memoryEnabled || !s.memoryAutoExtract) return;
@@ -1035,6 +1036,8 @@ export async function consolidateMemoryFromTurn(params: {
       systemPrompt,
       messages: [{ role: "user", text: userText }],
       tools: [],
+      thinkingLevelOverride: "minimal",
+      signal: params.signal,
     });
     if (res.usage) {
       params.onUsage?.(res.usage);

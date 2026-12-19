@@ -273,11 +273,7 @@ export function getActiveCursorSnapshot(): CompactCursorSnapshot {
 export function flushCursorStatus(opts?: { force?: boolean }): void {
   const snap = formatCompactCursorSnapshot(activitySlots.values());
   if (!snap.visible) {
-    if (cursorSuspendedForCircle || spatialDwellActive) {
-      // Let an active hand-drawn circle hold or post-action spatial hover dwell stay calmly in place!
-      lastDispatchedKey = "";
-      return;
-    }
+    cursorSuspendedForCircle = false;
     const hideKey = "hide";
     if (!opts?.force && lastDispatchedKey === hideKey) return;
     lastDispatchedKey = hideKey;

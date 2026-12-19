@@ -2750,13 +2750,11 @@ static CGEventRef haloCursorMouseTapCallback(
     }
 
     if ([cmd isEqualToString:@"hide"]) {
-        // Smoothly fade out the virtual cursor in place while saving its last position for follow-ups;
-        // let any active hand-drawn circle + hint finish its slow fade!
-        if (self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
-            [self startDissolveHideAt:now saveResume:YES];
-            if (self.window.isVisible) {
-                [self ensureAnimTimerRunning];
-            }
+        // Always dissolve-hide the status HUD window cleanly; hand-drawn annotations live on
+        // the independent `circleWindow` and finish their own hold/fade undisturbed.
+        [self startDissolveHideAt:now saveResume:YES];
+        if (self.window.isVisible || self.curAlpha > 0.001) {
+            [self ensureAnimTimerRunning];
         }
         return;
     }
