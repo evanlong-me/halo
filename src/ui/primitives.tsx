@@ -95,6 +95,87 @@ export function SvgIcon(props: { src: ImageAsset; size?: number; color?: string 
   );
 }
 
+export function DownloadProgressBar(props: {
+  progress: number;
+  color?: string;
+  segments?: number;
+  compact?: boolean;
+  showPercent?: boolean;
+  indeterminate?: boolean;
+}) {
+  const count = () => Math.max(8, Math.min(32, props.segments ?? (props.compact ? 16 : 24)));
+  const clamped = () => Math.max(0, Math.min(1, Number.isFinite(props.progress) ? props.progress : 0));
+  const pct = () => Math.round(clamped() * 100);
+  const fillColor = () => props.color ?? theme().textPrimary;
+  const activeCount = () => {
+    if (props.indeterminate) return 0;
+    return Math.min(count(), Math.floor(clamped() * count()));
+  };
+  const frontierIdx = () => {
+    if (props.indeterminate) return 0;
+    const filled = activeCount();
+    return filled < count() ? filled : -1;
+  };
+  const indices = () => Array.from({ length: count() }, (_, i) => i);
+  const tallH = () => (props.compact ? 5 : 7);
+  const restH = () => (props.compact ? 2.5 : 3.5);
+
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: props.compact ? 7 : 9 }}>
+      <View
+        style={{
+          flex: 1,
+          height: tallH() + 2,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: props.compact ? 2 : 2.5,
+        }}
+      >
+        <Each of={indices()} key={(i) => String(i)}>
+          {(idx) => {
+            const isFilled = () => idx() < activeCount();
+            const isFrontier = () => idx() === frontierIdx();
+            return (
+              <View
+                style={{
+                  flex: 1,
+                  height: isFilled() || isFrontier() ? tallH() : restH(),
+                  borderRadius: 1.5,
+                  backgroundColor:
+                    isFilled() || isFrontier() ? fillColor() : theme().progressTrack,
+                  opacity: isFilled() ? 1 : isFrontier() ? 0.72 : 0.9,
+                  animationName: isFrontier() ? "pulse" : "none",
+                  animationDuration: "1100ms",
+                  animationIterationCount: "infinite",
+                  transitionProperty: "background-color, opacity",
+                  transitionDuration: "180ms",
+                  transitionTimingFunction: "ease-out",
+                }}
+              />
+            );
+          }}
+        </Each>
+      </View>
+      <If when={props.showPercent !== false}>
+        <Text
+          style={{
+            ...TEXT_BASE,
+            width: props.compact ? 28 : 32,
+            textAlign: "right",
+            fontSize: props.compact ? 10 : 10.5,
+            fontWeight: "600",
+            fontVariant: ["tabular-nums"],
+            color: theme().textSecondary,
+            flexShrink: 0,
+          }}
+        >
+          {props.indeterminate && pct() === 0 ? "…" : `${pct()}%`}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
 export function HairlineProgress(props: { total: number; filled: number; color?: string }) {
   const isContinuous = () => props.total > 16;
   const fillColor = () => props.color ?? theme().textPrimary;
@@ -564,6 +645,7 @@ export function Keycap(props: { label: string }) {
 export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
+  dotColor?: () => string | null;
 }
 
 export function SegmentedControl<T extends string>(props: {
@@ -657,8 +739,10 @@ export function SegmentedControl<T extends string>(props: {
                   height: THEME.segmentHeight - 5,
                   borderRadius: THEME.radiusControl,
                   borderCurve: "continuous",
+                  flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
+                  gap: 5,
                   backgroundColor: fallbackActive() ? theme().bgPillActive : "transparent",
                   borderWidth: fallbackActive() ? 0.5 : 0,
                   borderColor: fallbackActive() ? theme().borderWindow : "transparent",
@@ -677,6 +761,9 @@ export function SegmentedControl<T extends string>(props: {
                 >
                   {opt().label}
                 </Text>
+                <If when={Boolean(opt().dotColor?.())}>
+                  <StatusDot color={opt().dotColor?.() ?? theme().amber} size={4.5} />
+                </If>
               </Button>
             );
           }}

@@ -71,7 +71,13 @@ import {
   stopBackgroundUpdateChecks,
   updateState,
 } from "./src/agent/updater";
-import { outcomeSpeaking, refreshVoiceStatus, voiceStatus } from "./src/agent/voice";
+import {
+  isLocalVoiceReady,
+  outcomeSpeaking,
+  refreshVoiceStatus,
+  voiceNotice,
+  voiceStatus,
+} from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
 import { getControlProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
@@ -148,7 +154,12 @@ function HaloApp() {
     voiceStatus().speaking;
 
   const authGateActive = () => desktopAvailable && !isAccountAuthorized();
+  const hasControlKey = () => {
+    const ctrl = getControlProvider();
+    return Boolean(ctrl.creds.apiKey.trim()) || ctrl.preset.id === "custom";
+  };
 
+  let prevAuthGateActive = authGateActive();
   if (desktopAvailable) {
     scheduleLogRetentionPrune();
     void initAccountSession();
@@ -157,6 +168,14 @@ function HaloApp() {
       if (!isBusy()) {
         flushDeferredUpdatePrompt();
       }
+    });
+    effect(() => {
+      const gated = authGateActive();
+      if (prevAuthGateActive && !gated) {
+        void refreshVoiceStatus();
+        void refreshPermissions();
+      }
+      prevAuthGateActive = gated;
     });
   }
 
@@ -194,13 +213,45 @@ function HaloApp() {
   void loadMemoryStore();
   void refreshPermissions();
 
+  const ensureVoiceEntryReady = (): boolean => {
+    if (authGateActive()) {
+      showMainWindow();
+      return false;
+    }
+    if (realtimeLiveActive() || realtimeLiveConnecting()) {
+      return true;
+    }
+    if (!isLocalVoiceReady()) {
+      openAppSettings("audio");
+      showMainWindow();
+      voiceNotice.set({ ok: false, text: "请先下载必需的离线语音包（语音识别与播报）" });
+      playSfx("error");
+      return false;
+    }
+    if (!hasControlKey()) {
+      openAgentSettings("model");
+      showMainWindow();
+      voiceNotice.set({ ok: false, text: "请先配置主力模型 API 密钥" });
+      playSfx("error");
+      return false;
+    }
+    const micPerm = permissions().find((p) => p.id === "microphone");
+    if (micPerm && micPerm.status !== "granted") {
+      trajectoryDetailOpen.set(false);
+      void refreshPermissions();
+      activeTab.set("permissions");
+      showMainWindow();
+      voiceNotice.set({ ok: false, text: "请先开启「麦克风」权限" });
+      playSfx("error");
+      return false;
+    }
+    return true;
+  };
+
   if (desktopAvailable) {
     initGlobalPtt({
       onPttPress: () => {
-        if (authGateActive()) {
-          showMainWindow();
-          return;
-        }
+        if (!ensureVoiceEntryReady()) return;
         handleRealtimePttPress();
       },
       onPttRelease: (heldMs, cancelledShortTap) => {
@@ -208,10 +259,7 @@ function HaloApp() {
         handleRealtimePttRelease(heldMs, cancelledShortTap);
       },
       onToggleLiveCall: () => {
-        if (authGateActive()) {
-          showMainWindow();
-          return;
-        }
+        if (!ensureVoiceEntryReady()) return;
         void toggleRealtimeLiveCall();
       },
     });
@@ -324,6 +372,7 @@ function HaloApp() {
           {
             label: "开始 / 结束实时语音通话",
             onSelect: () => {
+              if (!ensureVoiceEntryReady()) return;
               void toggleRealtimeLiveCall();
             },
           },

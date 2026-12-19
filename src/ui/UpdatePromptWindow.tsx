@@ -15,7 +15,7 @@ import {
   updatePromptOpen,
   updateState,
 } from "../agent/updater";
-import { HairlineProgress, UIButton } from "./primitives";
+import { DownloadProgressBar, UIButton } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_APPEARANCE } from "./theme";
 
 export function UpdatePromptWindow() {
@@ -234,10 +234,10 @@ export function UpdatePromptWindow() {
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
                 {st().message}
               </Text>
-              <HairlineProgress
-                total={100}
-                filled={Math.max(2, Math.round(st().progress * 100))}
+              <DownloadProgressBar
+                progress={st().progress}
                 color={theme().emerald}
+                indeterminate={st().progress <= 0}
               />
             </View>
           </If>

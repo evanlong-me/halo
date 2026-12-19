@@ -588,7 +588,12 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           value={props.activeTab}
           onChange={props.onChangeTab}
           options={[
-            { value: "model", label: "模型" },
+            {
+              value: "model",
+              label: "模型",
+              dotColor: () =>
+                hasAuth(getProviderForRole("control").preset.id) ? null : theme().amber,
+            },
             { value: "memory", label: "记忆" },
             { value: "capabilities", label: "能力" },
           ]}
@@ -741,7 +746,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
               {/* Section 2: Unified Provider Credentials */}
               <View>
-                <SettingsGroupHeader title="服务商配置" />
+                <SettingsGroupHeader
+                  title="服务商配置"
+                  dotColor={hasAuth(active().preset.id) ? theme().emerald : theme().amber}
+                  right={hasAuth(active().preset.id) ? "已配置" : "未配置密钥"}
+                />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{

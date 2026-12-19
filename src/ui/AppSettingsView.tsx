@@ -23,11 +23,15 @@ import { getCurrentVersionSummary } from "../agent/updater";
 import {
   cancelVoiceDownload,
   deleteVoiceModel,
+  downloadRequiredVoiceModels,
   downloadVoiceModel,
   formatBytes,
   formatSpeed,
   getVoiceDialectProfile,
+  getVoiceReadinessSummary,
+  isLocalVoiceReady,
   isTtsReady,
+  LOCAL_VOICE_MODEL_META,
   previewingVoiceId,
   previewLocalVoice,
   refreshVoiceStatus,
@@ -44,11 +48,11 @@ import {
   setSoundEffectsEnabled,
   settings,
 } from "../llm/providers";
-import type { PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget } from "../native";
+import type { LocalModelId, PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget, VoiceModelState } from "../native";
 import { UpdateSettingsSection } from "./AssistantSettingsSections";
 import {
+  DownloadProgressBar,
   footerBarStyle,
-  HairlineProgress,
   IconButton,
   Keycap,
   PageHeader,
@@ -78,6 +82,442 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
   const coreTotal = () => corePerms().length || 4;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
+  const voiceReadiness = () => getVoiceReadinessSummary();
+  const canOneClickDownloadRequired = () => {
+    const st = voiceStatus();
+    const asrIdle = st.asr.status === "not_downloaded" || st.asr.status === "error";
+    const ttsIdle = st.tts.status === "not_downloaded" || st.tts.status === "error";
+    return !isLocalVoiceReady() && (asrIdle || ttsIdle);
+  };
+
+  const renderOfflineModelRow = (opts: {
+    id: LocalModelId;
+    state: () => VoiceModelState;
+    fallbackTotalBytes: number;
+    borderedBottom?: boolean;
+  }) => {
+    const meta = LOCAL_VOICE_MODEL_META[opts.id];
+    const st = opts.state;
+    const isDownloading = () => st().status === "downloading";
+    const isReady = () => st().status === "ready";
+    const isError = () => st().status === "error";
+    const isIndeterminate = () =>
+      isDownloading() && (st().progress <= 0 || st().currentFile.startsWith("正在"));
+
+    const detailLine = () => {
+      const s = st();
+      if (s.status === "downloading") {
+        if (s.currentFile.startsWith("正在")) return s.currentFile;
+        return [formatSpeed(s.speedBytesPerSec), s.sourceLabel].filter(Boolean).join(" · ") || "正在拉取模型文件…";
+      }
+      if (s.status === "ready") {
+        return `已就绪 · ${formatBytes(s.downloadedBytes)}`;
+      }
+      if (s.status === "error") {
+        return s.error || "下载失败，请重试";
+      }
+      return `${meta.summary} · 约 ${formatBytes(s.totalBytes || opts.fallbackTotalBytes)}`;
+    };
+
+    return (
+      <View
+        style={{
+          paddingHorizontal: 14,
+          paddingVertical: 11,
+          gap: 8,
+          borderBottomWidth: opts.borderedBottom ? 1 : 0,
+          borderColor: theme().dividerSoft,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <StatusDot
+                color={
+                  isReady()
+                    ? theme().emerald
+                    : isDownloading()
+                      ? theme().amber
+                      : isError()
+                        ? theme().rose
+                        : meta.required
+                          ? theme().amber
+                          : theme().textFaint
+                }
+                size={4.5}
+                pulse={isDownloading()}
+              />
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 12,
+                  fontWeight: "500",
+                  color: theme().textPrimary,
+                }}
+              >
+                {meta.title}
+              </Text>
+              <View
+                style={{
+                  paddingHorizontal: 6,
+                  paddingVertical: 1,
+                  borderRadius: 5,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgPillSubtle,
+                  borderWidth: 0.5,
+                  borderColor: theme().dividerSoft,
+                }}
+              >
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10,
+                    color: theme().textSecondary,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {meta.modelTag}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 10,
+                  color: meta.required && !isReady() ? theme().amber : theme().textFaint,
+                }}
+              >
+                {meta.required ? "必需" : "可选"}
+              </Text>
+            </View>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                color: isError() ? theme().rose : theme().textMuted,
+                numberOfLines: 1,
+              }}
+            >
+              {detailLine()}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <If when={!isReady() && !isDownloading()}>
+              <UIButton
+                label={isError() ? "重试" : "下载"}
+                variant={meta.required && !isError() ? "primary" : "secondary"}
+                size="md"
+                onPress={() => {
+                  playSfx("confirm");
+                  void downloadVoiceModel(opts.id);
+                }}
+              />
+            </If>
+            <If when={isDownloading()}>
+              <UIButton
+                label="取消"
+                variant="danger"
+                size="md"
+                onPress={() => {
+                  playSfx("stop");
+                  void cancelVoiceDownload(opts.id);
+                }}
+              />
+            </If>
+            <If when={isReady()}>
+              <IconButton
+                icon={trashIcon}
+                danger
+                tooltip="删除离线包"
+                onPress={() => {
+                  playSfx("back");
+                  void deleteVoiceModel(opts.id);
+                }}
+              />
+            </If>
+          </View>
+        </View>
+        <If when={isDownloading()}>
+          <DownloadProgressBar
+            progress={st().progress}
+            indeterminate={isIndeterminate()}
+          />
+        </If>
+      </View>
+    );
+  };
+
+  const renderOfflinePacksSection = () => (
+    <View>
+      <SettingsGroupHeader
+        title="离线语音包"
+        icon={downloadIcon}
+        dotColor={
+          isLocalVoiceReady()
+            ? theme().emerald
+            : voiceReadiness().hasError
+              ? theme().rose
+              : theme().amber
+        }
+        right={
+          isLocalVoiceReady()
+            ? "必需 2/2 · 已就绪"
+            : `必需 ${voiceReadiness().readyRequiredCount}/2`
+        }
+      />
+      <View style={settingsCardStyle()}>
+        <If when={canOneClickDownloadRequired()}>
+          <View
+            style={{
+              minHeight: 46,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              gap: 10,
+              backgroundColor: theme().bgSubtleSurface,
+              borderBottomWidth: 1,
+              borderColor: theme().dividerSoft,
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}>
+                实时对话需先下载语音识别与播报
+              </Text>
+              <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                {`本地运行零隐私外传 · 剩余约 ${formatBytes(voiceReadiness().missingBytes)}`}
+              </Text>
+            </View>
+            <UIButton
+              label="一键下载必需"
+              variant="primary"
+              size="sm"
+              onPress={() => {
+                playSfx("confirm");
+                void downloadRequiredVoiceModels();
+              }}
+            />
+          </View>
+        </If>
+
+        {renderOfflineModelRow({
+          id: "asr",
+          state: () => voiceStatus().asr,
+          fallbackTotalBytes: 1_880_546_725,
+          borderedBottom: true,
+        })}
+        {renderOfflineModelRow({
+          id: "tts",
+          state: () => voiceStatus().tts,
+          fallbackTotalBytes: 3_080_141_659,
+          borderedBottom: true,
+        })}
+        {renderOfflineModelRow({
+          id: "system_one",
+          state: () =>
+            voiceStatus().systemOne ?? {
+              id: "system_one",
+              name: "智能节奏",
+              status: "not_downloaded",
+              downloadedBytes: 0,
+              totalBytes: 408_128_126,
+              progress: 0,
+              speedBytesPerSec: 0,
+              sourceLabel: "",
+              currentFile: "",
+              error: null,
+            },
+          fallbackTotalBytes: 408_128_126,
+          borderedBottom: false,
+        })}
+      </View>
+    </View>
+  );
+
+  const renderSoundAndVoiceSection = () => (
+    <View>
+      <SettingsGroupHeader title="声音与音色" icon={volumeIcon} />
+      <View style={settingsCardStyle()}>
+        <View
+          style={{
+            minHeight: 50,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            gap: 8,
+            borderBottomWidth: 1,
+            borderColor: theme().dividerSoft,
+          }}
+        >
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              语音音色
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              {isTtsReady()
+                ? getVoiceDialectProfile(settings().localTtsVoice).dialectLabel
+                : "需先下载 Qwen3-TTS-1.7B-8bit"}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Select
+              value={settings().localTtsVoice}
+              items={(voiceStatus().voices.length > 0
+                ? voiceStatus().voices
+                : [
+                    { id: "Vivian", label: "Vivian", note: "明亮普通话 · 女声" },
+                    { id: "Eric", label: "Eric", note: "成都四川话 · 男声" },
+                    { id: "Dylan", label: "Dylan", note: "北京话 · 男声" },
+                    { id: "Serena", label: "Serena", note: "温柔普通话 · 女声" },
+                    { id: "Uncle_Fu", label: "Uncle Fu", note: "沉稳普通话 · 男声" },
+                  ]
+              ).map((v) => ({
+                value: v.id,
+                title: `${v.label} · ${v.note}`,
+              }))}
+              onChange={({ value }) => {
+                if (value) {
+                  playSfx("confirm");
+                  setLocalTtsVoice(value);
+                }
+              }}
+              align="end"
+              offset={6}
+              popupStyle={{
+                backgroundColor: theme().bgPopup,
+                borderRadius: THEME.radiusRow,
+                borderCurve: "continuous",
+                borderWidth: 0.5,
+                borderColor: theme().borderWindow,
+                padding: 6,
+                width: 224,
+                minWidth: 224,
+              }}
+              itemStyle={{
+                ...TEXT_BASE,
+                fontSize: 12,
+                numberOfLines: 1,
+                color: theme().textPrimary,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: THEME.radiusControl,
+                borderCurve: "continuous",
+              }}
+              trigger={
+                <View
+                  style={{
+                    height: THEME.controlHeight,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 5,
+                    paddingHorizontal: 10,
+                    borderRadius: THEME.radiusControl,
+                    borderCurve: "continuous",
+                    backgroundColor: theme().bgPillSubtle,
+                    borderWidth: 0.5,
+                    borderColor: theme().dividerSoft,
+                    ...TRANSITION_FAST,
+                  }}
+                  hoverStyle={{ backgroundColor: theme().bgPillActive }}
+                >
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11.5,
+                      numberOfLines: 1,
+                      color: theme().textPrimary,
+                    }}
+                  >
+                    {getVoiceDialectProfile(settings().localTtsVoice).label}
+                  </Text>
+                  <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>
+                    ▾
+                  </Text>
+                </View>
+              }
+            />
+            <UIButton
+              label={
+                previewingVoiceId() === settings().localTtsVoice && voiceStatus().speaking
+                  ? "停止"
+                  : "试听"
+              }
+              variant="secondary"
+              size="sm"
+              disabled={() => !isTtsReady()}
+              onPress={() => void previewLocalVoice(settings().localTtsVoice)}
+            />
+          </View>
+        </View>
+
+        <View
+          style={{
+            minHeight: 46,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            borderBottomWidth: 1,
+            borderColor: theme().dividerSoft,
+          }}
+        >
+          <View style={{ gap: 1 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              自动朗读结果
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              任务完成后自动用当前音色播报摘要
+            </Text>
+          </View>
+          <PillToggle
+            enabled={() => settings().autoSpeakOutcome}
+            onPress={() => {
+              const next = !settings().autoSpeakOutcome;
+              setAutoSpeakOutcome(next);
+              playSfx("confirm");
+            }}
+          />
+        </View>
+
+        <View
+          style={{
+            minHeight: 46,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+          }}
+        >
+          <View style={{ gap: 1 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              操作音效
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              按键确认与状态切换时播放轻提示音
+            </Text>
+          </View>
+          <PillToggle
+            enabled={() => settings().soundEffectsEnabled}
+            onPress={() => {
+              const next = !settings().soundEffectsEnabled;
+              setSoundEffectsEnabled(next);
+              syncSfxEnabled(next);
+              if (next) playSfx("confirm");
+            }}
+          />
+        </View>
+      </View>
+    </View>
+  );
 
   const renderHotkeySlot = (opts: {
     target: VoiceHotkeyTarget;
@@ -173,7 +613,16 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           onChange={props.onChangeTab}
           options={[
             { value: "controls", label: "操控" },
-            { value: "audio", label: "语音" },
+            {
+              value: "audio",
+              label: "语音",
+              dotColor: () =>
+                isLocalVoiceReady()
+                  ? null
+                  : voiceReadiness().hasError
+                    ? theme().rose
+                    : theme().amber,
+            },
             { value: "system", label: "系统" },
           ]}
         />
@@ -247,492 +696,71 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       void syncPttConfig({ pttEnabled: next });
                     },
                     current: () => settings().pttHotkey,
-                    borderedBottom: false,
+                    borderedBottom: !isLocalVoiceReady(),
                   })}
+                  <If when={!isLocalVoiceReady()}>
+                    <View
+                      style={{
+                        minHeight: 40,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        paddingHorizontal: 14,
+                        gap: 10,
+                        backgroundColor: theme().bgSubtleSurface,
+                      }}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                        <StatusDot
+                          color={voiceReadiness().hasError ? theme().rose : theme().amber}
+                          size={4.5}
+                          pulse={voiceReadiness().downloading}
+                        />
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11,
+                            color: theme().textMuted,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {voiceReadiness().downloading
+                            ? `离线语音包下载中 ${Math.round(voiceReadiness().progress * 100)}%`
+                            : "实时对话与按住说话需先下载离线语音包"}
+                        </Text>
+                      </View>
+                      <UIButton
+                        label={voiceReadiness().actionLabel}
+                        variant="ghost"
+                        size="sm"
+                        tone={() => (voiceReadiness().hasError ? "rose" : "amber")}
+                        onPress={() => {
+                          playSfx("confirm");
+                          props.onChangeTab("audio");
+                        }}
+                      />
+                    </View>
+                  </If>
                 </View>
               </View>
             </View>
           </If>
 
-          {/* Tab 2: Audio & Voice */}
+          {/* Tab 2: Audio & Voice — surface required offline packs at the top until ready */}
           <If when={props.activeTab() === "audio"}>
             <View style={{ gap: 16 }}>
-              <View>
-                <SettingsGroupHeader title="声音与音色" icon={volumeIcon} />
-                <View style={settingsCardStyle()}>
-                  <View
-                    style={{
-                      minHeight: 50,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      gap: 8,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <View style={{ flex: 1, gap: 1 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        语音音色
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        {isTtsReady()
-                          ? getVoiceDialectProfile(settings().localTtsVoice).dialectLabel
-                          : "请先下载下方「语音播报」"}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Select
-                        value={settings().localTtsVoice}
-                        items={(voiceStatus().voices.length > 0
-                          ? voiceStatus().voices
-                          : [
-                              { id: "Vivian", label: "Vivian", note: "明亮普通话 · 女声" },
-                              { id: "Eric", label: "Eric", note: "成都四川话 · 男声" },
-                              { id: "Dylan", label: "Dylan", note: "北京话 · 男声" },
-                              { id: "Serena", label: "Serena", note: "温柔普通话 · 女声" },
-                              { id: "Uncle_Fu", label: "Uncle Fu", note: "沉稳普通话 · 男声" },
-                            ]
-                        ).map((v) => ({
-                          value: v.id,
-                          title: `${v.label} · ${v.note}`,
-                        }))}
-                        onChange={({ value }) => {
-                          if (value) {
-                            playSfx("confirm");
-                            setLocalTtsVoice(value);
-                          }
-                        }}
-                        align="end"
-                        offset={6}
-                        popupStyle={{
-                          backgroundColor: theme().bgPopup,
-                          borderRadius: THEME.radiusRow,
-                          borderCurve: "continuous",
-                          borderWidth: 0.5,
-                          borderColor: theme().borderWindow,
-                          padding: 6,
-                          width: 224,
-                          minWidth: 224,
-                        }}
-                        itemStyle={{
-                          ...TEXT_BASE,
-                          fontSize: 12,
-                          numberOfLines: 1,
-                          color: theme().textPrimary,
-                          paddingHorizontal: 10,
-                          paddingVertical: 7,
-                          borderRadius: THEME.radiusControl,
-                          borderCurve: "continuous",
-                        }}
-                        trigger={
-                          <View
-                            style={{
-                              height: THEME.controlHeight,
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              gap: 5,
-                              paddingHorizontal: 10,
-                              borderRadius: THEME.radiusControl,
-                              borderCurve: "continuous",
-                              backgroundColor: theme().bgPillSubtle,
-                              borderWidth: 0.5,
-                              borderColor: theme().dividerSoft,
-                              ...TRANSITION_FAST,
-                            }}
-                            hoverStyle={{ backgroundColor: theme().bgPillActive }}
-                          >
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                fontSize: 11.5,
-                                numberOfLines: 1,
-                                color: theme().textPrimary,
-                              }}
-                            >
-                              {getVoiceDialectProfile(settings().localTtsVoice).label}
-                            </Text>
-                            <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>
-                              ▾
-                            </Text>
-                          </View>
-                        }
-                      />
-                      <UIButton
-                        label={
-                          previewingVoiceId() === settings().localTtsVoice && voiceStatus().speaking
-                            ? "停止"
-                            : "试听"
-                        }
-                        variant="secondary"
-                        size="sm"
-                        disabled={() => !isTtsReady()}
-                        onPress={() => void previewLocalVoice(settings().localTtsVoice)}
-                      />
-                    </View>
-                  </View>
-
-                  <View
-                    style={{
-                      minHeight: 46,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <View style={{ gap: 1 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        自动朗读结果
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        任务完成后自动用当前音色播报摘要
-                      </Text>
-                    </View>
-                    <PillToggle
-                      enabled={() => settings().autoSpeakOutcome}
-                      onPress={() => {
-                        const next = !settings().autoSpeakOutcome;
-                        setAutoSpeakOutcome(next);
-                        playSfx("confirm");
-                      }}
-                    />
-                  </View>
-
-                  <View
-                    style={{
-                      minHeight: 46,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                    }}
-                  >
-                    <View style={{ gap: 1 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        操作音效
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        按键确认与状态切换时播放轻提示音
-                      </Text>
-                    </View>
-                    <PillToggle
-                      enabled={() => settings().soundEffectsEnabled}
-                      onPress={() => {
-                        const next = !settings().soundEffectsEnabled;
-                        setSoundEffectsEnabled(next);
-                        syncSfxEnabled(next);
-                        if (next) playSfx("confirm");
-                      }}
-                    />
-                  </View>
+              <If when={!isLocalVoiceReady()}>
+                <View style={{ gap: 16 }}>
+                  {renderOfflinePacksSection()}
+                  {renderSoundAndVoiceSection()}
                 </View>
-              </View>
-
-              <View>
-                <SettingsGroupHeader title="离线能力包" icon={downloadIcon} right="下载后可离线使用" />
-                <View style={settingsCardStyle()}>
-                  {/* Speech-to-Text */}
-                  <View
-                    style={{
-                      paddingHorizontal: 14,
-                      paddingVertical: 11,
-                      gap: 8,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                      }}
-                    >
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <StatusDot
-                            color={
-                              voiceStatus().asr.status === "ready"
-                                ? theme().emerald
-                                : voiceStatus().asr.status === "downloading"
-                                  ? theme().amber
-                                  : voiceStatus().asr.status === "error"
-                                    ? theme().rose
-                                    : theme().textFaint
-                            }
-                            size={4.5}
-                            pulse={voiceStatus().asr.status === "downloading"}
-                          />
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 12,
-                              fontWeight: "500",
-                              color: theme().textPrimary,
-                            }}
-                          >
-                            语音识别
-                          </Text>
-                        </View>
-                        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                          {voiceStatus().asr.status === "downloading"
-                            ? voiceStatus().asr.currentFile.startsWith("正在")
-                              ? voiceStatus().asr.currentFile
-                              : [
-                                  `下载中 ${Math.round(voiceStatus().asr.progress * 100)}%`,
-                                  formatSpeed(voiceStatus().asr.speedBytesPerSec),
-                                  voiceStatus().asr.sourceLabel,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")
-                            : voiceStatus().asr.status === "ready"
-                              ? `已就绪 · ${formatBytes(voiceStatus().asr.downloadedBytes)}`
-                              : voiceStatus().asr.status === "error"
-                                ? voiceStatus().asr.error || "下载失败，请重试"
-                                : `支持普通话、22 种方言与中英混说 · 约 ${formatBytes(voiceStatus().asr.totalBytes)}`}
-                        </Text>
-                      </View>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <If
-                          when={
-                            voiceStatus().asr.status === "not_downloaded" ||
-                            voiceStatus().asr.status === "error"
-                          }
-                        >
-                          <UIButton
-                            label="下载"
-                            variant="secondary"
-                            size="md"
-                            onPress={() => void downloadVoiceModel("asr")}
-                          />
-                        </If>
-                        <If when={voiceStatus().asr.status === "downloading"}>
-                          <UIButton
-                            label="取消"
-                            variant="danger"
-                            size="md"
-                            onPress={() => void cancelVoiceDownload("asr")}
-                          />
-                        </If>
-                        <If when={voiceStatus().asr.status === "ready"}>
-                          <IconButton
-                            icon={trashIcon}
-                            danger
-                            onPress={() => void deleteVoiceModel("asr")}
-                          />
-                        </If>
-                      </View>
-                    </View>
-                    <If when={voiceStatus().asr.status === "downloading"}>
-                      <HairlineProgress total={100} filled={Math.round(voiceStatus().asr.progress * 100)} />
-                    </If>
-                  </View>
-
-                  {/* Text-to-Speech */}
-                  <View
-                    style={{
-                      paddingHorizontal: 14,
-                      paddingVertical: 11,
-                      gap: 8,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                      }}
-                    >
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <StatusDot
-                            color={
-                              voiceStatus().tts.status === "ready"
-                                ? theme().emerald
-                                : voiceStatus().tts.status === "downloading"
-                                  ? theme().amber
-                                  : voiceStatus().tts.status === "error"
-                                    ? theme().rose
-                                    : theme().textFaint
-                            }
-                            size={4.5}
-                            pulse={voiceStatus().tts.status === "downloading"}
-                          />
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 12,
-                              fontWeight: "500",
-                              color: theme().textPrimary,
-                            }}
-                          >
-                            语音播报
-                          </Text>
-                        </View>
-                        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                          {voiceStatus().tts.status === "downloading"
-                            ? voiceStatus().tts.currentFile.startsWith("正在")
-                              ? voiceStatus().tts.currentFile
-                              : [
-                                  `下载中 ${Math.round(voiceStatus().tts.progress * 100)}%`,
-                                  formatSpeed(voiceStatus().tts.speedBytesPerSec),
-                                  voiceStatus().tts.sourceLabel,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")
-                            : voiceStatus().tts.status === "ready"
-                              ? `已就绪 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
-                              : voiceStatus().tts.status === "error"
-                                ? voiceStatus().tts.error || "下载失败，请重试"
-                                : `自然口语发声，支持普通话与方言 · 约 ${formatBytes(voiceStatus().tts.totalBytes)}`}
-                        </Text>
-                      </View>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <If
-                          when={
-                            voiceStatus().tts.status === "not_downloaded" ||
-                            voiceStatus().tts.status === "error"
-                          }
-                        >
-                          <UIButton
-                            label="下载"
-                            variant="secondary"
-                            size="md"
-                            onPress={() => void downloadVoiceModel("tts")}
-                          />
-                        </If>
-                        <If when={voiceStatus().tts.status === "downloading"}>
-                          <UIButton
-                            label="取消"
-                            variant="danger"
-                            size="md"
-                            onPress={() => void cancelVoiceDownload("tts")}
-                          />
-                        </If>
-                        <If when={voiceStatus().tts.status === "ready"}>
-                          <IconButton
-                            icon={trashIcon}
-                            danger
-                            onPress={() => void deleteVoiceModel("tts")}
-                          />
-                        </If>
-                      </View>
-                    </View>
-                    <If when={voiceStatus().tts.status === "downloading"}>
-                      <HairlineProgress total={100} filled={Math.round(voiceStatus().tts.progress * 100)} />
-                    </If>
-                  </View>
-
-                  {/* Smart Dialogue Pacing & Understanding */}
-                  <View
-                    style={{
-                      paddingHorizontal: 14,
-                      paddingVertical: 11,
-                      gap: 8,
-                    }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                      }}
-                    >
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <StatusDot
-                            color={
-                              voiceStatus().systemOne?.status === "ready"
-                                ? theme().emerald
-                                : voiceStatus().systemOne?.status === "downloading"
-                                  ? theme().amber
-                                  : voiceStatus().systemOne?.status === "error"
-                                    ? theme().rose
-                                    : theme().textFaint
-                            }
-                            size={4.5}
-                            pulse={voiceStatus().systemOne?.status === "downloading"}
-                          />
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 12,
-                              fontWeight: "500",
-                              color: theme().textPrimary,
-                            }}
-                          >
-                            智能对话节奏
-                          </Text>
-                        </View>
-                        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                          {voiceStatus().systemOne?.status === "downloading"
-                            ? voiceStatus().systemOne?.currentFile.startsWith("正在")
-                              ? voiceStatus().systemOne?.currentFile
-                              : [
-                                  `下载中 ${Math.round((voiceStatus().systemOne?.progress ?? 0) * 100)}%`,
-                                  formatSpeed(voiceStatus().systemOne?.speedBytesPerSec ?? 0),
-                                  voiceStatus().systemOne?.sourceLabel,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")
-                            : voiceStatus().systemOne?.status === "ready"
-                              ? `已就绪 · ${formatBytes(voiceStatus().systemOne?.downloadedBytes ?? 0)}`
-                              : voiceStatus().systemOne?.status === "error"
-                                ? voiceStatus().systemOne?.error || "下载失败，请重试"
-                                : `更准判断先说还是先做、打断与换题（可选） · 约 ${formatBytes(voiceStatus().systemOne?.totalBytes ?? 408_128_126)}`}
-                        </Text>
-                      </View>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <If
-                          when={
-                            !voiceStatus().systemOne ||
-                            voiceStatus().systemOne?.status === "not_downloaded" ||
-                            voiceStatus().systemOne?.status === "error"
-                          }
-                        >
-                          <UIButton
-                            label="下载"
-                            variant="secondary"
-                            size="md"
-                            onPress={() => void downloadVoiceModel("system_one")}
-                          />
-                        </If>
-                        <If when={voiceStatus().systemOne?.status === "downloading"}>
-                          <UIButton
-                            label="取消"
-                            variant="danger"
-                            size="md"
-                            onPress={() => void cancelVoiceDownload("system_one")}
-                          />
-                        </If>
-                        <If when={voiceStatus().systemOne?.status === "ready"}>
-                          <IconButton
-                            icon={trashIcon}
-                            danger
-                            onPress={() => void deleteVoiceModel("system_one")}
-                          />
-                        </If>
-                      </View>
-                    </View>
-                    <If when={voiceStatus().systemOne?.status === "downloading"}>
-                      <HairlineProgress
-                        total={100}
-                        filled={Math.round((voiceStatus().systemOne?.progress ?? 0) * 100)}
-                      />
-                    </If>
-                  </View>
+              </If>
+              <If when={isLocalVoiceReady()}>
+                <View style={{ gap: 16 }}>
+                  {renderSoundAndVoiceSection()}
+                  {renderOfflinePacksSection()}
                 </View>
-              </View>
+              </If>
             </View>
           </If>
 

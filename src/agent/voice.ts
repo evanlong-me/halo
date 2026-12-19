@@ -146,6 +146,153 @@ export async function refreshVoiceStatus(): Promise<VoiceStatusResult> {
   }
 }
 
+export interface LocalVoiceModelMeta {
+  id: LocalModelId;
+  title: string;
+  modelTag: string;
+  required: boolean;
+  summary: string;
+}
+
+export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> = {
+  asr: {
+    id: "asr",
+    title: "语音识别",
+    modelTag: "Qwen3-ASR-0.6B",
+    required: true,
+    summary: "普通话、22 种方言与中英混说",
+  },
+  tts: {
+    id: "tts",
+    title: "语音播报",
+    modelTag: "Qwen3-TTS-1.7B-8bit",
+    required: true,
+    summary: "自然口语与多方言发声",
+  },
+  system_one: {
+    id: "system_one",
+    title: "智能节奏",
+    modelTag: "Qwen3-0.6B-GGUF",
+    required: false,
+    summary: "本地毫秒级判断打断与话轮",
+  },
+};
+
+export interface VoiceReadinessSummary {
+  ready: boolean;
+  readyRequiredCount: number;
+  totalRequiredCount: number;
+  downloading: boolean;
+  indeterminate: boolean;
+  progress: number;
+  hasError: boolean;
+  missingBytes: number;
+  headline: string;
+  actionLabel: string;
+}
+
+export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus()): VoiceReadinessSummary {
+  const required = [status.asr, status.tts];
+  const allModels = [status.asr, status.tts, status.systemOne].filter(
+    (m): m is VoiceModelState => Boolean(m),
+  );
+  const readyRequiredCount = required.filter((m) => m.status === "ready").length;
+  const activeDownloads = allModels.filter((m) => m.status === "downloading");
+  const downloading = activeDownloads.length > 0;
+  const progress = downloading
+    ? activeDownloads.reduce((sum, m) => sum + Math.max(0, Math.min(1, m.progress)), 0) /
+      activeDownloads.length
+    : readyRequiredCount / 2;
+  const indeterminate =
+    downloading &&
+    activeDownloads.every((m) => m.progress <= 0 || m.currentFile.startsWith("正在"));
+  const hasError = required.some((m) => m.status === "error");
+  const missingBytes = required
+    .filter((m) => m.status !== "ready")
+    .reduce((sum, m) => sum + Math.max(0, m.totalBytes), 0);
+
+  if (downloading) {
+    return {
+      ready: readyRequiredCount === 2,
+      readyRequiredCount,
+      totalRequiredCount: 2,
+      downloading: true,
+      indeterminate,
+      progress,
+      hasError: false,
+      missingBytes,
+      headline: "正在下载离线语音包",
+      actionLabel: "查看",
+    };
+  }
+
+  if (readyRequiredCount === 2) {
+    return {
+      ready: true,
+      readyRequiredCount: 2,
+      totalRequiredCount: 2,
+      downloading: false,
+      indeterminate: false,
+      progress: 1,
+      hasError: false,
+      missingBytes: 0,
+      headline: "离线语音包已就绪",
+      actionLabel: "查看",
+    };
+  }
+
+  if (hasError) {
+    return {
+      ready: false,
+      readyRequiredCount,
+      totalRequiredCount: 2,
+      downloading: false,
+      indeterminate: false,
+      progress: 0,
+      hasError: true,
+      missingBytes,
+      headline: "离线语音包下载中断",
+      actionLabel: "去重试",
+    };
+  }
+
+  const headline =
+    status.asr.status !== "ready" && status.tts.status !== "ready"
+      ? "尚未下载离线语音包（语音识别与播报）"
+      : status.asr.status !== "ready"
+        ? "还差「语音识别」离线包未下载"
+        : "还差「语音播报」离线包未下载";
+
+  return {
+    ready: false,
+    readyRequiredCount,
+    totalRequiredCount: 2,
+    downloading: false,
+    indeterminate: false,
+    progress: 0,
+    hasError: false,
+    missingBytes,
+    headline,
+    actionLabel: "去下载",
+  };
+}
+
+export async function downloadRequiredVoiceModels(): Promise<void> {
+  voiceNotice.set(null);
+  const cur = voiceStatus();
+  const targets: LocalModelId[] = [];
+  if (cur.asr.status !== "ready" && cur.asr.status !== "downloading") {
+    targets.push("asr");
+  }
+  if (cur.tts.status !== "ready" && cur.tts.status !== "downloading") {
+    targets.push("tts");
+  }
+  if (targets.length === 0) return;
+  for (const id of targets) {
+    await downloadVoiceModel(id);
+  }
+}
+
 export function isAsrReady(): boolean {
   return voiceStatus().asr.status === "ready";
 }

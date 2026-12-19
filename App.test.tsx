@@ -232,8 +232,10 @@ import {
 } from "./src/agent/web";
 import {
   getVoiceDialectProfile,
+  getVoiceReadinessSummary,
   inferContextVoiceInstruct,
   isPrematureCompletionClaim,
+  LOCAL_VOICE_MODEL_META,
   LOCAL_VOICE_PROFILES,
   normalizeMarkdownForDisplay,
   parsePointTag,
@@ -440,15 +442,15 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("方言口语协同");
   expect(app.texts()).toContain("自动朗读结果");
   expect(app.texts()).toContain("操作音效");
-  expect(app.texts()).toContain("离线能力包");
+  expect(app.texts()).toContain("离线语音包");
   expect(app.texts()).toContain("语音识别");
   expect(app.texts()).toContain("语音播报");
-  expect(app.texts()).toContain("智能对话节奏");
-  // Ensure internal model names and developer jargon are never exposed in user settings
+  expect(app.texts()).toContain("智能节奏");
+  expect(app.texts()).toContain("Qwen3-ASR-0.6B");
+  expect(app.texts()).toContain("Qwen3-TTS-1.7B-8bit");
+  expect(app.texts()).toContain("Qwen3-0.6B-GGUF");
+  // Ensure developer jargon stays hidden while concise offline model tags remain transparent
   const audioJoined = app.texts().join("\n");
-  expect(audioJoined).not.toContain("Qwen3");
-  expect(audioJoined).not.toContain("GGUF");
-  expect(audioJoined).not.toContain("8-bit");
   expect(audioJoined).not.toContain("Rust");
   expect(audioJoined).not.toContain("Token");
   expect(app.texts()).not.toContain("声纹锁定");
@@ -5555,4 +5557,84 @@ test("serialized native cursor transport strictly orders hide after in-flight mo
     setNativeCursorTransportForTests(null);
     resetCursorCoordinatorForTests();
   }
+});
+
+test("voice readiness summary exposes required model tags and guides missing, downloading, error, and ready states", () => {
+  expect(LOCAL_VOICE_MODEL_META.asr.modelTag).toBe("Qwen3-ASR-0.6B");
+  expect(LOCAL_VOICE_MODEL_META.asr.required).toBe(true);
+  expect(LOCAL_VOICE_MODEL_META.tts.modelTag).toBe("Qwen3-TTS-1.7B-8bit");
+  expect(LOCAL_VOICE_MODEL_META.tts.required).toBe(true);
+  expect(LOCAL_VOICE_MODEL_META.system_one.modelTag).toBe("Qwen3-0.6B-GGUF");
+  expect(LOCAL_VOICE_MODEL_META.system_one.required).toBe(false);
+
+  const baseModel = (id: "asr" | "tts" | "system_one", status: "not_downloaded" | "downloading" | "ready" | "error", progress = 0) => ({
+    id,
+    name: LOCAL_VOICE_MODEL_META[id].title,
+    status,
+    downloadedBytes: status === "ready" ? 1_000_000 : 0,
+    totalBytes: 1_000_000,
+    progress,
+    speedBytesPerSec: 0,
+    sourceLabel: "",
+    currentFile: "",
+    error: status === "error" ? "网络中断" : null,
+  });
+
+  const bothMissing = getVoiceReadinessSummary({
+    asr: baseModel("asr", "not_downloaded"),
+    tts: baseModel("tts", "not_downloaded"),
+    systemOne: baseModel("system_one", "not_downloaded"),
+    recording: false,
+    speaking: false,
+    voices: [],
+  });
+  expect(bothMissing.ready).toBe(false);
+  expect(bothMissing.readyRequiredCount).toBe(0);
+  expect(bothMissing.actionLabel).toBe("去下载");
+
+  const oneMissing = getVoiceReadinessSummary({
+    asr: baseModel("asr", "ready", 1),
+    tts: baseModel("tts", "not_downloaded"),
+    systemOne: baseModel("system_one", "not_downloaded"),
+    recording: false,
+    speaking: false,
+    voices: [],
+  });
+  expect(oneMissing.ready).toBe(false);
+  expect(oneMissing.readyRequiredCount).toBe(1);
+  expect(oneMissing.headline).toContain("语音播报");
+
+  const downloading = getVoiceReadinessSummary({
+    asr: baseModel("asr", "downloading", 0.4),
+    tts: baseModel("tts", "downloading", 0.2),
+    systemOne: baseModel("system_one", "not_downloaded"),
+    recording: false,
+    speaking: false,
+    voices: [],
+  });
+  expect(downloading.downloading).toBe(true);
+  expect(Math.round(downloading.progress * 100)).toBe(30);
+
+  const errored = getVoiceReadinessSummary({
+    asr: baseModel("asr", "error"),
+    tts: baseModel("tts", "ready", 1),
+    systemOne: baseModel("system_one", "not_downloaded"),
+    recording: false,
+    speaking: false,
+    voices: [],
+  });
+  expect(errored.hasError).toBe(true);
+  expect(errored.actionLabel).toBe("去重试");
+
+  // Required ready even when optional system_one is not downloaded
+  const ready = getVoiceReadinessSummary({
+    asr: baseModel("asr", "ready", 1),
+    tts: baseModel("tts", "ready", 1),
+    systemOne: baseModel("system_one", "not_downloaded"),
+    recording: false,
+    speaking: false,
+    voices: [],
+  });
+  expect(ready.ready).toBe(true);
+  expect(ready.readyRequiredCount).toBe(2);
 });

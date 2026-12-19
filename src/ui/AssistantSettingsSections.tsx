@@ -82,7 +82,7 @@ import {
 } from "../llm/providers";
 import {
   ChoiceChip,
-  HairlineProgress,
+  DownloadProgressBar,
   IconButton,
   inputBoxStyle,
   PillToggle,
@@ -216,9 +216,10 @@ export function UpdateSettingsSection() {
           </View>
 
           <If when={st().status === "downloading"}>
-            <HairlineProgress
-              total={100}
-              filled={Math.max(2, Math.round(st().progress * 100))}
+            <DownloadProgressBar
+              progress={st().progress}
+              color={theme().emerald}
+              indeterminate={st().progress <= 0}
             />
           </If>
 
