@@ -68,6 +68,20 @@ export function WaitlistProvider({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [communityDialogOpen, setCommunityDialogOpen] = useState(false);
   const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get("beta") !== "download") {
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        setDownloadDialogOpen(true);
+      }, 60);
+      return () => window.clearTimeout(timer);
+    } catch {
+      return;
+    }
+  }, []);
   const [pendingEmail, setPendingEmail] = useState("");
   const [cooldownSec, setCooldownSec] = useState(0);
 

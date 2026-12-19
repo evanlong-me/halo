@@ -9,7 +9,9 @@ import {
   bindOrVerifyDeviceSession,
   evaluateBetaEligibility,
   getBoundDeviceForMember,
+  listEligibleBetaMembersForNotification,
   logoutDesktopSession,
+  recordBetaInviteSent,
   verifyAndRefreshDesktopSession,
   verifyBetaLicenseSignature,
 } from "./beta-auth.ts";
@@ -23,6 +25,7 @@ function createTestD1(): D1DatabaseLike {
     "0002_add_promo_code.sql",
     "0003_add_promo_code_pool.sql",
     "0005_beta_accounts_and_devices.sql",
+    "0006_beta_invite_notifications.sql",
   ]) {
     sqlite.exec(readFileSync(resolve(import.meta.dirname, `../migrations/${name}`), "utf8"));
   }
@@ -214,4 +217,57 @@ test("strict 1-account-to-1-machine binding, Ed25519 license signing, logout pre
     assert.equal(hbRevoked.ok, false);
     if (!hbRevoked.ok) assert.equal(hbRevoked.error, "beta_revoked");
   }
+});
+
+test("listEligibleBetaMembersForNotification respects cap, overrides, and sent deduplication", async () => {
+  const db = createTestD1();
+  const t0 = 1_765_950_000;
+
+  for (const [idx, email] of [
+    "u1@example.com",
+    "u2@example.com",
+    "u3@example.com",
+    "u4@example.com",
+  ].entries()) {
+    const prep = await prepareEmailOtp(db, email, t0 + idx * 10);
+    assert.equal(prep.ok, true);
+    if (!prep.ok) return;
+    const ver = await verifyEmailOtp(db, email, prep.code, { locale: idx === 1 ? "en" : "zh" }, t0 + idx * 10 + 5);
+    assert.equal(ver.ok, true);
+  }
+
+  // Whitelist #4 and revoke #2 under eligibleLimit = 2 -> eligible should be #1 and #4
+  await adminSetBetaOverrideByEmail(db, "u2@example.com", -1, t0 + 100);
+  await adminSetBetaOverrideByEmail(db, "u4@example.com", 1, t0 + 101);
+
+  const first = await listEligibleBetaMembersForNotification(db, { eligibleLimit: 2 });
+  assert.equal(first.eligibleTotal, 2);
+  assert.equal(first.alreadySentCount, 0);
+  assert.deepEqual(
+    first.candidates.map((c) => c.email),
+    ["u1@example.com", "u4@example.com"],
+  );
+
+  // Mark u1 as already sent -> next run only includes u4 unless includeAlreadySent=true
+  await recordBetaInviteSent(db, {
+    memberId: first.candidates[0]!.memberId,
+    email: "u1@example.com",
+    version: "0.1.31",
+    messageId: "msg-1",
+    sentAt: t0 + 200,
+  });
+
+  const second = await listEligibleBetaMembersForNotification(db, { eligibleLimit: 2 });
+  assert.equal(second.eligibleTotal, 2);
+  assert.equal(second.alreadySentCount, 1);
+  assert.deepEqual(
+    second.candidates.map((c) => c.email),
+    ["u4@example.com"],
+  );
+
+  const forced = await listEligibleBetaMembersForNotification(db, {
+    eligibleLimit: 2,
+    includeAlreadySent: true,
+  });
+  assert.equal(forced.candidates.length, 2);
 });

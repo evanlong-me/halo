@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   escapeHtml,
   renderAdminNewMemberEmail,
+  renderBetaLaunchEmail,
   renderOtpEmail,
   renderWelcomeEmail,
 } from "./email-templates.ts";
@@ -86,4 +87,33 @@ test("email shell uses full-width adaptive light/dark botanical layout with conc
 
   const enMail = renderOtpEmail({ email: "meadow@example.com", code: "482913", locale: "en" });
   assert.ok(enMail.html.includes("Your native Mac assistant"));
+});
+
+test("renderBetaLaunchEmail renders bilingual download link, version, spot, and device-binding notice", () => {
+  const zhMail = renderBetaLaunchEmail({
+    email: "beta@example.com",
+    position: 3,
+    locale: "zh",
+    version: "0.1.31",
+    downloadUrl: "https://halo.evanlong.me/zh?beta=download",
+    unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=t1",
+    releaseNotes: "支持 Apple Silicon 与实时语音操控",
+  });
+  assert.ok(zhMail.subject.includes("v0.1.31"));
+  assert.ok(zhMail.subject.includes("#003"));
+  assert.ok(zhMail.html.includes("https://halo.evanlong.me/zh?beta=download"));
+  assert.ok(zhMail.html.includes("1 个账号严格绑定 1 台 Mac"));
+  assert.ok(zhMail.html.includes("支持 Apple Silicon 与实时语音操控"));
+  assert.ok(zhMail.text.includes("https://halo.evanlong.me/zh?beta=download"));
+
+  const enMail = renderBetaLaunchEmail({
+    email: "en@example.com",
+    position: 18,
+    locale: "en",
+    version: "0.1.31",
+    downloadUrl: "https://halo.evanlong.me/en?beta=download",
+  });
+  assert.ok(enMail.subject.includes("#018"));
+  assert.ok(enMail.html.includes("Download Halo Beta for Mac"));
+  assert.ok(enMail.text.includes("1 account binds 1 Mac"));
 });

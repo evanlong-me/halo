@@ -1,5 +1,6 @@
 import type { D1DatabaseLike } from "./edge-cache.ts";
-import { getMemberByEmail, getMemberById, type WaitlistMember } from "./waitlist-db.ts";
+import { hasLocale, type Locale } from "./i18n.ts";
+import { getMemberByEmail, getMemberById, maskEmail, type WaitlistMember } from "./waitlist-db.ts";
 
 export const DEFAULT_BETA_ELIGIBLE_LIMIT = 100;
 export const LICENSE_OFFLINE_GRACE_SEC = 72 * 3600; // 72 hours offline grace
@@ -563,4 +564,132 @@ export function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+export interface BetaInviteCandidate {
+  memberId: number;
+  position: number;
+  email: string;
+  maskedEmail: string;
+  locale: Locale;
+  unsubscribeToken: string;
+  betaReason: BetaEligibilityReason;
+  alreadySentAt: number | null;
+  alreadySentVersion: string | null;
+}
+
+interface BetaInviteCandidateRow {
+  id: number;
+  email: string;
+  locale: string;
+  unsubscribe_token: string;
+  beta_override: number | null;
+  active: number;
+  sent_at: number | null;
+  sent_version: string | null;
+}
+
+export async function listEligibleBetaMembersForNotification(
+  db: D1DatabaseLike,
+  opts: {
+    eligibleLimit: number;
+    targetEmail?: string | null;
+    includeAlreadySent?: boolean;
+    maxCount?: number;
+  },
+): Promise<{
+  eligibleTotal: number;
+  alreadySentCount: number;
+  candidates: BetaInviteCandidate[];
+}> {
+  const res = await db
+    .prepare(
+      `SELECT
+         w.id,
+         w.email,
+         w.locale,
+         w.unsubscribe_token,
+         w.beta_override,
+         w.active,
+         n.sent_at,
+         n.version AS sent_version
+       FROM waitlist_signups w
+       LEFT JOIN beta_invite_notifications n ON n.member_id = w.id
+       WHERE w.active = 1
+       ORDER BY w.id ASC`,
+    )
+    .all<BetaInviteCandidateRow>();
+
+  const rows = res.results ?? [];
+  const targetClean = opts.targetEmail?.trim().toLowerCase() || null;
+  const maxCount = Math.max(1, Math.min(500, opts.maxCount ?? 100));
+
+  let eligibleTotal = 0;
+  let alreadySentCount = 0;
+  const candidates: BetaInviteCandidate[] = [];
+
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const row = rows[idx]!;
+    const position = idx + 1;
+    const eligibility = evaluateBetaEligibility(
+      {
+        position,
+        active: Number(row.active) === 1,
+        betaOverride: Number(row.beta_override ?? 0),
+      },
+      opts.eligibleLimit,
+    );
+    if (!eligibility.eligible) continue;
+
+    if (targetClean && row.email.toLowerCase() !== targetClean) {
+      continue;
+    }
+
+    eligibleTotal += 1;
+    const alreadySentAt = row.sent_at !== null && row.sent_at !== undefined ? Number(row.sent_at) : null;
+    if (alreadySentAt) {
+      alreadySentCount += 1;
+      if (!opts.includeAlreadySent) {
+        continue;
+      }
+    }
+
+    if (candidates.length < maxCount) {
+      candidates.push({
+        memberId: Number(row.id),
+        position,
+        email: row.email,
+        maskedEmail: maskEmail(row.email),
+        locale: hasLocale(row.locale) ? row.locale : "zh",
+        unsubscribeToken: row.unsubscribe_token,
+        betaReason: eligibility.reason,
+        alreadySentAt,
+        alreadySentVersion:
+          typeof row.sent_version === "string" && row.sent_version ? row.sent_version : null,
+      });
+    }
+  }
+
+  return { eligibleTotal, alreadySentCount, candidates };
+}
+
+export async function recordBetaInviteSent(
+  db: D1DatabaseLike,
+  entry: {
+    memberId: number;
+    email: string;
+    version: string;
+    messageId?: string | null;
+    sentAt?: number;
+  },
+): Promise<void> {
+  const sentAt = entry.sentAt ?? Math.floor(Date.now() / 1000);
+  await db
+    .prepare(
+      `INSERT OR REPLACE INTO beta_invite_notifications
+       (member_id, email, version, sent_at, message_id)
+       VALUES (?1, ?2, ?3, ?4, ?5)`,
+    )
+    .bind(entry.memberId, entry.email, entry.version, sentAt, entry.messageId ?? null)
+    .run();
 }

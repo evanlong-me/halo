@@ -471,6 +471,170 @@ export function renderWelcomeEmail(input: {
   return { subject, text, html };
 }
 
+export function renderBetaLaunchEmail(input: {
+  email: string;
+  position: number;
+  locale: Locale;
+  version: string;
+  downloadUrl: string;
+  unsubscribeUrl?: string;
+  releaseNotes?: string | null;
+}): { subject: string; text: string; html: string } {
+  const isEn = input.locale === "en";
+  const queueTag = `#${String(input.position).padStart(3, "0")}`;
+  const cleanVersion = input.version.trim().replace(/^v/i, "") || "0.1.0";
+  const versionLabel = `v${cleanVersion}`;
+  const cleanNotes =
+    typeof input.releaseNotes === "string" && input.releaseNotes.trim()
+      ? input.releaseNotes.trim().slice(0, 260)
+      : null;
+
+  const subject = isEn
+    ? `Halo macOS Closed Beta (${versionLabel}) is live — download ready (${queueTag})`
+    : `Halo macOS 内测版（${versionLabel}）现已开放下载，立即体验（${queueTag}）`;
+
+  const safeDownloadUrl = escapeHtml(input.downloadUrl);
+  const notesRow = cleanNotes
+    ? `<tr>
+            <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};vertical-align:top;">
+              ${isEn ? "Highlights" : "本次说明"}
+            </td>
+            <td align="right" class="halo-ink halo-divider" style="padding:14px 0 14px 16px;font-size:14px;line-height:21px;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">
+              ${escapeHtml(cleanNotes)}
+            </td>
+          </tr>`
+    : "";
+
+  const bodyHtml = `
+    <tr>
+      <td class="halo-body-cell halo-surface" style="padding:42px 44px 40px;background-color:${DAY.surfaceBg};">
+        <p class="halo-sage" style="margin:0 0 10px;font-family:${MONO_STACK};font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:${DAY.sage};">
+          ${isEn ? `Closed Beta Live · ${escapeHtml(queueTag)}` : `内测版现已开放 · ${escapeHtml(queueTag)}`}
+        </p>
+        <h1 class="halo-h1 halo-ink" style="margin:0 0 14px;font-size:26px;line-height:34px;font-weight:600;letter-spacing:-0.03em;color:${DAY.ink};">
+          ${isEn ? "Halo macOS Beta is ready for you." : "Halo macOS 内测版已发版，现在可以下载体验了。"}
+        </h1>
+        <p class="halo-secondary" style="margin:0 0 26px;font-size:15px;line-height:25px;color:${DAY.secondary};">
+          ${
+            isEn
+              ? `Thank you for waiting! As one of our priority beta members (${escapeHtml(queueTag)}), your download and activation access is now unlocked. Visit the website to run a quick macOS pre-flight check and download the installer.`
+              : `久等了！作为 Halo 首批优先内测成员（${escapeHtml(queueTag)}），你的下载与客户端激活资格现已正式开通。点击下方按钮前往官网完成 macOS 环境检测，即可直接下载安装包体验。`
+          }
+        </p>
+
+        <div style="margin:0 0 28px;">
+          <a href="${safeDownloadUrl}" target="_blank" class="halo-cta" style="display:inline-block;padding:13px 28px;border-radius:999px;background-color:${DAY.ctaBg};color:${DAY.ctaText};font-size:14.5px;line-height:20px;font-weight:600;letter-spacing:-0.005em;text-decoration:none;">
+            ${isEn ? "Download Halo Beta for Mac →" : "前往下载 Halo 内测版 →"}
+          </a>
+        </div>
+
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-divider" style="width:100%;margin:0 0 26px;border-collapse:collapse;border-top:1px solid ${DAY.divider};">
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
+              ${isEn ? "Beta spot" : "你的内测席位"}
+            </td>
+            <td align="right" class="halo-ink halo-divider" style="padding:14px 0;font-family:${MONO_STACK};font-size:15px;line-height:20px;font-weight:600;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">
+              ${escapeHtml(queueTag)}
+            </td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
+              ${isEn ? "Release" : "内测版本"}
+            </td>
+            <td align="right" class="halo-sage halo-divider" style="padding:14px 0;font-family:${MONO_STACK};font-size:14px;line-height:20px;font-weight:600;color:${DAY.sage};border-bottom:1px solid ${DAY.divider};">
+              ${escapeHtml(versionLabel)}
+            </td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
+              ${isEn ? "Requirements" : "系统要求"}
+            </td>
+            <td align="right" class="halo-ink halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">
+              Apple Silicon (M1–M4) &middot; macOS 14.0+
+            </td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">
+              ${isEn ? "Device policy" : "绑定规则"}
+            </td>
+            <td align="right" class="halo-ink halo-divider" style="padding:14px 0;font-size:14px;line-height:20px;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">
+              ${isEn ? "1 account binds 1 Mac" : "1 个账号严格绑定 1 台 Mac"}
+            </td>
+          </tr>
+          ${notesRow}
+        </table>
+
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 22px;border-collapse:separate;background-color:${DAY.meadowTint};border:1px solid ${DAY.meadowBorder};border-radius:16px;">
+          <tr>
+            <td style="padding:20px 22px;">
+              <div class="halo-ink" style="font-size:13.5px;line-height:20px;font-weight:600;color:${DAY.ink};margin-bottom:8px;">
+                ${isEn ? "Quick start in 3 steps" : "3 步快速开始体验"}
+              </div>
+              <div class="halo-secondary" style="font-size:13.5px;line-height:22px;color:${DAY.secondary};">
+                ${
+                  isEn
+                    ? "1. Click the download button above and verify this email to run the macOS check and grab the .dmg installer.<br />2. Drag Halo.app into Applications and open it (follow the first-open tip on the download page if macOS prompts).<br />3. Sign in inside Halo with this same email &amp; 6-digit code — your first sign-in locks this account to your Mac."
+                    : "1. 点击上方按钮前往官网，使用当前邮箱验证后完成 macOS 环境检测，即可选择全球/中国加速线路下载 .dmg 安装包。<br />2. 双击将 Halo.app 拖入「应用程序」文件夹（若首次打开遇到系统安全提示，按下载页指引一键放行即可）。<br />3. 打开 Halo 后输入本邮箱接收 6 位验证码即可登录激活（首次登录将自动锁定当前 Mac 硬件）。"
+                }
+              </div>
+            </td>
+          </tr>
+        </table>
+
+        <p class="halo-muted" style="margin:0;font-size:13px;line-height:20px;color:${DAY.muted};">
+          ${
+            isEn
+              ? "Need to switch Macs later or have beta feedback? Just reply to this email or submit feedback right inside Halo."
+              : "体验中有任何建议，或后续遇到换机解绑需求，直接回复此邮件或在 Halo 应用内提交反馈即可。"
+          }
+        </p>
+      </td>
+    </tr>`;
+
+  const html = wrapHaloEmailShell({
+    locale: input.locale,
+    preheader: isEn
+      ? `Halo macOS Closed Beta (${versionLabel}) is now live — your spot ${queueTag} is ready to download.`
+      : `Halo macOS 内测版（${versionLabel}）已发版，你的席位 ${queueTag} 现已开放下载体验。`,
+    bodyHtml,
+    unsubscribeUrl: input.unsubscribeUrl,
+  });
+
+  const text = isEn
+    ? [
+        `Halo macOS Closed Beta (${versionLabel}) is now live!`,
+        "",
+        `Your priority beta spot: ${queueTag}`,
+        `Download now: ${input.downloadUrl}`,
+        "",
+        "Quick start:",
+        "1. Open the link above and verify this email to run the macOS check and download the .dmg.",
+        "2. Drag Halo.app into Applications.",
+        "3. Sign in inside Halo with this email and a 6-digit verification code (1 account binds 1 Mac).",
+        "",
+        "Requirements: Apple Silicon (M1-M4), macOS 14.0+.",
+        ...(cleanNotes ? ["", `Release note: ${cleanNotes}`] : []),
+        ...(input.unsubscribeUrl ? ["", `Leave waitlist: ${input.unsubscribeUrl}`] : []),
+      ].join("\n")
+    : [
+        `Halo macOS 内测版（${versionLabel}）现已开放下载！`,
+        "",
+        `你的优先内测席位：${queueTag}`,
+        `立即下载体验：${input.downloadUrl}`,
+        "",
+        "快速开始：",
+        "1. 打开上方链接并用本邮箱验证，完成 macOS 环境检测后即可下载 .dmg 安装包。",
+        "2. 将 Halo.app 拖入「应用程序」文件夹（首次打开如遇系统提示，按下载页引导放行即可）。",
+        "3. 在 Halo 内使用本邮箱接收 6 位验证码登录激活（内测期间 1 账号严格绑定 1 台 Mac）。",
+        "",
+        "系统要求：Apple Silicon（M1–M4）芯片，macOS 14.0 及以上。",
+        ...(cleanNotes ? ["", `本次说明：${cleanNotes}`] : []),
+        ...(input.unsubscribeUrl ? ["", `退出候补：${input.unsubscribeUrl}`] : []),
+      ].join("\n");
+
+  return { subject, text, html };
+}
+
 export function renderAdminNewMemberEmail(input: {
   email: string;
   position: number;
