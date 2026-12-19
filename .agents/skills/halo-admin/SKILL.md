@@ -38,6 +38,11 @@ node .agents/skills/halo-admin/scripts/halo-admin.mjs <command> [args]
 | **手动加白** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs whitelist <email>` | 即使排位 > 100 也放行下载与 App 登录（`beta_override = 1`） |
 | **撤销资格** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs revoke <email>` | 立即撤销下载与 App 授权，客户端下次心跳自动锁回登录门禁（`beta_override = -1`） |
 | 恢复默认规则 | `node .agents/skills/halo-admin/scripts/halo-admin.mjs reset-override <email>` | 恢复按名单顺序前 `BETA_ELIGIBLE_LIMIT` 自动判定（`beta_override = 0`） |
+| **内测发版通知（预览名单）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-beta --dry-run` | 预览待发送的内测发版通知名单（默认自动去重，仅含前 100 名及白名单且尚未发过通知的用户） |
+| **内测发版通知（发测试预览）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-beta --test-email mail@evanlong.me` | 仅向指定测试邮箱发送 1 封 `[预览]` 邮件，不写入已发送去重表 |
+| **内测发版通知（正式群发）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-beta --send [--notes "..."]` | 向所有待通知内测用户发送双语发版通知邮件（附 `?beta=download` 直达链接）并记录到 `beta_invite_notifications` 去重；加 `--email <email>` 可单发，加 `--force` 可重发 |
+
+> **群发安全规范**：执行 `notify-beta --send` 群发前，**必须**先运行 `notify-beta --dry-run` 向用户展示本次待发送人数与名单摘要，经用户明确确认后再执行 `--send`。
 
 ### 2. 线上版本与大盘数据查询（只读）
 

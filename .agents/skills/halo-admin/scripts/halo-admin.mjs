@@ -129,7 +129,9 @@ Commands:
   waitlist [--limit 30] [--offset 0]  List waitlist queue in order with device binding state
   bindings [--limit 30]               List currently bound Mac devices
   downloads [--limit 30]              List recent beta installer downloads
-  feedback [--limit 20]               List recent desktop feedback tickets`);
+  feedback [--limit 20]               List recent desktop feedback tickets
+  notify-beta [--dry-run|--send] [--test-email <email>] [--email <email>] [--force] [--notes "<text>"]
+                                      Preview or send beta launch invite emails (deduplicated in D1)`);
 }
 
 async function main() {
@@ -347,6 +349,25 @@ async function main() {
           2,
         ),
       );
+      return;
+    }
+
+    case "notify-beta": {
+      const isSend = flags.send === "true";
+      const isForce = flags.force === "true";
+      const payload = {
+        action: "notify_beta_launch",
+        dryRun: !isSend,
+        ...(isForce ? { force: true } : {}),
+        ...(flags["test-email"] ? { testEmail: flags["test-email"] } : {}),
+        ...(flags.email ? { email: flags.email } : {}),
+        ...(flags.version ? { version: flags.version } : {}),
+        ...(flags.notes ? { notes: flags.notes } : {}),
+        ...(flags.locale ? { locale: flags.locale } : {}),
+        ...(flags.limit ? { limit: parseIntFlag(flags.limit, 100, 1, 200) } : {}),
+      };
+      const data = await callAdminApi(payload);
+      console.log(JSON.stringify(data, null, 2));
       return;
     }
 
