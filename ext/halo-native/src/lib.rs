@@ -317,6 +317,12 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let res = mac_tools::mouse_action(args)?;
             to_json(&res)
         }
+        "screen_sweep_sample" => {
+            let args: mac_tools::ScreenSweepSamplePayload =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let res = mac_tools::screen_sweep_sample(args)?;
+            to_json(&res)
+        }
         "check_human_takeover" => {
             let args: TakeoverArgs = parse_or_default(payload)?;
             to_json(&mac_tools::check_human_takeover(args.threshold_px.unwrap_or(65.0)))
@@ -816,6 +822,22 @@ mod tests {
             micro_plan.active_frames.iter().map(|f| f.dy_i).sum::<i32>(),
             -16
         );
+
+        // Continuous sweep sample point planning & test-mode dispatch
+        let sweep_pts = mac_tools::plan_sweep_sample_points(100.0, 800.0, 600.0, 800.0, 6);
+        assert_eq!(sweep_pts.len(), 6);
+        assert_eq!(sweep_pts[0], (100.0, 800.0));
+        assert_eq!(sweep_pts[5], (600.0, 800.0));
+        assert!((sweep_pts[1].0 - 200.0).abs() < 1e-6);
+        assert_eq!(mac_tools::plan_sweep_sample_points(0.0, 0.0, 100.0, 0.0, 99).len(), 9);
+        assert_eq!(mac_tools::plan_sweep_sample_points(0.0, 0.0, 100.0, 0.0, 1).len(), 2);
+        let sweep_out = dispatch(
+            "screen_sweep_sample",
+            r#"{"mode":"scrub","fromX":100,"fromY":800,"toX":600,"toY":800,"samples":4}"#,
+        )
+        .unwrap();
+        assert!(sweep_out.contains("\"ok\":true"));
+        assert!(sweep_out.contains("\"mode\":\"scrub\""));
 
         // Bilingual frontmost app matcher used by event-driven open_app confirmation
         let front_wechat = mac_tools::FrontmostInfo {

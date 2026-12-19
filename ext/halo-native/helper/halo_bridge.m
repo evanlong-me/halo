@@ -1144,6 +1144,41 @@ static int32_t sActionExpectWindowChange = 0;
     return img;
 }
 
+- (CGImageRef)copyFreshImageSinceHash:(uint64_t)prevHash
+                         waitBudgetMs:(int32_t)budgetMs
+                              outHash:(uint64_t *)outHash
+                           outChanged:(BOOL *)outChanged {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    double waitSec = (double)(budgetMs > 20 ? (budgetMs < 800 ? budgetMs : 800) : 140) / 1000.0;
+    CFAbsoluteTime deadline = now + waitSec;
+
+    [_frameCond lock];
+    if (self.running && prevHash != 0) {
+        while (self.running && (_latestBuffer == NULL || _latestHash == prevHash)) {
+            CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
+            if (cur >= deadline) break;
+            [_frameCond waitUntilDate:[NSDate dateWithTimeIntervalSinceReferenceDate:deadline]];
+        }
+    } else if (self.running && _latestBuffer == NULL) {
+        while (self.running && _latestBuffer == NULL) {
+            CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
+            if (cur >= deadline) break;
+            [_frameCond waitUntilDate:[NSDate dateWithTimeIntervalSinceReferenceDate:deadline]];
+        }
+    }
+    uint64_t curHash = _latestHash;
+    CVPixelBufferRef retained = _latestBuffer ? CVPixelBufferRetain(_latestBuffer) : NULL;
+    [_frameCond unlock];
+
+    if (outHash) *outHash = curHash;
+    if (outChanged) *outChanged = (retained != NULL) && (prevHash == 0 || curHash != prevHash);
+    if (!retained) return NULL;
+
+    CGImageRef img = createSRGBCGImageFromBGRAPixelBuffer(retained);
+    CVPixelBufferRelease(retained);
+    return img;
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
     if (type != SCStreamOutputTypeScreen || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) {
@@ -1307,6 +1342,163 @@ void halo_capture_stream_stop(void) {
         [lock lock];
         [[HaloStreamFrameCache shared] stopStream];
         [lock unlock];
+    }
+}
+
+void *halo_stream_grab_fresh_cgimage(
+    uint64_t prev_hash,
+    int32_t wait_budget_ms,
+    uint64_t *out_hash,
+    int32_t *out_changed
+) {
+    @autoreleasepool {
+        uint64_t h = 0;
+        BOOL changed = NO;
+        CGImageRef img = [[HaloStreamFrameCache shared] copyFreshImageSinceHash:prev_hash
+                                                                   waitBudgetMs:wait_budget_ms
+                                                                        outHash:&h
+                                                                     outChanged:&changed];
+        if (out_hash) *out_hash = h;
+        if (out_changed) *out_changed = changed ? 1 : 0;
+        return (void *)img;
+    }
+}
+
+void halo_release_cgimage(void *img) {
+    if (img) {
+        CGImageRelease((CGImageRef)img);
+    }
+}
+
+char *halo_compose_contact_sheet_json(
+    const void *const *images,
+    const char *const *labels,
+    int32_t count,
+    int32_t tile_w,
+    double quality
+) {
+    @autoreleasepool {
+        if (!images || count <= 0) {
+            return copyJsonCString(@{ @"ok": @NO, @"error": @"No images provided" });
+        }
+        int32_t n = count > 9 ? 9 : count;
+        CGImageRef first = NULL;
+        for (int32_t i = 0; i < n; i++) {
+            if (images[i]) {
+                first = (CGImageRef)images[i];
+                break;
+            }
+        }
+        if (!first) {
+            return copyJsonCString(@{ @"ok": @NO, @"error": @"All sampled images were null" });
+        }
+
+        double srcW = (double)CGImageGetWidth(first);
+        double srcH = (double)CGImageGetHeight(first);
+        if (srcW <= 0.0 || srcH <= 0.0) {
+            return copyJsonCString(@{ @"ok": @NO, @"error": @"Invalid source image dimensions" });
+        }
+
+        int32_t cols = (n <= 3) ? n : ((n <= 4) ? 2 : 3);
+        int32_t rows = (n + cols - 1) / cols;
+        int32_t tw = tile_w > 160 ? (tile_w < 720 ? tile_w : 720) : 480;
+        int32_t th = (int32_t)llround((double)tw * (srcH / srcW));
+        if (th < 120) th = 120;
+        const int32_t gap = 4;
+        int32_t sheetW = cols * tw + (cols - 1) * gap;
+        int32_t sheetH = rows * th + (rows - 1) * gap;
+
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (!cs) cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            NULL,
+            (size_t)sheetW,
+            (size_t)sheetH,
+            8,
+            (size_t)sheetW * 4,
+            cs,
+            kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+        );
+        CGColorSpaceRelease(cs);
+        if (!ctx) {
+            return copyJsonCString(@{ @"ok": @NO, @"error": @"Failed to allocate contact sheet canvas" });
+        }
+
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextSetRGBFillColor(ctx, 0.08, 0.085, 0.10, 1.0);
+        CGContextFillRect(ctx, CGRectMake(0, 0, sheetW, sheetH));
+
+        NSGraphicsContext *nsCtx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+        NSGraphicsContext *prevCtx = [NSGraphicsContext currentContext];
+        [NSGraphicsContext setCurrentContext:nsCtx];
+
+        NSDictionary *labelAttrs = @{
+            NSFontAttributeName: [NSFont monospacedSystemFontOfSize:13.0 weight:NSFontWeightBold],
+            NSForegroundColorAttributeName: [NSColor whiteColor],
+        };
+
+        for (int32_t i = 0; i < n; i++) {
+            CGImageRef img = (CGImageRef)images[i];
+            if (!img) continue;
+            int32_t col = i % cols;
+            int32_t row = i / cols;
+            // CoreGraphics origin is bottom-left; row 0 is at the top of the contact sheet
+            CGFloat x = (CGFloat)(col * (tw + gap));
+            CGFloat y = (CGFloat)((rows - 1 - row) * (th + gap));
+            CGRect tileRect = CGRectMake(x, y, (CGFloat)tw, (CGFloat)th);
+            CGContextDrawImage(ctx, tileRect, img);
+
+            if (labels && labels[i] && labels[i][0] != '\0') {
+                NSString *tag = [NSString stringWithUTF8String:labels[i]];
+                if (tag.length > 0) {
+                    NSSize sz = [tag sizeWithAttributes:labelAttrs];
+                    CGFloat padX = 8.0;
+                    CGFloat pillW = fmin(sz.width + padX * 2.0, (CGFloat)tw - 14.0);
+                    CGFloat pillH = 22.0;
+                    CGFloat px = x + 7.0;
+                    CGFloat py = y + (CGFloat)th - pillH - 7.0;
+                    CGRect pillRect = CGRectMake(px, py, pillW, pillH);
+                    CGPathRef pillPath = CGPathCreateWithRoundedRect(pillRect, 6.0, 6.0, NULL);
+                    CGContextSaveGState(ctx);
+                    CGContextAddPath(ctx, pillPath);
+                    CGContextSetRGBFillColor(ctx, 0.05, 0.05, 0.07, 0.86);
+                    CGContextFillPath(ctx);
+                    CGContextAddPath(ctx, pillPath);
+                    CGContextSetRGBStrokeColor(ctx, 1.0, 0.42, 0.22, 0.85);
+                    CGContextSetLineWidth(ctx, 1.0);
+                    CGContextStrokePath(ctx);
+                    CGContextRestoreGState(ctx);
+                    CGPathRelease(pillPath);
+
+                    [tag drawInRect:NSMakeRect(px + padX, py + 2.5, pillW - padX * 2.0, pillH - 3.0)
+                     withAttributes:labelAttrs];
+                }
+            }
+        }
+
+        [NSGraphicsContext setCurrentContext:prevCtx];
+        CGImageRef sheetImg = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if (!sheetImg) {
+            return copyJsonCString(@{ @"ok": @NO, @"error": @"Failed to snapshot contact sheet" });
+        }
+
+        double q = (quality >= 0.35 && quality <= 0.95) ? quality : 0.78;
+        NSData *jpegData = encodeCGImageAsJPEG(sheetImg, q);
+        CGImageRelease(sheetImg);
+        if (!jpegData || jpegData.length == 0) {
+            return copyJsonCString(@{ @"ok": @NO, @"error": @"Failed to JPEG-encode contact sheet" });
+        }
+
+        return copyJsonCString(@{
+            @"ok": @YES,
+            @"base64": [jpegData base64EncodedStringWithOptions:0],
+            @"mimeType": @"image/jpeg",
+            @"width": @(sheetW),
+            @"height": @(sheetH),
+            @"cols": @(cols),
+            @"rows": @(rows),
+        });
     }
 }
 

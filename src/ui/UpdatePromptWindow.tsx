@@ -53,6 +53,20 @@ export function UpdatePromptWindow() {
     }
   };
 
+  const statusDotColor = () => {
+    switch (st().status) {
+      case "ready":
+        return theme().emerald;
+      case "downloading":
+      case "installing":
+        return theme().amber;
+      case "error":
+        return theme().rose;
+      default:
+        return theme().dotActive;
+    }
+  };
+
   return (
     <Window
       id="update-prompt"
@@ -65,8 +79,8 @@ export function UpdatePromptWindow() {
       level="floating"
       workspaces="all"
       backdrop="none"
-      defaultSize={{ width: 376, height: 212 }}
-      minSize={{ width: 356, height: 196 }}
+      defaultSize={{ width: 396, height: 244 }}
+      minSize={{ width: 372, height: 224 }}
       defaultPosition="center"
       resizable={false}
       movable
@@ -98,67 +112,125 @@ export function UpdatePromptWindow() {
           ...TRANSITION_APPEARANCE,
         }}
       >
-        {/* Minimal Header: flush Logo + Title + Version */}
+        {/* Polished Header: Continuous-curvature Squircle Logo + Two-line Title & Version Pill */}
         <View
           desktop={{ windowDrag: true }}
           style={{
             flexDirection: "row",
             alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: 16,
-            paddingTop: 14,
-            paddingBottom: 10,
-            gap: 10,
+            paddingHorizontal: 18,
+            paddingTop: 16,
+            paddingBottom: 12,
+            gap: 12,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
-            <Image
-              src={haloMark}
-              style={{ width: 22, height: 22, objectFit: "contain", flexShrink: 0 }}
-            />
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 13.5,
-                fontWeight: "600",
-                color: theme().textPrimary,
-                numberOfLines: 1,
-              }}
-            >
-              {headline()}
-            </Text>
-          </View>
-
-          <Text
+          <View
             style={{
-              ...TEXT_BASE,
-              fontSize: 11,
-              fontVariant: ["tabular-nums"],
-              color: theme().textMuted,
+              width: 36,
+              height: 36,
+              borderRadius: 9,
+              borderCurve: "continuous",
+              overflow: "hidden",
+              borderWidth: 0.5,
+              borderColor: theme().borderWindow,
+              backgroundColor: "#141518",
               flexShrink: 0,
             }}
           >
-            {`${currentVer().displayVersion} → ${targetLabel()}`}
-          </Text>
+            <Image
+              src={haloMark}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 9,
+                borderCurve: "continuous",
+                objectFit: "cover",
+              }}
+            />
+          </View>
+
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 14,
+                  fontWeight: "600",
+                  color: theme().textPrimary,
+                  numberOfLines: 1,
+                }}
+              >
+                {headline()}
+              </Text>
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: statusDotColor(),
+                  flexShrink: 0,
+                }}
+              />
+            </View>
+
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <View
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 6,
+                  borderCurve: "continuous",
+                  backgroundColor: theme().bgPillSubtle,
+                  borderWidth: 0.5,
+                  borderColor: theme().dividerSoft,
+                }}
+              >
+                <Text
+                  style={{
+                    ...TEXT_BASE,
+                    fontSize: 10.5,
+                    fontVariant: ["tabular-nums"],
+                    color: theme().textSecondary,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {`${currentVer().displayVersion} → ${targetLabel()}`}
+                </Text>
+              </View>
+            </View>
+          </View>
         </View>
 
-        {/* Minimal Body: Release Notes + optional Progress / Error */}
-        <View style={{ flex: 1, paddingHorizontal: 16, paddingBottom: 12, gap: 8 }}>
-          <Scroll style={{ flex: 1 }}>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 12,
-                lineHeight: 18,
-                color: theme().textSecondary,
-              }}
-            >
-              {st().notes?.trim() || "包含体验优化与稳定性修复，重启即可生效。"}
-            </Text>
-          </Scroll>
+        {/* Release Notes Card + optional Download Progress / Error */}
+        <View style={{ flex: 1, paddingHorizontal: 18, paddingBottom: 14, gap: 10 }}>
+          <View
+            style={{
+              flex: 1,
+              borderRadius: THEME.radiusCard,
+              borderCurve: "continuous",
+              backgroundColor: theme().bgCard,
+              borderWidth: 0.5,
+              borderColor: theme().dividerSoft,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+            }}
+          >
+            <Scroll style={{ flex: 1 }}>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 12,
+                  lineHeight: 19,
+                  color: theme().textBody,
+                }}
+              >
+                {st().notes?.trim() || "包含体验优化与稳定性修复，重启即可生效。"}
+              </Text>
+            </Scroll>
+          </View>
 
           <If when={st().status === "downloading"}>
-            <View style={{ gap: 5 }}>
+            <View style={{ gap: 6 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
                 {st().message}
               </Text>
@@ -171,29 +243,40 @@ export function UpdatePromptWindow() {
           </If>
 
           <If when={st().status === "error"}>
-            <Text
+            <View
               style={{
-                ...TEXT_BASE,
-                fontSize: 11,
-                color: theme().rose,
-                numberOfLines: 2,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: THEME.radiusRow,
+                borderCurve: "continuous",
+                backgroundColor: theme().roseSurface,
               }}
             >
-              {st().message}
-            </Text>
+              <Text
+                style={{
+                  ...TEXT_BASE,
+                  fontSize: 11,
+                  lineHeight: 16,
+                  color: theme().rose,
+                  numberOfLines: 2,
+                }}
+              >
+                {st().message}
+              </Text>
+            </View>
           </If>
         </View>
 
-        {/* Minimal Action Footer */}
+        {/* Balanced Action Footer */}
         <View
           style={{
-            height: 46,
+            height: 50,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            paddingHorizontal: 14,
+            paddingHorizontal: 16,
             backgroundColor: theme().bgFooter,
-            borderTopWidth: 1,
+            borderTopWidth: 0.5,
             borderColor: theme().dividerSoft,
             gap: 8,
           }}
@@ -223,7 +306,7 @@ export function UpdatePromptWindow() {
             </If>
           </View>
 
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <If when={st().status === "ready"}>
               <UIButton
                 label="稍后"

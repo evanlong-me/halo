@@ -341,6 +341,46 @@ export const ALL_TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "screen_sweep_sample",
+    description:
+      "Continuously sweep a video progress bar / timeline / slider (`mode: 'scrub'`) OR continuously scroll a long page/list (`mode: 'scroll'`) in ONE smooth native gesture while sampling Halo's 30fps live screen stream at evenly spaced points and returning ONE numbered contact-sheet grid image with exact normalized (0..1000) coordinates on every tile. Use this whenever searching for a specific frame/person/moment along a video progress bar or scanning a long page, instead of dragging or scrolling one tiny step per turn!",
+    parameters: {
+      type: "object",
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["scrub", "scroll"],
+          description: "'scrub' sweeps along (from_x, from_y) -> (to_x, to_y); 'scroll' performs multi-step native trackpad scrolling at (from_x, from_y) and stops early if the scroll boundary is reached.",
+        },
+        from_x: { type: "number", description: "Start X coordinate (scrub start or scroll anchor)" },
+        from_y: { type: "number", description: "Start Y coordinate (scrub start or scroll anchor)" },
+        to_x: { type: "number", description: "End X coordinate (required when mode='scrub')" },
+        to_y: { type: "number", description: "End Y coordinate (required when mode='scrub')" },
+        dx: { type: "number", description: "Per-step horizontal scroll delta when mode='scroll' (default 0)" },
+        dy: { type: "number", description: "Per-step vertical scroll delta when mode='scroll' (default -420; negative scrolls down)" },
+        samples: {
+          type: "number",
+          description: "Number of frames to sample into the contact sheet (2-9; default 6 for scrub, 5 for scroll)",
+        },
+        hold_button: {
+          type: "boolean",
+          description: "For mode='scrub': true (default) drags smoothly holding left mouse button; false glides/hovers across the bar for hover-thumbnail previews.",
+        },
+        coordinate_space: {
+          type: "string",
+          enum: ["normalized", "logical", "image"],
+          description: "REQUIRED: 'normalized' (0..1000, preferred for visual bars/pages), 'logical' (from get_ui_tree), or 'image'.",
+        },
+        screen: {
+          type: "number",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
+        },
+        label: { type: "string", description: "Short Chinese status label shown beside cursor (e.g. '扫描进度条', '连滚查找')" },
+      },
+      required: ["mode", "from_x", "from_y", "coordinate_space"],
+    },
+  },
+  {
     name: "keyboard_type",
     description: "Type text into the currently focused field (supports Unicode, Chinese, and multiline text).",
     parameters: {
@@ -673,7 +713,10 @@ export function getToolsForMode(
 ): ToolSpec[] {
   const mcpTools = getActiveMcpToolSpecs();
   if (!visionEnabled) {
-    return [...ALL_TOOLS.filter((t) => t.name !== "capture_screen"), ...mcpTools];
+    return [
+      ...ALL_TOOLS.filter((t) => t.name !== "capture_screen" && t.name !== "screen_sweep_sample"),
+      ...mcpTools,
+    ];
   }
   const core = opts?.liveScreenShare
     ? ALL_TOOLS.map((t) =>

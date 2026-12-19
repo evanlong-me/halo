@@ -1249,67 +1249,59 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGFloat textOffsetX = self.followingRealCursor
         ? 2.0
         : (isIBeam ? fmax(11.0, cursorRightExtent + 4.0) : fmax(22.0, cursorRightExtent + 8.0));
-    BOOL forceAnimatedEllipsis = (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
 
-    // 2C. Inline visual mode glyph (Waveform / Spinner / Live dot) rendered cleanly before status copy
-    BOOL hasVisualGlyph = !showScrollBadge && !self.typingActive && !self.hotkeyActive
-        && (self.visualMode == HaloVisualModeWaveform
-            || self.visualMode == HaloVisualModeSpinner
-            || self.visualMode == HaloVisualModeLive);
-    if (hasVisualGlyph && self.labelAlpha > 0.01) {
+    // Unified, non-redundant visual mode cues:
+    // - `spinner` (thinking/executing/loading): NO left spinner ring — clean text + gentle animated ellipsis only
+    // - `waveform` (speaking/hearing): left 4-bar audio-reactive waveform + clean text (no trailing ellipsis)
+    // - `live` (standby/muted): left calm dot (breathing when listening, static muted ink when muted) + clean text (no trailing ellipsis)
+    // - `pointer` / `typing` / `hotkey`: cursor shape + action label (+ caret/IME for typing, no ellipsis for hotkey)
+    BOOL hasLeadingVisualGlyph = !showScrollBadge && !self.typingActive && !self.hotkeyActive
+        && (self.visualMode == HaloVisualModeWaveform || self.visualMode == HaloVisualModeLive);
+    if (hasLeadingVisualGlyph && self.labelAlpha > 0.01) {
         CGFloat la = self.labelAlpha;
         CGFloat glyphX = kHotspotX + textOffsetX;
         if (self.visualMode == HaloVisualModeWaveform) {
             CGFloat lvl = fmax(0.0, fmin(1.0, self.audioLevel));
-            CGFloat barW = 2.0;
-            CGFloat barGap = 2.0;
+            CGFloat barW = 1.9;
+            CGFloat barGap = 1.9;
             for (int b = 0; b < 4; b++) {
-                CGFloat wave = 0.5 + 0.5 * sin(now * 9.5 + (CGFloat)b * 1.15);
+                CGFloat wave = 0.5 + 0.5 * sin(now * 9.0 + (CGFloat)b * 1.15);
                 CGFloat amp = (b == 1 || b == 2) ? 1.0 : 0.72;
-                CGFloat barH = 3.2 + (2.4 + 8.8 * lvl) * (0.35 + 0.65 * wave) * amp;
+                CGFloat barH = 3.0 + (2.2 + 8.6 * lvl) * (0.35 + 0.65 * wave) * amp;
                 CGRect br = CGRectMake(
                     glyphX + (CGFloat)b * (barW + barGap),
                     anchorY - barH * 0.5,
                     barW,
                     barH
                 );
-                CGPathRef bp = CGPathCreateWithRoundedRect(br, 1.0, 1.0, NULL);
+                CGPathRef bp = CGPathCreateWithRoundedRect(br, 0.95, 0.95, NULL);
                 CGContextSaveGState(ctx);
                 CGContextAddPath(ctx, bp);
-                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.65 + 0.35 * lvl) * la);
+                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.68 + 0.32 * lvl) * la);
                 CGContextFillPath(ctx);
                 CGContextRestoreGState(ctx);
                 CGPathRelease(bp);
             }
-            textOffsetX += 19.0;
-        } else if (self.visualMode == HaloVisualModeSpinner) {
-            CGFloat sr = 4.5;
-            CGFloat scx = glyphX + sr + 0.5;
-            CGFloat angle = (CGFloat)fmod(now * 7.5, M_PI * 2.0);
-            CGContextSaveGState(ctx);
-            CGContextSetLineCap(ctx, kCGLineCapRound);
-            CGContextSetLineWidth(ctx, 1.5);
-            CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.16 * la);
-            CGContextStrokeEllipseInRect(ctx, CGRectMake(scx - sr, anchorY - sr, sr * 2.0, sr * 2.0));
-            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.92 * la);
-            CGContextBeginPath(ctx);
-            CGContextAddArc(ctx, scx, anchorY, sr, angle, angle + M_PI * 1.38, 0);
-            CGContextStrokePath(ctx);
-            CGContextRestoreGState(ctx);
-            textOffsetX += 15.0;
+            textOffsetX += 18.0;
         } else if (self.visualMode == HaloVisualModeLive) {
-            CGFloat lvl = fmax(0.0, fmin(1.0, self.audioLevel));
-            CGFloat dotR = 3.0;
-            CGFloat dcx = glyphX + dotR + 1.0;
-            CGFloat pulse = 0.5 + 0.5 * sin(now * 3.4);
-            CGFloat haloR = dotR + 1.6 + 2.4 * fmax(lvl, pulse * 0.45);
+            BOOL isMutedLabel = [self.statusLabel containsString:@"静音"];
+            CGFloat lvl = isMutedLabel ? 0.0 : fmax(0.0, fmin(1.0, self.audioLevel));
+            CGFloat dotR = 2.75;
+            CGFloat dcx = glyphX + dotR + 0.5;
             CGContextSaveGState(ctx);
-            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.14 + 0.24 * lvl) * la);
-            CGContextFillEllipseInRect(ctx, CGRectMake(dcx - haloR, anchorY - haloR, haloR * 2.0, haloR * 2.0));
-            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.76 + 0.24 * fmax(lvl, pulse)) * la);
-            CGContextFillEllipseInRect(ctx, CGRectMake(dcx - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0));
+            if (isMutedLabel) {
+                CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, 0.36 * la);
+                CGContextFillEllipseInRect(ctx, CGRectMake(dcx - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0));
+            } else {
+                CGFloat pulse = 0.5 + 0.5 * sin(now * 3.0);
+                CGFloat haloR = dotR + 1.5 + 2.0 * fmax(lvl, pulse * 0.38);
+                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.12 + 0.22 * lvl) * la);
+                CGContextFillEllipseInRect(ctx, CGRectMake(dcx - haloR, anchorY - haloR, haloR * 2.0, haloR * 2.0));
+                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.76 + 0.24 * fmax(lvl, pulse)) * la);
+                CGContextFillEllipseInRect(ctx, CGRectMake(dcx - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0));
+            }
             CGContextRestoreGState(ctx);
-            textOffsetX += 13.0;
+            textOffsetX += 11.5;
         }
     }
 
@@ -1336,15 +1328,16 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         NSFont *font = sCachedFont;
 
         BOOL isHotkeyBadge = self.hotkeyActive;
-        BOOL hasEllipsis = !self.typingActive && !isHotkeyBadge && forceAnimatedEllipsis;
+        BOOL allowEllipsis = !self.typingActive && !isHotkeyBadge && !hasLeadingVisualGlyph && !showScrollBadge;
+        BOOL hasEllipsis = allowEllipsis && (self.visualMode == HaloVisualModeSpinner);
         NSString *baseText = [[self.statusLabel stringByReplacingOccurrencesOfString:@"\r" withString:@" "]
                               stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
         if (!self.typingActive && !isHotkeyBadge) {
             if ([baseText hasSuffix:@"…"]) {
-                hasEllipsis = YES;
+                if (allowEllipsis) hasEllipsis = YES;
                 baseText = [baseText substringToIndex:baseText.length - 1];
             } else if ([baseText hasSuffix:@"..."]) {
-                hasEllipsis = YES;
+                if (allowEllipsis) hasEllipsis = YES;
                 baseText = [baseText substringToIndex:baseText.length - 3];
             }
         }
@@ -1408,30 +1401,12 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
             }]];
 
             NSSize lineSz = [line size];
-            CGFloat maxTextW = fmax(40.0, rightEdgeLimit - textX - 20.0 - badgeReserveW);
+            CGFloat maxTextW = fmax(40.0, rightEdgeLimit - textX - badgeReserveW);
             CGFloat clampedW = fmin(lineSz.width, maxTextW);
             CGFloat lineY = anchorY - lineSz.height * 0.5;
             [line drawWithRect:NSMakeRect(textX, lineY, clampedW + 2.0, lineSz.height + 2.0)
                        options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine)];
-
-            CGFloat dotStartX = textX + clampedW + 2.0;
-            CGFloat cycle = (CGFloat)fmod(now * 2.6, 3.0);
-            for (int d = 0; d < 3; d++) {
-                CGFloat dist = cycle - (CGFloat)d * 0.48;
-                CGFloat glow = 0.0;
-                if (dist >= 0.0 && dist < 1.15) {
-                    glow = sin((dist / 1.15) * M_PI);
-                }
-                CGFloat dotOp = 0.24 + 0.76 * glow;
-                NSColor *dotColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:dotOp * la];
-                NSDictionary *dAttrs = @{
-                    NSFontAttributeName: font,
-                    NSForegroundColorAttributeName: dotColor,
-                };
-                NSRect dRect = NSMakeRect(dotStartX + d * 5.0, lineY, 10.0, lineSz.height + 2.0);
-                [@"." drawInRect:dRect withAttributes:dAttrs];
-            }
-            tailEndX = dotStartX + 16.0;
+            tailEndX = textX + clampedW;
         } else {
             NSColor *inkColor = [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.96 * la];
             NSDictionary *attrs = @{

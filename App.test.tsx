@@ -3227,6 +3227,95 @@ test("single-step GUI guard blocks blind multi-step UI mutations while allowing 
   expect(shouldDeferGuiBatchTool(true, "update_plan")).toBe(false);
 });
 
+test("Fast/Slow dual-loop scheduler chains deterministic input/scroll sequences while keeping strict barriers on toggles, second clicks, app launches, and sweeps", () => {
+  // Fast-loop allowed: click editable input -> Cmd+A -> type -> Return
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_hotkey", {
+      executedGuiCount: 1,
+      lastToolName: "mouse_click",
+      lastHitRole: "AXTextField",
+      lastToolArgs: { label: "搜索框" },
+      nextToolArgs: { keys: ["cmd", "a"] },
+    }),
+  ).toBe(false);
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_type", {
+      executedGuiCount: 2,
+      lastToolName: "keyboard_hotkey",
+      lastToolArgs: { keys: ["cmd", "a"] },
+    }),
+  ).toBe(false);
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_hotkey", {
+      executedGuiCount: 3,
+      lastToolName: "keyboard_type",
+      nextToolArgs: { keys: ["return"] },
+    }),
+  ).toBe(false);
+
+  // Fast-loop allowed: consecutive smooth scrolls
+  expect(
+    shouldDeferGuiBatchTool(true, "mouse_scroll", {
+      executedGuiCount: 1,
+      lastToolName: "mouse_scroll",
+    }),
+  ).toBe(false);
+
+  // Slow-loop strictly blocked: toggle click -> anything, second click, app launch, sweep, window switch, or >4 steps
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_type", {
+      executedGuiCount: 1,
+      lastToolName: "mouse_click",
+      lastToolArgs: { label: "播放" },
+    }),
+  ).toBe(true);
+  expect(
+    shouldDeferGuiBatchTool(true, "mouse_click", {
+      executedGuiCount: 1,
+      lastToolName: "mouse_click",
+      lastHitRole: "AXTextField",
+    }),
+  ).toBe(true);
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_type", {
+      executedGuiCount: 1,
+      lastToolName: "open_app",
+    }),
+  ).toBe(true);
+  expect(
+    shouldDeferGuiBatchTool(true, "mouse_drag", {
+      executedGuiCount: 1,
+      lastToolName: "screen_sweep_sample",
+    }),
+  ).toBe(true);
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_type", {
+      executedGuiCount: 1,
+      lastToolName: "mouse_click",
+      lastHitRole: "AXTextField",
+      frontmostChanged: true,
+    }),
+  ).toBe(true);
+  expect(
+    shouldDeferGuiBatchTool(true, "mouse_scroll", {
+      executedGuiCount: 4,
+      lastToolName: "mouse_scroll",
+    }),
+  ).toBe(true);
+
+  // screen_sweep_sample exposed only when vision is enabled
+  expect(getToolsForMode(true).some((t) => t.name === "screen_sweep_sample")).toBe(true);
+  expect(getToolsForMode(false).some((t) => t.name === "screen_sweep_sample")).toBe(false);
+
+  // Mid-run natural step modification and cancellation phrases route immediately to steer / cancel
+  for (const phrase of ["改一下步骤，存到桌面", "不用做第二步了，跳过", "修改一下要求，只看标题"]) {
+    expect(classifyRealtimeInterruption(phrase, { hasActiveTask: true })).toBe("steer");
+  }
+  for (const phrase of ["算了不做了", "取消任务", "停下来", "不用继续了"]) {
+    expect(classifyRealtimeInterruption(phrase, { hasActiveTask: true })).toBe("cancel");
+  }
+});
+
 test("updater closed loop supports silent download for both hot package and shell, defers prompt when busy, and recovers cleanly from hung restart", async () => {
   resetUpdaterStateForTests();
   const memStore = new Map<string, string>();

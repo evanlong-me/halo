@@ -19,6 +19,7 @@ import {
   commitLocalPttRelease,
   interruptLocalSpeech,
   isAsrTranscribingOrQueued,
+  isLiveActionCancelIntent,
   isLocalSpeakerActive,
   isRealtimeActivelyBusy,
   LocalSpeechPipeline,
@@ -365,6 +366,7 @@ const DEFAULT_LONG_TASK_TURN_CAP = 60;
 
 let activeRunId = 0;
 let currentAbort: AbortController | null = null;
+let currentControlStepAbort: AbortController | null = null;
 let runningSessionId: string | null = null;
 let pendingReplaceStepsSessionId: string | null = null;
 let lastCaptureMeta: CaptureMeta | null = null;
@@ -761,6 +763,8 @@ function friendlyToolStatus(name: string): string {
       return "拖拽中…";
     case "mouse_scroll":
       return "滚动页面…";
+    case "screen_sweep_sample":
+      return "连贯扫图…";
     case "keyboard_type":
       return "输入文字…";
     case "keyboard_hotkey":
@@ -951,10 +955,13 @@ const PURE_MOUSE_KEYBOARD_RULE =
   "Execute GUI interactions via simulated mouse/keyboard tools (not AppleScript or shell GUI scripts), and use `run_shell` directly for file, git, code, or CLI tasks.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
-  "STRICT SINGLE-STEP GUI EXECUTION: Emit AT MOST ONE UI-mutating desktop action (`mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type`, `keyboard_hotkey`, `open_app`, `open_url`) per turn. NEVER blindly batch two UI-mutating actions in one turn (e.g., never click a song AND click the play button together, or open an app AND click inside it before seeing the new screen). Always observe the post-action screen first before deciding the next step. (Non-UI prep like `clipboard_write` before `keyboard_hotkey(Cmd+V)` or `update_plan` before a single GUI action is allowed.)",
+  "FAST/SLOW DUAL-LOOP GUI EXECUTION (快慢双环流畅操作):",
+  "- SLOW LOOP (strict single-step + verify): Emit AT MOST ONE action and inspect the post-action screen before continuing for context switches (`open_app`, `open_url`, `open_path`), toggle/submit clicks (play/pause ▶/⏸, mute, switch, checkbox, send/confirm), or uncertain clicks.",
+  "- FAST LOOP (smooth deterministic chaining, up to 3-4 steps in one turn): Chain clearly deterministic micro-sequences in one turn without pointless stop-and-wait round-trips — e.g. `mouse_move` -> `mouse_click`, `mouse_click` (focus an input/search field) -> `keyboard_hotkey(Cmd+A)` -> `keyboard_type(..., press_enter: true)`, `keyboard_hotkey(Cmd+L/Cmd+K/Cmd+F)` -> `keyboard_type` -> `keyboard_hotkey(return)`, consecutive `mouse_scroll`, or consecutive navigation keys. Never chain two separate button clicks blindly.",
+  "- CONTINUOUS LIVE-STREAM SWEEP (`screen_sweep_sample`): When searching along a video progress bar / timeline / slider for a specific scene or person (`mode: 'scrub'`), or scanning a long page/feed (`mode: 'scroll'`), call `screen_sweep_sample` to sweep smoothly across 5-6 points and inspect ONE numbered contact-sheet grid with exact coordinates instead of dragging/scrolling one tiny step per turn! You can do a coarse sweep first, then refine or drag directly to the matching tile's coordinates.",
   "TOGGLE & STATE VERIFICATION (防误切状态): Before clicking ANY toggle control (play/pause ▶/⏸, mute, switch, checkbox, like, dark/light mode), ALWAYS inspect BOTH the latest screen icon AND any `hitValue` / `hitSelected` / `get_ui_tree` state to check if the target state is ALREADY achieved. For example, in music/video players (e.g. 汽水音乐, QQ音乐, 网易云, Spotify, YouTube), if clicking a track already started playback and the player bar shows a Pause icon (`||` / `⏸`) or playing progress/waveform, DO NOT click the play/pause button again or you will toggle it back to paused! Judge completion STRICTLY from the latest post-action screen's real visual state; never claim success when the latest frame shows the opposite or unchanged state.",
   "For 3+ step requests, track progress with `update_plan` and verify UI changes via the post-action screen or `get_ui_tree` before continuing.",
-  "COORDINATE DISCIPLINE: ALWAYS explicitly pass `coordinate_space` on every mouse/annotate tool: use `'logical'` for exact `get_ui_tree` `(cx, cy)` points (0px error), `'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual screen targets, or `'image'` for raw frame pixel coordinates. If a click reports `screenChanged=false` or `haloOccluded=true`, inspect why (call `get_ui_tree`, check toggle state, or try a shortcut) instead of blindly clicking the same area again.",
+  "COORDINATE DISCIPLINE: ALWAYS explicitly pass `coordinate_space` on every mouse/annotate/sweep tool: use `'logical'` for exact `get_ui_tree` `(cx, cy)` points (0px error), `'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual screen targets, or `'image'` for raw frame pixel coordinates. If a click reports `screenChanged=false` or `haloOccluded=true`, inspect why (call `get_ui_tree`, check toggle state, or try a shortcut) instead of blindly clicking the same area again.",
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE =
@@ -962,6 +969,9 @@ const AGENT_RESEARCH_TOOLS_RULE =
 
 const BOARD_USAGE_RULE =
   "Use Halo Board (`board_present`, `board_annotate`, `board_control`) as your adaptive floating blackboard to display generated images/videos, multi-file comparisons, previews, rich explanations, or interactive HTML, and draw animated circles/arrows/spotlights while explaining.";
+
+const MID_RUN_STEER_CANCEL_RULE =
+  "MID-RUN STEERING & CANCELLATION (随时可改步/取消): Whenever the user modifies steps, changes requirements, redirects the target, or cancels mid-task (`[用户中途实时修改/调整指令]`), IMMEDIATELY adopt the new instruction, call `update_plan` to replace any obsolete remaining steps, and act on the new intent right away. NEVER refuse mid-run changes, NEVER say '正在进行中暂时没办法改' or '等这步做完再改', and NEVER ask unnecessary confirmation questions for normal edits or cancellations (only high-risk irreversible actions need confirmation).";
 
 const DIAGNOSTIC_LOG_RULE =
   "SELF-DIAGNOSTICS & FEEDBACK: When the user asks why a recent action, click, voice command, or history task failed, missed, or errored, call `logs_query` first to inspect the redacted execution trace and pinpoint the root cause. When the user wants to report a bug/issue (or asks you to submit feedback after diagnosis), call `feedback_prepare` with a concise pre-filled summary so the user can review and confirm before sending.";
@@ -999,7 +1009,7 @@ function buildSystemPrompt(
         "- Talk like a relaxed, responsive friend sitting right beside the user—feel free to chat naturally, comment on what you see on screen, share your thinking, or react to the user's remarks BEFORE, DURING, and AFTER desktop actions. Do NOT force yourself to stay silent during intermediate steps or artificially squeeze replies into a rigid character/sentence count.",
         "- Match the user's vibe and pacing naturally: keep it snappy when they want quick hands-on execution, and feel free to expand or banter when they are chatting, brainstorming, or looking at something together.",
         "- Avoid robotic play-by-play narration ('我现在点击坐标 X, Y'); instead speak naturally about what's happening or continue the conversation smoothly while your hands work.",
-        "- STRICT SINGLE-STEP & VISUAL VERIFICATION: Emit AT MOST ONE UI-mutating desktop action per turn, then inspect the automatically attached live post-action frame before taking the next step. Before clicking any toggle (such as play/pause ▶/⏸, mute, switch, checkbox), verify whether the target state is ALREADY active (e.g., if a song is already playing and showing a pause icon `||`, do NOT click play/pause again!). NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/试试' while acting is completely fine).",
+        "- FAST/SLOW DUAL-LOOP & VISUAL VERIFICATION: Keep strict single-step verification for app launches, toggles (play/pause ▶/⏸, mute, switch, checkbox), and uncertain clicks; for smooth deterministic flows (e.g. click input -> Cmd+A -> type -> Enter, consecutive scrolls/nav keys, or hover -> click), chain them cleanly in one turn! For searching along a video progress bar/slider or scanning a long page, prefer `screen_sweep_sample` to scan 5-6 points in one smooth sweep. NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/扫一下' while acting is completely fine).",
         "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the cut-off sentence, pivot seamlessly to the user's new intent, and respond or act right away.",
         "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, chatting naturally along the way if helpful and wrapping up once the screen visibly confirms completion.",
         "- Never give manual step-by-step click instructions when you can execute directly.",
@@ -1022,6 +1032,7 @@ function buildSystemPrompt(
     BOARD_USAGE_RULE,
     DIAGNOSTIC_LOG_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
+    MID_RUN_STEER_CANCEL_RULE,
     LONG_TASK_DISCIPLINE_RULE,
     obsHint,
     "Optionally pass a short 2-6 char Chinese `label` on `mouse_click` / `mouse_move`.",
@@ -2028,6 +2039,81 @@ async function executeToolBody(
       };
     }
 
+    case "screen_sweep_sample": {
+      const mode = args.mode === "scroll" ? "scroll" : "scrub";
+      const fx = Number(args.from_x ?? 0);
+      const fy = Number(args.from_y ?? 0);
+      const tx = args.to_x !== undefined ? Number(args.to_x) : fx;
+      const ty = args.to_y !== undefined ? Number(args.to_y) : fy;
+      const dx = args.dx !== undefined ? Number(args.dx) : 0;
+      const dy = args.dy !== undefined ? Number(args.dy) : -420;
+      const samples = args.samples !== undefined ? Number(args.samples) : mode === "scroll" ? 5 : 6;
+      const holdButton = args.hold_button !== undefined ? Boolean(args.hold_button) : true;
+      const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
+      const sweepLabel = rawLabel || (mode === "scroll" ? "连滚浏览" : "扫描进度条");
+      const target = resolveTargetCoords({
+        x: fx,
+        y: fy,
+        x2: tx,
+        y2: ty,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
+      const useLogical = target.coordinateSpace !== "image";
+      const spatialToken = beginSpatialCursorAction(sweepLabel);
+      let res: Awaited<ReturnType<typeof Native.screenSweepSample>>;
+      try {
+        res = await Native.screenSweepSample({
+          mode,
+          fromX: target.coordinateSpace === "image" ? fx : target.logicalX,
+          fromY: target.coordinateSpace === "image" ? fy : target.logicalY,
+          toX: mode === "scrub" ? (target.coordinateSpace === "image" ? tx : (target.logicalX2 ?? tx)) : undefined,
+          toY: mode === "scrub" ? (target.coordinateSpace === "image" ? ty : (target.logicalY2 ?? ty)) : undefined,
+          dx: mode === "scroll" ? dx : undefined,
+          dy: mode === "scroll" ? dy : undefined,
+          samples,
+          holdButton,
+          coordinateSpace: useLogical ? "logical" : "image",
+          imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
+          imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
+          logicalOriginX: !useLogical ? target.screenMeta?.logicalOriginX : undefined,
+          logicalOriginY: !useLogical ? target.screenMeta?.logicalOriginY : undefined,
+          logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
+          logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
+          label: sweepLabel,
+        });
+      } finally {
+        endSpatialCursorAction(spatialToken);
+      }
+      const images: ImageAttachment[] | undefined = res.base64
+        ? [{ base64: res.base64, mimeType: res.mimeType || "image/jpeg" }]
+        : undefined;
+      const sampleSummary = res.samples
+        .map((e) =>
+          mode === "scroll"
+            ? `${e.tag} (changed=${e.changed})`
+            : `${e.tag} norm=(${e.normX},${e.normY})`,
+        )
+        .join(" | ");
+      return {
+        ok: res.ok,
+        summary: res.ok
+          ? `${sweepLabel} (${res.samples.length}帧, ${res.elapsedMs}ms)`
+          : `已取消${sweepLabel}`,
+        content: JSON.stringify({
+          ok: res.ok,
+          mode: res.mode,
+          grid: `${res.cols}x${res.rows}`,
+          sampleCount: res.samples.length,
+          stoppedEarlyReason: res.stoppedEarlyReason,
+          elapsedMs: res.elapsedMs,
+          samples: res.samples,
+          note: `Contact sheet attached (${res.cols}x${res.rows}): ${sampleSummary}. Pick the matching tile's normalized (normX, normY) to refine with a narrower sweep or drag/click directly.`,
+        }),
+        images,
+      };
+    }
+
     case "keyboard_type": {
       const text = String(args.text ?? "");
       const pressEnter = Boolean(args.press_enter);
@@ -2789,7 +2875,7 @@ async function runLoop(
         agentStatusText.set("按引导调整中…");
         setCursorStatus("按引导调整…", undefined, "spinner");
         const steerMsg = await captureObservationMessage(
-          `[用户运行中补充/纠偏指令]: ${mergedSteer}`,
+          `[用户中途实时修改/调整指令 — 请立刻采纳，直接修改剩余步骤并调用 update_plan 更新计划，严禁拒绝或反问]: ${mergedSteer}`,
         );
         if (signalRef.aborted || runId !== activeRunId) return;
         liveMessages.push(steerMsg);
@@ -2912,6 +2998,11 @@ async function runLoop(
         setCursorStatus(label, undefined, "spinner");
       };
 
+      const controlStepAbort = new AbortController();
+      currentControlStepAbort = controlStepAbort;
+      const onParentAbortForControl = () => controlStepAbort.abort("cancelled");
+      signalRef.addEventListener("abort", onParentAbortForControl, { once: true });
+
       try {
         response = await callModel({
           preset,
@@ -2919,7 +3010,7 @@ async function runLoop(
           systemPrompt: effectivePrompt,
           messages: liveMessages,
           tools,
-          signal: signalRef,
+          signal: controlStepAbort.signal,
           onTextDelta,
           onToolCallStart,
         });
@@ -2927,6 +3018,16 @@ async function runLoop(
         if (streamFlushTimer) {
           clearTimeout(streamFlushTimer);
           streamFlushTimer = null;
+        }
+        // Mid-run user steering aborted this stale LLM turn: immediately loop around to consume
+        // `livePendingSteers` + fresh screen frame without losing task context or plan!
+        if (
+          controlStepAbort.signal.aborted &&
+          controlStepAbort.signal.reason === "steered" &&
+          !signalRef.aborted &&
+          runId === activeRunId
+        ) {
+          continue;
         }
         if (!signalRef.aborted && runId === activeRunId && isContextOverflowError(callErr)) {
           llmCompactedRetry = true;
@@ -2954,13 +3055,16 @@ async function runLoop(
             compactedCount: liveCompactedCount,
             originalGoal: liveOriginalGoal,
             plan: liveTaskPlan(),
-            signal: signalRef,
+            signal: controlStepAbort.signal,
             force: true,
           });
           if (forced.usage) {
             recordSessionTokenUsage(sessionId, forced.usage, activeModelName);
           }
           if (signalRef.aborted || runId !== activeRunId) return;
+          if (controlStepAbort.signal.aborted && controlStepAbort.signal.reason === "steered") {
+            continue;
+          }
           liveMessages = forced.messages;
           liveMemorySummary = forced.memorySummary;
           liveCompactedCount = forced.compactedCount;
@@ -2974,7 +3078,7 @@ async function runLoop(
             }),
             messages: liveMessages,
             tools,
-            signal: signalRef,
+            signal: controlStepAbort.signal,
             onTextDelta,
             onToolCallStart,
           });
@@ -2997,6 +3101,10 @@ async function runLoop(
           throw callErr;
         }
       } finally {
+        signalRef.removeEventListener("abort", onParentAbortForControl);
+        if (currentControlStepAbort === controlStepAbort) {
+          currentControlStepAbort = null;
+        }
         if (streamFlushTimer) {
           clearTimeout(streamFlushTimer);
           streamFlushTimer = null;
@@ -3187,6 +3295,11 @@ async function runLoop(
       let ranGuiMutationInBatch = false;
       let ranAppLaunchInBatch = false;
       let capturedScreenAfterGuiMutation = false;
+      let controlExecutedGuiCount = 0;
+      let controlLastGuiToolName: string | undefined;
+      let controlLastGuiToolArgs: Record<string, unknown> | undefined;
+      let controlLastGuiHitRole: string | undefined;
+      let controlBatchFrontmostChanged = false;
       let controlBatchGuiTrace: GuiActionTraceMeta | null = null;
       let controlBatchGuiOk = true;
       const controlFrontmostBefore = lastFrontmostApp;
@@ -3207,6 +3320,15 @@ async function runLoop(
             });
           }
           return;
+        }
+
+        // If the user sent a live steering edit mid-batch, skip obsolete remaining tools immediately!
+        if (processedCount > 0 && livePendingSteers.length > 0) {
+          appendMissingToolPlaceholders(
+            response.toolCalls.slice(processedCount),
+            "User updated the task mid-run; skipped remaining obsolete tools to adapt immediately.",
+          );
+          break;
         }
 
         // High-concurrency read-only tool group (parallel web_search / web_fetch / kb_search / get_ui_tree)
@@ -3319,10 +3441,19 @@ async function runLoop(
         const tcIdx = processedCount;
         processedCount += 1;
 
-        // Single-step visual verification barrier: after one UI-mutating GUI action executes,
-        // refuse to blindly run additional UI-mutating actions in the same batch before the model
-        // inspects the actual post-action screen state (prevents e.g. double-toggling play/pause).
-        if (shouldDeferGuiBatchTool(ranGuiMutationInBatch, tc.name)) {
+        // Fast/Slow Dual-Loop GUI guard: allows safe deterministic fast-loop micro-chains
+        // (e.g. focus input -> Cmd+A -> type -> Enter, chained scrolls/nav keys) up to 4 steps,
+        // while strictly deferring slow-loop mutations (second click, toggles, app launches, window change).
+        if (
+          shouldDeferGuiBatchTool(ranGuiMutationInBatch, tc.name, {
+            executedGuiCount: controlExecutedGuiCount,
+            lastToolName: controlLastGuiToolName,
+            lastToolArgs: controlLastGuiToolArgs,
+            lastHitRole: controlLastGuiHitRole,
+            frontmostChanged: controlBatchFrontmostChanged,
+            nextToolArgs: tc.arguments,
+          })
+        ) {
           for (const rem of response.toolCalls.slice(tcIdx)) {
             liveMessages.push({
               role: "tool",
@@ -3366,7 +3497,18 @@ async function runLoop(
 
           if (result.ok && isGuiStateMutationTool(tc.name)) {
             ranGuiMutationInBatch = true;
-            capturedScreenAfterGuiMutation = false;
+            controlExecutedGuiCount += 1;
+            controlLastGuiToolName = tc.name;
+            controlLastGuiToolArgs = tc.arguments;
+            controlLastGuiHitRole = result.guiTrace?.hitRole;
+            if (
+              result.guiTrace?.windowApp &&
+              controlFrontmostBefore &&
+              result.guiTrace.windowApp !== controlFrontmostBefore
+            ) {
+              controlBatchFrontmostChanged = true;
+            }
+            capturedScreenAfterGuiMutation = tc.name === "screen_sweep_sample" && Boolean(result.images?.length);
             controlBatchGuiOk = result.ok;
             controlBatchGuiTrace = result.guiTrace ?? { tool: tc.name };
             if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
@@ -3615,6 +3757,7 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "mouse_click",
   "mouse_drag",
   "mouse_scroll",
+  "screen_sweep_sample",
   "keyboard_type",
   "keyboard_hotkey",
   "open_app",
@@ -3624,28 +3767,169 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
 
 const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
 
+const FAST_LOOP_MAX_GUI_STEPS = 4;
+
+const FAST_LOOP_EDITABLE_ROLES = new Set([
+  "AXTextField",
+  "AXSecureTextField",
+  "AXTextArea",
+  "AXSearchField",
+  "AXComboBox",
+  "AXWebArea",
+]);
+
+const SLOW_LOOP_TOGGLE_LABEL_RE =
+  /(?:播放|暂停|静音|开关|切换|勾选|取消勾选|发送|提交|确认|删除|关闭|退出|下载|安装|play|pause|mute|toggle|switch|checkbox|send|submit|confirm|delete|close|quit)/i;
+
+const FAST_LOOP_INPUT_LABEL_RE =
+  /(?:输入|搜索|地址栏|文本框|编辑框|评论|聊天框|消息框|标题|名称|search|input|field|box|address|url|editor|prompt|text)/i;
+
+const FAST_LOOP_NAV_EDIT_HOTKEYS = new Set([
+  "return",
+  "enter",
+  "tab",
+  "escape",
+  "esc",
+  "backspace",
+  "delete",
+  "up",
+  "down",
+  "left",
+  "right",
+  "arrowup",
+  "arrowdown",
+  "arrowleft",
+  "arrowright",
+  "pageup",
+  "pagedown",
+  "home",
+  "end",
+  "space",
+  "cmd+a",
+  "cmd+c",
+  "cmd+v",
+  "cmd+x",
+  "cmd+z",
+  "cmd+l",
+  "cmd+k",
+  "cmd+f",
+  "cmd+return",
+  "shift+tab",
+  "shift+return",
+]);
+
+export interface GuiBatchChainContext {
+  executedGuiCount: number;
+  lastToolName?: string;
+  lastToolArgs?: Record<string, unknown>;
+  lastHitRole?: string;
+  frontmostChanged?: boolean;
+  nextToolArgs?: Record<string, unknown>;
+}
+
+function normalizeHotkeySignature(args?: Record<string, unknown>): string {
+  if (!args || !Array.isArray(args.keys)) return "";
+  return args.keys
+    .map((k) => String(k).trim().toLowerCase())
+    .map((k) => (k === "command" || k === "meta" ? "cmd" : k === "control" ? "ctrl" : k === "option" ? "opt" : k))
+    .filter(Boolean)
+    .join("+");
+}
+
+function isLikelyTextFocusClick(ctx: GuiBatchChainContext): boolean {
+  const label = typeof ctx.lastToolArgs?.label === "string" ? ctx.lastToolArgs.label.trim() : "";
+  if (label && SLOW_LOOP_TOGGLE_LABEL_RE.test(label)) {
+    return false;
+  }
+  if (ctx.lastHitRole && FAST_LOOP_EDITABLE_ROLES.has(ctx.lastHitRole)) {
+    return true;
+  }
+  if (!ctx.lastHitRole && label && FAST_LOOP_INPUT_LABEL_RE.test(label)) {
+    return true;
+  }
+  return false;
+}
+
 const SINGLE_STEP_DEFER_PAYLOAD = {
   deferred: true,
   reason: "single_step_visual_verification_required",
-  note: "Stopped blind chained GUI execution after the previous UI-mutating step. Inspect the latest post-action screen first to verify whether the prior action succeeded or already achieved the target state (especially toggle buttons like play/pause ▶/⏸, switches, or selections) before deciding whether to run another action.",
+  note: "Stopped chained GUI execution to verify the latest post-action screen (slow-loop barrier for app switches, button/toggle clicks, or window transitions). Inspect the latest screen first before deciding the next step.",
 } as const;
 
-/** Returns true if a tool mutates desktop GUI state and requires post-action visual verification. */
+/** Returns true if a tool mutates desktop GUI state and participates in fast/slow visual verification. */
 export function isGuiStateMutationTool(toolName: string): boolean {
   return LIVE_GUI_MUTATION_TOOLS.has(toolName);
 }
 
 /**
- * Hard single-step execution guard: once ONE UI-mutating desktop tool has run in a batch,
- * any subsequent UI-mutating tool in the same batch MUST be deferred until the model observes
- * the fresh post-action screen (while permitting safe non-UI prep like `clipboard_write` before
- * `keyboard_hotkey(Cmd+V)` or observation tools like `capture_screen` / `get_ui_tree`).
+ * Fast/Slow Dual-Loop execution guard:
+ * - Without `ctx` (strict default): defers any second GUI mutation in the same batch.
+ * - With `ctx`: permits up to 4 deterministic fast-loop steps in one turn (e.g. focus input ->
+ *   Cmd+A -> type -> Enter, Cmd+L/K/F -> type -> Enter, consecutive scrolls, consecutive nav/edit
+ *   hotkeys), while strictly deferring slow-loop mutations (app/URL launches, second clicks,
+ *   toggle clicks, sweep contact-sheets, or unexpected frontmost window changes).
  */
 export function shouldDeferGuiBatchTool(
   hasExecutedGuiMutation: boolean,
   nextToolName: string,
+  ctx?: GuiBatchChainContext,
 ): boolean {
-  return hasExecutedGuiMutation && isGuiStateMutationTool(nextToolName);
+  if (!hasExecutedGuiMutation || !isGuiStateMutationTool(nextToolName)) {
+    return false;
+  }
+  if (!ctx) {
+    return true;
+  }
+  if (ctx.executedGuiCount >= FAST_LOOP_MAX_GUI_STEPS || ctx.frontmostChanged) {
+    return true;
+  }
+  const prev = ctx.lastToolName ?? "";
+  // Slow-loop boundaries: app launches & sweep contact sheets ALWAYS require visual inspection before continuing
+  if (LIVE_APP_LAUNCH_TOOLS.has(prev) || prev === "screen_sweep_sample") {
+    return true;
+  }
+  // Never chain app launch, sweep, drag, or a second click after an earlier GUI mutation
+  if (
+    LIVE_APP_LAUNCH_TOOLS.has(nextToolName) ||
+    nextToolName === "screen_sweep_sample" ||
+    nextToolName === "mouse_click" ||
+    nextToolName === "mouse_drag"
+  ) {
+    return true;
+  }
+  // 1. Consecutive smooth scrolling
+  if (prev === "mouse_scroll" && nextToolName === "mouse_scroll") {
+    return false;
+  }
+  // 2. Deterministic text input chain: focus-input click -> Cmd+A/Backspace/Paste -> type -> Enter
+  if (prev === "mouse_click" && isLikelyTextFocusClick(ctx)) {
+    if (nextToolName === "keyboard_type") return false;
+    if (nextToolName === "keyboard_hotkey") {
+      const sig = normalizeHotkeySignature(ctx.nextToolArgs);
+      if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(sig)) return false;
+    }
+  }
+  // 3. Hotkey (e.g. Cmd+L / Cmd+K / Cmd+F / Cmd+A / Tab / Backspace) -> type or nav/edit hotkey
+  if (prev === "keyboard_hotkey") {
+    const prevSig = normalizeHotkeySignature(ctx.lastToolArgs);
+    if (nextToolName === "keyboard_type" && FAST_LOOP_NAV_EDIT_HOTKEYS.has(prevSig)) {
+      return false;
+    }
+    if (nextToolName === "keyboard_hotkey") {
+      const nextSig = normalizeHotkeySignature(ctx.nextToolArgs);
+      if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(prevSig) && FAST_LOOP_NAV_EDIT_HOTKEYS.has(nextSig)) {
+        return false;
+      }
+    }
+  }
+  // 4. Typing -> commit/navigation hotkey (Return / Tab / Esc / Cmd+Return)
+  if (prev === "keyboard_type" && nextToolName === "keyboard_hotkey") {
+    const nextSig = normalizeHotkeySignature(ctx.nextToolArgs);
+    if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(nextSig)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -4264,10 +4548,13 @@ export async function startRealtimeSession(
         if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
 
         const sidePrompt = [
-          "你是 Halo 的实时语音伴随对话通道。当前后台正在独立运行一项操作任务，用户在一边顺口插话、闲聊或问屏幕上的内容。",
-          `当前后台任务（继续运行中，不受本次聊天影响）：${bgTaskSummary}`,
+          "你是 Halo 的实时语音伴随对话通道。当前后台正在独立运行一项操作任务，用户在一边插话。",
+          `当前后台任务：${bgTaskSummary}`,
           recentTurns ? `最近几句对话上下文：\n${recentTurns}` : "",
-          "风格要求：像坐在旁边的朋友一样自然松弛地陪聊、直接回应用户的话或结合最新实时画面解答；不用硬限制字数，也不要机械套话；不要假装停止或修改后台任务，如果用户其实是想改后台任务，顺口提一句直接说怎么改就行。",
+          "路由判断规则（极重要）：",
+          "1. 如果用户其实是在**取消/停止**当前任务（如说不做了、停下来、取消吧），请**只在回复最开头输出 `[CANCEL_TASK]`**，系统会立刻帮你停掉任务，紧跟一句简短自然的回应（如「好，已经停下了」）。",
+          "2. 如果用户其实是在**修改当前任务的步骤、要求、目标或操作方向**，请**只在回复最开头输出 `[STEER_TASK]`**，系统会立刻打断旧动作并把用户这句话交给主执行器热更新计划执行，紧跟一句简短自然的回应（如「好，马上改」）。严禁回复「正在进行中暂时没办法改」或反问用户重说！",
+          "3. 如果只是纯闲聊、问时间/知识/屏幕信息且不影响后台任务，则不要加任何标签，像朋友一样自然陪聊即可。",
           SPOKEN_OUTPUT_NOTE,
         ]
           .filter(Boolean)
@@ -4281,6 +4568,36 @@ export async function startRealtimeSession(
             }
           : { role: "user", text: spokenText };
 
+        let sideControlBuffer = "";
+        let sideControlResolved = false;
+        const dispatchSideAction = (kind: "cancel" | "steer") => {
+          if (kind === "cancel") {
+            liveTurnSteers.length = 0;
+            liveTaskPlan.set([]);
+            if (isTurnBusy || isExecutingTools || realtimeActionRunning()) {
+              cancelLiveActionOnly();
+            }
+            if (agentStatus() === "running" || agentStatus() === "paused") {
+              stopTask({ keepLiveCall: true });
+            }
+            flashCursorStatus("已停下");
+          } else {
+            if (isTurnBusy) {
+              liveVoiceOriginalGoal = liveVoiceOriginalGoal
+                ? appendSessionPrompt(liveVoiceOriginalGoal, spokenText)
+                : spokenText;
+              liveTurnSteers.push(spokenText);
+              void Native.cancelActiveExecution().catch(() => undefined);
+              activeSpeech?.cancel();
+              activeSpeech = null;
+              activeStepAbort?.abort("steered");
+            } else if (agentStatus() === "running" || agentStatus() === "paused") {
+              steerTask(spokenText);
+            }
+            flashCursorStatus("按引导调整…");
+          }
+        };
+
         const res = await callModel({
           preset,
           creds,
@@ -4291,13 +4608,56 @@ export async function startRealtimeSession(
           signal: sideAbort.signal,
           onTextDelta: (delta) => {
             if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
+            if (!sideControlResolved) {
+              sideControlBuffer += delta;
+              const trimmedLead = sideControlBuffer.trimStart();
+              if (trimmedLead.startsWith("[CANCEL_TASK]")) {
+                sideControlResolved = true;
+                dispatchSideAction("cancel");
+                const rest = trimmedLead.slice("[CANCEL_TASK]".length).trimStart();
+                if (rest) sideSpeech.pushDelta(rest);
+                return;
+              }
+              if (trimmedLead.startsWith("[STEER_TASK]")) {
+                sideControlResolved = true;
+                dispatchSideAction("steer");
+                const rest = trimmedLead.slice("[STEER_TASK]".length).trimStart();
+                if (rest) sideSpeech.pushDelta(rest);
+                return;
+              }
+              // Hold at most 14 chars while checking whether a leading `[CANCEL_TASK]` / `[STEER_TASK]` tag is arriving
+              if (trimmedLead.startsWith("[") && trimmedLead.length < 14) {
+                return;
+              }
+              sideControlResolved = true;
+              sideSpeech.pushDelta(sideControlBuffer);
+              return;
+            }
             sideSpeech.pushDelta(delta);
           },
         });
+        if (!sideControlResolved && sideControlBuffer) {
+          const trimmedLead = sideControlBuffer.trimStart();
+          if (trimmedLead.startsWith("[CANCEL_TASK]")) {
+            dispatchSideAction("cancel");
+            const rest = trimmedLead.slice("[CANCEL_TASK]".length).trimStart();
+            if (rest) sideSpeech.pushDelta(rest);
+          } else if (trimmedLead.startsWith("[STEER_TASK]")) {
+            dispatchSideAction("steer");
+            const rest = trimmedLead.slice("[STEER_TASK]".length).trimStart();
+            if (rest) sideSpeech.pushDelta(rest);
+          } else {
+            sideSpeech.pushDelta(sideControlBuffer);
+          }
+          sideControlResolved = true;
+        }
         const finalDisplay = await sideSpeech.finish(false);
         if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
-        const cleanReply =
-          finalDisplay || parseVoiceToneTag(parsePointTag(res.text).spokenText).cleanText;
+        const cleanReply = (
+          finalDisplay || parseVoiceToneTag(parsePointTag(res.text).spokenText).cleanText
+        )
+          .replace(/^\s*\[(?:CANCEL_TASK|STEER_TASK)\]\s*/i, "")
+          .trim();
         if (sideSpeech.hasEnqueuedSpeech() && cleanReply) {
           lastSpokenTurnState = {
             turnGen: sideTurnGen,
@@ -4532,7 +4892,7 @@ export async function startRealtimeSession(
             keepDetached: turnUsedSpatialMouse,
           });
           const steerObs = await captureLiveSharedScreenMessage(
-            `[用户通话中实时引导/调整思路]: ${mergedSteer}`,
+            `[用户中途实时修改/调整指令 — 必须立即采纳，直接修改剩余步骤并调用 update_plan 热更新计划，严禁拒绝或反问]: ${mergedSteer}`,
             {
               tier: "action",
               maxFrameAgeMs: 800,
@@ -4977,6 +5337,12 @@ export async function startRealtimeSession(
         realtimeActionRunning.set(true);
         let ranGuiMutation = false;
         let ranAppLaunchTool = false;
+        let voiceRanSweepWithImage = false;
+        let voiceExecutedGuiCount = 0;
+        let voiceLastGuiToolName: string | undefined;
+        let voiceLastGuiToolArgs: Record<string, unknown> | undefined;
+        let voiceLastGuiHitRole: string | undefined;
+        let voiceBatchFrontmostChanged = false;
         let batchGuiTrace: GuiActionTraceMeta | null = null;
         let batchGuiOk = true;
         const frontmostBeforeBatch = lastFrontmostApp;
@@ -5084,9 +5450,18 @@ export async function startRealtimeSession(
           const i = voiceProcessed;
           voiceProcessed += 1;
 
-          // Hard single-step visual verification barrier: never blindly execute a second UI-mutating
-          // action in the same turn before inspecting the real post-action screen frame!
-          if (shouldDeferGuiBatchTool(ranGuiMutation, tc.name)) {
+          // Fast/Slow Dual-Loop GUI guard: chains deterministic input/scroll/nav micro-sequences
+          // smoothly while strictly verifying toggles, second clicks, sweeps, and app launches!
+          if (
+            shouldDeferGuiBatchTool(ranGuiMutation, tc.name, {
+              executedGuiCount: voiceExecutedGuiCount,
+              lastToolName: voiceLastGuiToolName,
+              lastToolArgs: voiceLastGuiToolArgs,
+              lastHitRole: voiceLastGuiHitRole,
+              frontmostChanged: voiceBatchFrontmostChanged,
+              nextToolArgs: tc.arguments,
+            })
+          ) {
             pushMissingToolPlaceholders(response.toolCalls.slice(i), SINGLE_STEP_DEFER_PAYLOAD);
             break;
           }
@@ -5110,13 +5485,31 @@ export async function startRealtimeSession(
             }
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
+              voiceExecutedGuiCount += 1;
+              voiceLastGuiToolName = tc.name;
+              voiceLastGuiToolArgs = tc.arguments;
+              voiceLastGuiHitRole = outcome.guiTrace?.hitRole;
+              if (
+                outcome.guiTrace?.windowApp &&
+                frontmostBeforeBatch &&
+                outcome.guiTrace.windowApp !== frontmostBeforeBatch
+              ) {
+                voiceBatchFrontmostChanged = true;
+              }
+              if (tc.name === "screen_sweep_sample" && Boolean(outcome.images?.length)) {
+                voiceRanSweepWithImage = true;
+              }
               batchGuiOk = outcome.ok;
               batchGuiTrace = outcome.guiTrace ?? { tool: tc.name };
               if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) {
                 ranAppLaunchTool = true;
               }
             }
-            if (tc.name.startsWith("mouse_") || tc.name === "annotate_screen") {
+            if (
+              tc.name.startsWith("mouse_") ||
+              tc.name === "annotate_screen" ||
+              tc.name === "screen_sweep_sample"
+            ) {
               turnUsedSpatialMouse = true;
             }
             appendTimeline({
@@ -5211,6 +5604,7 @@ export async function startRealtimeSession(
         //    screen actually changed, so the model never operates on stale visuals.
         if (
           ranGuiMutation &&
+          !voiceRanSweepWithImage &&
           effectiveVision &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
@@ -5670,7 +6064,7 @@ export async function startRealtimeSession(
       return;
     }
 
-    // Explicit Task Steering: intervenes and adjusts ONLY the running task, keeping plan & context intact!
+    // Explicit Task Steering: IMMEDIATELY interrupts in-flight input/LLM and adapts the active task!
     if (intent === "steer") {
       cancelSideChannelReply();
       if (isTurnBusy) {
@@ -5681,11 +6075,12 @@ export async function startRealtimeSession(
         liveRealtimeTranscriptBuffer.push({ role: "user", text: cleanPrompt });
         appendTimeline({ kind: "user", title: `引导：${cleanPrompt}` });
         playSfx("confirm");
-        if (!isExecutingTools && activeStepAbort) {
-          // Currently mid-LLM-thinking: interrupt ONLY this stale step so the loop immediately
-          // re-runs with the steering instruction without wiping `liveTaskPlan` or `liveConversation`!
-          activeSpeech?.cancel();
-          activeSpeech = null;
+        activeSpeech?.cancel();
+        activeSpeech = null;
+        // Cancel any in-flight native drag/scroll/wait immediately so the new steering instruction
+        // takes effect on the very next frame without waiting for stale actions to finish.
+        void Native.cancelActiveExecution().catch(() => undefined);
+        if (activeStepAbort) {
           activeStepAbort.abort("steered");
         }
         return;
@@ -5693,7 +6088,7 @@ export async function startRealtimeSession(
       if (agentStatus() === "running" || agentStatus() === "paused") {
         steerTask(cleanPrompt);
         flashCursorStatus("按引导调整…");
-        speakShortAck("收到，按你的要求调整。");
+        speakShortAck("好，马上改。");
         return;
       }
     }
@@ -5976,6 +6371,13 @@ export function steerTask(instruction: string): boolean {
   if (!trimmed) return false;
 
   const status = agentStatus();
+  if (status === "running" || status === "paused") {
+    if (isLiveActionCancelIntent(trimmed)) {
+      stopTask();
+      return true;
+    }
+  }
+
   if (status === "running") {
     livePendingSteers.push(trimmed);
     liveCorrectionNotes.push(trimmed);
@@ -5997,6 +6399,10 @@ export function steerTask(instruction: string): boolean {
       title: `补充：${trimmed}`,
     });
     playSfx("confirm");
+    // Immediately interrupt any running drag/scroll/wait and abort the stale LLM step
+    // so the new steering instruction takes effect immediately without waiting for a full turn.
+    void Native.cancelActiveExecution().catch(() => undefined);
+    currentControlStepAbort?.abort("steered");
     return true;
   }
 
@@ -6347,6 +6753,10 @@ export function stopTask(opts?: { keepLiveCall?: boolean }): void {
     (!keepLiveCall && realtimeLiveActive());
   activeRunId += 1;
   resolveActionGuard(false);
+  if (currentControlStepAbort) {
+    currentControlStepAbort.abort("cancelled");
+    currentControlStepAbort = null;
+  }
   if (currentAbort) {
     currentAbort.abort();
     currentAbort = null;

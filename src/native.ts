@@ -131,6 +131,32 @@ export interface MouseActionResult {
   actionMs?: number;
 }
 
+export interface ScreenSweepSampleEntry {
+  index: number;
+  tag: string;
+  logicalX: number;
+  logicalY: number;
+  normX: number;
+  normY: number;
+  cumulativeDx?: number;
+  cumulativeDy?: number;
+  changed: boolean;
+}
+
+export interface ScreenSweepSampleResult {
+  ok: boolean;
+  mode: string;
+  base64: string;
+  mimeType: string;
+  imageWidth: number;
+  imageHeight: number;
+  cols: number;
+  rows: number;
+  samples: ScreenSweepSampleEntry[];
+  stoppedEarlyReason?: string;
+  elapsedMs: number;
+}
+
 export interface KeyboardTypeResult {
   ok: boolean;
   focusedRole?: string;
@@ -390,6 +416,26 @@ export const Native = {
     modifiers?: string[];
     speed?: "fast" | "balanced" | "cinematic";
   }) => callBridge<MouseActionResult>("mouse_action", args),
+  screenSweepSample: (args: {
+    mode: "scrub" | "scroll";
+    fromX: number;
+    fromY: number;
+    toX?: number;
+    toY?: number;
+    dx?: number;
+    dy?: number;
+    samples?: number;
+    holdButton?: boolean;
+    settleMs?: number;
+    coordinateSpace?: "image" | "logical";
+    imageWidth?: number;
+    imageHeight?: number;
+    logicalOriginX?: number;
+    logicalOriginY?: number;
+    logicalWidth?: number;
+    logicalHeight?: number;
+    label?: string;
+  }) => callBridge<ScreenSweepSampleResult>("screen_sweep_sample", args),
   virtualCursor: (args: {
     cmd:
       | "move"

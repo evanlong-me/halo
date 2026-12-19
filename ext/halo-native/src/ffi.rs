@@ -1056,6 +1056,349 @@ mod mac {
         !cancelled
     }
 
+    /// Continuous 120Hz scrub sweep (dragging or hover-previewing across a slider/timeline/progress bar)
+    /// inside a single `RealCursorIsolationGuard`. Calls `on_sample(idx, px, py)` at each anchor;
+    /// ALWAYS releases the mouse button cleanly even if cancelled mid-sweep.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_sweep_scrub<A, S, D, M, E, C>(
+        anchor_x: f64,
+        anchor_y: f64,
+        points: &[(f64, f64)],
+        approach_ms: u64,
+        segment_ms: u64,
+        hold_button: bool,
+        mut on_approach_step: A,
+        mut on_drag_start: S,
+        mut on_move_step: D,
+        mut on_sample: M,
+        mut on_end: E,
+        mut is_cancelled: C,
+    ) -> bool
+    where
+        A: FnMut(f64, f64),
+        S: FnMut(f64, f64),
+        D: FnMut(f64, f64),
+        M: FnMut(usize, f64, f64) -> bool,
+        E: FnMut(f64, f64),
+        C: FnMut() -> bool,
+    {
+        if points.is_empty() {
+            return true;
+        }
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+        let (first_x, first_y) = points[0];
+
+        if !stream_pointer_glide(
+            src_ptr,
+            Some(&mut guard),
+            anchor_x,
+            anchor_y,
+            first_x,
+            first_y,
+            approach_ms,
+            &mut on_approach_step,
+            &mut is_cancelled,
+        ) {
+            on_end(anchor_x, anchor_y);
+            return false;
+        }
+
+        let mut last_pt = CGPoint { x: first_x, y: first_y };
+        let mut button_down = false;
+        let mut completed = true;
+
+        unsafe {
+            thread::sleep(Duration::from_millis(20));
+            if is_cancelled() {
+                on_end(first_x, first_y);
+                return false;
+            }
+            guard.pump_physical_delta();
+            if hold_button {
+                on_drag_start(first_x, first_y);
+                if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(
+                    src_ptr,
+                    kCGEventLeftMouseDown,
+                    last_pt,
+                    kCGMouseButtonLeft,
+                )) {
+                    tag_event(down.0);
+                    CGEventPost(kCGHIDEventTap, down.0);
+                    button_down = true;
+                }
+                thread::sleep(Duration::from_millis(24));
+            }
+
+            // Sample anchor #0
+            if !on_sample(0, first_x, first_y) {
+                completed = !is_cancelled();
+            } else {
+                const FRAME_MS: u64 = 8;
+                let seg_dur = Duration::from_millis(segment_ms.clamp(48, 260));
+                let mut cur_x = first_x;
+                let mut cur_y = first_y;
+
+                for (idx, &(tx, ty)) in points.iter().enumerate().skip(1) {
+                    if is_cancelled() {
+                        completed = false;
+                        break;
+                    }
+                    let t0 = Instant::now();
+                    let mut prev_x = cur_x;
+                    let mut prev_y = cur_y;
+                    let mut frame_idx: u64 = 1;
+                    loop {
+                        if is_cancelled() {
+                            completed = false;
+                            break;
+                        }
+                        let target_t = Duration::from_millis(frame_idx.saturating_mul(FRAME_MS));
+                        let sleep_target = if target_t < seg_dur { target_t } else { seg_dur };
+                        let elapsed = t0.elapsed();
+                        if sleep_target > elapsed {
+                            thread::sleep(sleep_target - elapsed);
+                        }
+                        if is_cancelled() {
+                            completed = false;
+                            break;
+                        }
+                        guard.pump_physical_delta();
+                        let raw_t = (t0.elapsed().as_secs_f64() / seg_dur.as_secs_f64()).clamp(0.0, 1.0);
+                        let done = raw_t >= 1.0 || sleep_target >= seg_dur;
+                        let u = if done {
+                            1.0
+                        } else {
+                            crate::mac_tools::ease_in_out_natural(raw_t)
+                        };
+                        let px = cur_x + (tx - cur_x) * u;
+                        let py = cur_y + (ty - cur_y) * u;
+                        let dx = px - prev_x;
+                        let dy = py - prev_y;
+                        prev_x = px;
+                        prev_y = py;
+                        let pt = CGPoint { x: px, y: py };
+                        last_pt = pt;
+                        warp_cursor(px, py);
+                        let ev_type = if button_down {
+                            kCGEventLeftMouseDragged
+                        } else {
+                            kCGEventMouseMoved
+                        };
+                        if let Some(ev) = CfOwned::new(CGEventCreateMouseEvent(
+                            src_ptr,
+                            ev_type,
+                            pt,
+                            kCGMouseButtonLeft,
+                        )) {
+                            tag_event(ev.0);
+                            let idx_i = dx.round() as i64;
+                            let idy_i = dy.round() as i64;
+                            if idx_i != 0 || idy_i != 0 {
+                                CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaX, idx_i);
+                                CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaY, idy_i);
+                            }
+                            CGEventPost(kCGHIDEventTap, ev.0);
+                        }
+                        on_move_step(px, py);
+                        if done {
+                            break;
+                        }
+                        frame_idx += 1;
+                    }
+                    if !completed {
+                        break;
+                    }
+                    cur_x = tx;
+                    cur_y = ty;
+                    if !on_sample(idx, tx, ty) {
+                        break;
+                    }
+                }
+            }
+
+            if button_down {
+                thread::sleep(Duration::from_millis(16));
+                if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(
+                    src_ptr,
+                    kCGEventLeftMouseUp,
+                    last_pt,
+                    kCGMouseButtonLeft,
+                )) {
+                    tag_event(up.0);
+                    CGEventPost(kCGHIDEventTap, up.0);
+                }
+                thread::sleep(Duration::from_millis(14));
+            }
+        }
+
+        on_end(last_pt.x, last_pt.y);
+        completed
+    }
+
+    /// Continuous multi-page native trackpad scroll sweep inside a single `RealCursorIsolationGuard`.
+    /// Calls `on_sample(step_idx)` after each scroll; stops early when `on_sample` returns `false`
+    /// (e.g. reached top/bottom scroll boundary) or when `is_cancelled()` triggers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_sweep_scroll<G, S, M, E, C>(
+        anchor_x: f64,
+        anchor_y: f64,
+        x: f64,
+        y: f64,
+        glide_ms: u64,
+        step_dx: i32,
+        step_dy: i32,
+        samples: usize,
+        mut on_glide_step: G,
+        mut on_scroll_step: S,
+        mut on_sample: M,
+        mut on_end: E,
+        mut is_cancelled: C,
+    ) -> bool
+    where
+        G: FnMut(f64, f64),
+        S: FnMut(f64),
+        M: FnMut(usize) -> bool,
+        E: FnMut(),
+        C: FnMut() -> bool,
+    {
+        let plan = crate::mac_tools::plan_trackpad_scroll_gesture(step_dx, step_dy);
+        if samples == 0 || (plan.active_frames.is_empty() && plan.momentum_frames.is_empty()) {
+            return true;
+        }
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
+
+        if !stream_pointer_glide(
+            src_ptr,
+            Some(&mut guard),
+            anchor_x,
+            anchor_y,
+            x,
+            y,
+            glide_ms,
+            &mut on_glide_step,
+            &mut is_cancelled,
+        ) {
+            on_end();
+            return false;
+        }
+
+        let pt = CGPoint { x, y };
+        thread::sleep(Duration::from_millis(14));
+        let mut cancelled = false;
+        let step_ms = plan.step_ms.max(4);
+        let dur_sec = plan.total_duration_sec();
+
+        for sample_idx in 0..samples {
+            if is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            on_scroll_step(dur_sec);
+            post_trackpad_scroll_event(src_ptr, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseMayBegin, kCGMomentumScrollPhaseNone);
+            thread::sleep(Duration::from_millis(5));
+            post_trackpad_scroll_event(src_ptr, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseBegan, kCGMomentumScrollPhaseNone);
+            thread::sleep(Duration::from_millis(5));
+
+            let active_t0 = Instant::now();
+            for (idx, frame) in plan.active_frames.iter().enumerate() {
+                if is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                guard.pump_physical_delta();
+                if frame.dx_i != 0 || frame.dy_i != 0 || frame.dx_f.abs() > 0.01 || frame.dy_f.abs() > 0.01 {
+                    post_trackpad_scroll_event(
+                        src_ptr,
+                        pt,
+                        frame.dx_i,
+                        frame.dy_i,
+                        frame.dx_f,
+                        frame.dy_f,
+                        kCGScrollPhaseChanged,
+                        kCGMomentumScrollPhaseNone,
+                    );
+                }
+                let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
+                let elapsed = active_t0.elapsed();
+                if next_target > elapsed {
+                    thread::sleep(next_target - elapsed);
+                }
+            }
+            post_trackpad_scroll_event(
+                src_ptr,
+                pt,
+                0,
+                0,
+                0.0,
+                0.0,
+                if cancelled {
+                    kCGScrollPhaseCancelled
+                } else {
+                    kCGScrollPhaseEnded
+                },
+                kCGMomentumScrollPhaseNone,
+            );
+            if !cancelled && !plan.momentum_frames.is_empty() {
+                thread::sleep(Duration::from_millis(4));
+                let mom_t0 = Instant::now();
+                let mut mom_started = false;
+                for (idx, frame) in plan.momentum_frames.iter().enumerate() {
+                    if is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
+                    guard.pump_physical_delta();
+                    let m_phase = if idx == 0 {
+                        mom_started = true;
+                        kCGMomentumScrollPhaseBegin
+                    } else {
+                        kCGMomentumScrollPhaseContinue
+                    };
+                    post_trackpad_scroll_event(
+                        src_ptr,
+                        pt,
+                        frame.dx_i,
+                        frame.dy_i,
+                        frame.dx_f,
+                        frame.dy_f,
+                        kCGScrollPhaseNone,
+                        m_phase,
+                    );
+                    let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
+                    let elapsed = mom_t0.elapsed();
+                    if next_target > elapsed {
+                        thread::sleep(next_target - elapsed);
+                    }
+                }
+                if mom_started {
+                    post_trackpad_scroll_event(
+                        src_ptr,
+                        pt,
+                        0,
+                        0,
+                        0.0,
+                        0.0,
+                        kCGScrollPhaseNone,
+                        kCGMomentumScrollPhaseEnd,
+                    );
+                }
+            }
+            if cancelled {
+                break;
+            }
+            if !on_sample(sample_idx) {
+                break;
+            }
+        }
+
+        on_end();
+        !cancelled
+    }
+
     pub fn keyboard_hotkey(keycode: u16, flags: u64) {
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);

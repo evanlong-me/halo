@@ -29,10 +29,10 @@ export const realtimeLiveStatus = signal<string>("未连接");
 export const realtimeLiveMuted = signal(false);
 
 const CN_CANCEL_INTENT_RE =
-  /^(?:先|请|快|快点|赶紧|马上)?(?:停|停下|停下吧|停一下|停止|先停|等等|等一下|慢着|暂停|取消|别动|先别动|别点了|不要点了|别打了|不要打了|别操作了|不要操作了|别弄了|莫动|莫点了|算了|算了吧|取消吧|不用了|先不用了)(?:[，。！？!,.?\s]*)$/;
+  /^(?:先|请|快|快点|赶紧|马上|帮我)?(?:停|停下|停下吧|停一下|停一下吧|停下来|停止|停止执行|停止任务|先停|等等|等一下|慢着|暂停|取消|取消吧|取消任务|取消操作|取消当前任务|先取消|别动|先别动|别点了|不要点了|别打了|不要打了|别操作了|不要操作了|别弄了|别做了|不要做了|不做了|先别做了|不用继续了|别继续了|不用弄了|莫动|莫点了|算了|算了吧|算了不弄了|算了不做了|不用了|先不用了)(?:[，。！？!,.?\s]*)$/;
 
 const EN_CANCEL_INTENT_RE =
-  /^(?:please\s+)?(?:stop|stop it|stop that|cancel|cancel that|abort|never\s*mind|hold on|wait|pause)(?:[!.,?\s]*)$/i;
+  /^(?:please\s+)?(?:stop|stop it|stop that|stop everything|stop the task|cancel|cancel that|cancel task|cancel everything|abort|never\s*mind|nevermind|hold on|wait|pause)(?:[!.,?\s]*)$/i;
 
 const CN_PIVOT_INTENT_RE =
   /^(?:等等|等一下|慢着|先别|别管|不用管|先不管|算了|不用了|换个|换一(?:个|种)|不是(?:这个|那个)|不对|改(?:成|做|看|用)|我(?:想问|要问|是说|是想)|先帮我|另外|顺便问一下|停一下)[，,、\s]*.+/;
@@ -41,7 +41,7 @@ const EN_PIVOT_INTENT_RE =
   /^(?:wait|hold on|actually|never\s*mind|scratch that|instead|forget that|switch to|let'?s\s+(?:do|check|try)|no,?\s+i\s+(?:mean|want))\b.+/i;
 
 const CN_EXPLICIT_ABANDON_PIVOT_RE =
-  /^(?:(?:先)?别(?:弄|做|查|找|管|点|搜|写|发)(?:这个|它|那个)?了|别管(?:这个|它|当前(?:任务)?)了|不用(?:弄|做|查|找|管|继续)(?:这个|它)?了?|算了[，,\s]+(?:帮我|给我|去|查|搜|打开|换|看|做|写)|换个(?:任务|方向|需求)|换个话题[，,\s]+(?:帮我|给我|去|查|搜|打开|看|写|发|做)|(?:先放一放|先不管(?:这个|它|前面)?|不用管(?:这个|它|前面)?了?|别继续(?:做|弄|查|点)?了)[，,\s]+.+|(?:先)?停一下[，,\s]+(?:帮我|去|换|做|查|打开|看))/;
+  /^(?:(?:先)?别(?:弄|做|查|找|管|点|搜|写|发)(?:这个|它|那个)了|别管(?:这个|它|当前(?:任务)?)了|不用(?:弄|做|查|找|管|继续)(?:这个|它|当前(?:任务)?|前面)了?|算了[，,\s]+(?:帮我|给我|去|查|搜|打开|换|看|做|写)|换个(?:任务|方向|需求)|换个话题[，,\s]+(?:帮我|给我|去|查|搜|打开|看|写|发|做)|(?:先放一放|先不管(?:这个|它|前面)?|不用管(?:这个|它|前面)?了?|别继续(?:做|弄|查|点)?了)[，,\s]+.+|(?:先)?停一下[，,\s]+(?:帮我|去|换|做|查|打开|看))/;
 
 const EN_EXPLICIT_ABANDON_PIVOT_RE =
   /^(?:forget that|scratch that|never\s*mind|nevermind|abort that|drop that|stop that|leave that|switch topic|new topic)[,\s]+.+/i;
@@ -53,13 +53,13 @@ const EN_SIDE_QUESTION_RE =
   /^(?:by the way|btw|quick question|off topic|side question)\b/i;
 
 const CN_EXPLICIT_STEER_RE =
-  /^(?:请|先|再|帮我|麻烦|等等[，,\s]+|等一下[，,\s]+)?(?:改(?:成|用|为|做|一下)|换(?:成|用|一个|个)|不要(?:点|用|选|写|发|搜)|别(?:点|用|选|写|发|搜)|点(?:一下|击)?(?:左边|右边|上面|下面|这个|那个|第|旁边|取消|确认|发送|保存)|(?:往|向)[上下左右]?(?:滚|滑|翻|拉)|再(?:往|向|多|少|试|点|查|找|搜)|顺便(?:把|帮我把|也把|加上|写上|改|发|存|导出)|另外(?:把|也把|加上|帮我把)|把.{1,28}(?:改成|换成|加上|删掉|去掉|发给|存到|导出)|不对|不是(?:这个|那个)|错了|搞错了|点错了|漏了|少了|跳过(?:这步|这个)|继续|接着(?:做|执行|往下)|加快|慢一点|简洁一点|详细一点|用(?:中文|英文|Chrome|Safari|终端|命令行)|改成(?:中文|英文|Markdown|表格))/;
+  /^(?:请|先|再|帮我|麻烦|我想|我要|等等[，,\s]+|等一下[，,\s]+)?(?:改(?:成|用|为|做|一下|掉|个)|修改(?:一下)?|调整(?:一下)?|换(?:成|用|一个|个|一下)|不要(?:点|用|选|写|发|搜|做|管|保留|包含)|别(?:点|用|选|写|发|搜|做|管|保留|包含)|不用(?:做|管|点|搜|写|发|执行)|点(?:一下|击)?(?:左边|右边|上面|下面|这个|那个|第|旁边|取消|确认|发送|保存)|(?:往|向)[上下左右]?(?:滚|滑|翻|拉|拖)|再(?:往|向|多|少|试|点|查|找|搜|加|拖)|顺便(?:把|帮我把|也把|加上|写上|改|发|存|导出)|另外(?:把|也把|加上|帮我把|帮我|还要)|把.{1,28}(?:改成|换成|加上|删掉|去掉|发给|存到|导出|放到|移到)|只(?:看|要|留|改|做|搜|找)|不对|不是(?:这个|那个)|错了|搞错了|点错了|漏了|少了|跳过(?:这步|这个|第.{1,3}步)?|继续|接着(?:做|执行|往下)|加快|慢一点|简洁一点|详细一点|用(?:中文|英文|Chrome|Safari|终端|命令行)|改成(?:中文|英文|Markdown|表格))/;
 
 const CN_INLINE_STEER_RE =
-  /(?:调整一下|修正一下|补充一下|点右边|点左边|点上面|点下面|往下滚|往上滚|往左滑|往右滑|改用.{1,16}|换成.{1,16}|把.{1,20}(?:改成|换成|加上|删掉|去掉)|当前(?:这个|任务).{0,8}(?:改|换|加|删|跳))/;
+  /(?:调整一下|修正一下|补充一下|修改(?:一下)?(?:步骤|计划|要求|目标)|改一下(?:步骤|计划|要求|目标|方式)|跳过(?:这步|第.{1,3}步|后面)|不用(?:做)?第.{1,3}步|点右边|点左边|点上面|点下面|往下滚|往上滚|往左滑|往右滑|改用.{1,16}|换成.{1,16}|存到.{1,16}|放到.{1,16}|把.{1,20}(?:改成|换成|加上|删掉|去掉|存到|放到)|当前(?:这个|任务).{0,8}(?:改|换|加|删|跳|停|取消)|先.{1,12}再.{1,12})/;
 
 const EN_EXPLICIT_STEER_RE =
-  /^(?:(?:wait|hold on)[,\s]+)?(?:switch to|use .+ instead|instead[,\s]+(?:use|click|open|try|search|write|do)|actually[,\s]+(?:use|click|open|try|change|make|add|put|search|do)|no[,\s]+(?:click|use|the other|i mean|change|i want)|click (?:the|on)|scroll (?:up|down|left|right)|also (?:add|include|update|save)|change (?:it|that|the) to|make it|skip (?:this|that)|continue|keep going)\b/i;
+  /^(?:(?:wait|hold on)[,\s]+)?(?:switch to|use .+ instead|instead[,\s]+(?:use|click|open|try|search|write|do)|actually[,\s]+(?:use|click|open|try|change|make|add|put|search|do|skip)|no[,\s]+(?:click|use|the other|i mean|change|i want)|click (?:the|on)|scroll (?:up|down|left|right)|also (?:add|include|update|save)|change (?:it|that|the|step|plan) to|modify (?:the )?(?:step|plan|task)|update (?:the )?plan|make it|skip (?:this|that|step)|don'?t (?:do|click|include|use)|continue|keep going)\b/i;
 
 const CN_ACTION_DIRECTIVE_STEER_RE =
   /^(?:帮我|请|麻烦|然后|接着|再|先|给我|我想让你|我让你|我是让你|我要|直接|去)?(?:播放|暂停|继续播放|切到|切歌|换一首|下一首|上一首|搜索|搜一下|搜|查一下|输入|打字|填|填写|写上|发送|发出去|打开|关掉|关闭|最小化|最大化|全屏|选中|勾选|取消勾选|点开|点进去|点那个|点这个|点一下|点击|双击|右键|按一下|按下|回车|返回|后退|刷新|保存|复制|粘贴|删除|清空|放大|缩小|静音|取消静音|调大|调小)/;
@@ -179,7 +179,7 @@ export function isLiveActionCancelIntent(text: string): boolean {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return false;
   if (CN_CANCEL_INTENT_RE.test(clean)) {
-    return clean.length <= 14;
+    return clean.length <= 16;
   }
   return EN_CANCEL_INTENT_RE.test(clean);
 }
