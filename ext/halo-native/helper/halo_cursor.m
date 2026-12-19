@@ -417,22 +417,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGContextRestoreGState(ctx);
 }
 
-- (void)drawBusyOrbAt:(CGPoint)c radius:(CGFloat)r now:(NSTimeInterval)now inContext:(CGContextRef)ctx {
-    CGContextSaveGState(ctx);
-    CGFloat angle = (CGFloat)fmod(now * 6.8, M_PI * 2.0);
-    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.95);
-    CGContextFillEllipseInRect(ctx, CGRectMake(c.x - r - 0.8, c.y - r - 0.8, (r + 0.8) * 2.0, (r + 0.8) * 2.0));
-    CGContextSetLineCap(ctx, kCGLineCapRound);
-    CGContextSetLineWidth(ctx, 1.7);
-    CGContextSetRGBStrokeColor(ctx, 0.12, 0.12, 0.16, 0.16);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(c.x - r + 1.0, c.y - r + 1.0, (r - 1.0) * 2.0, (r - 1.0) * 2.0));
-    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.96);
-    CGContextBeginPath(ctx);
-    CGContextAddArc(ctx, c.x, c.y, r - 1.0, angle, angle + M_PI * 1.35, 0);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
-}
-
 - (void)drawRect:(NSRect)dirtyRect {
     [[NSColor clearColor] set];
     NSRectFill(dirtyRect);
@@ -974,22 +958,6 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGContextRestoreGState(ctx);
 }
 
-- (void)drawBusyOrbAt:(CGPoint)c radius:(CGFloat)r now:(NSTimeInterval)now inContext:(CGContextRef)ctx {
-    CGContextSaveGState(ctx);
-    CGFloat angle = (CGFloat)fmod(now * 6.8, M_PI * 2.0);
-    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.95);
-    CGContextFillEllipseInRect(ctx, CGRectMake(c.x - r - 0.8, c.y - r - 0.8, (r + 0.8) * 2.0, (r + 0.8) * 2.0));
-    CGContextSetLineCap(ctx, kCGLineCapRound);
-    CGContextSetLineWidth(ctx, 1.7);
-    CGContextSetRGBStrokeColor(ctx, 0.12, 0.12, 0.16, 0.16);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(c.x - r + 1.0, c.y - r + 1.0, (r - 1.0) * 2.0, (r - 1.0) * 2.0));
-    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.96);
-    CGContextBeginPath(ctx);
-    CGContextAddArc(ctx, c.x, c.y, r - 1.0, angle, angle + M_PI * 1.35, 0);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
-}
-
 - (void)drawRect:(NSRect)dirtyRect {
     [[NSColor clearColor] set];
     NSRectFill(dirtyRect);
@@ -1193,60 +1161,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         ? fmax(22.0, cursorRightExtent + 8.0)
         : 20.0;
 
-    // Unified, non-redundant visual mode cues:
-    // - `spinner` (thinking/executing/loading): NO left spinner ring — clean text + gentle animated ellipsis only
-    // - `waveform` (speaking/hearing): left 4-bar audio-reactive waveform + clean text (no trailing ellipsis)
-    // - `live` (standby/muted): left calm dot (breathing when listening, static muted ink when muted) + clean text (no trailing ellipsis)
-    // - `pointer` / `typing` / `hotkey`: cursor shape + action label (+ caret/IME for typing, no ellipsis for hotkey)
-    BOOL hasLeadingVisualGlyph = !showScrollBadge && !self.typingActive && !self.hotkeyActive
-        && (self.visualMode == HaloVisualModeWaveform || self.visualMode == HaloVisualModeLive);
-    if (hasLeadingVisualGlyph && self.labelAlpha > 0.01) {
-        CGFloat la = self.labelAlpha;
-        CGFloat glyphX = kHotspotX + textOffsetX;
-        if (self.visualMode == HaloVisualModeWaveform) {
-            CGFloat lvl = fmax(0.0, fmin(1.0, self.audioLevel));
-            CGFloat barW = 1.9;
-            CGFloat barGap = 1.9;
-            for (int b = 0; b < 4; b++) {
-                CGFloat wave = 0.5 + 0.5 * sin(now * 9.0 + (CGFloat)b * 1.15);
-                CGFloat amp = (b == 1 || b == 2) ? 1.0 : 0.72;
-                CGFloat barH = 3.0 + (2.2 + 8.6 * lvl) * (0.35 + 0.65 * wave) * amp;
-                CGRect br = CGRectMake(
-                    glyphX + (CGFloat)b * (barW + barGap),
-                    anchorY - barH * 0.5,
-                    barW,
-                    barH
-                );
-                CGPathRef bp = CGPathCreateWithRoundedRect(br, 0.95, 0.95, NULL);
-                CGContextSaveGState(ctx);
-                CGContextAddPath(ctx, bp);
-                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.68 + 0.32 * lvl) * la);
-                CGContextFillPath(ctx);
-                CGContextRestoreGState(ctx);
-                CGPathRelease(bp);
-            }
-            textOffsetX += 18.0;
-        } else if (self.visualMode == HaloVisualModeLive) {
-            BOOL isMutedLabel = [self.statusLabel containsString:@"静音"];
-            CGFloat lvl = isMutedLabel ? 0.0 : fmax(0.0, fmin(1.0, self.audioLevel));
-            CGFloat dotR = 2.75;
-            CGFloat dcx = glyphX + dotR + 0.5;
-            CGContextSaveGState(ctx);
-            if (isMutedLabel) {
-                CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, 0.36 * la);
-                CGContextFillEllipseInRect(ctx, CGRectMake(dcx - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0));
-            } else {
-                CGFloat pulse = 0.5 + 0.5 * sin(now * 3.0);
-                CGFloat haloR = dotR + 1.5 + 2.0 * fmax(lvl, pulse * 0.38);
-                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.12 + 0.22 * lvl) * la);
-                CGContextFillEllipseInRect(ctx, CGRectMake(dcx - haloR, anchorY - haloR, haloR * 2.0, haloR * 2.0));
-                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, (0.76 + 0.24 * fmax(lvl, pulse)) * la);
-                CGContextFillEllipseInRect(ctx, CGRectMake(dcx - dotR, anchorY - dotR, dotR * 2.0, dotR * 2.0));
-            }
-            CGContextRestoreGState(ctx);
-            textOffsetX += 11.5;
-        }
-    }
+    // Minimalist status copy: no leading waveform bars, pulsing dots, or loading spinners.
+    // In-progress states are indicated strictly by the animated three-dot ellipsis after the text.
 
     // 3. Strictly single-line compact status label + optional concurrency badge (+N)
     if (self.statusLabel.length > 0 && self.labelAlpha > 0.01) {
@@ -1271,8 +1187,9 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         NSFont *font = sCachedFont;
 
         BOOL isHotkeyBadge = self.hotkeyActive;
-        BOOL allowEllipsis = !self.typingActive && !isHotkeyBadge && !hasLeadingVisualGlyph && !showScrollBadge;
-        BOOL hasEllipsis = allowEllipsis && (self.visualMode == HaloVisualModeSpinner);
+        BOOL allowEllipsis = !self.typingActive && !isHotkeyBadge && !showScrollBadge;
+        BOOL hasEllipsis = allowEllipsis
+            && (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
         NSString *baseText = [[self.statusLabel stringByReplacingOccurrencesOfString:@"\r" withString:@" "]
                               stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
         if (!self.typingActive && !isHotkeyBadge) {
@@ -2373,14 +2290,14 @@ static CGEventRef haloCursorMouseTapCallback(
     }
 
     if (self.desiredVisible && !self.returningHome && self.curAlpha > 0.05) {
-        if (self.cursorView.typingActive ||
-            self.cursorView.hotkeyActive ||
-            self.cursorView.visualMode == HaloVisualModeWaveform ||
-            self.cursorView.visualMode == HaloVisualModeSpinner ||
-            self.cursorView.visualMode == HaloVisualModeLive ||
-            [self.cursorView.cursorShape isEqualToString:@"busy"] ||
-            [self.cursorView.statusLabel hasSuffix:@"…"] ||
-            [self.cursorView.statusLabel hasSuffix:@"..."]) {
+        BOOL hasAnimatedEllipsis = !self.cursorView.typingActive
+            && !self.cursorView.hotkeyActive
+            && ![self.cursorView hasActiveScrollAt:now]
+            && (self.cursorView.visualMode == HaloVisualModeSpinner
+                || self.cursorView.visualMode == HaloVisualModeWaveform
+                || [self.cursorView.statusLabel hasSuffix:@"…"]
+                || [self.cursorView.statusLabel hasSuffix:@"..."]);
+        if (self.cursorView.typingActive || hasAnimatedEllipsis) {
             if (now - self.lastIdleRedrawTime >= 0.024) {
                 self.lastIdleRedrawTime = now;
                 needsRedraw = YES;

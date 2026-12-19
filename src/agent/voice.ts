@@ -618,10 +618,9 @@ export async function speakTextIfReady(
       setCursorActivity({
         id: "standalone_speak",
         label: "正在说话…",
-        mode: "waveform",
+        mode: "live",
         priority: CURSOR_PRIORITY.STANDALONE_SPEAK,
         keepDetached: false,
-        level: 0.16,
         isWork: true,
       });
     }

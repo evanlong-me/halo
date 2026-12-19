@@ -628,7 +628,9 @@ extern "C" fn stream_input_callback(
         return;
     }
     let state = unsafe { &*(in_user_data as *const StreamCallbackState) };
-    if state.stopped.load(Ordering::Acquire) {
+    if state.stopped.load(Ordering::Acquire)
+        || STREAM_MIC_GEN.load(Ordering::SeqCst) != state.generation
+    {
         return;
     }
     let byte_len = unsafe { (*in_buffer).m_audio_data_byte_size as usize };
@@ -640,9 +642,6 @@ extern "C" fn stream_input_callback(
                 st.gate_open = false;
                 st.barge_in = false;
                 st.chunks.clear();
-            }
-            if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
-                let _ = crate::cursor_daemon::send_audio_level(0.0);
             }
         } else {
             let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
@@ -674,9 +673,6 @@ extern "C" fn stream_input_callback(
                     }
                     st.chunks.push_back(b64);
                 }
-            }
-            if STREAM_MIC_GEN.load(Ordering::SeqCst) == state.generation {
-                let _ = crate::cursor_daemon::send_audio_level(processed.gated_level);
             }
         }
     }

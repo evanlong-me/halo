@@ -583,30 +583,10 @@ pub fn send_hotkey(label: Option<&str>) -> Result<(), String> {
     send("hotkey", None, None, label)
 }
 
-/// Dedicated audio-level telemetry channel: updates only waveform amplitude without
-/// ever disturbing cursor shape, typing/hotkey state, or semantic status labels.
-pub fn send_audio_level(level: f64) -> Result<(), String> {
-    send_full(
-        "audio_level",
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(level),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
+/// No-op retained for compatibility: minimalist cursor HUD no longer renders audio-level animations.
+#[allow(dead_code)]
+pub fn send_audio_level(_level: f64) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {

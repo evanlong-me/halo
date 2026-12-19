@@ -738,7 +738,8 @@ export interface LiveCursorPayload {
  * Pure builder for full-duplex virtual cursor visual commands.
  * Guarantees that whenever the mouse is NOT actively operating desktop UI (listening, hearing,
  * transcribing, speaking, muted, or non-spatial thinking), `follow: true` + `forceFollow: true`
- * are set so NO simulated pointer appears—only the clean status copy right beside the user's real mouse.
+ * are set so NO simulated pointer appears—only the clean minimalist status copy right beside the
+ * user's real mouse, using animated three-dot ellipsis (`…`) as the sole in-progress indicator.
  */
 export function buildLiveCursorPayload(
   phase: LiveCursorPhase,
@@ -770,69 +771,9 @@ export function buildLiveCursorPayload(
 
   const badge = opts?.badge;
 
-  if (phase === "listening") {
-    return {
-      cmd: "mode",
-      mode: "live",
-      follow: true,
-      forceFollow: true,
-      level: opts?.level ?? 0.14,
-      label,
-      ...(badge !== undefined ? { badge } : {}),
-    };
-  }
-
-  if (phase === "muted") {
-    return {
-      cmd: "mode",
-      mode: "live",
-      follow: true,
-      forceFollow: true,
-      level: 0.0,
-      label,
-      ...(badge !== undefined ? { badge } : {}),
-    };
-  }
-
-  if (phase === "ptt_hold") {
-    return {
-      cmd: "mode",
-      mode: "waveform",
-      follow: true,
-      forceFollow: true,
-      level: opts?.level ?? 0.16,
-      label,
-      ...(badge !== undefined ? { badge } : {}),
-    };
-  }
-
-  if (phase === "hearing" || phase === "speaking") {
-    return {
-      cmd: "mode",
-      mode: "waveform",
-      follow: true,
-      forceFollow: true,
-      level: opts?.level ?? 0.18,
-      label,
-      ...(badge !== undefined ? { badge } : {}),
-    };
-  }
-
-  if (phase === "transcribing" || phase === "connecting") {
-    return {
-      cmd: "mode",
-      mode: "spinner",
-      follow: true,
-      forceFollow: true,
-      label,
-      ...(badge !== undefined ? { badge } : {}),
-    };
-  }
-
-  // Real macOS cursor companion HUD always follows the real system pointer cleanly.
   return {
     cmd: "mode",
-    mode: "spinner",
+    mode: "live",
     follow: true,
     forceFollow: true,
     label,
@@ -1361,7 +1302,7 @@ export async function startLocalLiveSession(params: {
             if (state.pttHolding && rawChunks.length > 0) {
               state.pttChunks.push(...rawChunks);
               if (!params.isExecutingTools?.()) {
-                syncLiveCursorState("ptt_hold", { level: Math.max(0.08, poll.level) });
+                syncLiveCursorState("ptt_hold");
               }
             }
             continue;
@@ -1424,7 +1365,7 @@ export async function startLocalLiveSession(params: {
                 liveSpeechBytes += c.byteLength;
               }
               // Always sync hearing state (cursor coordinator keeps detached tools anchored & shows +N badge)
-              syncLiveCursorState("hearing", { level: Math.max(0.08, poll.level) });
+              syncLiveCursorState("hearing");
               if (liveSpeechBytes >= MAX_LIVE_UTTERANCE_BYTES) {
                 const pcm = concatBytes(liveSpeechChunks);
                 liveSpeechChunks = [];

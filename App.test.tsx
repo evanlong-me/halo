@@ -3045,15 +3045,31 @@ test("buildLiveCursorPayload always tracks the real macOS system cursor across a
   // Real macOS cursor mode: companion HUD ALWAYS follows the real system pointer (no simulated cursor!)
   const speaking = buildLiveCursorPayload("speaking");
   expect(speaking.cmd).toBe("mode");
+  expect(speaking.mode).toBe("live");
+  expect(speaking.level).toBeUndefined();
   expect(speaking.follow).toBe(true);
   expect(speaking.forceFollow).toBe(true);
   expect(speaking.label).toBe("正在说话…");
 
-  for (const phase of ["listening", "hearing", "transcribing", "muted", "ptt_hold", "thinking"] as const) {
+  // All in-progress live phases use minimalist text-only `live` mode with trailing `…` for animated three dots
+  for (const phase of ["connecting", "listening", "hearing", "transcribing", "ptt_hold", "thinking", "speaking"] as const) {
     const p = buildLiveCursorPayload(phase);
+    expect(p.cmd).toBe("mode");
+    expect(p.mode).toBe("live");
+    expect(p.level).toBeUndefined();
     expect(p.follow).toBe(true);
     expect(p.forceFollow).toBe(true);
+    expect(p.label?.endsWith("…")).toBe(true);
   }
+
+  // Muted state is static (no trailing `…`, no redundant glyph or audio level)
+  const muted = buildLiveCursorPayload("muted");
+  expect(muted.cmd).toBe("mode");
+  expect(muted.mode).toBe("live");
+  expect(muted.level).toBeUndefined();
+  expect(muted.follow).toBe(true);
+  expect(muted.forceFollow).toBe(true);
+  expect(muted.label).toBe("通话已静音");
 
   // Even when keepDetached is passed, real-mouse HUD never spawns a detached fake cursor
   const midMouseThinking = buildLiveCursorPayload("thinking", { keepDetached: true });
