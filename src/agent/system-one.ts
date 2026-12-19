@@ -133,10 +133,10 @@ export function isSystemOneCircuitOpen(nowMs = Date.now()): boolean {
 // ── Deterministic high-confidence rule layer (0ms offline fallback) ──────────
 
 const CN_SPEAK_FIRST_EXPLICIT_RE =
-  /(?:鼠标走一步|语音介绍一步|一步一步(?:介绍|讲解|演示|带我看|讲)|逐个介绍|逐项介绍|逐一介绍|先(?:介绍|说明|讲解|讲完|说完|告别|谢幕|解释|提醒).{0,12}再(?:点|操作|切|停|关|做|继续|执行)|(?:说完|讲完|介绍完|解释完|告别完|谢幕完)(?:后|之后)?再(?:点|停|关|切|操作|做|结束)|停录屏|结束录屏|停止录屏|录屏演示|录屏讲解|先讲清楚再|先告诉我再(?:点|改|删|发|操作))/;
+  /(?:鼠标走一步|语音介绍一步|一步一步(?:介绍|讲解|演示|带我看|讲)|逐步(?:介绍|讲解|演示)|逐个介绍|逐项介绍|逐一介绍|先(?:介绍|说明|讲解|讲完|说完|告别|谢幕|解释|提醒).{0,12}再(?:点|操作|切|停|关|做|继续|执行)|(?:说完|讲完|介绍完|解释完|告别完|谢幕完)(?:后|之后)?再(?:点|停|关|切|操作|做|结束)|停录屏|结束录屏|停止录屏|录屏(?:演示|讲解|自导自演|介绍)|自导自演|自我介绍|介绍(?:一下)?自己|展示(?:一下)?(?:你的|自己)|先讲清楚再|先告诉我再(?:点|改|删|发|操作))/;
 
 const EN_SPEAK_FIRST_EXPLICIT_RE =
-  /(?:explain\s+(?:it\s+)?first|introduce\s+(?:each|it)\s+first|speak\s+before|finish\s+(?:speaking|explaining|introducing)\s+before|step\s+by\s+step\s+(?:demo|walkthrough|tour|guide)|stop\s+recording\s+after|say\s+goodbye\s+(?:and|then|before))/i;
+  /(?:explain\s+(?:it\s+)?first|introduce\s+(?:yourself|each|it)|speak\s+before|finish\s+(?:speaking|explaining|introducing)\s+before|step\s+by\s+step\s+(?:demo|walkthrough|tour|guide)|screen\s*record(?:ing)?\s+(?:demo|walkthrough)|stop\s+recording\s+after|say\s+goodbye\s+(?:and|then|before))/i;
 
 const CN_FAREWELL_LEAD = "(?:(?:好了|好吧|行|谢谢你?)[，,、\\s]*)?";
 const CN_FAREWELL_CORE =

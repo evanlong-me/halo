@@ -16,12 +16,10 @@ import {
   controlBoard,
   ensureBoardServerOrigin,
   getBoardSnapshot,
-  pendingCursorFlyRequest,
   updateBoardItemFreeformGeometry,
   type BoardLayout,
 } from "../agent/board";
 import { Native } from "../native";
-import { invalidateCursorSyncCache, setCursorCircleHoldActive } from "../agent/cursor-status";
 import { buildBoardWebViewHtml } from "./boardHtml";
 import { TEXT_BASE, THEME, theme, TRANSITION_APPEARANCE } from "./theme";
 
@@ -57,23 +55,6 @@ export function BoardWindow() {
           ...snap,
           theme: scheme === "light" ? "light" : "dark",
         },
-      }),
-    );
-  });
-
-  effect(() => {
-    const req = pendingCursorFlyRequest();
-    const ready = webReady();
-    if (!req || !ready || !webRef) return;
-    pendingCursorFlyRequest.set(null);
-    webRef.postMessage(
-      JSON.stringify({
-        type: "query_rect",
-        requestId: req.requestId,
-        itemId: req.itemId,
-        region: req.region,
-        label: req.label,
-        kind: req.kind,
       }),
     );
   });
@@ -120,31 +101,6 @@ export function BoardWindow() {
             applyProgrammaticWindowSize(next.width, next.height);
           }
         }
-        break;
-      }
-      case "target_rect": {
-        const win = Window.get("board");
-        const bounds = win?.state()?.contentBounds;
-        if (!bounds) break;
-        const cx = Number(msg.cx ?? 0);
-        const cy = Number(msg.cy ?? 0);
-        const w = Number(msg.w ?? 80);
-        const h = Number(msg.h ?? 44);
-        const label = String(msg.label ?? "看这里");
-        const kind = String(msg.kind ?? "circle");
-        const globalX = bounds.origin.x + cx;
-        const globalY = bounds.origin.y + BOARD_HEADER_HEIGHT + cy;
-        invalidateCursorSyncCache();
-        setCursorCircleHoldActive(true);
-        void Native.virtualCursor({
-          cmd: kind === "circle" || kind === "box" ? "circle" : "point",
-          x: globalX,
-          y: globalY,
-          width: w,
-          height: h,
-          label,
-          holdSeconds: 4.5,
-        });
         break;
       }
       case "copy_image": {

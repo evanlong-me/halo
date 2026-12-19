@@ -42,9 +42,17 @@ typedef NS_ENUM(NSInteger, HaloVisualMode) {
 typedef NS_ENUM(NSInteger, HaloCirclePhase) {
     HaloCirclePhaseNone = 0,
     HaloCirclePhaseSwoop = 1,   // Bezier arc flying to circle start point
-    HaloCirclePhaseDraw = 2,    // Tracing organic hand-drawn loop around target
+    HaloCirclePhaseDraw = 2,    // Tracing organic hand-drawn annotation around target
     HaloCirclePhaseHold = 3,    // Resting beside target with subtle breathing stroke
     HaloCirclePhaseFade = 4,    // Smooth fade-out
+};
+
+typedef NS_ENUM(NSInteger, HaloAnnotationStyle) {
+    HaloAnnotationStyleCircle = 0,
+    HaloAnnotationStyleUnderline = 1,
+    HaloAnnotationStyleBox = 2,
+    HaloAnnotationStyleArrow = 3,
+    HaloAnnotationStyleBracket = 4,
 };
 
 typedef NS_ENUM(NSInteger, HaloRippleStyle) {
@@ -128,12 +136,13 @@ static NSString *haloDetectActiveImeTag(void) {
 
 // Organic hand-drawn closed ellipse parametric point in CG top-left coordinates.
 // t in [0, 1] sweeps 1.07 full turns (natural hand-drawn pen overlap at closure).
-static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloat t) {
-    CGFloat theta = -0.72 + t * (M_PI * 2.0 * 1.07);
+static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloat t, CGFloat seed) {
+    CGFloat startAngle = -0.72 + 0.35 * sin(seed);
+    CGFloat theta = startAngle + t * (M_PI * 2.0 * 1.07);
     CGFloat wobble = 1.0
-        + 0.036 * sin(2.0 * theta + 0.65)
-        + 0.024 * cos(3.0 * theta - 0.45)
-        + 0.014 * sin(5.0 * theta + 1.10);
+        + 0.034 * sin(2.0 * theta + 0.65 + seed * 0.7)
+        + 0.022 * cos(3.0 * theta - 0.45 - seed * 0.5)
+        + 0.012 * sin(5.0 * theta + 1.10 + seed);
     // Gentle inward spiral tuck on the final overlap tail
     CGFloat tailTuck = (t > 0.90) ? (1.0 - 0.045 * ((t - 0.90) / 0.10)) : 1.0;
     CGFloat rScale = wobble * tailTuck;
@@ -141,6 +150,150 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         center.x + cos(theta) * rx * rScale,
         center.y + sin(theta) * ry * rScale
     );
+}
+
+static HaloAnnotationStyle haloResolveAnnotationStyle(
+    NSString *styleStr,
+    CGPoint localCenter,
+    CGFloat rx,
+    CGFloat ry,
+    CGSize viewSize,
+    NSString *cmd
+) {
+    NSString *norm = styleStr ? [[styleStr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString] : @"";
+    if ([norm isEqualToString:@"circle"] || [norm isEqualToString:@"ellipse"]) {
+        return HaloAnnotationStyleCircle;
+    }
+    if ([norm isEqualToString:@"underline"] || [norm isEqualToString:@"line"]) {
+        return HaloAnnotationStyleUnderline;
+    }
+    if ([norm isEqualToString:@"box"] || [norm isEqualToString:@"rect"] || [norm isEqualToString:@"frame"]) {
+        return HaloAnnotationStyleBox;
+    }
+    if ([norm isEqualToString:@"arrow"] || [norm isEqualToString:@"pointer"]) {
+        return HaloAnnotationStyleArrow;
+    }
+    if ([norm isEqualToString:@"bracket"] || [norm isEqualToString:@"brace"]) {
+        return HaloAnnotationStyleBracket;
+    }
+
+    // Smart "auto" selection based on target geometry & screen edge clearance
+    CGFloat safeRx = fmax(1.0, rx);
+    CGFloat safeRy = fmax(1.0, ry);
+    CGFloat aspect = safeRx / safeRy;
+    CGFloat invAspect = safeRy / safeRx;
+
+    // Wide horizontal strip (titles, search bars, links, tabs) -> organic underline
+    if (aspect >= 2.65 && rx >= 90.0 && ry <= 52.0) {
+        return HaloAnnotationStyleUnderline;
+    }
+    // Tall vertical panel / sidebar / list -> side accent brackets
+    if (invAspect >= 2.05 && ry >= 72.0) {
+        return HaloAnnotationStyleBracket;
+    }
+    // Large rectangular area / card / video player -> hand-drawn rounded frame
+    if (rx >= 104.0 && ry >= 66.0) {
+        return HaloAnnotationStyleBox;
+    }
+    // Small icon, explicit point, or near screen edge where a circle would clip -> curved pointer arrow
+    BOOL nearEdge = (localCenter.x < rx + 18.0)
+        || (localCenter.x > viewSize.width - rx - 18.0)
+        || (localCenter.y < ry + 18.0)
+        || (localCenter.y > viewSize.height - ry - 18.0);
+    if (([cmd isEqualToString:@"point"] && rx <= 56.0 && ry <= 38.0)
+        || (rx <= 34.0 && ry <= 30.0)
+        || nearEdge) {
+        return HaloAnnotationStyleArrow;
+    }
+    return HaloAnnotationStyleCircle;
+}
+
+typedef struct {
+    CGPoint tail;
+    CGPoint ctrl;
+    CGPoint tip;
+} HaloArrowGeom;
+
+static HaloArrowGeom haloComputeArrowGeom(CGPoint center, CGFloat rx, CGFloat ry, CGSize viewSize, CGFloat seed) {
+    // Pick approach vector pointing from target toward the most open side of the screen
+    CGFloat dirX = (center.x > viewSize.width * 0.62) ? -1.0 : ((center.x < viewSize.width * 0.30) ? 1.0 : -0.82);
+    CGFloat dirY = (center.y < viewSize.height * 0.28) ? 0.85 : ((center.y > viewSize.height * 0.78) ? -0.85 : 0.62);
+    CGFloat len = hypot(dirX, dirY);
+    if (len < 0.001) { dirX = -0.8; dirY = 0.6; len = 1.0; }
+    dirX /= len;
+    dirY /= len;
+
+    CGFloat gap = fmin(fmax(fmin(rx, ry) * 0.52, 14.0), 34.0);
+    CGFloat shaftLen = 84.0 + 12.0 * sin(seed);
+    CGPoint tip = CGPointMake(center.x + dirX * gap, center.y + dirY * gap);
+    CGPoint tail = CGPointMake(
+        fmax(24.0, fmin(viewSize.width - 24.0, tip.x + dirX * shaftLen)),
+        fmax(24.0, fmin(viewSize.height - 24.0, tip.y + dirY * shaftLen))
+    );
+    // Gentle perpendicular curve for organic hand-drawn feel
+    CGFloat vx = tip.x - tail.x;
+    CGFloat vy = tip.y - tail.y;
+    CGFloat segLen = hypot(vx, vy);
+    CGFloat perpX = segLen > 1.0 ? (-vy / segLen) : 0.0;
+    CGFloat perpY = segLen > 1.0 ? (vx / segLen) : -1.0;
+    CGFloat bendSign = (dirX < 0.0) ? -1.0 : 1.0;
+    CGFloat bend = fmin(28.0, segLen * 0.26) * bendSign;
+    CGPoint ctrl = CGPointMake(
+        (tail.x + tip.x) * 0.5 + perpX * bend,
+        (tail.y + tip.y) * 0.5 + perpY * bend
+    );
+    HaloArrowGeom g = { tail, ctrl, tip };
+    return g;
+}
+
+static CGPoint haloQuadBezier(CGPoint p0, CGPoint p1, CGPoint p2, CGFloat t) {
+    CGFloat u = 1.0 - t;
+    return CGPointMake(
+        u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+        u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y
+    );
+}
+
+// Hand-drawn rounded box point for u in [0, 1] tracing top -> right -> bottom -> left with organic wobble
+static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloat u, CGFloat seed) {
+    CGFloat x0 = center.x - rx;
+    CGFloat x1 = center.x + rx;
+    CGFloat y0 = center.y - ry;
+    CGFloat y1 = center.y + ry;
+    CGFloat cr = fmin(14.0, fmin(rx, ry) * 0.34);
+    CGFloat w = fmax(4.0, (x1 - x0) - 2.0 * cr);
+    CGFloat h = fmax(4.0, (y1 - y0) - 2.0 * cr);
+    CGFloat arc = (CGFloat)(M_PI * 0.5 * cr);
+    CGFloat perim = 2.0 * (w + h) + 4.0 * arc;
+    // Trace 1.03x perimeter for natural hand-drawn pen closure overlap
+    CGFloat s = fmod(u * perim * 1.03, perim);
+
+    CGPoint pt = CGPointZero;
+    if (s < w) {
+        pt = CGPointMake(x0 + cr + s, y0);
+    } else if ((s -= w) < arc) {
+        CGFloat a = -M_PI * 0.5 + (s / fmax(0.01, arc)) * (M_PI * 0.5);
+        pt = CGPointMake(x1 - cr + cos(a) * cr, y0 + cr + sin(a) * cr);
+    } else if ((s -= arc) < h) {
+        pt = CGPointMake(x1, y0 + cr + s);
+    } else if ((s -= h) < arc) {
+        CGFloat a = (s / fmax(0.01, arc)) * (M_PI * 0.5);
+        pt = CGPointMake(x1 - cr + cos(a) * cr, y1 - cr + sin(a) * cr);
+    } else if ((s -= arc) < w) {
+        pt = CGPointMake(x1 - cr - s, y1);
+    } else if ((s -= w) < arc) {
+        CGFloat a = M_PI * 0.5 + (s / fmax(0.01, arc)) * (M_PI * 0.5);
+        pt = CGPointMake(x0 + cr + cos(a) * cr, y1 - cr + sin(a) * cr);
+    } else if ((s -= arc) < h) {
+        pt = CGPointMake(x0, y1 - cr - s);
+    } else {
+        s -= h;
+        CGFloat a = M_PI + (s / fmax(0.01, arc)) * (M_PI * 0.5);
+        pt = CGPointMake(x0 + cr + cos(a) * cr, y0 + cr + sin(a) * cr);
+    }
+    CGFloat wobX = 1.6 * sin(u * M_PI * 6.0 + seed);
+    CGFloat wobY = 1.6 * cos(u * M_PI * 5.0 - seed * 0.8);
+    return CGPointMake(pt.x + wobX, pt.y + wobY);
 }
 
 // MARK: - Full-Screen Action & Hand-Drawn Circle Overlay View
@@ -153,11 +306,13 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 @property(nonatomic, assign) CGPoint centerCG;
 @property(nonatomic, assign) CGFloat rx;
 @property(nonatomic, assign) CGFloat ry;
+@property(nonatomic, assign) HaloAnnotationStyle annotationStyle;
+@property(nonatomic, assign) CGFloat strokeSeed;
 @property(nonatomic, assign) CGFloat drawProgress;   // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat strokeAlpha;    // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat darkMix;        // 0.0 = Light, 1.0 = Dark
 @property(nonatomic, assign) CGFloat breathPhase;
-@property(nonatomic, copy) NSString *hintLabel;      // Independent hint pill anchored beside the circle
+@property(nonatomic, copy) NSString *hintLabel;      // Independent hint pill anchored cleanly near annotation
 @property(nonatomic, assign) CGFloat hintAlpha;      // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat hintOffsetY;    // Gentle upward float during slow fade-out
 
@@ -220,6 +375,44 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     _trailCount = 0;
 }
 
+- (CGRect)computeHintPillRectForWidth:(CGFloat)pillW height:(CGFloat)pillH {
+    CGFloat viewW = self.bounds.size.width;
+    CGFloat viewH = self.bounds.size.height;
+    CGPoint localCenter = CGPointMake(
+        self.centerCG.x - self.screenOriginCG.x,
+        self.centerCG.y - self.screenOriginCG.y
+    );
+
+    CGFloat pillX = localCenter.x + self.rx + 14.0;
+    CGFloat pillY = localCenter.y - pillH * 0.5 + self.hintOffsetY;
+
+    if (self.annotationStyle == HaloAnnotationStyleUnderline) {
+        CGFloat baseY = fmin(viewH - 16.0, localCenter.y + fmin(self.ry, 34.0) + 5.0);
+        pillX = localCenter.x - pillW * 0.5;
+        if (baseY + 14.0 + pillH + 10.0 <= viewH) {
+            pillY = baseY + 13.0 + self.hintOffsetY;
+        } else {
+            pillY = localCenter.y - self.ry - pillH - 10.0 + self.hintOffsetY;
+        }
+    } else if (self.annotationStyle == HaloAnnotationStyleArrow) {
+        HaloArrowGeom g = haloComputeArrowGeom(localCenter, self.rx, self.ry, self.bounds.size, self.strokeSeed);
+        BOOL tailIsLeft = g.tail.x <= g.tip.x;
+        pillX = tailIsLeft ? (g.tail.x - pillW - 10.0) : (g.tail.x + 10.0);
+        if (pillX < 12.0 || pillX + pillW > viewW - 12.0) {
+            pillX = g.tail.x - pillW * 0.5;
+        }
+        pillY = g.tail.y - pillH * 0.5 + self.hintOffsetY;
+    } else {
+        if (pillX + pillW + 12.0 > viewW) {
+            pillX = localCenter.x - self.rx - 14.0 - pillW;
+        }
+    }
+
+    pillX = fmax(12.0, fmin(viewW - pillW - 12.0, pillX));
+    pillY = fmax(12.0, fmin(viewH - pillH - 12.0, pillY));
+    return CGRectMake(pillX, pillY, pillW, pillH);
+}
+
 - (NSRect)computeActiveDirtyRect {
     NSRect r = NSZeroRect;
     if (_trailCount >= 2) {
@@ -250,22 +443,26 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     if (self.drawProgress > 0.005 && self.strokeAlpha > 0.005) {
         CGFloat cx = self.centerCG.x - self.screenOriginCG.x;
         CGFloat cy = self.centerCG.y - self.screenOriginCG.y;
-        CGFloat padX = self.rx * 1.15 + 20.0;
-        CGFloat padY = self.ry * 1.15 + 20.0;
-        NSRect circleRect = NSMakeRect(cx - padX, cy - padY, padX * 2.0, padY * 2.0);
-        r = NSIsEmptyRect(r) ? circleRect : NSUnionRect(r, circleRect);
+        NSRect strokeRect;
+        if (self.annotationStyle == HaloAnnotationStyleArrow) {
+            HaloArrowGeom g = haloComputeArrowGeom(CGPointMake(cx, cy), self.rx, self.ry, self.bounds.size, self.strokeSeed);
+            CGFloat minX = fmin(fmin(g.tail.x, g.tip.x), g.ctrl.x) - 28.0;
+            CGFloat minY = fmin(fmin(g.tail.y, g.tip.y), g.ctrl.y) - 28.0;
+            CGFloat maxX = fmax(fmax(g.tail.x, g.tip.x), g.ctrl.x) + 28.0;
+            CGFloat maxY = fmax(fmax(g.tail.y, g.tip.y), g.ctrl.y) + 28.0;
+            strokeRect = NSMakeRect(minX, minY, maxX - minX, maxY - minY);
+        } else if (self.annotationStyle == HaloAnnotationStyleUnderline) {
+            CGFloat baseY = fmin(self.bounds.size.height - 16.0, cy + fmin(self.ry, 34.0) + 5.0);
+            strokeRect = NSMakeRect(cx - self.rx - 22.0, baseY - 22.0, (self.rx + 22.0) * 2.0, 52.0);
+        } else {
+            CGFloat padX = self.rx * 1.15 + 24.0;
+            CGFloat padY = self.ry * 1.15 + 24.0;
+            strokeRect = NSMakeRect(cx - padX, cy - padY, padX * 2.0, padY * 2.0);
+        }
+        r = NSIsEmptyRect(r) ? strokeRect : NSUnionRect(r, strokeRect);
         if (self.hintLabel.length > 0 && self.hintAlpha > 0.005) {
-            CGFloat viewW = self.bounds.size.width;
-            CGFloat viewH = self.bounds.size.height;
-            CGFloat pillW = 286.0;
-            CGFloat pillH = 34.0;
-            CGFloat pillX = cx + self.rx + 14.0;
-            if (pillX + pillW + 12.0 > viewW) {
-                pillX = cx - self.rx - 14.0 - pillW;
-            }
-            pillX = fmax(8.0, fmin(viewW - pillW - 8.0, pillX));
-            CGFloat pillY = fmax(8.0, fmin(viewH - pillH - 8.0, cy - pillH * 0.5 + self.hintOffsetY - 4.0));
-            NSRect pillRect = NSMakeRect(pillX - 6.0, pillY - 6.0, pillW + 12.0, pillH + 12.0);
+            CGRect pr = [self computeHintPillRectForWidth:286.0 height:34.0];
+            NSRect pillRect = NSMakeRect(pr.origin.x - 10.0, pr.origin.y - 10.0, pr.size.width + 20.0, pr.size.height + 20.0);
             r = NSUnionRect(r, pillRect);
         }
     }
@@ -511,7 +708,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         CGContextRestoreGState(ctx);
     }
 
-    // 3. Hand-drawn circle guide & floating hint pill
+    // 3. Multi-style natural hand-drawn screen annotation & floating hint pill
     if (self.drawProgress <= 0.005 || self.strokeAlpha <= 0.005) return;
 
     CGPoint localCenter = CGPointMake(
@@ -519,29 +716,169 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         self.centerCG.y - self.screenOriginCG.y
     );
 
-    const int totalSteps = 128;
-    int maxStep = (int)ceil(self.drawProgress * (CGFloat)totalSteps);
-    if (maxStep < 2) return;
-
     CGMutablePathRef path = CGPathCreateMutable();
-    CGPoint p0 = haloHandDrawnPoint(localCenter, self.rx, self.ry, 0.0);
-    CGPathMoveToPoint(path, NULL, p0.x, p0.y);
-    for (int i = 1; i <= maxStep; i++) {
-        CGFloat t = fmin(self.drawProgress, (CGFloat)i / (CGFloat)totalSteps);
-        CGPoint p = haloHandDrawnPoint(localCenter, self.rx, self.ry, t);
-        CGPathAddLineToPoint(path, NULL, p.x, p.y);
+    CGMutablePathRef accentPath = NULL;
+    CGFloat prog = fmax(0.0, fmin(1.0, self.drawProgress));
+    CGFloat seed = self.strokeSeed;
+
+    if (self.annotationStyle == HaloAnnotationStyleUnderline) {
+        CGFloat viewH = self.bounds.size.height;
+        CGFloat baseY = fmin(viewH - 16.0, localCenter.y + fmin(self.ry, 34.0) + 5.0);
+        CGFloat x0 = localCenter.x - self.rx;
+        CGFloat x1 = localCenter.x + self.rx;
+        CGFloat mainProg = fmin(1.0, prog / 0.78);
+        const int steps = 56;
+        int maxStep = (int)ceil(mainProg * (CGFloat)steps);
+        if (maxStep >= 1) {
+            for (int i = 0; i <= maxStep; i++) {
+                CGFloat t = fmin(mainProg, (CGFloat)i / (CGFloat)steps);
+                CGFloat px = lerpF(x0, x1, t);
+                CGFloat arch = -2.4 * sin(t * M_PI) + 1.5 * sin(t * M_PI * 2.8 + seed);
+                CGFloat py = baseY + arch;
+                if (i == 0) CGPathMoveToPoint(path, NULL, px, py);
+                else CGPathAddLineToPoint(path, NULL, px, py);
+            }
+        }
+        // Subtle natural second sweep accent (organic marker under-flick)
+        if (prog > 0.74) {
+            CGFloat subProg = fmin(1.0, (prog - 0.74) / 0.26);
+            accentPath = CGPathCreateMutable();
+            CGFloat ax0 = lerpF(x0, x1, 0.22);
+            CGFloat ax1 = lerpF(x0, x1, 0.84);
+            const int subSteps = 24;
+            int subMax = (int)ceil(subProg * (CGFloat)subSteps);
+            for (int i = 0; i <= subMax; i++) {
+                CGFloat t = fmin(subProg, (CGFloat)i / (CGFloat)subSteps);
+                CGFloat px = lerpF(ax0, ax1, t);
+                CGFloat py = baseY + 6.5 - 1.4 * sin(t * M_PI) + 0.8 * cos(t * M_PI * 2.0 + seed);
+                if (i == 0) CGPathMoveToPoint(accentPath, NULL, px, py);
+                else CGPathAddLineToPoint(accentPath, NULL, px, py);
+            }
+        }
+    } else if (self.annotationStyle == HaloAnnotationStyleBox) {
+        const int totalSteps = 128;
+        int maxStep = (int)ceil(prog * (CGFloat)totalSteps);
+        if (maxStep >= 2) {
+            CGPoint p0 = haloHandDrawnBoxPoint(localCenter, self.rx, self.ry, 0.0, seed);
+            CGPathMoveToPoint(path, NULL, p0.x, p0.y);
+            for (int i = 1; i <= maxStep; i++) {
+                CGFloat t = fmin(prog, (CGFloat)i / (CGFloat)totalSteps);
+                CGPoint p = haloHandDrawnBoxPoint(localCenter, self.rx, self.ry, t, seed);
+                CGPathAddLineToPoint(path, NULL, p.x, p.y);
+            }
+        }
+    } else if (self.annotationStyle == HaloAnnotationStyleArrow) {
+        HaloArrowGeom g = haloComputeArrowGeom(localCenter, self.rx, self.ry, self.bounds.size, seed);
+        CGFloat shaftProg = fmin(1.0, prog / 0.72);
+        const int shaftSteps = 44;
+        int maxStep = (int)ceil(shaftProg * (CGFloat)shaftSteps);
+        if (maxStep >= 1) {
+            for (int i = 0; i <= maxStep; i++) {
+                CGFloat t = fmin(shaftProg, (CGFloat)i / (CGFloat)shaftSteps);
+                CGPoint p = haloQuadBezier(g.tail, g.ctrl, g.tip, t);
+                if (i == 0) CGPathMoveToPoint(path, NULL, p.x, p.y);
+                else CGPathAddLineToPoint(path, NULL, p.x, p.y);
+            }
+        }
+        // Two-stroke organic hand-drawn arrowhead
+        if (prog > 0.70) {
+            CGFloat headProg = fmin(1.0, (prog - 0.70) / 0.30);
+            CGFloat tanX = g.tip.x - g.ctrl.x;
+            CGFloat tanY = g.tip.y - g.ctrl.y;
+            CGFloat angle = atan2(tanY, tanX);
+            CGFloat headLen = 15.5;
+            CGFloat w1 = angle + M_PI - 0.48;
+            CGFloat w2 = angle + M_PI + 0.48;
+            CGFloat p1 = fmin(1.0, headProg * 2.0);
+            CGPoint wing1 = CGPointMake(g.tip.x + cos(w1) * headLen * p1, g.tip.y + sin(w1) * headLen * p1);
+            CGPathMoveToPoint(path, NULL, g.tip.x, g.tip.y);
+            CGPathAddLineToPoint(path, NULL, wing1.x, wing1.y);
+            if (headProg > 0.48) {
+                CGFloat p2 = fmin(1.0, (headProg - 0.48) / 0.52);
+                CGPoint wing2 = CGPointMake(g.tip.x + cos(w2) * headLen * p2, g.tip.y + sin(w2) * headLen * p2);
+                CGPathMoveToPoint(path, NULL, g.tip.x, g.tip.y);
+                CGPathAddLineToPoint(path, NULL, wing2.x, wing2.y);
+            }
+        }
+    } else if (self.annotationStyle == HaloAnnotationStyleBracket) {
+        CGFloat x0 = localCenter.x - self.rx;
+        CGFloat x1 = localCenter.x + self.rx;
+        CGFloat y0 = localCenter.y - self.ry;
+        CGFloat y1 = localCenter.y + self.ry;
+        CGFloat serif = fmin(18.0, fmax(10.0, self.rx * 0.28));
+        // Left bracket [ (0.0 .. 0.52)
+        CGFloat lp = fmin(1.0, prog / 0.52);
+        const int bSteps = 32;
+        int lMax = (int)ceil(lp * (CGFloat)bSteps);
+        for (int i = 0; i <= lMax; i++) {
+            CGFloat t = fmin(lp, (CGFloat)i / (CGFloat)bSteps);
+            CGPoint p;
+            if (t < 0.16) {
+                CGFloat u = t / 0.16;
+                p = CGPointMake(lerpF(x0 + serif, x0, u), y0 + 1.0 * sin(u * M_PI));
+            } else if (t < 0.84) {
+                CGFloat u = (t - 0.16) / 0.68;
+                p = CGPointMake(x0 - 3.2 * sin(u * M_PI) + 1.0 * sin(u * M_PI * 3.0 + seed), lerpF(y0, y1, u));
+            } else {
+                CGFloat u = (t - 0.84) / 0.16;
+                p = CGPointMake(lerpF(x0, x0 + serif, u), y1 - 1.0 * sin(u * M_PI));
+            }
+            if (i == 0) CGPathMoveToPoint(path, NULL, p.x, p.y);
+            else CGPathAddLineToPoint(path, NULL, p.x, p.y);
+        }
+        // Right bracket ] (0.48 .. 1.0)
+        if (prog > 0.48) {
+            CGFloat rp = fmin(1.0, (prog - 0.48) / 0.52);
+            int rMax = (int)ceil(rp * (CGFloat)bSteps);
+            for (int i = 0; i <= rMax; i++) {
+                CGFloat t = fmin(rp, (CGFloat)i / (CGFloat)bSteps);
+                CGPoint p;
+                if (t < 0.16) {
+                    CGFloat u = t / 0.16;
+                    p = CGPointMake(lerpF(x1 - serif, x1, u), y0 + 1.0 * sin(u * M_PI));
+                } else if (t < 0.84) {
+                    CGFloat u = (t - 0.16) / 0.68;
+                    p = CGPointMake(x1 + 3.2 * sin(u * M_PI) + 1.0 * cos(u * M_PI * 3.0 + seed), lerpF(y0, y1, u));
+                } else {
+                    CGFloat u = (t - 0.84) / 0.16;
+                    p = CGPointMake(lerpF(x1, x1 - serif, u), y1 - 1.0 * sin(u * M_PI));
+                }
+                if (i == 0) CGPathMoveToPoint(path, NULL, p.x, p.y);
+                else CGPathAddLineToPoint(path, NULL, p.x, p.y);
+            }
+        }
+    } else {
+        // Default: organic hand-drawn circle / ellipse
+        const int totalSteps = 128;
+        int maxStep = (int)ceil(prog * (CGFloat)totalSteps);
+        if (maxStep >= 2) {
+            CGPoint p0 = haloHandDrawnPoint(localCenter, self.rx, self.ry, 0.0, seed);
+            CGPathMoveToPoint(path, NULL, p0.x, p0.y);
+            for (int i = 1; i <= maxStep; i++) {
+                CGFloat t = fmin(prog, (CGFloat)i / (CGFloat)totalSteps);
+                CGPoint p = haloHandDrawnPoint(localCenter, self.rx, self.ry, t, seed);
+                CGPathAddLineToPoint(path, NULL, p.x, p.y);
+            }
+        }
+    }
+
+    if (CGPathIsEmpty(path)) {
+        CGPathRelease(path);
+        if (accentPath) CGPathRelease(accentPath);
+        return;
     }
 
     CGFloat alpha = self.strokeAlpha;
-    CGFloat breath = 0.90 + 0.10 * sin(self.breathPhase);
+    CGFloat breath = 0.92 + 0.08 * sin(self.breathPhase);
+    CGFloat primaryWidth = (self.annotationStyle == HaloAnnotationStyleUnderline || self.annotationStyle == HaloAnnotationStyleArrow) ? 3.1 : 2.85;
 
     // Soft outer glow halo around the hand-drawn stroke
     CGContextSaveGState(ctx);
     CGContextAddPath(ctx, path);
     CGContextSetLineCap(ctx, kCGLineCapRound);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, 6.2);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.20 * alpha * breath);
+    CGContextSetLineWidth(ctx, primaryWidth + 3.6);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.22 * alpha * breath);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 
@@ -550,11 +887,11 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGContextAddPath(ctx, path);
     CGContextSetLineCap(ctx, kCGLineCapRound);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, 3.8);
+    CGContextSetLineWidth(ctx, primaryWidth + 1.25);
     CGFloat rimR = 1.0;
     CGFloat rimG = lerpF(0.98, 0.78, dm);
     CGFloat rimB = lerpF(0.96, 0.68, dm);
-    CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.34 * alpha);
+    CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.36 * alpha);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 
@@ -563,14 +900,26 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
     CGContextAddPath(ctx, path);
     CGContextSetLineCap(ctx, kCGLineCapRound);
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, 2.75);
+    CGContextSetLineWidth(ctx, primaryWidth);
     CGContextSetRGBStrokeColor(ctx, 1.0, 0.38, 0.20, 0.96 * alpha * breath);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
 
-    CGPathRelease(path);
+    if (accentPath && !CGPathIsEmpty(accentPath)) {
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, accentPath);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineWidth(ctx, 2.0);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 0.44, 0.24, 0.78 * alpha * breath);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+    }
 
-    // Independent floating hint pill anchored cleanly beside the circle
+    CGPathRelease(path);
+    if (accentPath) CGPathRelease(accentPath);
+
+    // Independent floating hint pill anchored cleanly near the annotation
     if (self.hintLabel.length > 0 && self.hintAlpha > 0.01) {
         NSFont *font = [NSFont fontWithName:@"Maple Mono NF CN" size:12.5];
         if (!font) {
@@ -585,18 +934,8 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         CGFloat padX = 11.0;
         CGFloat pillW = fmin(textSz.width + padX * 2.0, 280.0);
         CGFloat pillH = 26.0;
-        CGFloat viewW = self.bounds.size.width;
-        CGFloat viewH = self.bounds.size.height;
+        CGRect pillRect = [self computeHintPillRectForWidth:pillW height:pillH];
 
-        CGFloat pillX = localCenter.x + self.rx + 14.0;
-        if (pillX + pillW + 12.0 > viewW) {
-            pillX = localCenter.x - self.rx - 14.0 - pillW;
-        }
-        pillX = fmax(12.0, fmin(viewW - pillW - 12.0, pillX));
-        CGFloat pillY = localCenter.y - pillH * 0.5 + self.hintOffsetY;
-        pillY = fmax(12.0, fmin(viewH - pillH - 12.0, pillY));
-
-        CGRect pillRect = CGRectMake(pillX, pillY, pillW, pillH);
         CGPathRef pill = CGPathCreateWithRoundedRect(pillRect, 8.0, 8.0, NULL);
         CGContextSaveGState(ctx);
         CGContextAddPath(ctx, pill);
@@ -609,7 +948,7 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
         CGContextRestoreGState(ctx);
         CGPathRelease(pill);
 
-        NSRect textRect = NSMakeRect(pillX + padX, pillY + 4.5, pillW - padX * 2.0, pillH - 6.0);
+        NSRect textRect = NSMakeRect(pillRect.origin.x + padX, pillRect.origin.y + 4.5, pillW - padX * 2.0, pillH - 6.0);
         [self.hintLabel drawInRect:textRect withAttributes:attrs];
     }
 }
@@ -1726,9 +2065,11 @@ static CGEventRef haloCursorMouseTapCallback(
 
 - (void)positionCircleOverlayForCGPoint:(CGPoint)ptCG {
     CGFloat primaryH = [self primaryScreenHeight];
+    self.cachedPrimaryH = primaryH;
     NSPoint appKitPt = NSMakePoint(ptCG.x, primaryH - ptCG.y);
-    NSScreen *target = [NSScreen mainScreen];
-    for (NSScreen *scr in [NSScreen screens]) {
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    NSScreen *target = [NSScreen mainScreen] ?: screens.firstObject;
+    for (NSScreen *scr in screens) {
         if (NSPointInRect(appKitPt, scr.frame)) {
             target = scr;
             break;
@@ -2379,6 +2720,7 @@ static CGEventRef haloCursorMouseTapCallback(
     NSNumber *resumeLastNum = [dict[@"resumeFromLast"] isKindOfClass:[NSNumber class]] ? dict[@"resumeFromLast"] : nil;
     NSNumber *holdNum = [dict[@"holdSeconds"] isKindOfClass:[NSNumber class]] ? dict[@"holdSeconds"] : nil;
     NSString *shapeStr = [dict[@"shape"] isKindOfClass:[NSString class]] ? dict[@"shape"] : nil;
+    NSString *styleStr = [dict[@"style"] isKindOfClass:[NSString class]] ? dict[@"style"] : nil;
     NSString *imeStr = [dict[@"ime"] isKindOfClass:[NSString class]] ? dict[@"ime"] : nil;
     NSString *badgeStr = [dict[@"badge"] isKindOfClass:[NSString class]] ? dict[@"badge"] : nil;
     NSNumber *mirrorNum = [dict[@"mirrorSystemCursor"] isKindOfClass:[NSNumber class]] ? dict[@"mirrorSystemCursor"] : nil;
@@ -2591,23 +2933,44 @@ static CGEventRef haloCursorMouseTapCallback(
     if (isCircleGuide) {
         self.circleCommandTime = now;
         CGPoint center = CGPointMake(nx.doubleValue, ny.doubleValue);
-        CGFloat rx = nw ? fmax(26.0, fmin(260.0, nw.doubleValue * 0.5 + 14.0)) : 46.0;
-        CGFloat ry = nh ? fmax(22.0, fmin(180.0, nh.doubleValue * 0.5 + 12.0)) : 28.0;
+        CGFloat rx = nw ? fmax(24.0, fmin(440.0, nw.doubleValue * 0.5 + 14.0)) : 46.0;
+        CGFloat ry = nh ? fmax(20.0, fmin(300.0, nh.doubleValue * 0.5 + 12.0)) : 28.0;
 
         [self positionCircleOverlayForCGPoint:center];
         [self ensureOverlayVisibleAtCGPoint:center];
+        CGPoint localCenter = CGPointMake(
+            center.x - self.circleView.screenOriginCG.x,
+            center.y - self.circleView.screenOriginCG.y
+        );
+        HaloAnnotationStyle resolvedStyle = haloResolveAnnotationStyle(
+            styleStr,
+            localCenter,
+            rx,
+            ry,
+            self.circleView.bounds.size,
+            cmd
+        );
+
+        // Sync target geometry & style directly onto circleView (fixing top-left offset & zero-radius invisible stroke)
         self.circleCenter = center;
         self.circleRx = rx;
         self.circleRy = ry;
         self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 3.2;
         self.circlePhase = HaloCirclePhaseDraw;
         self.circlePhaseStart = now;
-        self.circleView.drawProgress = 0.0;
+        self.circleView.centerCG = center;
+        self.circleView.rx = rx;
+        self.circleView.ry = ry;
+        self.circleView.annotationStyle = resolvedStyle;
+        self.circleView.strokeSeed = fmod(center.x * 0.037 + center.y * 0.053 + now, 6.28318);
+        self.circleView.drawProgress = 0.02;
         self.circleView.strokeAlpha = 1.0;
         self.circleView.hintAlpha = 0.0;
         self.circleView.hintOffsetY = 4.0;
         self.circleView.hintLabel = label ?: @"";
-        [self invalidateCircleOverlayDirtyRect];
+        self.circleView.lastPaintedDirtyRect = NSZeroRect;
+        [self.circleView setNeedsDisplay:YES];
+        [self.circleWindow orderFrontRegardless];
         CGPoint mouseCg = [self currentMouseInCGCoords];
         self.curX = mouseCg.x;
         self.curY = mouseCg.y;

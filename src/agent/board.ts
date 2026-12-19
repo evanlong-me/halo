@@ -277,7 +277,7 @@ export function buildBoardContextSummary(): string {
   const annNote =
     snap.annotations.length > 0 ? ` | active_annotations=${snap.annotations.length}` : "";
   return [
-    `## Halo Board (随身小黑板)`,
+    `## Halo Board (小黑板)`,
     `status=${boardOpen() ? "open" : "hidden"} | layout=${snap.layout} | title=${snap.title}${annNote}`,
     itemLines.length > 0 ? itemLines.join("\n") : "(empty)",
   ].join("\n");
@@ -555,7 +555,7 @@ export function annotateOnBoard(params: {
   }
   bumpBoardVersion();
 
-  if (params.flyCursor !== false && targetId !== "board") {
+  if (params.flyCursor === true && targetId !== "board") {
     pendingCursorFlyRequest.set({
       requestId: `fly-${Date.now()}-${annSeq}`,
       itemId: targetId,

@@ -789,6 +789,32 @@ export class LocalSpeechPipeline {
     return display;
   }
 
+  /**
+   * Immediately speaks tool-supplied narration (e.g. `annotate_screen.spoken_text` or
+   * `board_annotate.spoken_text`) on this step's shared `turnGen`, avoiding duplicate playback
+   * if the assistant already spoke the same text during this step.
+   */
+  async speakImmediate(rawText: string): Promise<boolean> {
+    if (this.cancelled) return false;
+    const cleaned = rawText.trim();
+    if (!cleaned) return false;
+    const alreadySpoken = this.getSpokenText();
+    if (alreadySpoken && alreadySpoken.includes(cleaned)) {
+      return false;
+    }
+    const beforeCount = this.emittedClauseCount;
+    const directChunker = new StreamingSpeechChunker({
+      onClause: (clause, toneInstruct) => {
+        if (this.cancelled) return;
+        this.enqueueNow(clause, toneInstruct);
+      },
+    });
+    directChunker.push(cleaned);
+    directChunker.flush();
+    await this.enqueueChain;
+    return this.emittedClauseCount > beforeCount;
+  }
+
   cancel(): void {
     this.cancelled = true;
     this.interrupted = true;

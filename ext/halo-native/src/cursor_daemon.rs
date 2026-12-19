@@ -37,6 +37,7 @@ pub struct VirtualCursorPayload {
     pub resume_from_last: Option<bool>,
     pub hold_seconds: Option<f64>,
     pub shape: Option<String>, // "arrow" | "hand" | "open_hand" | "closed_hand" | "grab" | "ibeam" | "ibeam_vertical" | "crosshair" | "resize_ew" | "resize_ns" | "resize_nwse" | "resize_nesw" | "not_allowed" | "busy" | "drag_copy" | "drag_link" | "context_menu" | "zoom_in" | "zoom_out"
+    pub style: Option<String>, // "auto" | "circle" | "underline" | "box" | "arrow" | "bracket"
     pub ime: Option<String>,
     pub badge: Option<String>,
     pub mirror_system_cursor: Option<bool>,
@@ -76,6 +77,8 @@ struct WireCommand<'a> {
     hold_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     shape: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ime: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,6 +234,7 @@ pub fn send_ex(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -252,6 +256,7 @@ pub fn send_full(
     resume_from_last: Option<bool>,
     hold_seconds: Option<f64>,
     shape: Option<&str>,
+    style: Option<&str>,
     ime: Option<&str>,
     badge: Option<&str>,
     mirror_system_cursor: Option<bool>,
@@ -275,6 +280,7 @@ pub fn send_full(
             resume_from_last,
             hold_seconds,
             shape,
+            style,
             ime,
             badge,
             mirror_system_cursor,
@@ -374,6 +380,7 @@ pub fn send_full(
             resume_from_last,
             hold_seconds,
             shape,
+            style,
             ime,
             badge: safe_badge_owned.as_deref(),
             fps: None,
@@ -432,6 +439,7 @@ pub fn send_move(x: f64, y: f64, duration_sec: f64, label: Option<&str>, shape: 
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -462,6 +470,7 @@ pub fn send_glide_step(
         shape,
         None,
         None,
+        None,
         Some(mirror_system_cursor),
     )
 }
@@ -476,7 +485,7 @@ pub fn send_with_shape(
 ) -> Result<(), String> {
     send_full(
         cmd, x, y, None, None, None, None, None, label, None, None, None, None, None, None, shape,
-        None, None, None,
+        None, None, None, None,
     )
 }
 
@@ -505,6 +514,7 @@ pub fn send_with_shape_and_mirror(
         None,
         None,
         shape,
+        None,
         None,
         None,
         mirror_system_cursor,
@@ -551,6 +561,7 @@ pub fn send_scroll_ex(
         Some("arrow"),
         None,
         None,
+        None,
         mirror_system_cursor,
     )
 }
@@ -573,6 +584,7 @@ pub fn send_typing(label: Option<&str>, ime: Option<&str>) -> Result<(), String>
         None,
         None,
         Some("ibeam"),
+        None,
         ime,
         None,
         Some(false),
@@ -616,6 +628,7 @@ pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
         p.resume_from_last,
         p.hold_seconds,
         p.shape.as_deref(),
+        p.style.as_deref(),
         p.ime.as_deref(),
         p.badge.as_deref(),
         p.mirror_system_cursor,

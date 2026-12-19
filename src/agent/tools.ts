@@ -516,12 +516,12 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "board_present",
     description:
-      "Show or update Halo's adaptive floating blackboard (Halo Board) with messages, Markdown, code, images, videos, audio, PDFs, any local file (auto-previewed via Quick Look), or custom interactive HTML. Automatically resizes to fit content.",
+      "Show or update Halo's floating visual board (Halo Board) with short cards, Markdown, code, media, files, or HTML. Keep content concise; use mode='append' or 'update' to reveal points progressively while speaking.",
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Short board header title" },
-        subtitle: { type: "string", description: "Optional subtitle/context line" },
+        title: { type: "string", description: "Short board title" },
+        subtitle: { type: "string", description: "Optional brief subtitle" },
         layout: {
           type: "string",
           enum: ["auto", "compact", "stage", "bento", "split", "compare", "freeform"],
@@ -530,23 +530,23 @@ export const ALL_TOOLS: ToolSpec[] = [
         mode: {
           type: "string",
           enum: ["replace", "append", "update"],
-          description: "Whether to replace current board items (default 'replace'), append new items, or update existing items by id",
+          description: "Replace items (default), append new items progressively, or update items by id",
         },
         items: {
           type: "array",
-          description: "Items to place on the blackboard",
+          description: "Items to display on the board",
           items: {
             type: "object",
             properties: {
-              id: { type: "string", description: "Optional stable item id (e.g. 'img-1') for later annotation or update" },
+              id: { type: "string", description: "Optional stable item id for later update or annotation" },
               kind: {
                 type: "string",
                 enum: ["message", "image", "video", "audio", "file", "markdown", "code", "html"],
               },
               title: { type: "string" },
               text: { type: "string", description: "Message, Markdown, or code text" },
-              html: { type: "string", description: "Self-contained interactive HTML/CSS/SVG snippet when kind='html'" },
-              path: { type: "string", description: "Local file path to image, video, audio, PDF, code, or any file" },
+              html: { type: "string", description: "Self-contained HTML/CSS/SVG snippet when kind='html'" },
+              path: { type: "string", description: "Local file path to preview" },
               language: { type: "string" },
               span: { type: "number", enum: [1, 2], description: "Column span in bento layout (1 or 2)" },
             },
@@ -559,13 +559,13 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "board_annotate",
     description:
-      "Draw animated hand-drawn annotations (circle, arrow, underline, highlight, box, note, spotlight) on an item or normalized region (0..1) inside Halo Board, optionally speaking aloud simultaneously.",
+      "Draw an animated hand-drawn annotation (circle, arrow, underline, highlight, box, note, spotlight) inside Halo Board.",
     parameters: {
       type: "object",
       properties: {
         target_item_id: {
           type: "string",
-          description: "Target item id from Halo Board (defaults to first item)",
+          description: "Target item id on the board (defaults to first item)",
         },
         kind: {
           type: "string",
@@ -584,21 +584,21 @@ export const ALL_TOOLS: ToolSpec[] = [
           required: ["x", "y"],
         },
         to_item_id: { type: "string", description: "Destination item id when kind='arrow'" },
-        label: { type: "string", description: "Short label beside the annotation" },
-        step: { type: "number", description: "Optional step number badge (1, 2, 3...)" },
-        color: { type: "string", description: "Optional CSS color (e.g. '#f59e0b', '#38bdf8')" },
+        label: { type: "string", description: "Short caption beside the annotation" },
+        step: { type: "number", description: "Optional step number badge" },
+        color: { type: "string", description: "Optional CSS color" },
         replace: { type: "boolean", description: "Replace previous annotations (default false)" },
-        spotlight: { type: "boolean", description: "Dim other cards to spotlight the target" },
+        spotlight: { type: "boolean", description: "Dim other cards to focus the target" },
         spoken_text: {
           type: "string",
-          description: "Optional concise spoken explanation to broadcast simultaneously",
+          description: "Optional brief spoken line to play aloud with the annotation",
         },
       },
     },
   },
   {
     name: "board_control",
-    description: "Control Halo Board window state: show, hide, clear, change layout, resize, toggle pin, remove an item, or clear annotations.",
+    description: "Control Halo Board: show, hide, clear, change layout, resize, toggle pin, remove an item, or clear annotations.",
     parameters: {
       type: "object",
       properties: {
@@ -621,29 +621,34 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "annotate_screen",
     description:
-      "Glide the real macOS mouse cursor near a UI element and draw a smooth animated hand-drawn circle around it on screen (non-blocking, click-through) to visually guide or show the user where something is without clicking it. Pass `spoken_text` to speak aloud SIMULTANEOUSLY while highlighting.",
+      "Move the macOS mouse near a UI element and draw a smooth animated hand-drawn screen annotation (non-blocking, click-through) without clicking. Supports multiple natural trajectories via `style` (`auto`, `circle`, `underline`, `box`, `arrow`, `bracket`).",
     parameters: {
       type: "object",
       properties: {
         x: { type: "number", description: "Center X coordinate" },
         y: { type: "number", description: "Center Y coordinate" },
-        width: { type: "number", description: "Target element width (optional, default ~76)" },
-        height: { type: "number", description: "Target element height (optional, default ~42)" },
+        width: { type: "number", description: "Optional target width in the chosen coordinate_space" },
+        height: { type: "number", description: "Optional target height in the chosen coordinate_space" },
+        style: {
+          type: "string",
+          enum: ["auto", "circle", "underline", "box", "arrow", "bracket"],
+          description:
+            "Annotation trajectory (default 'auto'): 'underline' for titles/inputs/links, 'box' for cards/panels/videos, 'arrow' for small icons/edge controls, 'bracket' for vertical sidebars/lists, 'circle' for compact buttons.",
+        },
         coordinate_space: {
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'logical' for get_ui_tree points, 'normalized' for 0..1000 coordinates (preferred for visual targets), or 'image' for frame pixels",
+            "REQUIRED: 'normalized' (0..1000, preferred for visual targets), 'logical' (get_ui_tree points), or 'image' (frame pixels)",
         },
         screen: {
           type: "number",
-          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
+          description: "1-based display index when using 'normalized' or 'image' (default 1)",
         },
-        label: { type: "string", description: "Short caption shown beside the hand-drawn circle" },
+        label: { type: "string", description: "Short caption shown beside the annotation" },
         spoken_text: {
           type: "string",
-          description:
-            "Optional concise spoken reply to broadcast aloud simultaneously as the circle appears (recommended for instant circle + voice feedback)",
+          description: "Optional brief spoken line to play aloud with the annotation",
         },
       },
       required: ["x", "y", "label", "coordinate_space"],
@@ -745,7 +750,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "wait_for_speech",
     description:
-      "Wait until Halo's currently speaking or queued voice narration finishes playing (aborting immediately if the user interrupts). Use this for crisp step-by-step pacing ('鼠标走一步、语音介绍一步') or whenever you must finish speaking (e.g. intro or closing remarks) BEFORE performing the next click (such as stopping screen recording).",
+      "Wait until Halo's currently speaking or queued voice narration finishes playing (aborting immediately if the user interrupts). Useful when you want a spoken beat or closing remark to finish cleanly before the next action.",
     parameters: {
       type: "object",
       properties: {

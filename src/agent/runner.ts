@@ -21,6 +21,7 @@ import {
   isAsrTranscribingOrQueued,
   isLiveActionCancelIntent,
   isLocalSpeakerActive,
+  isLocalSpeechBusy,
   isRealtimeActivelyBusy,
   LocalSpeechPipeline,
   nextLocalTurnGen,
@@ -526,6 +527,81 @@ function setCursorStatus(
   });
 }
 
+export type ScreenAnnotationStyle = "auto" | "circle" | "underline" | "box" | "arrow" | "bracket";
+
+const VALID_SCREEN_ANNOTATION_STYLES = new Set<ScreenAnnotationStyle>([
+  "auto",
+  "circle",
+  "underline",
+  "box",
+  "arrow",
+  "bracket",
+]);
+
+/**
+ * Picks a natural hand-drawn annotation trajectory for the target's shape and semantics
+ * instead of hardcoding every screen highlight to a static circle.
+ */
+export function resolveScreenAnnotationStyle(
+  requested: unknown,
+  boxW: number,
+  boxH: number,
+  label = "",
+): Exclude<ScreenAnnotationStyle, "auto"> {
+  const norm = typeof requested === "string" ? requested.trim().toLowerCase() : "";
+  if (norm && norm !== "auto" && VALID_SCREEN_ANNOTATION_STYLES.has(norm as ScreenAnnotationStyle)) {
+    return norm as Exclude<ScreenAnnotationStyle, "auto">;
+  }
+  const safeW = Math.max(1, boxW);
+  const safeH = Math.max(1, boxH);
+  const aspect = safeW / safeH;
+  const invAspect = safeH / safeW;
+  const cleanLabel = label.trim().toLowerCase();
+
+  // Wide horizontal targets (titles, search bars, tabs, links, text lines) -> hand-drawn underline
+  if (
+    (aspect >= 3.2 && safeW >= 150 && safeH <= 88) ||
+    (aspect >= 2.35 && safeW >= 200 && safeH <= 88) ||
+    (/(?:标题|搜索框|地址栏|输入框|链接|文字|句子|title|heading|search|input|link|url|tab)/i.test(
+      cleanLabel,
+    ) &&
+      aspect >= 1.75 &&
+      safeH <= 96)
+  ) {
+    return "underline";
+  }
+  // Tall vertical sections (sidebars, lists, vertical menus) -> embracing side brackets
+  if (
+    (invAspect >= 2.05 && safeH >= 140) ||
+    (/(?:侧边栏|目录|列表|菜单栏|推荐栏|sidebar|list|menu|column)/i.test(cleanLabel) &&
+      invAspect >= 1.35 &&
+      safeH >= 110)
+  ) {
+    return "bracket";
+  }
+  // Large rectangular regions (cards, panels, videos, charts) -> hand-drawn rounded frame
+  if (
+    (safeW >= 200 && safeH >= 120) ||
+    (/(?:区域|面板|卡片|窗口|画面|视频|图表|代码块|panel|card|window|region|area|chart|video|block)/i.test(
+      cleanLabel,
+    ) &&
+      safeW >= 140 &&
+      safeH >= 84)
+  ) {
+    return "box";
+  }
+  // Compact icons or directional targets -> curved pointer arrow
+  if (
+    (safeW <= 56 && safeH <= 48) ||
+    (/(?:图标|开关|箭头|入口|角落|返回|关闭|icon|toggle|badge|dot|corner)/i.test(cleanLabel) &&
+      safeW <= 90 &&
+      safeH <= 64)
+  ) {
+    return "arrow";
+  }
+  return "circle";
+}
+
 function circleVirtualCursorAt(
   x: number,
   y: number,
@@ -533,6 +609,7 @@ function circleVirtualCursorAt(
   width?: number,
   height?: number,
   holdSeconds = 4.4,
+  style: ScreenAnnotationStyle = "auto",
 ): void {
   invalidateCursorSyncCache();
   void Native.virtualCursor({
@@ -543,6 +620,7 @@ function circleVirtualCursorAt(
     height,
     label,
     holdSeconds,
+    style,
   }).catch(() => undefined);
 }
 
@@ -680,7 +758,7 @@ function triggerCursorPointFromTag(
   );
   const label = parsed.label || "这里";
   // Glide the real macOS system mouse smoothly to the pointed element right as voice mentions it,
-  // alongside the hand-drawn highlight circle (enables natural "鼠标走一步、语音介绍一步").
+  // alongside a natural hand-drawn pointer/highlight (enables smooth step-by-step narration).
   void Native.mouseAction({
     action: "move",
     x: globalPt.x,
@@ -689,7 +767,7 @@ function triggerCursorPointFromTag(
     label,
     speed: "fast",
   }).catch(() => undefined);
-  circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.6);
+  circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.2, "arrow");
   if (sessionId) {
     appendRecordedStep(sessionId, {
       kind: "annotate",
@@ -803,14 +881,14 @@ function friendlyToolStatus(name: string): string {
     case "web_fetch":
       return "联网查找…";
     case "annotate_screen":
-      return "画圈标注…";
+      return "屏幕标注…";
     case "clipboard_read":
     case "clipboard_write":
       return "处理剪贴板…";
     case "board_present":
       return "展示小黑板…";
     case "board_annotate":
-      return "小黑板画圈讲解…";
+      return "标注小黑板…";
     case "board_control":
       return "调整小黑板…";
     case "update_plan":
@@ -976,39 +1054,34 @@ export function extractSpokenSummary(raw: string): string {
 }
 
 const CONCISE_FINAL_REPLY_RULE =
-  "CONCISE CLOSING REPLY: Keep final answers crisp, direct, and easy to scan or listen to—default to 1-3 short natural sentences (~30-90 Chinese chars) stating the key conclusion directly. Avoid bloated multi-level Markdown headings (`### 1.`), nested bullet essays, or filler lead-ins like '整体布局如下：' unless the user explicitly asks for a detailed report, full list, or code breakdown.";
+  "CONCISE REPLY: Keep final answers crisp and natural (usually 1-3 short sentences with the direct conclusion). Skip bloated headings or bullet essays unless the user asks for a detailed breakdown.";
 
 const SPOKEN_OUTPUT_NOTE =
-  "Output plain spoken prose matching the user's language, without markdown, emojis, or bracket tags.";
+  "Output plain natural spoken prose matching the user's language, without markdown, emojis, or bracket tags.";
 
 const PURE_MOUSE_KEYBOARD_RULE =
-  "PROACTIVE REAL-MOUSE AUTONOMY: You are a fully proactive, end-to-end autonomous macOS Agent that directly operates the real macOS system mouse and keyboard (`mouse_*`, `screen_sweep_sample`, `keyboard_*`, `open_app`, `open_url`). Never use AppleScript or shell GUI scripts for UI actions; use `run_shell` for files, git, code, or CLI workflows. Take full initiative to complete the user's goal end-to-end without stopping for unnecessary confirmations on normal actions.";
+  "AUTONOMY: Operate macOS directly via real mouse/keyboard tools (`mouse_*`, `screen_sweep_sample`, `keyboard_*`, `open_app`, `open_url`) and use `run_shell` only for files, code, or CLI tasks (never GUI scripts). Complete normal requests end-to-end without unnecessary confirmations.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
-  "FAST/SLOW DUAL-LOOP GUI EXECUTION (快慢双环流畅操作):",
-  "- SLOW LOOP (strict single-step + verify): Emit AT MOST ONE action and inspect the post-action screen before continuing for context switches (`open_app`, `open_url`, `open_path`), toggle/submit clicks (play/pause ▶/⏸, mute, switch, checkbox, send/confirm), or uncertain clicks.",
-  "- FAST LOOP (smooth deterministic chaining, up to 3-4 steps in one turn): Chain clearly deterministic micro-sequences in one turn without pointless stop-and-wait round-trips — e.g. `mouse_move` -> `mouse_click`, `mouse_click` (focus an input/search field) -> `keyboard_hotkey(Cmd+A)` -> `keyboard_type(..., press_enter: true)`, `keyboard_hotkey(Cmd+L/Cmd+K/Cmd+F)` -> `keyboard_type` -> `keyboard_hotkey(return)`, consecutive `mouse_scroll`, or consecutive navigation keys. Never chain two separate button clicks blindly.",
-  "- CONTINUOUS MULTI-POINT EXPLORATION & LIVE-STREAM SWEEP (`screen_sweep_sample`):",
-  "  1) Tentative peek across 2-6 candidate spots ('看一眼这里不行立刻切去下一个地方再看', e.g. checking tabs, menus, hover previews, or candidate links): call `screen_sweep_sample` with `mode: 'probe'` and `points: [{x, y, action: 'hover'|'click', label}, ...]` to glide fluidly through every spot in ONE continuous gesture and get ONE numbered contact sheet instead of wasting 4-5s per spot!",
-  "  2) Video progress bar / timeline / slider search (`mode: 'scrub'`): call `screen_sweep_sample` directly (`wake_hover: true` by default automatically hovers to wake auto-hidden video controls before scrubbing, and real macOS hover stays awake after release — no need for extra `mouse_move` warm-up turns first!).",
-  "  3) Long page/list scanning (`mode: 'scroll'`): sweep 4-6 scroll stops in one turn.",
-  "- AVOID REDUNDANT ROUND-TRIPS: Do NOT call `update_plan` for simple 1-2 step actions or quick probes, and do NOT call `wait` + `capture_screen` after normal clicks/hovers unless a genuinely slow webpage/app is still loading (post-action fresh frames arrive automatically).",
-  "TOGGLE & STATE VERIFICATION (防误切状态): Before clicking ANY toggle control (play/pause ▶/⏸, mute, switch, checkbox, like, dark/light mode), ALWAYS inspect BOTH the latest screen icon AND any `hitValue` / `hitSelected` / `get_ui_tree` state to check if the target state is ALREADY achieved. For example, in music/video players (e.g. 汽水音乐, QQ音乐, 网易云, Spotify, YouTube), if clicking a track already started playback and the player bar shows a Pause icon (`||` / `⏸`) or playing progress/waveform, DO NOT click the play/pause button again or you will toggle it back to paused! Judge completion STRICTLY from the latest post-action screen's real visual state; never claim success when the latest frame shows the opposite or unchanged state.",
-  "For 3+ step requests, track progress with `update_plan` and verify UI changes via the post-action screen or `get_ui_tree` before continuing.",
-  "COORDINATE DISCIPLINE: ALWAYS explicitly pass `coordinate_space` on every mouse/annotate/sweep tool: use `'logical'` for exact `get_ui_tree` `(cx, cy)` points (0px error), `'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual screen targets, or `'image'` for raw frame pixel coordinates. If a click reports `screenChanged=false` or `haloOccluded=true`, inspect why (call `get_ui_tree`, check toggle state, or try a shortcut) instead of blindly clicking the same area again.",
+  "EXECUTION & VERIFICATION:",
+  "- Single-step & verify for app launches, toggles (play/pause, mute, switches, checkboxes), submit/send clicks, or uncertain targets; chain 2-4 clearly deterministic micro-steps in one turn (e.g. click input -> Cmd+A -> type -> Enter, or consecutive scrolls/nav keys).",
+  "- Use `screen_sweep_sample` to scan multiple candidate spots (`mode: 'probe'`), scrub a slider/progress bar (`mode: 'scrub'`), or scroll-scan a long page (`mode: 'scroll'`) in one gesture.",
+  "- Before clicking any toggle, check the latest screen state (and `hitValue`/`hitSelected`/`get_ui_tree` if needed) so you don't accidentally flip an already-active state. Judge completion only from the post-action screen; never claim success before it is visibly confirmed.",
+  "- Coordinates: always pass `coordinate_space` (`'normalized'` 0..1000 for visual targets, `'logical'` for `get_ui_tree` `(cx, cy)`, or `'image'` for raw pixels). If a click produces `screenChanged=false` or `haloOccluded=true`, inspect via `get_ui_tree` or change approach instead of repeating.",
+  "- Track 3+ step tasks with `update_plan` (skip for simple 1-2 step tasks) and skip redundant `wait`/`capture_screen` when fresh post-action frames arrive automatically.",
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE =
   "Use available web, memory, knowledge-base, skill, and MCP tools directly whenever relevant.";
 
 const BOARD_USAGE_RULE =
-  "Use Halo Board (`board_present`, `board_annotate`, `board_control`) as your adaptive floating blackboard to display generated images/videos, multi-file comparisons, previews, rich explanations, or interactive HTML, and draw animated circles/arrows/spotlights while explaining.";
+  "HALO BOARD (小黑板): Halo's own floating visual board (`board_present`, `board_annotate`, `board_control`) for showing media, files, code, comparisons, or key points. Keep cards short, visual, and scannable—never dump walls of text. When explaining multiple points, reveal or update cards progressively step-by-step as you talk, highlight key spots naturally, and hide the board when finished.";
 
 const MID_RUN_STEER_CANCEL_RULE =
-  "MID-RUN STEERING & CANCELLATION (随时可改步/取消): Whenever the user modifies steps, changes requirements, redirects the target, or cancels mid-task (`[用户中途实时修改/调整指令]`), IMMEDIATELY adopt the new instruction, call `update_plan` to replace any obsolete remaining steps, and act on the new intent right away. NEVER refuse mid-run changes, NEVER say '正在进行中暂时没办法改' or '等这步做完再改', and NEVER ask unnecessary confirmation questions for normal edits or cancellations (only high-risk irreversible actions need confirmation).";
+  "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
 
 const DIAGNOSTIC_LOG_RULE =
-  "SELF-DIAGNOSTICS & FEEDBACK: When the user asks why a recent action, click, voice command, or history task failed, missed, or errored, call `logs_query` first to inspect the redacted execution trace and pinpoint the root cause. When the user wants to report a bug/issue (or asks you to submit feedback after diagnosis), call `feedback_prepare` with a concise pre-filled summary so the user can review and confirm before sending.";
+  "DIAGNOSTICS: When asked why a recent action or session failed, call `logs_query` first to pinpoint the cause; use `feedback_prepare` if the user wants to file an issue draft.";
 
 function buildSystemPrompt(
   visionEnabled: boolean,
@@ -1026,32 +1099,27 @@ function buildSystemPrompt(
     excludeEchoSessionId,
   );
 
-  const modeDesc = liveVoiceMode
-    ? "When the user asks to perform an action, directly execute via Halo's real macOS mouse/keyboard tools; when introducing or pointing out items on screen, move the real mouse with `mouse_move` / `annotate_screen` (`coordinate_space: 'normalized'`) or embed `[POINT:x,y:label]` inline so the real mouse glides smoothly to each spot as you speak."
-    : "When the user asks to perform an action, directly execute via Halo's real macOS mouse/keyboard tools; when showing where something is without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
+  const modeDesc =
+    "Act directly with macOS mouse/keyboard tools when asked to do something. When pointing out UI elements without clicking, use `annotate_screen` (choose a fitting `style`: `underline`, `box`, `arrow`, `bracket`, `circle`, or `auto`) or inline `[POINT:x,y:label]`.";
 
   const obsHint = liveVoiceMode && visionEnabled
-    ? "LIVE REAL-TIME SCREEN ACTIVE: You are seeing live real-time frames of the user's shared Mac screen—fresh frames arrive automatically when the user speaks, whenever the screen changes between steps, and right after desktop actions (keeping pre-action and post-action frames for visual comparison). Act directly using `coordinate_space: 'normalized'` (0..1000) for visual targets or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)`. You can also call `capture_screen` anytime if an app or webpage finished loading asynchronously and you want a fresh frame immediately."
+    ? "LIVE SCREEN ACTIVE: Fresh frames arrive automatically when the user speaks, when the screen changes, and after actions. Call `capture_screen` only if a slow page/animation finishes loading later."
     : visionEnabled
-      ? "Use `capture_screen` when visual inspection is needed (`coordinate_space: 'normalized'` 0..1000 or `'image'` + optional `screen: N`, or `'logical'` for `get_ui_tree` `(cx, cy)`)."
-      : "Vision is disabled; use `get_ui_tree` with `coordinate_space: 'logical'` and keyboard tools.";
+      ? "Call `capture_screen` when visual inspection is needed."
+      : "Vision is disabled; use `get_ui_tree` (`coordinate_space: 'logical'`) and keyboard tools.";
 
   const liveRules = liveVoiceMode
     ? [
-        "LIVE VOICE MODE: You are chatting directly with the user in full-duplex real-time voice while seeing and operating their Mac screen together.",
-        "SPEECH-ACTION TIMING DISCIPLINE (三态时序 · 先说后做 / 边说边做 / 先做后说):",
-        "- **先做后说 (`[TIMING:act_first]`)**: For short, instant desktop commands (mute, pause/play, next track, scroll, close popup, open/switch app, refresh) OR actions whose outcome must be visually verified before reporting, invoke the tool directly WITHOUT verbose pre-action filler, then report concisely after the post-action screen confirms success.",
-        "- **边说边做 (`[TIMING:concurrent]`)**: For multi-step workflows, searches, or screen sweeps, speak naturally and concisely alongside actions so voice and hands flow smoothly without robotic coordinate readouts ('我现在点击 X, Y').",
-        "- **先说后做 (`[TIMING:speak_first]`)**: Whenever doing a guided walkthrough, screen-recording demo, closing remarks before stopping recording, switching away from a screen you are currently explaining, or saying goodbye (`end_voice_session`), prefix `[TIMING:speak_first]` (or pass `wait_for_speech: true` / call `wait_for_speech`) so Halo finishes speaking cleanly BEFORE clicking, typing, or switching apps. You can also embed `[POINT:x,y:label]` inline to glide the real mouse to each element as you introduce it.",
-        "- FAST/SLOW DUAL-LOOP & VISUAL VERIFICATION: Keep strict single-step verification for app launches, toggles (play/pause ▶/⏸, mute, switch, checkbox), and uncertain clicks; for smooth deterministic flows (e.g. click input -> Cmd+A -> type -> Enter, consecutive scrolls/nav keys, or hover -> click), chain them cleanly in one turn! For searching along a video progress bar/slider or scanning a long page, prefer `screen_sweep_sample` to scan 5-6 points in one smooth sweep. NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/扫一下' while acting is completely fine).",
-        "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the cut-off sentence, pivot seamlessly to the user's new intent, and respond or act right away.",
-        "- SEMANTIC FAREWELL & AUTO-END SESSION (语义道别自动退场): Rely strictly on natural semantic understanding (never wait for a rigid keyword). Whenever you understand that the user is saying goodbye, wrapping up, or has nothing else for now (e.g. expressing farewell, 'all set for now', 'talk later', etc.), say a brief warm farewell AND call `end_voice_session` in the same turn so Halo finishes speaking goodbye and automatically ends the live session.",
-        "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, chatting naturally along the way if helpful and wrapping up once the screen visibly confirms completion.",
-        "- Never give manual step-by-step click instructions when you can execute directly.",
+        "LIVE VOICE & PACING: You are conversing naturally in real-time voice while seeing and operating the screen together.",
+        "- **先做后说 (`[TIMING:act_first]`)**: Quick instant controls (mute, pause/play, scroll, open/close) or actions requiring visual verification first—act immediately, then report concisely.",
+        "- **边说边做 (`[TIMING:concurrent]`)**: Ordinary multi-step tasks or searches—speak concisely alongside actions without reading coordinates aloud.",
+        "- **先说后做 (`[TIMING:speak_first]`)**: Walkthroughs, introductions, capability demos, screen recordings, closing remarks, or farewells. Pace like a real person: present one beat at a time, pair your voice naturally with screen annotations or progressive board cards, let each point finish before the next click or transition, and finish speaking before switching away or stopping.",
+        "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up or says goodbye, say a brief warm farewell and call `end_voice_session` in the same turn.",
+        "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
         SPOKEN_OUTPUT_NOTE,
       ]
         .filter(Boolean)
-        .join("\n\n")
+        .join("\n")
     : "";
 
   return [
@@ -1070,7 +1138,7 @@ function buildSystemPrompt(
     MID_RUN_STEER_CANCEL_RULE,
     LONG_TASK_DISCIPLINE_RULE,
     obsHint,
-    "Optionally pass a short 2-6 char Chinese `label` on `mouse_click` / `mouse_move`.",
+    "Optionally pass a short 2-6 char `label` on `mouse_click` / `mouse_move`.",
     liveRules,
   ]
     .filter(Boolean)
@@ -1120,7 +1188,7 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     case "open_path":
       return "打开文件…";
     case "annotate_screen":
-      return "画圈引导…";
+      return "屏幕标注…";
     case "clipboard_read":
       return "读取剪贴板…";
     case "clipboard_write":
@@ -1128,7 +1196,7 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     case "board_present":
       return "更新小黑板…";
     case "board_annotate":
-      return "小黑板圈注…";
+      return "标注小黑板…";
     case "board_control":
       return "调整小黑板…";
     case "logs_query":
@@ -1265,7 +1333,14 @@ interface ToolExecOutcome {
   ok: boolean;
   summary: string;
   recordedStep?: Omit<RecordedStep, "id" | "timestamp">;
-  annotatedTarget?: { x: number; y: number; width: number; height: number; label: string };
+  annotatedTarget?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    label: string;
+    style?: Exclude<ScreenAnnotationStyle, "auto">;
+  };
   spokenText?: string;
   guiTrace?: GuiActionTraceMeta;
 }
@@ -1297,6 +1372,8 @@ export interface AxSnapNodeInput {
 export interface AxSnapMatch {
   x: number;
   y: number;
+  w?: number;
+  h?: number;
   matchedTitle: string;
   distPx: number;
 }
@@ -1326,6 +1403,8 @@ export function pickAxSnapCandidate(
   const candidates: Array<{
     x: number;
     y: number;
+    w?: number;
+    h?: number;
     title: string;
     exact: boolean;
     fromOverlay: boolean;
@@ -1355,7 +1434,16 @@ export function pickAxSnapCandidate(
     const contains = !exact && (text.includes(cleaned) || cleaned.includes(text));
     if (!exact && !contains) continue;
 
-    candidates.push({ x: cx, y: cy, title: title || val, exact, fromOverlay, dist });
+    candidates.push({
+      x: cx,
+      y: cy,
+      w: typeof node.w === "number" && node.w > 0 ? node.w : undefined,
+      h: typeof node.h === "number" && node.h > 0 ? node.h : undefined,
+      title: title || val,
+      exact,
+      fromOverlay,
+      dist,
+    });
   }
 
   if (candidates.length === 0) return null;
@@ -1368,6 +1456,8 @@ export function pickAxSnapCandidate(
   return {
     x: best.x,
     y: best.y,
+    ...(best.w ? { w: best.w } : {}),
+    ...(best.h ? { h: best.h } : {}),
     matchedTitle: best.title,
     distPx: Math.round(best.dist),
   };
@@ -1468,11 +1558,18 @@ async function executeToolBody(
     }
   }
 
-  // Explicit "鼠标走一步、语音介绍一步" / "说完再点" pacing gate when requested by the tool call
+  // Explicit wait_for_speech pacing gate when requested by any interactive/visual tool call
   if (
     args.wait_for_speech === true &&
     realtimeLiveActive() &&
-    (name.startsWith("mouse_") || name === "screen_sweep_sample")
+    (name.startsWith("mouse_") ||
+      name === "screen_sweep_sample" ||
+      name === "annotate_screen" ||
+      name === "board_present" ||
+      name === "board_annotate" ||
+      name === "board_control" ||
+      name === "open_app" ||
+      name === "keyboard_hotkey")
   ) {
     await waitForLocalSpeechIdle(15_000, signalRef);
     if (signalRef?.aborted) {
@@ -2561,20 +2658,20 @@ async function executeToolBody(
     case "annotate_screen": {
       const rawX = Number(args.x ?? 100);
       const rawY = Number(args.y ?? 100);
-      const rawW = Number(args.width ?? 88);
-      const rawH = Number(args.height ?? 44);
+      const hasExplicitW = typeof args.width === "number" && Number.isFinite(args.width) && args.width > 0;
+      const hasExplicitH = typeof args.height === "number" && Number.isFinite(args.height) && args.height > 0;
       const target = resolveTargetCoords({
         x: rawX,
         y: rawY,
-        w: rawW,
-        h: rawH,
+        w: hasExplicitW ? args.width as number : undefined,
+        h: hasExplicitH ? args.height as number : undefined,
         coordinateSpace: args.coordinate_space,
         screen: args.screen,
       });
       const label = String(args.label ?? "这里").trim() || "这里";
       const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
-      const boxW = Math.max(40, target.logicalW ?? rawW);
-      const boxH = Math.max(28, target.logicalH ?? rawH);
+      let boxW = Math.max(36, target.logicalW ?? 88);
+      let boxH = Math.max(26, target.logicalH ?? 44);
       let finalX = target.logicalX;
       let finalY = target.logicalY;
       if (realtimeLiveActive() && target.coordinateSpace !== "logical" && label !== "这里") {
@@ -2582,9 +2679,16 @@ async function executeToolBody(
         if (snapped) {
           finalX = snapped.x;
           finalY = snapped.y;
+          if (!hasExplicitW && snapped.w && snapped.w >= 20 && snapped.w <= 900) {
+            boxW = Math.round(snapped.w);
+          }
+          if (!hasExplicitH && snapped.h && snapped.h >= 16 && snapped.h <= 600) {
+            boxH = Math.round(snapped.h);
+          }
         }
       }
-      // Glide the real macOS system mouse smoothly to the element and trace a live hand-drawn circle.
+      const style = resolveScreenAnnotationStyle(args.style, boxW, boxH, label);
+      // Glide the real macOS system mouse smoothly to the element and trace a natural hand-drawn annotation.
       await Native.mouseAction({
         action: "move",
         x: finalX,
@@ -2593,25 +2697,27 @@ async function executeToolBody(
         label,
         speed: s.mouseSpeed,
       }).catch(() => undefined);
-      circleVirtualCursorAt(finalX, finalY, label, boxW, boxH, 5.6);
+      setCursorCircleHoldActive(true);
+      circleVirtualCursorAt(finalX, finalY, label, boxW, boxH, 5.6, style);
       return {
         ok: true,
-        summary: `画圈引导 "${label}"`,
+        summary: `屏幕标注 "${label}" (${style})`,
         content: JSON.stringify({
           ok: true,
           x: finalX,
           y: finalY,
           width: boxW,
           height: boxH,
+          style,
           spokeSimultaneously: Boolean(spokenText),
         }),
-        annotatedTarget: { x: finalX, y: finalY, width: boxW, height: boxH, label },
+        annotatedTarget: { x: finalX, y: finalY, width: boxW, height: boxH, label, style },
         spokenText: spokenText || undefined,
         recordedStep: {
           kind: "annotate",
-          label: `画圈引导 "${label}"`,
+          label: `屏幕标注 "${label}"`,
           tool: "annotate_screen",
-          args: { label },
+          args: { label, style },
           logicalX: Math.round(finalX),
           logicalY: Math.round(finalY),
           app: lastFrontmostApp || undefined,
@@ -2955,6 +3061,7 @@ async function runLoop(
     width: number;
     height: number;
     label: string;
+    style?: Exclude<ScreenAnnotationStyle, "auto">;
   } | null = null;
   let spokeInPreviousToolTurn = false;
   let turnCount = 0;
@@ -3365,7 +3472,7 @@ async function runLoop(
           const lastUserText =
             liveOriginalGoal ||
             ([...liveMessages].reverse().find((m) => m.role === "user")?.text ?? "");
-          // If an earlier tool call drew a circle, refresh its hold RIGHT as speech starts
+          // If an earlier tool call drew an annotation, refresh its hold RIGHT as speech starts
           if (lastAnnotatedTarget && parsedPoint.x === null) {
             setCursorCircleHoldActive(true);
             circleVirtualCursorAt(
@@ -3375,6 +3482,7 @@ async function runLoop(
               lastAnnotatedTarget.width,
               lastAnnotatedTarget.height,
               5.6,
+              lastAnnotatedTarget.style ?? "auto",
             );
           }
           if (forceSpeakOutcome || settings().autoSpeakOutcome) {
@@ -3685,6 +3793,17 @@ async function runLoop(
                 kind: "assistant",
                 title: result.spokenText,
               });
+              if (forceSpeakOutcome || settings().autoSpeakOutcome) {
+                spokeInPreviousToolTurn = true;
+                void speakTextIfReady(
+                  result.spokenText,
+                  forceSpeakOutcome,
+                  undefined,
+                  undefined,
+                  liveOriginalGoal,
+                  forceSpeakOutcome,
+                );
+              }
             }
           }
           appendTimeline({
@@ -3891,11 +4010,21 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "open_path",
 ]);
 
-/** All desktop/app/navigation tools that must wait for speech completion under `speak_first` timing. */
+/** Visual companion tools that naturally appear in sync with the current beat's narration. */
+const LIVE_VISUAL_COMPANION_TOOLS = new Set([
+  "annotate_screen",
+  "board_present",
+  "board_annotate",
+]);
+
+/** All desktop/app/navigation/board tools gated by speech pacing under `speak_first`. */
 const LIVE_SPEAK_FIRST_GATED_TOOLS = new Set([
   ...LIVE_GUI_MUTATION_TOOLS,
   "mouse_move",
   "annotate_screen",
+  "board_present",
+  "board_annotate",
+  "board_control",
   "end_voice_session",
 ]);
 
@@ -5515,8 +5644,12 @@ export async function startRealtimeSession(
         }
 
         // Three-state speech-action synchronization (`speak_first` / `concurrent` / `act_first`):
-        // 1) `speak_first`: finish queued narration cleanly before clicking, typing, or switching apps.
-        // 2) `act_first`: zero speech wait — execute immediately and report after post-action verification.
+        // 1) `speak_first`: finish prior narration before switching visual focus or acting;
+        //    visual companion tools (`annotate_screen` / `board_present` / `board_annotate`)
+        //    sync lead-in with the CURRENT step's speech so voice & visuals appear together,
+        //    while mutating/exit actions (`mouse_click`, `open_app`, `end_voice_session`, etc.)
+        //    wait for ALL current speech to finish before committing.
+        // 2) `act_first`: zero speech wait — execute immediately and report after verification.
         // 3) `concurrent`: brief lead-in sync (<= 240ms) + anti-drift pacing (< 2.8s audio backlog).
         const hasGuiMutationTool = response.toolCalls.some((tc) =>
           LIVE_GUI_MUTATION_TOOLS.has(tc.name),
@@ -5524,20 +5657,35 @@ export async function startRealtimeSession(
         const hasSpeakFirstGatedTool = response.toolCalls.some((tc) =>
           LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name),
         );
+        const hasStrictPostSpeechTool = response.toolCalls.some(
+          (tc) =>
+            LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name) &&
+            !LIVE_VISUAL_COMPANION_TOOLS.has(tc.name),
+        );
         const explicitToolWaitForSpeech = response.toolCalls.some(
           (tc) => tc.arguments?.wait_for_speech === true,
         );
         const effectiveTimingMode = speech.getEffectiveTimingMode();
+        const priorOrCurrentSpeechActive = speech.hasEnqueuedSpeech() || isLocalSpeechBusy();
         if (
-          speech.hasEnqueuedSpeech() &&
+          priorOrCurrentSpeechActive &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          if (
-            (effectiveTimingMode === "speak_first" || explicitToolWaitForSpeech) &&
-            hasSpeakFirstGatedTool
-          ) {
+          if (explicitToolWaitForSpeech) {
             await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+          } else if (effectiveTimingMode === "speak_first" && hasSpeakFirstGatedTool) {
+            if (hasStrictPostSpeechTool || !speech.hasEnqueuedSpeech()) {
+              // Wait for prior beat (or current beat before clicking/switching/stopping) to finish cleanly
+              await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+            } else {
+              // Visual companion paired with this step's narration: wait briefly for audio onset so voice & visual sync
+              if (!isLocalSpeakerActive()) {
+                await speech.waitForAudioStart(240, turnAbort.signal);
+              } else {
+                await waitForLocalSpeechBacklogBelow(1200, 2400, 4500, turnAbort.signal);
+              }
+            }
           } else if (effectiveTimingMode === "concurrent" && hasGuiMutationTool) {
             if (!isLocalSpeakerActive()) {
               await speech.waitForAudioStart(240, turnAbort.signal);
@@ -5590,6 +5738,7 @@ export async function startRealtimeSession(
         let ranGuiMutation = false;
         let ranHoverTool = false;
         let ranAppLaunchTool = false;
+        let spokeToolTextInBatch = false;
         let voiceRanSweepWithImage = false;
         let voiceExecutedGuiCount = 0;
         let voiceLastGuiToolName: string | undefined;
@@ -5728,6 +5877,17 @@ export async function startRealtimeSession(
             continue;
           }
           try {
+            if (
+              spokeToolTextInBatch &&
+              effectiveTimingMode === "speak_first" &&
+              LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)
+            ) {
+              await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+                pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
+                return;
+              }
+            }
             if (isSubstantiveActionTool(tc.name)) {
               ensureVoiceTrajectory();
             }
@@ -5768,6 +5928,32 @@ export async function startRealtimeSession(
             }
             if (outcome.ok && tc.name === "mouse_move") {
               ranHoverTool = true;
+            }
+            if (
+              outcome.ok &&
+              (tc.name === "annotate_screen" || tc.name === "board_annotate") &&
+              outcome.spokenText
+            ) {
+              const spokeToolText = await speech.speakImmediate(outcome.spokenText);
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+                pushMissingToolPlaceholders(response.toolCalls.slice(i + 1), { cancelled: true });
+                return;
+              }
+              if (spokeToolText) {
+                spokeToolTextInBatch = true;
+                turnHasSpokenOrActed = true;
+                lastSpokenTurnState = {
+                  turnGen: speech.turnGen,
+                  clauses: speech.getEnqueuedClauses(),
+                  fullText: outcome.spokenText,
+                  startedAt: Date.now(),
+                };
+                appendTimeline({ kind: "assistant", title: outcome.spokenText });
+                liveRealtimeTranscriptBuffer.push({ role: "assistant", text: outcome.spokenText });
+                if (callSessionId) {
+                  saveSessionOutcome(callSessionId, outcome.spokenText);
+                }
+              }
             }
             appendTimeline({
               kind: "tool",

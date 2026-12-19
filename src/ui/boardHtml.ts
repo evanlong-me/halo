@@ -148,9 +148,14 @@ export function buildBoardWebViewHtml(): string {
     border-radius: 12px;
     overflow: hidden;
     box-shadow: var(--shadow);
-    transition: opacity 0.22s ease, transform 0.22s ease, border-color 0.18s ease;
+    transition: opacity 0.22s ease, transform 0.22s ease, border-color 0.18s ease, box-shadow 0.22s ease;
+    animation: cardEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     display: flex;
     flex-direction: column;
+  }
+  @keyframes cardEnter {
+    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
   }
   .card:hover { border-color: var(--border-strong); }
   .card.dimmed { opacity: 0.26; filter: saturate(0.65); }
@@ -577,6 +582,7 @@ export function buildBoardWebViewHtml(): string {
   let compareRatio = 0.5;
   let compareSliderMode = true;
   let resizeTimer = null;
+  let lastStructureSig = "";
 
   function postToHost(payload) {
     try {
@@ -1099,8 +1105,6 @@ export function buildBoardWebViewHtml(): string {
         p.setAttribute("stroke", color);
         p.setAttribute("stroke-width", String(sw));
         p.setAttribute("fill", fill);
-        p.setAttribute("stroke-dasharray", "1600");
-        p.setAttribute("stroke-dashoffset", "1600");
         svg.appendChild(p);
       }
 
@@ -1131,6 +1135,16 @@ export function buildBoardWebViewHtml(): string {
     }
 
     stageEl.appendChild(svg);
+    for (const p of svg.querySelectorAll("path.ann-stroke")) {
+      try {
+        const len = Math.max(24, Math.ceil(p.getTotalLength()));
+        p.setAttribute("stroke-dasharray", String(len));
+        p.setAttribute("stroke-dashoffset", String(len));
+      } catch (_) {
+        p.setAttribute("stroke-dasharray", "600");
+        p.setAttribute("stroke-dashoffset", "600");
+      }
+    }
   }
 
   function scheduleResizeReport() {
@@ -1145,10 +1159,53 @@ export function buildBoardWebViewHtml(): string {
     }, 60);
   }
 
+  function updateCardSpotlightClasses() {
+    const spotId = state.spotlightItemId || null;
+    const cards = stageEl.querySelectorAll(".card[data-item-id]");
+    for (const card of cards) {
+      const id = card.dataset.itemId;
+      card.classList.toggle("spotlighted", Boolean(spotId && id === spotId));
+      card.classList.toggle("dimmed", Boolean(spotId && id !== spotId));
+    }
+  }
+
   function render() {
     document.documentElement.setAttribute("data-theme", state.theme === "light" ? "light" : "dark");
     appEl.className = "is-" + state.layout;
     hudEl.style.display = state.layout === "freeform" ? "flex" : "none";
+
+    const items = state.items || [];
+    const structureSig = JSON.stringify({
+      layout: state.layout,
+      subtitle: state.subtitle || "",
+      compareSliderMode,
+      items: items.map((it) => ({
+        id: it.id,
+        kind: it.kind,
+        title: it.title,
+        subtitle: it.subtitle,
+        text: it.text,
+        html: it.html,
+        assetUrl: it.assetUrl,
+        thumbUrl: it.thumbUrl,
+        span: it.span,
+        x: it.x,
+        y: it.y,
+        w: it.w,
+        h: it.h,
+      })),
+    });
+
+    // When only annotations or spotlight changed, avoid wiping DOM so cards never flicker or lose scroll
+    if (structureSig === lastStructureSig && stageEl.childNodes.length > 0) {
+      updateCardSpotlightClasses();
+      requestAnimationFrame(() => {
+        renderAnnotations();
+      });
+      return;
+    }
+    lastStructureSig = structureSig;
+
     stageEl.innerHTML = "";
     applyFreeformTransform();
 
@@ -1159,11 +1216,10 @@ export function buildBoardWebViewHtml(): string {
       stageEl.appendChild(sub);
     }
 
-    const items = state.items || [];
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.innerHTML = "<strong>Halo 随身小黑板</strong><span>拖入任意文件，或在对话中让 Halo 把图片、视频、文档或讲解贴到这里</span>";
+      empty.innerHTML = "<strong>小黑板</strong><span>在这里展示图文、代码与要点，也支持直接拖入文件</span>";
       stageEl.appendChild(empty);
       renderAnnotations();
       scheduleResizeReport();

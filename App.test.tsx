@@ -37,6 +37,7 @@ import {
   shouldDeferGuiBatchTool,
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
+  resolveScreenAnnotationStyle,
   startTask,
   upsertWorkingMemoryEcho,
   type WorkingMemoryEcho,
@@ -4938,4 +4939,62 @@ test("Local SystemOneRouter evaluates rules, Qwen3-0.6B single-pass answers, har
   expect(isSystemOneCircuitOpen()).toBe(true);
 
   setSystemOneAdapterForTests(null);
+});
+
+test("multi-style screen annotations, tool spoken_text playback, self-demo pacing, and flicker-free Halo Board", async () => {
+  // 1. Multi-style screen annotation trajectory selection
+  expect(resolveScreenAnnotationStyle("auto", 310, 48, "B站搜索框")).toBe("underline");
+  expect(resolveScreenAnnotationStyle(undefined, 120, 340, "侧边栏")).toBe("bracket");
+  expect(resolveScreenAnnotationStyle("auto", 280, 190, "视频画面")).toBe("box");
+  expect(resolveScreenAnnotationStyle("auto", 36, 36, "关闭图标")).toBe("arrow");
+  expect(resolveScreenAnnotationStyle("auto", 110, 42, "换一换按钮")).toBe("circle");
+  expect(resolveScreenAnnotationStyle("box", 36, 36, "小图标")).toBe("box");
+  expect(resolveScreenAnnotationStyle("arrow", 300, 40, "标题")).toBe("arrow");
+
+  // 2. annotate_screen tool exposes natural style enum
+  const tools = getToolsForMode(true, { liveScreenShare: true, liveVoiceMode: true });
+  const annotateTool = tools.find((t) => t.name === "annotate_screen");
+  const styleEnum = (
+    (annotateTool?.parameters as { properties?: Record<string, { enum?: string[] }> })?.properties
+      ?.style?.enum ?? []
+  );
+  expect(styleEnum).toEqual(["auto", "circle", "underline", "box", "arrow", "bracket"]);
+
+  // 3. LocalSpeechPipeline.speakImmediate actually speaks tool spoken_text & deduplicates
+  const enqueued: Array<{ turnGen: number; clause: string }> = [];
+  const pipe = new LocalSpeechPipeline({
+    turnGen: 77,
+    stepIndex: 0,
+    initialTimingMode: "speak_first",
+    enqueueSink: async (turnGen, clause) => {
+      enqueued.push({ turnGen, clause });
+      return true;
+    },
+  });
+  const spoke = await pipe.speakImmediate("大家好，我是 Halo。先看看上面的搜索框。");
+  expect(spoke).toBe(true);
+  expect(pipe.hasEnqueuedSpeech()).toBe(true);
+  expect(enqueued.length).toBeGreaterThanOrEqual(1);
+  expect(enqueued[0].turnGen).toBe(77);
+  // Repeating the same spoken_text in the same step is deduplicated
+  const dupCountBefore = enqueued.length;
+  const dupSpoke = await pipe.speakImmediate("大家好，我是 Halo。先看看上面的搜索框。");
+  expect(dupSpoke).toBe(false);
+  expect(enqueued.length).toBe(dupCountBefore);
+
+  // 4. Self-intro / demo / walkthrough utterances trigger speak_first + steady pace
+  expect(decideTurnTimingByRules({ utterance: "开始录屏，你自导自演介绍一下自己" })).toMatchObject({
+    timingMode: "speak_first",
+    pace: "steady",
+  });
+  expect(decideTurnTimingByRules({ utterance: "逐步讲解一下你的能力" })).toMatchObject({
+    timingMode: "speak_first",
+    pace: "steady",
+  });
+
+  // 5. Halo Board HTML supports flicker-free annotation updates & dynamic SVG stroke length
+  const html = buildBoardWebViewHtml();
+  expect(html).toContain("lastStructureSig");
+  expect(html).toContain("getTotalLength");
+  expect(html).toContain("updateCardSpotlightClasses");
 });

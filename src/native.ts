@@ -516,6 +516,7 @@ export const Native = {
       | "context_menu"
       | "zoom_in"
       | "zoom_out";
+    style?: "auto" | "circle" | "underline" | "box" | "arrow" | "bracket";
     ime?: string;
     badge?: string;
     mirrorSystemCursor?: boolean;
