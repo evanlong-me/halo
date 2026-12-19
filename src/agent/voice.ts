@@ -12,7 +12,7 @@ import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./curso
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   asr: {
     id: "asr",
-    name: "Qwen3-ASR 0.6B",
+    name: "语音识别",
     status: "not_downloaded",
     downloadedBytes: 0,
     totalBytes: 1_880_546_725,
@@ -24,7 +24,7 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   },
   tts: {
     id: "tts",
-    name: "Qwen3-TTS 1.7B CustomVoice 8-bit",
+    name: "语音播报",
     status: "not_downloaded",
     downloadedBytes: 0,
     totalBytes: 3_080_141_659,
@@ -36,7 +36,7 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   },
   systemOne: {
     id: "system_one",
-    name: "Qwen3 0.6B GGUF (Q4_K_M)",
+    name: "智能对话节奏",
     status: "not_downloaded",
     downloadedBytes: 0,
     totalBytes: 408_128_126,
@@ -107,7 +107,7 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
     );
     setCursorActivity({
       id: "bg_voice_download",
-      label: pct > 0 ? `下载本地模型 ${pct}%` : "下载本地模型…",
+      label: pct > 0 ? `下载离线包 ${pct}%` : "下载离线包…",
       mode: "spinner",
       priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
       isWork: true,
@@ -296,7 +296,7 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
     await refreshVoiceStatus();
   }
   if (!isTtsReady()) {
-    voiceNotice.set({ ok: false, text: "请先下载 Qwen3-TTS 语音包后再试听" });
+    voiceNotice.set({ ok: false, text: "请先下载「语音播报」离线包后再试听" });
     return;
   }
   const profile = getVoiceDialectProfile(cleanId);

@@ -179,21 +179,27 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "controls"}>
             <View style={{ gap: 16 }}>
               <View>
-                <SettingsGroupHeader title="行为" icon={slidersIcon} />
+                <SettingsGroupHeader title="操控行为" icon={slidersIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
-                      minHeight: 44,
+                      minHeight: 46,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
+                      paddingVertical: 6,
                       gap: 12,
                     }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                      移动鼠标自动暂停
-                    </Text>
+                    <View style={{ flex: 1, gap: 1 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                        移动鼠标自动暂停
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                        你手动移动鼠标时，Halo 会自动停下当前操作
+                      </Text>
+                    </View>
                     <PillToggle
                       enabled={() => settings().mouseTakeoverGuard}
                       onPress={() => {
@@ -246,7 +252,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "audio"}>
             <View style={{ gap: 16 }}>
               <View>
-                <SettingsGroupHeader title="声音与方言音色" icon={volumeIcon} />
+                <SettingsGroupHeader title="声音与音色" icon={volumeIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -262,12 +268,12 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   >
                     <View style={{ flex: 1, gap: 1 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        本地语音音色
+                        语音音色
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
                         {isTtsReady()
                           ? getVoiceDialectProfile(settings().localTtsVoice).dialectLabel
-                          : "请先下载下方发声模型包"}
+                          : "请先下载下方「语音播报」"}
                       </Text>
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -393,16 +399,21 @@ export function AppSettingsView(props: AppSettingsViewProps) {
 
                   <View
                     style={{
-                      minHeight: 44,
+                      minHeight: 46,
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
                     }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                      操作音效
-                    </Text>
+                    <View style={{ gap: 1 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                        操作音效
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                        按键确认与状态切换时播放轻提示音
+                      </Text>
+                    </View>
                     <PillToggle
                       enabled={() => settings().soundEffectsEnabled}
                       onPress={() => {
@@ -417,7 +428,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
 
               <View>
-                <SettingsGroupHeader title="离线语音包" icon={downloadIcon} right="中英 + 方言" />
+                <SettingsGroupHeader title="离线能力包" icon={downloadIcon} right="下载后可离线使用" />
                 <View style={settingsCardStyle()}>
                   {/* Speech-to-Text */}
                   <View
@@ -460,7 +471,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                               color: theme().textPrimary,
                             }}
                           >
-                            语音听写 · Qwen3-ASR 0.6B
+                            语音识别
                           </Text>
                         </View>
                         <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
@@ -478,7 +489,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                               ? `已就绪 · ${formatBytes(voiceStatus().asr.downloadedBytes)}`
                               : voiceStatus().asr.status === "error"
                                 ? voiceStatus().asr.error || "下载失败，请重试"
-                                : `22种中文方言 + 中英混说 · 约 ${formatBytes(voiceStatus().asr.totalBytes)}`}
+                                : `支持普通话、22 种方言与中英混说 · 约 ${formatBytes(voiceStatus().asr.totalBytes)}`}
                         </Text>
                       </View>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -523,6 +534,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       paddingHorizontal: 14,
                       paddingVertical: 11,
                       gap: 8,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
                     }}
                   >
                     <View
@@ -556,7 +569,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                               color: theme().textPrimary,
                             }}
                           >
-                            方言发声 · Qwen3-TTS 1.7B 8-bit
+                            语音播报
                           </Text>
                         </View>
                         <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
@@ -574,7 +587,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                               ? `已就绪 · ${formatBytes(voiceStatus().tts.downloadedBytes)}`
                               : voiceStatus().tts.status === "error"
                                 ? voiceStatus().tts.error || "下载失败，请重试"
-                                : `普通话/四川话/北京话 · 约 ${formatBytes(voiceStatus().tts.totalBytes)}`}
+                                : `自然口语发声，支持普通话与方言 · 约 ${formatBytes(voiceStatus().tts.totalBytes)}`}
                         </Text>
                       </View>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -612,13 +625,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       <HairlineProgress total={100} filled={Math.round(voiceStatus().tts.progress * 100)} />
                     </If>
                   </View>
-                </View>
-              </View>
 
-              <View>
-                <SettingsGroupHeader title="本地决策引擎" icon={downloadIcon} right="纯 Rust · 0 Token" />
-                <View style={settingsCardStyle()}>
-                  {/* Local System One Decision Model (Pure Rust Candle + GGUF) */}
+                  {/* Smart Dialogue Pacing & Understanding */}
                   <View
                     style={{
                       paddingHorizontal: 14,
@@ -657,7 +665,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                               color: theme().textPrimary,
                             }}
                           >
-                            实时决策 · Qwen3 0.6B GGUF
+                            智能对话节奏
                           </Text>
                         </View>
                         <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
@@ -672,10 +680,10 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                                   .filter(Boolean)
                                   .join(" · ")
                             : voiceStatus().systemOne?.status === "ready"
-                              ? `已就绪 · ${formatBytes(voiceStatus().systemOne?.downloadedBytes ?? 0)}（纯本地 0 Token）`
+                              ? `已就绪 · ${formatBytes(voiceStatus().systemOne?.downloadedBytes ?? 0)}`
                               : voiceStatus().systemOne?.status === "error"
                                 ? voiceStatus().systemOne?.error || "下载失败，请重试"
-                                : `本地时序 / 打断 / 省 Token · 约 ${formatBytes(voiceStatus().systemOne?.totalBytes ?? 408_128_126)}`}
+                                : `更准判断先说还是先做、打断与换题（可选） · 约 ${formatBytes(voiceStatus().systemOne?.totalBytes ?? 408_128_126)}`}
                         </Text>
                       </View>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>

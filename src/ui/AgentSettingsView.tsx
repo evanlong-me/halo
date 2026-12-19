@@ -49,8 +49,8 @@ export interface AgentSettingsViewProps {
 }
 
 const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
-  { id: "control", title: "主力模型", subtitle: "实时对话、看屏感知与桌面操控共用" },
-  { id: "background", title: "后台记忆", subtitle: "静默整理记忆与知识库" },
+  { id: "control", title: "主力模型", subtitle: "实时对话、看屏理解与桌面操作共用" },
+  { id: "background", title: "后台整理", subtitle: "自动整理记忆与个人知识库" },
 ];
 
 const inlineInputStyle = () => ({
@@ -151,7 +151,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       }
       testResult.set({
         ok: res.ok,
-        text: res.ok ? `连接成功 (${res.latencyMs}ms)` : res.message,
+        text: res.ok ? `连接成功 · ${res.latencyMs} 毫秒` : res.message,
       });
     } finally {
       testing.set(false);
@@ -554,7 +554,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                   >
                     <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
                       {currentPid() === "custom"
-                        ? "在上方输入模型 ID 或点击「刷新模型」"
+                        ? "在上方输入自定义模型名称或点击「刷新模型」"
                         : "未找到匹配的模型"}
                     </Text>
                   </View>
@@ -602,9 +602,9 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
               {/* Section 1: Mode-First Model Slots */}
               <View>
                 <SettingsGroupHeader
-                  title="模式模型"
+                  title="模型分配"
                   icon={cpuIcon}
-                  right="按能力匹配 · 跨厂家组合"
+                  right="按用途自由搭配"
                 />
                 <View style={settingsCardStyle()}>
                   <Each of={ROLE_META} key={(r) => r.id}>
@@ -741,7 +741,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
               {/* Section 2: Unified Provider Credentials */}
               <View>
-                <SettingsGroupHeader title="厂家凭证" />
+                <SettingsGroupHeader title="服务商配置" />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -838,7 +838,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     <Text
                       style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                     >
-                      接口地址
+                      服务地址
                     </Text>
                     <Input
                       value={active().creds.baseUrl}

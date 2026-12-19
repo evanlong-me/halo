@@ -1080,7 +1080,7 @@ export async function startLocalLiveSession(params: {
     clearCursorActivity("live_voice", { force: true });
     params.callbacks.onSystemNote?.(
       "请先下载离线语音包",
-      "前往「设置 → 声音」下载语音听写与方言发声模型即可开启本地实时语音。",
+      "前往「软件设置 → 语音」下载「语音识别」和「语音播报」即可开启实时语音。",
       false,
     );
     return false;

@@ -316,13 +316,13 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 1. Agent Settings (model / memory / capabilities)
   await app.press("Agent");
   expect(app.texts()).toContain("Agent 设置");
-  expect(app.texts()).toContain("模式模型");
+  expect(app.texts()).toContain("模型分配");
   expect(app.texts()).toContain("主力模型");
-  expect(app.texts()).toContain("后台记忆");
+  expect(app.texts()).toContain("后台整理");
   expect(app.texts()).toContain("思考等级");
   expect(app.texts()).not.toContain("操控思考");
   expect(app.texts()).toContain("最低");
-  expect(app.texts()).toContain("厂家凭证");
+  expect(app.texts()).toContain("服务商配置");
   expect(app.texts()).toContain("OpenAI · gpt-6.1-terra");
   expect(app.texts()).toContain("OpenAI · gpt-6-luna");
   expect(app.texts()).not.toContain("支持实时对话");
@@ -383,7 +383,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 2. Quick-switch to separate App Settings (controls / audio / system)
   await app.press("软件设置");
   expect(app.texts()).toContain("软件设置");
-  expect(app.texts()).toContain("行为");
+  expect(app.texts()).toContain("操控行为");
   expect(app.texts()).toContain("移动鼠标自动暂停");
   expect(app.texts()).not.toContain("操作速度");
   expect(app.texts()).not.toContain("极速");
@@ -408,16 +408,24 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("快捷指令");
 
   await app.press("语音");
-  expect(app.texts()).toContain("声音与方言音色");
-  expect(app.texts()).toContain("本地语音音色");
+  expect(app.texts()).toContain("声音与音色");
+  expect(app.texts()).toContain("语音音色");
   expect(app.texts()).toContain("Vivian");
   expect(app.texts()).toContain("试听");
   expect(app.texts()).not.toContain("方言口语协同");
   expect(app.texts()).toContain("自动朗读结果");
   expect(app.texts()).toContain("操作音效");
-  expect(app.texts()).toContain("离线语音包");
-  expect(app.texts()).toContain("语音听写 · Qwen3-ASR 0.6B");
-  expect(app.texts()).toContain("方言发声 · Qwen3-TTS 1.7B 8-bit");
+  expect(app.texts()).toContain("离线能力包");
+  expect(app.texts()).toContain("语音识别");
+  expect(app.texts()).toContain("语音播报");
+  expect(app.texts()).toContain("智能对话节奏");
+  // Ensure internal model names and developer jargon are never exposed in user settings
+  const audioJoined = app.texts().join("\n");
+  expect(audioJoined).not.toContain("Qwen3");
+  expect(audioJoined).not.toContain("GGUF");
+  expect(audioJoined).not.toContain("8-bit");
+  expect(audioJoined).not.toContain("Rust");
+  expect(audioJoined).not.toContain("Token");
   expect(app.texts()).not.toContain("声纹锁定");
   expect(app.texts()).not.toContain("录入声纹");
   expect(app.texts()).not.toContain("Coral");

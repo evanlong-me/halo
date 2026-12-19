@@ -46,60 +46,60 @@ struct ModelFileSpec {
 
 const ASR_MIRRORS: &[MirrorHost] = &[
     MirrorHost {
-        label: "ModelScope 中国节点",
+        label: "国内高速节点",
         base_url: "https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/master",
     },
     MirrorHost {
-        label: "HF-Mirror 镜像",
+        label: "备用镜像节点",
         base_url: "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B/resolve/main",
     },
     MirrorHost {
-        label: "HuggingFace 全球节点",
+        label: "海外节点",
         base_url: "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main",
     },
 ];
 
 const TTS_MIRRORS: &[MirrorHost] = &[
     MirrorHost {
-        label: "ModelScope 中国节点",
+        label: "国内高速节点",
         base_url: "https://modelscope.cn/models/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/master",
     },
     MirrorHost {
-        label: "HF-Mirror 镜像",
+        label: "备用镜像节点",
         base_url: "https://hf-mirror.com/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main",
     },
     MirrorHost {
-        label: "HuggingFace 全球节点",
+        label: "海外节点",
         base_url: "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main",
     },
 ];
 
 const SYSTEM_ONE_MIRRORS: &[MirrorHost] = &[
     MirrorHost {
-        label: "ModelScope 中国节点",
+        label: "国内高速节点",
         base_url: "https://modelscope.cn/models/unsloth/Qwen3-0.6B-GGUF/resolve/master",
     },
     MirrorHost {
-        label: "HF-Mirror 镜像",
+        label: "备用镜像节点",
         base_url: "https://hf-mirror.com/unsloth/Qwen3-0.6B-GGUF/resolve/main",
     },
     MirrorHost {
-        label: "HuggingFace 全球节点",
+        label: "海外节点",
         base_url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main",
     },
 ];
 
 const SYSTEM_ONE_TOKENIZER_MIRRORS: &[MirrorHost] = &[
     MirrorHost {
-        label: "ModelScope 中国节点",
+        label: "国内高速节点",
         base_url: "https://modelscope.cn/models/Qwen/Qwen3-0.6B/resolve/master",
     },
     MirrorHost {
-        label: "HF-Mirror 镜像",
+        label: "备用镜像节点",
         base_url: "https://hf-mirror.com/Qwen/Qwen3-0.6B/resolve/main",
     },
     MirrorHost {
-        label: "HuggingFace 全球节点",
+        label: "海外节点",
         base_url: "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main",
     },
 ];
@@ -511,9 +511,9 @@ fn model_specs(
     which: &str,
 ) -> Result<(&'static str, &'static [ModelFileSpec], &'static [MirrorHost]), String> {
     match which {
-        "asr" => Ok(("Qwen3-ASR 0.6B", ASR_FILES, ASR_MIRRORS)),
-        "tts" => Ok(("Qwen3-TTS 1.7B CustomVoice 8-bit", TTS_FILES, TTS_MIRRORS)),
-        "system_one" => Ok(("Qwen3 0.6B GGUF (Q4_K_M)", SYSTEM_ONE_FILES, SYSTEM_ONE_MIRRORS)),
+        "asr" => Ok(("语音识别", ASR_FILES, ASR_MIRRORS)),
+        "tts" => Ok(("语音播报", TTS_FILES, TTS_MIRRORS)),
+        "system_one" => Ok(("智能对话节奏", SYSTEM_ONE_FILES, SYSTEM_ONE_MIRRORS)),
         other => Err(format!("Unknown voice model id: {other}")),
     }
 }
@@ -1033,7 +1033,7 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
     {
         dl.source_label = pypi_label.to_string();
         dl.speed_bytes_per_sec = 0;
-        dl.current_file = format!("正在准备 MLX 推理环境（{pypi_label}）…");
+        dl.current_file = "正在准备本地语音运行环境…".to_string();
     }
 
     let venv = tts_venv_dir();
@@ -1071,9 +1071,9 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
 
         let st_venv = venv_cmd
             .status()
-            .map_err(|e| format!("创建 MLX 虚拟环境失败: {e}"))?;
+            .map_err(|e| format!("准备本地语音环境失败: {e}"))?;
         if !st_venv.success() {
-            return Err("创建 MLX 虚拟环境失败".to_string());
+            return Err("准备本地语音环境失败".to_string());
         }
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消下载".to_string());
@@ -1086,7 +1086,7 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
-            .map_err(|e| format!("安装 mlx-audio 失败: {e}"))?;
+            .map_err(|e| format!("安装语音组件失败: {e}"))?;
         if !st_pip.status.success() {
             // Fallback to official PyPI if mirror missed a brand-new wheel
             let st_retry = Command::new(&uv_bin)
@@ -1096,26 +1096,26 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .output()
-                .map_err(|e| format!("安装 mlx-audio 失败: {e}"))?;
+                .map_err(|e| format!("安装语音组件失败: {e}"))?;
             if !st_retry.status.success() {
                 let err = String::from_utf8_lossy(&st_retry.stderr);
                 return Err(format!(
-                    "安装 mlx-audio 失败: {}",
+                    "安装语音组件失败: {}",
                     err.lines().last().unwrap_or("unknown").trim()
                 ));
             }
         }
     } else {
         let py = local_py
-            .ok_or_else(|| "未找到 Python 3.11+ 环境，无法安装 MLX 推理运行时".to_string())?;
+            .ok_or_else(|| "未检测到本地语音运行环境，请重试或联系支持".to_string())?;
 
         let st_venv = Command::new(&py)
             .args(["-m", "venv"])
             .arg(&venv)
             .status()
-            .map_err(|e| format!("创建虚拟环境失败: {e}"))?;
+            .map_err(|e| format!("准备本地语音环境失败: {e}"))?;
         if !st_venv.success() {
-            return Err("创建 Python 虚拟环境失败".to_string());
+            return Err("准备本地语音环境失败".to_string());
         }
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消下载".to_string());
@@ -1133,17 +1133,17 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
                 "numpy",
             ])
             .output()
-            .map_err(|e| format!("安装 mlx-audio 失败: {e}"))?;
+            .map_err(|e| format!("安装语音组件失败: {e}"))?;
         if !st_pip.status.success() {
             let err = String::from_utf8_lossy(&st_pip.stderr);
             return Err(format!(
-                "安装 mlx-audio 失败: {}",
+                "安装语音组件失败: {}",
                 err.lines().last().unwrap_or("unknown").trim()
             ));
         }
     }
 
-    fs::write(tts_venv_marker(), "ok").map_err(|e| format!("写入运行时标记失败: {e}"))?;
+    fs::write(tts_venv_marker(), "ok").map_err(|e| format!("保存语音环境状态失败: {e}"))?;
     Ok(())
 }
 
@@ -1831,7 +1831,7 @@ fn ensure_warm_asr_daemon(slot: &mut Option<WarmAsrDaemon>) -> Result<&mut WarmA
         let asr_bin = ensure_embedded_binary("halo-qwen-asr", QWEN_ASR_BYTES)?;
         let asr_dir = model_dir("asr")?;
         if !is_model_ready("asr") {
-            return Err("请先在设置中下载 Qwen3-ASR 0.6B 模型".to_string());
+            return Err("请先在「软件设置 → 语音」中下载语音识别包".to_string());
         }
 
         let mut child = Command::new(&asr_bin)
@@ -2042,7 +2042,7 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
     if slot.is_none() {
         let py = tts_venv_python();
         if !py.exists() {
-            return Err("Qwen3-TTS 推理环境未就绪，请重新下载模型".to_string());
+            return Err("本地语音播报环境未就绪，请重新下载语音播报包".to_string());
         }
         let script = ensure_tts_script()?;
         let dir = model_dir("tts")?;
@@ -2299,7 +2299,7 @@ pub fn tts_stream_enqueue(
         return Ok(false);
     }
     if !is_model_ready("tts") {
-        return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
+        return Err("请先在「软件设置 → 语音」中下载语音播报包".to_string());
     }
 
     let barged = crate::audio_native::stream_audio_barged_turn_gen();
@@ -2336,7 +2336,7 @@ pub fn speak(
             SYSTEM_SAY_ACTIVE.store(true, Ordering::SeqCst);
             return spawn_system_say_with_watcher(&cleaned_speech, my_gen);
         }
-        return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
+        return Err("请先在「软件设置 → 语音」中下载语音播报包".to_string());
     }
 
     stop_speaking();
@@ -2417,7 +2417,7 @@ mod tests {
         let dir = model_dir("system_one").expect("system_one dir");
         assert!(dir.ends_with("models/qwen3-0.6b-gguf"));
         let (name, files, mirrors) = model_specs("system_one").expect("system_one specs");
-        assert!(name.contains("Qwen3 0.6B"));
+        assert_eq!(name, "智能对话节奏");
         assert!(files.iter().any(|f| f.name == crate::system_one::GGUF_FILENAME));
         assert!(files.iter().any(|f| f.name == crate::system_one::TOKENIZER_FILENAME));
         assert_eq!(files.len(), 2);

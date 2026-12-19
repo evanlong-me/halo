@@ -97,10 +97,10 @@ export function UpdateSettingsSection() {
   const ver = () => getCurrentVersionSummary();
   const st = () => updateState();
   const pushHint = () => {
-    if (!settings().autoUpdateEnabled) return "已关闭实时推送与后台下载";
-    if (st().pushStatus === "connected") return "事件推送已连接 · 发布新版本将自动静默下载";
-    if (st().pushStatus === "connecting") return "正在连接实时更新推送服务…";
-    return "发布新版本时自动检测、后台静默下载并弹窗提示安装";
+    if (!settings().autoUpdateEnabled) return "已关闭自动检查与后台下载";
+    if (st().pushStatus === "connected") return "已连接更新服务 · 有新版本将自动后台下载";
+    if (st().pushStatus === "connecting") return "正在连接更新服务…";
+    return "有新版本时自动检测并在后台下载，准备好后提示安装";
   };
 
   return (
@@ -242,7 +242,7 @@ export function UpdateSettingsSection() {
         >
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              自动更新与实时推送
+              自动检查并下载更新
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
               {pushHint()}
@@ -395,7 +395,7 @@ export function MemoryCompanionSettingsSection() {
           }}
         >
           <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-            静默进化与自动蒸馏
+            自动学习与整理记忆
           </Text>
           <PillToggle
             enabled={() => settings().autoEvolutionEnabled && settings().memoryAutoExtract}
@@ -583,13 +583,13 @@ export function MemoryCompanionSettingsSection() {
                 onPress={() => void openMemoryFolder()}
               />
               <UIButton
-                label="灵魂档案"
+                label="个性设定"
                 variant="secondary"
                 size="md"
                 onPress={() => void openSoulFile()}
               />
               <UIButton
-                label="冷归档"
+                label="历史归档"
                 variant="secondary"
                 size="md"
                 onPress={() => void openArchiveFolder()}
@@ -666,7 +666,7 @@ export function KnowledgeAndProactiveSettingsSection() {
             }}
           >
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              启用本地知识库
+              启用个人知识库
             </Text>
             <PillToggle
               enabled={() => settings().knowledgeEnabled}
@@ -701,13 +701,13 @@ export function KnowledgeAndProactiveSettingsSection() {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Input
                 value={newDirDraft()}
-                placeholder="只读挂载本地笔记目录（如 ~/Documents/Obsidian）"
+                placeholder="添加本地笔记文件夹（仅读取，不修改原文件）"
                 onChange={({ value }) => newDirDraft.set(value)}
                 onSubmit={handleAddExternalDir}
                 style={{ ...inputBoxStyle(), flex: 1 }}
               />
               <UIButton
-                label="挂载"
+                label="添加"
                 variant="secondary"
                 size="input"
                 onPress={handleAddExternalDir}
@@ -738,7 +738,7 @@ export function KnowledgeAndProactiveSettingsSection() {
                           numberOfLines: 1,
                         }}
                       >
-                        {`${dir()} (只读)`}
+                        {`${dir()} · 仅读取`}
                       </Text>
                       <IconButton
                         icon={trashIcon}
@@ -1100,7 +1100,7 @@ export function SkillsAndMcpSettingsSection() {
                 <If when={newMcpTransport() === "http"}>
                   <Input
                     value={newMcpUrl()}
-                    placeholder="https://example.com/mcp"
+                    placeholder="输入工具服务地址（以 https:// 开头）"
                     onChange={({ value }) => newMcpUrl.set(value)}
                     style={inputBoxStyle()}
                   />

@@ -110,19 +110,19 @@ impl LoadedEngine {
         let tok_path = model_dir.join(TOKENIZER_FILENAME);
 
         if !gguf_path.is_file() || !tok_path.is_file() {
-            return Err("本地决策模型文件不完整".to_string());
+            return Err("离线能力包文件不完整，请重新下载".to_string());
         }
 
         let tokenizer = tokenizers::from_file(&tok_path)
-            .map_err(|e| format!("加载 Qwen3 tokenizer 失败: {e}"))?;
+            .map_err(|e| format!("载入本地分词数据失败: {e}"))?;
 
         let (device, device_label) = select_inference_device();
         let mut file =
-            File::open(&gguf_path).map_err(|e| format!("打开 GGUF 模型文件失败: {e}"))?;
+            File::open(&gguf_path).map_err(|e| format!("打开离线能力包失败: {e}"))?;
         let content = gguf_file::Content::read(&mut file)
-            .map_err(|e| format!("解析 GGUF 文件头失败: {e}"))?;
+            .map_err(|e| format!("读取离线能力包失败: {e}"))?;
         let mut model = ModelWeights::from_gguf(content, &mut file, &device)
-            .map_err(|e| format!("载入 Qwen3-0.6B GGUF 权重失败: {e}"))?;
+            .map_err(|e| format!("初始化本地对话节奏引擎失败: {e}"))?;
 
         // Warm up compute pipelines on tiny 3-token prefill so the first live turn stays snappy
         if let Ok(warm) = Tensor::new(&[151644u32, 8948u32, 198u32], &device)
