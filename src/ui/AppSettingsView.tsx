@@ -785,7 +785,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                               color: theme().textMuted,
                             }}
                           >
-                            {`已绑定设备：${accountState().account?.deviceName ?? "Mac"} · 严格单机锁定`}
+                            {`已绑定 · ${accountState().account?.deviceName ?? "当前 Mac"}`}
                           </Text>
                           <Text
                             style={{
