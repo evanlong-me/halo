@@ -2603,3 +2603,97 @@ int32_t halo_reveal_in_finder(const char *path) {
     });
     return 1;
 }
+
+typedef void (*HaloMainThreadFn)(void *ctx);
+
+/// Returns 1 if the caller is currently running on the macOS main thread, else 0.
+int32_t halo_is_main_thread(void) {
+    return [NSThread isMainThread] ? 1 : 0;
+}
+
+/// Runs `fn(ctx)` on the macOS main thread with a bounded wait timeout (ms).
+/// Returns:
+///   1  -> `fn(ctx)` completed on the main thread (callee consumed `ctx`).
+///   0  -> dispatched to the main queue, but timed out before finishing (`fn(ctx)` will still run
+///         later and consume `ctx`; caller should mark the slot cancelled).
+///  -1  -> not dispatched (e.g. headless process without `NSApp` or null `fn`); caller still owns `ctx`.
+int32_t halo_run_on_main_with_timeout(
+    HaloMainThreadFn fn,
+    void *ctx,
+    uint32_t timeout_ms
+) {
+    if (!fn) return -1;
+    if ([NSThread isMainThread]) {
+        @autoreleasepool {
+            fn(ctx);
+        }
+        return 1;
+    }
+    if (!NSApp) {
+        return -1;
+    }
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            fn(ctx);
+        }
+        dispatch_semaphore_signal(sem);
+    });
+    uint32_t clampedMs = timeout_ms == 0 ? 1 : timeout_ms;
+    int64_t ns = (int64_t)clampedMs * (int64_t)NSEC_PER_MSEC;
+    long waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, ns));
+    return waitRes == 0 ? 1 : 0;
+}
+
+/// Thread-safe CGWindowList probe checking whether any on-screen Halo window (`self_pid`)
+/// covers logical point `(x, y)` (skipping the click-through `halo-cursor` helper).
+/// Returns:
+///   2 -> a Halo window is the topmost visible window at `(x, y)`.
+///   1 -> another app's window is topmost, but an on-screen Halo window lies underneath at `(x, y)`.
+///   0 -> no on-screen Halo window overlaps `(x, y)`.
+int32_t halo_self_window_hit_at_point(
+    double x,
+    double y,
+    int32_t self_pid,
+    int32_t cursor_pid
+) {
+    if (self_pid <= 0) return 0;
+    @autoreleasepool {
+        CGPoint pt = CGPointMake(x, y);
+        CFArrayRef cfList = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        NSArray *winList = cfList ? CFBridgingRelease(cfList) : @[];
+        BOOL sawOtherTopmost = NO;
+
+        for (NSDictionary *info in winList) {
+            NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+            if (!pidNum || pidNum.intValue <= 0) continue;
+            pid_t pid = (pid_t)pidNum.intValue;
+            if (cursor_pid > 0 && pid == (pid_t)cursor_pid) continue;
+
+            NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
+            if (alphaNum && alphaNum.doubleValue < 0.01) continue;
+
+            NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
+            CGRect rect = CGRectZero;
+            if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
+                continue;
+            }
+            if (rect.size.width < 4.0 || rect.size.height < 4.0) continue;
+
+            BOOL isSelf = (pid == (pid_t)self_pid);
+            // Slight margin on Halo self windows prevents 1-2px edge hit-test mismatches
+            // from slipping onto a background-thread AX hit-test of Halo's own WKWebView.
+            CGRect testRect = isSelf ? CGRectInset(rect, -4.0, -4.0) : rect;
+            if (!CGRectContainsPoint(testRect, pt)) continue;
+
+            if (isSelf) {
+                return sawOtherTopmost ? 1 : 2;
+            }
+            sawOtherTopmost = YES;
+        }
+        return 0;
+    }
+}

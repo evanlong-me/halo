@@ -1267,4 +1267,51 @@ mod tests {
         assert!(content.contains("\"frameSource\":\"scstream_fresh\""));
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn self_pid_ax_calls_never_execute_on_background_thread_or_leak() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let self_pid = std::process::id() as i32;
+        let dropped = Arc::new(AtomicBool::new(false));
+        let executed_on_bg = Arc::new(AtomicBool::new(false));
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let dropped_clone = Arc::clone(&dropped);
+        let exec_clone = Arc::clone(&executed_on_bg);
+
+        let handle = std::thread::spawn(move || {
+            assert!(!ffi::is_main_thread());
+            let flag = DropFlag(dropped_clone);
+            let t0 = Instant::now();
+            let res = ffi::run_on_main_thread_bounded(80, move || {
+                let _keep = flag;
+                if !ffi::is_main_thread() {
+                    exec_clone.store(true, Ordering::SeqCst);
+                }
+                42
+            });
+            // In headless `cargo test` (no NSApp runloop), must bail immediately without deadlocking.
+            assert!(res.is_none());
+            assert!(t0.elapsed().as_millis() < 50);
+
+            // Self-PID AX queries from a background thread must never run in-process on the worker thread.
+            assert!(ffi::collect_ax_windows_tree(self_pid, 40, 120).is_empty());
+            assert!(ffi::collect_ax_tree(self_pid, 40).is_empty());
+            assert!(ffi::focused_window_title(self_pid).is_empty());
+        });
+
+        handle.join().expect("background AX safety thread must not panic");
+        assert!(!executed_on_bg.load(Ordering::SeqCst));
+        assert!(dropped.load(Ordering::SeqCst), "not-dispatched closure must be dropped without leaking");
+    }
 }

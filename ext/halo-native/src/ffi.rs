@@ -7,7 +7,8 @@ mod mac {
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::ptr;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -278,6 +279,94 @@ mod mac {
 
         fn halo_pb_begin_transient_text(utf8_text: *const std::ffi::c_char, out_change_count: *mut i64) -> *mut c_void;
         fn halo_pb_restore_snapshot(snapshot_handle: *mut c_void, expected_change_count: i64);
+        #[cfg(test)]
+        fn halo_is_main_thread() -> i32;
+        fn halo_run_on_main_with_timeout(
+            func: unsafe extern "C" fn(*mut c_void),
+            ctx: *mut c_void,
+            timeout_ms: u32,
+        ) -> i32;
+        fn halo_self_window_hit_at_point(
+            x: f64,
+            y: f64,
+            self_pid: i32,
+            cursor_pid: i32,
+        ) -> i32;
+    }
+
+    #[inline]
+    fn is_self_pid(pid: i32) -> bool {
+        pid > 0 && pid == std::process::id() as i32
+    }
+
+    /// Executes `f` on the macOS main thread with a bounded timeout so in-process AppKit/WebKit
+    /// Accessibility calls (`pid == self_pid`) NEVER run on a background worker thread
+    /// (which would otherwise trigger `WebKit::crashDueToApplicationCallingMainThreadOnlyWebKitAPIFromBackgroundThread`).
+    /// Returns `None` in headless processes without `NSApp` or if the main thread exceeds `timeout_ms`.
+    pub(crate) fn run_on_main_thread_bounded<F, R>(timeout_ms: u32, f: F) -> Option<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        struct Slot<F, R> {
+            func: Mutex<Option<F>>,
+            result: Mutex<Option<R>>,
+            cancelled: AtomicBool,
+        }
+
+        unsafe extern "C" fn trampoline<F, R>(ctx: *mut c_void)
+        where
+            F: FnOnce() -> R + Send + 'static,
+            R: Send + 'static,
+        {
+            if ctx.is_null() {
+                return;
+            }
+            let slot = unsafe { Arc::from_raw(ctx.cast::<Slot<F, R>>()) };
+            if slot.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let func = slot.func.lock().ok().and_then(|mut g| g.take());
+            if let Some(f) = func {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+                if let Ok(val) = res
+                    && !slot.cancelled.load(Ordering::Acquire)
+                    && let Ok(mut out) = slot.result.lock()
+                {
+                    *out = Some(val);
+                }
+            }
+        }
+
+        let slot = Arc::new(Slot {
+            func: Mutex::new(Some(f)),
+            result: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+        });
+        let raw = Arc::into_raw(Arc::clone(&slot)) as *mut c_void;
+        let rc = unsafe { halo_run_on_main_with_timeout(trampoline::<F, R>, raw, timeout_ms) };
+        if rc == 1 {
+            return slot.result.lock().ok().and_then(|mut g| g.take());
+        }
+        slot.cancelled.store(true, Ordering::Release);
+        if rc < 0 {
+            // Not dispatched (e.g. headless test binary without NSApp): reclaim Arc immediately.
+            unsafe {
+                drop(Arc::from_raw(raw.cast::<Slot<F, R>>()));
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_main_thread() -> bool {
+        unsafe { halo_is_main_thread() != 0 }
+    }
+
+    fn self_window_hit_at_point(x: f64, y: f64) -> i32 {
+        let self_pid = std::process::id() as i32;
+        let cursor_pid = crate::cursor_daemon::helper_pid().unwrap_or(0);
+        unsafe { halo_self_window_hit_at_point(x, y, self_pid, cursor_pid) }
     }
 
     struct CfOwned(CFTypeRef);
@@ -1844,16 +1933,9 @@ mod mac {
         }
     }
 
-    /// Returns true if the currently focused UI control is a password / secure field (`AXSecureTextField`).
-    pub fn is_focused_element_secure() -> bool {
-        if !is_accessibility_trusted() {
-            return false;
-        }
-        let Some(sys) = (unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }) else {
-            return false;
-        };
-        set_ax_timeout(sys.0, 0.04);
-        let Some(focused) = copy_ax_attr(sys.0, "AXFocusedUIElement") else {
+    fn is_focused_element_secure_on_app(app_el: AXUIElementRef) -> bool {
+        set_ax_timeout(app_el, 0.04);
+        let Some(focused) = copy_ax_attr(app_el, "AXFocusedUIElement") else {
             return false;
         };
         set_ax_timeout(focused.0, 0.04);
@@ -1867,6 +1949,34 @@ mod mac {
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
         subrole == "AXSecureTextField"
+    }
+
+    /// Returns true if the currently focused UI control is a password / secure field (`AXSecureTextField`).
+    pub fn is_focused_element_secure() -> bool {
+        if !is_accessibility_trusted() {
+            return false;
+        }
+        let Some(sys) = (unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }) else {
+            return false;
+        };
+        set_ax_timeout(sys.0, 0.04);
+        // Resolve AXFocusedApplication first so in-process Halo self-focus is ALWAYS routed to the
+        // main thread, while external apps are queried out-of-process on their specific AX element.
+        let Some(focused_app) = copy_ax_attr(sys.0, "AXFocusedApplication") else {
+            return false;
+        };
+        let mut app_pid: i32 = 0;
+        let _ = unsafe { AXUIElementGetPid(focused_app.0, &raw mut app_pid) };
+        if is_self_pid(app_pid) {
+            return run_on_main_thread_bounded(60, move || {
+                let Some(app) = (unsafe { CfOwned::new(AXUIElementCreateApplication(app_pid)) }) else {
+                    return false;
+                };
+                is_focused_element_secure_on_app(app.0)
+            })
+            .unwrap_or(false);
+        }
+        is_focused_element_secure_on_app(focused_app.0)
     }
 
     /// Types a single Unicode character using a private tagged keystroke event with an optional
@@ -1968,14 +2078,7 @@ mod mac {
         }
     }
 
-    /// Probes the Accessibility element beneath `(x, y)` to choose a semantic fallback cursor shape
-    /// without touching the user's real hardware cursor.
-    /// Uses a strict 50ms AX timeout and ignores Halo's own windows so high-load screen recording
-    /// never stalls mouse injection.
-    pub fn probe_cursor_shape_at(x: f64, y: f64) -> &'static str {
-        if !is_accessibility_trusted() {
-            return "arrow";
-        }
+    fn probe_cursor_shape_at_inner(x: f64, y: f64) -> &'static str {
         let Some(sys) = (unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }) else {
             return "arrow";
         };
@@ -2020,6 +2123,25 @@ mod mac {
         "arrow"
     }
 
+    /// Probes the Accessibility element beneath `(x, y)` to choose a semantic fallback cursor shape
+    /// without touching the user's real hardware cursor.
+    /// Uses a strict 50ms AX timeout and checks Halo window geometry BEFORE calling
+    /// `AXUIElementCopyElementAtPosition` so background threads never enter Halo's own WKWebView.
+    pub fn probe_cursor_shape_at(x: f64, y: f64) -> &'static str {
+        if !is_accessibility_trusted() {
+            return "arrow";
+        }
+        match self_window_hit_at_point(x, y) {
+            // Halo itself is topmost at (x, y): return default arrow immediately with zero AX calls.
+            2 => "arrow",
+            // Another app is topmost, but a Halo window overlaps underneath: guard against a 1ms
+            // z-order race by executing the hit-test safely on the main thread.
+            1 => run_on_main_thread_bounded(45, move || probe_cursor_shape_at_inner(x, y))
+                .unwrap_or("arrow"),
+            _ => probe_cursor_shape_at_inner(x, y),
+        }
+    }
+
     #[derive(Debug, Clone, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct FocusedInputInfo {
@@ -2030,13 +2152,9 @@ mod mac {
         pub title: Option<String>,
     }
 
-    pub fn focused_input_info() -> Option<FocusedInputInfo> {
-        if !is_accessibility_trusted() {
-            return None;
-        }
-        let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
-        set_ax_timeout(sys.0, 0.04);
-        let focused = copy_ax_attr(sys.0, "AXFocusedUIElement")?;
+    fn focused_input_info_on_app(app_el: AXUIElementRef) -> Option<FocusedInputInfo> {
+        set_ax_timeout(app_el, 0.04);
+        let focused = copy_ax_attr(app_el, "AXFocusedUIElement")?;
         set_ax_timeout(focused.0, 0.04);
         let mut owner_pid: i32 = 0;
         let _ = unsafe { AXUIElementGetPid(focused.0, &raw mut owner_pid) };
@@ -2074,6 +2192,25 @@ mod mac {
         })
     }
 
+    pub fn focused_input_info() -> Option<FocusedInputInfo> {
+        if !is_accessibility_trusted() {
+            return None;
+        }
+        let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
+        set_ax_timeout(sys.0, 0.04);
+        let focused_app = copy_ax_attr(sys.0, "AXFocusedApplication")?;
+        let mut app_pid: i32 = 0;
+        let _ = unsafe { AXUIElementGetPid(focused_app.0, &raw mut app_pid) };
+        if is_self_pid(app_pid) {
+            return run_on_main_thread_bounded(60, move || {
+                let app = unsafe { CfOwned::new(AXUIElementCreateApplication(app_pid)) }?;
+                focused_input_info_on_app(app.0)
+            })
+            .flatten();
+        }
+        focused_input_info_on_app(focused_app.0)
+    }
+
     #[derive(Debug, Clone, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct AxPointProbe {
@@ -2097,12 +2234,7 @@ mod mac {
         pub h: Option<i32>,
     }
 
-    /// Fast (<40ms) point Accessibility hit-test at global logical `(x, y)` for pre/post click
-    /// target verification and toggle state reporting.
-    pub fn probe_element_at(x: f64, y: f64) -> Option<AxPointProbe> {
-        if !is_accessibility_trusted() {
-            return None;
-        }
+    fn probe_element_at_inner(x: f64, y: f64, allow_self: bool) -> Option<AxPointProbe> {
         let sys = unsafe { CfOwned::new(AXUIElementCreateSystemWide()) }?;
         set_ax_timeout(sys.0, 0.04);
         let mut el_ptr: AXUIElementRef = ptr::null();
@@ -2114,6 +2246,9 @@ mod mac {
         set_ax_timeout(el.0, 0.04);
         let mut owner_pid: i32 = 0;
         let _ = unsafe { AXUIElementGetPid(el.0, &raw mut owner_pid) };
+        if !allow_self && is_self_pid(owner_pid) {
+            return None;
+        }
         let role = copy_ax_attr(el.0, "AXRole")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
@@ -2159,6 +2294,21 @@ mod mac {
         })
     }
 
+    /// Fast (<40ms) point Accessibility hit-test at global logical `(x, y)` for pre/post click
+    /// target verification and toggle state reporting.
+    /// Routes to the main thread whenever any on-screen Halo window overlaps `(x, y)` so
+    /// background threads never invoke AppKit/WebKit Accessibility on Halo's own process.
+    pub fn probe_element_at(x: f64, y: f64) -> Option<AxPointProbe> {
+        if !is_accessibility_trusted() {
+            return None;
+        }
+        if self_window_hit_at_point(x, y) > 0 {
+            return run_on_main_thread_bounded(60, move || probe_element_at_inner(x, y, true))
+                .flatten();
+        }
+        probe_element_at_inner(x, y, false)
+    }
+
     #[derive(Debug, Clone, serde::Serialize)]
     pub struct AxNode {
         pub role: String,
@@ -2184,10 +2334,7 @@ mod mac {
         pub cy: Option<i32>,
     }
 
-    pub fn focused_window_title(pid: i32) -> String {
-        if pid <= 0 || !is_accessibility_trusted() {
-            return String::new();
-        }
+    fn focused_window_title_inner(pid: i32) -> String {
         let Some(app) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return String::new();
         };
@@ -2201,6 +2348,17 @@ mod mac {
             }
         }
         String::new()
+    }
+
+    pub fn focused_window_title(pid: i32) -> String {
+        if pid <= 0 || !is_accessibility_trusted() {
+            return String::new();
+        }
+        if is_self_pid(pid) {
+            return run_on_main_thread_bounded(60, move || focused_window_title_inner(pid))
+                .unwrap_or_default();
+        }
+        focused_window_title_inner(pid)
     }
 
     fn copy_ax_attr(el: AXUIElementRef, attr: &str) -> Option<CfOwned> {
@@ -2300,18 +2458,22 @@ mod mac {
         n_max_x > r_min_x && px < r_max_x && n_max_y > r_min_y && py < r_max_y
     }
 
-    pub fn collect_ax_tree(pid: i32, max_nodes: usize) -> Vec<AxNode> {
+    fn collect_ax_tree_inner(
+        pid: i32,
+        max_nodes: usize,
+        budget_ms: u64,
+        is_self: bool,
+    ) -> Vec<AxNode> {
         let mut out = Vec::new();
-        if pid <= 0 || !is_accessibility_trusted() {
-            return out;
-        }
         let Some(root) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return out;
         };
-        // Bound every AX IPC call to 150ms and cap total walk wall-clock to 380ms.
+        // Bound every AX IPC call to 150ms and cap total walk wall-clock.
         set_ax_timeout(root.0, 0.15);
-        enable_manual_accessibility_best_effort(root.0);
-        let deadline = Instant::now() + Duration::from_millis(380);
+        if !is_self {
+            enable_manual_accessibility_best_effort(root.0);
+        }
+        let deadline = Instant::now() + Duration::from_millis(budget_ms.clamp(30, 500));
         let cap = max_nodes.clamp(10, 220);
         // Prefer the active window directly using BFS so sidebars don't starve main content or player bars
         if let Some(focused_win) =
@@ -2324,28 +2486,42 @@ mod mac {
                 }
                 _ => None,
             };
-            walk_ax_bfs(focused_win.0, 22, cap, deadline, win_clip, &mut out);
+            walk_ax_bfs(focused_win.0, 22, cap, deadline, win_clip, is_self, &mut out);
         }
         if out.is_empty() && Instant::now() < deadline {
-            walk_ax_bfs(root.0, 12, cap, deadline, None, &mut out);
+            walk_ax_bfs(root.0, 12, cap, deadline, None, is_self, &mut out);
         }
         out
     }
 
-    /// Collects Accessibility nodes across ALL windows (`AXWindows`) of an application PID.
-    /// Essential for `LSUIElement` system overlays like `screencaptureui` (`Cmd+Shift+5`)
-    /// whose floating toolbar panel is often separate from `AXMainWindow`/`AXFocusedWindow`.
-    pub fn collect_ax_windows_tree(pid: i32, max_nodes: usize, budget_ms: u64) -> Vec<AxNode> {
-        let mut out = Vec::new();
+    pub fn collect_ax_tree(pid: i32, max_nodes: usize) -> Vec<AxNode> {
         if pid <= 0 || !is_accessibility_trusted() {
-            return out;
+            return Vec::new();
         }
+        if is_self_pid(pid) {
+            return run_on_main_thread_bounded(120, move || {
+                collect_ax_tree_inner(pid, max_nodes, 60, true)
+            })
+            .unwrap_or_default();
+        }
+        collect_ax_tree_inner(pid, max_nodes, 380, false)
+    }
+
+    fn collect_ax_windows_tree_inner(
+        pid: i32,
+        max_nodes: usize,
+        budget_ms: u64,
+        is_self: bool,
+    ) -> Vec<AxNode> {
+        let mut out = Vec::new();
         let Some(root) = (unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }) else {
             return out;
         };
         set_ax_timeout(root.0, 0.15);
-        enable_manual_accessibility_best_effort(root.0);
-        let deadline = Instant::now() + Duration::from_millis(budget_ms.clamp(60, 500));
+        if !is_self {
+            enable_manual_accessibility_best_effort(root.0);
+        }
+        let deadline = Instant::now() + Duration::from_millis(budget_ms.clamp(30, 500));
         let cap = max_nodes.clamp(10, 220);
 
         if let Some(windows) = copy_ax_attr(root.0, "AXWindows") {
@@ -2365,7 +2541,7 @@ mod mac {
                                 }
                                 _ => None,
                             };
-                            walk_ax_bfs(win, 20, cap, deadline, win_clip, &mut out);
+                            walk_ax_bfs(win, 20, cap, deadline, win_clip, is_self, &mut out);
                         }
                     }
                 }
@@ -2377,13 +2553,32 @@ mod mac {
                 copy_ax_attr(root.0, "AXFocusedWindow").or_else(|| copy_ax_attr(root.0, "AXMainWindow"))
             {
                 set_ax_timeout(focused_win.0, 0.15);
-                walk_ax_bfs(focused_win.0, 20, cap, deadline, None, &mut out);
+                walk_ax_bfs(focused_win.0, 20, cap, deadline, None, is_self, &mut out);
             }
         }
         if out.is_empty() && Instant::now() < deadline {
-            walk_ax_bfs(root.0, 10, cap, deadline, None, &mut out);
+            walk_ax_bfs(root.0, 10, cap, deadline, None, is_self, &mut out);
         }
         out
+    }
+
+    /// Collects Accessibility nodes across ALL windows (`AXWindows`) of an application PID.
+    /// Essential for `LSUIElement` system overlays like `screencaptureui` (`Cmd+Shift+5`)
+    /// whose floating toolbar panel is often separate from `AXMainWindow`/`AXFocusedWindow`.
+    /// When `pid` is Halo's own process, always executes on the macOS main thread (skipping
+    /// embedded `WKWebView` `AXWebArea` subtrees) to prevent WebKit background-thread crashes.
+    pub fn collect_ax_windows_tree(pid: i32, max_nodes: usize, budget_ms: u64) -> Vec<AxNode> {
+        if pid <= 0 || !is_accessibility_trusted() {
+            return Vec::new();
+        }
+        if is_self_pid(pid) {
+            let self_budget = budget_ms.clamp(30, 75);
+            return run_on_main_thread_bounded((self_budget + 60) as u32, move || {
+                collect_ax_windows_tree_inner(pid, max_nodes, self_budget, true)
+            })
+            .unwrap_or_default();
+        }
+        collect_ax_windows_tree_inner(pid, max_nodes, budget_ms, false)
     }
 
     fn walk_ax_bfs(
@@ -2392,6 +2587,7 @@ mod mac {
         max_nodes: usize,
         deadline: Instant,
         win_clip: Option<(i32, i32, i32, i32)>,
+        skip_web_areas: bool,
         out: &mut Vec<AxNode>,
     ) {
         if root.is_null() || out.len() >= max_nodes || Instant::now() >= deadline {
@@ -2414,6 +2610,11 @@ mod mac {
 
             // Skip menu bar / scroll bar noise that floods AX node budgets
             if matches!(role.as_str(), "AXMenuBar" | "AXMenuBarItem" | "AXScrollBar") {
+                continue;
+            }
+            // When walking Halo's own windows on the main thread, do not descend into embedded
+            // WKWebView DOM trees (`AXWebArea`, e.g. Halo Board content already provided via prompt).
+            if skip_web_areas && role == "AXWebArea" {
                 continue;
             }
 
