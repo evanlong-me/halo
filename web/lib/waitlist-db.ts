@@ -38,6 +38,7 @@ export interface WaitlistMember {
   preferredProvider: PreferredProvider;
   promoCode: string | null;
   stripePromoId: string | null;
+  betaOverride: number;
   active: boolean;
   verifiedAt: number;
   createdAt: number;
@@ -61,6 +62,7 @@ interface WaitlistRow {
   preferred_provider: string;
   promo_code: string | null;
   stripe_promo_id: string | null;
+  beta_override?: number | null;
   active: number;
   verified_at: number;
   created_at: number;
@@ -134,6 +136,7 @@ function rowToMember(row: WaitlistRow, position: number): WaitlistMember {
       typeof row.stripe_promo_id === "string" && row.stripe_promo_id.trim()
         ? row.stripe_promo_id.trim()
         : null,
+    betaOverride: Number(row.beta_override ?? 0),
     active: Number(row.active) === 1,
     verifiedAt: Number(row.verified_at),
     createdAt: Number(row.created_at),
@@ -320,7 +323,7 @@ export async function verifyEmailOtp(
 
   const existing = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, beta_override, active, verified_at, created_at
        FROM waitlist_signups WHERE email = ?1`,
     )
     .bind(email)
@@ -365,7 +368,7 @@ export async function verifyEmailOtp(
 
   const inserted = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, beta_override, active, verified_at, created_at
        FROM waitlist_signups WHERE email = ?1`,
     )
     .bind(email)
@@ -389,10 +392,42 @@ export async function getMemberByAuthToken(
 ): Promise<WaitlistMember | null> {
   const row = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, beta_override, active, verified_at, created_at
        FROM waitlist_signups WHERE auth_token = ?1 AND active = 1`,
     )
     .bind(authToken)
+    .first<WaitlistRow>();
+  if (!row) return null;
+  const pos = await getQueuePosition(db, Number(row.id));
+  return rowToMember(row, pos);
+}
+
+export async function getMemberByEmail(
+  db: D1DatabaseLike,
+  email: string,
+): Promise<WaitlistMember | null> {
+  const row = await db
+    .prepare(
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, beta_override, active, verified_at, created_at
+       FROM waitlist_signups WHERE email = ?1`,
+    )
+    .bind(email)
+    .first<WaitlistRow>();
+  if (!row) return null;
+  const pos = await getQueuePosition(db, Number(row.id));
+  return rowToMember(row, pos);
+}
+
+export async function getMemberById(
+  db: D1DatabaseLike,
+  id: number,
+): Promise<WaitlistMember | null> {
+  const row = await db
+    .prepare(
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, beta_override, active, verified_at, created_at
+       FROM waitlist_signups WHERE id = ?1`,
+    )
+    .bind(id)
     .first<WaitlistRow>();
   if (!row) return null;
   const pos = await getQueuePosition(db, Number(row.id));
@@ -520,7 +555,7 @@ export async function deactivateMemberByUnsubToken(
 ): Promise<WaitlistMember | null> {
   const row = await db
     .prepare(
-      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, active, verified_at, created_at
+      `SELECT id, email, auth_token, unsubscribe_token, locale, workflow, preferred_provider, promo_code, stripe_promo_id, beta_override, active, verified_at, created_at
        FROM waitlist_signups WHERE unsubscribe_token = ?1`,
     )
     .bind(unsubscribeToken)

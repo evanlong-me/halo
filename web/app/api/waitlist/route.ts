@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
+import { evaluateBetaEligibility, getBoundDeviceForMember } from "@/lib/beta-auth";
+import { getBetaConfigAsync, getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
 import {
   buildWaitlistCookie,
   deactivateMemberByAuthToken,
@@ -44,6 +45,12 @@ export async function GET(request: Request): Promise<NextResponse> {
     );
   }
 
+  const [betaConfig, boundDevice] = await Promise.all([
+    getBetaConfigAsync(),
+    getBoundDeviceForMember(db, member.id).catch(() => null),
+  ]);
+  const eligibility = evaluateBetaEligibility(member, betaConfig.eligibleLimit);
+
   return NextResponse.json(
     {
       ok: true,
@@ -56,6 +63,16 @@ export async function GET(request: Request): Promise<NextResponse> {
         preferredProvider: member.preferredProvider,
         promoCode: member.promoCode,
         verifiedAt: member.verifiedAt,
+        betaEligible: eligibility.eligible,
+        betaReason: eligibility.reason,
+        betaLimit: eligibility.limit,
+        boundDevice: boundDevice
+          ? {
+              deviceName: boundDevice.deviceName,
+              boundAt: boundDevice.boundAt,
+              lastSeenAt: boundDevice.lastSeenAt,
+            }
+          : null,
       },
     },
     { headers: NO_INDEX_HEADERS },
@@ -96,6 +113,12 @@ export async function PATCH(request: Request): Promise<NextResponse> {
     );
   }
 
+  const [betaConfig, boundDevice] = await Promise.all([
+    getBetaConfigAsync(),
+    getBoundDeviceForMember(db, updated.id).catch(() => null),
+  ]);
+  const eligibility = evaluateBetaEligibility(updated, betaConfig.eligibleLimit);
+
   return NextResponse.json(
     {
       ok: true,
@@ -106,6 +129,16 @@ export async function PATCH(request: Request): Promise<NextResponse> {
         preferredProvider: updated.preferredProvider,
         promoCode: updated.promoCode,
         verifiedAt: updated.verifiedAt,
+        betaEligible: eligibility.eligible,
+        betaReason: eligibility.reason,
+        betaLimit: eligibility.limit,
+        boundDevice: boundDevice
+          ? {
+              deviceName: boundDevice.deviceName,
+              boundAt: boundDevice.boundAt,
+              lastSeenAt: boundDevice.lastSeenAt,
+            }
+          : null,
       },
     },
     { headers: NO_INDEX_HEADERS },

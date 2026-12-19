@@ -30,6 +30,7 @@ export function WaitlistBar({
     updateProfile,
     leaveWaitlist,
     setCommunityDialogOpen,
+    setDownloadDialogOpen,
   } = useWaitlist();
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -210,6 +211,62 @@ export function WaitlistBar({
             </div>
           </div>
         ) : null}
+
+        {/* Beta Download Entry — unlocked for first 100 / whitelisted members */}
+        {(() => {
+          const betaLimit = member.betaLimit ?? 100;
+          const isBetaEligible = Boolean(member.betaEligible ?? member.position <= betaLimit);
+          return (
+            <button
+              type="button"
+              onClick={() => setDownloadDialogOpen(true)}
+              className={`group mt-2.5 flex h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-full px-4 text-[13.5px] font-semibold outline-none select-none transition-[background-color,box-shadow,color] duration-150 ${
+                isBetaEligible
+                  ? "bg-[#1b2a23] text-[#fcfbf8] shadow-[0_14px_30px_-12px_rgba(12,32,26,0.42)] hover:bg-[#263a31]"
+                  : isSky
+                    ? "bg-white/82 text-[#161b18] shadow-[0_10px_28px_-12px_rgba(12,32,26,0.22)] backdrop-blur-xl hover:bg-white"
+                    : "bg-ink/[0.06] text-ink hover:bg-ink/[0.1]"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    isBetaEligible ? "bg-[#6ee7b7]" : "bg-amber-500"
+                  }`}
+                />
+                <span className="truncate">
+                  {isBetaEligible
+                    ? isEn
+                      ? "Download Halo macOS Beta"
+                      : "下载 Halo macOS 内测版"
+                    : isEn
+                      ? `Wave 1 Beta (First ${betaLimit}) · View Status`
+                      : `首批内测仅开放前 ${betaLimit} 名 · 查看进度`}
+                </span>
+              </span>
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 text-[12.5px] font-medium ${
+                  isBetaEligible ? "text-[#a7f3d0]" : "text-ink-muted"
+                }`}
+              >
+                <span>
+                  {isBetaEligible
+                    ? isEn
+                      ? "Pre-flight check"
+                      : "环境检测与下载"
+                    : `#${String(member.position).padStart(3, "0")}`}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="transition-transform duration-150 group-hover:translate-x-0.5"
+                >
+                  →
+                </span>
+              </span>
+            </button>
+          );
+        })()}
 
         {/* Minimalist frosted daylight user-group entry */}
         <button

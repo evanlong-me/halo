@@ -11,6 +11,12 @@ import {
 import type { PreferredProvider, WaitlistWorkflow } from "@/lib/waitlist-db";
 import { useI18n } from "./i18n-context";
 
+export interface BoundDeviceClient {
+  deviceName: string;
+  boundAt: number;
+  lastSeenAt: number;
+}
+
 export interface WaitlistMemberClient {
   position: number;
   maskedEmail: string;
@@ -18,6 +24,10 @@ export interface WaitlistMemberClient {
   preferredProvider: PreferredProvider;
   promoCode?: string | null;
   verifiedAt: number;
+  betaEligible?: boolean;
+  betaReason?: string;
+  betaLimit?: number;
+  boundDevice?: BoundDeviceClient | null;
 }
 
 interface WaitlistContextValue {
@@ -26,10 +36,12 @@ interface WaitlistContextValue {
   loading: boolean;
   dialogOpen: boolean;
   communityDialogOpen: boolean;
+  downloadDialogOpen: boolean;
   pendingEmail: string;
   cooldownSec: number;
   setDialogOpen: (open: boolean) => void;
   setCommunityDialogOpen: (open: boolean) => void;
+  setDownloadDialogOpen: (open: boolean) => void;
   requestOtp: (email: string) => Promise<{ ok: true } | { ok: false; message: string }>;
   verifyOtp: (code: string) => Promise<{ ok: true } | { ok: false; message: string }>;
   resendOtp: () => Promise<{ ok: true } | { ok: false; message: string }>;
@@ -55,6 +67,7 @@ export function WaitlistProvider({
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [communityDialogOpen, setCommunityDialogOpen] = useState(false);
+  const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
   const [pendingEmail, setPendingEmail] = useState("");
   const [cooldownSec, setCooldownSec] = useState(0);
 
@@ -235,10 +248,12 @@ export function WaitlistProvider({
         loading,
         dialogOpen,
         communityDialogOpen,
+        downloadDialogOpen,
         pendingEmail,
         cooldownSec,
         setDialogOpen,
         setCommunityDialogOpen,
+        setDownloadDialogOpen,
         requestOtp,
         verifyOtp,
         resendOtp,

@@ -4,7 +4,13 @@ export interface ParsedByteRange {
 }
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-const BLOCKED_UPDATE_PREFIXES = new Set(["feedback", "_private", "private"]);
+const BLOCKED_UPDATE_PREFIXES = new Set([
+  "feedback",
+  "_private",
+  "private",
+  "beta",
+  "beta-installer.json",
+]);
 
 /**
  * Normalizes and validates an update artifact path (e.g. ["latest.json"] or ["v0.1.1", "Halo-0.1.1-macos-arm64.tar.gz"]).

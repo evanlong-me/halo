@@ -84,6 +84,13 @@ export interface CloudflareEnvLike {
   UPDATE_WEBHOOK_SECRET?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_HALO_COUPON_ID?: string;
+  BETA_ELIGIBLE_LIMIT?: string;
+  BETA_LICENSE_PRIVATE_KEY?: string;
+  BETA_DOWNLOAD_SECRET?: string;
+  BETA_ADMIN_SECRET?: string;
+  BETA_CN_MIRROR_BASE_URL?: string;
+  BETA_CN_SIGNING_MODE?: string;
+  BETA_CN_SIGNING_SECRET?: string;
 }
 
 interface CloudflareContextLike {
@@ -207,6 +214,58 @@ export async function getStripeConfigAsync(): Promise<{
     (typeof process !== "undefined" && process.env?.STRIPE_HALO_COUPON_ID?.trim()) ||
     null;
   return { secretKey, couponId };
+}
+
+export interface BetaConfig {
+  eligibleLimit: number;
+  licensePrivateKey: string | null;
+  downloadSecret: string | null;
+  adminSecret: string | null;
+  cnMirrorBaseUrl: string | null;
+  cnSigningMode: "none" | "aliyun_cdn_type_a" | "tencent_cdn_type_a" | "query_hmac";
+  cnSigningSecret: string | null;
+}
+
+function readEnvStr(
+  env: CloudflareEnvLike | null,
+  key: keyof CloudflareEnvLike & string,
+): string | null {
+  const fromCf = env?.[key];
+  if (typeof fromCf === "string" && fromCf.trim()) {
+    return fromCf.trim();
+  }
+  const fromProc = typeof process !== "undefined" ? process.env?.[key] : undefined;
+  if (typeof fromProc === "string" && fromProc.trim()) {
+    return fromProc.trim();
+  }
+  return null;
+}
+
+export async function getBetaConfigAsync(): Promise<BetaConfig> {
+  const env = await getCloudflareEnvAsync();
+  const rawLimit = readEnvStr(env, "BETA_ELIGIBLE_LIMIT");
+  const parsedLimit = rawLimit ? Number.parseInt(rawLimit, 10) : 100;
+  const eligibleLimit =
+    Number.isFinite(parsedLimit) && parsedLimit >= 1 && parsedLimit <= 100_000 ? parsedLimit : 100;
+
+  const webhookSecret = readEnvStr(env, "UPDATE_WEBHOOK_SECRET");
+  const rawMode = (readEnvStr(env, "BETA_CN_SIGNING_MODE") ?? "none").toLowerCase();
+  const cnSigningMode =
+    rawMode === "aliyun_cdn_type_a" ||
+    rawMode === "tencent_cdn_type_a" ||
+    rawMode === "query_hmac"
+      ? rawMode
+      : "none";
+
+  return {
+    eligibleLimit,
+    licensePrivateKey: readEnvStr(env, "BETA_LICENSE_PRIVATE_KEY"),
+    downloadSecret: readEnvStr(env, "BETA_DOWNLOAD_SECRET") ?? webhookSecret,
+    adminSecret: readEnvStr(env, "BETA_ADMIN_SECRET") ?? webhookSecret,
+    cnMirrorBaseUrl: readEnvStr(env, "BETA_CN_MIRROR_BASE_URL"),
+    cnSigningMode,
+    cnSigningSecret: readEnvStr(env, "BETA_CN_SIGNING_SECRET"),
+  };
 }
 
 export function runInBackground(promise: Promise<unknown>): void {

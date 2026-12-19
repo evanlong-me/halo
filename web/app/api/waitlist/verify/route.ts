@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { evaluateBetaEligibility, getBoundDeviceForMember } from "@/lib/beta-auth";
 import {
+  getBetaConfigAsync,
   getCacheKvBindingAsync,
   getD1BindingAsync,
   getEmailBindingAsync,
@@ -223,6 +225,12 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     runInBackground(Promise.allSettled(backgroundTasks));
 
+    const [betaConfig, boundDevice] = await Promise.all([
+      getBetaConfigAsync(),
+      getBoundDeviceForMember(db, verified.member.id).catch(() => null),
+    ]);
+    const eligibility = evaluateBetaEligibility(verified.member, betaConfig.eligibleLimit);
+
     return NextResponse.json(
       {
         ok: true,
@@ -236,6 +244,16 @@ export async function POST(request: Request): Promise<NextResponse> {
           preferredProvider: verified.member.preferredProvider,
           promoCode,
           verifiedAt: verified.member.verifiedAt,
+          betaEligible: eligibility.eligible,
+          betaReason: eligibility.reason,
+          betaLimit: eligibility.limit,
+          boundDevice: boundDevice
+            ? {
+                deviceName: boundDevice.deviceName,
+                boundAt: boundDevice.boundAt,
+                lastSeenAt: boundDevice.lastSeenAt,
+              }
+            : null,
         },
       },
       {

@@ -7,6 +7,7 @@ import { getDictionary } from "@/lib/dictionaries";
 import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
 import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { getWaitlistCount } from "@/lib/waitlist-db";
+import { BetaDownloadDialog } from "../components/beta-download-dialog";
 import { CommunityGroupDialog } from "../components/community-group-dialog";
 import { HaloAmbientField } from "../components/halo-ambient-field";
 import { HaloScrollCursor } from "../components/halo-scroll-cursor";
@@ -153,6 +154,7 @@ export default async function LocaleLayout({
               <HaloScrollCursor />
             </PageScroll>
             <WaitlistVerifyDialog />
+            <BetaDownloadDialog />
             <CommunityGroupDialog />
           </WaitlistProvider>
         </I18nProvider>

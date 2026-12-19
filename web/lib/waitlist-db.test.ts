@@ -36,9 +36,14 @@ function createTestD1(): D1DatabaseLike {
     resolve(import.meta.dirname, "../migrations/0003_add_promo_code_pool.sql"),
     "utf8",
   );
+  const migration5Sql = readFileSync(
+    resolve(import.meta.dirname, "../migrations/0005_beta_accounts_and_devices.sql"),
+    "utf8",
+  );
   sqlite.exec(migrationSql);
   sqlite.exec(migration2Sql);
   sqlite.exec(migration3Sql);
+  sqlite.exec(migration5Sql);
 
   return {
     prepare(query: string): D1PreparedStatementLike {

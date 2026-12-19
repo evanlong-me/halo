@@ -14,7 +14,7 @@ export function SiteHeader() {
   const { dict, locale } = useI18n();
   const isEn = locale === "en";
   const { scrolled, scrollToElement, scrollToTop } = usePageScroll();
-  const { member } = useWaitlist();
+  const { member, setDownloadDialogOpen } = useWaitlist();
 
   const focusWaitlist = () => {
     scrollToTop();
@@ -107,7 +107,18 @@ export function SiteHeader() {
           <LocaleSwitcher tone={onSky ? "sky" : "light"} />
           <button
             type="button"
-            onClick={focusWaitlist}
+            onClick={() => setDownloadDialogOpen(true)}
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-medium transition-colors duration-150 sm:h-8.5 sm:px-3.5 sm:text-[13px] ${
+              onSky
+                ? "bg-white/18 text-white ring-1 ring-white/30 hover:bg-white/26"
+                : "bg-ink/[0.06] text-ink hover:bg-ink/[0.11]"
+            }`}
+          >
+            <span>{isEn ? "Beta Download" : "内测下载"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={member?.betaEligible ? () => setDownloadDialogOpen(true) : focusWaitlist}
             className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold transition-colors duration-150 sm:h-8.5 sm:px-4 sm:text-[13.5px] ${
               onSky
                 ? "bg-white text-[#161b18] hover:bg-white/90"
