@@ -232,7 +232,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_move",
     description:
-      "Move/hover Halo's simulated mouse cursor to coordinates (x, y) without clicking (hover stays active for hover menus, tooltips, or hover-revealed buttons). ALWAYS pass `coordinate_space` ('normalized' 0..1000 for visual targets, 'logical' for get_ui_tree (cx, cy), or 'image' for raw frame pixels).",
+      "Smoothly move/hover the real macOS system mouse cursor to coordinates (x, y) without clicking (real native hover stays awake for hover menus, video player controls, tooltips, or guided step-by-step pointing). ALWAYS pass `coordinate_space` ('normalized' 0..1000 for visual targets, 'logical' for get_ui_tree (cx, cy), or 'image' for raw frame pixels).",
     parameters: {
       type: "object",
       properties: {
@@ -248,7 +248,12 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "number",
           description: "1-based display index when using coordinate_space='normalized' or 'image' on multi-monitor setups (default 1)",
         },
-        label: { type: "string", description: "Short label of what is being hovered" },
+        label: { type: "string", description: "Short label of what is being hovered or introduced" },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: when true, wait for any prior spoken narration to finish BEFORE gliding the mouse here (for paced '鼠标走一步、语音介绍一步' demos).",
+        },
       },
       required: ["x", "y", "coordinate_space"],
     },
@@ -256,7 +261,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_click",
     description:
-      "Click the mouse at coordinates (x, y). ALWAYS pass `coordinate_space`: use 'logical' for exact get_ui_tree (cx, cy) points, 'normalized' (0..1000) for visual screen targets, or 'image' for raw frame pixels.",
+      "Smoothly move the real macOS system mouse to (x, y) and click. ALWAYS pass `coordinate_space`: use 'logical' for exact get_ui_tree (cx, cy) points, 'normalized' (0..1000) for visual screen targets, or 'image' for raw frame pixels.",
     parameters: {
       type: "object",
       properties: {
@@ -280,6 +285,11 @@ export const ALL_TOOLS: ToolSpec[] = [
           description: "Optional modifier keys held during click (e.g. ['cmd'] to open link in new tab, ['shift'] for range select)",
         },
         label: { type: "string", description: "Short label of what is being clicked" },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: when true, wait for current spoken narration (e.g. closing remarks or intro) to finish BEFORE clicking.",
+        },
       },
       required: ["x", "y", "coordinate_space"],
     },
@@ -287,7 +297,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_drag",
     description:
-      "Drag the mouse from (from_x, from_y) to (to_x, to_y). ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
+      "Drag the real macOS system mouse from (from_x, from_y) to (to_x, to_y). ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
     parameters: {
       type: "object",
       properties: {
@@ -306,6 +316,10 @@ export const ALL_TOOLS: ToolSpec[] = [
           description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
         },
         button: { type: "string", enum: ["left", "right"], description: "Mouse button for dragging (default left)" },
+        wait_for_speech: {
+          type: "boolean",
+          description: "Optional: wait for active speech to finish before dragging.",
+        },
         modifiers: {
           type: "array",
           items: { type: "string", enum: ["cmd", "shift", "opt", "ctrl"] },
@@ -545,7 +559,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "board_annotate",
     description:
-      "Draw animated hand-drawn annotations (circle, arrow, underline, highlight, box, note, spotlight) on an item or normalized region (0..1) inside Halo Board, optionally flying Halo's virtual cursor in and speaking aloud simultaneously.",
+      "Draw animated hand-drawn annotations (circle, arrow, underline, highlight, box, note, spotlight) on an item or normalized region (0..1) inside Halo Board, optionally speaking aloud simultaneously.",
     parameters: {
       type: "object",
       properties: {
@@ -607,7 +621,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "annotate_screen",
     description:
-      "Fly Halo's virtual cursor over and draw a smooth animated hand-drawn circle around a UI element on screen (non-blocking, click-through) to visually guide or show the user where something is without clicking it. Pass `spoken_text` to speak aloud SIMULTANEOUSLY while the circle is drawn.",
+      "Glide the real macOS mouse cursor near a UI element and draw a smooth animated hand-drawn circle around it on screen (non-blocking, click-through) to visually guide or show the user where something is without clicking it. Pass `spoken_text` to speak aloud SIMULTANEOUSLY while highlighting.",
     parameters: {
       type: "object",
       properties: {
@@ -726,6 +740,20 @@ export const ALL_TOOLS: ToolSpec[] = [
         ms: { type: "number", description: "Duration in milliseconds (50 - 1500)" },
       },
       required: ["ms"],
+    },
+  },
+  {
+    name: "wait_for_speech",
+    description:
+      "Wait until Halo's currently speaking or queued voice narration finishes playing (aborting immediately if the user interrupts). Use this for crisp step-by-step pacing ('鼠标走一步、语音介绍一步') or whenever you must finish speaking (e.g. intro or closing remarks) BEFORE performing the next click (such as stopping screen recording).",
+    parameters: {
+      type: "object",
+      properties: {
+        max_ms: {
+          type: "number",
+          description: "Optional max wait in milliseconds (500 - 25000, default 15000).",
+        },
+      },
     },
   },
 ];

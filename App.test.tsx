@@ -71,6 +71,7 @@ import {
   isLiveActionCancelIntent,
   isLivePivotOrInterruptIntent,
   LocalSpeechPipeline,
+  waitForLocalSpeechIdle,
 } from "./src/agent/local-live";
 import {
   beginSpatialCursorAction,
@@ -3039,25 +3040,24 @@ test("parseVoiceToneTag/parsePointTag preserve Markdown newlines and extractSpok
   expect(spoken.includes("Antigravity")).toBe(true);
 });
 
-test("buildLiveCursorPayload keeps simulated cursor hidden when AI is only speaking or listening", () => {
-  // While AI is speaking without operating the mouse: MUST follow real mouse (no simulated pointer!)
+test("buildLiveCursorPayload always tracks the real macOS system cursor across all live phases", () => {
+  // Real macOS cursor mode: companion HUD ALWAYS follows the real system pointer (no simulated cursor!)
   const speaking = buildLiveCursorPayload("speaking");
   expect(speaking.cmd).toBe("mode");
   expect(speaking.follow).toBe(true);
   expect(speaking.forceFollow).toBe(true);
   expect(speaking.label).toBe("正在说话…");
 
-  // Listening, hearing, transcribing, muted, non-spatial thinking: all follow real mouse (no simulated pointer)
   for (const phase of ["listening", "hearing", "transcribing", "muted", "ptt_hold", "thinking"] as const) {
     const p = buildLiveCursorPayload(phase);
     expect(p.follow).toBe(true);
     expect(p.forceFollow).toBe(true);
   }
 
-  // Only keepDetached thinking (between consecutive mouse operations) stays detached
+  // Even when keepDetached is passed, real-mouse HUD never spawns a detached fake cursor
   const midMouseThinking = buildLiveCursorPayload("thinking", { keepDetached: true });
-  expect(midMouseThinking.forceFollow).toBeUndefined();
-  expect(midMouseThinking.follow).toBeUndefined();
+  expect(midMouseThinking.follow).toBe(true);
+  expect(midMouseThinking.forceFollow).toBe(true);
 
   // PTT standby hides cleanly
   expect(buildLiveCursorPayload("ptt_standby")).toEqual({ cmd: "hide" });
@@ -3112,9 +3112,9 @@ test("live interruption pivot detection, noise transcript filtering, speech sync
     },
   });
   step1Pipe.markToolCallStarted("mouse_click");
-  step1Pipe.pushDelta("第一句边聊边操作。第二句也能顺畅接上。第三句才触发温和背压避免积压。");
+  step1Pipe.pushDelta("第一句边聊边操作。第二句也能顺畅接上。第三句同样自然播完不截断。");
   await step1Pipe.finish(true);
-  expect(step1Backlog.length).toBe(2);
+  expect(step1Backlog.join("")).toBe("第一句边聊边操作。第二句也能顺畅接上。第三句同样自然播完不截断。");
 
   // 4. Long-conversation sanitization strips empty assistant turns & merges consecutive OpenAI user turns
   const messyHistory: ChatMessage[] = [
@@ -3131,18 +3131,17 @@ test("live interruption pivot detection, noise transcript filtering, speech sync
   expect(String(oai[1].content)).toContain("第二句补充");
 });
 
-test("quiet live voice mode silences routine intermediate tool steps while speaking opening ack, blockers, and completion", async () => {
+test("full-duplex talk-while-acting speaks freely across tool steps while holding premature completion claims and supporting step-paced waitForLocalSpeechIdle", async () => {
   expect(isCriticalMidActionSpeech("这里需要你先扫码登录一下。")).toBe(true);
   expect(isCriticalMidActionSpeech("没找到目标按钮，请问要点哪一个？")).toBe(true);
   expect(isCriticalMidActionSpeech("我再帮你点开设置看看。")).toBe(false);
-  expect(isCriticalMidActionSpeech("接下来往下滚动页面。")).toBe(false);
 
   const spoken: string[] = [];
   const sink = async (_gen: number, clause: string) => {
     spoken.push(clause);
   };
 
-  // Step 0 with maxToolStepClauses=1 speaks ONE concise opening ack and suppresses extra filler
+  // Explicit maxToolStepClauses is still honored if a caller sets it
   const step0 = new LocalSpeechPipeline({
     turnGen: 700,
     stepIndex: 0,
@@ -3156,50 +3155,32 @@ test("quiet live voice mode silences routine intermediate tool steps while speak
   await step0.finish(true);
   expect(spoken).toEqual(["好，我来帮你弄。"]);
 
-  // Step 1 routine desktop action with deferIntermediateUntilNoToolCalls=true stays 100% SILENT
-  const step1Routine = new LocalSpeechPipeline({
+  // Default proactive full-duplex mode speaks naturally on intermediate tool steps (no legacy quiet-step lock)
+  const step1Narration = new LocalSpeechPipeline({
     turnGen: 700,
     stepIndex: 1,
     deferPrematureCompletion: true,
-    deferIntermediateUntilNoToolCalls: true,
-    maxToolStepClauses: 0,
     enqueueSink: sink,
   });
-  step1Routine.pushDelta("我再点一下输入框，然后粘贴进去。");
-  step1Routine.markToolCallStarted("mouse_click");
-  await step1Routine.finish(true);
-  expect(spoken).toEqual(["好，我来帮你弄。"]);
-
-  // Step 2 critical blocker mid-task STILL speaks so the user knows attention is needed
-  const step2Blocker = new LocalSpeechPipeline({
-    turnGen: 700,
-    stepIndex: 2,
-    deferPrematureCompletion: true,
-    deferIntermediateUntilNoToolCalls: true,
-    maxToolStepClauses: 0,
-    enqueueSink: sink,
-  });
-  step2Blocker.pushDelta("这里需要你先扫码登录一下。");
-  step2Blocker.markToolCallStarted("wait");
-  await step2Blocker.finish(true);
-  expect(spoken).toEqual(["好，我来帮你弄。", "这里需要你先扫码登录一下。"]);
-
-  // Step 3 final completion (no tool calls) flushes cleanly
-  const step3Final = new LocalSpeechPipeline({
-    turnGen: 700,
-    stepIndex: 3,
-    deferPrematureCompletion: true,
-    deferIntermediateUntilNoToolCalls: true,
-    maxToolStepClauses: 0,
-    enqueueSink: sink,
-  });
-  step3Final.pushDelta("已经帮你粘贴并发送好了。");
-  await step3Final.finish(false);
+  step1Narration.pushDelta("我先把鼠标移到输入框这里，准备粘贴内容。");
+  step1Narration.markToolCallStarted("mouse_click");
+  await step1Narration.finish(true);
   expect(spoken).toEqual([
     "好，我来帮你弄。",
-    "这里需要你先扫码登录一下。",
-    "已经帮你粘贴并发送好了。",
+    "我先把鼠标移到输入框这里，准备粘贴内容。",
   ]);
+
+  // Step-paced synchronization (`waitForLocalSpeechIdle`) waits cleanly until busy probe turns idle
+  let checks = 0;
+  const drained = await waitForLocalSpeechIdle(600, undefined, {
+    minGraceMs: 0,
+    probeBusy: () => {
+      checks += 1;
+      return checks < 3;
+    },
+  });
+  expect(drained).toBe(true);
+  expect(checks).toBeGreaterThanOrEqual(3);
 });
 
 test("single-step GUI guard blocks blind multi-step UI mutations while allowing non-UI prep and observations", () => {
@@ -3974,7 +3955,7 @@ test("Unified cursor status coordinator keeps display strictly single-line compa
       forceFollow: true,
     });
 
-    // 4. Foreground detached task + concurrent silent tasks -> stays detached (never rips mouse!) with `+2` badge
+    // 4. Foreground task + concurrent silent tasks -> follows real macOS pointer with `+2` badge
     setCursorActivity({
       id: "fg_task",
       label: "执行命令…",
@@ -3985,10 +3966,11 @@ test("Unified cursor status coordinator keeps display strictly single-line compa
     });
     expect(dispatched.at(-1)).toMatchObject({
       cmd: "mode",
+      follow: true,
+      forceFollow: true,
       label: "执行命令…",
       badge: "+2",
     });
-    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
 
     // 5. Normal voice interruption (side-channel reply) while detached task + silent tasks run -> primary voice + `+3`
     setCursorActivity({
@@ -4078,8 +4060,8 @@ test("beginSpatialCursorAction blocks mid-gesture forceFollow hijacks, avoids ph
     const token = beginSpatialCursorAction("拖拽");
     expect(dispatched.length).toBe(beforeCount);
 
-    // Concurrent live voice update (priority 92, keepDetached: false) arrives mid-drag:
-    // MUST stay detached (no forceFollow hijack!) and MUST NOT falsely count fg_task as a +1 badge!
+    // Concurrent live voice update (priority 92) arrives mid-drag:
+    // MUST preserve primary spatial label, keep tracking real cursor (`follow: true`), and avoid phantom +1 badge!
     setCursorActivity({
       id: "live_voice",
       label: "听你说…",
@@ -4091,12 +4073,13 @@ test("beginSpatialCursorAction blocks mid-gesture forceFollow hijacks, avoids ph
     expect(dispatched.at(-1)).toMatchObject({
       cmd: "mode",
       mode: "pointer",
+      follow: true,
+      forceFollow: true,
       label: "拖拽",
       badge: "",
     });
-    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
 
-    // A genuine concurrent background task starts mid-drag -> badge accurately updates to "+1" while staying detached
+    // A genuine concurrent background task starts mid-drag -> badge accurately updates to "+1"
     setCursorActivity({
       id: "bg_evolution",
       label: "后台整理记忆…",
@@ -4106,10 +4089,11 @@ test("beginSpatialCursorAction blocks mid-gesture forceFollow hijacks, avoids ph
     });
     expect(dispatched.at(-1)).toMatchObject({
       cmd: "mode",
+      follow: true,
+      forceFollow: true,
       label: "拖拽",
       badge: "+1",
     });
-    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
 
     // Ending the spatial action immediately invalidates cache and flushes the next active state cleanly (zero stale "拖拽")
     endSpatialCursorAction(token);
@@ -4552,7 +4536,7 @@ test("full-duplex interruption history annotation and live real-time frame dedup
   ).toBe(false);
 });
 
-test("Persistent spatial cursor dwell keeps simulated cursor parked across speaking/listening until explicitly released", () => {
+test("Real macOS cursor companion HUD tracks speaking/listening seamlessly and exposes wait_for_speech pacing", () => {
   const dispatched: Array<Record<string, unknown>> = [];
   resetCursorCoordinatorForTests();
   setCursorDispatchSinkForTests((payload) => {
@@ -4566,7 +4550,7 @@ test("Persistent spatial cursor dwell keeps simulated cursor parked across speak
     endSpatialCursorAction(token);
     expect(isSpatialCursorDwellActive()).toBe(true);
 
-    // Transitioning to speaking or listening MUST stay detached (no forceFollow retraction!)
+    // Transitioning to speaking or listening always follows the real macOS pointer cleanly (no simulated cursor)
     setCursorActivity({
       id: "live_voice",
       label: "正在说话…",
@@ -4578,11 +4562,12 @@ test("Persistent spatial cursor dwell keeps simulated cursor parked across speak
     expect(dispatched.at(-1)).toMatchObject({
       cmd: "mode",
       mode: "waveform",
+      follow: true,
+      forceFollow: true,
       label: "正在说话…",
     });
-    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
 
-    // Explicitly releasing spatial dwell restores normal follow behavior
+    // Explicitly releasing spatial dwell keeps HUD synchronized cleanly
     releaseSpatialCursorDwell({ force: true });
     expect(isSpatialCursorDwellActive()).toBe(false);
     expect(dispatched.at(-1)).toMatchObject({
@@ -4597,7 +4582,7 @@ test("Persistent spatial cursor dwell keeps simulated cursor parked across speak
   }
 });
 
-test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/rejected and exposes probe sweep schema", async () => {
+test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/rejected and exposes probe & wait_for_speech schemas", async () => {
   let speakingStarted = 0;
   const dropped = new LocalSpeechPipeline({
     turnGen: 777,
@@ -4630,4 +4615,12 @@ test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/reje
   expect(modeEnum).toContain("probe");
   expect(Object.keys((sweep?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("points");
   expect(Object.keys((sweep?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("wake_hover");
+
+  // Step-paced narration controls: dedicated `wait_for_speech` tool + optional `wait_for_speech` param on real mouse tools
+  const waitSpeech = tools.find((t) => t.name === "wait_for_speech");
+  expect(waitSpeech).toBeDefined();
+  const mouseMove = tools.find((t) => t.name === "mouse_move");
+  const mouseClick = tools.find((t) => t.name === "mouse_click");
+  expect(Object.keys((mouseMove?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("wait_for_speech");
+  expect(Object.keys((mouseClick?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("wait_for_speech");
 });

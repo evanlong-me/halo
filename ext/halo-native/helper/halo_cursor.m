@@ -1103,231 +1103,95 @@ static CGPoint haloHandDrawnPoint(CGPoint center, CGFloat rx, CGFloat ry, CGFloa
 
     CGFloat combinedScale = fmax(0.01, self.popScale * self.clickScale * self.flightScale * typeScale);
     CGPoint hotspot = CGPointMake(kHotspotX, kHotspotY + self.popOffsetY);
-    NSString *shape = self.cursorShape.length > 0 ? self.cursorShape : @"arrow";
-    if (self.typingActive) {
-        shape = @"ibeam";
-    }
-    BOOL isIBeam = !self.followingRealCursor
-        && ([shape isEqualToString:@"ibeam"] || [shape isEqualToString:@"ibeam_vertical"]);
-    BOOL showScrollBadge = scrollActive && !self.followingRealCursor && !isIBeam;
-    CGFloat cursorRightExtent = 15.0; // Computed from actual drawn cursor image/glyph width
+    BOOL showScrollBadge = scrollActive;
+    CGFloat cursorRightExtent = 14.0;
 
-    if (!self.followingRealCursor) {
-        // Stationary anchor halo ring during scroll so the scroll origin stays visually locked
-        if (showScrollBadge) {
-            CGFloat anchorR = 5.5 + 1.2 * sin(scrollElapsed * 10.0);
-            CGRect ringRect = CGRectMake(hotspot.x - anchorR, hotspot.y - anchorR, anchorR * 2.0, anchorR * 2.0);
-            CGContextSaveGState(ctx);
-            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.45 * scrollEnv);
-            CGContextSetLineWidth(ctx, 1.25);
-            CGContextStrokeEllipseInRect(ctx, ringRect);
-            CGContextRestoreGState(ctx);
-        }
-
-        // Active drag grab contact dot right beneath the tip
-        if (self.isDragging) {
-            CGFloat gr = 3.8;
-            CGRect grabRect = CGRectMake(hotspot.x - gr, hotspot.y - gr, gr * 2.0, gr * 2.0);
-            CGContextSaveGState(ctx);
-            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, 0.85);
-            CGContextFillEllipseInRect(ctx, grabRect);
-            CGContextRestoreGState(ctx);
-        }
-
-        // Halo's signature minimalist white-fill / crisp-outline vector cursor across ALL semantic states
-        // (inherits every real macOS pointer state cleanly without drawing macOS's black system bitmap!).
-        BOOL isHand = [shape isEqualToString:@"hand"] || [shape isEqualToString:@"pointing_hand"];
-        BOOL isOpenHand = [shape isEqualToString:@"open_hand"];
-        BOOL isClosedHand = [shape isEqualToString:@"closed_hand"] || [shape isEqualToString:@"grab"];
-        BOOL isCrosshair = [shape isEqualToString:@"crosshair"];
-        BOOL isResizeEW = [shape isEqualToString:@"resize_ew"];
-        BOOL isResizeNS = [shape isEqualToString:@"resize_ns"];
-        BOOL isResizeNWSE = [shape isEqualToString:@"resize_nwse"];
-        BOOL isResizeNESW = [shape isEqualToString:@"resize_nesw"];
-        BOOL isZoomIn = [shape isEqualToString:@"zoom_in"];
-        BOOL isZoomOut = [shape isEqualToString:@"zoom_out"];
-        BOOL isNotAllowed = [shape isEqualToString:@"not_allowed"];
-        BOOL showBusyOrb = [shape isEqualToString:@"busy"];
-
-        if (isIBeam) {
-            // Halo's original slim, delicate hairline vector I-beam (horizontal or vertical layout)
-            CGFloat halfH = 6.2 * combinedScale;
-            CGFloat serifW = 2.3 * combinedScale;
-            CGFloat stemW = 1.0;
-            CGFloat caretBreath = self.typingActive ? (0.82 + 0.18 * sin(now * 6.5)) : 1.0;
-            CGFloat outR = lerpF(1.0, 0.06, dm);
-            CGFloat outG = lerpF(1.0, 0.06, dm);
-            CGFloat outB = lerpF(1.0, 0.08, dm);
-            CGFloat fgR = lerpF(0.08, 0.98, dm);
-            CGFloat fgG = lerpF(0.08, 0.98, dm);
-            CGFloat fgB = lerpF(0.11, 1.00, dm);
-
-            CGContextSaveGState(ctx);
-            if ([shape isEqualToString:@"ibeam_vertical"]) {
-                CGContextTranslateCTM(ctx, hotspot.x, hotspot.y);
-                CGContextRotateCTM(ctx, M_PI * 0.5);
-                CGContextTranslateCTM(ctx, -hotspot.x, -hotspot.y);
-            }
-            CGContextSetLineCap(ctx, kCGLineCapButt);
-            CGContextSetLineWidth(ctx, stemW + 1.0);
-            CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.78 * caretBreath);
-            CGContextBeginPath(ctx);
-            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH - 0.5);
-            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH + 0.5);
-            CGContextMoveToPoint(ctx, hotspot.x - serifW - 0.5, hotspot.y - halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x + serifW + 0.5, hotspot.y - halfH);
-            CGContextMoveToPoint(ctx, hotspot.x - serifW - 0.5, hotspot.y + halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x + serifW + 0.5, hotspot.y + halfH);
-            CGContextStrokePath(ctx);
-
-            CGContextSetLineWidth(ctx, stemW);
-            CGContextSetRGBStrokeColor(ctx, fgR, fgG, fgB, 0.98 * caretBreath);
-            CGContextBeginPath(ctx);
-            CGContextMoveToPoint(ctx, hotspot.x, hotspot.y - halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x, hotspot.y + halfH);
-            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y - halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y - halfH);
-            CGContextMoveToPoint(ctx, hotspot.x - serifW, hotspot.y + halfH);
-            CGContextAddLineToPoint(ctx, hotspot.x + serifW, hotspot.y + halfH);
-            CGContextStrokePath(ctx);
-            CGContextRestoreGState(ctx);
-            cursorRightExtent = 8.0 * combinedScale;
-        } else if (isResizeEW || isResizeNS || isResizeNWSE || isResizeNESW) {
-            CGFloat deg = isResizeEW ? 0.0 : (isResizeNS ? 90.0 : (isResizeNWSE ? 45.0 : -45.0));
-            [self drawResizeCursorInContext:ctx center:hotspot scale:combinedScale angleDeg:deg darkMix:dm];
-            cursorRightExtent = 12.0 * combinedScale;
-        } else if (isCrosshair) {
-            [self drawCrosshairCursorInContext:ctx center:hotspot scale:combinedScale darkMix:dm];
-            cursorRightExtent = 11.0 * combinedScale;
-        } else if (isZoomIn || isZoomOut) {
-            [self drawZoomCursorInContext:ctx center:hotspot scale:combinedScale zoomIn:isZoomIn];
-            cursorRightExtent = 14.0 * combinedScale;
-        } else {
-            // Signature Halo minimalist white rounded-chevron vector cursor
-            CGFloat grabFactor = isClosedHand ? 0.92 : 1.0;
-            CGFloat s = 11.5 * combinedScale * grabFactor;
-            CGFloat pointerDeg = self.useAbsoluteAngle ? self.tiltAngleDeg : (-42.0 + self.tiltAngleDeg);
-            CGPathRef ptrPath = [self createPointerPathWithOrigin:hotspot scale:s angleDeg:pointerDeg];
-
-            // Pre-grab subtle halo ring for open_hand
-            if (isOpenHand && !self.isDragging) {
-                CGFloat r = 4.6 * combinedScale;
-                CGContextSaveGState(ctx);
-                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.55);
-                CGContextSetLineWidth(ctx, 1.25);
-                CGContextStrokeEllipseInRect(ctx, CGRectMake(hotspot.x - r, hotspot.y - r, r * 2.0, r * 2.0));
-                CGContextRestoreGState(ctx);
-            }
-
-            CGContextSaveGState(ctx);
-            CGContextAddPath(ctx, ptrPath);
-            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
-            CGContextFillPath(ctx);
-            CGContextRestoreGState(ctx);
-
-            CGFloat borderAlpha = lerpF(0.92, 0.28, dm);
-            if (isHand || isClosedHand) {
-                CGContextSaveGState(ctx);
-                CGContextAddPath(ctx, ptrPath);
-                CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.92);
-                CGContextSetLineWidth(ctx, isClosedHand ? 1.65 : 1.45);
-                CGContextSetLineJoin(ctx, kCGLineJoinRound);
-                CGContextStrokePath(ctx);
-                CGContextRestoreGState(ctx);
-            } else if (borderAlpha > 0.01) {
-                CGContextSaveGState(ctx);
-                CGContextAddPath(ctx, ptrPath);
-                CGFloat br = lerpF(0.07, 0.0, dm);
-                CGFloat bg = lerpF(0.07, 0.0, dm);
-                CGFloat bb = lerpF(0.09, 0.0, dm);
-                CGContextSetRGBStrokeColor(ctx, br, bg, bb, borderAlpha);
-                CGContextSetLineWidth(ctx, 1.35);
-                CGContextSetLineJoin(ctx, kCGLineJoinRound);
-                CGContextStrokePath(ctx);
-                CGContextRestoreGState(ctx);
-            }
-            CGPathRelease(ptrPath);
-            cursorRightExtent = 14.5 * combinedScale;
-
-            if (isNotAllowed) {
-                CGPoint bCenter = CGPointMake(hotspot.x + 14.0 * combinedScale, hotspot.y + 15.0 * combinedScale);
-                [self drawNotAllowedBadgeAt:bCenter radius:4.8 * combinedScale inContext:ctx];
-                cursorRightExtent = fmax(cursorRightExtent, 21.0 * combinedScale);
-            } else if (showBusyOrb) {
-                CGPoint orbCenter = CGPointMake(hotspot.x + 14.0 * combinedScale, hotspot.y + 15.0 * combinedScale);
-                [self drawBusyOrbAt:orbCenter radius:4.8 * combinedScale now:now inContext:ctx];
-                cursorRightExtent = fmax(cursorRightExtent, 21.0 * combinedScale);
-            }
-        }
-
-        // 2B. Crisp inline Scroll Status Icon (mouse-wheel capsule + animated wheel bead + directional arrows)
-        if (showScrollBadge) {
-            CGFloat badgeAnchorY = hotspot.y + 9.5 * combinedScale;
-            CGFloat badgeCx = kHotspotX + fmax(25.0, cursorRightExtent + 10.5) + (scrollVertical ? 0.0 : 3.5);
-            CGFloat badgeCy = badgeAnchorY;
-            CGFloat capW = scrollVertical ? 11.0 : 18.0;
-            CGFloat capH = scrollVertical ? 18.0 : 11.0;
-            CGFloat capR = 5.5;
-            CGRect capRect = CGRectMake(badgeCx - capW * 0.5, badgeCy - capH * 0.5, capW, capH);
-            CGPathRef capPath = CGPathCreateWithRoundedRect(capRect, capR, capR, NULL);
-
-            CGFloat bgR = lerpF(1.0, 0.12, dm);
-            CGFloat bgG = lerpF(1.0, 0.12, dm);
-            CGFloat bgB = lerpF(1.0, 0.15, dm);
-            CGFloat rimR = lerpF(0.10, 0.94, dm);
-            CGFloat rimG = lerpF(0.10, 0.94, dm);
-            CGFloat rimB = lerpF(0.13, 0.97, dm);
-
-            CGContextSaveGState(ctx);
-            CGContextAddPath(ctx, capPath);
-            CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, 0.92 * scrollEnv);
-            CGContextFillPath(ctx);
-            CGContextAddPath(ctx, capPath);
-            CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.72 * scrollEnv);
-            CGContextSetLineWidth(ctx, 1.25);
-            CGContextStrokePath(ctx);
-            CGContextRestoreGState(ctx);
-            CGPathRelease(capPath);
-
-            // Animated inner wheel bead gliding smoothly along the scroll direction
-            CGFloat beadPhase = (CGFloat)fmod(scrollElapsed * 2.5, 1.0);
-            CGFloat beadTravel = lerpF(-4.2, 4.2, beadPhase);
-            CGFloat beadAlpha = (0.35 + 0.65 * sin(beadPhase * M_PI)) * scrollEnv;
-            CGFloat beadX = badgeCx + (scrollVertical ? 0.0 : scrollDirX * beadTravel);
-            CGFloat beadY = badgeCy + (scrollVertical ? scrollDirY * beadTravel : 0.0);
-            CGFloat beadR = 2.0;
-            CGContextSaveGState(ctx);
-            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, beadAlpha);
-            CGContextFillEllipseInRect(ctx, CGRectMake(beadX - beadR, beadY - beadR, beadR * 2.0, beadR * 2.0));
-            CGContextRestoreGState(ctx);
-
-            // Two cascading directional chevrons just outside the capsule pointing in the scroll direction
-            CGFloat angleRad = atan2(scrollDirY, scrollDirX);
-            CGFloat baseOffset = (scrollVertical ? capH * 0.5 : capW * 0.5) + 4.0;
-            for (int c = 0; c < 2; c++) {
-                CGFloat ph = (CGFloat)fmod(scrollElapsed * 2.5 + (CGFloat)c * 0.45, 1.0);
-                CGFloat dist = baseOffset + 5.0 * ph;
-                CGFloat ca = sin(ph * M_PI) * 0.95 * scrollEnv;
-                CGPoint pos = CGPointMake(badgeCx + scrollDirX * dist, badgeCy + scrollDirY * dist);
-                [self drawChevronInContext:ctx
-                                    center:pos
-                                      size:5.6
-                                  angleRad:angleRad
-                                     alpha:ca
-                                         r:1.0
-                                         g:0.40
-                                         b:0.22];
-            }
-            cursorRightExtent = (badgeCx - kHotspotX) + capW * 0.5 + (scrollVertical ? 6.0 : 12.0);
-        }
+    // Companion HUD strictly augments macOS's native real system cursor (ZERO simulated pointer!).
+    // Tactile drag grab contact dot & scroll lock ring sit cleanly at the real cursor hotspot.
+    if (showScrollBadge) {
+        CGFloat anchorR = 5.5 + 1.2 * sin(scrollElapsed * 10.0);
+        CGRect ringRect = CGRectMake(hotspot.x - anchorR, hotspot.y - anchorR, anchorR * 2.0, anchorR * 2.0);
+        CGContextSaveGState(ctx);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.45 * scrollEnv);
+        CGContextSetLineWidth(ctx, 1.25);
+        CGContextStrokeEllipseInRect(ctx, ringRect);
+        CGContextRestoreGState(ctx);
     }
 
-    CGFloat anchorY = self.followingRealCursor
-        ? hotspot.y
-        : (isIBeam ? hotspot.y : (hotspot.y + 9.5 * combinedScale));
-    CGFloat textOffsetX = self.followingRealCursor
-        ? 2.0
-        : (isIBeam ? fmax(11.0, cursorRightExtent + 4.0) : fmax(22.0, cursorRightExtent + 8.0));
+    if (self.isDragging) {
+        CGFloat gr = 3.8;
+        CGRect grabRect = CGRectMake(hotspot.x - gr, hotspot.y - gr, gr * 2.0, gr * 2.0);
+        CGContextSaveGState(ctx);
+        CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, 0.85);
+        CGContextFillEllipseInRect(ctx, grabRect);
+        CGContextRestoreGState(ctx);
+    }
+
+    // 2B. Crisp inline Scroll Status Icon beside the real macOS system cursor
+    if (showScrollBadge) {
+        CGFloat badgeAnchorY = hotspot.y + 10.0 * combinedScale;
+        CGFloat badgeCx = kHotspotX + 26.0 + (scrollVertical ? 0.0 : 3.5);
+        CGFloat badgeCy = badgeAnchorY;
+        CGFloat capW = scrollVertical ? 11.0 : 18.0;
+        CGFloat capH = scrollVertical ? 18.0 : 11.0;
+        CGFloat capR = 5.5;
+        CGRect capRect = CGRectMake(badgeCx - capW * 0.5, badgeCy - capH * 0.5, capW, capH);
+        CGPathRef capPath = CGPathCreateWithRoundedRect(capRect, capR, capR, NULL);
+
+        CGFloat bgR = lerpF(1.0, 0.12, dm);
+        CGFloat bgG = lerpF(1.0, 0.12, dm);
+        CGFloat bgB = lerpF(1.0, 0.15, dm);
+        CGFloat rimR = lerpF(0.10, 0.94, dm);
+        CGFloat rimG = lerpF(0.10, 0.94, dm);
+        CGFloat rimB = lerpF(0.13, 0.97, dm);
+
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, capPath);
+        CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, 0.92 * scrollEnv);
+        CGContextFillPath(ctx);
+        CGContextAddPath(ctx, capPath);
+        CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.72 * scrollEnv);
+        CGContextSetLineWidth(ctx, 1.25);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        CGPathRelease(capPath);
+
+        // Animated inner wheel bead gliding smoothly along the scroll direction
+        CGFloat beadPhase = (CGFloat)fmod(scrollElapsed * 2.5, 1.0);
+        CGFloat beadTravel = lerpF(-4.2, 4.2, beadPhase);
+        CGFloat beadAlpha = (0.35 + 0.65 * sin(beadPhase * M_PI)) * scrollEnv;
+        CGFloat beadX = badgeCx + (scrollVertical ? 0.0 : scrollDirX * beadTravel);
+        CGFloat beadY = badgeCy + (scrollVertical ? scrollDirY * beadTravel : 0.0);
+        CGFloat beadR = 2.0;
+        CGContextSaveGState(ctx);
+        CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, beadAlpha);
+        CGContextFillEllipseInRect(ctx, CGRectMake(beadX - beadR, beadY - beadR, beadR * 2.0, beadR * 2.0));
+        CGContextRestoreGState(ctx);
+
+        // Two cascading directional chevrons just outside the capsule pointing in the scroll direction
+        CGFloat angleRad = atan2(scrollDirY, scrollDirX);
+        CGFloat baseOffset = (scrollVertical ? capH * 0.5 : capW * 0.5) + 4.0;
+        for (int c = 0; c < 2; c++) {
+            CGFloat ph = (CGFloat)fmod(scrollElapsed * 2.5 + (CGFloat)c * 0.45, 1.0);
+            CGFloat dist = baseOffset + 5.0 * ph;
+            CGFloat ca = sin(ph * M_PI) * 0.95 * scrollEnv;
+            CGPoint pos = CGPointMake(badgeCx + scrollDirX * dist, badgeCy + scrollDirY * dist);
+            [self drawChevronInContext:ctx
+                                center:pos
+                                  size:5.6
+                              angleRad:angleRad
+                                 alpha:ca
+                                     r:1.0
+                                     g:0.40
+                                     b:0.22];
+        }
+        cursorRightExtent = (badgeCx - kHotspotX) + capW * 0.5 + (scrollVertical ? 6.0 : 12.0);
+    }
+
+    CGFloat anchorY = hotspot.y + 10.0;
+    CGFloat textOffsetX = showScrollBadge
+        ? fmax(22.0, cursorRightExtent + 8.0)
+        : 20.0;
 
     // Unified, non-redundant visual mode cues:
     // - `spinner` (thinking/executing/loading): NO left spinner ring — clean text + gentle animated ellipsis only
@@ -1903,13 +1767,11 @@ static CGEventRef haloCursorMouseTapCallback(
 }
 
 - (void)snapFollowToCGPoint:(CGPoint)mouseCg {
-    if (!self.desiredVisible || !self.followMouse || self.detachedForTask
-        || self.bezierActive || self.returningHome
-        || self.circlePhase == HaloCirclePhaseSwoop || self.circlePhase == HaloCirclePhaseDraw) {
+    if (!self.desiredVisible) {
         return;
     }
-    CGFloat nx = mouseCg.x + 18.0;
-    CGFloat ny = mouseCg.y + 9.0;
+    CGFloat nx = mouseCg.x;
+    CGFloat ny = mouseCg.y;
     if (fabs(nx - self.curX) > 0.05 || fabs(ny - self.curY) > 0.05) {
         self.curX = nx;
         self.curY = ny;
@@ -1922,9 +1784,7 @@ static CGEventRef haloCursorMouseTapCallback(
 }
 
 - (void)syncFollowMouseImmediately {
-    if (!self.desiredVisible || !self.followMouse || self.detachedForTask
-        || self.bezierActive || self.returningHome
-        || self.circlePhase == HaloCirclePhaseSwoop || self.circlePhase == HaloCirclePhaseDraw) {
+    if (!self.desiredVisible) {
         return;
     }
     [self snapFollowToCGPoint:[self currentMouseInCGCoords]];
@@ -2183,36 +2043,24 @@ static CGEventRef haloCursorMouseTapCallback(
         }
     }
 
-    if (self.followMouse && !self.detachedForTask && !self.bezierActive && !self.returningHome
-        && self.circlePhase != HaloCirclePhaseSwoop && self.circlePhase != HaloCirclePhaseDraw) {
+    if (self.desiredVisible) {
         [self syncFollowMouseImmediately];
     }
 
-    // 1A. Hand-Drawn Circle & Slow-Fade Prompt State Machine
+    // 1A. Hand-Drawn Circle & Slow-Fade Prompt State Machine (draws cleanly on full-screen overlay)
     if (self.circlePhase == HaloCirclePhaseDraw) {
         NSTimeInterval elapsed = now - self.circlePhaseStart;
-        CGFloat drawDur = 0.42;
+        CGFloat drawDur = 0.36;
         CGFloat lin = (CGFloat)fmin(1.0, fmax(0.0, elapsed / drawDur));
         CGFloat eased = easeInOutNatural(lin);
-
-        CGPoint tip = haloHandDrawnPoint(self.circleCenter, self.circleRx, self.circleRy, eased);
-        self.curX = tip.x;
-        self.curY = tip.y;
-        self.targetX = tip.x;
-        self.targetY = tip.y;
-        [self updateWindowFrame];
 
         self.circleView.drawProgress = eased;
         self.circleView.strokeAlpha = 1.0;
         self.circleView.breathPhase = (CGFloat)(now * 3.0);
-        CGFloat hintFadeIn = (eased > 0.65) ? fmin(1.0, (eased - 0.65) / 0.35) : 0.0;
+        CGFloat hintFadeIn = (eased > 0.55) ? fmin(1.0, (eased - 0.55) / 0.45) : 0.0;
         self.circleView.hintAlpha = hintFadeIn * hintFadeIn * (3.0 - 2.0 * hintFadeIn);
         self.circleView.hintOffsetY = (1.0 - self.circleView.hintAlpha) * 4.0;
         needsCircleRedraw = YES;
-
-        self.cursorView.useAbsoluteAngle = NO;
-        self.cursorView.tiltAngleDeg = sin(lin * M_PI * 2.0) * 5.0;
-        needsRedraw = YES;
 
         if (lin >= 1.0) {
             self.circlePhase = HaloCirclePhaseHold;
@@ -2220,10 +2068,6 @@ static CGEventRef haloCursorMouseTapCallback(
             self.circleView.drawProgress = 1.0;
             self.circleView.hintAlpha = 1.0;
             self.circleView.hintOffsetY = 0.0;
-            // Park pointer calmly beside the circle rim — stay visible while task runs!
-            self.targetX = self.circleCenter.x + self.circleRx * 0.78 + 10.0;
-            self.targetY = self.circleCenter.y + self.circleRy * 0.78 + 10.0;
-            self.cursorView.tiltAngleDeg = 0.0;
         }
     } else if (self.circlePhase == HaloCirclePhaseHold) {
         // Throttle subtle breathing pulse to ~30Hz (indistinguishable visually, cuts full-screen
@@ -2815,240 +2659,71 @@ static CGEventRef haloCursorMouseTapCallback(
         self.cursorView.visualMode = HaloVisualModePointer;
     }
 
-    // Follow-mouse resolution:
-    // - `forceFollow: true` (e.g., PTT listening): temporarily follows real mouse WITHOUT clearing `hasResumePos`
-    // - `resumeFromLast: true` (same-session follow-up): reappears directly from `resumePosCG` as visible companion!
-    // - Once `detachedForTask == YES`, NEVER jump back to the real mouse mid-task!
-    BOOL resumeAtSaved = (resumeLastNum && resumeLastNum.boolValue && self.hasResumePos);
-    if (resumeAtSaved && !(forceFollowNum && forceFollowNum.boolValue)) {
-        self.detachedForTask = YES;
-        self.followMouse = NO;
-        if (wasHidden || wasFollowingMouse || !self.initializedPos) {
-            self.curX = self.resumePosCG.x;
-            self.curY = self.resumePosCG.y;
-            self.targetX = self.curX;
-            self.targetY = self.curY;
-            self.velX = 0.0;
-            self.velY = 0.0;
-            self.initializedPos = YES;
-            self.bezierActive = NO;
-            [self updateWindowFrame];
-            [self.cursorView triggerRippleAt:now style:HaloRippleStyleDetach];
-        }
-    } else if (forceFollowNum && forceFollowNum.boolValue) {
-        self.detachedForTask = NO;
-        self.followMouse = YES;
-    } else if (isSpatialAction) {
-        self.followMouse = NO;
-    } else if (self.detachedForTask) {
-        // Stay parked visibly in place at the virtual cursor's current coordinates!
-        self.followMouse = NO;
-    } else if (followNum != nil) {
-        self.followMouse = followNum.boolValue;
-    } else if ((!nx || !ny) && ([cmd isEqualToString:@"status"] || [cmd isEqualToString:@"mode"]
-                                || [cmd isEqualToString:@"typing"] || [cmd isEqualToString:@"hotkey"])) {
-        // Pre-detach status/listening/typing: follow real mouse until first spatial action detaches it
-        self.followMouse = YES;
-    }
-
-    self.cursorView.followingRealCursor = self.followMouse;
+    // Real macOS system cursor mode: companion HUD ALWAYS tracks the real macOS pointer 1:1
+    // (zero simulated pointer arrow, zero detached fake-cursor jumps).
+    self.detachedForTask = NO;
+    self.followMouse = YES;
+    self.bezierActive = NO;
+    self.returningHome = NO;
+    self.mirrorSystemCursor = NO;
+    self.cursorView.mirrorSystemCursor = NO;
+    self.cursorView.followingRealCursor = YES;
 
     BOOL isCircleGuide = ([cmd isEqualToString:@"circle"] || [cmd isEqualToString:@"point"]) && nx && ny;
 
     if (isCircleGuide) {
         self.circleCommandTime = now;
-        if (wasHidden || wasFollowingMouse || !self.initializedPos) {
-            CGPoint originPt = self.hasResumePos ? self.resumePosCG : [self currentMouseInCGCoords];
-            self.curX = originPt.x;
-            self.curY = originPt.y;
-            self.initializedPos = YES;
-            [self updateWindowFrame];
-            [self.cursorView triggerRippleAt:now style:HaloRippleStyleDetach];
-        }
-
         CGPoint center = CGPointMake(nx.doubleValue, ny.doubleValue);
         CGFloat rx = nw ? fmax(26.0, fmin(260.0, nw.doubleValue * 0.5 + 14.0)) : 46.0;
         CGFloat ry = nh ? fmax(22.0, fmin(180.0, nh.doubleValue * 0.5 + 12.0)) : 28.0;
 
         [self positionCircleOverlayForCGPoint:center];
+        [self ensureOverlayVisibleAtCGPoint:center];
         self.circleCenter = center;
         self.circleRx = rx;
         self.circleRy = ry;
         self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 3.2;
-        self.circlePhase = HaloCirclePhaseSwoop;
+        self.circlePhase = HaloCirclePhaseDraw;
+        self.circlePhaseStart = now;
         self.circleView.drawProgress = 0.0;
-        self.circleView.strokeAlpha = 0.0;
+        self.circleView.strokeAlpha = 1.0;
         self.circleView.hintAlpha = 0.0;
         self.circleView.hintOffsetY = 4.0;
         self.circleView.hintLabel = label ?: @"";
-
-        CGPoint penStart = haloHandDrawnPoint(center, rx, ry, 0.0);
-        CGFloat dist = hypot(penStart.x - self.curX, penStart.y - self.curY);
-        NSTimeInterval dur = fmin(fmax(0.14 + sqrt(dist) * 0.009 + dist * 0.00005, 0.18), 0.46);
-        [self launchBezierToPoint:penStart duration:dur atTime:now];
-        self.followMouse = NO;
-        self.cursorView.followingRealCursor = NO;
-        self.cursorView.visualMode = HaloVisualModePointer;
-        self.cursorView.statusLabel = @"";
-        self.cursorView.statusBadge = @"";
+        [self invalidateCircleOverlayDirtyRect];
+        CGPoint mouseCg = [self currentMouseInCGCoords];
+        self.curX = mouseCg.x;
+        self.curY = mouseCg.y;
+        self.targetX = mouseCg.x;
+        self.targetY = mouseCg.y;
+        self.initializedPos = YES;
+        [self updateWindowFrame];
     } else {
-        if (self.followMouse) {
-            if (!wasFollowingMouse || wasHidden || !self.initializedPos) {
-                CGPoint mouseCg = [self currentMouseInCGCoords];
-                self.curX = mouseCg.x + 18.0;
-                self.curY = mouseCg.y + 9.0;
-                self.targetX = self.curX;
-                self.targetY = self.curY;
-                self.velX = 0.0;
-                self.velY = 0.0;
-                self.initializedPos = YES;
-                self.bezierActive = NO;
-                [self updateWindowFrame];
-            } else {
-                self.bezierActive = NO;
-            }
-        } else if (nx && ny) {
-            CGFloat x = nx.doubleValue;
-            CGFloat y = ny.doubleValue;
-            BOOL detachClone = (wasHidden || wasFollowingMouse || !self.initializedPos);
-            if (detachClone) {
-                // Reappear from previous simulated cursor position when continuing a session,
-                // or spawn fresh from the user's real mouse on a brand-new session!
-                CGPoint originPt = self.hasResumePos ? self.resumePosCG : [self currentMouseInCGCoords];
-                self.curX = originPt.x;
-                self.curY = originPt.y;
-                self.velX = 0.0;
-                self.velY = 0.0;
-                self.initializedPos = YES;
-                [self updateWindowFrame];
-                [self.cursorView triggerRippleAt:now style:HaloRippleStyleDetach];
-            }
+        CGPoint anchorPt = (nx && ny)
+            ? CGPointMake(nx.doubleValue, ny.doubleValue)
+            : [self currentMouseInCGCoords];
+        self.curX = anchorPt.x;
+        self.curY = anchorPt.y;
+        self.targetX = anchorPt.x;
+        self.targetY = anchorPt.y;
+        self.velX = 0.0;
+        self.velY = 0.0;
+        self.initializedPos = YES;
+        self.pendingArrivalShape = nil;
+        self.pendingArrivalAction = nil;
+        self.cursorView.tiltAngleDeg = 0.0;
+        self.cursorView.flightScale = 1.0;
+        [self updateWindowFrame];
 
-            if ([cmd isEqualToString:@"glide_step"]) {
-                // Direct 1:1 lockstep frame driven by Rust's native 120Hz CGEvent pointer stream
-                self.bezierActive = NO;
-                self.pendingArrivalAction = nil;
-                CGFloat stepDx = x - self.curX;
-                CGFloat stepDy = y - self.curY;
-                CGFloat stepDist = hypot(stepDx, stepDy);
-                self.curX = x;
-                self.curY = y;
-                self.targetX = x;
-                self.targetY = y;
-                self.velX = stepDx * 120.0;
-                self.velY = stepDy * 120.0;
-                self.lastGlideStepTime = (mirrorNum != nil && !mirrorNum.boolValue) ? 0.0 : now;
-                [self updateWindowFrame];
-                if (stepDist >= 1.2) {
-                    [self ensureOverlayVisibleAtCGPoint:CGPointMake(x, y)];
-                    [self.circleView appendTrailPointCG:CGPointMake(x, y) atTime:now];
-                    [self invalidateCircleOverlayDirtyRect];
-                }
-                CGFloat targetTilt = (mirrorNum != nil && !mirrorNum.boolValue)
-                    ? 0.0
-                    : fmax(-6.5, fmin(6.5, stepDx * 0.42));
-                self.tiltDeg += (targetTilt - self.tiltDeg) * 0.38;
-                self.cursorView.useAbsoluteAngle = NO;
-                self.cursorView.tiltAngleDeg = (fabs(self.tiltDeg) < 0.08) ? 0.0 : self.tiltDeg;
-                self.cursorView.flightScale = 1.0;
-                if (self.mirrorSystemCursor) {
-                    self.lastCursorMirrorTime = now;
-                    [self refreshMirroredSystemCursor];
-                }
-                [self.cursorView setNeedsDisplay:YES];
-            } else if ([cmd isEqualToString:@"drag_move"]) {
-                // Direct 1:1 lockstep tracking during active 120Hz drags so cursor never lags behind dragged item
-                self.bezierActive = NO;
-                CGFloat vx = (x - self.curX) * 120.0;
-                self.curX = x;
-                self.curY = y;
-                self.targetX = x;
-                self.targetY = y;
-                self.velX = vx;
-                self.velY = 0.0;
-                [self updateWindowFrame];
-                if (self.mirrorSystemCursor) {
-                    self.lastCursorMirrorTime = now;
-                    [self refreshMirroredSystemCursor];
-                }
-                if (self.isDragging) {
-                    self.circleView.dragEndCG = CGPointMake(x, y);
-                    [self invalidateCircleOverlayDirtyRect];
-                }
-                [self.cursorView setNeedsDisplay:YES];
-            } else if ([cmd isEqualToString:@"move"] || [cmd isEqualToString:@"click"]
-                       || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]
-                       || [cmd isEqualToString:@"drag_start"]) {
-                // Channel 1 (Motion) + Channel 2 (Shape):
-                // Smoothly redirect Bezier from current live coordinates without shape-flicker;
-                // flush any nearly-arrived pending click/scroll feedback before starting the new glide.
-                if (self.bezierActive && self.pendingArrivalAction.length > 0) {
-                    CGFloat remDist = hypot(self.bezierEnd.x - self.curX, self.bezierEnd.y - self.curY);
-                    if (remDist <= 24.0) {
-                        NSString *prevAct = self.pendingArrivalAction;
-                        if ([prevAct isEqualToString:@"click"]) {
-                            [self.cursorView triggerRippleAt:now style:HaloRippleStyleLeft];
-                        } else if ([prevAct isEqualToString:@"right_click"]) {
-                            [self.cursorView triggerRippleAt:now style:HaloRippleStyleRight];
-                        }
-                    }
-                }
-                CGFloat dist = hypot(x - self.curX, y - self.curY);
-                NSString *targetShape = shapeStr.length > 0
-                    ? shapeStr
-                    : ([cmd isEqualToString:@"drag_start"]
-                        ? @"grab"
-                        : (self.cursorView.cursorShape.length > 0 && dist <= 16.0
-                            ? self.cursorView.cursorShape
-                            : @"arrow"));
-                if (dist > 6.0) {
-                    NSTimeInterval reqDur = durNum ? durNum.doubleValue : 0.0;
-                    // Only revert to arrow during longer cross-element glides; keep stable shape on micro-moves
-                    if (dist > 18.0 && ![self.cursorView.cursorShape isEqualToString:targetShape]) {
-                        self.cursorView.cursorShape = @"arrow";
-                    }
-                    self.pendingArrivalShape = targetShape;
-                    if ([cmd isEqualToString:@"click"] || [cmd isEqualToString:@"right_click"] || [cmd isEqualToString:@"scroll"]) {
-                        self.pendingArrivalAction = cmd;
-                        self.pendingScrollDx = ndx ? ndx.doubleValue : 0.0;
-                        self.pendingScrollDy = ndy ? ndy.doubleValue : -240.0;
-                        self.pendingScrollDuration = durNum
-                            ? fmax(0.42, durNum.doubleValue + 0.18)
-                            : kScrollEffectDuration;
-                    } else {
-                        self.pendingArrivalAction = nil;
-                    }
-                    [self launchBezierToPoint:CGPointMake(x, y) duration:reqDur atTime:now];
-                } else {
-                    self.bezierActive = NO;
-                    self.curX = x;
-                    self.curY = y;
-                    self.targetX = x;
-                    self.targetY = y;
-                    self.velX = 0.0;
-                    self.velY = 0.0;
-                    self.cursorView.tiltAngleDeg = 0.0;
-                    self.cursorView.flightScale = 1.0;
-                    self.cursorView.cursorShape = targetShape;
-                    self.pendingArrivalShape = nil;
-                    self.pendingArrivalAction = nil;
-                    [self updateWindowFrame];
-                }
-            } else {
-                // drag_end or other terminal spatial command at exact target
-                self.bezierActive = NO;
-                self.curX = x;
-                self.curY = y;
-                self.targetX = x;
-                self.targetY = y;
-                self.velX = 0.0;
-                self.velY = 0.0;
-                self.cursorView.tiltAngleDeg = 0.0;
-                self.cursorView.flightScale = 1.0;
-                self.pendingArrivalShape = nil;
-                self.pendingArrivalAction = nil;
-                [self updateWindowFrame];
+        if ([cmd isEqualToString:@"glide_step"]) {
+            self.lastGlideStepTime = (mirrorNum != nil && !mirrorNum.boolValue) ? 0.0 : now;
+            [self.cursorView setNeedsDisplay:YES];
+        } else if ([cmd isEqualToString:@"drag_move"]) {
+            if (self.isDragging) {
+                self.circleView.dragEndCG = anchorPt;
+                [self invalidateCircleOverlayDirtyRect];
             }
+            [self.cursorView setNeedsDisplay:YES];
         }
     }
 

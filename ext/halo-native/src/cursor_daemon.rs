@@ -188,23 +188,11 @@ pub fn set_recording_cadence(recording_active: bool) {
     }
 }
 
-/// Returns the virtual cursor's current known logical coordinates if detached,
-/// or falls back to the user's real physical cursor location when not yet detached.
+/// Always returns the live macOS real system cursor position (simulated cursor removed).
 pub fn current_anchor_position() -> (f64, f64) {
     #[cfg(target_os = "macos")]
     {
-        if !cfg!(test)
-            && let Ok(guard) = DAEMON.lock()
-            && let Some(state) = guard.as_ref()
-        {
-            if state.detached {
-                return (state.last_x, state.last_y);
-            }
-            if let Some(rp) = state.resume_pos {
-                return rp;
-            }
-        }
-        return crate::ffi::cursor_location();
+        crate::ffi::cursor_location()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -259,7 +247,7 @@ pub fn send_full(
     label: Option<&str>,
     mode: Option<&str>,
     level: Option<f64>,
-    follow: Option<bool>,
+    _follow: Option<bool>,
     force_follow: Option<bool>,
     resume_from_last: Option<bool>,
     hold_seconds: Option<f64>,
@@ -282,7 +270,7 @@ pub fn send_full(
             label,
             mode,
             level,
-            follow,
+            _follow,
             force_follow,
             resume_from_last,
             hold_seconds,
@@ -339,56 +327,15 @@ pub fn send_full(
             state.detached = false;
         }
 
-        let is_spatial_cmd = matches!(
-            cmd,
-            "move"
-                | "glide_step"
-                | "click"
-                | "right_click"
-                | "drag_start"
-                | "drag_move"
-                | "drag_end"
-                | "scroll"
-                | "point"
-                | "circle"
-        );
-
-        if cmd == "clear_all" {
-            state.detached = false;
-            state.resume_pos = None;
-        } else if cmd == "hide" {
-            if state.detached {
-                state.resume_pos = Some((state.last_x, state.last_y));
-            }
-            state.detached = false;
-        } else if force_follow == Some(true) {
-            state.detached = false;
-        } else if resume_from_last == Some(true) && state.resume_pos.is_some() {
-            state.detached = true;
-            if let Some((rx, ry)) = state.resume_pos {
-                state.last_x = rx;
-                state.last_y = ry;
-            }
-        } else if is_spatial_cmd {
-            state.detached = true;
-            if let (Some(nx), Some(ny)) = (x, y) {
-                state.last_x = nx;
-                state.last_y = ny;
-                state.resume_pos = Some((nx, ny));
-            }
+        // Companion HUD always tracks the real macOS system pointer (no detached simulated cursor).
+        state.detached = false;
+        state.resume_pos = None;
+        if let (Some(nx), Some(ny)) = (x, y) {
+            state.last_x = nx;
+            state.last_y = ny;
         }
-
-        // Do NOT force `follow: true` onto coordinate-less status/mode commands when the virtual
-        // cursor is already detached for an active task — `halo_cursor.m` keeps it parked visibly
-        // in place and updates its label/spinner smoothly without ever jumping back mid-task!
-        let effective_follow = if force_follow == Some(true) {
-            Some(true)
-        } else if state.detached {
-            None
-        } else {
-            follow
-        };
-        let send_coords = effective_follow != Some(true);
+        let effective_follow = Some(true);
+        let send_coords = x.is_some() && y.is_some();
         let safe_label_owned: Option<String> = label.map(|s| {
             let single_line: String = s
                 .replace(['\r', '\n', '\t'], " ")

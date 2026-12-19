@@ -176,6 +176,8 @@ export interface StreamMicPollResult {
   gateOpen?: boolean;
   bargeIn?: boolean;
   speaking?: boolean;
+  ttsInFlight?: boolean;
+  bufferedMs?: number;
   chunks: string[];
 }
 

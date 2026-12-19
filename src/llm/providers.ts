@@ -5,7 +5,6 @@ export type ProtocolKind = "openai" | "anthropic" | "gemini";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type ModelRoleId = "control" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
-export type ProactiveLevel = "off" | "pull" | "ambient";
 export type MouseSpeed = "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
 
@@ -581,7 +580,6 @@ export interface HaloSettings {
   memoryAutoExtract: boolean;
   knowledgeEnabled: boolean;
   knowledgeExternalDirs: string[];
-  proactiveLevel: ProactiveLevel;
   autoEvolutionEnabled: boolean;
   skillsEnabled: boolean;
   disabledSkillIds: string[];
@@ -736,7 +734,6 @@ function buildDefaultSettings(): HaloSettings {
     memoryAutoExtract: true,
     knowledgeEnabled: true,
     knowledgeExternalDirs: [],
-    proactiveLevel: "ambient",
     autoEvolutionEnabled: true,
     skillsEnabled: true,
     disabledSkillIds: [],
@@ -945,12 +942,6 @@ export async function loadSettings(): Promise<void> {
         knowledgeExternalDirs: Array.isArray(parsed.knowledgeExternalDirs)
           ? parsed.knowledgeExternalDirs.filter((x): x is string => typeof x === "string")
           : [],
-        proactiveLevel:
-          parsed.proactiveLevel === "off" ||
-          parsed.proactiveLevel === "pull" ||
-          parsed.proactiveLevel === "ambient"
-            ? parsed.proactiveLevel
-            : defaults.proactiveLevel,
         autoEvolutionEnabled:
           typeof parsed.autoEvolutionEnabled === "boolean"
             ? parsed.autoEvolutionEnabled
@@ -1206,11 +1197,6 @@ export function setKnowledgeExternalDirs(knowledgeExternalDirs: string[]): void 
     new Set(knowledgeExternalDirs.map((d) => d.trim()).filter(Boolean)),
   ).slice(0, 12);
   void saveSettings({ ...s, knowledgeExternalDirs: deduped });
-}
-
-export function setProactiveLevel(proactiveLevel: ProactiveLevel): void {
-  const s = settings();
-  void saveSettings({ ...s, proactiveLevel });
 }
 
 export function setAutoEvolutionEnabled(autoEvolutionEnabled: boolean): void {

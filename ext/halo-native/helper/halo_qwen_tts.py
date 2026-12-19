@@ -181,14 +181,14 @@ def synthesize_stream(
         lang = detect_language(seg)
         token_cap = min(1280, max(160, len(seg) * 18))
         # Adaptive two-stage streaming_interval (qwen3_tts uses int(interval * 12.5) tokens/chunk):
-        # - First segment of a fresh turn: 0.56s (7 tokens) for snappy ~0.55s TTFA without
-        #   over-fragmenting Metal speech-tokenizer decode calls.
-        # - Continuation segments/clauses while CoreAudio already has buffered audio: 0.88s
-        #   (11 tokens) for significantly higher RTF & silky prosody under concurrent GPU load.
+        # - First segment of a fresh turn: 0.48s (6 tokens) for snappy ~0.48s TTFA so voice lands
+        #   right as the real mouse starts gliding during talk-while-acting.
+        # - Continuation segments/clauses while CoreAudio already has buffered audio: 0.72s
+        #   (9 tokens) for high Metal throughput & smooth prosody without slow cancel latency.
         if is_turn_first and seg_idx == 0:
-            interval = 0.56
+            interval = 0.48
         else:
-            interval = 0.88
+            interval = 0.72
         gen = _make_generator(
             model=model,
             text=seg,

@@ -273,6 +273,8 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
 
 let globalTurnSeq = 100;
 let latestSpeakerActive = false;
+let latestTtsInFlight = false;
+let latestBufferedMs = 0;
 
 export function nextLocalTurnGen(): number {
   globalTurnSeq += 1;
@@ -281,6 +283,70 @@ export function nextLocalTurnGen(): number {
 
 export function isLocalSpeakerActive(): boolean {
   return latestSpeakerActive;
+}
+
+export function isLocalTtsSynthesizing(): boolean {
+  return latestTtsInFlight;
+}
+
+export function getLocalSpeechBufferedMs(): number {
+  return latestBufferedMs;
+}
+
+export function isLocalSpeechBusy(): boolean {
+  return latestSpeakerActive || latestTtsInFlight || latestBufferedMs > 0;
+}
+
+/**
+ * Waits until Halo finishes speaking any queued/in-flight TTS narration (used for explicit
+ * step-by-step guided narration like "鼠标走一步、语音介绍一步" or "说完谢幕语再停录屏").
+ * Immediately aborts if `signal` aborts or the user interrupts via barge-in.
+ */
+export async function waitForLocalSpeechIdle(
+  maxMs = 15_000,
+  signal?: AbortSignal,
+  opts?: { probeBusy?: () => boolean; minGraceMs?: number },
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  const probe = opts?.probeBusy ?? isLocalSpeechBusy;
+  // Give a brief grace window if audio was just enqueued and CoreAudio/TTS hasn't flipped yet.
+  const minGrace = Math.max(0, opts?.minGraceMs ?? 120);
+  const startedAt = Date.now();
+  const deadline = startedAt + Math.max(120, Math.min(30_000, maxMs));
+  let sawBusy = probe();
+  while (!signal?.aborted && Date.now() < deadline) {
+    const busy = probe();
+    if (busy) {
+      sawBusy = true;
+    } else if (sawBusy || Date.now() - startedAt >= minGrace) {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 35));
+  }
+  return !probe();
+}
+
+/**
+ * Anti-drift pacing helper: when continuous talk-while-acting steps are both speaking and moving
+ * the real mouse, pauses briefly only if CoreAudio already holds a large backlog (`> highWaterMs`)
+ * until it drains below `targetMs`, keeping voice and cursor naturally synchronized without
+ * ever drifting 10-20s apart.
+ */
+export async function waitForLocalSpeechBacklogBelow(
+  targetMs = 1400,
+  highWaterMs = 2800,
+  maxMs = 4500,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+  if (latestBufferedMs <= highWaterMs) return;
+  const deadline = Date.now() + Math.max(200, maxMs);
+  while (!signal?.aborted && Date.now() < deadline) {
+    if (latestBufferedMs <= targetMs || (!latestSpeakerActive && !latestTtsInFlight)) {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
 }
 
 const CRITICAL_MID_ACTION_SPEECH_RE =
@@ -304,15 +370,9 @@ export interface LocalSpeechPipelineOptions {
   contextHint?: string;
   /** When true, holds premature "already done!" claims until finish(false) confirms no tool call is pending. */
   deferPrematureCompletion?: boolean;
-  /**
-   * When true (used for intermediate steps >= 1 in live voice mode), holds streamed text until
-   * we know whether this step emits tool calls: routine tool steps stay silent (unless speech is
-   * a critical blocker/question), while final replies (!hasToolCalls) speak cleanly.
-   */
-  deferIntermediateUntilNoToolCalls?: boolean;
   /** Optional explicit cap on clauses spoken during a step that emits tool calls. */
   maxToolStepClauses?: number;
-  /** Live CoreAudio speaking probe used to avoid queueing redundant intermediate narration while previous speech is still playing. */
+  /** Live CoreAudio speaking probe used for lead-in sync. */
   isSpeakerActive?: () => boolean;
   onDisplayText?: (text: string) => void;
   onPoint?: (point: ParsedPointTag) => void;
@@ -322,20 +382,16 @@ export interface LocalSpeechPipelineOptions {
 }
 
 /**
- * Action-Synced Speech Pipeline (知行合一语音同步管线):
+ * Full-Duplex Action-Synced Speech Pipeline (边操作边说话 · 节奏同步管线):
  * - Shares one monotonic `turnGen` across multi-step desktop actions so clauses never cut each other off.
+ * - Streams spoken narration fluidly alongside real mouse/keyboard actions (no legacy quiet-step gate).
  * - Holds premature completion claims ("已经打开了 / 搞定了") until `finish(hasToolCalls=false)` confirms
- *   the action has actually completed, preventing "mouth ahead of mouse" (消息在前面跑，操作在后面追).
- * - Immediately locks further narration once `markToolCallStarted()` fires during an action step (at most
- *   one brief lead-in acknowledgement accompanies the mouse click/action).
- * - Suppresses redundant intermediate-step narration on step >= 1 when CoreAudio is still speaking so voice
- *   never falls behind fast multi-step cursor actions.
+ *   the action has actually completed, preventing "mouth ahead of mouse".
  */
 export class LocalSpeechPipeline {
   readonly turnGen: number;
   private readonly stepIndex: number;
   private readonly deferPrematureCompletion: boolean;
-  private readonly deferIntermediateUntilNoToolCalls: boolean;
   private readonly maxToolStepClauses?: number;
   private readonly isSpeakerActiveProbe?: () => boolean;
   private readonly enqueueSink: (
@@ -360,7 +416,6 @@ export class LocalSpeechPipeline {
     this.turnGen = opts.turnGen ?? nextLocalTurnGen();
     this.stepIndex = opts.stepIndex ?? 0;
     this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
-    this.deferIntermediateUntilNoToolCalls = opts.deferIntermediateUntilNoToolCalls ?? false;
     this.maxToolStepClauses = opts.maxToolStepClauses;
     this.isSpeakerActiveProbe = opts.isSpeakerActive;
     this.enqueueSink =
@@ -476,23 +531,8 @@ export class LocalSpeechPipeline {
   ): void {
     if (this.cancelled || !clause.trim()) return;
 
-    // Quiet intermediate-step gate: on step >= 1 when enabled, hold streamed text until we know
-    // whether this step invokes routine tools (stay silent) vs. finishes the task (speak cleanly).
-    if (this.deferIntermediateUntilNoToolCalls) {
-      if (this.toolCallStarted) {
-        if (isCriticalMidActionSpeech(clause) && this.emittedClauseCount < 1) {
-          this.enqueueNow(clause, toneInstruct);
-        }
-        return;
-      }
-      if (!isFinalFlush) {
-        this.heldClauses.push({ clause, toneInstruct });
-        return;
-      }
-    }
-
     // Lightweight premature-completion guard:
-    // Allow natural full-duplex narration/chat WHILE operating the mouse & keyboard freely,
+    // Allow natural full-duplex narration/chat WHILE operating the real mouse & keyboard freely,
     // and only hold/skip explicit "already done!" completion claims when tool calls are pending.
     if (this.deferPrematureCompletion && isPrematureCompletionClaim(clause)) {
       if (this.toolCallStarted) {
@@ -504,17 +544,10 @@ export class LocalSpeechPipeline {
       }
     }
 
-    // Gentle backlog guard: allow natural chat-while-acting across steps, only capping
-    // extreme multi-sentence queues while audio is already playing behind fast cursor actions.
+    // Generous safety cap so natural multi-clause talk-while-acting narration flows freely
+    // without silently truncating mid-sentence.
     if (this.toolCallStarted) {
-      const maxClauses =
-        this.maxToolStepClauses !== undefined
-          ? this.maxToolStepClauses
-          : this.stepIndex >= 1
-            ? this.isSpeakerActiveProbe?.()
-              ? 2
-              : 3
-            : 4;
+      const maxClauses = this.maxToolStepClauses !== undefined ? this.maxToolStepClauses : 8;
       if (this.emittedClauseCount >= maxClauses) {
         return;
       }
@@ -527,15 +560,6 @@ export class LocalSpeechPipeline {
   markToolCallStarted(_toolName?: string): void {
     if (this.toolCallStarted) return;
     this.toolCallStarted = true;
-    if (this.deferIntermediateUntilNoToolCalls && this.heldClauses.length > 0) {
-      const pending = this.heldClauses.splice(0, this.heldClauses.length);
-      for (const item of pending) {
-        if (isCriticalMidActionSpeech(item.clause) && this.emittedClauseCount < 1) {
-          this.enqueueNow(item.clause, item.toneInstruct);
-        }
-      }
-      return;
-    }
     // Discard only premature completion claims held before tool execution began;
     // normal live narration continues flowing smoothly alongside the action.
     this.heldClauses = [];
@@ -757,22 +781,15 @@ export function buildLiveCursorPayload(
     };
   }
 
-  // thinking: keep simulated pointer poised ONLY when actively between mouse actions
-  return opts?.keepDetached
-    ? {
-        cmd: "mode",
-        mode: "spinner",
-        label,
-        ...(badge !== undefined ? { badge } : {}),
-      }
-    : {
-        cmd: "mode",
-        mode: "spinner",
-        follow: true,
-        forceFollow: true,
-        label,
-        ...(badge !== undefined ? { badge } : {}),
-      };
+  // Real macOS cursor companion HUD always follows the real system pointer cleanly.
+  return {
+    cmd: "mode",
+    mode: "spinner",
+    follow: true,
+    forceFollow: true,
+    label,
+    ...(badge !== undefined ? { badge } : {}),
+  };
 }
 
 /**
@@ -810,6 +827,9 @@ let pendingPttCommitAfterConnect = false;
 let pendingPttCancelDuringConnect = false;
 
 export function interruptLocalSpeech(): void {
+  latestSpeakerActive = false;
+  latestTtsInFlight = false;
+  latestBufferedMs = 0;
   void Native.voiceStopSpeak().catch(() => undefined);
 }
 
@@ -876,6 +896,8 @@ export async function stopLocalLiveSession(): Promise<void> {
   realtimeLiveMuted.set(false);
   realtimeLiveStatus.set("未连接");
   latestSpeakerActive = false;
+  latestTtsInFlight = false;
+  latestBufferedMs = 0;
   clearCursorActivity("live_voice", { force: true });
   resetLiveCursorStateCache();
 
@@ -901,6 +923,8 @@ export async function startLocalLiveSession(params: {
   realtimeLiveStatus.set("准备本地语音…");
   syncLiveCursorState("connecting", { force: true });
   latestSpeakerActive = false;
+  latestTtsInFlight = false;
+  latestBufferedMs = 0;
   pendingPttCommitAfterConnect = false;
   pendingPttCancelDuringConnect = false;
 
@@ -1246,6 +1270,8 @@ export async function startLocalLiveSession(params: {
           const bargeIn = Boolean(poll.bargeIn);
           const speakerActive = Boolean(poll.speaking);
           latestSpeakerActive = speakerActive;
+          latestTtsInFlight = Boolean(poll.ttsInFlight);
+          latestBufferedMs = typeof poll.bufferedMs === "number" ? Math.max(0, poll.bufferedMs) : 0;
 
           if (speakerActive !== prevSpeaking) {
             prevSpeaking = speakerActive;

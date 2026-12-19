@@ -286,27 +286,19 @@ export function flushCursorStatus(opts?: { force?: boolean }): void {
   }
 
   cursorSuspendedForCircle = false;
-  const effectiveDetached = snap.keepDetached || spatialDwellActive;
-  const payload: Parameters<typeof Native.virtualCursor>[0] = effectiveDetached
-    ? {
-        cmd: "mode",
-        mode: snap.mode,
-        label: snap.label,
-        badge: snap.badge ?? "",
-        resumeFromLast: snap.resumeFromLast || undefined,
-      }
-    : {
-        cmd: "mode",
-        mode: snap.mode,
-        follow: true,
-        forceFollow: true,
-        level: snap.level,
-        label: snap.label,
-        badge: snap.badge ?? "",
-        resumeFromLast: snap.resumeFromLast || undefined,
-      };
+  // Real macOS system cursor mode: companion HUD always follows the real pointer cleanly
+  // (no detached simulated cursor fighting for ownership).
+  const payload: Parameters<typeof Native.virtualCursor>[0] = {
+    cmd: "mode",
+    mode: snap.mode,
+    follow: true,
+    forceFollow: true,
+    level: snap.level,
+    label: snap.label,
+    badge: snap.badge ?? "",
+  };
 
-  const key = `${snap.mode}|${snap.label}|${snap.badge ?? ""}|${effectiveDetached ? "d" : "f"}`;
+  const key = `${snap.mode}|${snap.label}|${snap.badge ?? ""}|f`;
   if (!opts?.force && key === lastDispatchedKey) return;
   lastDispatchedKey = key;
   dispatchSink(payload);

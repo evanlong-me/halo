@@ -544,9 +544,10 @@ export class StreamingSpeechChunker {
     this.spokenPending = parsePointTag(toneParsed.cleanText).spokenText;
 
     while (this.spokenPending.length > 0) {
-      // Keep first-clause TTFA super snappy (6 chars), then batch subsequent clauses to >= 24 chars
-      // so Qwen3-TTS synthesizes continuous prosody instead of chopping into tiny micro-prefills.
-      const minLen = this.emittedFirst ? 24 : 6;
+      // Keep first-clause TTFA ultra-snappy (6 chars) and subsequent clauses responsive (14 chars)
+      // so speech starts streaming while LLM is emitting tool calls; halo_qwen_tts.py automatically
+      // coalesces any clauses that queue up while the GPU is busy, giving BOTH low latency and zero prefill stalls!
+      const minLen = this.emittedFirst ? 14 : 6;
       const strongMatch = /[。！？!?\n]/.exec(this.spokenPending);
       const softMatch = /[，、；,;：:]/.exec(this.spokenPending);
 
@@ -555,7 +556,7 @@ export class StreamingSpeechChunker {
         cutIdx = strongMatch.index + 1;
       } else if (!this.emittedFirst && softMatch && softMatch.index + 1 >= 6) {
         cutIdx = softMatch.index + 1;
-      } else if (this.spokenPending.length >= 56 && softMatch && softMatch.index + 1 >= 22) {
+      } else if (this.spokenPending.length >= 38 && softMatch && softMatch.index + 1 >= 14) {
         cutIdx = softMatch.index + 1;
       } else if (!this.emittedFirst && this.spokenPending.length >= 26) {
         const sp = this.spokenPending.lastIndexOf(" ", 26);

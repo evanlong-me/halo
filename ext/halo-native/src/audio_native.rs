@@ -555,6 +555,8 @@ pub struct StreamMicPollResult {
     pub gate_open: bool,
     pub barge_in: bool,
     pub speaking: bool,
+    pub tts_in_flight: bool,
+    pub buffered_ms: u64,
     pub chunks: Vec<String>,
 }
 
@@ -839,8 +841,11 @@ pub fn stream_mic_set_barge_in_enabled(enabled: bool) {
 
 pub fn stream_mic_poll() -> StreamMicPollResult {
     // Report TRUE audible speaker playback (`stream_audio_is_active()`), NOT silent GPU synthesis
-    // pre-roll, so the UI / cursor never displays "正在说话…" when zero sound is coming out!
+    // pre-roll, so the UI / cursor never displays "正在说话…" when zero sound is coming out,
+    // alongside exact CoreAudio buffer depth (`buffered_ms`) and `tts_in_flight` for step pacing.
     let speaking = stream_audio_is_active();
+    let tts_in_flight = crate::voice::is_tts_in_flight();
+    let buffered_ms = stream_audio_buffered_ms();
     #[cfg(target_os = "macos")]
     {
         if let Ok(mut st) = stream_mic_shared().lock() {
@@ -853,6 +858,8 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
                 gate_open: st.gate_open,
                 barge_in,
                 speaking,
+                tts_in_flight,
+                buffered_ms,
                 chunks,
             }
         } else {
@@ -862,6 +869,8 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
                 gate_open: false,
                 barge_in: false,
                 speaking,
+                tts_in_flight,
+                buffered_ms,
                 chunks: Vec::new(),
             }
         }
@@ -874,6 +883,8 @@ pub fn stream_mic_poll() -> StreamMicPollResult {
             gate_open: false,
             barge_in: false,
             speaking,
+            tts_in_flight,
+            buffered_ms,
             chunks: Vec::new(),
         }
     }
@@ -1197,6 +1208,35 @@ fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngine, String>
         buffers,
         shared,
     })
+}
+
+pub fn stream_audio_buffered_ms() -> u64 {
+    if cfg!(test) {
+        return 0;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if STREAM_OUT_SOFT_STOP.load(Ordering::Acquire) {
+            return 0;
+        }
+        let Ok(guard) = stream_out_slot().lock() else {
+            return 0;
+        };
+        let Some(eng) = guard.as_ref() else {
+            return 0;
+        };
+        let Ok(st) = unsafe { &*eng.shared }.lock() else {
+            return 0;
+        };
+        if !st.running || st.sample_rate == 0 {
+            return 0;
+        }
+        ((st.samples.len() as u64).saturating_mul(1000)) / (st.sample_rate as u64)
+    }
 }
 
 pub fn stream_audio_is_active() -> bool {

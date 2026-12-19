@@ -1,18 +1,17 @@
 /**
- * Semi-Proactive Non-Intrusive Assistance Engine for Halo.
+ * Unified Proactive Context & Initiative Engine for Halo's Autonomous Agent.
  *
- * Philosophy ("半主动分忧 · 三不打扰原则"):
- *  - NEVER steal focus, NEVER pop modal alerts, NEVER execute destructive/external actions unilaterally.
- *  - L1 Pull-Proactive: The instant the user opens Halo, read zero-vision metadata (frontmost app +
- *    clipboard fingerprint + current focus) in <30ms and surface 2-3 context-matched quick suggestions.
- *  - L2 Silent Prep + Ambient Ready: Quietly prepare 1 lightweight draft/insight in the background for
+ * Always-on (no legacy "半主动" mode toggle):
+ *  - L1 Contextual Quick Suggestions: The instant the user opens Halo, read zero-vision metadata
+ *    (frontmost app + clipboard fingerprint + current focus) in <30ms and surface 3 tailored actions.
+ *  - L2 Silent Background Prep: Quietly prepare 1 lightweight draft/insight in the background for
  *    high-signal moments (copied stack trace, long foreign text, or late-night fatigue) governed by a
  *    strict Silence Budget (2h cooldown per kind, auto-backoff after 2 ignores, 15m auto-expiry).
  */
 
 import { Storage, signal } from "nsh";
 import { callModel } from "../llm/client";
-import { getBackgroundProvider, settings } from "../llm/providers";
+import { getBackgroundProvider } from "../llm/providers";
 import { Native } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import { memoryProfile } from "./memory";
@@ -259,10 +258,6 @@ export function resetProactiveStateForTests(): void {
  */
 export async function refreshPullSuggestions(): Promise<PullSuggestion[]> {
   pruneExpiredAmbientCard();
-  if (settings().proactiveLevel === "off") {
-    pullSuggestions.set(DEFAULT_QUICK_PROMPTS);
-    return DEFAULT_QUICK_PROMPTS;
-  }
 
   try {
     const [front, clip] = await Promise.all([
@@ -286,8 +281,7 @@ export async function refreshPullSuggestions(): Promise<PullSuggestion[]> {
 
 async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
   pruneExpiredAmbientCard();
-  const s = settings();
-  if (s.proactiveLevel !== "ambient" || isBusy() || prepInFlight || ambientCard() !== null) {
+  if (isBusy() || prepInFlight || ambientCard() !== null) {
     return;
   }
 

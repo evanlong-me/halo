@@ -36,6 +36,8 @@ import {
   stopLocalLiveSession,
   syncLiveCursorState,
   toggleLocalLiveMute,
+  waitForLocalSpeechBacklogBelow,
+  waitForLocalSpeechIdle,
   type LocalRealtimeMode,
 } from "./local-live";
 import {
@@ -666,6 +668,16 @@ function triggerCursorPointFromTag(
     coordMode,
   );
   const label = parsed.label || "这里";
+  // Glide the real macOS system mouse smoothly to the pointed element right as voice mentions it,
+  // alongside the hand-drawn highlight circle (enables natural "鼠标走一步、语音介绍一步").
+  void Native.mouseAction({
+    action: "move",
+    x: globalPt.x,
+    y: globalPt.y,
+    coordinateSpace: "logical",
+    label,
+    speed: "fast",
+  }).catch(() => undefined);
   circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.6);
   if (sessionId) {
     appendRecordedStep(sessionId, {
@@ -800,6 +812,8 @@ function friendlyToolStatus(name: string): string {
       return "准备问题反馈…";
     case "wait":
       return "稍候…";
+    case "wait_for_speech":
+      return "等播报说完…";
     case "run_shell":
       return "处理中…";
     default:
@@ -955,7 +969,7 @@ const SPOKEN_OUTPUT_NOTE =
   "Output plain spoken prose matching the user's language, without markdown, emojis, or bracket tags.";
 
 const PURE_MOUSE_KEYBOARD_RULE =
-  "Execute GUI interactions via simulated mouse/keyboard tools (not AppleScript or shell GUI scripts), and use `run_shell` directly for file, git, code, or CLI tasks.";
+  "PROACTIVE REAL-MOUSE AUTONOMY: You are a fully proactive, end-to-end autonomous macOS Agent that directly operates the real macOS system mouse and keyboard (`mouse_*`, `screen_sweep_sample`, `keyboard_*`, `open_app`, `open_url`). Never use AppleScript or shell GUI scripts for UI actions; use `run_shell` for files, git, code, or CLI workflows. Take full initiative to complete the user's goal end-to-end without stopping for unnecessary confirmations on normal actions.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
   "FAST/SLOW DUAL-LOOP GUI EXECUTION (快慢双环流畅操作):",
@@ -1000,8 +1014,8 @@ function buildSystemPrompt(
   );
 
   const modeDesc = liveVoiceMode
-    ? "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` (with `coordinate_space: 'normalized'`) or end with `[POINT:x,y:label]` using normalized 0..1000 coordinates."
-    : "When the user asks to perform an action, execute via Halo's simulated mouse/keyboard tools; when asking where/how without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
+    ? "When the user asks to perform an action, directly execute via Halo's real macOS mouse/keyboard tools; when introducing or pointing out items on screen, move the real mouse with `mouse_move` / `annotate_screen` (`coordinate_space: 'normalized'`) or embed `[POINT:x,y:label]` inline so the real mouse glides smoothly to each spot as you speak."
+    : "When the user asks to perform an action, directly execute via Halo's real macOS mouse/keyboard tools; when showing where something is without clicking, call `annotate_screen` or end with `[POINT:x,y:label]`.";
 
   const obsHint = liveVoiceMode && visionEnabled
     ? "LIVE REAL-TIME SCREEN ACTIVE: You are seeing live real-time frames of the user's shared Mac screen—fresh frames arrive automatically when the user speaks, whenever the screen changes between steps, and right after desktop actions (keeping pre-action and post-action frames for visual comparison). Act directly using `coordinate_space: 'normalized'` (0..1000) for visual targets or `coordinate_space: 'logical'` for `get_ui_tree` `(cx, cy)`. You can also call `capture_screen` anytime if an app or webpage finished loading asynchronously and you want a fresh frame immediately."
@@ -1012,10 +1026,9 @@ function buildSystemPrompt(
   const liveRules = liveVoiceMode
     ? [
         "LIVE VOICE MODE: You are chatting directly with the user in full-duplex real-time voice while seeing and operating their Mac screen together.",
-        "NATURAL CHAT-WHILE-ACTING (边说边聊边操作):",
-        "- Talk like a relaxed, responsive friend sitting right beside the user—feel free to chat naturally, comment on what you see on screen, share your thinking, or react to the user's remarks BEFORE, DURING, and AFTER desktop actions. Do NOT force yourself to stay silent during intermediate steps or artificially squeeze replies into a rigid character/sentence count.",
-        "- Match the user's vibe and pacing naturally: keep it snappy when they want quick hands-on execution, and feel free to expand or banter when they are chatting, brainstorming, or looking at something together.",
-        "- Avoid robotic play-by-play narration ('我现在点击坐标 X, Y'); instead speak naturally about what's happening or continue the conversation smoothly while your hands work.",
+        "NATURAL CHAT-WHILE-ACTING & STEP-PACED RHYTHM (边操作边说话 & 鼠标走一步、语音介绍一步):",
+        "- Talk like a relaxed, responsive companion sitting right beside the user—speak naturally BEFORE, DURING, and AFTER real mouse actions so voice and hands flow together seamlessly. Never artificially stay silent during steps or force robotic coordinate readouts ('我现在点击 X, Y').",
+        "- STEP-BY-STEP PACING CONTROL: Whenever the user asks for a guided walkthrough, screen-recording demo, or strict timing ('鼠标走一步、语音介绍一步', '介绍完再点下一个', '说完谢幕语再停录屏'), pass `wait_for_speech: true` on the next `mouse_move`/`mouse_click` OR call `wait_for_speech` before a critical click (such as stopping screen recording) so your spoken sentence finishes cleanly before the mouse moves or clicks! You can also embed `[POINT:x,y:label]` inline to glide the real mouse to each element as you introduce it.",
         "- FAST/SLOW DUAL-LOOP & VISUAL VERIFICATION: Keep strict single-step verification for app launches, toggles (play/pause ▶/⏸, mute, switch, checkbox), and uncertain clicks; for smooth deterministic flows (e.g. click input -> Cmd+A -> type -> Enter, consecutive scrolls/nav keys, or hover -> click), chain them cleanly in one turn! For searching along a video progress bar/slider or scanning a long page, prefer `screen_sweep_sample` to scan 5-6 points in one smooth sweep. NEVER claim a click, playback, paste (`Cmd+V`), type, open_app, or send has ALREADY succeeded before the latest post-action screen visibly confirms it (saying '我这就帮你点开/扫一下' while acting is completely fine).",
         "- NATURAL INTERRUPTION & TOPIC PIVOT: If the user interrupts you mid-sentence ('[被用户打断]' or 'User interrupted'), NEVER resume or mechanically finish reciting your previous cut-off reply, and NEVER treat messages as a rigid FIFO queue. Immediately drop the cut-off sentence, pivot seamlessly to the user's new intent, and respond or act right away.",
         "- For multi-step tasks, keep advancing smoothly step-by-step until every planned step is genuinely finished, chatting naturally along the way if helpful and wrapping up once the screen visibly confirms completion.",
@@ -1109,6 +1122,8 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "准备问题反馈…";
     case "wait":
       return "等待中…";
+    case "wait_for_speech":
+      return "等待播报完成…";
     default:
       if (isMcpToolName(name)) {
         const parts = name.split("__");
@@ -1433,6 +1448,18 @@ async function executeToolBody(
     const takeover = await Native.checkHumanTakeover(65);
     if (takeover.moved) {
       throw new Error("__HUMAN_TAKEOVER__");
+    }
+  }
+
+  // Explicit "鼠标走一步、语音介绍一步" / "说完再点" pacing gate when requested by the tool call
+  if (
+    args.wait_for_speech === true &&
+    realtimeLiveActive() &&
+    (name.startsWith("mouse_") || name === "screen_sweep_sample")
+  ) {
+    await waitForLocalSpeechIdle(15_000, signalRef);
+    if (signalRef?.aborted) {
+      throw new Error("Aborted");
     }
   }
 
@@ -2540,7 +2567,15 @@ async function executeToolBody(
           finalY = snapped.y;
         }
       }
-      // Fly Halo's 120Hz virtual cursor along a Bezier arc and trace a live hand-drawn circle.
+      // Glide the real macOS system mouse smoothly to the element and trace a live hand-drawn circle.
+      await Native.mouseAction({
+        action: "move",
+        x: finalX,
+        y: finalY,
+        coordinateSpace: "logical",
+        label,
+        speed: s.mouseSpeed,
+      }).catch(() => undefined);
       circleVirtualCursorAt(finalX, finalY, label, boxW, boxH, 5.6);
       return {
         ok: true,
@@ -2678,6 +2713,18 @@ async function executeToolBody(
           tool: "wait",
           args: { ms },
         },
+      };
+    }
+
+    case "wait_for_speech": {
+      const maxMs = Math.min(Math.max(Number(args.max_ms ?? 15_000), 500), 25_000);
+      const t0 = Date.now();
+      const finished = await waitForLocalSpeechIdle(maxMs, signalRef);
+      const waitedMs = Date.now() - t0;
+      return {
+        ok: true,
+        summary: finished ? `播报说完 (${waitedMs}ms)` : `等待播报 (${waitedMs}ms)`,
+        content: JSON.stringify({ finished, waitedMs }),
       };
     }
 
@@ -5342,19 +5389,25 @@ export async function startRealtimeSession(
           break;
         }
 
-        // Keep lead-in audio sync tight (<= 120ms) so coordinates never go stale waiting for TTS
+        // Speech-action rhythm synchronization ("边操作边说话" + anti-drift pacing):
+        // 1) When this step has lead-in speech and CoreAudio isn't playing yet, wait briefly (<= 240ms)
+        //    so the opening syllable lands right as the real macOS mouse begins gliding.
+        // 2) When continuous narrated steps already queued a large audio backlog (> 2.8s), pace gently
+        //    until it drains below 1.4s so the real mouse never races 10-20s ahead of the voice.
         const hasGuiMutationTool = response.toolCalls.some((tc) =>
           LIVE_GUI_MUTATION_TOOLS.has(tc.name),
         );
         if (
-          step === 0 &&
           hasGuiMutationTool &&
           speech.hasEnqueuedSpeech() &&
-          !isLocalSpeakerActive() &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          await speech.waitForAudioStart(120, turnAbort.signal);
+          if (!isLocalSpeakerActive()) {
+            await speech.waitForAudioStart(240, turnAbort.signal);
+          } else {
+            await waitForLocalSpeechBacklogBelow(1400, 2800, 4500, turnAbort.signal);
+          }
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
         }
 

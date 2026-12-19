@@ -77,9 +77,7 @@ import {
   setAutoEvolutionEnabled,
   setKnowledgeEnabled,
   setKnowledgeExternalDirs,
-  setProactiveLevel,
   settings,
-  type ProactiveLevel,
   type WebSearchPresetId,
 } from "../llm/providers";
 import {
@@ -626,12 +624,6 @@ export function MemoryCompanionSettingsSection() {
 
 export function KnowledgeAndProactiveSettingsSection() {
   const newDirDraft = signal("");
-  const proactiveOptions: { id: ProactiveLevel; label: string }[] = [
-    { id: "off", label: "关闭" },
-    { id: "pull", label: "唤起建议" },
-    { id: "ambient", label: "静默分忧" },
-  ];
-
   const totalNotes = () => knowledgeNotes().length + externalKnowledgeNotes().length;
 
   const handleAddExternalDir = () => {
@@ -759,43 +751,6 @@ export function KnowledgeAndProactiveSettingsSection() {
                 </Each>
               </View>
             </If>
-          </View>
-        </View>
-      </View>
-
-      {/* Semi-Proactive Assistance */}
-      <View>
-        <SettingsGroupHeader
-          title="半主动分忧"
-          icon={sparkIcon}
-          dotColor={settings().proactiveLevel !== "off" ? theme().emerald : undefined}
-        />
-        <View style={settingsCardStyle()}>
-          <View
-            style={{
-              minHeight: 44,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingHorizontal: 14,
-              gap: 10,
-            }}
-          >
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>分忧模式</Text>
-            <View style={{ flexDirection: "row", gap: 6 }}>
-              <Each of={proactiveOptions} key={(opt) => opt.id}>
-                {(opt) => (
-                  <ChoiceChip
-                    label={opt().label}
-                    selected={() => settings().proactiveLevel === opt().id}
-                    onPress={() => {
-                      setProactiveLevel(opt().id);
-                      playSfx("confirm");
-                    }}
-                  />
-                )}
-              </Each>
-            </View>
           </View>
         </View>
       </View>
