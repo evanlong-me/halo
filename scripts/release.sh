@@ -107,32 +107,112 @@ if [[ "$MODE" == "hot" ]]; then
   echo "==> [2/5] Hot-update mode: skipping full shell archive (macOS TCC permissions untouched)."
 else
   echo "==> [1/5] Full-release mode: skipping standalone .nshpkg so all clients upgrade the native shell to v${VERSION}."
-  echo "==> [2/5] Packaging & stably signing full macOS shell (.app -> .tar.gz) v${VERSION} (build ${BUILD})..."
+  echo "==> [2/5] Packaging, hardening & signing full macOS shell (.app -> .tar.gz + .dmg) v${VERSION} (build ${BUILD})..."
   nsh package --target macos --arch arm64
 
-  CERT_SHA1=$(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
-    | grep "\"$CERT_NAME\"" \
-    | head -n 1 \
-    | awk '{print $2}' \
-    | tr 'A-F' 'a-f' || true)
-  if [[ -n "$CERT_SHA1" ]]; then
-    ENTITLEMENTS_FILE="$ROOT_DIR/.nsh/out/Halo.entitlements"
-    CODESIGN_ARGS=(
-      --force --deep --sign "$CERT_SHA1"
-      -r="designated => identifier \"$APP_ID\" and certificate leaf = H\"$CERT_SHA1\""
-    )
+  APP_BUNDLE="$ROOT_DIR/.nsh/out/Halo.app"
+  MAIN_BIN="$APP_BUNDLE/Contents/MacOS/Halo"
+  if [[ -f "$MAIN_BIN" ]]; then
+    echo "    Stripping local & debug symbols from Halo Mach-O binary..."
+    strip -x "$MAIN_BIN" 2>/dev/null || true
+  fi
+
+  DEV_ID_SIGN="${HALO_CODESIGN_IDENTITY:-}"
+  if [[ -z "$DEV_ID_SIGN" ]]; then
+    DEV_ID_SIGN=$(security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null \
+      | grep "Developer ID Application:" \
+      | head -n 1 \
+      | awk '{print $2}' || true)
+  fi
+
+  NOTARIZED_FLAG="false"
+  ENTITLEMENTS_FILE="$ROOT_DIR/.nsh/out/Halo.entitlements"
+  if [[ -n "$DEV_ID_SIGN" ]]; then
+    echo "    Signing with Apple Developer ID ($DEV_ID_SIGN) + Hardened Runtime..."
+    CODESIGN_ARGS=(--force --deep --options runtime --timestamp --sign "$DEV_ID_SIGN")
     if [[ -f "$ENTITLEMENTS_FILE" ]]; then
       CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
     else
       CODESIGN_ARGS+=(--preserve-metadata=entitlements)
     fi
-    codesign "${CODESIGN_ARGS[@]}" "$ROOT_DIR/.nsh/out/Halo.app"
-    codesign --verify --deep --strict "$ROOT_DIR/.nsh/out/Halo.app"
+    codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+    codesign --verify --deep --strict "$APP_BUNDLE"
+  else
+    CERT_SHA1=$(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
+      | grep "\"$CERT_NAME\"" \
+      | head -n 1 \
+      | awk '{print $2}' \
+      | tr 'A-F' 'a-f' || true)
+    if [[ -n "$CERT_SHA1" ]]; then
+      echo "    Signing with local persistent identity ($CERT_NAME) + Hardened Runtime..."
+      CODESIGN_ARGS=(
+        --force --deep --options runtime --sign "$CERT_SHA1"
+        -r="designated => identifier \"$APP_ID\" and certificate leaf = H\"$CERT_SHA1\""
+      )
+      if [[ -f "$ENTITLEMENTS_FILE" ]]; then
+        CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
+      else
+        CODESIGN_ARGS+=(--preserve-metadata=entitlements)
+      fi
+      codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+      codesign --verify --deep --strict "$APP_BUNDLE"
+    else
+      echo "    Ad-hoc signing with Hardened Runtime..."
+      CODESIGN_ARGS=(--force --deep --options runtime --sign -)
+      if [[ -f "$ENTITLEMENTS_FILE" ]]; then
+        CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
+      fi
+      codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+      codesign --verify --deep --strict "$APP_BUNDLE"
+    fi
   fi
 
   ARCHIVE_PATH="$RELEASE_DIR/Halo-${VERSION}-macos-aarch64.tar.gz"
   COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$ROOT_DIR/.nsh/out" Halo.app
   ARCHIVE_ARGS+=("$ARCHIVE_PATH")
+
+  DMG_FILENAME="Halo-${VERSION}-macos-arm64.dmg"
+  DMG_PATH="$RELEASE_DIR/$DMG_FILENAME"
+  echo "    Building standard macOS installer DMG ($DMG_FILENAME)..."
+  bash "$SCRIPT_DIR/build-dmg.sh" "$APP_BUNDLE" "$DMG_PATH" "Halo ${VERSION}" >/dev/null
+  if [[ -n "$DEV_ID_SIGN" ]]; then
+    codesign --force --timestamp --sign "$DEV_ID_SIGN" "$DMG_PATH"
+    if [[ -n "${HALO_NOTARY_PROFILE:-}" ]]; then
+      echo "    Submitting DMG for Apple Notarization (profile=${HALO_NOTARY_PROFILE})..."
+      xcrun notarytool submit "$DMG_PATH" --keychain-profile "$HALO_NOTARY_PROFILE" --wait
+      xcrun stapler staple "$DMG_PATH"
+      NOTARIZED_FLAG="true"
+    fi
+  fi
+
+  DMG_SHA256=$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')
+  DMG_SIZE=$(stat -f%z "$DMG_PATH")
+  BETA_MANIFEST_PATH="$RELEASE_DIR/beta-installer.json"
+  HALO_BM_VERSION="$VERSION" \
+  HALO_BM_BUILD="$BUILD" \
+  HALO_BM_FILENAME="$DMG_FILENAME" \
+  HALO_BM_SIZE="$DMG_SIZE" \
+  HALO_BM_SHA256="$DMG_SHA256" \
+  HALO_BM_NOTARIZED="$NOTARIZED_FLAG" \
+  HALO_BM_NOTES="$NOTES_TEXT" \
+  node -e '
+    const fs = require("fs");
+    const manifest = {
+      version: process.env.HALO_BM_VERSION,
+      build: Number(process.env.HALO_BM_BUILD || 0),
+      publishedAt: new Date().toISOString(),
+      artifactKey: `beta/${process.env.HALO_BM_FILENAME}`,
+      filename: process.env.HALO_BM_FILENAME,
+      format: "dmg",
+      sizeBytes: Number(process.env.HALO_BM_SIZE || 0),
+      sha256: process.env.HALO_BM_SHA256,
+      minMacos: "14.0",
+      arch: "arm64",
+      notarized: process.env.HALO_BM_NOTARIZED === "true",
+      notes: process.env.HALO_BM_NOTES || `Halo v${process.env.HALO_BM_VERSION} 内测版`
+    };
+    fs.writeFileSync(process.argv[1], JSON.stringify(manifest, null, 2) + "\n");
+  ' "$BETA_MANIFEST_PATH"
 fi
 
 NOTES_FILE="$RELEASE_DIR/release-notes.md"
@@ -177,18 +257,28 @@ upload_file() {
     --remote >/dev/null)
 }
 
-# Upload immutable payload artifacts first, then latest.json + latest.json.sig last (atomic flip)
+# Upload immutable payload artifacts first, then manifests last (atomic flip)
 for f in "$RELEASE_DIR"/*; do
   base="$(basename "$f")"
   case "$base" in
-    latest.json|latest.json.sig) continue ;;
+    latest.json|latest.json.sig|beta-installer.json) continue ;;
     *.nshpkg) upload_file "$f" "$base" "application/octet-stream" ;;
     *.tar.gz) upload_file "$f" "$base" "application/gzip" ;;
+    *.dmg)
+      upload_file "$f" "beta/$base" "application/x-apple-diskimage"
+      if [[ -n "${HALO_CN_MIRROR_SYNC_CMD:-}" ]]; then
+        echo "    Syncing beta/$base to China mirror..."
+        HALO_DMG_PATH="$f" HALO_DMG_KEY="beta/$base" bash -c "$HALO_CN_MIRROR_SYNC_CMD"
+      fi
+      ;;
     *.md) upload_file "$f" "$base" "text/markdown; charset=utf-8" ;;
     *) upload_file "$f" "$base" "application/octet-stream" ;;
   esac
 done
 
+if [[ -f "$RELEASE_DIR/beta-installer.json" ]]; then
+  upload_file "$RELEASE_DIR/beta-installer.json" "beta-installer.json" "application/json; charset=utf-8"
+fi
 upload_file "$RELEASE_DIR/latest.json.sig" "latest.json.sig" "text/plain; charset=utf-8"
 upload_file "$RELEASE_DIR/latest.json" "latest.json" "application/json; charset=utf-8"
 

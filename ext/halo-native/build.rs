@@ -15,6 +15,8 @@ fn main() {
             "AVFoundation",
             "Foundation",
             "ImageIO",
+            "IOKit",
+            "Security",
             "ScreenCaptureKit",
             "UniformTypeIdentifiers",
             "QuickLookThumbnailing",
@@ -26,22 +28,46 @@ fn main() {
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
         let out_path = std::path::Path::new(&out_dir);
 
+        let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
+
         // 1. Minimal in-process static ObjC bridge (ScreenCaptureKit + AVCaptureDevice mic auth)
         //    Linked directly into halo-native with zero subprocess spawn.
         println!("cargo:rerun-if-changed=helper/halo_bridge.m");
+        println!("cargo:rerun-if-changed=helper/halo_security.m");
         let bridge_obj = out_path.join("halo_bridge.o");
+        let security_obj = out_path.join("halo_security.o");
         let bridge_lib = out_path.join("libhalo_macos_bridge.a");
-        let status = std::process::Command::new("/usr/bin/clang")
-            .args(["-fobjc-arc", "-O2", "-c", "helper/halo_bridge.m", "-o"])
-            .arg(&bridge_obj)
+        let mut bridge_cmd = std::process::Command::new("/usr/bin/clang");
+        bridge_cmd.args(["-fobjc-arc", "-O2"]);
+        if is_release {
+            bridge_cmd.arg("-fvisibility=hidden");
+        }
+        bridge_cmd
+            .args(["-c", "helper/halo_bridge.m", "-o"])
+            .arg(&bridge_obj);
+        let status = bridge_cmd
             .status()
             .expect("Failed to invoke clang to compile helper/halo_bridge.m");
         assert!(status.success(), "clang failed compiling helper/halo_bridge.m");
+
+        let mut sec_cmd = std::process::Command::new("/usr/bin/clang");
+        sec_cmd.args(["-fobjc-arc", "-O2"]);
+        if is_release {
+            sec_cmd.arg("-fvisibility=hidden");
+        }
+        sec_cmd
+            .args(["-c", "helper/halo_security.m", "-o"])
+            .arg(&security_obj);
+        let status = sec_cmd
+            .status()
+            .expect("Failed to invoke clang to compile helper/halo_security.m");
+        assert!(status.success(), "clang failed compiling helper/halo_security.m");
 
         let status = std::process::Command::new("/usr/bin/ar")
             .arg("rcs")
             .arg(&bridge_lib)
             .arg(&bridge_obj)
+            .arg(&security_obj)
             .status()
             .expect("Failed to invoke ar to archive libhalo_macos_bridge.a");
         assert!(status.success(), "ar failed creating libhalo_macos_bridge.a");
@@ -52,10 +78,13 @@ fn main() {
         // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
         println!("cargo:rerun-if-changed=helper/halo_cursor.m");
         let cursor_bin = out_path.join("halo-cursor");
-        let status = std::process::Command::new("/usr/bin/clang")
+        let mut cursor_cmd = std::process::Command::new("/usr/bin/clang");
+        cursor_cmd.args(["-fobjc-arc", "-O2"]);
+        if is_release {
+            cursor_cmd.arg("-fvisibility=hidden");
+        }
+        cursor_cmd
             .args([
-                "-fobjc-arc",
-                "-O2",
                 "-framework",
                 "AppKit",
                 "-framework",
@@ -67,10 +96,17 @@ fn main() {
                 "helper/halo_cursor.m",
                 "-o",
             ])
-            .arg(&cursor_bin)
+            .arg(&cursor_bin);
+        let status = cursor_cmd
             .status()
             .expect("Failed to invoke clang to compile halo-cursor helper");
         assert!(status.success(), "clang failed compiling helper/halo_cursor.m");
+        if is_release {
+            let _ = std::process::Command::new("/usr/bin/strip")
+                .args(["-x"])
+                .arg(&cursor_bin)
+                .status();
+        }
 
         // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
         let qwen_dir = std::path::Path::new("vendor/qwen-asr");
@@ -101,6 +137,9 @@ fn main() {
             "-Wno-unused-parameter",
             "-Wno-deprecated-declarations",
         ]);
+        if is_release {
+            cmd.arg("-fvisibility=hidden");
+        }
         cmd.arg("-I").arg(qwen_dir);
         for src in &qwen_srcs {
             cmd.arg(qwen_dir.join(src));
@@ -111,5 +150,11 @@ fn main() {
             .status()
             .expect("Failed to invoke clang to compile halo-qwen-asr");
         assert!(status.success(), "clang failed compiling vendor/qwen-asr");
+        if is_release {
+            let _ = std::process::Command::new("/usr/bin/strip")
+                .args(["-x"])
+                .arg(&qwen_bin)
+                .status();
+        }
     }
 }

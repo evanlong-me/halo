@@ -8,6 +8,7 @@ mod mac_tools;
 mod mcp_stdio;
 mod permissions;
 mod ptt_daemon;
+mod security;
 mod sfx_daemon;
 mod system_one;
 mod voice;
@@ -34,6 +35,26 @@ impl MacBridge {
             .await
             .map_err(|e| format!("Task join error: {e}"))?
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeychainAccountArgs {
+    account: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeychainSetArgs {
+    account: String,
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyLicenseArgs {
+    canonical: String,
+    signature: String,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -602,6 +623,31 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         }
         "mcp_stdio_stop_all" => {
             mcp_stdio::stop_all_servers();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "security_device_identity" => to_json(&security::device_identity()),
+        "security_runtime_integrity" => to_json(&security::check_runtime_integrity()),
+        "security_verify_license" => {
+            let args: VerifyLicenseArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            to_json(&security::verify_license(&args.canonical, &args.signature))
+        }
+        "security_keychain_get" => {
+            let args: KeychainAccountArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            let val = security::keychain_get(&args.account)?;
+            to_json(&serde_json::json!({ "value": val }))
+        }
+        "security_keychain_set" => {
+            let args: KeychainSetArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            security::keychain_set(&args.account, &args.value)?;
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "security_keychain_delete" => {
+            let args: KeychainAccountArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            security::keychain_delete(&args.account)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         other => Err(format!("Unknown MacBridge action: {other}")),

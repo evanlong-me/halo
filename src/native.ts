@@ -18,6 +18,36 @@ export interface RuntimeIdentity {
   pid: number;
 }
 
+export interface DeviceHardwareIdentity {
+  deviceFingerprint: string;
+  deviceName: string;
+  model: string;
+  cpuBrand: string;
+  osVersion: string;
+  arch: string;
+}
+
+export interface RuntimeIntegrityReport {
+  ok: boolean;
+  isBundled: boolean;
+  debuggerAttached: boolean;
+  injectionEnvDetected: boolean;
+  suspiciousDylibs: string[];
+  codeSignatureValid: boolean;
+  bundleSha256: string | null;
+  reasons: string[];
+}
+
+export interface VerifiedLicenseResult {
+  valid: boolean;
+  reason: string;
+  memberId: number | null;
+  position: number | null;
+  maskedEmail: string | null;
+  issuedAt: number | null;
+  expiresAt: number | null;
+}
+
 export interface CapturedScreen {
   screenIndex: number;
   label: string;
@@ -631,4 +661,16 @@ export const Native = {
     }),
   mcpStdioStop: (id: string) => callBridge<{ ok: boolean }>("mcp_stdio_stop", { id }),
   mcpStdioStopAll: () => callBridge<{ ok: boolean }>("mcp_stdio_stop_all"),
+  securityDeviceIdentity: () =>
+    callBridge<DeviceHardwareIdentity>("security_device_identity"),
+  securityRuntimeIntegrity: () =>
+    callBridge<RuntimeIntegrityReport>("security_runtime_integrity"),
+  securityVerifyLicense: (canonical: string, signature: string) =>
+    callBridge<VerifiedLicenseResult>("security_verify_license", { canonical, signature }),
+  securityKeychainGet: (account: string) =>
+    callBridge<{ value: string | null }>("security_keychain_get", { account }),
+  securityKeychainSet: (account: string, value: string) =>
+    callBridge<{ ok: boolean }>("security_keychain_set", { account, value }),
+  securityKeychainDelete: (account: string) =>
+    callBridge<{ ok: boolean }>("security_keychain_delete", { account }),
 };

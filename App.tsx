@@ -8,6 +8,13 @@ import {
 } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
 import {
+  accountState,
+  initAccountSession,
+  isAccountAuthorized,
+  maybeRefreshAccountOnWake,
+  stopAccountHeartbeatMonitor,
+} from "./src/agent/account";
+import {
   cancelPttKeyCapture,
   initGlobalPtt,
   pttCapturing,
@@ -68,6 +75,7 @@ import { refreshVoiceStatus } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
 import { getControlProvider, loadSettings, settings } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
+import { AccountGateView } from "./src/ui/AccountGateView";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { FeedbackDraftCard } from "./src/ui/FeedbackDraftCard";
@@ -137,8 +145,11 @@ function HaloApp() {
     agentStatus() === "paused" ||
     isRealtimeActivelyBusy();
 
+  const authGateActive = () => desktopAvailable && !isAccountAuthorized();
+
   if (desktopAvailable) {
     scheduleLogRetentionPrune();
+    void initAccountSession();
     void Native.ensureWindowsShareable().catch(() => undefined);
     effect(() => {
       if (!isBusy()) {
@@ -173,8 +184,8 @@ function HaloApp() {
           await stopRealtimeLiveCall();
         },
       });
-      startProactiveMonitor(isBusy);
-      startAutoDreamMonitor(isBusy);
+      startProactiveMonitor(() => isBusy() || authGateActive());
+      startAutoDreamMonitor(() => isBusy() || authGateActive());
     }
   });
   void loadAgents();
@@ -184,12 +195,21 @@ function HaloApp() {
   if (desktopAvailable) {
     initGlobalPtt({
       onPttPress: () => {
+        if (authGateActive()) {
+          showMainWindow();
+          return;
+        }
         handleRealtimePttPress();
       },
       onPttRelease: (heldMs, cancelledShortTap) => {
+        if (authGateActive()) return;
         handleRealtimePttRelease(heldMs, cancelledShortTap);
       },
       onToggleLiveCall: () => {
+        if (authGateActive()) {
+          showMainWindow();
+          return;
+        }
         void toggleRealtimeLiveCall();
       },
     });
@@ -204,8 +224,11 @@ function HaloApp() {
     lastShownAt = Date.now();
     markUserInteraction(lastShownAt);
     nudgeUpdatePushConnection();
+    maybeRefreshAccountOnWake();
     void Native.ensureWindowsShareable().catch(() => undefined);
-    void refreshPullSuggestions();
+    if (!authGateActive()) {
+      void refreshPullSuggestions();
+    }
     const st = win.state();
     if (!st?.visible) {
       if (shouldWakeToHome(activeTab(), lastShownAt)) {
@@ -234,6 +257,7 @@ function HaloApp() {
     Application.setQuitMode("explicit");
     Application.on("reopen", () => showMainWindow());
     Application.on("quit", () => {
+      stopAccountHeartbeatMonitor();
       stopBackgroundUpdateChecks();
       stopProactiveMonitor();
       stopAutoDreamMonitor();
@@ -432,10 +456,13 @@ function HaloApp() {
         if (focused) {
           lastShownAt = Date.now();
           markUserInteraction(lastShownAt);
-          void refreshPullSuggestions();
+          maybeRefreshAccountOnWake();
+          if (!authGateActive()) {
+            void refreshPullSuggestions();
+          }
           return;
         }
-        if (activeTab() === "main" && Date.now() - lastShownAt > 350) {
+        if (!authGateActive() && activeTab() === "main" && Date.now() - lastShownAt > 350) {
           lastHiddenByBlurAt = Date.now();
           Window.get("main")?.hide();
         }
@@ -460,82 +487,87 @@ function HaloApp() {
           ...TRANSITION_APPEARANCE,
         }}
       >
-        <If when={activeTab() === "main"}>
-          <MainView
-            permissions={permissions}
-            shortcutLabel={shortcutLabel}
-            onOpenTrajectories={openTrajectories}
-            onOpenPermissions={() => {
-              trajectoryDetailOpen.set(false);
-              void refreshPermissions();
-              activeTab.set("permissions");
-            }}
-            onOpenAgentSettings={(tab) => openAgentSettings(tab ?? "model")}
-            onOpenAppSettings={(tab) => openAppSettings(tab ?? "controls")}
-          />
+        <If when={authGateActive()}>
+          <AccountGateView />
         </If>
-        <If when={activeTab() === "trajectories"}>
-          <TrajectoriesView
-            detailOpen={trajectoryDetailOpen}
-            onOpenDetail={(id) => {
-              if (agentStatus() === "running") {
-                if (activeAgent()?.id === id) {
-                  trajectoryDetailOpen.set(false);
-                  activeTab.set("main");
+        <If when={!authGateActive()}>
+          <If when={activeTab() === "main"}>
+            <MainView
+              permissions={permissions}
+              shortcutLabel={shortcutLabel}
+              onOpenTrajectories={openTrajectories}
+              onOpenPermissions={() => {
+                trajectoryDetailOpen.set(false);
+                void refreshPermissions();
+                activeTab.set("permissions");
+              }}
+              onOpenAgentSettings={(tab) => openAgentSettings(tab ?? "model")}
+              onOpenAppSettings={(tab) => openAppSettings(tab ?? "controls")}
+            />
+          </If>
+          <If when={activeTab() === "trajectories"}>
+            <TrajectoriesView
+              detailOpen={trajectoryDetailOpen}
+              onOpenDetail={(id) => {
+                if (agentStatus() === "running") {
+                  if (activeAgent()?.id === id) {
+                    trajectoryDetailOpen.set(false);
+                    activeTab.set("main");
+                  }
+                  return;
                 }
-                return;
-              }
-              openAgent(id);
-              trajectoryDetailOpen.set(true);
-            }}
-            onCloseDetail={() => {
-              closeTrajectoryPreview();
-              trajectoryDetailOpen.set(false);
-            }}
-            onReplay={(id) => {
-              trajectoryDetailOpen.set(false);
-              activeTab.set("main");
-              void replayAgentSteps(id);
-            }}
-            onBack={() => {
-              if (agentStatus() !== "running" && activeAgent() !== null) {
+                openAgent(id);
+                trajectoryDetailOpen.set(true);
+              }}
+              onCloseDetail={() => {
                 closeTrajectoryPreview();
-              }
-              trajectoryDetailOpen.set(false);
-              activeTab.set("main");
-            }}
-          />
+                trajectoryDetailOpen.set(false);
+              }}
+              onReplay={(id) => {
+                trajectoryDetailOpen.set(false);
+                activeTab.set("main");
+                void replayAgentSteps(id);
+              }}
+              onBack={() => {
+                if (agentStatus() !== "running" && activeAgent() !== null) {
+                  closeTrajectoryPreview();
+                }
+                trajectoryDetailOpen.set(false);
+                activeTab.set("main");
+              }}
+            />
+          </If>
+          <If when={activeTab() === "permissions"}>
+            <PermissionsView
+              permissions={permissions}
+              onRefresh={refreshPermissions}
+              onBack={() => activeTab.set("main")}
+            />
+          </If>
+          <If when={activeTab() === "agent-settings"}>
+            <AgentSettingsView
+              activeTab={agentSettingsTab}
+              onChangeTab={(tab) => agentSettingsTab.set(tab)}
+              onSwitchToAppSettings={() => openAppSettings("controls")}
+              onBack={() => activeTab.set("main")}
+            />
+          </If>
+          <If when={activeTab() === "app-settings"}>
+            <AppSettingsView
+              activeTab={appSettingsTab}
+              onChangeTab={(tab) => appSettingsTab.set(tab)}
+              permissions={permissions}
+              shortcutLabel={shortcutLabel}
+              onOpenPermissions={() => {
+                void refreshPermissions();
+                activeTab.set("permissions");
+              }}
+              onSwitchToAgentSettings={() => openAgentSettings("model")}
+              onBack={() => activeTab.set("main")}
+            />
+          </If>
+          <FeedbackDraftCard />
         </If>
-        <If when={activeTab() === "permissions"}>
-          <PermissionsView
-            permissions={permissions}
-            onRefresh={refreshPermissions}
-            onBack={() => activeTab.set("main")}
-          />
-        </If>
-        <If when={activeTab() === "agent-settings"}>
-          <AgentSettingsView
-            activeTab={agentSettingsTab}
-            onChangeTab={(tab) => agentSettingsTab.set(tab)}
-            onSwitchToAppSettings={() => openAppSettings("controls")}
-            onBack={() => activeTab.set("main")}
-          />
-        </If>
-        <If when={activeTab() === "app-settings"}>
-          <AppSettingsView
-            activeTab={appSettingsTab}
-            onChangeTab={(tab) => appSettingsTab.set(tab)}
-            permissions={permissions}
-            shortcutLabel={shortcutLabel}
-            onOpenPermissions={() => {
-              void refreshPermissions();
-              activeTab.set("permissions");
-            }}
-            onSwitchToAgentSettings={() => openAgentSettings("model")}
-            onBack={() => activeTab.set("main")}
-          />
-        </If>
-        <FeedbackDraftCard />
       </View>
     </Window>
     <If when={desktopAvailable}>

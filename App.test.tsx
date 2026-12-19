@@ -1,6 +1,18 @@
 import { setColorScheme } from "nsh";
 import { expect, open, test } from "nsh/test";
 import {
+  accountState,
+  initAccountSession,
+  isAccountAuthorized,
+  mapAuthErrorMessage,
+  refreshAccountHeartbeat,
+  requestDesktopOtp,
+  resetAccountStateForTest,
+  setAccountAdaptersForTest,
+  signOutDesktopAccount,
+  verifyDesktopOtpAndBind,
+} from "./src/agent/account";
+import {
   buildEffectiveSystemPrompt,
   buildLocalFallbackSummary,
   findSafeSplitIndex,
@@ -4997,4 +5009,196 @@ test("multi-style screen annotations, tool spoken_text playback, self-demo pacin
   expect(html).toContain("lastStructureSig");
   expect(html).toContain("getTotalLength");
   expect(html).toContain("updateCardSpotlightClasses");
+
+  // 6. Clearing all cursor activities always emits `hide` even after spatial actions (never leaves stale labels)
+  const dispatched: Array<Record<string, unknown>> = [];
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests((payload) => {
+    dispatched.push(payload as unknown as Record<string, unknown>);
+  });
+  try {
+    const tok = beginSpatialCursorAction("点击按钮");
+    setCursorActivity({
+      id: "live_voice",
+      label: "聆听中…",
+      mode: "waveform",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+      isWork: false,
+    });
+    endSpatialCursorAction(tok);
+    clearCursorActivity("live_voice");
+    expect(dispatched.at(-1)).toEqual({ cmd: "hide" });
+  } finally {
+    setCursorDispatchSinkForTests(null);
+    resetCursorCoordinatorForTests();
+  }
+});
+
+test("desktop beta account enforces top-100 eligibility, strict 1-device lock, and anti-tamper gate", async () => {
+  const keychain = new Map<string, string>();
+  const fpA = "a".repeat(64);
+  const nowSec = 1_765_900_000;
+
+  const makeMockResponse = (status: number, body: unknown) =>
+    ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    }) as Response;
+
+  // 1. Integrity check failure immediately locks the app
+  resetAccountStateForTest();
+  setAccountAdaptersForTest({
+    checkRuntimeIntegrity: async () => ({
+      ok: false,
+      isBundled: true,
+      debuggerAttached: true,
+      injectionEnvDetected: false,
+      suspiciousDylibs: [],
+      codeSignatureValid: true,
+      bundleSha256: "deadbeef",
+      reasons: ["debugger_attached"],
+    }),
+    getDeviceIdentity: async () => ({
+      deviceFingerprint: fpA,
+      deviceName: "MacBook Pro (Apple M3 Max)",
+      model: "Mac15,9",
+      cpuBrand: "Apple M3 Max",
+      osVersion: "15.2.0",
+      arch: "aarch64",
+    }),
+  });
+  const integrityStatus = await initAccountSession();
+  expect(integrityStatus).toBe("integrity_error");
+  expect(isAccountAuthorized()).toBe(false);
+  expect(accountState().error).toContain("debugger_attached");
+
+  // 2. Normal login -> binds Mac A, verifies native license, persists to Keychain, and unlocks
+  resetAccountStateForTest();
+  let mode: "ok" | "already_bound" | "heartbeat_revoked" = "ok";
+  setAccountAdaptersForTest({
+    checkRuntimeIntegrity: async () => ({
+      ok: true,
+      isBundled: true,
+      debuggerAttached: false,
+      injectionEnvDetected: false,
+      suspiciousDylibs: [],
+      codeSignatureValid: true,
+      bundleSha256: "abc",
+      reasons: [],
+    }),
+    getDeviceIdentity: async () => ({
+      deviceFingerprint: fpA,
+      deviceName: "MacBook Pro (Apple M3 Max)",
+      model: "Mac15,9",
+      cpuBrand: "Apple M3 Max",
+      osVersion: "15.2.0",
+      arch: "aarch64",
+    }),
+    verifyLicense: async (canonical, signature) => ({
+      valid: signature === "valid-sig" && canonical.includes(fpA),
+      reason: signature === "valid-sig" && canonical.includes(fpA) ? "ok" : "device_mismatch",
+      memberId: 7,
+      position: 12,
+      maskedEmail: "be***@example.com",
+      issuedAt: nowSec,
+      expiresAt: nowSec + 72 * 3600,
+    }),
+    keychainGet: async (k) => keychain.get(k) ?? null,
+    keychainSet: async (k, v) => {
+      keychain.set(k, v);
+    },
+    keychainDelete: async (k) => {
+      keychain.delete(k);
+    },
+    nowMs: () => nowSec * 1000,
+    fetchFn: (async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith("/request-otp")) {
+        return makeMockResponse(200, { ok: true, sent: true, cooldownSec: 60 });
+      }
+      if (u.endsWith("/verify")) {
+        if (mode === "already_bound") {
+          return makeMockResponse(403, {
+            ok: false,
+            error: "device_already_bound",
+            boundDevice: { deviceName: "Mac Studio", boundAt: nowSec - 86400 },
+          });
+        }
+        return makeMockResponse(200, {
+          ok: true,
+          sessionToken: "s".repeat(64),
+          license: {
+            canonical: `v1|7|12|be***@example.com|${fpA}|${nowSec}|${nowSec + 72 * 3600}|n1`,
+            signature: "valid-sig",
+            payload: { issuedAt: nowSec, expiresAt: nowSec + 72 * 3600 },
+          },
+          member: {
+            id: 7,
+            position: 12,
+            email: "beta@example.com",
+            maskedEmail: "be***@example.com",
+          },
+          device: {
+            deviceName: "MacBook Pro (Apple M3 Max)",
+            boundAt: nowSec,
+            lastSeenAt: nowSec,
+          },
+        });
+      }
+      if (u.endsWith("/heartbeat")) {
+        if (mode === "heartbeat_revoked") {
+          return makeMockResponse(403, { ok: false, error: "beta_revoked" });
+        }
+        return makeMockResponse(200, {
+          ok: true,
+          license: {
+            canonical: `v1|7|12|be***@example.com|${fpA}|${nowSec}|${nowSec + 72 * 3600}|n2`,
+            signature: "valid-sig",
+            payload: { issuedAt: nowSec, expiresAt: nowSec + 72 * 3600 },
+          },
+          member: {
+            id: 7,
+            position: 12,
+            email: "beta@example.com",
+            maskedEmail: "be***@example.com",
+          },
+          device: {
+            deviceName: "MacBook Pro (Apple M3 Max)",
+            boundAt: nowSec,
+            lastSeenAt: nowSec + 60,
+          },
+        });
+      }
+      return makeMockResponse(200, { ok: true });
+    }) as typeof fetch,
+  });
+
+  expect(await initAccountSession()).toBe("unauthenticated");
+  expect(await requestDesktopOtp("beta@example.com")).toBe(true);
+  expect(accountState().otpSent).toBe(true);
+
+  expect(await verifyDesktopOtpAndBind("123456")).toBe(true);
+  expect(isAccountAuthorized()).toBe(true);
+  expect(accountState().account?.position).toBe(12);
+  expect(keychain.size).toBe(1);
+
+  // 3. Revocation on heartbeat immediately clears Keychain & re-locks app
+  mode = "heartbeat_revoked";
+  expect(await refreshAccountHeartbeat({ silent: true })).toBe(false);
+  expect(isAccountAuthorized()).toBe(false);
+  expect(accountState().status).toBe("revoked");
+  expect(keychain.size).toBe(0);
+
+  // 4. Attempting to login from a second Mac surfaces strict device_already_bound conflict
+  mode = "already_bound";
+  expect(await requestDesktopOtp("beta@example.com")).toBe(true);
+  expect(await verifyDesktopOtpAndBind("123456")).toBe(false);
+  expect(accountState().status).toBe("device_mismatch");
+  expect(accountState().error).toContain("Mac Studio");
+
+  // 5. Error copy clearly explains top-100 queue limit
+  expect(mapAuthErrorMessage("not_beta_eligible", { position: 135, limit: 100 })).toContain("#135");
+  await signOutDesktopAccount();
+  resetAccountStateForTest();
 });
