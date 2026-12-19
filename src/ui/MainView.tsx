@@ -71,8 +71,10 @@ import type { AppSettingsTab } from "./AppSettingsView";
 import {
   DownloadProgressBar,
   footerBarStyle,
+  HairlineProgress,
   Keycap,
   SectionTitle,
+  settingsCardStyle,
   StatusDot,
   SvgIcon,
   UIButton,
@@ -221,15 +223,24 @@ export function MainView(props: MainViewProps) {
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
   const coreTotal = () => corePerms().length || 4;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
-  const allCoreOk = () => corePerms().length > 0 && coreGranted() === corePerms().length;
+  const permsLoaded = () => corePerms().length > 0;
+  const allCoreOk = () => !permsLoaded() || coreGranted() === corePerms().length;
   const voiceReadiness = () => getVoiceReadinessSummary();
   const bothVoiceHotkeysDisabled = () => !settings().liveToggleEnabled && !settings().pttEnabled;
-  const hasAnySetupPending = () =>
-    !hasKey() ||
-    (corePerms().length > 0 && !allCoreOk()) ||
-    !voiceReadiness().ready ||
-    voiceReadiness().downloading ||
-    bothVoiceHotkeysDisabled();
+  const setupStepPermsDone = () => allCoreOk();
+  const setupStepKeyDone = () => hasKey();
+  const setupStepVoiceDone = () => voiceReadiness().ready;
+  const setupCompletedCount = () =>
+    (setupStepPermsDone() ? 1 : 0) +
+    (setupStepKeyDone() ? 1 : 0) +
+    (setupStepVoiceDone() ? 1 : 0);
+  const needsOnboarding = () => setupCompletedCount() < 3;
+  const nextOnboardingStep = (): "perms" | "key" | "voice" | null => {
+    if (!setupStepPermsDone()) return "perms";
+    if (!setupStepKeyDone()) return "key";
+    if (!setupStepVoiceDone()) return "voice";
+    return null;
+  };
 
   const submitVoicePrompt = (text: string) => {
     const val = text.trim();
@@ -642,6 +653,240 @@ export function MainView(props: MainViewProps) {
               </View>
             </If>
 
+            {/* First-run / Setup Readiness Guide (auto-hides cleanly once all 3 steps are ready) */}
+            <If when={needsOnboarding()}>
+              <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
+                <View style={settingsCardStyle()}>
+                  <View
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingTop: 11,
+                      paddingBottom: 9,
+                      gap: 7,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 12,
+                          fontWeight: "600",
+                          color: theme().textPrimary,
+                        }}
+                      >
+                        开始前准备
+                      </Text>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          fontSize: 10.5,
+                          fontVariant: ["tabular-nums"],
+                          color: theme().textMuted,
+                        }}
+                      >
+                        {`${setupCompletedCount()}/3`}
+                      </Text>
+                    </View>
+                    <HairlineProgress
+                      total={3}
+                      filled={setupCompletedCount()}
+                      color={theme().emerald}
+                    />
+                  </View>
+
+                  {/* Step 1: System Permissions */}
+                  <View
+                    style={{
+                      minHeight: 42,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      paddingVertical: 7,
+                      gap: 10,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                      <StatusDot
+                        color={setupStepPermsDone() ? theme().emerald : theme().amber}
+                        size={4.5}
+                      />
+                      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 12,
+                            color: setupStepPermsDone() ? theme().textMuted : theme().textPrimary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {setupStepPermsDone()
+                            ? "系统权限已开启"
+                            : `开启系统权限（还差 ${coreTotal() - coreGranted()} 项）`}
+                        </Text>
+                      </View>
+                    </View>
+                    <If when={!setupStepPermsDone()}>
+                      <UIButton
+                        label="去开启"
+                        variant={nextOnboardingStep() === "perms" ? "primary" : "secondary"}
+                        size="sm"
+                        onPress={() => {
+                          playSfx("confirm");
+                          props.onOpenPermissions();
+                        }}
+                      />
+                    </If>
+                    <If when={setupStepPermsDone()}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().emerald }}>
+                        已就绪
+                      </Text>
+                    </If>
+                  </View>
+
+                  {/* Step 2: Model API Key */}
+                  <View
+                    style={{
+                      minHeight: 42,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      paddingVertical: 7,
+                      gap: 10,
+                      borderBottomWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                      <StatusDot
+                        color={setupStepKeyDone() ? theme().emerald : theme().amber}
+                        size={4.5}
+                      />
+                      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 12,
+                            color: setupStepKeyDone() ? theme().textMuted : theme().textPrimary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {setupStepKeyDone()
+                            ? `已配置主力模型 · ${controlSlot().preset.shortName}`
+                            : "配置主力模型密钥"}
+                        </Text>
+                      </View>
+                    </View>
+                    <If when={!setupStepKeyDone()}>
+                      <UIButton
+                        label="去设置"
+                        variant={nextOnboardingStep() === "key" ? "primary" : "secondary"}
+                        size="sm"
+                        onPress={() => {
+                          playSfx("confirm");
+                          props.onOpenAgentSettings("model");
+                        }}
+                      />
+                    </If>
+                    <If when={setupStepKeyDone()}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().emerald }}>
+                        已就绪
+                      </Text>
+                    </If>
+                  </View>
+
+                  {/* Step 3: Offline Voice Packs */}
+                  <View
+                    style={{
+                      minHeight: 42,
+                      paddingHorizontal: 14,
+                      paddingVertical: 7,
+                      justifyContent: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                      }}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+                        <StatusDot
+                          color={
+                            setupStepVoiceDone()
+                              ? theme().emerald
+                              : voiceReadiness().hasError
+                                ? theme().rose
+                                : theme().amber
+                          }
+                          size={4.5}
+                          pulse={voiceReadiness().downloading}
+                        />
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 12,
+                            color: setupStepVoiceDone()
+                              ? theme().textMuted
+                              : voiceReadiness().hasError
+                                ? theme().rose
+                                : theme().textPrimary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {setupStepVoiceDone()
+                            ? "离线语音包已就绪"
+                            : voiceReadiness().headline}
+                        </Text>
+                      </View>
+                      <If when={!setupStepVoiceDone()}>
+                        <UIButton
+                          label={voiceReadiness().actionLabel}
+                          variant={
+                            nextOnboardingStep() === "voice" && !voiceReadiness().downloading
+                              ? "primary"
+                              : "secondary"
+                          }
+                          size="sm"
+                          onPress={() => {
+                            playSfx("confirm");
+                            props.onOpenAppSettings("audio");
+                          }}
+                        />
+                      </If>
+                      <If when={setupStepVoiceDone()}>
+                        <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().emerald }}>
+                          已就绪
+                        </Text>
+                      </If>
+                    </View>
+                    <If when={voiceReadiness().downloading}>
+                      <DownloadProgressBar
+                        progress={voiceReadiness().progress}
+                        indeterminate={voiceReadiness().indeterminate}
+                        compact
+                      />
+                    </If>
+                  </View>
+                </View>
+              </View>
+            </If>
+
             <SectionTitle text="快捷指令" icon={zapIcon} />
 
             <View style={{ paddingHorizontal: 10, gap: 2 }}>
@@ -690,7 +935,7 @@ export function MainView(props: MainViewProps) {
               />
             </If>
 
-            <If when={hasAnySetupPending()}>
+            <If when={bothVoiceHotkeysDisabled() || (setupStepVoiceDone() && voiceReadiness().downloading)}>
               <View
                 style={{
                   marginTop: 10,
@@ -701,61 +946,7 @@ export function MainView(props: MainViewProps) {
                   borderColor: theme().dividerSoft,
                 }}
               >
-                <If when={corePerms().length > 0 && !allCoreOk()}>
-                  <Button
-                    onPress={props.onOpenPermissions}
-                    style={{
-                      height: 34,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 10,
-                      borderRadius: THEME.radiusRow,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <StatusDot color={theme().amber} size={4.5} />
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                        {`还有 ${coreTotal() - coreGranted()} 项权限未开启`}
-                      </Text>
-                    </View>
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
-                      去开启
-                    </Text>
-                  </Button>
-                </If>
-                <If when={!hasKey()}>
-                  <Button
-                    onPress={() => props.onOpenAgentSettings("model")}
-                    style={{
-                      height: 34,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 10,
-                      borderRadius: THEME.radiusRow,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <StatusDot color={theme().amber} size={4.5} />
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                        尚未配置模型密钥
-                      </Text>
-                    </View>
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
-                      去设置
-                    </Text>
-                  </Button>
-                </If>
-                <If when={!voiceReadiness().ready || voiceReadiness().downloading}>
+                <If when={setupStepVoiceDone() && voiceReadiness().downloading}>
                   <Button
                     onPress={() => {
                       playSfx("confirm");
@@ -764,7 +955,7 @@ export function MainView(props: MainViewProps) {
                     style={{
                       minHeight: 34,
                       paddingHorizontal: 10,
-                      paddingVertical: voiceReadiness().downloading ? 7 : 0,
+                      paddingVertical: 7,
                       borderRadius: THEME.radiusRow,
                       borderCurve: "continuous",
                       justifyContent: "center",
@@ -783,33 +974,27 @@ export function MainView(props: MainViewProps) {
                       }}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
-                        <StatusDot
-                          color={voiceReadiness().hasError ? theme().rose : theme().amber}
-                          size={4.5}
-                          pulse={voiceReadiness().downloading}
-                        />
+                        <StatusDot color={theme().amber} size={4.5} pulse />
                         <Text
                           style={{
                             ...TEXT_BASE,
                             fontSize: 12,
-                            color: voiceReadiness().hasError ? theme().rose : theme().textSecondary,
+                            color: theme().textSecondary,
                             numberOfLines: 1,
                           }}
                         >
-                          {voiceReadiness().headline}
+                          正在下载可选离线包
                         </Text>
                       </View>
                       <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint, flexShrink: 0 }}>
-                        {voiceReadiness().actionLabel}
+                        查看
                       </Text>
                     </View>
-                    <If when={voiceReadiness().downloading}>
-                      <DownloadProgressBar
-                        progress={voiceReadiness().progress}
-                        indeterminate={voiceReadiness().indeterminate}
-                        compact
-                      />
-                    </If>
+                    <DownloadProgressBar
+                      progress={voiceReadiness().progress}
+                      indeterminate={voiceReadiness().indeterminate}
+                      compact
+                    />
                   </Button>
                 </If>
                 <If when={bothVoiceHotkeysDisabled()}>

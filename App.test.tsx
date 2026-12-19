@@ -277,12 +277,15 @@ import {
   DEFAULT_LIVE_TOGGLE_HOTKEY,
   DEFAULT_PTT_HOTKEY,
   DEFAULT_SLOT_THINKING_LEVELS,
+  DEFAULT_STOP_BACK_HOTKEY,
+  DEFAULT_WINDOW_TOGGLE_HOTKEY,
   PROVIDERS,
   evaluateModelForRole,
   evaluateProviderForRole,
   formatHotkeySymbol,
   getBackgroundProvider,
   getControlProvider,
+  hotkeyConfigToGlobalShortcutString,
   isLocalBaseUrl,
   isLocalModelEndpoint,
   isLocalModelName,
@@ -462,6 +465,9 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("系统权限");
   expect(app.texts()).toContain("管理权限");
   expect(app.texts()).toContain("快捷键");
+  expect(app.texts()).toContain("显示或隐藏窗口");
+  expect(app.texts()).toContain("停止或返回");
+  expect(app.texts().filter((t) => t === "自定义按键").length).toBe(4);
 });
 
 test("opens permissions view exclusively and shows core permissions", async () => {
@@ -5637,4 +5643,28 @@ test("voice readiness summary exposes required model tags and guides missing, do
   });
   expect(ready.ready).toBe(true);
   expect(ready.readyRequiredCount).toBe(2);
+});
+
+test("window_toggle and stop_back defaults and GlobalShortcut string conversion work cleanly", () => {
+  expect(DEFAULT_WINDOW_TOGGLE_HOTKEY.label).toBe("⌃ Space");
+  expect(DEFAULT_STOP_BACK_HOTKEY.label).toBe("Esc");
+  expect(hotkeyConfigToGlobalShortcutString(DEFAULT_WINDOW_TOGGLE_HOTKEY)).toBe("ctrl+space");
+  expect(hotkeyConfigToGlobalShortcutString(DEFAULT_STOP_BACK_HOTKEY)).toBeNull();
+  expect(hotkeyConfigToGlobalShortcutString(DEFAULT_PTT_HOTKEY)).toBeNull();
+  expect(
+    hotkeyConfigToGlobalShortcutString({
+      mode: "key_combo",
+      keyCode: 4, // H
+      modifiers: 0x0010_0000 | 0x0002_0000, // Cmd + Shift
+      label: "⌘ ⇧ H",
+    }),
+  ).toBe("shift+cmd+h");
+  expect(
+    hotkeyConfigToGlobalShortcutString({
+      mode: "key_combo",
+      keyCode: 97, // F6
+      modifiers: 0,
+      label: "F6",
+    }),
+  ).toBe("f6");
 });

@@ -277,7 +277,7 @@ export interface TranscribeResult {
   text: string;
 }
 
-export type VoiceHotkeyTarget = "ptt" | "live_toggle";
+export type VoiceHotkeyTarget = "ptt" | "live_toggle" | "window_toggle" | "stop_back";
 
 export interface PttHotkeyConfig {
   mode: "single_modifier" | "modifier_combo" | "key_combo";
@@ -287,7 +287,15 @@ export interface PttHotkeyConfig {
 }
 
 export interface PttEvent {
-  event: "pressed" | "released" | "live_toggle" | "captured" | "capture_cancelled" | "ready";
+  event:
+    | "pressed"
+    | "released"
+    | "live_toggle"
+    | "window_toggle"
+    | "stop_back"
+    | "captured"
+    | "capture_cancelled"
+    | "ready";
   target?: VoiceHotkeyTarget;
   timestampMs?: number;
   durationMs?: number;
@@ -620,6 +628,10 @@ export const Native = {
     pttEnabled?: boolean;
     liveToggleConfig?: PttHotkeyConfig;
     liveToggleEnabled?: boolean;
+    windowToggleConfig?: PttHotkeyConfig;
+    windowToggleEnabled?: boolean;
+    stopBackConfig?: PttHotkeyConfig;
+    stopBackEnabled?: boolean;
   }) => callBridge<PttPollResult>("ptt_start", args ?? {}),
   pttPoll: () => callBridge<PttPollResult>("ptt_poll"),
   pttCaptureStart: (target: VoiceHotkeyTarget = "ptt") =>

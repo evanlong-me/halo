@@ -1,9 +1,12 @@
 import { signal } from "nsh";
 import {
+  DEFAULT_STOP_BACK_HOTKEY,
   formatHotkeySymbol,
   isSameHotkey,
   setLiveToggleHotkey,
   setPttHotkey,
+  setStopBackHotkey,
+  setWindowToggleHotkey,
   settings,
 } from "../llm/providers";
 import { Native, type PttHotkeyConfig, type VoiceHotkeyTarget } from "../native";
@@ -27,26 +30,47 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollBusy = false;
 let retryCounter = 0;
 let pressedAtMs = 0;
+let windowToggleHandledByGlobalShortcut = true;
+
 let handlers: {
   onPttPress: () => void;
   onPttRelease: (heldMs: number, cancelledShortTap: boolean) => void;
   onToggleLiveCall: () => void;
+  onWindowToggle?: () => void;
+  onStopBack?: () => void;
   onCaptured?: (spec: PttHotkeyConfig, target: VoiceHotkeyTarget) => void;
 } | null = null;
+
+export function setWindowToggleHandledByGlobalShortcut(handled: boolean): void {
+  windowToggleHandledByGlobalShortcut = handled;
+}
 
 export async function syncPttConfig(override?: {
   pttHotkey?: PttHotkeyConfig;
   pttEnabled?: boolean;
   liveToggleHotkey?: PttHotkeyConfig;
   liveToggleEnabled?: boolean;
+  windowToggleHotkey?: PttHotkeyConfig;
+  windowToggleEnabled?: boolean;
+  stopBackHotkey?: PttHotkeyConfig;
+  stopBackEnabled?: boolean;
 }): Promise<boolean> {
   const s = settings();
+  const stopCfg = override?.stopBackHotkey ?? s.stopBackHotkey;
+  const stopTapEnabled =
+    override?.stopBackEnabled ?? !isSameHotkey(stopCfg, DEFAULT_STOP_BACK_HOTKEY);
+  const winTapEnabled =
+    override?.windowToggleEnabled ?? !windowToggleHandledByGlobalShortcut;
   try {
     const res = await Native.pttStart({
       config: override?.pttHotkey ?? s.pttHotkey,
       pttEnabled: override?.pttEnabled ?? s.pttEnabled,
       liveToggleConfig: override?.liveToggleHotkey ?? s.liveToggleHotkey,
       liveToggleEnabled: override?.liveToggleEnabled ?? s.liveToggleEnabled,
+      windowToggleConfig: override?.windowToggleHotkey ?? s.windowToggleHotkey,
+      windowToggleEnabled: winTapEnabled,
+      stopBackConfig: stopCfg,
+      stopBackEnabled: stopTapEnabled,
     });
     return res.active;
   } catch {
@@ -115,6 +139,8 @@ export function initGlobalPtt(opts: {
   onPttPress: () => void;
   onPttRelease: (heldMs: number, cancelledShortTap: boolean) => void;
   onToggleLiveCall: () => void;
+  onWindowToggle?: () => void;
+  onStopBack?: () => void;
 }): () => void {
   handlers = opts;
   void syncPttConfig();
@@ -144,13 +170,21 @@ export function initGlobalPtt(opts: {
         for (const ev of res.events) {
           if (ev.event === "live_toggle") {
             handleLiveToggle();
+          } else if (ev.event === "window_toggle") {
+            handlers?.onWindowToggle?.();
+          } else if (ev.event === "stop_back") {
+            handlers?.onStopBack?.();
           } else if (ev.event === "pressed") {
             handlePttPressed();
           } else if (ev.event === "released") {
             handlePttReleased(ev.durationMs);
           } else if (ev.event === "captured" && ev.spec) {
             const target: VoiceHotkeyTarget =
-              ev.target === "live_toggle" ? "live_toggle" : "ptt";
+              ev.target === "live_toggle" ||
+              ev.target === "window_toggle" ||
+              ev.target === "stop_back"
+                ? ev.target
+                : "ptt";
             pttCapturingTarget.set(null);
             pttCapturing.set(false);
 
@@ -158,13 +192,21 @@ export function initGlobalPtt(opts: {
               ...ev.spec,
               label: formatHotkeySymbol(ev.spec.label) || ev.spec.label,
             };
-            const other =
-              target === "live_toggle" ? settings().pttHotkey : settings().liveToggleHotkey;
-            if (isSameHotkey(normalizedSpec, other)) {
+            const cur = settings();
+            const slots: Array<{ id: VoiceHotkeyTarget; name: string; spec: PttHotkeyConfig }> = [
+              { id: "live_toggle", name: "实时对话", spec: cur.liveToggleHotkey },
+              { id: "ptt", name: "按住说话", spec: cur.pttHotkey },
+              { id: "window_toggle", name: "显示或隐藏窗口", spec: cur.windowToggleHotkey },
+              { id: "stop_back", name: "停止或返回", spec: cur.stopBackHotkey },
+            ];
+            const conflict = slots.find(
+              (slot) => slot.id !== target && isSameHotkey(normalizedSpec, slot.spec),
+            );
+            if (conflict) {
               playSfx("error");
               voiceNotice.set({
                 ok: false,
-                text: `「${normalizedSpec.label}」已被另一项快捷键占用`,
+                text: `「${normalizedSpec.label}」已被「${conflict.name}」占用`,
               });
               void syncPttConfig();
               continue;
@@ -172,6 +214,10 @@ export function initGlobalPtt(opts: {
 
             if (target === "live_toggle") {
               setLiveToggleHotkey(normalizedSpec);
+            } else if (target === "window_toggle") {
+              setWindowToggleHotkey(normalizedSpec);
+            } else if (target === "stop_back") {
+              setStopBackHotkey(normalizedSpec);
             } else {
               setPttHotkey(normalizedSpec);
             }

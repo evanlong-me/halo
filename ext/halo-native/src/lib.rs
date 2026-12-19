@@ -80,6 +80,10 @@ struct PttStartArgs {
     ptt_enabled: Option<bool>,
     live_toggle_config: Option<ptt_daemon::PttHotkeyConfig>,
     live_toggle_enabled: Option<bool>,
+    window_toggle_config: Option<ptt_daemon::PttHotkeyConfig>,
+    window_toggle_enabled: Option<bool>,
+    stop_back_config: Option<ptt_daemon::PttHotkeyConfig>,
+    stop_back_enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -493,6 +497,10 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                 args.ptt_enabled,
                 args.live_toggle_config,
                 args.live_toggle_enabled,
+                args.window_toggle_config,
+                args.window_toggle_enabled,
+                args.stop_back_config,
+                args.stop_back_enabled,
             )?)
         }
         "ptt_poll" => to_json(&ptt_daemon::poll()),

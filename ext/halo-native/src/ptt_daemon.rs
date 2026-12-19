@@ -50,13 +50,31 @@ pub fn default_live_toggle_config() -> PttHotkeyConfig {
     }
 }
 
+pub fn default_window_toggle_config() -> PttHotkeyConfig {
+    PttHotkeyConfig {
+        mode: "key_combo".to_string(),
+        key_code: 49,           // Space
+        modifiers: 0x0004_0000, // Control
+        label: "Ctrl + Space".to_string(),
+    }
+}
+
+pub fn default_stop_back_config() -> PttHotkeyConfig {
+    PttHotkeyConfig {
+        mode: "key_combo".to_string(),
+        key_code: 53, // Esc
+        modifiers: 0,
+        label: "Esc".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PttEvent {
-    /// "pressed" | "released" | "live_toggle" | "captured" | "capture_cancelled" | "ready"
+    /// "pressed" | "released" | "live_toggle" | "window_toggle" | "stop_back" | "captured" | "capture_cancelled" | "ready"
     pub event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>, // "ptt" | "live_toggle"
+    pub target: Option<String>, // "ptt" | "live_toggle" | "window_toggle" | "stop_back"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +102,10 @@ struct DualConfig {
     ptt: PttHotkeyConfig,
     live_toggle_enabled: bool,
     live_toggle: PttHotkeyConfig,
+    window_toggle_enabled: bool,
+    window_toggle: PttHotkeyConfig,
+    stop_back_enabled: bool,
+    stop_back: PttHotkeyConfig,
 }
 
 impl Default for DualConfig {
@@ -93,6 +115,10 @@ impl Default for DualConfig {
             ptt: PttHotkeyConfig::default(),
             live_toggle_enabled: true,
             live_toggle: default_live_toggle_config(),
+            window_toggle_enabled: false,
+            window_toggle: default_window_toggle_config(),
+            stop_back_enabled: false,
+            stop_back: default_stop_back_config(),
         }
     }
 }
@@ -142,6 +168,10 @@ struct TapState {
     ptt: SlotState,
     live_toggle: SlotState,
     live_last_fired_ms: i64,
+    window_toggle: SlotState,
+    window_last_fired_ms: i64,
+    stop_back: SlotState,
+    stop_last_fired_ms: i64,
     capturing: bool,
     capture_target: String,
     cap_last_mod_key_code: i32,
@@ -157,6 +187,10 @@ impl Default for TapState {
             ptt: SlotState::from_config(&def.ptt, def.ptt_enabled),
             live_toggle: SlotState::from_config(&def.live_toggle, def.live_toggle_enabled),
             live_last_fired_ms: 0,
+            window_toggle: SlotState::from_config(&def.window_toggle, def.window_toggle_enabled),
+            window_last_fired_ms: 0,
+            stop_back: SlotState::from_config(&def.stop_back, def.stop_back_enabled),
+            stop_last_fired_ms: 0,
             capturing: false,
             capture_target: "ptt".to_string(),
             cap_last_mod_key_code: -1,
@@ -501,17 +535,34 @@ fn is_single_modifier_active(target_kc: i32, raw_flags: u64) -> bool {
 #[cfg(target_os = "macos")]
 fn commit_captured_spec(st: &mut TapState, spec: PttHotkeyConfig) {
     let target = st.capture_target.clone();
-    if target == "live_toggle" {
-        let enabled = st.live_toggle.enabled;
-        st.live_toggle = SlotState::from_config(&spec, enabled);
-        if let Ok(mut cfg) = current_config().lock() {
-            cfg.live_toggle = spec.clone();
+    match target.as_str() {
+        "live_toggle" => {
+            let enabled = st.live_toggle.enabled;
+            st.live_toggle = SlotState::from_config(&spec, enabled);
+            if let Ok(mut cfg) = current_config().lock() {
+                cfg.live_toggle = spec.clone();
+            }
         }
-    } else {
-        let enabled = st.ptt.enabled;
-        st.ptt = SlotState::from_config(&spec, enabled);
-        if let Ok(mut cfg) = current_config().lock() {
-            cfg.ptt = spec.clone();
+        "window_toggle" => {
+            let enabled = st.window_toggle.enabled;
+            st.window_toggle = SlotState::from_config(&spec, enabled);
+            if let Ok(mut cfg) = current_config().lock() {
+                cfg.window_toggle = spec.clone();
+            }
+        }
+        "stop_back" => {
+            let enabled = st.stop_back.enabled;
+            st.stop_back = SlotState::from_config(&spec, enabled);
+            if let Ok(mut cfg) = current_config().lock() {
+                cfg.stop_back = spec.clone();
+            }
+        }
+        _ => {
+            let enabled = st.ptt.enabled;
+            st.ptt = SlotState::from_config(&spec, enabled);
+            if let Ok(mut cfg) = current_config().lock() {
+                cfg.ptt = spec.clone();
+            }
         }
     }
     st.capturing = false;
@@ -610,17 +661,20 @@ fn handle_capture_event(st: &mut TapState, event_type: u32, key_code: i32, raw_f
 }
 
 #[cfg(target_os = "macos")]
-fn process_live_toggle(
-    st: &mut TapState,
+fn process_tap_slot(
+    slot: &mut SlotState,
+    last_fired_ms: &mut i64,
+    ptt_slot: &mut SlotState,
+    event_name: &str,
     event_type: u32,
     key_code: i32,
     raw_flags: u64,
     is_repeat: i64,
     ts: i64,
 ) -> bool {
-    if !st.live_toggle.enabled {
-        st.live_toggle.is_pressed = false;
-        st.live_toggle.had_other_key = false;
+    if !slot.enabled {
+        slot.is_pressed = false;
+        slot.had_other_key = false;
         return false;
     }
 
@@ -628,45 +682,41 @@ fn process_live_toggle(
     const MAX_MOD_TAP_MS: i64 = 650;
 
     let mut fired = false;
-    match st.live_toggle.mode {
+    match slot.mode {
         TapMode::KeyCombo => {
-            if event_type == cg::K_CG_EVENT_KEY_DOWN
-                && key_code == st.live_toggle.key_code
-                && is_repeat == 0
+            if event_type == cg::K_CG_EVENT_KEY_DOWN && key_code == slot.key_code && is_repeat == 0
             {
-                let norm_mods = normalize_key_mods(raw_flags, st.live_toggle.modifiers);
-                if norm_mods == st.live_toggle.modifiers
-                    && ts - st.live_last_fired_ms >= DEBOUNCE_MS
-                {
-                    st.live_last_fired_ms = ts;
+                let norm_mods = normalize_key_mods(raw_flags, slot.modifiers);
+                if norm_mods == slot.modifiers && ts - *last_fired_ms >= DEBOUNCE_MS {
+                    *last_fired_ms = ts;
                     fired = true;
                 }
             }
         }
         TapMode::SingleModifier => {
             if event_type == cg::K_CG_EVENT_KEY_DOWN {
-                if st.live_toggle.is_pressed {
-                    st.live_toggle.had_other_key = true;
+                if slot.is_pressed {
+                    slot.had_other_key = true;
                 }
             } else if event_type == cg::K_CG_EVENT_FLAGS_CHANGED {
-                let target_down = is_single_modifier_active(st.live_toggle.key_code, raw_flags);
+                let target_down = is_single_modifier_active(slot.key_code, raw_flags);
                 let group_mods = raw_flags & cg::K_GROUP_MOD_MASK;
-                if !st.live_toggle.is_pressed && target_down && key_code == st.live_toggle.key_code {
-                    st.live_toggle.is_pressed = true;
-                    st.live_toggle.pressed_at_ms = ts;
-                    st.live_toggle.had_other_key = count_modifier_bits(group_mods) > 1;
-                } else if st.live_toggle.is_pressed {
+                if !slot.is_pressed && target_down && key_code == slot.key_code {
+                    slot.is_pressed = true;
+                    slot.pressed_at_ms = ts;
+                    slot.had_other_key = count_modifier_bits(group_mods) > 1;
+                } else if slot.is_pressed {
                     if target_down {
                         if count_modifier_bits(group_mods) > 1 {
-                            st.live_toggle.had_other_key = true;
+                            slot.had_other_key = true;
                         }
                     } else {
-                        let dur_ms = (ts - st.live_toggle.pressed_at_ms).max(0);
-                        let clean_tap = !st.live_toggle.had_other_key && dur_ms <= MAX_MOD_TAP_MS;
-                        st.live_toggle.is_pressed = false;
-                        st.live_toggle.had_other_key = false;
-                        if clean_tap && ts - st.live_last_fired_ms >= DEBOUNCE_MS {
-                            st.live_last_fired_ms = ts;
+                        let dur_ms = (ts - slot.pressed_at_ms).max(0);
+                        let clean_tap = !slot.had_other_key && dur_ms <= MAX_MOD_TAP_MS;
+                        slot.is_pressed = false;
+                        slot.had_other_key = false;
+                        if clean_tap && ts - *last_fired_ms >= DEBOUNCE_MS {
+                            *last_fired_ms = ts;
                             fired = true;
                         }
                     }
@@ -675,24 +725,24 @@ fn process_live_toggle(
         }
         TapMode::ModifierCombo => {
             if event_type == cg::K_CG_EVENT_KEY_DOWN {
-                if st.live_toggle.is_pressed {
-                    st.live_toggle.had_other_key = true;
+                if slot.is_pressed {
+                    slot.had_other_key = true;
                 }
             } else if event_type == cg::K_CG_EVENT_FLAGS_CHANGED {
                 let group_mods = raw_flags & cg::K_GROUP_MOD_MASK;
-                let matched = st.live_toggle.modifiers != 0
-                    && (group_mods & st.live_toggle.modifiers) == st.live_toggle.modifiers;
-                if !st.live_toggle.is_pressed && matched {
-                    st.live_toggle.is_pressed = true;
-                    st.live_toggle.pressed_at_ms = ts;
-                    st.live_toggle.had_other_key = false;
-                } else if st.live_toggle.is_pressed && !matched {
-                    let dur_ms = (ts - st.live_toggle.pressed_at_ms).max(0);
-                    let clean_tap = !st.live_toggle.had_other_key && dur_ms <= MAX_MOD_TAP_MS;
-                    st.live_toggle.is_pressed = false;
-                    st.live_toggle.had_other_key = false;
-                    if clean_tap && ts - st.live_last_fired_ms >= DEBOUNCE_MS {
-                        st.live_last_fired_ms = ts;
+                let matched =
+                    slot.modifiers != 0 && (group_mods & slot.modifiers) == slot.modifiers;
+                if !slot.is_pressed && matched {
+                    slot.is_pressed = true;
+                    slot.pressed_at_ms = ts;
+                    slot.had_other_key = false;
+                } else if slot.is_pressed && !matched {
+                    let dur_ms = (ts - slot.pressed_at_ms).max(0);
+                    let clean_tap = !slot.had_other_key && dur_ms <= MAX_MOD_TAP_MS;
+                    slot.is_pressed = false;
+                    slot.had_other_key = false;
+                    if clean_tap && ts - *last_fired_ms >= DEBOUNCE_MS {
+                        *last_fired_ms = ts;
                         fired = true;
                     }
                 }
@@ -702,10 +752,10 @@ fn process_live_toggle(
 
     if fired {
         // If user held a shared modifier (e.g. Right Option + Space), suppress stale PTT release
-        st.ptt.is_pressed = false;
+        ptt_slot.is_pressed = false;
         push_event(PttEvent {
-            event: "live_toggle".into(),
-            target: Some("live_toggle".into()),
+            event: event_name.into(),
+            target: Some(event_name.into()),
             timestamp_ms: Some(ts),
             duration_ms: None,
             active: None,
@@ -713,6 +763,72 @@ fn process_live_toggle(
         });
     }
     fired
+}
+
+#[cfg(target_os = "macos")]
+fn process_live_toggle(
+    st: &mut TapState,
+    event_type: u32,
+    key_code: i32,
+    raw_flags: u64,
+    is_repeat: i64,
+    ts: i64,
+) -> bool {
+    process_tap_slot(
+        &mut st.live_toggle,
+        &mut st.live_last_fired_ms,
+        &mut st.ptt,
+        "live_toggle",
+        event_type,
+        key_code,
+        raw_flags,
+        is_repeat,
+        ts,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn process_window_toggle(
+    st: &mut TapState,
+    event_type: u32,
+    key_code: i32,
+    raw_flags: u64,
+    is_repeat: i64,
+    ts: i64,
+) -> bool {
+    process_tap_slot(
+        &mut st.window_toggle,
+        &mut st.window_last_fired_ms,
+        &mut st.ptt,
+        "window_toggle",
+        event_type,
+        key_code,
+        raw_flags,
+        is_repeat,
+        ts,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn process_stop_back(
+    st: &mut TapState,
+    event_type: u32,
+    key_code: i32,
+    raw_flags: u64,
+    is_repeat: i64,
+    ts: i64,
+) -> bool {
+    process_tap_slot(
+        &mut st.stop_back,
+        &mut st.stop_last_fired_ms,
+        &mut st.ptt,
+        "stop_back",
+        event_type,
+        key_code,
+        raw_flags,
+        is_repeat,
+        ts,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -850,6 +966,12 @@ extern "C" fn event_tap_callback(
     if process_live_toggle(&mut st, event_type, key_code, raw_flags, is_repeat, ts) {
         return event;
     }
+    if process_window_toggle(&mut st, event_type, key_code, raw_flags, is_repeat, ts) {
+        return event;
+    }
+    if process_stop_back(&mut st, event_type, key_code, raw_flags, is_repeat, ts) {
+        return event;
+    }
     process_ptt_hold(&mut st, event_type, key_code, raw_flags, is_repeat, ts);
 
     event
@@ -860,6 +982,8 @@ fn apply_dual_config_to_tap_state(cfg: &DualConfig) {
     if let Ok(mut st) = tap_state().lock() {
         st.ptt = SlotState::from_config(&cfg.ptt, cfg.ptt_enabled);
         st.live_toggle = SlotState::from_config(&cfg.live_toggle, cfg.live_toggle_enabled);
+        st.window_toggle = SlotState::from_config(&cfg.window_toggle, cfg.window_toggle_enabled);
+        st.stop_back = SlotState::from_config(&cfg.stop_back, cfg.stop_back_enabled);
     }
 }
 
@@ -868,6 +992,10 @@ pub fn start(
     ptt_enabled: Option<bool>,
     live_toggle_cfg: Option<PttHotkeyConfig>,
     live_toggle_enabled: Option<bool>,
+    window_toggle_cfg: Option<PttHotkeyConfig>,
+    window_toggle_enabled: Option<bool>,
+    stop_back_cfg: Option<PttHotkeyConfig>,
+    stop_back_enabled: Option<bool>,
 ) -> Result<PttPollResult, String> {
     if let Ok(mut guard) = current_config().lock() {
         if let Some(c) = ptt_cfg {
@@ -881,6 +1009,18 @@ pub fn start(
         }
         if let Some(en) = live_toggle_enabled {
             guard.live_toggle_enabled = en;
+        }
+        if let Some(c) = window_toggle_cfg {
+            guard.window_toggle = c;
+        }
+        if let Some(en) = window_toggle_enabled {
+            guard.window_toggle_enabled = en;
+        }
+        if let Some(c) = stop_back_cfg {
+            guard.stop_back = c;
+        }
+        if let Some(en) = stop_back_enabled {
+            guard.stop_back_enabled = en;
         }
     }
 
@@ -991,12 +1131,14 @@ pub fn begin_capture(target: Option<String>) -> Result<bool, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let res = start(None, None, None, None)?;
+        let res = start(None, None, None, None, None, None, None, None)?;
         if !res.active {
             return Ok(false);
         }
         let clean_target = match target.as_deref() {
             Some("live_toggle") => "live_toggle".to_string(),
+            Some("window_toggle") => "window_toggle".to_string(),
+            Some("stop_back") => "stop_back".to_string(),
             _ => "ptt".to_string(),
         };
         if let Ok(mut st) = tap_state().lock() {
@@ -1149,6 +1291,42 @@ mod tests {
             0,
             0,
             2720,
+        ));
+
+        // 5. Custom window_toggle and stop_back slots fire cleanly without interfering with PTT
+        st.window_toggle = SlotState::from_config(
+            &PttHotkeyConfig {
+                mode: "key_combo".into(),
+                key_code: 4, // 'H'
+                modifiers: cg::K_CG_EVENT_FLAG_MASK_COMMAND | cg::K_CG_EVENT_FLAG_MASK_SHIFT,
+                label: "Cmd + Shift + H".into(),
+            },
+            true,
+        );
+        st.stop_back = SlotState::from_config(
+            &PttHotkeyConfig {
+                mode: "key_combo".into(),
+                key_code: 47, // '.'
+                modifiers: cg::K_CG_EVENT_FLAG_MASK_COMMAND,
+                label: "Cmd + .".into(),
+            },
+            true,
+        );
+        assert!(process_window_toggle(
+            &mut st,
+            cg::K_CG_EVENT_KEY_DOWN,
+            4,
+            cg::K_CG_EVENT_FLAG_MASK_COMMAND | cg::K_CG_EVENT_FLAG_MASK_SHIFT,
+            0,
+            3200,
+        ));
+        assert!(process_stop_back(
+            &mut st,
+            cg::K_CG_EVENT_KEY_DOWN,
+            47,
+            cg::K_CG_EVENT_FLAG_MASK_COMMAND,
+            0,
+            3700,
         ));
     }
 }

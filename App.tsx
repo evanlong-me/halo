@@ -18,6 +18,7 @@ import {
   cancelPttKeyCapture,
   initGlobalPtt,
   pttCapturing,
+  setWindowToggleHandledByGlobalShortcut,
   syncPttConfig,
 } from "./src/agent/ptt";
 import { loadMcpServers, syncAllEnabledMcpServers } from "./src/agent/mcp";
@@ -79,7 +80,15 @@ import {
   voiceStatus,
 } from "./src/agent/voice";
 import { warmUpProviderTls } from "./src/llm/client";
-import { getControlProvider, loadSettings, settings } from "./src/llm/providers";
+import {
+  DEFAULT_STOP_BACK_HOTKEY,
+  DEFAULT_WINDOW_TOGGLE_HOTKEY,
+  getControlProvider,
+  hotkeyConfigToGlobalShortcutString,
+  isSameHotkey,
+  loadSettings,
+  settings,
+} from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
 import { AccountGateView } from "./src/ui/AccountGateView";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
@@ -248,6 +257,31 @@ function HaloApp() {
     return true;
   };
 
+  const handleStopOrBack = () => {
+    if (pttCapturing()) {
+      void cancelPttKeyCapture();
+    } else if (realtimeLiveActive() && stopRealtimeActionOnly()) {
+      // First press interrupts active realtime speech/task without hanging up the live call
+    } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
+      void stopRealtimeLiveCall();
+    } else if (agentStatus() === "running") {
+      stopTask();
+    } else if (activeTab() === "trajectories" && trajectoryDetailOpen() && activeAgent() !== null) {
+      playSfx("back");
+      closeTrajectoryPreview();
+      trajectoryDetailOpen.set(false);
+    } else if (activeTab() !== "main") {
+      playSfx("back");
+      trajectoryDetailOpen.set(false);
+      activeTab.set("main");
+    } else if (activeAgent() !== null) {
+      playSfx("back");
+      backToAgentsHome();
+    } else {
+      Window.get("main")?.hide();
+    }
+  };
+
   if (desktopAvailable) {
     initGlobalPtt({
       onPttPress: () => {
@@ -261,6 +295,21 @@ function HaloApp() {
       onToggleLiveCall: () => {
         if (!ensureVoiceEntryReady()) return;
         void toggleRealtimeLiveCall();
+      },
+      onWindowToggle: () => {
+        toggleMainWindow(false);
+      },
+      onStopBack: () => {
+        const winFocused = Boolean(Window.get("main")?.state()?.focused);
+        if (
+          winFocused ||
+          pttCapturing() ||
+          realtimeLiveActive() ||
+          realtimeLiveConnecting() ||
+          agentStatus() === "running"
+        ) {
+          handleStopOrBack();
+        }
       },
     });
   }
@@ -439,19 +488,53 @@ function HaloApp() {
       });
     });
 
-    void (async () => {
-      const okCtrl = await GlobalShortcut.register("ctrl+space", () => toggleMainWindow(false));
-      if (okCtrl) {
-        shortcutLabel.set("⌃ Space");
-      } else {
-        const okShift = await GlobalShortcut.register("ctrl+shift+space", () =>
-          toggleMainWindow(false),
-        );
-        if (okShift) {
-          shortcutLabel.set("⌃ ⇧ Space");
+    let registeredGlobalShortcut: string | null = null;
+    let windowShortcutSyncSeq = 0;
+    effect(() => {
+      const cfg = settings().windowToggleHotkey;
+      const mySeq = ++windowShortcutSyncSeq;
+      void (async () => {
+        if (registeredGlobalShortcut) {
+          GlobalShortcut.unregister(registeredGlobalShortcut);
+          registeredGlobalShortcut = null;
         }
-      }
-    })();
+        const shortcutStr = hotkeyConfigToGlobalShortcutString(cfg);
+        if (shortcutStr) {
+          const ok = await GlobalShortcut.register(shortcutStr, () => toggleMainWindow(false));
+          if (mySeq !== windowShortcutSyncSeq) {
+            if (ok) GlobalShortcut.unregister(shortcutStr);
+            return;
+          }
+          if (ok) {
+            registeredGlobalShortcut = shortcutStr;
+            shortcutLabel.set(cfg.label);
+            setWindowToggleHandledByGlobalShortcut(true);
+            void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: false });
+            return;
+          }
+          if (isSameHotkey(cfg, DEFAULT_WINDOW_TOGGLE_HOTKEY)) {
+            const okShift = await GlobalShortcut.register("ctrl+shift+space", () =>
+              toggleMainWindow(false),
+            );
+            if (mySeq !== windowShortcutSyncSeq) {
+              if (okShift) GlobalShortcut.unregister("ctrl+shift+space");
+              return;
+            }
+            if (okShift) {
+              registeredGlobalShortcut = "ctrl+shift+space";
+              shortcutLabel.set("⌃ ⇧ Space");
+              setWindowToggleHandledByGlobalShortcut(true);
+              void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: false });
+              return;
+            }
+          }
+        }
+        // Single modifier, modifier combo, Fn combo, or occupied GlobalShortcut -> handled by CGEventTap
+        shortcutLabel.set(cfg.label);
+        setWindowToggleHandledByGlobalShortcut(false);
+        void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: true });
+      })();
+    });
   }
 
   keymap.bind(
@@ -459,26 +542,12 @@ function HaloApp() {
     () => {
       if (pttCapturing()) {
         void cancelPttKeyCapture();
-      } else if (realtimeLiveActive() && stopRealtimeActionOnly()) {
-        // First Escape interrupts active realtime speech/task without hanging up the live call
-      } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
-        void stopRealtimeLiveCall();
-      } else if (agentStatus() === "running") {
-        stopTask();
-      } else if (activeTab() === "trajectories" && trajectoryDetailOpen() && activeAgent() !== null) {
-        playSfx("back");
-        closeTrajectoryPreview();
-        trajectoryDetailOpen.set(false);
-      } else if (activeTab() !== "main") {
-        playSfx("back");
-        trajectoryDetailOpen.set(false);
-        activeTab.set("main");
-      } else if (activeAgent() !== null) {
-        playSfx("back");
-        backToAgentsHome();
-      } else {
-        Window.get("main")?.hide();
+        return;
       }
+      if (!isSameHotkey(settings().stopBackHotkey, DEFAULT_STOP_BACK_HOTKEY)) {
+        return;
+      }
+      handleStopOrBack();
     },
     { when: "always" },
   );

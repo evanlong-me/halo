@@ -60,6 +60,8 @@ export function normalizeThinkingLevel(raw: unknown): ThinkingLevel {
 const CG_FLAG_SHIFT = 0x0002_0000;
 const CG_FLAG_CTRL = 0x0004_0000;
 const CG_FLAG_ALT = 0x0008_0000;
+const CG_FLAG_CMD = 0x0010_0000;
+const CG_FLAG_FN = 0x0080_0000;
 
 export function formatHotkeySymbol(raw: string): string {
   const trimmed = raw.trim();
@@ -143,6 +145,108 @@ export const DEFAULT_LIVE_TOGGLE_HOTKEY: PttHotkeyConfig = {
   modifiers: CG_FLAG_ALT,
   label: "⌥ Space",
 };
+
+export const DEFAULT_WINDOW_TOGGLE_HOTKEY: PttHotkeyConfig = {
+  mode: "key_combo",
+  keyCode: 49, // Space
+  modifiers: CG_FLAG_CTRL,
+  label: "⌃ Space",
+};
+
+export const DEFAULT_STOP_BACK_HOTKEY: PttHotkeyConfig = {
+  mode: "key_combo",
+  keyCode: 53, // Esc
+  modifiers: 0,
+  label: "Esc",
+};
+
+const MAC_KEYCODE_TO_SHORTCUT_KEY: Record<number, string> = {
+  0: "a",
+  1: "s",
+  2: "d",
+  3: "f",
+  4: "h",
+  5: "g",
+  6: "z",
+  7: "x",
+  8: "c",
+  9: "v",
+  11: "b",
+  12: "q",
+  13: "w",
+  14: "e",
+  15: "r",
+  16: "y",
+  17: "t",
+  18: "1",
+  19: "2",
+  20: "3",
+  21: "4",
+  22: "6",
+  23: "5",
+  24: "=",
+  25: "9",
+  26: "7",
+  27: "-",
+  28: "8",
+  29: "0",
+  30: "]",
+  31: "o",
+  32: "u",
+  33: "[",
+  34: "i",
+  35: "p",
+  36: "enter",
+  37: "l",
+  38: "j",
+  39: "'",
+  40: "k",
+  41: ";",
+  42: "\\",
+  43: ",",
+  44: "/",
+  45: "n",
+  46: "m",
+  47: ".",
+  48: "tab",
+  49: "space",
+  50: "`",
+  51: "backspace",
+  53: "escape",
+  96: "f5",
+  97: "f6",
+  98: "f7",
+  99: "f3",
+  100: "f8",
+  101: "f9",
+  103: "f11",
+  109: "f10",
+  111: "f12",
+  118: "f4",
+  120: "f2",
+  122: "f1",
+};
+
+/**
+ * Converts a `key_combo` hotkey config into an NSH `GlobalShortcut` / `keymap` string
+ * (e.g. `"ctrl+space"`, `"cmd+shift+h"`), or returns `null` if it requires `CGEventTap`
+ * (single modifiers, modifier combos, Fn combos, or unmapped key codes).
+ */
+export function hotkeyConfigToGlobalShortcutString(cfg: PttHotkeyConfig): string | null {
+  if (cfg.mode !== "key_combo") return null;
+  if ((cfg.modifiers & CG_FLAG_FN) !== 0) return null;
+  const key = MAC_KEYCODE_TO_SHORTCUT_KEY[cfg.keyCode];
+  if (!key) return null;
+  const parts: string[] = [];
+  if ((cfg.modifiers & CG_FLAG_CTRL) !== 0) parts.push("ctrl");
+  if ((cfg.modifiers & CG_FLAG_ALT) !== 0) parts.push("alt");
+  if ((cfg.modifiers & CG_FLAG_SHIFT) !== 0) parts.push("shift");
+  if ((cfg.modifiers & CG_FLAG_CMD) !== 0) parts.push("cmd");
+  // GlobalShortcut requires at least one modifier (except function keys)
+  if (parts.length === 0 && !/^f\d+$/i.test(key)) return null;
+  parts.push(key);
+  return parts.join("+");
+}
 
 export function isSameHotkey(a: PttHotkeyConfig, b: PttHotkeyConfig): boolean {
   return a.mode === b.mode && a.keyCode === b.keyCode && a.modifiers === b.modifiers;
@@ -652,6 +756,8 @@ export interface HaloSettings {
   pttHotkey: PttHotkeyConfig;
   liveToggleEnabled: boolean;
   liveToggleHotkey: PttHotkeyConfig;
+  windowToggleHotkey: PttHotkeyConfig;
+  stopBackHotkey: PttHotkeyConfig;
   maxSteps: number;
   mouseSpeed: MouseSpeed;
   keyboardUseActiveIme: boolean;
@@ -806,6 +912,8 @@ function buildDefaultSettings(): HaloSettings {
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
     liveToggleEnabled: true,
     liveToggleHotkey: { ...DEFAULT_LIVE_TOGGLE_HOTKEY },
+    windowToggleHotkey: { ...DEFAULT_WINDOW_TOGGLE_HOTKEY },
+    stopBackHotkey: { ...DEFAULT_STOP_BACK_HOTKEY },
     maxSteps: 20,
     mouseSpeed: "fast",
     keyboardUseActiveIme: true,
@@ -985,6 +1093,42 @@ export async function loadSettings(): Promise<void> {
                   DEFAULT_LIVE_TOGGLE_HOTKEY.label,
               }
             : { ...DEFAULT_LIVE_TOGGLE_HOTKEY },
+        windowToggleHotkey:
+          parsed.windowToggleHotkey &&
+          typeof parsed.windowToggleHotkey.label === "string" &&
+          typeof parsed.windowToggleHotkey.keyCode === "number"
+            ? {
+                mode:
+                  parsed.windowToggleHotkey.mode === "modifier_combo"
+                    ? "modifier_combo"
+                    : parsed.windowToggleHotkey.mode === "key_combo"
+                      ? "key_combo"
+                      : "single_modifier",
+                keyCode: parsed.windowToggleHotkey.keyCode,
+                modifiers: Number(parsed.windowToggleHotkey.modifiers ?? 0),
+                label:
+                  formatHotkeySymbol(parsed.windowToggleHotkey.label) ||
+                  DEFAULT_WINDOW_TOGGLE_HOTKEY.label,
+              }
+            : { ...DEFAULT_WINDOW_TOGGLE_HOTKEY },
+        stopBackHotkey:
+          parsed.stopBackHotkey &&
+          typeof parsed.stopBackHotkey.label === "string" &&
+          typeof parsed.stopBackHotkey.keyCode === "number"
+            ? {
+                mode:
+                  parsed.stopBackHotkey.mode === "modifier_combo"
+                    ? "modifier_combo"
+                    : parsed.stopBackHotkey.mode === "key_combo"
+                      ? "key_combo"
+                      : "single_modifier",
+                keyCode: parsed.stopBackHotkey.keyCode,
+                modifiers: Number(parsed.stopBackHotkey.modifiers ?? 0),
+                label:
+                  formatHotkeySymbol(parsed.stopBackHotkey.label) ||
+                  DEFAULT_STOP_BACK_HOTKEY.label,
+              }
+            : { ...DEFAULT_STOP_BACK_HOTKEY },
         maxSteps:
           typeof parsed.maxSteps === "number" && parsed.maxSteps >= 3 && parsed.maxSteps <= 60
             ? parsed.maxSteps
@@ -1264,6 +1408,16 @@ export function setLiveToggleHotkey(liveToggleHotkey: PttHotkeyConfig): void {
 export function setLiveToggleEnabled(liveToggleEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, liveToggleEnabled });
+}
+
+export function setWindowToggleHotkey(windowToggleHotkey: PttHotkeyConfig): void {
+  const s = settings();
+  void saveSettings({ ...s, windowToggleHotkey });
+}
+
+export function setStopBackHotkey(stopBackHotkey: PttHotkeyConfig): void {
+  const s = settings();
+  void saveSettings({ ...s, stopBackHotkey });
 }
 
 export function setSoundEffectsEnabled(soundEffectsEnabled: boolean): void {
