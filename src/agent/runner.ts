@@ -47,6 +47,9 @@ import {
   endSpatialCursorAction,
   flashCursorStatus,
   invalidateCursorSyncCache,
+  releaseSpatialCursorDwell,
+  retainSpatialCursorDwell,
+  scheduleSpatialCursorDwellRelease,
   setCursorActivity,
   setCursorCircleHoldActive,
 } from "./cursor-status";
@@ -958,7 +961,11 @@ const LONG_TASK_DISCIPLINE_RULE = [
   "FAST/SLOW DUAL-LOOP GUI EXECUTION (快慢双环流畅操作):",
   "- SLOW LOOP (strict single-step + verify): Emit AT MOST ONE action and inspect the post-action screen before continuing for context switches (`open_app`, `open_url`, `open_path`), toggle/submit clicks (play/pause ▶/⏸, mute, switch, checkbox, send/confirm), or uncertain clicks.",
   "- FAST LOOP (smooth deterministic chaining, up to 3-4 steps in one turn): Chain clearly deterministic micro-sequences in one turn without pointless stop-and-wait round-trips — e.g. `mouse_move` -> `mouse_click`, `mouse_click` (focus an input/search field) -> `keyboard_hotkey(Cmd+A)` -> `keyboard_type(..., press_enter: true)`, `keyboard_hotkey(Cmd+L/Cmd+K/Cmd+F)` -> `keyboard_type` -> `keyboard_hotkey(return)`, consecutive `mouse_scroll`, or consecutive navigation keys. Never chain two separate button clicks blindly.",
-  "- CONTINUOUS LIVE-STREAM SWEEP (`screen_sweep_sample`): When searching along a video progress bar / timeline / slider for a specific scene or person (`mode: 'scrub'`), or scanning a long page/feed (`mode: 'scroll'`), call `screen_sweep_sample` to sweep smoothly across 5-6 points and inspect ONE numbered contact-sheet grid with exact coordinates instead of dragging/scrolling one tiny step per turn! You can do a coarse sweep first, then refine or drag directly to the matching tile's coordinates.",
+  "- CONTINUOUS MULTI-POINT EXPLORATION & LIVE-STREAM SWEEP (`screen_sweep_sample`):",
+  "  1) Tentative peek across 2-6 candidate spots ('看一眼这里不行立刻切去下一个地方再看', e.g. checking tabs, menus, hover previews, or candidate links): call `screen_sweep_sample` with `mode: 'probe'` and `points: [{x, y, action: 'hover'|'click', label}, ...]` to glide fluidly through every spot in ONE continuous gesture and get ONE numbered contact sheet instead of wasting 4-5s per spot!",
+  "  2) Video progress bar / timeline / slider search (`mode: 'scrub'`): call `screen_sweep_sample` directly (`wake_hover: true` by default automatically hovers to wake auto-hidden video controls before scrubbing, and real macOS hover stays awake after release — no need for extra `mouse_move` warm-up turns first!).",
+  "  3) Long page/list scanning (`mode: 'scroll'`): sweep 4-6 scroll stops in one turn.",
+  "- AVOID REDUNDANT ROUND-TRIPS: Do NOT call `update_plan` for simple 1-2 step actions or quick probes, and do NOT call `wait` + `capture_screen` after normal clicks/hovers unless a genuinely slow webpage/app is still loading (post-action fresh frames arrive automatically).",
   "TOGGLE & STATE VERIFICATION (防误切状态): Before clicking ANY toggle control (play/pause ▶/⏸, mute, switch, checkbox, like, dark/light mode), ALWAYS inspect BOTH the latest screen icon AND any `hitValue` / `hitSelected` / `get_ui_tree` state to check if the target state is ALREADY achieved. For example, in music/video players (e.g. 汽水音乐, QQ音乐, 网易云, Spotify, YouTube), if clicking a track already started playback and the player bar shows a Pause icon (`||` / `⏸`) or playing progress/waveform, DO NOT click the play/pause button again or you will toggle it back to paused! Judge completion STRICTLY from the latest post-action screen's real visual state; never claim success when the latest frame shows the opposite or unchanged state.",
   "For 3+ step requests, track progress with `update_plan` and verify UI changes via the post-action screen or `get_ui_tree` before continuing.",
   "COORDINATE DISCIPLINE: ALWAYS explicitly pass `coordinate_space` on every mouse/annotate/sweep tool: use `'logical'` for exact `get_ui_tree` `(cx, cy)` points (0px error), `'normalized'` (0..1000, 0=left/top, 1000=right/bottom) for visual screen targets, or `'image'` for raw frame pixel coordinates. If a click reports `screenChanged=false` or `haloOccluded=true`, inspect why (call `get_ui_tree`, check toggle state, or try a shortcut) instead of blindly clicking the same area again.",
@@ -2040,7 +2047,8 @@ async function executeToolBody(
     }
 
     case "screen_sweep_sample": {
-      const mode = args.mode === "scroll" ? "scroll" : "scrub";
+      const mode: "scrub" | "scroll" | "probe" =
+        args.mode === "scroll" ? "scroll" : args.mode === "probe" ? "probe" : "scrub";
       const fx = Number(args.from_x ?? 0);
       const fy = Number(args.from_y ?? 0);
       const tx = args.to_x !== undefined ? Number(args.to_x) : fx;
@@ -2049,8 +2057,10 @@ async function executeToolBody(
       const dy = args.dy !== undefined ? Number(args.dy) : -420;
       const samples = args.samples !== undefined ? Number(args.samples) : mode === "scroll" ? 5 : 6;
       const holdButton = args.hold_button !== undefined ? Boolean(args.hold_button) : true;
+      const wakeHover = args.wake_hover !== undefined ? Boolean(args.wake_hover) : holdButton;
       const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
-      const sweepLabel = rawLabel || (mode === "scroll" ? "连滚浏览" : "扫描进度条");
+      const sweepLabel =
+        rawLabel || (mode === "scroll" ? "连滚浏览" : mode === "probe" ? "连贯试探" : "扫描进度条");
       const target = resolveTargetCoords({
         x: fx,
         y: fy,
@@ -2060,6 +2070,32 @@ async function executeToolBody(
         screen: args.screen,
       });
       const useLogical = target.coordinateSpace !== "image";
+      const rawPoints = Array.isArray(args.points) ? args.points : [];
+      const resolvedPoints =
+        mode === "probe"
+          ? rawPoints.slice(0, 6).map((rawPt) => {
+              const obj = (rawPt && typeof rawPt === "object" ? rawPt : {}) as Record<string, unknown>;
+              const px = Number(obj.x ?? fx);
+              const py = Number(obj.y ?? fy);
+              const ptResolved = resolveTargetCoords({
+                x: px,
+                y: py,
+                coordinateSpace: args.coordinate_space,
+                screen: args.screen,
+              });
+              const action: "hover" | "click" =
+                typeof obj.action === "string" && obj.action.trim().toLowerCase() === "click"
+                  ? "click"
+                  : "hover";
+              const label = typeof obj.label === "string" ? obj.label.trim() : undefined;
+              return {
+                x: ptResolved.coordinateSpace === "image" ? px : ptResolved.logicalX,
+                y: ptResolved.coordinateSpace === "image" ? py : ptResolved.logicalY,
+                action,
+                ...(label ? { label } : {}),
+              };
+            })
+          : undefined;
       const spatialToken = beginSpatialCursorAction(sweepLabel);
       let res: Awaited<ReturnType<typeof Native.screenSweepSample>>;
       try {
@@ -2069,10 +2105,12 @@ async function executeToolBody(
           fromY: target.coordinateSpace === "image" ? fy : target.logicalY,
           toX: mode === "scrub" ? (target.coordinateSpace === "image" ? tx : (target.logicalX2 ?? tx)) : undefined,
           toY: mode === "scrub" ? (target.coordinateSpace === "image" ? ty : (target.logicalY2 ?? ty)) : undefined,
+          points: resolvedPoints && resolvedPoints.length > 0 ? resolvedPoints : undefined,
           dx: mode === "scroll" ? dx : undefined,
           dy: mode === "scroll" ? dy : undefined,
           samples,
           holdButton,
+          wakeHover,
           coordinateSpace: useLogical ? "logical" : "image",
           imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
           imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
@@ -3749,6 +3787,7 @@ async function runLoop(
         setCursorCircleHoldActive(true);
       }
       hideVirtualCursor();
+      scheduleSpatialCursorDwellRelease(3500);
     }
   }
 }
@@ -4124,8 +4163,8 @@ async function grabLiveSharedScreenFrame(opts?: {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
   const tier = opts?.tier ?? "action";
-  const maxWidth = tier === "chat" ? 1280 : 1920;
-  const quality = tier === "chat" ? 0.76 : 0.85;
+  const maxWidth = tier === "chat" ? 1152 : 1440;
+  const quality = tier === "chat" ? 0.70 : 0.76;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 2500);
@@ -4518,17 +4557,10 @@ export async function startRealtimeSession(
           }
         },
         onSpeakingStart: () => {
+          // Real CoreAudio playback (`poll.speaking`) drives the "正在说话…" waveform state;
+          // side-channel enqueue acceptance simply clears the transient "快捷回复…" spinner.
           if (!sideAbort.signal.aborted && sideReplySeq === mySideId) {
-            realtimeLiveStatus.set("说话中…");
-            setCursorActivity({
-              id: "rt_side_reply",
-              label: "正在说话…",
-              mode: "waveform",
-              priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
-              keepDetached: false,
-              level: 0.18,
-              isWork: true,
-            });
+            clearCursorActivity("rt_side_reply");
           }
         },
       });
@@ -4923,8 +4955,8 @@ export async function startRealtimeSession(
           );
         }
 
-        // Full Agent long-task context hygiene: heal tool pairs + rolling compaction so long tasks
-        // NEVER lose the original goal or crash with context overflow mid-way.
+        // Full Agent long-task context hygiene: heal tool pairs + zero-latency local rolling compaction
+        // in real-time voice mode (eliminates 5-7s synchronous LLM compaction stalls & cache thrashing!).
         liveConversation = sanitizeMessageHistory(liveConversation);
         const baseSystemPrompt = cachedBaseSystemPrompt;
         const compacted = await compactConversationIfNeeded({
@@ -4937,7 +4969,7 @@ export async function startRealtimeSession(
           originalGoal: liveVoiceOriginalGoal,
           plan: liveTaskPlan(),
           signal: turnAbort.signal,
-          compactionTimeoutMs: 7_000,
+          preferLocalSummary: true,
         });
         if (compacted.usage) {
           if (callSessionId) {
@@ -4996,12 +5028,13 @@ export async function startRealtimeSession(
               // Audio arbitration: never clobber an active concurrent side-channel reply
               // answering the user's live interruption while this background step runs.
               if (step >= 1 && isSideChannelAudioActive() && activeSideTurnGen !== turnGen) {
-                return;
+                return false;
               }
               if (activeSideTurnGen > 0 && !isSideChannelAudioActive()) {
                 activeSideTurnGen = 0;
               }
-              await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+              const res = await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+              return res?.accepted !== false;
             },
             onDisplayText: (display) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -5020,11 +5053,9 @@ export async function startRealtimeSession(
             },
             onSpeakingStart: () => {
               if (!stepAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+                // Mark that speech was accepted; actual "说话中… / 正在说话…" UI & cursor state is
+                // driven by real CoreAudio playback (`poll.speaking`), never faked before sound starts.
                 turnHasSpokenOrActed = true;
-                realtimeLiveStatus.set("说话中…");
-                if (!isExecutingTools && !realtimeLiveMuted()) {
-                  syncLiveCursorState("speaking");
-                }
               }
             },
           });
@@ -5367,6 +5398,7 @@ export async function startRealtimeSession(
         resetLiveCursorStateCache();
         realtimeActionRunning.set(true);
         let ranGuiMutation = false;
+        let ranHoverTool = false;
         let ranAppLaunchTool = false;
         let voiceRanSweepWithImage = false;
         let voiceExecutedGuiCount = 0;
@@ -5542,6 +5574,10 @@ export async function startRealtimeSession(
               tc.name === "screen_sweep_sample"
             ) {
               turnUsedSpatialMouse = true;
+              retainSpatialCursorDwell();
+            }
+            if (outcome.ok && tc.name === "mouse_move") {
+              ranHoverTool = true;
             }
             appendTimeline({
               kind: "tool",
@@ -5601,6 +5637,7 @@ export async function startRealtimeSession(
             if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
               turnUsedSpatialMouse = false;
               clearCursorActivity("fg_task");
+              releaseSpatialCursorDwell({ force: true });
               appendTimeline({
                 kind: "system",
                 title: "检测到人工移动鼠标，已跳过本次点击",
@@ -5646,7 +5683,7 @@ export async function startRealtimeSession(
           const freshFrame = await grabLiveSharedScreenFrame({
             tier: "action",
             requireFreshAfterAction: true,
-            freshWaitBudgetMs: ranAppLaunchTool ? 680 : 320,
+            freshWaitBudgetMs: ranAppLaunchTool ? 520 : 220,
           });
           if (freshFrame?.frameHash) lastFedFrameHash = freshFrame.frameHash;
           if (freshFrame?.frontmostApp) lastFedFrontmostApp = freshFrame.frontmostApp;
@@ -5736,9 +5773,11 @@ export async function startRealtimeSession(
           if (lastMsg && lastMsg.role === "tool" && !batchAlreadyHasImage) {
             const deltaFrame = await grabLiveSharedScreenFrame({
               tier: "action",
-              maxFrameAgeMs: 800,
-              prevFrameHash: lastFedFrameHash ?? undefined,
-              skipIfUnchanged: true,
+              maxFrameAgeMs: ranHoverTool ? undefined : 800,
+              requireFreshAfterAction: ranHoverTool,
+              freshWaitBudgetMs: ranHoverTool ? 180 : undefined,
+              prevFrameHash: ranHoverTool ? undefined : (lastFedFrameHash ?? undefined),
+              skipIfUnchanged: !ranHoverTool,
             });
             if (
               deltaFrame &&
@@ -5751,7 +5790,7 @@ export async function startRealtimeSession(
               if (deltaFrame.frontmostApp) lastFedFrontmostApp = deltaFrame.frontmostApp;
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live real-time screen updated — visual change detected: ${deltaFrame.metaLine}]`,
+                content: `${lastMsg.content}\n[Live real-time screen updated (${ranHoverTool ? "post-hover verified" : "visual change detected"}): ${deltaFrame.metaLine}]`,
                 images: deltaFrame.images,
               };
               pruneOldScreenImages();
@@ -5765,7 +5804,7 @@ export async function startRealtimeSession(
           clearCursorActivity("fg_task");
           clearCursorActivitiesByPrefix("tool:");
           if (isLocalSpeakerActive() && !realtimeLiveMuted()) {
-            syncLiveCursorState("speaking");
+            syncLiveCursorState("speaking", { keepDetached: turnUsedSpatialMouse });
           } else {
             syncLiveCursorState("thinking", {
               label: buildPlanProgressLabel("思考中…"),
@@ -5831,17 +5870,24 @@ export async function startRealtimeSession(
         if (realtimeLiveActive()) {
           if (realtimeLiveMuted()) {
             realtimeLiveStatus.set("已静音");
-            syncLiveCursorState("muted");
+            syncLiveCursorState("muted", { keepDetached: turnUsedSpatialMouse });
           } else if (isLocalSpeakerActive()) {
             realtimeLiveStatus.set("说话中…");
-            syncLiveCursorState("speaking");
+            syncLiveCursorState("speaking", { keepDetached: turnUsedSpatialMouse });
           } else if (realtimeSessionMode() === "ptt") {
             realtimeLiveStatus.set("松手待命");
             syncLiveCursorState("ptt_standby");
           } else {
             realtimeLiveStatus.set("聆听中…");
-            syncLiveCursorState("listening");
+            syncLiveCursorState("listening", { keepDetached: turnUsedSpatialMouse });
           }
+        }
+        // Keep the simulated pointer stably parked for 4s after spatial actions (or until user
+        // moves physical mouse) so hover controls/progress bars stay open & follow-ups stay seamless.
+        if (turnUsedSpatialMouse && !turnAbort.signal.aborted) {
+          scheduleSpatialCursorDwellRelease(4000);
+        } else if (turnAbort.signal.aborted) {
+          releaseSpatialCursorDwell({ force: true });
         }
       }
     }
@@ -5904,6 +5950,7 @@ export async function startRealtimeSession(
       realtimeActionRunning.set(false);
       clearCursorActivity("fg_task");
       clearCursorActivitiesByPrefix("tool:");
+      releaseSpatialCursorDwell({ force: true });
       void Native.cancelActiveExecution().catch(() => undefined);
       appendTimeline({ kind: "system", title: "已停止当前桌面操作", ok: true });
     }
@@ -6017,6 +6064,7 @@ export async function startRealtimeSession(
       realtimeActionRunning.set(false);
       clearCursorActivity("fg_task");
       clearCursorActivitiesByPrefix("tool:");
+      releaseSpatialCursorDwell({ force: true });
       void Native.cancelActiveExecution().catch(() => undefined);
       turnExecutionChain = turnExecutionChain
         .catch(() => undefined)
@@ -6272,6 +6320,7 @@ export async function startRealtimeSession(
           realtimeActionRunning.set(false);
           clearCursorActivity("fg_task");
           clearCursorActivitiesByPrefix("tool:");
+          releaseSpatialCursorDwell({ force: true });
         },
       },
     });
@@ -6802,6 +6851,7 @@ export function stopTask(opts?: { keepLiveCall?: boolean }): void {
   }
   clearVirtualCursorCircleOnly();
   hideVirtualCursor();
+  releaseSpatialCursorDwell({ force: true });
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
   replayStage.set("idle");

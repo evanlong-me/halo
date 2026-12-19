@@ -115,9 +115,23 @@ export function formatCompactCursorSnapshot(
 
 const activitySlots = new Map<string, CursorActivitySlot>();
 let transientTimer: ReturnType<typeof setTimeout> | null = null;
+let spatialDwellTimer: ReturnType<typeof setTimeout> | null = null;
+let spatialTakeoverTimer: ReturnType<typeof setInterval> | null = null;
+let spatialDwellActive = false;
 let lastDispatchedKey = "";
 let cursorSuspendedForCircle = false;
 let activeSpatialActionToken = 0;
+
+function clearSpatialDwellTimers(): void {
+  if (spatialDwellTimer) {
+    clearTimeout(spatialDwellTimer);
+    spatialDwellTimer = null;
+  }
+  if (spatialTakeoverTimer) {
+    clearInterval(spatialTakeoverTimer);
+    spatialTakeoverTimer = null;
+  }
+}
 
 let dispatchSink: (payload: Parameters<typeof Native.virtualCursor>[0]) => void = (payload) => {
   void Native.virtualCursor(payload).catch(() => undefined);
@@ -138,20 +152,83 @@ export function resetCursorCoordinatorForTests(): void {
     clearTimeout(transientTimer);
     transientTimer = null;
   }
+  clearSpatialDwellTimers();
+  spatialDwellActive = false;
   activitySlots.clear();
   lastDispatchedKey = "";
   cursorSuspendedForCircle = false;
   activeSpatialActionToken = 0;
 }
 
+export function isSpatialCursorDwellActive(): boolean {
+  return spatialDwellActive;
+}
+
+/** Keeps the simulated pointer visibly parked in place across continuous multi-step operations. */
+export function retainSpatialCursorDwell(): void {
+  clearSpatialDwellTimers();
+  spatialDwellActive = true;
+}
+
+/** Immediately releases spatial pointer dwell and returns to normal status/follow or calm fade-out. */
+export function releaseSpatialCursorDwell(opts?: { force?: boolean }): void {
+  clearSpatialDwellTimers();
+  if (!spatialDwellActive) return;
+  spatialDwellActive = false;
+  lastDispatchedKey = "";
+  flushCursorStatus({ force: opts?.force ?? true });
+}
+
+/**
+ * Keeps the simulated pointer calmly parked at its last operated target for `dwellMs` after a
+ * spatial task finishes so hover controls (e.g. video player progress bar) stay awake and rapid
+ * follow-ups resume seamlessly without flicker. Releases immediately if the user moves their
+ * physical mouse.
+ */
+export function scheduleSpatialCursorDwellRelease(
+  dwellMs = 4000,
+  opts?: { checkPhysicalTakeover?: () => Promise<boolean> },
+): void {
+  if (!spatialDwellActive) return;
+  clearSpatialDwellTimers();
+  const safeMs = Math.max(300, Math.round(dwellMs));
+  spatialDwellTimer = setTimeout(() => {
+    releaseSpatialCursorDwell({ force: true });
+  }, safeMs);
+  const probe =
+    opts?.checkPhysicalTakeover ??
+    (async () => {
+      const res = await Native.checkHumanTakeover(20).catch(() => null);
+      return Boolean(res?.moved);
+    });
+  let checking = false;
+  spatialTakeoverTimer = setInterval(() => {
+    if (!spatialDwellActive || checking) return;
+    checking = true;
+    void probe()
+      .then((moved) => {
+        if (moved && spatialDwellActive) {
+          releaseSpatialCursorDwell({ force: true });
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        checking = false;
+      });
+  }, 260);
+}
+
 /**
  * Reserves `CURSOR_PRIORITY.SPATIAL_ACTION` while a native mouse/keyboard action drives the
  * virtual cursor directly at 120Hz. Prevents concurrent voice/background status updates from
- * firing `forceFollow: true` mid-gesture, and guarantees a clean post-action status sync on end.
+ * firing `forceFollow: true` mid-gesture, retains persistent spatial dwell across continuous
+ * multi-step actions, and guarantees a clean post-action status sync on end.
  */
 export function beginSpatialCursorAction(label: string): number {
   const token = ++activeSpatialActionToken;
   const clean = sanitizeSingleLineCursorLabel(label) || "操作中";
+  clearSpatialDwellTimers();
+  spatialDwellActive = true;
   if (transientTimer) {
     clearTimeout(transientTimer);
     transientTimer = null;
@@ -196,8 +273,8 @@ export function getActiveCursorSnapshot(): CompactCursorSnapshot {
 export function flushCursorStatus(opts?: { force?: boolean }): void {
   const snap = formatCompactCursorSnapshot(activitySlots.values());
   if (!snap.visible) {
-    if (cursorSuspendedForCircle) {
-      // Let an active hand-drawn circle hold finish its gentle fade instead of cancelling it.
+    if (cursorSuspendedForCircle || spatialDwellActive) {
+      // Let an active hand-drawn circle hold or post-action spatial hover dwell stay calmly in place!
       lastDispatchedKey = "";
       return;
     }
@@ -209,7 +286,8 @@ export function flushCursorStatus(opts?: { force?: boolean }): void {
   }
 
   cursorSuspendedForCircle = false;
-  const payload: Parameters<typeof Native.virtualCursor>[0] = snap.keepDetached
+  const effectiveDetached = snap.keepDetached || spatialDwellActive;
+  const payload: Parameters<typeof Native.virtualCursor>[0] = effectiveDetached
     ? {
         cmd: "mode",
         mode: snap.mode,
@@ -228,7 +306,7 @@ export function flushCursorStatus(opts?: { force?: boolean }): void {
         resumeFromLast: snap.resumeFromLast || undefined,
       };
 
-  const key = `${snap.mode}|${snap.label}|${snap.badge ?? ""}|${snap.keepDetached ? "d" : "f"}`;
+  const key = `${snap.mode}|${snap.label}|${snap.badge ?? ""}|${effectiveDetached ? "d" : "f"}`;
   if (!opts?.force && key === lastDispatchedKey) return;
   lastDispatchedKey = key;
   dispatchSink(payload);
@@ -318,6 +396,8 @@ export function clearAllCursorActivities(cmd: "hide" | "clear_all" = "clear_all"
     clearTimeout(transientTimer);
     transientTimer = null;
   }
+  clearSpatialDwellTimers();
+  spatialDwellActive = false;
   activitySlots.clear();
   cursorSuspendedForCircle = false;
   activeSpatialActionToken = 0;

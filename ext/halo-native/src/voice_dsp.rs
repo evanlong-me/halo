@@ -383,6 +383,14 @@ impl VoiceFrontEnd {
                 vocal_ok
                     && rms >= energy_thresh
                     && (self.last_earshot_prob >= 0.55 || rms >= strong_nearfield)
+            } else if tts_active {
+                // During silent TTS GPU synthesis pre-roll, require slightly firmer voice energy
+                // and neural VAD confidence so brief Halo SFX clicks or quiet background leakage
+                // don't silently abort incoming TTS before its first word plays.
+                let energy_thresh = (self.noise_floor * 3.0).max(0.015);
+                vocal_ok
+                    && rms >= energy_thresh
+                    && (self.last_earshot_prob >= 0.52 || rms >= (energy_thresh * 3.2).max(0.075))
             } else {
                 let energy_thresh = (self.noise_floor * 2.6).max(0.011);
                 vocal_ok

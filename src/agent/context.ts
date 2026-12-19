@@ -16,9 +16,9 @@ export interface TaskPlanStep {
   status: PlanStepStatus;
 }
 
-export const COMPACT_TOKEN_THRESHOLD = 24_000;
-export const COMPACT_MESSAGE_THRESHOLD = 24;
-export const RECENT_KEEP_TARGET = 10;
+export const COMPACT_TOKEN_THRESHOLD = 48_000;
+export const COMPACT_MESSAGE_THRESHOLD = 38;
+export const RECENT_KEEP_TARGET = 12;
 export const FORCE_KEEP_TARGET = 4;
 
 const MAX_RAW_IMAGES = 2;
@@ -408,6 +408,8 @@ export async function compactConversationIfNeeded(params: {
   force?: boolean;
   /** Optional timeout cap for LLM compaction call (falls back cleanly to deterministic summary). */
   compactionTimeoutMs?: number;
+  /** When true (used in real-time voice mode), performs instant 0ms local extractive compaction instead of blocking 4-7s on an extra LLM round-trip. */
+  preferLocalSummary?: boolean;
 }): Promise<CompactResult> {
   const sanitized = sanitizeMessageHistory(params.messages);
   const pruned = pruneEphemeralPayloads(sanitized, { aggressive: Boolean(params.force) });
@@ -451,57 +453,60 @@ export async function compactConversationIfNeeded(params: {
   let compactTimeout: ReturnType<typeof setTimeout> | null = null;
   let compactCtrl: AbortController | null = null;
   let onParentAbort: (() => void) | null = null;
-  try {
-    const compactionPrompt = [
-      "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",
-      "Merge the ORIGINAL GOAL, EXISTING MEMORY (if any), and NEW TURNS TO ARCHIVE into a single concise, high-signal structured checkpoint in Chinese (preserve exact file paths, app names, URLs, numbers, commands, error messages, and identifiers verbatim).",
-      "Output ONLY these 4 concise sections (no preamble):",
-      "1. 用户核心目标与约束（务必保留一句话里的全部子要求）",
-      "2. 已完成操作与关键事实",
-      "3. 当前桌面/任务状态与关键实体（路径、应用、变量、数据）",
-      "4. 尚未完成的子目标与下一步线索",
-    ].join("\n");
+  if (!params.preferLocalSummary) {
+    try {
+      const compactionPrompt = [
+        "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",
+        "Merge the ORIGINAL GOAL, EXISTING MEMORY (if any), and NEW TURNS TO ARCHIVE into a single concise, high-signal structured checkpoint in Chinese (preserve exact file paths, app names, URLs, numbers, commands, error messages, and identifiers verbatim).",
+        "Output ONLY these 4 concise sections (no preamble):",
+        "1. 用户核心目标与约束（务必保留一句话里的全部子要求）",
+        "2. 已完成操作与关键事实",
+        "3. 当前桌面/任务状态与关键实体（路径、应用、变量、数据）",
+        "4. 尚未完成的子目标与下一步线索",
+      ].join("\n");
 
-    const userInput = [
-      params.originalGoal?.trim()
-        ? `### ORIGINAL GOAL\n${params.originalGoal.trim()}`
-        : "",
-      params.existingSummary.trim()
-        ? `### EXISTING MEMORY\n${params.existingSummary.trim()}`
-        : "### EXISTING MEMORY\n(None yet)",
-      `### NEW TURNS TO ARCHIVE\n${truncateMiddle(transcript, 14_000)}`,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+      const userInput = [
+        params.originalGoal?.trim()
+          ? `### ORIGINAL GOAL\n${params.originalGoal.trim()}`
+          : "",
+        params.existingSummary.trim()
+          ? `### EXISTING MEMORY\n${params.existingSummary.trim()}`
+          : "### EXISTING MEMORY\n(None yet)",
+        `### NEW TURNS TO ARCHIVE\n${truncateMiddle(transcript, 14_000)}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
 
-    let effectiveSignal = params.signal;
-    if (params.compactionTimeoutMs && params.compactionTimeoutMs > 0) {
-      compactCtrl = new AbortController();
-      if (params.signal?.aborted) {
-        compactCtrl.abort(params.signal.reason);
-      } else if (params.signal) {
-        onParentAbort = () => compactCtrl?.abort(params.signal?.reason);
-        params.signal.addEventListener("abort", onParentAbort, { once: true });
+      let effectiveSignal = params.signal;
+      if (params.compactionTimeoutMs && params.compactionTimeoutMs > 0) {
+        compactCtrl = new AbortController();
+        if (params.signal?.aborted) {
+          compactCtrl.abort(params.signal.reason);
+        } else if (params.signal) {
+          onParentAbort = () => compactCtrl?.abort(params.signal?.reason);
+          params.signal.addEventListener("abort", onParentAbort, { once: true });
+        }
+        compactTimeout = setTimeout(() => compactCtrl?.abort("compaction_timeout"), params.compactionTimeoutMs);
+        effectiveSignal = compactCtrl.signal;
       }
-      compactTimeout = setTimeout(() => compactCtrl?.abort("compaction_timeout"), params.compactionTimeoutMs);
-      effectiveSignal = compactCtrl.signal;
-    }
 
-    const res = await callModel({
-      preset: params.preset,
-      creds: params.creds,
-      systemPrompt: compactionPrompt,
-      messages: [{ role: "user", text: userInput }],
-      tools: [],
-      signal: effectiveSignal,
-    });
-    nextSummary = truncateMiddle(res.text.trim(), SUMMARY_MAX_CHARS);
-    compactUsage = res.usage;
-  } catch {
-    nextSummary = "";
-  } finally {
-    if (compactTimeout) clearTimeout(compactTimeout);
-    if (onParentAbort) params.signal?.removeEventListener("abort", onParentAbort);
+      const res = await callModel({
+        preset: params.preset,
+        creds: params.creds,
+        systemPrompt: compactionPrompt,
+        messages: [{ role: "user", text: userInput }],
+        tools: [],
+        thinkingLevelOverride: "minimal",
+        signal: effectiveSignal,
+      });
+      nextSummary = truncateMiddle(res.text.trim(), SUMMARY_MAX_CHARS);
+      compactUsage = res.usage;
+    } catch {
+      nextSummary = "";
+    } finally {
+      if (compactTimeout) clearTimeout(compactTimeout);
+      if (onParentAbort) params.signal?.removeEventListener("abort", onParentAbort);
+    }
   }
 
   if (!nextSummary) {

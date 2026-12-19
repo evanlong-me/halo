@@ -78,6 +78,8 @@ import {
   CURSOR_PRIORITY,
   endSpatialCursorAction,
   formatCompactCursorSnapshot,
+  isSpatialCursorDwellActive,
+  releaseSpatialCursorDwell,
   resetCursorCoordinatorForTests,
   sanitizeSingleLineCursorLabel,
   setCursorActivity,
@@ -4548,4 +4550,84 @@ test("full-duplex interruption history annotation and live real-time frame dedup
       historyHasImage: false,
     }),
   ).toBe(false);
+});
+
+test("Persistent spatial cursor dwell keeps simulated cursor parked across speaking/listening until explicitly released", () => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests((payload) => {
+    dispatched.push(payload as unknown as Record<string, unknown>);
+  });
+
+  try {
+    expect(isSpatialCursorDwellActive()).toBe(false);
+    const token = beginSpatialCursorAction("悬停进度条");
+    expect(isSpatialCursorDwellActive()).toBe(true);
+    endSpatialCursorAction(token);
+    expect(isSpatialCursorDwellActive()).toBe(true);
+
+    // Transitioning to speaking or listening MUST stay detached (no forceFollow retraction!)
+    setCursorActivity({
+      id: "live_voice",
+      label: "正在说话…",
+      mode: "waveform",
+      priority: CURSOR_PRIORITY.FOREGROUND_VOICE,
+      keepDetached: false,
+      isWork: true,
+    });
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      mode: "waveform",
+      label: "正在说话…",
+    });
+    expect(dispatched.at(-1)?.forceFollow).toBeUndefined();
+
+    // Explicitly releasing spatial dwell restores normal follow behavior
+    releaseSpatialCursorDwell({ force: true });
+    expect(isSpatialCursorDwellActive()).toBe(false);
+    expect(dispatched.at(-1)).toMatchObject({
+      cmd: "mode",
+      follow: true,
+      forceFollow: true,
+      label: "正在说话…",
+    });
+  } finally {
+    setCursorDispatchSinkForTests(null);
+    resetCursorCoordinatorForTests();
+  }
+});
+
+test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/rejected and exposes probe sweep schema", async () => {
+  let speakingStarted = 0;
+  const dropped = new LocalSpeechPipeline({
+    turnGen: 777,
+    stepIndex: 0,
+    onSpeakingStart: () => {
+      speakingStarted += 1;
+    },
+    enqueueSink: async () => false,
+  });
+  dropped.pushDelta("这句已经被打断丢弃了。");
+  await dropped.finish(false);
+  expect(speakingStarted).toBe(0);
+
+  const accepted = new LocalSpeechPipeline({
+    turnGen: 778,
+    stepIndex: 0,
+    onSpeakingStart: () => {
+      speakingStarted += 1;
+    },
+    enqueueSink: async () => true,
+  });
+  accepted.pushDelta("这句正常入队播报。");
+  await accepted.finish(false);
+  expect(speakingStarted).toBe(1);
+
+  const tools = getToolsForMode(true, { liveScreenShare: true });
+  const sweep = tools.find((t) => t.name === "screen_sweep_sample");
+  const modeEnum = ((sweep?.parameters.properties as Record<string, Record<string, unknown>>)?.mode?.enum ??
+    []) as string[];
+  expect(modeEnum).toContain("probe");
+  expect(Object.keys((sweep?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("points");
+  expect(Object.keys((sweep?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("wake_hover");
 });

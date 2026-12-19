@@ -317,8 +317,8 @@ export interface LocalSpeechPipelineOptions {
   onDisplayText?: (text: string) => void;
   onPoint?: (point: ParsedPointTag) => void;
   onSpeakingStart?: () => void;
-  /** Optional custom sink for deterministic unit testing. */
-  enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<void>;
+  /** Optional custom sink for deterministic unit testing; return `false` when audio was dropped/arbitrated away. */
+  enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<boolean | void>;
 }
 
 /**
@@ -343,7 +343,7 @@ export class LocalSpeechPipeline {
     clause: string,
     voice: string,
     instruct: string,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   private cancelled = false;
   private interrupted = false;
   private toolCallStarted = false;
@@ -366,7 +366,8 @@ export class LocalSpeechPipeline {
     this.enqueueSink =
       opts.enqueueSink ??
       (async (turnGen, clause, voice, instruct) => {
-        await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+        const res = await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+        return res?.accepted !== false;
       });
     this.contextHint = opts.contextHint ?? "";
     this.onSpeakingStart = opts.onSpeakingStart;
@@ -426,8 +427,44 @@ export class LocalSpeechPipeline {
     this.enqueueChain = this.enqueueChain
       .then(async () => {
         if (this.cancelled) return;
-        this.onSpeakingStart?.();
-        await this.enqueueSink(this.turnGen, clause, voice, instruct).catch(() => undefined);
+        const t0 = Date.now();
+        try {
+          const accepted = await this.enqueueSink(this.turnGen, clause, voice, instruct);
+          if (this.cancelled) return;
+          if (accepted === false) {
+            logEvent({
+              level: "debug",
+              module: "tts",
+              event: "tts.dropped",
+              ok: true,
+              durationMs: Date.now() - t0,
+              msg: `TTS clause skipped/dropped (turnGen=${this.turnGen}, ${clause.length} chars)`,
+              data: { turnGen: this.turnGen, stepIndex: this.stepIndex, chars: clause.length },
+            });
+            return;
+          }
+          logEvent({
+            level: "debug",
+            module: "tts",
+            event: "tts.enqueue",
+            ok: true,
+            durationMs: Date.now() - t0,
+            msg: `TTS enqueued (${voice}, ${clause.length} chars, turnGen=${this.turnGen})`,
+            data: { turnGen: this.turnGen, stepIndex: this.stepIndex, voice, chars: clause.length },
+          });
+          this.onSpeakingStart?.();
+        } catch (err) {
+          logEvent({
+            level: "warn",
+            module: "tts",
+            event: "tts.enqueue_error",
+            ok: false,
+            durationMs: Date.now() - t0,
+            msg: `TTS enqueue failed (turnGen=${this.turnGen})`,
+            data: { turnGen: this.turnGen, stepIndex: this.stepIndex, voice, chars: clause.length },
+            error: err,
+          });
+        }
       })
       .catch(() => undefined);
   }
@@ -759,7 +796,7 @@ export function syncLiveCursorState(
       label: payload.label ?? "",
       mode: payload.mode ?? "live",
       priority: isPassive ? CURSOR_PRIORITY.PASSIVE_LIVE : CURSOR_PRIORITY.FOREGROUND_VOICE,
-      keepDetached: Boolean(opts?.keepDetached && phase === "thinking"),
+      keepDetached: Boolean(opts?.keepDetached),
       level: payload.level,
       isWork: !isPassive,
     },
@@ -1212,6 +1249,14 @@ export async function startLocalLiveSession(params: {
 
           if (speakerActive !== prevSpeaking) {
             prevSpeaking = speakerActive;
+            logEvent({
+              level: "debug",
+              module: "tts",
+              event: speakerActive ? "tts.playback_start" : "tts.playback_end",
+              mode: state.mode === "ptt" ? "ptt" : "realtime",
+              ok: true,
+              msg: speakerActive ? "CoreAudio TTS playback started" : "CoreAudio TTS playback ended",
+            });
             const toolsRunning = Boolean(params.isExecutingTools?.());
             if (speakerActive && !realtimeLiveMuted()) {
               realtimeLiveStatus.set("说话中…");
@@ -1251,14 +1296,33 @@ export async function startLocalLiveSession(params: {
           // Live Full-Duplex mode
           if (!realtimeLiveMuted()) {
             const toolsRunning = Boolean(params.isExecutingTools?.());
-            // Ensure realtime mode responds to user interruption in ANY state:
-            // 1. Verified Rust DSP bargeIn during AI speech -> cuts TTS in <2ms.
-            // 2. Fresh voice onset (gateOpen rising edge) while Halo is thinking/acting/speaking ->
-            //    immediately silences any pending speech without destroying background tasks.
+            // Ensure realtime mode responds to genuine user interruption without false silent-TTS kills:
+            // 1. Verified Rust DSP bargeIn during AI playback or synthesis -> cuts TTS in <2ms.
+            // 2. Fresh voice onset (gateOpen rising edge) while speaker is audibly playing -> cuts immediately.
+            //    (When speaker is NOT yet audible, Rust DSP bargeIn's 90ms earshot check protects incoming
+            //    TTS from being silently aborted by brief clicks, SFX, or empty-ASR room noise.)
             if (bargeIn) {
+              logEvent({
+                level: "debug",
+                module: "tts",
+                event: "tts.barge_in",
+                mode: "realtime",
+                ok: true,
+                msg: "Voice barge-in interrupted TTS",
+                data: { reason: "speech_barge_in", speakerActive },
+              });
               interruptLocalSpeech();
               state.callbacks.onBargeIn?.("speech_barge_in");
-            } else if (gateOpen && !prevGateOpen && (params.isAssistantBusy() || speakerActive)) {
+            } else if (gateOpen && !prevGateOpen && speakerActive) {
+              logEvent({
+                level: "debug",
+                module: "tts",
+                event: "tts.barge_in",
+                mode: "realtime",
+                ok: true,
+                msg: "User speech onset interrupted audible TTS",
+                data: { reason: "user_speech_start", speakerActive },
+              });
               interruptLocalSpeech();
               state.callbacks.onBargeIn?.("user_speech_start");
             }

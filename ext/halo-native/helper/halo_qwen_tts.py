@@ -284,21 +284,37 @@ def main():
                 emit({"ok": False, "error": f"Invalid JSON request: {exc}"})
                 continue
 
+            def _drop_pending_as_cancelled():
+                for dropped in pending_req:
+                    if dropped is not None:
+                        emit(
+                            {
+                                "reqId": int(dropped.get("reqId", 0) or 0),
+                                "turnId": int(dropped.get("turnId", 0) or 0),
+                                "done": True,
+                                "cancelled": True,
+                            }
+                        )
+                pending_req.clear()
+
             cmd = req.get("cmd")
             with state_cond:
                 if cmd == "quit":
                     should_quit = True
                     active_turn_id = -1
                     cancel_event.set()
-                    pending_req.clear()
+                    _drop_pending_as_cancelled()
                     state_cond.notify_all()
                     return
                 if cmd == "cancel":
                     req_turn = req.get("turnId")
-                    if req_turn is None or int(req_turn) == active_turn_id:
+                    req_turn_int = int(req_turn) if req_turn is not None else None
+                    # Strictly scope turn-tagged cancels so a delayed barge-in cancel for an older
+                    # turn can NEVER wipe out a newer turn that was already enqueued.
+                    if req_turn_int is None or req_turn_int == active_turn_id or active_turn_id <= 0:
                         active_turn_id = -1
                         cancel_event.set()
-                        pending_req.clear()
+                        _drop_pending_as_cancelled()
                         state_cond.notify_all()
                     continue
                 if cmd == "enqueue":
@@ -306,14 +322,14 @@ def main():
                     if turn_id != active_turn_id:
                         active_turn_id = turn_id
                         cancel_event.set()
-                        pending_req.clear()
+                        _drop_pending_as_cancelled()
                     pending_req.append(req)
                     state_cond.notify_all()
                     continue
                 # Default / immediate speak: preempts any stale queued or active synthesis
                 active_turn_id = int(req.get("turnId", 0) or 0)
                 cancel_event.set()
-                pending_req.clear()
+                _drop_pending_as_cancelled()
                 pending_req.append(req)
                 state_cond.notify_all()
 
@@ -347,6 +363,14 @@ def main():
             req = pending_req.pop(0)
             req_turn = int(req.get("turnId", 0) or 0) if req is not None else -1
             if req is not None and active_turn_id > 0 and req_turn > 0 and req_turn != active_turn_id:
+                emit(
+                    {
+                        "reqId": int(req.get("reqId", 0) or 0),
+                        "turnId": req_turn,
+                        "done": True,
+                        "cancelled": True,
+                    }
+                )
                 continue
             if req is not None:
                 cancel_event.clear()

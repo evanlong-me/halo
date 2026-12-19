@@ -7,8 +7,59 @@ mod mac {
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::ptr;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
+
+    static HOVER_KEEPALIVE_GEN: AtomicU64 = AtomicU64::new(0);
+
+    /// Stops any active hover keep-alive micro-jiggle thread immediately.
+    pub fn stop_hover_keep_alive() {
+        HOVER_KEEPALIVE_GEN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Keeps macOS / Chromium / WebKit video player hover controls & progress bars awake while
+    /// Halo thinks or speaks between steps. Checks real cursor position before every tick and
+    /// immediately yields if the user moves their physical mouse (>10pt) or a new action begins.
+    pub fn start_hover_keep_alive(x: f64, y: f64, duration_ms: u64) {
+        if cfg!(test) || duration_ms == 0 {
+            return;
+        }
+        let my_gen = HOVER_KEEPALIVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let clamped_ms = duration_ms.clamp(800, 15_000);
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(clamped_ms);
+            let mut phase = false;
+            while Instant::now() < deadline {
+                // Sleep in short slices so cancellation/new-action stops promptly
+                let slice_end = (Instant::now() + Duration::from_millis(620)).min(deadline);
+                while Instant::now() < slice_end {
+                    if HOVER_KEEPALIVE_GEN.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(60));
+                }
+                if HOVER_KEEPALIVE_GEN.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                let (cx, cy) = cursor_location();
+                if (cx - x).hypot(cy - y) > 10.0 {
+                    // User moved physical mouse — immediately yield without touching cursor
+                    return;
+                }
+                let src = private_event_source();
+                let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+                let offset = if phase { 0.5 } else { -0.5 };
+                phase = !phase;
+                post_tagged_mouse_moved_delta(src_ptr, x + offset, y, offset * 2.0, 0.0);
+                thread::sleep(Duration::from_millis(8));
+                if HOVER_KEEPALIVE_GEN.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                post_tagged_mouse_moved_delta(src_ptr, x, y, -offset * 2.0, 0.0);
+            }
+        });
+    }
 
     pub type CFTypeRef = *const c_void;
     pub type CFStringRef = *const c_void;
@@ -190,8 +241,6 @@ mod mac {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
-        fn CGAssociateMouseAndMouseCursorPosition(connected: u8) -> i32;
-        fn CGGetLastMouseDelta(delta_x: *mut i32, delta_y: *mut i32);
 
         fn CGEventSourceCreate(state_id: i32) -> *const c_void;
         fn CGEventSourceSetLocalEventsSuppressionInterval(source: *const c_void, seconds: f64);
@@ -496,69 +545,13 @@ mod mac {
         post_tagged_mouse_moved(src_ptr, rx, ry);
     }
 
-    /// RAII guard isolating the user's real physical mouse during brief synthetic injections:
-    /// - Decouples physical HID movement from the synthetic click/drag coordinate
-    /// - Accumulates any real physical mouse delta via `CGGetLastMouseDelta`
-    /// - On drop, warps back to `(orig + delta)`, re-associates immediately, and posts a tagged
-    ///   `MouseMoved` so the real cursor's visual shape reverts out of any leaked I-beam state.
-    struct RealCursorIsolationGuard {
-        orig_x: f64,
-        orig_y: f64,
-        delta_x: f64,
-        delta_y: f64,
-        src_ptr: *const c_void,
-    }
-
-    impl RealCursorIsolationGuard {
-        fn enter(src_ptr: *const c_void) -> Self {
-            let (orig_x, orig_y) = cursor_location();
-            unsafe {
-                let _ = CGAssociateMouseAndMouseCursorPosition(0);
-                let (mut dx, mut dy) = (0_i32, 0_i32);
-                CGGetLastMouseDelta(&raw mut dx, &raw mut dy);
-            }
-            Self {
-                orig_x,
-                orig_y,
-                delta_x: 0.0,
-                delta_y: 0.0,
-                src_ptr,
-            }
-        }
-
-        fn pump_physical_delta(&mut self) {
-            unsafe {
-                let (mut dx, mut dy) = (0_i32, 0_i32);
-                CGGetLastMouseDelta(&raw mut dx, &raw mut dy);
-                self.delta_x += dx as f64;
-                self.delta_y += dy as f64;
-            }
-        }
-
-        fn restored_point(&self) -> (f64, f64) {
-            (self.orig_x + self.delta_x, self.orig_y + self.delta_y)
-        }
-    }
-
-    impl Drop for RealCursorIsolationGuard {
-        fn drop(&mut self) {
-            self.pump_physical_delta();
-            let (rx, ry) = self.restored_point();
-            unsafe {
-                let _ = CGWarpMouseCursorPosition(CGPoint { x: rx, y: ry });
-                let _ = CGAssociateMouseAndMouseCursorPosition(1);
-            }
-            // Single exact-coordinate tagged MouseMoved avoids sub-pixel hover enter/leave jitter
-            // when the user's real mouse rests near a button or tooltip edge.
-            post_tagged_mouse_moved(self.src_ptr, rx, ry);
-        }
-    }
-
-    /// Glides Halo's isolated virtual cursor at 120Hz along a natural eased micro-arc curve
-    /// WITHOUT touching, warping, or decoupling the user's real physical mouse!
+    /// Glides the real macOS OS pointer AND Halo's virtual cursor in 1:1 120Hz lockstep along a
+    /// natural eased micro-arc curve so native `:hover`, video player controls, tooltips, and
+    /// cursor rects respond identically to a real Mac mouse.
     /// Returns `true` if completed, or `false` if interrupted by `is_cancelled`.
     #[allow(clippy::too_many_arguments)]
-    fn stream_virtual_glide<F, C>(
+    fn stream_real_pointer_glide<F, C>(
+        src_ptr: *const c_void,
         from_x: f64,
         from_y: f64,
         to_x: f64,
@@ -575,14 +568,20 @@ mod mac {
             return false;
         }
         if duration_ms == 0 {
+            warp_cursor(to_x, to_y);
+            post_tagged_mouse_moved_delta(src_ptr, to_x, to_y, to_x - from_x, to_y - from_y);
             on_step(to_x, to_y);
             return true;
         }
 
-        const FRAME_MS: u64 = 8; // ~125Hz smooth virtual glide cadence
+        const FRAME_MS: u64 = 8; // ~125Hz smooth continuous native pointer glide
         let total_dur = Duration::from_millis(duration_ms);
         let t0 = Instant::now();
+        let mut prev_x = from_x;
+        let mut prev_y = from_y;
 
+        warp_cursor(from_x, from_y);
+        post_tagged_mouse_moved_delta(src_ptr, from_x, from_y, 0.0, 0.0);
         on_step(from_x, from_y);
 
         let mut frame_idx: u64 = 1;
@@ -607,6 +606,12 @@ mod mac {
             } else {
                 crate::mac_tools::sample_natural_arc_point(from_x, from_y, to_x, to_y, raw_t)
             };
+            let dx = px - prev_x;
+            let dy = py - prev_y;
+            prev_x = px;
+            prev_y = py;
+            warp_cursor(px, py);
+            post_tagged_mouse_moved_delta(src_ptr, px, py, dx, dy);
             on_step(px, py);
             if done {
                 return true;
@@ -615,9 +620,8 @@ mod mac {
         }
     }
 
-    /// Glides Halo's virtual cursor at 120Hz to `(to_x, to_y)` with 100% real-mouse isolation:
-    /// NEVER warps or moves the user's physical mouse, and delivers hover feedback directly to
-    /// `target_pid` via `CGEventPostToPid`.
+    /// Glides the real macOS OS pointer & Halo's virtual cursor at 120Hz to `(to_x, to_y)` and
+    /// stays parked natively on target so hover controls, video progress bars, and tooltips stay visible!
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_move_continuous<F, A, C>(
         from_x: f64,
@@ -636,9 +640,11 @@ mod mac {
         A: FnMut(f64, f64),
         C: FnMut() -> bool,
     {
+        stop_hover_keep_alive();
         let src = private_event_source();
         let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let completed = stream_virtual_glide(
+        let completed = stream_real_pointer_glide(
+            src_ptr,
             from_x,
             from_y,
             to_x,
@@ -648,15 +654,16 @@ mod mac {
             is_cancelled,
         );
         if completed {
-            if target_pid > 0 {
+            // Reinforce arrival hover directly on target window too (helps unfocused Chromium/Electron windows)
+            if target_pid > 0 && target_window > 0 {
                 post_tagged_mouse_moved_to_pid(
                     src_ptr,
                     target_pid,
                     target_window,
                     to_x,
                     to_y,
-                    to_x - from_x,
-                    to_y - from_y,
+                    0.5,
+                    0.0,
                 );
             }
             on_arrived(to_x, to_y);
@@ -664,9 +671,9 @@ mod mac {
         completed
     }
 
-    /// Glides Halo's virtual cursor at 120Hz to `(to_x, to_y)` completely isolated from the real
-    /// physical mouse, then performs an ultra-brief atomic click (~32ms) inside `RealCursorIsolationGuard`
-    /// and immediately restores the user's real cursor position + accumulated physical delta.
+    /// Glides the real macOS OS pointer & Halo's virtual cursor at 120Hz to `(to_x, to_y)`,
+    /// executes the click cleanly, and keeps the cursor parked at `(to_x, to_y)` for fluid
+    /// continuous multi-step operations (never warping back to trigger accidental `mouseleave`).
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_click_with_cb<G, F, E, C>(
         from_x: f64,
@@ -688,8 +695,11 @@ mod mac {
         E: FnMut(),
         C: FnMut() -> bool,
     {
-        // Phase 1: Purely virtual 120Hz glide — ZERO real-mouse warp or freeze!
-        if !stream_virtual_glide(
+        stop_hover_keep_alive();
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        if !stream_real_pointer_glide(
+            src_ptr,
             from_x,
             from_y,
             to_x,
@@ -706,11 +716,6 @@ mod mac {
             return false;
         }
 
-        // Phase 2: Ultra-tight atomic click (~32ms) with instant real-mouse restoration on drop
-        let src = private_event_source();
-        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
-
         let (down_type, up_type, btn) = match button {
             MouseButton::Right => (kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight),
             MouseButton::Middle => (kCGEventOtherMouseDown, kCGEventOtherMouseUp, kCGMouseButtonCenter),
@@ -726,7 +731,6 @@ mod mac {
                 on_finish();
                 return false;
             }
-            guard.pump_physical_delta();
             for state in 1..=count {
                 on_click(state);
                 if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, pt, btn)) {
@@ -777,8 +781,11 @@ mod mac {
         E: FnMut(f64, f64),
         C: FnMut() -> bool,
     {
-        // Phase 1: Purely virtual 120Hz approach — real physical mouse stays 100% free!
-        if !stream_virtual_glide(
+        stop_hover_keep_alive();
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        if !stream_real_pointer_glide(
+            src_ptr,
             anchor_x,
             anchor_y,
             from_x,
@@ -794,11 +801,6 @@ mod mac {
             on_drag_end(from_x, from_y);
             return false;
         }
-
-        // Phase 2: Enter RealCursorIsolationGuard ONLY for the active drag press..release
-        let src = private_event_source();
-        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let mut guard = RealCursorIsolationGuard::enter(src_ptr);
 
         let (down_type, drag_type, up_type, btn) = if right_button {
             (
@@ -827,7 +829,6 @@ mod mac {
                 on_drag_end(from_x, from_y);
                 return false;
             }
-            guard.pump_physical_delta();
             on_drag_start(from_x, from_y);
             if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, start, btn)) {
                 tag_event(down.0);
@@ -859,7 +860,6 @@ mod mac {
                     completed = false;
                     break;
                 }
-                guard.pump_physical_delta();
                 let elapsed = t0.elapsed();
                 let raw_t = (elapsed.as_secs_f64() / total_dur.as_secs_f64()).clamp(0.0, 1.0);
                 let done = raw_t >= 1.0 || sleep_target >= total_dur;
@@ -898,13 +898,13 @@ mod mac {
             if completed {
                 thread::sleep(Duration::from_millis(18));
             }
-            // ALWAYS release mouse button cleanly even if cancelled mid-drag!
+            // ALWAYS release mouse button cleanly even if cancelled mid-drag, leaving pointer parked at drop point!
             if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, last_pt, btn)) {
                 tag_event(up.0);
                 CGEventSetFlags(up.0, modifiers);
                 CGEventPost(kCGHIDEventTap, up.0);
             }
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(10));
         }
 
         on_drag_end(last_pt.x, last_pt.y);
@@ -951,9 +951,8 @@ mod mac {
         }
     }
 
-    /// Glides Halo's virtual cursor at 120Hz to `(x, y)` completely isolated from the real mouse,
-    /// then emits a genuine macOS continuous trackpad scroll gesture directly to `target_pid` /
-    /// `target_window` via `CGEventPostToPid` (ZERO real-mouse warp, ZERO physical mouse freeze!).
+    /// Glides the real macOS OS pointer & Halo's virtual cursor at 120Hz to `(x, y)` and emits a
+    /// genuine macOS continuous trackpad scroll gesture at `(x, y)` while staying parked on target.
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_scroll<G, S, E, C>(
         anchor_x: f64,
@@ -976,12 +975,15 @@ mod mac {
         E: FnMut(),
         C: FnMut() -> bool,
     {
+        stop_hover_keep_alive();
         let plan = crate::mac_tools::plan_trackpad_scroll_gesture(dx, dy);
         if plan.active_frames.is_empty() && plan.momentum_frames.is_empty() {
             return true;
         }
-        // Phase 1: Purely virtual 120Hz glide — real physical mouse stays 100% untouched!
-        if !stream_virtual_glide(
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        if !stream_real_pointer_glide(
+            src_ptr,
             anchor_x,
             anchor_y,
             x,
@@ -998,17 +1000,8 @@ mod mac {
             return false;
         }
 
-        let src = private_event_source();
-        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let use_pid_direct = target_pid > 0 && target_window > 0;
-        let mut guard = if !use_pid_direct {
-            let g = RealCursorIsolationGuard::enter(src_ptr);
-            warp_cursor(x, y);
-            Some(g)
-        } else {
-            post_tagged_mouse_moved_to_pid(src_ptr, target_pid, target_window, x, y, 0.0, 0.0);
-            None
-        };
+        warp_cursor(x, y);
+        post_tagged_mouse_moved(src_ptr, x, y);
 
         let pt = CGPoint { x, y };
         let total_dur_sec = plan.total_duration_sec();
@@ -1027,9 +1020,6 @@ mod mac {
             if is_cancelled() {
                 cancelled = true;
                 break;
-            }
-            if let Some(g) = guard.as_mut() {
-                g.pump_physical_delta();
             }
             if frame.dx_i != 0 || frame.dy_i != 0 || frame.dx_f.abs() > 0.01 || frame.dy_f.abs() > 0.01 {
                 post_trackpad_scroll_event(
@@ -1079,9 +1069,6 @@ mod mac {
                     cancelled = true;
                     break;
                 }
-                if let Some(g) = guard.as_mut() {
-                    g.pump_physical_delta();
-                }
                 let m_phase = if idx == 0 {
                     momentum_started = true;
                     kCGMomentumScrollPhaseBegin
@@ -1126,9 +1113,9 @@ mod mac {
         !cancelled
     }
 
-    /// Continuous 120Hz scrub sweep (dragging or hover-previewing across a slider/timeline/progress bar).
-    /// Approach glide is 100% virtual (ZERO real-mouse touch); hover-preview sweeps (`!hold_button`)
-    /// post via `CGEventPostToPid` with ZERO real-mouse warp; drag sweeps isolate only press..release.
+    /// Continuous 120Hz scrub sweep (dragging or hover-previewing across a slider/timeline/progress bar)
+    /// using real macOS pointer movement so video player hover bars wake naturally and STAY visible
+    /// after release (never warping away to trigger accidental `mouseleave`).
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_sweep_scrub<A, S, D, M, E, C>(
         anchor_x: f64,
@@ -1137,8 +1124,7 @@ mod mac {
         approach_ms: u64,
         segment_ms: u64,
         hold_button: bool,
-        target_pid: i32,
-        target_window: i64,
+        wake_hover_ms: u64,
         mut on_approach_step: A,
         mut on_drag_start: S,
         mut on_move_step: D,
@@ -1154,13 +1140,16 @@ mod mac {
         E: FnMut(f64, f64),
         C: FnMut() -> bool,
     {
+        stop_hover_keep_alive();
         if points.is_empty() {
             return true;
         }
         let (first_x, first_y) = points[0];
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
 
-        // Phase 1: Purely virtual 120Hz approach — real physical mouse stays 100% free!
-        if !stream_virtual_glide(
+        if !stream_real_pointer_glide(
+            src_ptr,
             anchor_x,
             anchor_y,
             first_x,
@@ -1177,33 +1166,32 @@ mod mac {
             return false;
         }
 
-        let src = private_event_source();
-        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let use_pid_hover = !hold_button && target_pid > 0 && target_window > 0;
-        let mut guard = if !use_pid_hover {
-            Some(RealCursorIsolationGuard::enter(src_ptr))
-        } else {
-            None
-        };
-
         let mut last_pt = CGPoint { x: first_x, y: first_y };
         let mut button_down = false;
         let mut completed = true;
 
         unsafe {
-            if use_pid_hover {
-                post_tagged_mouse_moved_to_pid(src_ptr, target_pid, target_window, first_x, first_y, 0.0, 0.0);
+            warp_cursor(first_x, first_y);
+            post_tagged_mouse_moved(src_ptr, first_x, first_y);
+            // Optional hover wake dwell: lets auto-hidden video player controls & progress bar
+            // fade in BEFORE left-mouse-down engages the scrubber in ONE seamless turn.
+            if wake_hover_ms > 0 {
+                let wake_deadline = Instant::now() + Duration::from_millis(wake_hover_ms.min(400));
+                post_tagged_mouse_moved_delta(src_ptr, first_x + 1.0, first_y, 1.0, 0.0);
+                while Instant::now() < wake_deadline {
+                    if is_cancelled() {
+                        on_end(first_x, first_y);
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(12));
+                }
+                post_tagged_mouse_moved_delta(src_ptr, first_x, first_y, -1.0, 0.0);
             } else {
-                warp_cursor(first_x, first_y);
-                post_tagged_mouse_moved(src_ptr, first_x, first_y);
+                thread::sleep(Duration::from_millis(16));
             }
-            thread::sleep(Duration::from_millis(16));
             if is_cancelled() {
                 on_end(first_x, first_y);
                 return false;
-            }
-            if let Some(g) = guard.as_mut() {
-                g.pump_physical_delta();
             }
             if hold_button {
                 on_drag_start(first_x, first_y);
@@ -1252,9 +1240,6 @@ mod mac {
                             completed = false;
                             break;
                         }
-                        if let Some(g) = guard.as_mut() {
-                            g.pump_physical_delta();
-                        }
                         let raw_t = (t0.elapsed().as_secs_f64() / seg_dur.as_secs_f64()).clamp(0.0, 1.0);
                         let done = raw_t >= 1.0 || sleep_target >= seg_dur;
                         let u = if done {
@@ -1270,30 +1255,26 @@ mod mac {
                         prev_y = py;
                         let pt = CGPoint { x: px, y: py };
                         last_pt = pt;
-                        if use_pid_hover {
-                            post_tagged_mouse_moved_to_pid(src_ptr, target_pid, target_window, px, py, dx, dy);
+                        warp_cursor(px, py);
+                        let ev_type = if button_down {
+                            kCGEventLeftMouseDragged
                         } else {
-                            warp_cursor(px, py);
-                            let ev_type = if button_down {
-                                kCGEventLeftMouseDragged
-                            } else {
-                                kCGEventMouseMoved
-                            };
-                            if let Some(ev) = CfOwned::new(CGEventCreateMouseEvent(
-                                src_ptr,
-                                ev_type,
-                                pt,
-                                kCGMouseButtonLeft,
-                            )) {
-                                tag_event(ev.0);
-                                let idx_i = dx.round() as i64;
-                                let idy_i = dy.round() as i64;
-                                if idx_i != 0 || idy_i != 0 {
-                                    CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaX, idx_i);
-                                    CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaY, idy_i);
-                                }
-                                CGEventPost(kCGHIDEventTap, ev.0);
+                            kCGEventMouseMoved
+                        };
+                        if let Some(ev) = CfOwned::new(CGEventCreateMouseEvent(
+                            src_ptr,
+                            ev_type,
+                            pt,
+                            kCGMouseButtonLeft,
+                        )) {
+                            tag_event(ev.0);
+                            let idx_i = dx.round() as i64;
+                            let idy_i = dy.round() as i64;
+                            if idx_i != 0 || idy_i != 0 {
+                                CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaX, idx_i);
+                                CGEventSetIntegerValueField(ev.0, kCGMouseEventDeltaY, idy_i);
                             }
+                            CGEventPost(kCGHIDEventTap, ev.0);
                         }
                         on_move_step(px, py);
                         if done {
@@ -1323,7 +1304,7 @@ mod mac {
                     tag_event(up.0);
                     CGEventPost(kCGHIDEventTap, up.0);
                 }
-                thread::sleep(Duration::from_millis(12));
+                thread::sleep(Duration::from_millis(10));
             }
         }
 
@@ -1331,8 +1312,114 @@ mod mac {
         completed
     }
 
-    /// Continuous multi-page native trackpad scroll sweep delivered directly via `CGEventPostToPid`
-    /// when targeting a window PID + window number (ZERO real-mouse warp or lock!).
+    /// Continuous multi-point exploratory probe ("看一眼 A 不行立刻切去 B 再看"):
+    /// Glides smoothly along 2..=6 candidate points using real 120Hz OS pointer movement,
+    /// optionally clicking to peek each tab/item/hover menu, and sampling a fresh frame at every
+    /// stop into ONE contact-sheet grid without 4-5s LLM pauses in between!
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_sweep_probe<G, K, M, E, C>(
+        anchor_x: f64,
+        anchor_y: f64,
+        targets: &[(f64, f64, bool)], // (logical_x, logical_y, should_click)
+        speed: Option<&str>,
+        mut on_glide_step: G,
+        mut on_click: K,
+        mut on_sample: M,
+        mut on_end: E,
+        mut is_cancelled: C,
+    ) -> bool
+    where
+        G: FnMut(f64, f64, usize),
+        K: FnMut(f64, f64, usize),
+        M: FnMut(usize, f64, f64) -> bool,
+        E: FnMut(f64, f64),
+        C: FnMut() -> bool,
+    {
+        stop_hover_keep_alive();
+        if targets.is_empty() {
+            return true;
+        }
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        let mut cur_x = anchor_x;
+        let mut cur_y = anchor_y;
+        let mut completed = true;
+
+        for (idx, &(tx, ty, should_click)) in targets.iter().enumerate() {
+            if is_cancelled() {
+                completed = false;
+                break;
+            }
+            let glide_ms = crate::mac_tools::compute_glide_duration_ms_with_speed(
+                cur_x,
+                cur_y,
+                tx,
+                ty,
+                speed.or(Some("fast")),
+            );
+            if !stream_real_pointer_glide(
+                src_ptr,
+                cur_x,
+                cur_y,
+                tx,
+                ty,
+                glide_ms,
+                |px, py| on_glide_step(px, py, idx),
+                &mut is_cancelled,
+            ) {
+                completed = false;
+                break;
+            }
+            cur_x = tx;
+            cur_y = ty;
+            if is_cancelled() {
+                completed = false;
+                break;
+            }
+            if should_click {
+                let pt = CGPoint { x: tx, y: ty };
+                on_click(tx, ty, idx);
+                unsafe {
+                    if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(
+                        src_ptr,
+                        kCGEventLeftMouseDown,
+                        pt,
+                        kCGMouseButtonLeft,
+                    )) {
+                        tag_event(down.0);
+                        CGEventSetIntegerValueField(down.0, kCGMouseEventClickState, 1);
+                        CGEventPost(kCGHIDEventTap, down.0);
+                    }
+                    thread::sleep(Duration::from_millis(12));
+                    if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(
+                        src_ptr,
+                        kCGEventLeftMouseUp,
+                        pt,
+                        kCGMouseButtonLeft,
+                    )) {
+                        tag_event(up.0);
+                        CGEventSetIntegerValueField(up.0, kCGMouseEventClickState, 1);
+                        CGEventPost(kCGHIDEventTap, up.0);
+                    }
+                }
+                thread::sleep(Duration::from_millis(16));
+            } else {
+                // Trigger subtle hover entry so tooltips/menus/video controls respond promptly
+                post_tagged_mouse_moved_delta(src_ptr, tx + 0.5, ty, 1.0, 0.0);
+                thread::sleep(Duration::from_millis(12));
+                post_tagged_mouse_moved_delta(src_ptr, tx, ty, -1.0, 0.0);
+            }
+            if !on_sample(idx, tx, ty) {
+                completed = !is_cancelled();
+                break;
+            }
+        }
+
+        on_end(cur_x, cur_y);
+        completed
+    }
+
+    /// Continuous multi-page native trackpad scroll sweep using genuine 120Hz OS pointer approach.
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_sweep_scroll<G, S, M, E, C>(
         anchor_x: f64,
@@ -1358,12 +1445,15 @@ mod mac {
         E: FnMut(),
         C: FnMut() -> bool,
     {
+        stop_hover_keep_alive();
         let plan = crate::mac_tools::plan_trackpad_scroll_gesture(step_dx, step_dy);
         if samples == 0 || (plan.active_frames.is_empty() && plan.momentum_frames.is_empty()) {
             return true;
         }
-        // Phase 1: Purely virtual 120Hz glide — ZERO real-mouse touch!
-        if !stream_virtual_glide(
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        if !stream_real_pointer_glide(
+            src_ptr,
             anchor_x,
             anchor_y,
             x,
@@ -1380,17 +1470,8 @@ mod mac {
             return false;
         }
 
-        let src = private_event_source();
-        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
-        let use_pid_direct = target_pid > 0 && target_window > 0;
-        let mut guard = if !use_pid_direct {
-            let g = RealCursorIsolationGuard::enter(src_ptr);
-            warp_cursor(x, y);
-            Some(g)
-        } else {
-            post_tagged_mouse_moved_to_pid(src_ptr, target_pid, target_window, x, y, 0.0, 0.0);
-            None
-        };
+        warp_cursor(x, y);
+        post_tagged_mouse_moved(src_ptr, x, y);
 
         let pt = CGPoint { x, y };
         let mut cancelled = false;
@@ -1413,9 +1494,6 @@ mod mac {
                 if is_cancelled() {
                     cancelled = true;
                     break;
-                }
-                if let Some(g) = guard.as_mut() {
-                    g.pump_physical_delta();
                 }
                 if frame.dx_i != 0 || frame.dy_i != 0 || frame.dx_f.abs() > 0.01 || frame.dy_f.abs() > 0.01 {
                     post_trackpad_scroll_event(
@@ -1461,9 +1539,6 @@ mod mac {
                     if is_cancelled() {
                         cancelled = true;
                         break;
-                    }
-                    if let Some(g) = guard.as_mut() {
-                        g.pump_physical_delta();
                     }
                     let m_phase = if idx == 0 {
                         mom_started = true;

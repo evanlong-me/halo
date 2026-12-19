@@ -665,6 +665,9 @@ pub fn send_audio_level(level: f64) -> Result<(), String> {
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
     if p.cmd == "clear_all" || p.cmd == "clear_circle" {
         crate::mac_tools::cancel_active_input();
+    } else if p.cmd == "hide" {
+        #[cfg(target_os = "macos")]
+        crate::ffi::stop_hover_keep_alive();
     }
     if p.cmd == "point" || p.cmd == "circle" {
         let _ = crate::sfx_daemon::play("point");

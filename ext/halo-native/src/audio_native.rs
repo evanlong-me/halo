@@ -838,7 +838,9 @@ pub fn stream_mic_set_barge_in_enabled(enabled: bool) {
 }
 
 pub fn stream_mic_poll() -> StreamMicPollResult {
-    let speaking = stream_audio_is_active() || crate::voice::is_tts_in_flight();
+    // Report TRUE audible speaker playback (`stream_audio_is_active()`), NOT silent GPU synthesis
+    // pre-roll, so the UI / cursor never displays "正在说话…" when zero sound is coming out!
+    let speaking = stream_audio_is_active();
     #[cfg(target_os = "macos")]
     {
         if let Ok(mut st) = stream_mic_shared().lock() {
@@ -916,6 +918,7 @@ struct StreamOutShared {
     running: bool,
     disposing: bool,
     play_gen: u64,
+    last_callback_ms: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -987,6 +990,7 @@ extern "C" fn stream_out_callback(
     };
 
     let (should_pause, pause_gen, disposing) = if let Ok(mut st) = shared.lock() {
+        st.last_callback_ms = now_epoch_ms();
         if st.disposing || !st.running {
             (false, 0, true)
         } else if STREAM_OUT_SOFT_STOP.load(Ordering::Acquire) {
@@ -1097,6 +1101,7 @@ fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngine, String>
         running: false,
         disposing: false,
         play_gen: 0,
+        last_callback_ms: 0,
     })));
 
     let fmt = ca::AudioStreamBasicDescription {
@@ -1174,11 +1179,19 @@ pub fn stream_audio_is_active() -> bool {
         let Some(eng) = guard.as_ref() else {
             return false;
         };
-        let Ok(st) = unsafe { &*eng.shared }.lock() else {
+        let Ok(mut st) = unsafe { &*eng.shared }.lock() else {
             return false;
         };
         let tail_until = PLAYBACK_TAIL_UNTIL_MS.load(Ordering::Relaxed);
         let now = now_epoch_ms();
+        // Stall watchdog: if CoreAudio stopped invoking our output callback for >1200ms after a
+        // hardware/screen-recorder route switch while samples are queued, reset running so the
+        // next chunk rebuilds the AudioQueue instead of freezing UI on "正在说话…" with silence.
+        if st.running && st.last_callback_ms > 0 && now.saturating_sub(st.last_callback_ms) > 1200 {
+            st.running = false;
+            st.samples.clear();
+            return false;
+        }
         st.running && (!st.samples.is_empty() || tail_until > now)
     }
 }
@@ -1235,7 +1248,18 @@ pub fn stream_audio_play_pcm_with_gen(
             .map_err(|_| "audio out lock poisoned".to_string())?;
 
         let needs_rebuild = match guard.as_ref() {
-            Some(eng) => eng.sample_rate != sr,
+            Some(eng) => {
+                if eng.sample_rate != sr {
+                    true
+                } else if let Ok(st) = unsafe { &*eng.shared }.lock() {
+                    let now = now_epoch_ms();
+                    st.running
+                        && st.last_callback_ms > 0
+                        && now.saturating_sub(st.last_callback_ms) > 1200
+                } else {
+                    true
+                }
+            }
             None => true,
         };
         if needs_rebuild {
@@ -1272,19 +1296,56 @@ pub fn stream_audio_play_pcm_with_gen(
         }
 
         if need_start {
-            // Stop synchronously while running==false so flushed callbacks do not re-enqueue
-            unsafe {
-                ca::AudioQueueStop(eng.aq, 1);
-            }
-            if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
-                st.play_gen = st.play_gen.wrapping_add(1);
-                st.running = true;
-            }
-            unsafe {
-                for &buf in &eng.buffers {
-                    stream_out_callback(eng.shared as *mut c_void, eng.aq, buf);
+            let start_eng = |e: &mut StreamOutEngine| -> ca::OSStatus {
+                unsafe {
+                    ca::AudioQueueStop(e.aq, 1);
                 }
-                let _ = ca::AudioQueueStart(eng.aq, ptr::null());
+                if let Ok(mut st) = unsafe { &*e.shared }.lock() {
+                    st.play_gen = st.play_gen.wrapping_add(1);
+                    st.running = true;
+                    st.last_callback_ms = now_epoch_ms();
+                }
+                unsafe {
+                    for &buf in &e.buffers {
+                        stream_out_callback(e.shared as *mut c_void, e.aq, buf);
+                    }
+                    ca::AudioQueueStart(e.aq, ptr::null())
+                }
+            };
+
+            let mut sst = start_eng(eng);
+            if sst != 0 {
+                // CoreAudio output device/route likely changed (e.g. Bluetooth / CleanShot X audio):
+                // salvage queued samples, rebuild the AudioQueue cleanly, and retry once.
+                let salvaged: Vec<i16> = if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
+                    st.running = false;
+                    st.samples.drain(..).collect()
+                } else {
+                    Vec::new()
+                };
+                if let Some(old) = guard.take() {
+                    destroy_stream_out_engine(old);
+                }
+                let mut rebuilt = create_stream_out_engine(sr)?;
+                if let Ok(mut st) = unsafe { &*rebuilt.shared }.lock() {
+                    if !salvaged.is_empty() {
+                        st.samples.extend(salvaged);
+                    } else {
+                        for chunk in pcm_bytes.chunks_exact(2) {
+                            st.samples.push_back(i16::from_le_bytes([chunk[0], chunk[1]]));
+                        }
+                    }
+                }
+                sst = start_eng(&mut rebuilt);
+                if sst != 0 {
+                    if let Ok(mut st) = unsafe { &*rebuilt.shared }.lock() {
+                        st.running = false;
+                        st.samples.clear();
+                    }
+                    destroy_stream_out_engine(rebuilt);
+                    return Err(format!("启动音频输出队列失败 ({sst})"));
+                }
+                *guard = Some(rebuilt);
             }
         }
 

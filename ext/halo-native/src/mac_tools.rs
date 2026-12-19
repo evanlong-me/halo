@@ -108,6 +108,8 @@ static LAST_RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// (invoked when the user clicks Stop or interrupts a task).
 pub fn cancel_active_input() {
     INPUT_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    ffi::stop_hover_keep_alive();
 }
 
 /// Cancels BOTH in-progress native input (typing/drag/scroll) AND any running `run_shell` child
@@ -116,9 +118,12 @@ pub fn cancel_active_execution() {
     INPUT_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
     SHELL_CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
-    if !cfg!(test) {
-        unsafe {
-            halo_capture_reset_action_epoch();
+    {
+        ffi::stop_hover_keep_alive();
+        if !cfg!(test) {
+            unsafe {
+                halo_capture_reset_action_epoch();
+            }
         }
     }
 }
@@ -1539,6 +1544,8 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     );
                     return Ok(cancelled_result(lx, ly));
                 }
+                // Keep macOS/Chromium video player hover controls & tooltips stably awake across thinking gaps
+                ffi::start_hover_keep_alive(lx, ly, 12_000);
             }
             "click" | "double_click" | "triple_click" | "right_click" | "middle_click" => {
                 let button = match p.action.as_str() {
@@ -1673,6 +1680,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                 if !completed || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
                     return Ok(cancelled_result(lx2, ly2));
                 }
+                ffi::start_hover_keep_alive(lx2, ly2, 12_000);
             }
             "scroll" => {
                 let dx = p.dx.unwrap_or(0);
@@ -1771,16 +1779,27 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProbePointPayload {
+    pub x: f64,
+    pub y: f64,
+    pub action: Option<String>, // "hover" | "click"
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScreenSweepSamplePayload {
-    pub mode: String, // "scrub" | "scroll"
+    pub mode: String, // "scrub" | "scroll" | "probe"
     pub from_x: f64,
     pub from_y: f64,
     pub to_x: Option<f64>,
     pub to_y: Option<f64>,
+    pub points: Option<Vec<ProbePointPayload>>,
     pub dx: Option<i32>,
     pub dy: Option<i32>,
     pub samples: Option<usize>,
     pub hold_button: Option<bool>,
+    pub wake_hover: Option<bool>,
     pub settle_ms: Option<u64>,
     pub coordinate_space: Option<String>,
     pub image_width: Option<f64>,
@@ -1874,29 +1893,67 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
     #[cfg(target_os = "macos")]
     {
         if cfg!(test) {
-            let n = p.samples.unwrap_or(6).clamp(2, 9);
-            let pts = plan_sweep_sample_points(
-                p.from_x,
-                p.from_y,
-                p.to_x.unwrap_or(p.from_x),
-                p.to_y.unwrap_or(p.from_y),
-                n,
-            );
-            let entries = pts
-                .iter()
-                .enumerate()
-                .map(|(i, &(x, y))| ScreenSweepSampleEntry {
-                    index: i + 1,
-                    tag: format!("#{} ({},{})", i + 1, x.round() as i32, y.round() as i32),
-                    logical_x: x.round() as i32,
-                    logical_y: y.round() as i32,
-                    norm_x: 500,
-                    norm_y: 500,
-                    cumulative_dx: None,
-                    cumulative_dy: None,
-                    changed: true,
-                })
-                .collect();
+            let entries: Vec<ScreenSweepSampleEntry> = if p.mode.eq_ignore_ascii_case("probe") {
+                let raw = p.points.unwrap_or_default();
+                if raw.is_empty() {
+                    vec![ScreenSweepSampleEntry {
+                        index: 1,
+                        tag: format!("#1 ({},{})", p.from_x.round() as i32, p.from_y.round() as i32),
+                        logical_x: p.from_x.round() as i32,
+                        logical_y: p.from_y.round() as i32,
+                        norm_x: 500,
+                        norm_y: 500,
+                        cumulative_dx: None,
+                        cumulative_dy: None,
+                        changed: true,
+                    }]
+                } else {
+                    raw.into_iter()
+                        .take(6)
+                        .enumerate()
+                        .map(|(i, pt)| ScreenSweepSampleEntry {
+                            index: i + 1,
+                            tag: format!(
+                                "#{} {} ({},{})",
+                                i + 1,
+                                pt.label.unwrap_or_default(),
+                                pt.x.round() as i32,
+                                pt.y.round() as i32
+                            ),
+                            logical_x: pt.x.round() as i32,
+                            logical_y: pt.y.round() as i32,
+                            norm_x: 500,
+                            norm_y: 500,
+                            cumulative_dx: None,
+                            cumulative_dy: None,
+                            changed: true,
+                        })
+                        .collect()
+                }
+            } else {
+                let n = p.samples.unwrap_or(6).clamp(2, 9);
+                let pts = plan_sweep_sample_points(
+                    p.from_x,
+                    p.from_y,
+                    p.to_x.unwrap_or(p.from_x),
+                    p.to_y.unwrap_or(p.from_y),
+                    n,
+                );
+                pts.iter()
+                    .enumerate()
+                    .map(|(i, &(x, y))| ScreenSweepSampleEntry {
+                        index: i + 1,
+                        tag: format!("#{} ({},{})", i + 1, x.round() as i32, y.round() as i32),
+                        logical_x: x.round() as i32,
+                        logical_y: y.round() as i32,
+                        norm_x: 500,
+                        norm_y: 500,
+                        cumulative_dx: None,
+                        cumulative_dy: None,
+                        changed: true,
+                    })
+                    .collect()
+            };
             return Ok(ScreenSweepSampleResult {
                 ok: true,
                 mode: p.mode,
@@ -2026,7 +2083,112 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
         let mut stopped_early_reason: Option<String> = None;
 
         let mode_lower = p.mode.trim().to_ascii_lowercase();
-        let completed = if mode_lower == "scroll" {
+        let mut final_hover_pt: Option<(f64, f64)> = None;
+        let completed = if mode_lower == "probe" {
+            let lbl_default = p.label.as_deref().unwrap_or("连贯试探");
+            let raw_points = p.points.unwrap_or_default();
+            let mut resolved_targets: Vec<(f64, f64, bool, String)> = Vec::with_capacity(raw_points.len().min(6));
+            for (idx, pt) in raw_points.into_iter().take(6).enumerate() {
+                let (px, py) = if use_logical_direct {
+                    (pt.x, pt.y)
+                } else {
+                    let iw = p.image_width.unwrap_or(disp_w);
+                    let ih = p.image_height.unwrap_or(disp_h);
+                    let (sx, sy) = scale_point(pt.x, pt.y, iw, ih, disp_w, disp_h);
+                    (origin_x + sx, origin_y + sy)
+                };
+                let should_click = pt
+                    .action
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case("click"));
+                let pt_label = pt
+                    .label
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("点位{}", idx + 1));
+                resolved_targets.push((px, py, should_click, pt_label));
+            }
+            if resolved_targets.is_empty() {
+                resolved_targets.push((lx1, ly1, false, lbl_default.to_string()));
+            }
+            let ffi_targets: Vec<(f64, f64, bool)> = resolved_targets
+                .iter()
+                .map(|&(x, y, click, _)| (x, y, click))
+                .collect();
+            let labels_ref: Vec<String> = resolved_targets.iter().map(|t| t.3.clone()).collect();
+
+            ffi::mouse_sweep_probe(
+                anchor_x,
+                anchor_y,
+                &ffi_targets,
+                Some("fast"),
+                |px, py, idx| {
+                    let step_lbl = labels_ref.get(idx).map(|s| s.as_str()).unwrap_or(lbl_default);
+                    let _ = cursor_daemon::send_glide_step(px, py, Some(step_lbl), Some("hand"), false);
+                },
+                |cx, cy, idx| {
+                    let step_lbl = labels_ref.get(idx).map(|s| s.as_str()).unwrap_or(lbl_default);
+                    let _ = cursor_daemon::send_with_shape_and_mirror(
+                        "click",
+                        Some(cx),
+                        Some(cy),
+                        Some(step_lbl),
+                        Some("hand"),
+                        Some(false),
+                    );
+                    let _ = crate::sfx_daemon::play("click");
+                },
+                |idx, sx, sy| {
+                    let mut new_hash: u64 = 0;
+                    let mut changed_i: i32 = 0;
+                    let raw = unsafe {
+                        halo_stream_grab_fresh_cgimage(last_hash, settle_ms, &raw mut new_hash, &raw mut changed_i)
+                    };
+                    let changed = changed_i != 0;
+                    if new_hash != 0 {
+                        last_hash = new_hash;
+                    }
+                    if !raw.is_null() {
+                        let (nx, ny) = to_norm(sx, sy);
+                        let pt_name = labels_ref.get(idx).map(|s| s.as_str()).unwrap_or("");
+                        let tag = if pt_name.is_empty() {
+                            format!("#{} ({},{})", idx + 1, nx, ny)
+                        } else {
+                            format!("#{} {} ({},{})", idx + 1, pt_name.chars().take(8).collect::<String>(), nx, ny)
+                        };
+                        if let Ok(cstr) = std::ffi::CString::new(tag.as_str()) {
+                            captured_imgs.push(OwnedCgImage(raw));
+                            captured_labels.push(cstr);
+                            entries.push(ScreenSweepSampleEntry {
+                                index: idx + 1,
+                                tag,
+                                logical_x: sx.round() as i32,
+                                logical_y: sy.round() as i32,
+                                norm_x: nx,
+                                norm_y: ny,
+                                cumulative_dx: None,
+                                cumulative_dy: None,
+                                changed,
+                            });
+                        } else {
+                            unsafe { halo_release_cgimage(raw) };
+                        }
+                    }
+                    true
+                },
+                |ex, ey| {
+                    final_hover_pt = Some((ex, ey));
+                    let _ = cursor_daemon::send_with_shape_and_mirror(
+                        "glide_step",
+                        Some(ex),
+                        Some(ey),
+                        Some(lbl_default),
+                        Some("hand"),
+                        Some(false),
+                    );
+                },
+                || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
+            )
+        } else if mode_lower == "scroll" {
             let step_dx = p.dx.unwrap_or(0);
             let step_dy = p.dy.unwrap_or(-420);
             let samples = p.samples.unwrap_or(5).clamp(2, 9);
@@ -2118,6 +2280,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
         } else {
             let samples = p.samples.unwrap_or(6).clamp(2, 9);
             let hold_button = p.hold_button.unwrap_or(true);
+            let wake_hover_ms: u64 = if p.wake_hover.unwrap_or(hold_button) { 160 } else { 0 };
             let pts = plan_sweep_sample_points(lx1, ly1, lx2, ly2, samples);
             let lbl = p.label.as_deref().unwrap_or("扫描进度条");
             let total_dist = (lx2 - lx1).hypot(ly2 - ly1);
@@ -2132,8 +2295,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                 approach_ms,
                 seg_ms,
                 hold_button,
-                target_pid,
-                target_window,
+                wake_hover_ms,
                 |px, py| {
                     let _ = cursor_daemon::send_glide_step(
                         px,
@@ -2201,6 +2363,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                     true
                 },
                 |ex, ey| {
+                    final_hover_pt = Some((ex, ey));
                     let _ = cursor_daemon::send_with_shape_and_mirror(
                         if hold_button { "drag_end" } else { "glide_step" },
                         Some(ex),
@@ -2214,6 +2377,9 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
             )
         };
 
+        if completed && let Some((hx, hy)) = final_hover_pt {
+            ffi::start_hover_keep_alive(hx, hy, 12_000);
+        }
         let (rx, ry) = ffi::cursor_location();
         record_agent_cursor(rx, ry);
 

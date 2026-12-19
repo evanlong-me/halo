@@ -318,6 +318,7 @@ static SPEAK_GEN: AtomicU64 = AtomicU64::new(0);
 static TTS_REQ_SEQ: AtomicU64 = AtomicU64::new(0);
 static CURRENT_TTS_TURN: AtomicU64 = AtomicU64::new(0);
 static TTS_SYNTH_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static TTS_SYNTH_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_SAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
 static EXTRACTED_BINARIES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
@@ -616,9 +617,29 @@ fn model_state(which: &str) -> VoiceModelState {
     }
 }
 
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub fn is_tts_in_flight() -> bool {
-    SYSTEM_SAY_ACTIVE.load(Ordering::Relaxed)
-        || TTS_SYNTH_IN_FLIGHT.load(Ordering::Relaxed) > 0
+    if SYSTEM_SAY_ACTIVE.load(Ordering::Relaxed) {
+        return true;
+    }
+    let count = TTS_SYNTH_IN_FLIGHT.load(Ordering::Relaxed);
+    if count == 0 {
+        return false;
+    }
+    // Watchdog: if TTS synthesis has neither emitted audio nor completed for >18s,
+    // recover automatically instead of wedging UI state on "说话中…" forever.
+    let updated = TTS_SYNTH_UPDATED_MS.load(Ordering::Relaxed);
+    if updated > 0 && now_epoch_ms().saturating_sub(updated) > 18_000 {
+        TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+        return false;
+    }
+    true
 }
 
 fn refresh_speaking_state() -> bool {
@@ -1851,20 +1872,25 @@ pub fn transcribe_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<Trans
 }
 
 /// Non-blocking barge-in cancellation safe to invoke directly from the real-time CoreAudio
-/// microphone callback thread: immediately fences the active TTS turn and dispatches a cancel
-/// command to the MLX daemon on a short-lived background thread without waiting for JS polling.
+/// microphone callback thread: immediately fences the active TTS turn and dispatches a turn-scoped
+/// cancel command to the MLX daemon on a short-lived background thread without waiting for JS polling.
 pub fn cancel_tts_synthesis_nonblocking() {
-    CURRENT_TTS_TURN.store(0, Ordering::SeqCst);
+    let cancelled_turn = CURRENT_TTS_TURN.swap(0, Ordering::SeqCst);
     TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+    TTS_SYNTH_UPDATED_MS.store(0, Ordering::Relaxed);
     if let Ok(mut router) = tts_turn_router().try_lock() {
         router.cancel_active();
+    }
+    if cancelled_turn == 0 {
+        return;
     }
     if let Ok(cancel_slot) = tts_cancel_stdin_slot().try_lock()
         && let Some(stdin_arc) = cancel_slot.as_ref().cloned()
     {
+        let payload = format!("{{\"cmd\":\"cancel\",\"turnId\":{cancelled_turn}}}\n");
         std::thread::spawn(move || {
             if let Ok(mut stdin) = stdin_arc.lock() {
-                let _ = stdin.write_all(b"{\"cmd\":\"cancel\"}\n");
+                let _ = stdin.write_all(payload.as_bytes());
                 let _ = stdin.flush();
             }
         });
@@ -1873,8 +1899,9 @@ pub fn cancel_tts_synthesis_nonblocking() {
 
 pub fn stop_speaking() {
     SPEAK_GEN.fetch_add(1, Ordering::SeqCst);
-    CURRENT_TTS_TURN.store(0, Ordering::SeqCst);
+    let cancelled_turn = CURRENT_TTS_TURN.swap(0, Ordering::SeqCst);
     TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+    TTS_SYNTH_UPDATED_MS.store(0, Ordering::Relaxed);
     SYSTEM_SAY_ACTIVE.store(false, Ordering::SeqCst);
     if let Ok(mut router) = tts_turn_router().lock() {
         router.cancel_active();
@@ -1885,7 +1912,12 @@ pub fn stop_speaking() {
         && let Some(stdin_arc) = cancel_slot.as_ref()
         && let Ok(mut stdin) = stdin_arc.lock()
     {
-        let _ = stdin.write_all(b"{\"cmd\":\"cancel\"}\n");
+        let payload = if cancelled_turn > 0 {
+            format!("{{\"cmd\":\"cancel\",\"turnId\":{cancelled_turn}}}\n")
+        } else {
+            "{\"cmd\":\"cancel\"}\n".to_string()
+        };
+        let _ = stdin.write_all(payload.as_bytes());
         let _ = stdin.flush();
     }
 
@@ -1981,6 +2013,7 @@ fn ensure_warm_tts_daemon(slot: &mut Option<WarmTtsDaemon>) -> Result<&mut WarmT
                         }
                         if let Some(chunk_b64) = parsed.get("chunk").and_then(|v| v.as_str()) {
                             if !chunk_b64.is_empty() {
+                                TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
                                 let sr = parsed
                                     .get("sampleRate")
                                     .and_then(|v| v.as_u64())
@@ -2082,9 +2115,11 @@ fn dispatch_tts_enqueue_with_audio_gen(
             stream_audio_stop();
         }
         TTS_SYNTH_IN_FLIGHT.store(1, Ordering::SeqCst);
+        TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
     } else {
         CURRENT_TTS_TURN.store(audio_gen, Ordering::SeqCst);
         TTS_SYNTH_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
     }
 
     let speaker = {
@@ -2156,10 +2191,10 @@ pub fn tts_stream_enqueue(
     text: &str,
     voice: Option<&str>,
     instruct: Option<&str>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let cleaned = clean_text_for_speech(text);
     if cleaned.trim().is_empty() || turn_gen == 0 {
-        return Ok(());
+        return Ok(false);
     }
     if !is_model_ready("tts") {
         return Err("请先在设置中下载 Qwen3-TTS 1.7B CustomVoice 8-bit 模型".to_string());
@@ -2173,11 +2208,12 @@ pub fn tts_stream_enqueue(
         router.resolve_js_turn(turn_gen, barged)
     };
     let Some((audio_gen, is_new_turn)) = resolved else {
-        // Stale or already barged-in JS turn — silently drop to guarantee zero cross-talk.
-        return Ok(());
+        // Stale or already barged-in JS turn — report accepted=false so JS never displays a fake "正在说话…".
+        return Ok(false);
     };
 
-    dispatch_tts_enqueue_with_audio_gen(audio_gen, is_new_turn, false, &cleaned, voice, instruct)
+    dispatch_tts_enqueue_with_audio_gen(audio_gen, is_new_turn, false, &cleaned, voice, instruct)?;
+    Ok(true)
 }
 
 pub fn speak(
@@ -2213,6 +2249,7 @@ pub fn speak(
     // `voice_status()` polls from UI buttons never observe a false `speaking: false` gap.
     CURRENT_TTS_TURN.store(audio_gen, Ordering::SeqCst);
     TTS_SYNTH_IN_FLIGHT.store(1, Ordering::SeqCst);
+    TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
     let voice_owned = voice.map(|s| s.to_string());
     let instruct_owned = instruct.map(|s| s.to_string());
     std::thread::spawn(move || {

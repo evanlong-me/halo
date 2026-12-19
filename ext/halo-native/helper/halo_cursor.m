@@ -2465,7 +2465,7 @@ static CGEventRef haloCursorMouseTapCallback(
         } else {
             // Smooth, calm in-place dissolve (zero downward drop, zero snap back to real mouse)
             NSTimeInterval elapsed = now - self.hideStartTime;
-            CGFloat dur = 0.22;
+            CGFloat dur = 0.34;
             CGFloat t = (CGFloat)fmin(1.0, fmax(0.0, elapsed / dur));
             if (t < 1.0) {
                 CGFloat ease = t * t * (3.0 - 2.0 * t);

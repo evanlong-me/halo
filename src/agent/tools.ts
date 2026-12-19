@@ -343,19 +343,38 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "screen_sweep_sample",
     description:
-      "Continuously sweep a video progress bar / timeline / slider (`mode: 'scrub'`) OR continuously scroll a long page/list (`mode: 'scroll'`) in ONE smooth native gesture while sampling Halo's 30fps live screen stream at evenly spaced points and returning ONE numbered contact-sheet grid image with exact normalized (0..1000) coordinates on every tile. Use this whenever searching for a specific frame/person/moment along a video progress bar or scanning a long page, instead of dragging or scrolling one tiny step per turn!",
+      "Perform ONE smooth continuous native gesture while sampling Halo's 30fps live screen stream into ONE numbered contact-sheet grid image with exact normalized (0..1000) coordinates on every tile:\n- `mode: 'scrub'`: smoothly hover-wake and sweep along a video progress bar / timeline / slider (`from_x, from_y` -> `to_x, to_y`).\n- `mode: 'scroll'`: continuously scroll a long page/list at `(from_x, from_y)`.\n- `mode: 'probe'`: rapidly glide across 2-6 candidate UI spots (`points: [{x, y, action: 'hover'|'click', label}]`) to peek tabs, menus, hover previews, or candidate links in ONE fluid sweep instead of slow 1-spot-per-turn round-trips!",
     parameters: {
       type: "object",
       properties: {
         mode: {
           type: "string",
-          enum: ["scrub", "scroll"],
-          description: "'scrub' sweeps along (from_x, from_y) -> (to_x, to_y); 'scroll' performs multi-step native trackpad scrolling at (from_x, from_y) and stops early if the scroll boundary is reached.",
+          enum: ["scrub", "scroll", "probe"],
+          description:
+            "'scrub' sweeps along (from_x, from_y) -> (to_x, to_y); 'scroll' performs multi-step native trackpad scrolling at (from_x, from_y); 'probe' rapidly visits 2-6 candidate `points` (hover or click) in one smooth arc to inspect and compare them at once.",
         },
-        from_x: { type: "number", description: "Start X coordinate (scrub start or scroll anchor)" },
-        from_y: { type: "number", description: "Start Y coordinate (scrub start or scroll anchor)" },
+        from_x: { type: "number", description: "Start X coordinate (scrub start, scroll anchor, or first probe fallback)" },
+        from_y: { type: "number", description: "Start Y coordinate (scrub start, scroll anchor, or first probe fallback)" },
         to_x: { type: "number", description: "End X coordinate (required when mode='scrub')" },
         to_y: { type: "number", description: "End Y coordinate (required when mode='scrub')" },
+        points: {
+          type: "array",
+          description: "Required when mode='probe': 2-6 candidate points to inspect sequentially in one fluid sweep.",
+          items: {
+            type: "object",
+            properties: {
+              x: { type: "number", description: "Point X coordinate" },
+              y: { type: "number", description: "Point Y coordinate" },
+              action: {
+                type: "string",
+                enum: ["hover", "click"],
+                description: "Whether to hover (default, e.g. tooltips/menus/player bars) or click (e.g. switch tabs/items to peek) at this point",
+              },
+              label: { type: "string", description: "Short label shown beside cursor and on the contact-sheet tile" },
+            },
+            required: ["x", "y"],
+          },
+        },
         dx: { type: "number", description: "Per-step horizontal scroll delta when mode='scroll' (default 0)" },
         dy: { type: "number", description: "Per-step vertical scroll delta when mode='scroll' (default -420; negative scrolls down)" },
         samples: {
@@ -366,6 +385,10 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "boolean",
           description: "For mode='scrub': true (default) drags smoothly holding left mouse button; false glides/hovers across the bar for hover-thumbnail previews.",
         },
+        wake_hover: {
+          type: "boolean",
+          description: "For mode='scrub': true (default when hold_button=true) briefly hovers at the start point to wake auto-hidden video player controls before pressing down.",
+        },
         coordinate_space: {
           type: "string",
           enum: ["normalized", "logical", "image"],
@@ -375,7 +398,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "number",
           description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
         },
-        label: { type: "string", description: "Short Chinese status label shown beside cursor (e.g. '扫描进度条', '连滚查找')" },
+        label: { type: "string", description: "Short Chinese status label shown beside cursor (e.g. '扫描进度条', '连贯试探', '连滚查找')" },
       },
       required: ["mode", "from_x", "from_y", "coordinate_space"],
     },

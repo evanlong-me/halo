@@ -404,13 +404,13 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
         "voice_tts_enqueue" => {
             let args: VoiceTtsEnqueueArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            voice::tts_stream_enqueue(
+            let accepted = voice::tts_stream_enqueue(
                 args.turn_gen,
                 &args.text,
                 args.voice.as_deref(),
                 args.instruct.as_deref(),
             )?;
-            Ok(r#"{"ok":true}"#.to_string())
+            Ok(format!(r#"{{"ok":true,"accepted":{accepted}}}"#))
         }
         "voice_speak" => {
             let args: voice::VoiceSpeakArgs =
@@ -838,6 +838,15 @@ mod tests {
         .unwrap();
         assert!(sweep_out.contains("\"ok\":true"));
         assert!(sweep_out.contains("\"mode\":\"scrub\""));
+        let probe_out = dispatch(
+            "screen_sweep_sample",
+            r#"{"mode":"probe","fromX":100,"fromY":200,"points":[{"x":120,"y":220,"action":"hover","label":"标签A"},{"x":340,"y":220,"action":"click","label":"标签B"}]}"#,
+        )
+        .unwrap();
+        assert!(probe_out.contains("\"ok\":true"));
+        assert!(probe_out.contains("\"mode\":\"probe\""));
+        assert!(probe_out.contains("标签A"));
+        assert!(probe_out.contains("标签B"));
 
         // Bilingual frontmost app matcher used by event-driven open_app confirmation
         let front_wechat = mac_tools::FrontmostInfo {

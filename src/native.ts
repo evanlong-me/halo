@@ -417,15 +417,17 @@ export const Native = {
     speed?: "fast" | "balanced" | "cinematic";
   }) => callBridge<MouseActionResult>("mouse_action", args),
   screenSweepSample: (args: {
-    mode: "scrub" | "scroll";
+    mode: "scrub" | "scroll" | "probe";
     fromX: number;
     fromY: number;
     toX?: number;
     toY?: number;
+    points?: Array<{ x: number; y: number; action?: "hover" | "click"; label?: string }>;
     dx?: number;
     dy?: number;
     samples?: number;
     holdButton?: boolean;
+    wakeHover?: boolean;
     settleMs?: number;
     coordinateSpace?: "image" | "logical";
     imageWidth?: number;
@@ -504,7 +506,12 @@ export const Native = {
   voiceTranscribePcm: (base64Pcm: string, sampleRate = 16000) =>
     callBridge<TranscribeResult>("voice_transcribe_pcm", { base64Pcm, sampleRate }),
   voiceTtsEnqueue: (turnGen: number, text: string, voice?: string, instruct?: string) =>
-    callBridge<{ ok: boolean }>("voice_tts_enqueue", { turnGen, text, voice, instruct }),
+    callBridge<{ ok: boolean; accepted?: boolean }>("voice_tts_enqueue", {
+      turnGen,
+      text,
+      voice,
+      instruct,
+    }),
   voiceSpeak: (text: string, voice?: string, instruct?: string, allowSystemFallback = false) =>
     callBridge<{ ok: boolean }>("voice_speak", { text, voice, instruct, allowSystemFallback }),
   voiceStopSpeak: () => callBridge<{ ok: boolean }>("voice_stop_speak"),

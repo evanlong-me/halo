@@ -2140,6 +2140,28 @@ char *halo_window_at_point_json(double x, double y, int32_t self_pid, int32_t cu
 
             NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
             NSInteger layer = layerNum ? layerNum.integerValue : 0;
+
+            // Skip full-screen/transparent click-through overlays (Dock desktop/Spaces overlay,
+            // WindowManager/Wallpaper layers, and screen-recorder HUD borders like CleanShot X)
+            // so hover/scroll/click targeting always hits the real underlying app window!
+            if ([lowerBid isEqualToString:@"com.apple.windowmanager"]
+                || [lowerBid isEqualToString:@"com.apple.wallpaper"]
+                || [lowerName isEqualToString:@"window server"]) {
+                continue;
+            }
+            if ([lowerBid isEqualToString:@"com.apple.dock"]
+                && (layer != 20 || (rect.size.width > 420.0 && rect.size.height > 180.0))) {
+                continue;
+            }
+            BOOL isRecorderOverlay = isAlwaysExcludedRecorderBundle(lowerBid)
+                || [lowerBid hasPrefix:@"pl.maketheweb.cleanshot"]
+                || [lowerBid hasPrefix:@"com.cleanshot."]
+                || [lowerBid hasPrefix:@"com.timpler.screenstudio"]
+                || [lowerBid hasPrefix:@"com.screenstudio"]
+                || [lowerBid isEqualToString:@"com.loom.desktop"];
+            if (layer > 0 && isRecorderOverlay && rect.size.width > 500.0 && rect.size.height > 300.0) {
+                continue;
+            }
             BOOL isHaloSelf = (self_pid > 0 && pid == (pid_t)self_pid) || [lowerBid isEqualToString:@"me.evanlong.halo"];
             BOOL isFrontmost = (frontPid > 0 && pid == frontPid);
             BOOL isSystemOverlay = (layer > 0) ||
