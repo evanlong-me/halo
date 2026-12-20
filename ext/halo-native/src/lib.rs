@@ -958,53 +958,26 @@ mod tests {
             false
         ));
 
-        // Native trackpad continuous scroll planner (active flick + momentum coast) preserves exact pixel totals
-        let (empty_steps, empty_ms) = mac_tools::plan_smooth_scroll_steps(0, 0);
+        // Native macOS mouse wheel scroll planner (kCGScrollEventUnitLine, 1 line = 10pt)
+        let (empty_steps, empty_ms) = mac_tools::plan_native_wheel_scroll_steps(0, 0);
         assert!(empty_steps.is_empty());
         assert_eq!(empty_ms, 0);
 
-        let v_plan = mac_tools::plan_trackpad_scroll_gesture(0, -320);
-        assert!(!v_plan.active_frames.is_empty(), "trackpad gesture must have active flick frames");
-        assert!(!v_plan.momentum_frames.is_empty(), "normal trackpad flick must emit momentum coast frames");
-        assert_eq!(v_plan.step_ms, 8);
-        // Active flick lifts off at non-zero velocity and hands off continuously into momentum coast
-        let last_active_v = v_plan.active_frames.last().unwrap().dy_f.abs();
-        let first_mom_v = v_plan.momentum_frames.first().unwrap().dy_f.abs();
-        let last_mom_v = v_plan.momentum_frames.last().unwrap().dy_f.abs();
-        assert!(last_active_v > first_mom_v && first_mom_v > last_mom_v);
-        assert!(first_mom_v >= last_active_v * 0.85, "velocity handoff across active->momentum must be continuous");
+        let (v_steps, v_ms) = mac_tools::plan_native_wheel_scroll_steps(0, -320);
+        assert!(!v_steps.is_empty() && v_steps.len() <= 8);
+        assert_eq!(v_ms, 16);
+        assert_eq!(v_steps.iter().map(|s| s.0).sum::<i32>(), 0);
+        assert_eq!(v_steps.iter().map(|s| s.1).sum::<i32>(), -32);
 
-        let (v_steps, v_ms) = mac_tools::plan_smooth_scroll_steps(0, -320);
-        assert!(v_steps.len() >= 24 && v_steps.len() <= 64);
-        assert_eq!(v_ms, 8);
-        let sum_vx: i32 = v_steps.iter().map(|s| s.0).sum();
-        let sum_vy: i32 = v_steps.iter().map(|s| s.1).sum();
-        assert_eq!(sum_vx, 0);
-        assert_eq!(sum_vy, -320);
-        let sum_vy_f: f64 = v_plan
-            .active_frames
-            .iter()
-            .chain(v_plan.momentum_frames.iter())
-            .map(|f| f.dy_f)
-            .sum();
-        assert!((sum_vy_f - (-320.0)).abs() < 1e-6);
-        // Deceleration tail must be gentler than peak mid-scroll velocity
-        let max_abs_step = v_steps.iter().map(|s| s.1.abs()).max().unwrap_or(0);
-        let last_abs_step = v_steps.last().map(|s| s.1.abs()).unwrap_or(999);
-        assert!(last_abs_step < max_abs_step, "scroll should decelerate smoothly at the tail");
+        let (h_steps, _) = mac_tools::plan_native_wheel_scroll_steps(210, -145);
+        assert_eq!(h_steps.iter().map(|s| s.0).sum::<i32>(), 21);
+        assert_eq!(h_steps.iter().map(|s| s.1).sum::<i32>(), -15);
 
-        let (h_steps, _) = mac_tools::plan_smooth_scroll_steps(210, -145);
-        assert_eq!(h_steps.iter().map(|s| s.0).sum::<i32>(), 210);
-        assert_eq!(h_steps.iter().map(|s| s.1).sum::<i32>(), -145);
-
-        // Micro-scroll (<28px) uses gentle direct finger nudge without spurious momentum flick
-        let micro_plan = mac_tools::plan_trackpad_scroll_gesture(0, -16);
-        assert!(!micro_plan.active_frames.is_empty());
-        assert!(micro_plan.momentum_frames.is_empty());
-        assert_eq!(
-            micro_plan.active_frames.iter().map(|f| f.dy_i).sum::<i32>(),
-            -16
-        );
+        // Small non-zero scroll preserves direction with at least 1 native wheel line
+        let (tiny_steps, _) = mac_tools::plan_native_wheel_scroll_steps(0, -5);
+        assert_eq!(tiny_steps, vec![(0, -1)]);
+        let (small_steps, _) = mac_tools::plan_native_wheel_scroll_steps(0, -30);
+        assert_eq!(small_steps, vec![(0, -3)]);
 
         // Continuous sweep sample point planning & test-mode dispatch
         let sweep_pts = mac_tools::plan_sweep_sample_points(100.0, 800.0, 600.0, 800.0, 6);

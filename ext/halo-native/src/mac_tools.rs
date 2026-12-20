@@ -546,6 +546,37 @@ pub struct CompositeDisplayLayout {
     pub thumbnails: Vec<CompositeDisplayRect>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectedWindowInfo {
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub bundle_id: String,
+    #[serde(default)]
+    pub window_title: String,
+    #[serde(default)]
+    pub pid: i32,
+    #[serde(default)]
+    pub screen_index: usize,
+    #[serde(default)]
+    pub logical_x: f64,
+    #[serde(default)]
+    pub logical_y: f64,
+    #[serde(default)]
+    pub logical_width: f64,
+    #[serde(default)]
+    pub logical_height: f64,
+    #[serde(default)]
+    pub norm_x1: i32,
+    #[serde(default)]
+    pub norm_y1: i32,
+    #[serde(default)]
+    pub norm_x2: i32,
+    #[serde(default)]
+    pub norm_y2: i32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HelperCaptureOutput {
@@ -582,6 +613,8 @@ struct HelperCaptureOutput {
     #[serde(default)]
     active_system_overlays: Vec<RawOverlayMeta>,
     #[serde(default)]
+    protected_windows: Vec<ProtectedWindowInfo>,
+    #[serde(default)]
     composite_layout: Option<CompositeDisplayLayout>,
 }
 
@@ -611,6 +644,8 @@ pub struct ScreenCaptureResult {
     pub excluded_window_count: usize,
     pub capture_ms: u64,
     pub active_system_overlays: Vec<SystemOverlayInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_windows: Vec<ProtectedWindowInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composite_layout: Option<CompositeDisplayLayout>,
 }
@@ -803,6 +838,7 @@ pub fn capture_screen(
                         excluded_window_count: parsed.excluded_window_count,
                         capture_ms: parsed.capture_ms,
                         active_system_overlays: Vec::new(),
+                        protected_windows: parsed.protected_windows,
                         composite_layout: None,
                     });
                 }
@@ -841,6 +877,7 @@ pub fn capture_screen(
                         excluded_window_count: 0,
                         capture_ms: parsed.capture_ms,
                         active_system_overlays: Vec::new(),
+                        protected_windows: parsed.protected_windows,
                         composite_layout: None,
                     });
                 }
@@ -1170,147 +1207,65 @@ pub fn compute_drag_duration_ms(
     (base * scale).clamp(lo, hi).round() as u64
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct TrackpadScrollFrame {
-    pub dx_f: f64,
-    pub dy_f: f64,
-    pub dx_i: i32,
-    pub dy_i: i32,
-}
-
-#[derive(Debug, Clone)]
-pub struct TrackpadScrollPlan {
-    pub active_frames: Vec<TrackpadScrollFrame>,
-    pub momentum_frames: Vec<TrackpadScrollFrame>,
-    pub step_ms: u64,
-}
-
-impl TrackpadScrollPlan {
-    pub fn total_duration_sec(&self) -> f64 {
-        let frames = self.active_frames.len() + self.momentum_frames.len();
-        let overhead_ms = if self.momentum_frames.is_empty() { 18.0 } else { 24.0 };
-        (((frames as f64) * (self.step_ms as f64) + overhead_ms) / 1000.0).clamp(0.14, 0.90)
-    }
-}
-
-/// Plans an authentic macOS continuous trackpad two-finger scroll gesture split into:
-/// - `active_frames` (`MayBegin -> Began -> Changed -> Ended`): natural acceleration up to a
-///   non-zero finger lift-off velocity (~40–45% of travel), and
-/// - `momentum_frames` (`MomentumPhase = Begin -> Continue -> End`): C1 velocity-continuous
-///   exponential friction coast (~55–60% of travel) with sub-pixel `FixedPtDelta` and exact-sum
-///   `PointDelta`, allowing `NSScrollView`/WebKit/Chromium to handle inertia & elastic edge bounce.
-pub fn plan_trackpad_scroll_gesture(dx: i32, dy: i32) -> TrackpadScrollPlan {
-    const STEP_MS: u64 = 8; // ~125Hz native trackpad cadence
+/// Converts a requested scroll delta in pixels `(dx, dy)` into native macOS mouse wheel
+/// `kCGScrollEventUnitLine` detent steps (`1 line = 10pt`, matching CoreGraphics's native
+/// line-to-point mapping) with ZERO synthetic trackpad touch/momentum phases.
+/// Returns `(steps, interval_ms)` where each `(lines_x, lines_y)` is posted as a native
+/// hardware mouse-wheel notch via `CGEventPost(kCGHIDEventTap, ...)` and sums exactly to
+/// the target line counts.
+pub fn plan_native_wheel_scroll_steps(dx: i32, dy: i32) -> (Vec<(i32, i32)>, u64) {
+    const INTERVAL_MS: u64 = 16;
     if dx == 0 && dy == 0 {
-        return TrackpadScrollPlan {
-            active_frames: Vec::new(),
-            momentum_frames: Vec::new(),
-            step_ms: STEP_MS,
-        };
+        return (Vec::new(), 0);
     }
 
-    let mag = ((dx as f64).powi(2) + (dy as f64).powi(2)).sqrt();
-    let mut active_weights: Vec<f64> = Vec::new();
-    let mut momentum_weights: Vec<f64> = Vec::new();
-
-    if mag < 28.0 {
-        // Tiny micro-scroll: gentle direct finger nudge without momentum flick
-        let count = (mag / 4.0).clamp(6.0, 9.0).round() as usize;
-        for i in 0..count {
-            let t = (i as f64 + 0.5) / (count as f64);
-            // Smooth bell weight
-            let w = (std::f64::consts::PI * t).sin().max(0.18);
-            active_weights.push(w);
+    let to_lines = |px: i32| -> i32 {
+        if px == 0 {
+            return 0;
         }
-    } else {
-        // Authentic two-finger trackpad flick + seamless momentum coast
-        let active_count = (8.0 + (mag / 95.0).min(7.0)).round() as usize; // 8..=15 frames (64..120ms)
-        for i in 0..active_count {
-            let t = (i as f64 + 1.0) / (active_count as f64);
-            // Smooth ramp-up to peak around 75% of contact, lifting off at ~0.88 velocity (no dead brake!)
-            let w = if t <= 0.75 {
-                let r = t / 0.75;
-                0.28 + 0.72 * (1.0 - (1.0 - r) * (1.0 - r))
-            } else {
-                let r = (t - 0.75) / 0.25;
-                1.0 - 0.12 * r * r
-            };
-            active_weights.push(w);
-        }
-
-        let liftoff_v = *active_weights.last().unwrap_or(&0.88);
-        let decay: f64 = (0.905 + (mag / 1800.0).min(0.032)).clamp(0.905, 0.937);
-        let mom_count = (18.0 + (mag / 30.0).min(28.0)).round() as usize; // 18..=46 frames (144..368ms)
-        let mut v = liftoff_v * decay;
-        for _ in 0..mom_count {
-            momentum_weights.push(v);
-            v *= decay;
-        }
-    }
-
-    let total_w: f64 = active_weights.iter().sum::<f64>() + momentum_weights.iter().sum::<f64>();
-    let total_frames = active_weights.len() + momentum_weights.len();
-    let dx_total = dx as f64;
-    let dy_total = dy as f64;
-
-    let mut active_frames = Vec::with_capacity(active_weights.len());
-    let mut momentum_frames = Vec::with_capacity(momentum_weights.len());
-    let mut acc_x_f = 0.0_f64;
-    let mut acc_y_f = 0.0_f64;
-    let mut emitted_x_i = 0_i32;
-    let mut emitted_y_i = 0_i32;
-
-    let mut emit_frame = |w: f64, is_last: bool| -> TrackpadScrollFrame {
-        let fx = dx_total * (w / total_w);
-        let fy = dy_total * (w / total_w);
-        acc_x_f += fx;
-        acc_y_f += fy;
-        let target_x_i = if is_last { dx } else { acc_x_f.round() as i32 };
-        let target_y_i = if is_last { dy } else { acc_y_f.round() as i32 };
-        let ix = target_x_i - emitted_x_i;
-        let iy = target_y_i - emitted_y_i;
-        emitted_x_i = target_x_i;
-        emitted_y_i = target_y_i;
-        TrackpadScrollFrame {
-            dx_f: fx,
-            dy_f: fy,
-            dx_i: ix,
-            dy_i: iy,
+        let rounded = (f64::from(px) / 10.0).round() as i32;
+        if rounded == 0 {
+            px.signum()
+        } else {
+            rounded
         }
     };
 
-    let active_len = active_weights.len();
-    for (idx, w) in active_weights.into_iter().enumerate() {
-        let is_last = idx + 1 == total_frames;
-        active_frames.push(emit_frame(w, is_last));
-    }
-    for (idx, w) in momentum_weights.into_iter().enumerate() {
-        let is_last = active_len + idx + 1 == total_frames;
-        momentum_frames.push(emit_frame(w, is_last));
+    let total_lx = to_lines(dx);
+    let total_ly = to_lines(dy);
+    let max_abs = total_lx.abs().max(total_ly.abs());
+    // Aim for natural physical wheel notches (~4 lines per detent), capped to 1..=8 ticks
+    let tick_count = ((max_abs + 3) / 4).clamp(1, 8) as usize;
+
+    let mut steps = Vec::with_capacity(tick_count);
+    let mut emitted_x = 0_i32;
+    let mut emitted_y = 0_i32;
+    for i in 1..=tick_count {
+        let frac = (i as f64) / (tick_count as f64);
+        let target_x = if i == tick_count {
+            total_lx
+        } else {
+            (f64::from(total_lx) * frac).round() as i32
+        };
+        let target_y = if i == tick_count {
+            total_ly
+        } else {
+            (f64::from(total_ly) * frac).round() as i32
+        };
+        let sx = target_x - emitted_x;
+        let sy = target_y - emitted_y;
+        emitted_x = target_x;
+        emitted_y = target_y;
+        if sx != 0 || sy != 0 {
+            steps.push((sx, sy));
+        }
     }
 
-    TrackpadScrollPlan {
-        active_frames,
-        momentum_frames,
-        step_ms: STEP_MS,
+    if steps.is_empty() {
+        steps.push((total_lx, total_ly));
     }
-}
 
-/// Plans a high-frequency (~125Hz), naturally eased trackpad scroll sequence whose integer
-/// deltas sum EXACTLY to `(dx, dy)` with zero rounding loss.
-#[allow(dead_code)]
-pub fn plan_smooth_scroll_steps(dx: i32, dy: i32) -> (Vec<(i32, i32)>, u64) {
-    let plan = plan_trackpad_scroll_gesture(dx, dy);
-    if plan.active_frames.is_empty() && plan.momentum_frames.is_empty() {
-        return (Vec::new(), 0);
-    }
-    let steps = plan
-        .active_frames
-        .iter()
-        .chain(plan.momentum_frames.iter())
-        .map(|f| (f.dx_i, f.dy_i))
-        .collect();
-    (steps, plan.step_ms)
+    (steps, INTERVAL_MS)
 }
 
 /// Computes ultra-snappy, adaptive per-character streaming cadence (in milliseconds) for typing.
@@ -1673,23 +1628,13 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     lx,
                     ly,
                     glide_ms,
-                    target_pid,
-                    target_window,
                     dx,
                     dy,
                     |px, py| {
                         let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), false);
                     },
-                    |total_dur_sec| {
-                        let _ = cursor_daemon::send_scroll_ex(
-                            lx,
-                            ly,
-                            dx as f64,
-                            dy as f64,
-                            Some(total_dur_sec),
-                            Some(lbl),
-                            Some(false),
-                        );
+                    || {
+                        let _ = cursor_daemon::send_glide_step(lx, ly, Some(lbl), Some("arrow"), false);
                     },
                     || {
                         let _ = cursor_daemon::send_with_shape_and_mirror(
@@ -3080,7 +3025,6 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
         let settle_ms = p.settle_ms.unwrap_or(150).clamp(50, 500) as i32;
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
         let approach_ms = compute_glide_duration_ms_with_speed(anchor_x, anchor_y, lx1, ly1, Some("balanced"));
-        let (target_pid, target_window): (i32, i64) = (0, 0);
         let _action_epoch = GuiActionEpochGuard::begin_at(false, lx1, ly1);
 
         let mut captured_imgs: Vec<OwnedCgImage> = Vec::with_capacity(9);
@@ -3207,24 +3151,14 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                 lx1,
                 ly1,
                 approach_ms,
-                target_pid,
-                target_window,
                 step_dx,
                 step_dy,
                 samples,
                 |px, py| {
                     let _ = cursor_daemon::send_glide_step(px, py, Some(lbl), Some("arrow"), false);
                 },
-                |dur_sec| {
-                    let _ = cursor_daemon::send_scroll_ex(
-                        lx1,
-                        ly1,
-                        step_dx as f64,
-                        step_dy as f64,
-                        Some(dur_sec),
-                        Some(lbl),
-                        Some(false),
-                    );
+                || {
+                    let _ = cursor_daemon::send_glide_step(lx1, ly1, Some(lbl), Some("arrow"), false);
                 },
                 |idx| {
                     let mut new_hash: u64 = 0;

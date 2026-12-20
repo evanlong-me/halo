@@ -81,6 +81,22 @@ export interface CompositeDisplayLayout {
   thumbnails: CompositeDisplayRect[];
 }
 
+export interface ProtectedWindowInfo {
+  appName: string;
+  bundleId: string;
+  windowTitle: string;
+  pid: number;
+  screenIndex: number;
+  logicalX: number;
+  logicalY: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  normX1: number;
+  normY1: number;
+  normX2: number;
+  normY2: number;
+}
+
 export interface ScreenCaptureResult {
   base64: string;
   mimeType: string;
@@ -104,6 +120,7 @@ export interface ScreenCaptureResult {
   recordingActive?: boolean;
   excludedWindowCount?: number;
   captureMs?: number;
+  protectedWindows?: ProtectedWindowInfo[];
   compositeLayout?: CompositeDisplayLayout;
 }
 

@@ -1785,57 +1785,9 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
         }
     }
 
-    // 2. Scroll state check (keep pointer strictly anchored at hotspot — ZERO drift/nudge!)
-    BOOL scrollActive = NO;
-    NSTimeInterval scrollElapsed = 0.0;
-    CGFloat scrollEnv = 0.0;
-    CGFloat scrollDirX = 0.0;
-    CGFloat scrollDirY = 0.0;
-    BOOL scrollVertical = YES;
-    if (self.scrollStartTime > 0.0) {
-        NSTimeInterval dur = fmax(0.28, self.scrollDuration);
-        scrollElapsed = now - self.scrollStartTime;
-        if (scrollElapsed >= 0.0 && scrollElapsed < dur) {
-            scrollActive = YES;
-            CGFloat fadeIn = (CGFloat)fmin(1.0, scrollElapsed / 0.05);
-            CGFloat fadeOut = (CGFloat)fmin(1.0, (dur - scrollElapsed) / 0.14);
-            scrollEnv = fadeIn * fadeOut;
-            // macOS CG scroll: dy < 0 scrolls down (content moves up, wheel/trackpad scrolls down)
-            if (fabs(self.scrollDy) >= fabs(self.scrollDx)) {
-                scrollVertical = YES;
-                scrollDirY = (self.scrollDy <= 0.0) ? 1.0 : -1.0;
-            } else {
-                scrollVertical = NO;
-                scrollDirX = (self.scrollDx >= 0.0) ? -1.0 : 1.0;
-            }
-        }
-    }
-
-    // Subtle micro-pulse during live typing
-    CGFloat typeScale = 1.0;
-    if (self.typingPulseTime > 0.0) {
-        NSTimeInterval tel = now - self.typingPulseTime;
-        if (tel >= 0.0 && tel < 0.16) {
-            typeScale = 1.0 + 0.045 * sin((tel / 0.16) * M_PI);
-        }
-    }
-
-    CGFloat combinedScale = fmax(0.01, self.popScale * self.clickScale * self.flightScale * typeScale);
+    // Companion HUD strictly augments macOS's native real system cursor (ZERO simulated pointer
+    // and ZERO virtual scroll-wheel overlay — native OS scroll speaks for itself!).
     CGPoint hotspot = CGPointMake(kHotspotX, kHotspotY + self.popOffsetY);
-    BOOL showScrollBadge = scrollActive;
-    CGFloat cursorRightExtent = 14.0;
-
-    // Companion HUD strictly augments macOS's native real system cursor (ZERO simulated pointer!).
-    // Tactile drag grab contact dot & scroll lock ring sit cleanly at the real cursor hotspot.
-    if (showScrollBadge) {
-        CGFloat anchorR = 5.5 + 1.2 * sin(scrollElapsed * 10.0);
-        CGRect ringRect = CGRectMake(hotspot.x - anchorR, hotspot.y - anchorR, anchorR * 2.0, anchorR * 2.0);
-        CGContextSaveGState(ctx);
-        CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.45 * scrollEnv);
-        CGContextSetLineWidth(ctx, 1.25);
-        CGContextStrokeEllipseInRect(ctx, ringRect);
-        CGContextRestoreGState(ctx);
-    }
 
     if (self.isDragging) {
         CGFloat gr = 3.8;
@@ -1846,71 +1798,8 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
         CGContextRestoreGState(ctx);
     }
 
-    // 2B. Crisp inline Scroll Status Icon beside the real macOS system cursor
-    if (showScrollBadge) {
-        CGFloat badgeAnchorY = hotspot.y + 10.0 * combinedScale;
-        CGFloat badgeCx = kHotspotX + 26.0 + (scrollVertical ? 0.0 : 3.5);
-        CGFloat badgeCy = badgeAnchorY;
-        CGFloat capW = scrollVertical ? 11.0 : 18.0;
-        CGFloat capH = scrollVertical ? 18.0 : 11.0;
-        CGFloat capR = 5.5;
-        CGRect capRect = CGRectMake(badgeCx - capW * 0.5, badgeCy - capH * 0.5, capW, capH);
-        CGPathRef capPath = CGPathCreateWithRoundedRect(capRect, capR, capR, NULL);
-
-        CGFloat bgR = lerpF(1.0, 0.12, dm);
-        CGFloat bgG = lerpF(1.0, 0.12, dm);
-        CGFloat bgB = lerpF(1.0, 0.15, dm);
-        CGFloat rimR = lerpF(0.10, 0.94, dm);
-        CGFloat rimG = lerpF(0.10, 0.94, dm);
-        CGFloat rimB = lerpF(0.13, 0.97, dm);
-
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, capPath);
-        CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, 0.92 * scrollEnv);
-        CGContextFillPath(ctx);
-        CGContextAddPath(ctx, capPath);
-        CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.72 * scrollEnv);
-        CGContextSetLineWidth(ctx, 1.25);
-        CGContextStrokePath(ctx);
-        CGContextRestoreGState(ctx);
-        CGPathRelease(capPath);
-
-        // Animated inner wheel bead gliding smoothly along the scroll direction
-        CGFloat beadPhase = (CGFloat)fmod(scrollElapsed * 2.5, 1.0);
-        CGFloat beadTravel = lerpF(-4.2, 4.2, beadPhase);
-        CGFloat beadAlpha = (0.35 + 0.65 * sin(beadPhase * M_PI)) * scrollEnv;
-        CGFloat beadX = badgeCx + (scrollVertical ? 0.0 : scrollDirX * beadTravel);
-        CGFloat beadY = badgeCy + (scrollVertical ? scrollDirY * beadTravel : 0.0);
-        CGFloat beadR = 2.0;
-        CGContextSaveGState(ctx);
-        CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, beadAlpha);
-        CGContextFillEllipseInRect(ctx, CGRectMake(beadX - beadR, beadY - beadR, beadR * 2.0, beadR * 2.0));
-        CGContextRestoreGState(ctx);
-
-        // Two cascading directional chevrons just outside the capsule pointing in the scroll direction
-        CGFloat angleRad = atan2(scrollDirY, scrollDirX);
-        CGFloat baseOffset = (scrollVertical ? capH * 0.5 : capW * 0.5) + 4.0;
-        for (int c = 0; c < 2; c++) {
-            CGFloat ph = (CGFloat)fmod(scrollElapsed * 2.5 + (CGFloat)c * 0.45, 1.0);
-            CGFloat dist = baseOffset + 5.0 * ph;
-            CGFloat ca = sin(ph * M_PI) * 0.95 * scrollEnv;
-            CGPoint pos = CGPointMake(badgeCx + scrollDirX * dist, badgeCy + scrollDirY * dist);
-            [self drawChevronInContext:ctx
-                                center:pos
-                                  size:5.6
-                              angleRad:angleRad
-                                 alpha:ca
-                                     r:1.0
-                                     g:0.40
-                                     b:0.22];
-        }
-        cursorRightExtent = (badgeCx - kHotspotX) + capW * 0.5 + (scrollVertical ? 6.0 : 12.0);
-    }
-
     CGFloat anchorY = hotspot.y + 10.0;
-    CGFloat textOffsetX = showScrollBadge
-        ? fmax(22.0, cursorRightExtent + 8.0)
-        : 20.0;
+    CGFloat textOffsetX = 20.0;
 
     // Minimalist status copy: no leading waveform bars, pulsing dots, or loading spinners.
     // In-progress states are indicated strictly by the animated three-dot ellipsis after the text.
@@ -1938,7 +1827,7 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
         NSFont *font = sCachedFont;
 
         BOOL isHotkeyBadge = self.hotkeyActive;
-        BOOL allowEllipsis = !self.typingActive && !isHotkeyBadge && !showScrollBadge;
+        BOOL allowEllipsis = !self.typingActive && !isHotkeyBadge;
         BOOL hasEllipsis = allowEllipsis
             && (self.visualMode == HaloVisualModeSpinner || self.visualMode == HaloVisualModeWaveform);
         NSString *baseText = [[self.statusLabel stringByReplacingOccurrencesOfString:@"\r" withString:@" "]

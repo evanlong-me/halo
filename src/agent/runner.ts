@@ -58,7 +58,13 @@ import {
   setCursorActivity,
   setCursorCircleHoldActive,
 } from "./cursor-status";
-import { Native, type CapturedScreen, type CompositeDisplayLayout, type ScreenCaptureResult } from "../native";
+import {
+  Native,
+  type CapturedScreen,
+  type CompositeDisplayLayout,
+  type ProtectedWindowInfo,
+  type ScreenCaptureResult,
+} from "../native";
 import {
   buildEffectiveSystemPrompt,
   buildSplitSystemPrompt,
@@ -1799,10 +1805,9 @@ async function executeToolBody(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
-      const highRes = args.high_res === true;
-      const cap: ScreenCaptureResult = await Native.captureScreen(highRes ? 1920 : 1440, true, {
+      const cap: ScreenCaptureResult = await Native.captureScreen(1920, true, {
         useStreamCache: true,
-        quality: highRes ? 0.82 : 0.72,
+        quality: 0.84,
         aspectAlign: preset.protocol === "anthropic",
         maxFrameAgeMs: 600,
       });
@@ -1832,6 +1837,7 @@ async function executeToolBody(
       const screenSuffix = totalDisplays > 1 ? ` · ${totalDisplays} 屏` : "";
       const label = `预览 ${cap.frontmostApp || "桌面"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow.slice(0, 18)}` : ""}${screenSuffix}`;
       const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
+      const protectedNotice = formatProtectedWindowsNotice(cap.protectedWindows);
       return {
         ok: true,
         summary: label,
@@ -1845,6 +1851,10 @@ async function executeToolBody(
           frameAgeMs: cap.frameAgeMs ?? 0,
           screenCount: totalDisplays,
           ...(appHint ? { appExperience: appHint } : {}),
+          ...(protectedNotice ? { protectedWindowNotice: protectedNotice } : {}),
+          ...(Array.isArray(cap.protectedWindows) && cap.protectedWindows.length > 0
+            ? { protectedWindows: cap.protectedWindows }
+            : {}),
           screens: lastCaptureScreens.map((sc) => ({
             screen: sc.screenIndex,
             isCursorScreen: sc.isCursorScreen,
@@ -2919,9 +2929,9 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
   if (creds.visionEnabled) {
     const capStartedAt = Date.now();
     try {
-      const cap = await Native.captureScreen(1440, true, {
+      const cap = await Native.captureScreen(1920, true, {
         useStreamCache: true,
-        quality: 0.72,
+        quality: 0.84,
         maxFrameAgeMs: 600,
         aspectAlign: preset.protocol === "anthropic",
       });
@@ -2978,6 +2988,10 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
       });
       if (runtimeBlock) {
         turnContext += `\n${runtimeBlock}`;
+      }
+      const protectedNotice = formatProtectedWindowsNotice(cap.protectedWindows);
+      if (protectedNotice) {
+        turnContext += `\n${protectedNotice}`;
       }
     } catch (capErr) {
       logEvent({
@@ -4436,8 +4450,38 @@ export function annotateInterruptedAssistantHistory(
 }
 
 /**
- * Grabs a real-time full-screen frame from Halo's persistent 30fps SCStream at a single
- * consistent native resolution (up to 1920px 1:1 logical, JPEG 0.82) with ZERO resolution
+ * Builds an explicit visibility notice whenever macOS reports on-screen windows marked
+ * `NSWindowSharingNone` (`kCGWindowSharingNone`), such as WeChat Mac 4.x's main window.
+ * macOS WindowServer omits those pixels from all ScreenCaptureKit frames, so warning the
+ * vision model prevents clicking windows visible underneath and lets Halo explain cleanly.
+ */
+export function formatProtectedWindowsNotice(
+  protectedWindows?: ProtectedWindowInfo[] | null,
+): string {
+  if (!Array.isArray(protectedWindows) || protectedWindows.length === 0) {
+    return "";
+  }
+  const items = protectedWindows.map((w) => {
+    const app = (w.appName || w.bundleId || "App").trim();
+    const titlePart = w.windowTitle && w.windowTitle !== app ? ` ("${w.windowTitle}")` : "";
+    const screenPart = w.screenIndex > 1 ? ` on screen ${w.screenIndex}` : "";
+    return `${app}${titlePart} at normalized box (${w.normX1},${w.normY1})-(${w.normX2},${w.normY2})${screenPart}`;
+  });
+  const hasWeChat = protectedWindows.some(
+    (w) =>
+      w.bundleId.toLowerCase().includes("wechat") ||
+      w.appName.includes("微信") ||
+      w.appName.toLowerCase().includes("wechat"),
+  );
+  const wechatTip = hasWeChat
+    ? " For WeChat Mac 4.x, tell the user that WeChat's main window enables macOS NSWindowSharingNone privacy hiding, and suggest double-clicking the specific chat to pop it out into a standalone window (which macOS can share cleanly)."
+    : " Tell the user that the app enabled macOS NSWindowSharingNone privacy hiding so macOS blocks screen sharing from seeing its window.";
+  return `[SCREEN-CAPTURE PROTECTED WINDOW: ${items.join("; ")} — physically ON SCREEN, but hidden from macOS ScreenCaptureKit via NSWindowSharingNone. Pixels visible inside that rectangle belong to windows BEHIND it; DO NOT click them thinking they belong to the protected app!${wechatTip}]`;
+}
+
+/**
+ * Grabs a real-time full-screen frame from Halo's persistent SCStream at a single
+ * consistent crisp native resolution (up to 1920px 1:1 logical, JPEG 0.84) with ZERO resolution
  * flipping, ZERO window shielding, ZERO display hiding, and ZERO hash-based frame withholding.
  */
 async function grabLiveSharedScreenFrame(opts?: {
@@ -4447,8 +4491,8 @@ async function grabLiveSharedScreenFrame(opts?: {
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const maxWidth = 1440;
-  const quality = 0.72;
+  const maxWidth = 1920;
+  const quality = 0.84;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 2500);
@@ -4505,6 +4549,10 @@ async function grabLiveSharedScreenFrame(opts?: {
     const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
     if (appHint) {
       metaLine += `\n${appHint}`;
+    }
+    const protectedNotice = formatProtectedWindowsNotice(cap.protectedWindows);
+    if (protectedNotice) {
+      metaLine += `\n${protectedNotice}`;
     }
     logEvent({
       level: "debug",

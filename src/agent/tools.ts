@@ -311,7 +311,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_scroll",
     description:
-      "Scroll at (x, y). Negative dy scrolls down; positive dy scrolls up. ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
+      "Scroll at (x, y) using native macOS mouse wheel events. Negative dy scrolls down; positive dy scrolls up. ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
     parameters: {
       type: "object",
       properties: {
@@ -344,7 +344,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["scrub", "scroll", "probe"],
           description:
-            "'scrub' sweeps along (from_x, from_y) -> (to_x, to_y); 'scroll' performs multi-step native trackpad scrolling at (from_x, from_y); 'probe' rapidly visits 2-6 candidate `points` (hover or click) in one smooth arc to inspect and compare them at once.",
+            "'scrub' sweeps along (from_x, from_y) -> (to_x, to_y); 'scroll' performs multi-step native macOS mouse wheel scrolling at (from_x, from_y); 'probe' rapidly visits 2-6 candidate `points` (hover or click) in one smooth arc to inspect and compare them at once.",
         },
         from_x: { type: "number", description: "Start X coordinate (scrub start, scroll anchor, or first probe fallback)" },
         from_y: { type: "number", description: "Start Y coordinate (scrub start, scroll anchor, or first probe fallback)" },

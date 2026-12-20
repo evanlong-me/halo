@@ -84,26 +84,9 @@ mod mac {
     const kCGEventTargetUnixProcessID: u32 = 40;
     const kCGEventSourceUserData: u32 = 42;
     const kCGEventWindowUnderMousePointerLegacy: u32 = 51;
-    const kCGScrollEventUnitPixel: u32 = 0;
-    const kCGScrollWheelEventIsContinuous: u32 = 88;
+    const kCGScrollEventUnitLine: u32 = 1;
     const kCGMouseEventWindowUnderMousePointer: u32 = 91;
     const kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent: u32 = 92;
-    const kCGScrollWheelEventFixedPtDeltaAxis1: u32 = 93;
-    const kCGScrollWheelEventFixedPtDeltaAxis2: u32 = 94;
-    const kCGScrollWheelEventPointDeltaAxis1: u32 = 96;
-    const kCGScrollWheelEventPointDeltaAxis2: u32 = 97;
-    const kCGScrollWheelEventScrollPhase: u32 = 99;
-    const kCGScrollWheelEventMomentumPhase: u32 = 123;
-    const kCGScrollPhaseNone: i64 = 0;
-    const kCGScrollPhaseBegan: i64 = 1;
-    const kCGScrollPhaseChanged: i64 = 2;
-    const kCGScrollPhaseEnded: i64 = 4;
-    const kCGScrollPhaseCancelled: i64 = 8;
-    const kCGScrollPhaseMayBegin: i64 = 128;
-    const kCGMomentumScrollPhaseNone: i64 = 0;
-    const kCGMomentumScrollPhaseBegin: i64 = 1;
-    const kCGMomentumScrollPhaseContinue: i64 = 2;
-    const kCGMomentumScrollPhaseEnd: i64 = 3;
 
     /// Magic tag stamped into `kCGEventSourceUserData` on every synthetic Halo CGEvent so
     /// Halo's own hotkey tap (`ptt_daemon`) and cursor overlay (`halo-cursor`) never mistake
@@ -273,7 +256,6 @@ mod mac {
         );
         fn CGEventSetFlags(event: CGEventRef, flags: u64);
         fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
-        fn CGEventSetDoubleValueField(event: CGEventRef, field: u32, value: f64);
         fn CGEventPost(tap: u32, event: CGEventRef);
         fn CGEventPostToPid(pid: i32, event: CGEventRef);
 
@@ -1227,48 +1209,37 @@ mod mac {
         completed
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn post_trackpad_scroll_event(
+    /// Posts a pure native macOS hardware mouse scroll-wheel event (`kCGScrollEventUnitLine`)
+    /// directly via `CGEventPost(kCGHIDEventTap, ...)` at the real macOS cursor position.
+    /// Zero synthetic trackpad touch/momentum phases and zero manual FixedPtDelta overrides —
+    /// CoreGraphics populates `DeltaAxis`, `FixedPtDeltaAxis`, `PointDeltaAxis`, `IsContinuous=0`,
+    /// `ScrollPhase=0`, and `MomentumPhase=0` identically to a physical mouse wheel.
+    fn post_native_wheel_scroll_event(
         src_ptr: *const c_void,
-        target_pid: i32,
-        target_window: i64,
         pt: CGPoint,
-        step_x_i: i32,
-        step_y_i: i32,
-        step_x_f: f64,
-        step_y_f: f64,
-        scroll_phase: i64,
-        momentum_phase: i64,
+        lines_x: i32,
+        lines_y: i32,
     ) {
+        if lines_x == 0 && lines_y == 0 {
+            return;
+        }
         unsafe {
             if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
                 src_ptr,
-                kCGScrollEventUnitPixel,
+                kCGScrollEventUnitLine,
                 2,
-                step_y_i,
-                step_x_i,
+                lines_y,
+                lines_x,
             )) {
                 tag_event(ev.0);
                 CGEventSetLocation(ev.0, pt);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventIsContinuous, 1);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventPointDeltaAxis1, step_y_i as i64);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventPointDeltaAxis2, step_x_i as i64);
-                CGEventSetDoubleValueField(ev.0, kCGScrollWheelEventFixedPtDeltaAxis1, step_y_f);
-                CGEventSetDoubleValueField(ev.0, kCGScrollWheelEventFixedPtDeltaAxis2, step_x_f);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventScrollPhase, scroll_phase);
-                CGEventSetIntegerValueField(ev.0, kCGScrollWheelEventMomentumPhase, momentum_phase);
-                if target_pid > 0 && target_window > 0 {
-                    stamp_target_window(ev.0, target_pid, target_window);
-                    CGEventPostToPid(target_pid, ev.0);
-                } else {
-                    CGEventPost(kCGHIDEventTap, ev.0);
-                }
+                CGEventPost(kCGHIDEventTap, ev.0);
             }
         }
     }
 
-    /// Glides the real macOS OS pointer & Halo's virtual cursor at 120Hz to `(x, y)` and emits a
-    /// genuine macOS continuous trackpad scroll gesture at `(x, y)` while staying parked on target.
+    /// Glides the real macOS OS pointer smoothly to `(x, y)` and emits native macOS mouse wheel
+    /// scroll events (`kCGScrollEventUnitLine`) directly through `kCGHIDEventTap`.
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_scroll<G, S, E, C>(
         anchor_x: f64,
@@ -1276,8 +1247,6 @@ mod mac {
         x: f64,
         y: f64,
         glide_ms: u64,
-        target_pid: i32,
-        target_window: i64,
         dx: i32,
         dy: i32,
         on_glide_step: G,
@@ -1287,13 +1256,13 @@ mod mac {
     ) -> bool
     where
         G: FnMut(f64, f64),
-        S: FnMut(f64),
+        S: FnMut(),
         E: FnMut(),
         C: FnMut() -> bool,
     {
         stop_hover_keep_alive();
-        let plan = crate::mac_tools::plan_trackpad_scroll_gesture(dx, dy);
-        if plan.active_frames.is_empty() && plan.momentum_frames.is_empty() {
+        let (steps, interval_ms) = crate::mac_tools::plan_native_wheel_scroll_steps(dx, dy);
+        if steps.is_empty() {
             return true;
         }
         let src = private_event_source();
@@ -1320,108 +1289,18 @@ mod mac {
         post_tagged_mouse_moved(src_ptr, x, y);
 
         let pt = CGPoint { x, y };
-        let total_dur_sec = plan.total_duration_sec();
-        on_scroll_start(total_dur_sec);
-
-        // Phase 2: Authentic macOS trackpad finger contact + flick
-        post_trackpad_scroll_event(src_ptr, target_pid, target_window, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseMayBegin, kCGMomentumScrollPhaseNone);
-        thread::sleep(Duration::from_millis(6));
-        post_trackpad_scroll_event(src_ptr, target_pid, target_window, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseBegan, kCGMomentumScrollPhaseNone);
-        thread::sleep(Duration::from_millis(6));
+        on_scroll_start();
 
         let mut cancelled = false;
-        let step_ms = plan.step_ms.max(4);
-        let active_t0 = Instant::now();
-        for (idx, frame) in plan.active_frames.iter().enumerate() {
+        let step_ms = interval_ms.max(8);
+        for (idx, &(lines_x, lines_y)) in steps.iter().enumerate() {
             if is_cancelled() {
                 cancelled = true;
                 break;
             }
-            if frame.dx_i != 0 || frame.dy_i != 0 || frame.dx_f.abs() > 0.01 || frame.dy_f.abs() > 0.01 {
-                post_trackpad_scroll_event(
-                    src_ptr,
-                    target_pid,
-                    target_window,
-                    pt,
-                    frame.dx_i,
-                    frame.dy_i,
-                    frame.dx_f,
-                    frame.dy_f,
-                    kCGScrollPhaseChanged,
-                    kCGMomentumScrollPhaseNone,
-                );
-            }
-            let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
-            let elapsed = active_t0.elapsed();
-            if next_target > elapsed {
-                thread::sleep(next_target - elapsed);
-            }
-        }
-
-        post_trackpad_scroll_event(
-            src_ptr,
-            target_pid,
-            target_window,
-            pt,
-            0,
-            0,
-            0.0,
-            0.0,
-            if cancelled {
-                kCGScrollPhaseCancelled
-            } else {
-                kCGScrollPhaseEnded
-            },
-            kCGMomentumScrollPhaseNone,
-        );
-
-        // Phase 3: Native macOS trackpad momentum coast (Begin -> Continue -> End)
-        if !cancelled && !plan.momentum_frames.is_empty() {
-            thread::sleep(Duration::from_millis(4));
-            let mom_t0 = Instant::now();
-            let mut momentum_started = false;
-            for (idx, frame) in plan.momentum_frames.iter().enumerate() {
-                if is_cancelled() {
-                    cancelled = true;
-                    break;
-                }
-                let m_phase = if idx == 0 {
-                    momentum_started = true;
-                    kCGMomentumScrollPhaseBegin
-                } else {
-                    kCGMomentumScrollPhaseContinue
-                };
-                post_trackpad_scroll_event(
-                    src_ptr,
-                    target_pid,
-                    target_window,
-                    pt,
-                    frame.dx_i,
-                    frame.dy_i,
-                    frame.dx_f,
-                    frame.dy_f,
-                    kCGScrollPhaseNone,
-                    m_phase,
-                );
-                let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
-                let elapsed = mom_t0.elapsed();
-                if next_target > elapsed {
-                    thread::sleep(next_target - elapsed);
-                }
-            }
-            if momentum_started {
-                post_trackpad_scroll_event(
-                    src_ptr,
-                    target_pid,
-                    target_window,
-                    pt,
-                    0,
-                    0,
-                    0.0,
-                    0.0,
-                    kCGScrollPhaseNone,
-                    kCGMomentumScrollPhaseEnd,
-                );
+            post_native_wheel_scroll_event(src_ptr, pt, lines_x, lines_y);
+            if idx + 1 < steps.len() {
+                thread::sleep(Duration::from_millis(step_ms));
             }
         }
 
@@ -1735,7 +1614,7 @@ mod mac {
         completed
     }
 
-    /// Continuous multi-page native trackpad scroll sweep using genuine 120Hz OS pointer approach.
+    /// Continuous multi-page native mouse wheel scroll sweep using genuine OS pointer approach.
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_sweep_scroll<G, S, M, E, C>(
         anchor_x: f64,
@@ -1743,8 +1622,6 @@ mod mac {
         x: f64,
         y: f64,
         glide_ms: u64,
-        target_pid: i32,
-        target_window: i64,
         step_dx: i32,
         step_dy: i32,
         samples: usize,
@@ -1756,14 +1633,14 @@ mod mac {
     ) -> bool
     where
         G: FnMut(f64, f64),
-        S: FnMut(f64),
+        S: FnMut(),
         M: FnMut(usize) -> bool,
         E: FnMut(),
         C: FnMut() -> bool,
     {
         stop_hover_keep_alive();
-        let plan = crate::mac_tools::plan_trackpad_scroll_gesture(step_dx, step_dy);
-        if samples == 0 || (plan.active_frames.is_empty() && plan.momentum_frames.is_empty()) {
+        let (steps, interval_ms) = crate::mac_tools::plan_native_wheel_scroll_steps(step_dx, step_dy);
+        if samples == 0 || steps.is_empty() {
             return true;
         }
         let src = private_event_source();
@@ -1791,108 +1668,22 @@ mod mac {
 
         let pt = CGPoint { x, y };
         let mut cancelled = false;
-        let step_ms = plan.step_ms.max(4);
-        let dur_sec = plan.total_duration_sec();
+        let step_ms = interval_ms.max(8);
 
         for sample_idx in 0..samples {
             if is_cancelled() {
                 cancelled = true;
                 break;
             }
-            on_scroll_step(dur_sec);
-            post_trackpad_scroll_event(src_ptr, target_pid, target_window, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseMayBegin, kCGMomentumScrollPhaseNone);
-            thread::sleep(Duration::from_millis(5));
-            post_trackpad_scroll_event(src_ptr, target_pid, target_window, pt, 0, 0, 0.0, 0.0, kCGScrollPhaseBegan, kCGMomentumScrollPhaseNone);
-            thread::sleep(Duration::from_millis(5));
-
-            let active_t0 = Instant::now();
-            for (idx, frame) in plan.active_frames.iter().enumerate() {
+            on_scroll_step();
+            for (idx, &(lines_x, lines_y)) in steps.iter().enumerate() {
                 if is_cancelled() {
                     cancelled = true;
                     break;
                 }
-                if frame.dx_i != 0 || frame.dy_i != 0 || frame.dx_f.abs() > 0.01 || frame.dy_f.abs() > 0.01 {
-                    post_trackpad_scroll_event(
-                        src_ptr,
-                        target_pid,
-                        target_window,
-                        pt,
-                        frame.dx_i,
-                        frame.dy_i,
-                        frame.dx_f,
-                        frame.dy_f,
-                        kCGScrollPhaseChanged,
-                        kCGMomentumScrollPhaseNone,
-                    );
-                }
-                let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
-                let elapsed = active_t0.elapsed();
-                if next_target > elapsed {
-                    thread::sleep(next_target - elapsed);
-                }
-            }
-            post_trackpad_scroll_event(
-                src_ptr,
-                target_pid,
-                target_window,
-                pt,
-                0,
-                0,
-                0.0,
-                0.0,
-                if cancelled {
-                    kCGScrollPhaseCancelled
-                } else {
-                    kCGScrollPhaseEnded
-                },
-                kCGMomentumScrollPhaseNone,
-            );
-            if !cancelled && !plan.momentum_frames.is_empty() {
-                thread::sleep(Duration::from_millis(4));
-                let mom_t0 = Instant::now();
-                let mut mom_started = false;
-                for (idx, frame) in plan.momentum_frames.iter().enumerate() {
-                    if is_cancelled() {
-                        cancelled = true;
-                        break;
-                    }
-                    let m_phase = if idx == 0 {
-                        mom_started = true;
-                        kCGMomentumScrollPhaseBegin
-                    } else {
-                        kCGMomentumScrollPhaseContinue
-                    };
-                    post_trackpad_scroll_event(
-                        src_ptr,
-                        target_pid,
-                        target_window,
-                        pt,
-                        frame.dx_i,
-                        frame.dy_i,
-                        frame.dx_f,
-                        frame.dy_f,
-                        kCGScrollPhaseNone,
-                        m_phase,
-                    );
-                    let next_target = Duration::from_millis(((idx as u64) + 1).saturating_mul(step_ms));
-                    let elapsed = mom_t0.elapsed();
-                    if next_target > elapsed {
-                        thread::sleep(next_target - elapsed);
-                    }
-                }
-                if mom_started {
-                    post_trackpad_scroll_event(
-                        src_ptr,
-                        target_pid,
-                        target_window,
-                        pt,
-                        0,
-                        0,
-                        0.0,
-                        0.0,
-                        kCGScrollPhaseNone,
-                        kCGMomentumScrollPhaseEnd,
-                    );
+                post_native_wheel_scroll_event(src_ptr, pt, lines_x, lines_y);
+                if idx + 1 < steps.len() {
+                    thread::sleep(Duration::from_millis(step_ms));
                 }
             }
             if cancelled {

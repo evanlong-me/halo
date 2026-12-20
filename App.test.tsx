@@ -5596,3 +5596,32 @@ test("model catalog strips redundant notes/recommendations and sorts newest-firs
   expect(sorted.map((x) => x.id)).toEqual(["newest", "middle", "older"]);
   expect(DARK_THEME.progressFill).toBe("#FFFFFF");
 });
+
+test("formatProtectedWindowsNotice surfaces NSWindowSharingNone windows (e.g. WeChat) clearly", async () => {
+  const { formatProtectedWindowsNotice } = await import("./src/agent/runner");
+  expect(formatProtectedWindowsNotice([])).toBe("");
+  expect(formatProtectedWindowsNotice(undefined)).toBe("");
+
+  const notice = formatProtectedWindowsNotice([
+    {
+      appName: "微信",
+      bundleId: "com.tencent.xinWeChat",
+      windowTitle: "微信",
+      pid: 13795,
+      screenIndex: 1,
+      logicalX: 189,
+      logicalY: 136,
+      logicalWidth: 1039,
+      logicalHeight: 692,
+      normX1: 125,
+      normY1: 138,
+      normX2: 812,
+      normY2: 843,
+    },
+  ]);
+  expect(notice).toContain("SCREEN-CAPTURE PROTECTED WINDOW");
+  expect(notice).toContain("微信");
+  expect(notice).toContain("(125,138)-(812,843)");
+  expect(notice).toContain("NSWindowSharingNone");
+  expect(notice).toContain("standalone window");
+});

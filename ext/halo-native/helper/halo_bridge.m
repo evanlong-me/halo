@@ -435,6 +435,9 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
         cfg.preservesAspectRatio = YES;
         cfg.captureResolution = SCCaptureResolutionBest;
     }
+    if ([cfg respondsToSelector:@selector(setIncludeChildWindows:)]) {
+        [cfg setValue:@YES forKey:@"includeChildWindows"];
+    }
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.colorSpaceName = kCGColorSpaceSRGB;
     if (forContinuousStream) {
@@ -1349,6 +1352,110 @@ char *halo_compose_contact_sheet_json(
     }
 }
 
+static NSArray<NSDictionary *> *collectProtectedWindowsOnScreens(
+    const CGRect *screenBounds,
+    NSUInteger screenCount,
+    pid_t selfPid,
+    pid_t cursorPid
+) {
+    if (!screenBounds || screenCount == 0) return @[];
+    CFArrayRef cfList = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (!cfList) return @[];
+    NSArray *winList = CFBridgingRelease(cfList);
+    NSMutableArray<NSDictionary *> *protectedList = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenKeys = [NSMutableSet set];
+
+    for (NSDictionary *info in winList) {
+        NSNumber *sharingNum = info[(NSString *)kCGWindowSharingState];
+        if (!sharingNum || sharingNum.intValue != kCGWindowSharingNone) continue;
+
+        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+        if (!pidNum || pidNum.intValue <= 0) continue;
+        pid_t pid = (pid_t)pidNum.intValue;
+        if ((selfPid > 0 && pid == selfPid) || (cursorPid > 0 && pid == cursorPid)) continue;
+
+        NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
+        if (alphaNum && alphaNum.doubleValue < 0.05) continue;
+
+        NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
+        CGRect rect = CGRectZero;
+        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
+            continue;
+        }
+        // Ignore tiny 1x1 helper/anchor windows (e.g. Bob/IME/status probes)
+        if (rect.size.width < 80.0 || rect.size.height < 60.0) continue;
+
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *ownerName = info[(NSString *)kCGWindowOwnerName];
+        NSString *appName = app.localizedName ?: ([ownerName isKindOfClass:[NSString class]] ? ownerName : @"");
+        NSString *bundleId = app.bundleIdentifier ?: @"";
+        NSString *lowerBid = bundleId.lowercaseString;
+        NSString *lowerName = appName.lowercaseString;
+
+        if ([lowerName isEqualToString:@"halo-cursor"]
+            || [lowerBid isEqualToString:@"me.evanlong.halo"]
+            || [lowerBid isEqualToString:@"com.apple.screencaptureui"]
+            || [lowerBid isEqualToString:@"com.apple.windowmanager"]
+            || [lowerBid isEqualToString:@"com.apple.wallpaper"]
+            || [lowerBid isEqualToString:@"com.apple.dock"]
+            || [lowerName isEqualToString:@"window server"]) {
+            continue;
+        }
+
+        // Find the display with the largest overlap
+        NSUInteger bestIdx = 0;
+        CGFloat bestArea = -1.0;
+        CGRect bestInter = CGRectZero;
+        for (NSUInteger i = 0; i < screenCount; i++) {
+            CGRect inter = CGRectIntersection(screenBounds[i], rect);
+            CGFloat area = CGRectIsNull(inter) ? 0.0 : (inter.size.width * inter.size.height);
+            if (area > bestArea) {
+                bestArea = area;
+                bestIdx = i;
+                bestInter = inter;
+            }
+        }
+        if (bestArea <= 0.0) continue;
+
+        CGRect disp = screenBounds[bestIdx];
+        double dw = fmax(1.0, disp.size.width);
+        double dh = fmax(1.0, disp.size.height);
+        NSInteger normX1 = (NSInteger)llround(fmax(0.0, fmin(1000.0, ((bestInter.origin.x - disp.origin.x) / dw) * 1000.0)));
+        NSInteger normY1 = (NSInteger)llround(fmax(0.0, fmin(1000.0, ((bestInter.origin.y - disp.origin.y) / dh) * 1000.0)));
+        NSInteger normX2 = (NSInteger)llround(fmax(0.0, fmin(1000.0, ((CGRectGetMaxX(bestInter) - disp.origin.x) / dw) * 1000.0)));
+        NSInteger normY2 = (NSInteger)llround(fmax(0.0, fmin(1000.0, ((CGRectGetMaxY(bestInter) - disp.origin.y) / dh) * 1000.0)));
+        if (normX2 <= normX1 || normY2 <= normY1) continue;
+
+        NSString *winName = info[(NSString *)kCGWindowName];
+        NSString *title = [winName isKindOfClass:[NSString class]] ? winName : @"";
+        NSString *dedupKey = [NSString stringWithFormat:@"%d:%ld:%ld:%ld:%ld", pid, (long)normX1, (long)normY1, (long)normX2, (long)normY2];
+        if ([seenKeys containsObject:dedupKey]) continue;
+        [seenKeys addObject:dedupKey];
+
+        [protectedList addObject:@{
+            @"appName": appName.length > 0 ? appName : bundleId,
+            @"bundleId": bundleId,
+            @"windowTitle": title,
+            @"pid": @(pid),
+            @"screenIndex": @(bestIdx + 1),
+            @"logicalX": @(rect.origin.x),
+            @"logicalY": @(rect.origin.y),
+            @"logicalWidth": @(rect.size.width),
+            @"logicalHeight": @(rect.size.height),
+            @"normX1": @(normX1),
+            @"normY1": @(normY1),
+            @"normX2": @(normX2),
+            @"normY2": @(normY2),
+        }];
+        if (protectedList.count >= 6) break;
+    }
+
+    return protectedList;
+}
+
 char *halo_capture_screens_json(
     int32_t max_width,
     double quality,
@@ -1366,8 +1473,6 @@ char *halo_capture_screens_json(
     int32_t compose_multi_display
 ) {
     (void)cursor_only;
-    (void)exclude_pid;
-    (void)cursor_pid;
     (void)prev_frame_hash;
     (void)skip_if_unchanged;
     (void)compose_multi_display;
@@ -1468,6 +1573,9 @@ char *halo_capture_screens_json(
                     // Unobstructed full-display filter: ZERO excluded windows, ZERO shielding
                     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
                                                                       excludingWindows:@[]];
+                    if ([filter respondsToSelector:@selector(setIncludeMenuBar:)]) {
+                        [filter setValue:@YES forKey:@"includeMenuBar"];
+                    }
                     CGImageRef img = NULL;
                     NSError *err = nil;
                     BOOL timedOut = NO;
@@ -1550,6 +1658,13 @@ char *halo_capture_screens_json(
                 roiChangedFlag = primaryRoiChanged;
                 frameAgeMs = primaryAgeMs;
             }
+
+            NSArray<NSDictionary *> *protectedWindows = collectProtectedWindowsOnScreens(
+                screenBounds,
+                screenCount,
+                (pid_t)exclude_pid,
+                (pid_t)cursor_pid
+            );
 
             // Release capture lock BEFORE CPU-intensive parallel JPEG/Base64 encoding!
             [lock unlock];
@@ -1649,6 +1764,7 @@ char *halo_capture_screens_json(
                 @"cursorX": @(cursorCg.x),
                 @"cursorY": @(cursorCg.y),
                 @"activeSystemOverlays": @[],
+                @"protectedWindows": protectedWindows ?: @[],
             });
         } @finally {
             if (lockHeld) {
