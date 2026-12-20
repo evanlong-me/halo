@@ -5787,7 +5787,7 @@ test("event-driven live sync dispatches targeted domain reloads and bumps reacti
   }
 });
 
-test("Skydive-style StreamingActionQueue & InputGuard overlap execution, enforce epoch freshness, and halt on human takeover", async () => {
+test("StreamingActionQueue & InputGuard overlap execution, enforce epoch freshness, and halt on human takeover", async () => {
   const guard = new InputGuard();
   guard.reset(1000);
   guard.recordLlmRtt(480);
@@ -5863,7 +5863,7 @@ test("Skydive-style StreamingActionQueue & InputGuard overlap execution, enforce
   expect(tr2.staleReason).toBe("human_takeover");
 });
 
-test("Skydive multi-display single-frame composite coordinates, streaming JSON detection, Anthropic KV caching, same-target multi-click, and app-aware recall", () => {
+test("Multi-display single-frame composite coordinates, streaming JSON detection, Anthropic KV caching, same-target multi-click, and app-aware recall", () => {
   // 1. Streaming OpenAI tool JSON completion detection
   expect(tryParseCompleteToolArgsObject('{"x": 120')).toBeNull();
   expect(tryParseCompleteToolArgsObject("[]")).toBeNull();

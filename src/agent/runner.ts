@@ -708,7 +708,7 @@ export function resolveTargetCoords(
       ? Math.round(args.screen)
       : null;
 
-  // Skydive-style MultiDisplayComposition coordinate mapping:
+  // Multi-display single-frame composite coordinate mapping:
   // When the latest frame is a stitched multi-display composite image and `coordinate_space` is
   // `normalized` (0..1000 on the composite frame), map points inside `activeRect` to Screen 1's
   // exact logical space and points inside any secondary `thumbnail` to that monitor's logical space!
@@ -2154,7 +2154,7 @@ async function executeToolBody(
               ? "双击"
               : `${modPrefix}点击`);
 
-      // Skydive-style pure-vision fast path: skip synchronous AX tree traversal on normal clicks!
+      // Pure-vision fast path: skip synchronous AX tree traversal on normal clicks!
       // Engage local AX micro-snap (<=72pt) ONLY during self-healing recovery after a missed click.
       let snappedAx: AxSnapMatch | null = null;
       if (
@@ -3565,7 +3565,7 @@ async function runLoop(
       const onParentAbortForControl = () => controlStepAbort.abort("cancelled");
       signalRef.addEventListener("abort", onParentAbortForControl, { once: true });
 
-      // Skydive-style Streaming ActionQueue: begins executing eligible desktop/stateful commands
+      // Streaming ActionQueue: begins executing eligible desktop/stateful commands
       // the instant SSE finishes decoding their arguments — overlapping LLM decoding with 120Hz
       // cursor glides & clicks so adjacent actions chain in <1ms!
       let streamRanGuiMutation = false;
@@ -4794,7 +4794,7 @@ export function shouldDeferGuiBatchTool(
     return true;
   }
   // Never chain app launch, sweep, drag, or a different-target second click after an earlier GUI mutation
-  // (Skydive-style same-target rapid multi-clicks are permitted when `sameTargetClick === true`).
+  // (Same-target rapid multi-clicks are permitted when `sameTargetClick === true`).
   if (
     LIVE_APP_LAUNCH_TOOLS.has(nextToolName) ||
     nextToolName === "screen_sweep_sample" ||
@@ -5038,7 +5038,7 @@ async function grabLiveSharedScreenFrame(opts?: {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
   const tier = opts?.tier ?? "action";
-  // Skydive-tuned frame tiers: 1024px for rapid conversational checks, 1280px for crisp action targeting
+  // Low-latency frame tiers: 1024px for rapid conversational checks, 1280px for crisp action targeting
   const maxWidth = tier === "chat" ? 1024 : 1280;
   const quality = tier === "chat" ? 0.68 : 0.74;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
@@ -6098,7 +6098,7 @@ export async function startRealtimeSession(
         let liveLlmFirstDeltaAt = 0;
         let liveLlmCompacted = false;
 
-        // Skydive-style Streaming ActionQueue in Realtime Voice Mode:
+        // Streaming ActionQueue in Realtime Voice Mode:
         // Active on fast `act_first` / `concurrent` steps when no spoken narration is blocking
         // tool execution — overlaps LLM SSE streaming with 120Hz cursor glides & clicks!
         let voiceStreamRanGui = false;

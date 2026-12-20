@@ -788,7 +788,7 @@ const GENERIC_APP_NAMES = new Set([
 ]);
 
 /**
- * Skydive-style 0ms app-aware experience recall:
+ * Zero-latency (0ms) app-aware experience recall:
  * Matches local Markdown knowledge notes and user preference/lesson memories specifically
  * associated with the currently active foreground app (`frontmostApp`), returning a compact
  * hint suitable for injection into the dynamic frame context (zero extra LLM calls, zero

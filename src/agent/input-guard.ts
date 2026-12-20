@@ -1,12 +1,12 @@
 /**
- * Skydive-inspired InputGuard & Temporal Context Tracker.
+ * Real-time InputGuard & Temporal Context Tracker.
  *
  * Guarantees that asynchronously queued or streamed desktop commands NEVER execute against a
  * stale screen/window context:
  *  - Tracks a monotonic `epoch` bumped whenever the user physically intervenes (mouse/keyboard
  *    takeover), sends a mid-flight steering edit, cancels, or the frontmost app switches
  *    unexpectedly mid-chain.
- *  - Maintains a bounded ring buffer of confirmed commands with Skydive-style 3-stage timings
+ *  - Maintains a bounded ring buffer of confirmed commands with 3-stage timings
  *    (`readyToStartMs`, `executionMs`, `screenChanged`) plus latest LLM RTT & monotonic clock so
  *    each dynamic observation frame gives the model real temporal & causal awareness without
  *    mutating the static KV-cached system prompt prefix.
@@ -130,7 +130,7 @@ export class InputGuard {
   }
 
   /**
-   * Formats Skydive-style compact live runtime & confirmed-command telemetry for attachment to
+   * Formats compact live runtime & confirmed-command telemetry for attachment to
    * dynamic observation / tool-result messages (keeping the system prompt prefix 100% cacheable).
    */
   formatTemporalContext(input: TemporalContextInput = {}, nowMs = Date.now()): string {

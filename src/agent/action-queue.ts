@@ -1,5 +1,5 @@
 /**
- * Skydive-inspired Streaming ActionQueue (`AppEventQueues` + `CommandTiming`).
+ * Low-latency Streaming ActionQueue (async command queue + 3-stage timing telemetry).
  *
  * Overlaps LLM token decoding with local desktop/tool execution:
  *  - As soon as `callModel` emits a fully-formed tool call via `onToolCallReady` during SSE
@@ -8,7 +8,7 @@
  *    state deterministic), while gating every item against `InputGuard` epoch freshness,
  *    Fast/Slow Dual-Loop GUI chaining rules, and abort/human-takeover signals.
  *  - Captures exact per-command timings (`receivedAtMs`, `readyToStartMs`, `executionMs`) so
- *    adjacent actions transition in <1ms just like Skydive's local action queue.
+ *    adjacent actions transition in <1ms with zero inter-action cloud wait.
  */
 
 import type { ToolCall } from "../llm/client";

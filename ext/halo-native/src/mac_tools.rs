@@ -1139,7 +1139,7 @@ pub fn sample_natural_arc_point(
     (px, py)
 }
 
-/// Computes Skydive-caliber distance-adaptive continuous pointer glide duration (in ms) honoring
+/// Computes fast distance-adaptive continuous pointer glide duration (in ms) honoring
 /// the configured speed profile (`"fast"`, `"balanced"`, `"cinematic"`).
 /// Preserves the 120Hz natural wrist-arc curve while cutting typical travel latency to ~105-180ms.
 pub fn compute_glide_duration_ms_with_speed(

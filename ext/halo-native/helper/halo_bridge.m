@@ -1739,7 +1739,7 @@ char *halo_capture_screens_json(
                 rawImages[0] = capturedImg;
             } else {
                 // Multi-monitor parallel acquisition via GCD concurrent queue.
-                // In Skydive-style `compose_multi_display` mode, Display 0 uses the hot 30fps
+                // In `compose_multi_display` mode, Display 0 uses the hot 30fps
                 // SCStream ring buffer while secondary displays capture compact thumbnails in parallel.
                 os_unfair_lock errLock = OS_UNFAIR_LOCK_INIT;
                 os_unfair_lock *errLockPtr = &errLock;
@@ -1892,7 +1892,7 @@ char *halo_capture_screens_json(
             }
             NSDictionary *compositeLayoutDict = nil;
 
-            // Skydive-style MultiDisplayComposition: stitch active display (left) + secondary
+            // Multi-display single-frame composition: stitch active display (left) + secondary
             // display thumbnail strip (right) into ONE single frame so multi-monitor users pay 1x
             // vision token latency while keeping full awareness and clickable thumbnail coordinates.
             if (wantMultiCompose && screenCount > 1 && rawImages[0] != NULL) {

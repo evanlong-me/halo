@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
-        // Near-zero move has zero glide; Skydive-tuned natural glide scales smoothly across speed profiles
+        // Near-zero move has zero glide; fast distance-adaptive glide scales smoothly across speed profiles
         assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
         let short = mac_tools::compute_glide_duration_ms(100.0, 100.0, 140.0, 100.0);
         let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
