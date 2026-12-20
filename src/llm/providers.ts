@@ -389,7 +389,7 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "gpt-6.1-terra",
-        note: "Skydive 同源 · 超高速桌面操控",
+        note: "超高速桌面操控 · 推荐",
         recommended: true,
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
