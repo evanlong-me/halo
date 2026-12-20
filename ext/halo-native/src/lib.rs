@@ -329,30 +329,22 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                 .as_deref()
                 .and_then(|s| s.trim().parse::<u64>().ok());
             let res = mac_tools::capture_screen(
-                args.max_width.unwrap_or(1280),
+                args.max_width.unwrap_or(1920),
                 args.show_cursor.unwrap_or(true),
                 args.cursor_only.unwrap_or(false),
                 args.aspect_align.unwrap_or(false),
                 args.quality,
-                args.use_stream_cache.unwrap_or(false),
+                args.use_stream_cache.unwrap_or(true),
                 prev_hash,
-                args.skip_if_unchanged.unwrap_or(false),
+                false,
                 args.require_fresh_after_action.unwrap_or(false),
                 args.fresh_wait_budget_ms,
                 args.max_frame_age_ms,
-                args.compose_multi_display.unwrap_or(false),
+                false,
             )?;
             to_json(&res)
         }
         "get_frontmost_info" => to_json(&mac_tools::get_frontmost_info()),
-        "get_ui_tree" => {
-            let args: UiTreeArgs = parse_or_default(payload)?;
-            to_json(&mac_tools::get_ui_tree(
-                args.max_nodes.unwrap_or(100),
-                args.include_system_overlays.unwrap_or(true),
-                args.target_app.as_deref(),
-            ))
-        }
         "mouse_action" => {
             let args: mac_tools::MouseActionPayload =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
@@ -1075,7 +1067,7 @@ mod tests {
             9999,
             25,
         ));
-        assert!(mac_tools::should_exclude_capture_window(
+        assert!(!mac_tools::should_exclude_capture_window(
             "__halo_cursor_overlay__",
             "",
             "halo-cursor",
@@ -1083,7 +1075,7 @@ mod tests {
             9999,
             1000,
         ));
-        assert!(mac_tools::should_exclude_capture_window(
+        assert!(!mac_tools::should_exclude_capture_window(
             "__halo_circle_overlay__",
             "",
             "halo-cursor",

@@ -4,15 +4,13 @@
  * Overlaps LLM token decoding with local desktop/tool execution:
  *  - As soon as `callModel` emits a fully-formed tool call via `onToolCallReady` during SSE
  *    streaming, eligible actions enqueue immediately instead of idling until `[DONE]`.
- *  - Executes actions sequentially in strict arrival order (keeping desktop focus & mouse
- *    state deterministic), while gating every item against `InputGuard` epoch freshness,
- *    Fast/Slow Dual-Loop GUI chaining rules, and abort/human-takeover signals.
+ *  - Executes actions sequentially in strict arrival order with zero artificial deferral barriers
+ *    or conflict-blocking; only stops if the user explicitly cancels/steers via `signal` or `haltPending`.
  *  - Captures exact per-command timings (`receivedAtMs`, `readyToStartMs`, `executionMs`) so
  *    adjacent actions transition in <1ms with zero inter-action cloud wait.
  */
 
 import type { ToolCall } from "../llm/client";
-import type { InputGuard } from "./input-guard";
 
 export const MAX_ACTION_QUEUE_DEPTH = 256;
 
@@ -27,18 +25,14 @@ export interface ActionTiming {
 }
 
 export interface QueuedActionResult<T> {
-  status: "executed" | "deferred" | "stale" | "cancelled" | "error";
+  status: "executed" | "cancelled" | "error";
   value?: T;
   error?: unknown;
-  staleReason?: string;
   timing: ActionTiming;
 }
 
 export interface ActionQueueOptions<T> {
-  guard: InputGuard;
   signal?: AbortSignal;
-  /** Called right before executing each queued item; return `true` to defer (slow-loop barrier). */
-  shouldDefer?: (tc: ToolCall) => boolean;
   /** Predicate deciding whether a streamed tool call is allowed to start speculatively before SSE ends. */
   canStreamExecute?: (tc: ToolCall) => boolean;
   /** Actual tool executor callback. */
@@ -49,15 +43,12 @@ export interface ActionQueueOptions<T> {
 
 interface QueueEntry<T> {
   tc: ToolCall;
-  epoch: number;
   receivedAtMs: number;
   resolve: (res: QueuedActionResult<T>) => void;
 }
 
 export class StreamingActionQueue<T> {
-  private readonly guard: InputGuard;
   private readonly signal?: AbortSignal;
-  private readonly shouldDefer?: (tc: ToolCall) => boolean;
   private readonly canStreamExecute?: (tc: ToolCall) => boolean;
   private readonly executor: (tc: ToolCall) => Promise<T>;
   private readonly onActionSettled?: (tc: ToolCall, result: QueuedActionResult<T>) => void;
@@ -67,13 +58,9 @@ export class StreamingActionQueue<T> {
   private readonly settled = new Map<string, QueuedActionResult<T>>();
   private draining = false;
   private halted = false;
-  private haltReason: "cancelled" | "deferred" | "stale" | null = null;
-  private haltDetail: string | undefined;
 
   constructor(opts: ActionQueueOptions<T>) {
-    this.guard = opts.guard;
     this.signal = opts.signal;
-    this.shouldDefer = opts.shouldDefer;
     this.canStreamExecute = opts.canStreamExecute;
     this.executor = opts.executor;
     this.onActionSettled = opts.onActionSettled;
@@ -99,18 +86,12 @@ export class StreamingActionQueue<T> {
     return this.settled.get(toolCallId);
   }
 
-  /**
-   * Enqueues a freshly-decoded tool call from SSE streaming.
-   * Returns `false` if this tool call should wait for post-stream batch scheduling
-   * (e.g. parallel read-only group, invalid JSON, or speech-gated visual tool).
-   */
   enqueueFromStream(tc: ToolCall, nowMs = Date.now()): boolean {
     if (!tc.id || !tc.name || tc.parseError) return false;
     if (this.promises.has(tc.id)) return true;
     if (this.pending.length >= MAX_ACTION_QUEUE_DEPTH) return false;
     if (this.canStreamExecute && !this.canStreamExecute(tc)) return false;
 
-    const epoch = this.guard.currentEpoch;
     const p = new Promise<QueuedActionResult<T>>((resolve) => {
       const wrappedResolve = (res: QueuedActionResult<T>) => {
         this.settled.set(tc.id, res);
@@ -118,7 +99,7 @@ export class StreamingActionQueue<T> {
         resolve(res);
       };
 
-      if (this.signal?.aborted) {
+      if (this.signal?.aborted || this.halted) {
         wrappedResolve({
           status: "cancelled",
           timing: makeZeroTiming(tc, nowMs),
@@ -126,18 +107,8 @@ export class StreamingActionQueue<T> {
         return;
       }
 
-      if (this.halted && this.haltReason) {
-        wrappedResolve({
-          status: this.haltReason,
-          staleReason: this.haltDetail,
-          timing: makeZeroTiming(tc, nowMs),
-        });
-        return;
-      }
-
       this.pending.push({
         tc,
-        epoch,
         receivedAtMs: nowMs,
         resolve: wrappedResolve,
       });
@@ -150,17 +121,14 @@ export class StreamingActionQueue<T> {
     return true;
   }
 
-  /** Halts all queued (not-yet-started) items immediately, e.g. on human takeover or steering. */
-  haltPending(reason: "cancelled" | "deferred" | "stale", detail?: string): void {
+  /** Cancels all queued (not-yet-started) items immediately on explicit user stop or steer. */
+  haltPending(): void {
     this.halted = true;
-    this.haltReason = reason;
-    this.haltDetail = detail;
     const now = Date.now();
     while (this.pending.length > 0) {
       const item = this.pending.shift()!;
       item.resolve({
-        status: reason,
-        staleReason: detail,
+        status: "cancelled",
         timing: makeZeroTiming(item.tc, item.receivedAtMs, now),
       });
     }
@@ -180,41 +148,12 @@ export class StreamingActionQueue<T> {
         const entry = this.pending.shift()!;
         const startedAtMs = Date.now();
 
-        if (this.signal?.aborted) {
+        if (this.signal?.aborted || this.halted) {
           entry.resolve({
             status: "cancelled",
             timing: makeZeroTiming(entry.tc, entry.receivedAtMs, startedAtMs),
           });
-          this.haltPending("cancelled");
-          break;
-        }
-
-        if (this.halted && this.haltReason) {
-          entry.resolve({
-            status: this.haltReason,
-            staleReason: this.haltDetail,
-            timing: makeZeroTiming(entry.tc, entry.receivedAtMs, startedAtMs),
-          });
-          continue;
-        }
-
-        const fresh = this.guard.verifyFreshness(entry.epoch);
-        if (!fresh.fresh) {
-          entry.resolve({
-            status: "stale",
-            staleReason: fresh.reason,
-            timing: makeZeroTiming(entry.tc, entry.receivedAtMs, startedAtMs),
-          });
-          this.haltPending("stale", fresh.reason);
-          break;
-        }
-
-        if (this.shouldDefer?.(entry.tc)) {
-          entry.resolve({
-            status: "deferred",
-            timing: makeZeroTiming(entry.tc, entry.receivedAtMs, startedAtMs),
-          });
-          this.haltPending("deferred");
+          this.haltPending();
           break;
         }
 
@@ -249,12 +188,6 @@ export class StreamingActionQueue<T> {
               executionMs: Math.max(0, finishedAtMs - startedAtMs),
             },
           });
-          // On human mouse takeover, immediately halt remaining queued actions!
-          if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
-            this.guard.invalidate("human_takeover");
-            this.haltPending("stale", "human_takeover");
-            break;
-          }
         }
       }
     } finally {

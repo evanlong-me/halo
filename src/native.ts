@@ -62,15 +62,6 @@ export interface CapturedScreen {
   logicalHeight: number;
 }
 
-export interface SystemOverlayInfo {
-  appName: string;
-  bundleId: string;
-  pid: number;
-  hiddenFromScreenshot: boolean;
-  windowCount: number;
-  nodes: AxNode[];
-}
-
 export interface CompositeDisplayRect {
   screenIndex: number;
   normX: number;
@@ -113,22 +104,7 @@ export interface ScreenCaptureResult {
   recordingActive?: boolean;
   excludedWindowCount?: number;
   captureMs?: number;
-  activeSystemOverlays?: SystemOverlayInfo[];
   compositeLayout?: CompositeDisplayLayout;
-}
-
-export interface AxNode {
-  role: string;
-  title?: string;
-  value?: string;
-  enabled?: boolean;
-  selected?: boolean;
-  x?: number;
-  y?: number;
-  w?: number;
-  h?: number;
-  cx?: number;
-  cy?: number;
 }
 
 export interface FrontmostInfo {
@@ -143,21 +119,6 @@ export interface FrontmostInfo {
   resolvedViaZOrder?: boolean;
 }
 
-export interface UiTreeResult {
-  frontmostApp: string;
-  windowTitle: string;
-  pid: number;
-  logicalOriginX?: number;
-  logicalOriginY?: number;
-  logicalWidth: number;
-  logicalHeight: number;
-  accessibilityTrusted: boolean;
-  resolvedViaZOrder?: boolean;
-  axMs?: number;
-  nodes: AxNode[];
-  systemOverlays?: SystemOverlayInfo[];
-}
-
 export interface ExecResult {
   exitCode: number;
   stdout: string;
@@ -170,14 +131,6 @@ export interface MouseActionResult {
   logicalX: number;
   logicalY: number;
   windowApp?: string;
-  windowWasInactive?: boolean;
-  activatedBeforeClick?: boolean;
-  haloOccluded?: boolean;
-  hitRole?: string;
-  hitTitle?: string;
-  hitValue?: string;
-  hitEnabled?: boolean;
-  hitSelected?: boolean;
   actionMs?: number;
 }
 
@@ -467,47 +420,33 @@ export const Native = {
   cancelActiveExecution: () => callBridge<{ ok: boolean }>("cancel_active_execution"),
   stopCaptureStream: () => callBridge<{ ok: boolean }>("stop_capture_stream"),
   captureScreen: (
-    maxWidth = 1280,
+    maxWidth = 1920,
     showCursor = true,
     opts?: {
-      cursorOnly?: boolean;
       aspectAlign?: boolean;
       quality?: number;
       useStreamCache?: boolean;
-      prevFrameHash?: string;
-      skipIfUnchanged?: boolean;
       requireFreshAfterAction?: boolean;
       freshWaitBudgetMs?: number;
       maxFrameAgeMs?: number;
-      composeMultiDisplay?: boolean;
     },
   ) =>
     callBridge<ScreenCaptureResult>("capture_screen", {
       maxWidth,
       showCursor,
-      cursorOnly: opts?.cursorOnly ?? false,
+      cursorOnly: false,
       aspectAlign: opts?.aspectAlign ?? false,
       quality: opts?.quality,
-      useStreamCache: opts?.useStreamCache ?? false,
-      prevFrameHash: opts?.prevFrameHash,
-      skipIfUnchanged: opts?.skipIfUnchanged ?? false,
+      useStreamCache: opts?.useStreamCache ?? true,
+      skipIfUnchanged: false,
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
       maxFrameAgeMs: opts?.maxFrameAgeMs,
-      composeMultiDisplay: opts?.composeMultiDisplay ?? false,
+      composeMultiDisplay: false,
     }),
   ensureWindowsShareable: () =>
     callBridge<{ ok: boolean }>("ensure_windows_shareable"),
   getFrontmostInfo: () => callBridge<FrontmostInfo>("get_frontmost_info"),
-  getUiTree: (
-    maxNodes = 100,
-    opts?: { includeSystemOverlays?: boolean; targetApp?: string },
-  ) =>
-    callBridge<UiTreeResult>("get_ui_tree", {
-      maxNodes,
-      includeSystemOverlays: opts?.includeSystemOverlays ?? true,
-      targetApp: opts?.targetApp,
-    }),
   mouseAction: (args: {
     action:
       | "click"

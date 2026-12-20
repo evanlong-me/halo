@@ -200,43 +200,18 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "capture_screen",
     description:
-      "Capture a fresh screenshot of everything visible on the user's macOS screen(s) from Halo's low-latency 30fps live screen stream (multi-monitor setups are stitched into ONE composite frame: active screen on the left + secondary thumbnails on the right). Pass `high_res: true` only when reading very tiny text or dense code.",
+      "Grab a fresh full-resolution live video frame of everything currently visible across the user's macOS display(s).",
     parameters: {
       type: "object",
       properties: {
-        reason: { type: "string", description: "Why a fresh screenshot is needed" },
-        high_res: {
-          type: "boolean",
-          description: "Optional: capture full 1920px detail for tiny text/dense code (default false = fast 1280px live stream frame)",
-        },
-      },
-    },
-  },
-  {
-    name: "get_ui_tree",
-    description:
-      "Read the Accessibility (AXUIElement) hierarchy of the frontmost macOS window PLUS any active floating overlays (including Halo's own focused windows/settings panels, or system overlays like Cmd+Shift+5 `screencaptureui` and Spotlight). Returns element roles, titles, values, bounding boxes (x, y, w, h), and exact logical center points (cx, cy). Pass `coordinate_space: 'logical'` when clicking coordinates from this tool.",
-    parameters: {
-      type: "object",
-      properties: {
-        max_nodes: { type: "number", description: "Max UI nodes to collect (default 120)" },
-        include_system_overlays: {
-          type: "boolean",
-          description:
-            "Also inspect active floating overlays such as Halo's own focused window, screencaptureui (Cmd+Shift+5), and Spotlight (default true)",
-        },
-        target_app: {
-          type: "string",
-          description:
-            "Optional app name or bundle ID (e.g. 'Halo', 'screencaptureui', 'Spotlight') to inspect its AX windows directly instead of the frontmost app",
-        },
+        reason: { type: "string", description: "Why a fresh frame is needed" },
       },
     },
   },
   {
     name: "mouse_move",
     description:
-      "Smoothly move/hover the real macOS system mouse cursor to coordinates (x, y) without clicking (real native hover stays awake for hover menus, video player controls, tooltips, or guided step-by-step pointing). ALWAYS pass `coordinate_space` ('normalized' 0..1000 for visual targets, 'logical' for get_ui_tree (cx, cy), or 'image' for raw frame pixels).",
+      "Smoothly move/hover the macOS mouse cursor to coordinates (x, y) without clicking. ALWAYS pass `coordinate_space` ('normalized' 0..1000 preferred for visual targets, 'image' for raw frame pixels, or 'logical' for macOS points).",
     parameters: {
       type: "object",
       properties: {
@@ -246,7 +221,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'logical' for exact (cx, cy) from get_ui_tree (0px error), 'normalized' for 0..1000 resolution-independent screen coordinates (0=left/top, 1000=right/bottom — preferred for visual targets), or 'image' for raw frame pixels.",
+            "REQUIRED: 'normalized' for 0..1000 resolution-independent screen coordinates (0=left/top, 1000=right/bottom — preferred), 'image' for raw frame pixels, or 'logical' for macOS logical points.",
         },
         screen: {
           type: "number",
@@ -256,7 +231,7 @@ export const ALL_TOOLS: ToolSpec[] = [
         wait_for_speech: {
           type: "boolean",
           description:
-            "Optional: when true, wait for any prior spoken narration to finish BEFORE gliding the mouse here (for paced '鼠标走一步、语音介绍一步' demos).",
+            "Optional: when true, wait for any prior spoken narration to finish BEFORE gliding the mouse here.",
         },
       },
       required: ["x", "y", "coordinate_space"],
@@ -265,7 +240,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_click",
     description:
-      "Smoothly move the real macOS system mouse to (x, y) and click. ALWAYS pass `coordinate_space`: use 'logical' for exact get_ui_tree (cx, cy) points, 'normalized' (0..1000) for visual screen targets, or 'image' for raw frame pixels.",
+      "Smoothly move the macOS mouse to (x, y) and click. ALWAYS pass `coordinate_space`: use 'normalized' (0..1000, preferred for visual screen targets), 'image' for raw frame pixels, or 'logical' for macOS points.",
     parameters: {
       type: "object",
       properties: {
@@ -275,7 +250,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'logical' for exact get_ui_tree (cx, cy) points (0px error), 'normalized' for 0..1000 resolution-independent coordinates (preferred for visual targets), or 'image' for raw frame pixels.",
+            "REQUIRED: 'normalized' for 0..1000 resolution-independent coordinates (preferred), 'image' for raw frame pixels, or 'logical' for macOS logical points.",
         },
         screen: {
           type: "number",
@@ -301,7 +276,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_drag",
     description:
-      "Drag the real macOS system mouse from (from_x, from_y) to (to_x, to_y). ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'logical', or 'image').",
+      "Drag the macOS mouse from (from_x, from_y) to (to_x, to_y). ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'image', or 'logical').",
     parameters: {
       type: "object",
       properties: {
@@ -313,7 +288,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'logical' for get_ui_tree points, 'normalized' for 0..1000 screen coordinates (preferred for visual targets), or 'image' for frame pixels",
+            "REQUIRED: 'normalized' for 0..1000 screen coordinates (preferred), 'image' for frame pixels, or 'logical' for macOS logical points.",
         },
         screen: {
           type: "number",
@@ -348,7 +323,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'logical' for get_ui_tree points, 'normalized' for 0..1000 screen coordinates (preferred for visual targets), or 'image' for frame pixels",
+            "REQUIRED: 'normalized' for 0..1000 screen coordinates (preferred), 'image' for frame pixels, or 'logical' for macOS logical points.",
         },
         screen: {
           type: "number",
@@ -410,7 +385,7 @@ export const ALL_TOOLS: ToolSpec[] = [
         coordinate_space: {
           type: "string",
           enum: ["normalized", "logical", "image"],
-          description: "REQUIRED: 'normalized' (0..1000, preferred for visual bars/pages), 'logical' (from get_ui_tree), or 'image'.",
+          description: "REQUIRED: 'normalized' (0..1000, preferred for visual bars/pages), 'image', or 'logical'.",
         },
         screen: {
           type: "number",
@@ -672,7 +647,7 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'normalized' (0..1000, preferred for visual targets), 'logical' (get_ui_tree points), or 'image' (frame pixels)",
+            "REQUIRED: 'normalized' (0..1000, preferred for visual targets), 'image' (frame pixels), or 'logical' (macOS points).",
         },
         screen: {
           type: "number",

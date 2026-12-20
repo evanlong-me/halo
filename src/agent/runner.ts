@@ -58,7 +58,7 @@ import {
   setCursorActivity,
   setCursorCircleHoldActive,
 } from "./cursor-status";
-import { Native, type AxNode, type CapturedScreen, type CompositeDisplayLayout, type ScreenCaptureResult } from "../native";
+import { Native, type CapturedScreen, type CompositeDisplayLayout, type ScreenCaptureResult } from "../native";
 import {
   buildEffectiveSystemPrompt,
   buildSplitSystemPrompt,
@@ -68,7 +68,7 @@ import {
   type PlanStepStatus,
   type TaskPlanStep,
 } from "./context";
-import { InputGuard, STALE_INPUT_NACK_PAYLOAD } from "./input-guard";
+import { InputGuard } from "./input-guard";
 import { StreamingActionQueue } from "./action-queue";
 import {
   activeAgent,
@@ -402,8 +402,6 @@ let lastCaptureScreens: CapturedScreen[] = [];
 let lastCompositeLayout: CompositeDisplayLayout | null = null;
 let lastFrontmostApp = "";
 let lastCursorPos: { x: number; y: number } | null = null;
-/** Engages synchronous AX micro-snap ONLY after a visual click produced `screenChanged=false`. */
-let liveNoChangeRecoveryActive = false;
 const controlInputGuard = new InputGuard();
 
 export function formatCompositeLayoutSummary(layout: CompositeDisplayLayout | null | undefined): string {
@@ -473,7 +471,6 @@ function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
     lastCompositeLayout = null;
     lastFrontmostApp = "";
     lastCursorPos = null;
-    liveNoChangeRecoveryActive = false;
     lastFailedTaskPrompt = "";
   }
 }
@@ -996,8 +993,6 @@ function friendlyToolStatus(name: string): string {
   switch (name) {
     case "capture_screen":
       return "查看屏幕…";
-    case "get_ui_tree":
-      return "识别界面…";
     case "mouse_click":
       return "点击目标…";
     case "mouse_move":
@@ -1202,11 +1197,10 @@ const PURE_MOUSE_KEYBOARD_RULE =
   "AUTONOMY: Operate macOS directly via real mouse/keyboard tools (`mouse_*`, `screen_sweep_sample`, `keyboard_*`, `open_app`, `open_url`) and use `run_shell` only for files, code, or CLI tasks (never GUI scripts). Complete normal requests end-to-end without unnecessary confirmations.";
 
 const LONG_TASK_DISCIPLINE_RULE = [
-  "EXECUTION & VERIFICATION:",
-  "- Single-step & verify for app launches, toggles (play/pause, mute, switches, checkboxes), submit/send clicks, or uncertain targets; chain 2-4 clearly deterministic micro-steps in one turn (e.g. click input -> Cmd+A -> type -> Enter, or consecutive scrolls/nav keys).",
-  "- Use `screen_sweep_sample` to scan multiple candidate spots (`mode: 'probe'`), scrub a slider/progress bar (`mode: 'scrub'`), or scroll-scan a long page (`mode: 'scroll'`) in one gesture.",
-  "- Before clicking any toggle, check the latest screen state (and `hitValue`/`hitSelected`/`get_ui_tree` if needed) so you don't accidentally flip an already-active state. Judge completion only from the post-action screen; never claim success before it is visibly confirmed.",
-  "- Coordinates: always pass `coordinate_space` (`'normalized'` 0..1000 for visual targets, `'logical'` for `get_ui_tree` `(cx, cy)`, or `'image'` for raw pixels). If a click produces `screenChanged=false` or `haloOccluded=true`, inspect via `get_ui_tree` or change approach instead of repeating.",
+  "EXECUTION & VISION:",
+  "- You receive a continuous, complete, unobstructed live video stream of the user's screen(s). Rely directly on your own vision to read text, inspect UI states, judge whether actions succeeded, and decide the next step.",
+  "- Use `coordinate_space: 'normalized'` (0..1000, where 0=left/top and 1000=right/bottom) for mouse/annotation coordinates (or `'image'` / `'logical'` when appropriate). For multi-monitor setups, pass `screen` (1-based display index).",
+  "- Use `screen_sweep_sample` when you want to scrub a timeline/slider (`mode: 'scrub'`), scroll-scan a long page (`mode: 'scroll'`), or probe multiple spots (`mode: 'probe'`) in one gesture.",
   "- Track 3+ step tasks with `update_plan` (skip for simple 1-2 step tasks) and skip redundant `wait`/`capture_screen` when fresh post-action frames arrive automatically.",
 ].join("\n");
 
@@ -1246,10 +1240,10 @@ function buildSystemPromptParts(
     "Act directly with macOS mouse/keyboard tools when asked to do something. When pointing out UI elements without clicking, use `annotate_screen` (choose a fitting `style`: `underline`, `box`, `arrow`, `bracket`, `circle`, or `auto`) or inline `[POINT:x,y:label]`.";
 
   const obsHint = liveVoiceMode && visionEnabled
-    ? "LIVE SCREEN ACTIVE: Fresh frames arrive automatically when the user speaks, when the screen changes, and after actions. Call `capture_screen` only if a slow page/animation finishes loading later or when `high_res: true` is needed for tiny text."
+    ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically when the user speaks and after actions. Call `capture_screen` only if a slow page or animation finishes loading later."
     : visionEnabled
-      ? "LIVE STREAM ACTIVE: Fresh frames arrive automatically after GUI actions; call `capture_screen` only for fresh visual inspection (pass `high_res: true` for dense code/tiny text)."
-      : "Vision is disabled; use `get_ui_tree` (`coordinate_space: 'logical'`) and keyboard tools.";
+      ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically on each turn and after actions; call `capture_screen` only if you want an extra fresh frame."
+      : "Vision is disabled; use keyboard, app, and shell tools.";
 
   const liveRules = liveVoiceMode
     ? [
@@ -1335,8 +1329,6 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "沉淀知识中…";
     case "capture_screen":
       return realtimeLiveActive() ? "同步画面…" : "观察屏幕…";
-    case "get_ui_tree":
-      return realtimeLiveActive() ? "定位控件…" : "读取界面…";
     case "keyboard_type":
     case "keyboard_hotkey":
       // Native Rust `keyboard_type` / `keyboard_hotkey` drives live typing caret & keycap visuals directly
@@ -1511,157 +1503,6 @@ interface ToolExecOutcome {
   guiTrace?: GuiActionTraceMeta;
 }
 
-const INTERACTIVE_AX_ROLES = new Set([
-  "AXButton",
-  "AXLink",
-  "AXMenuItem",
-  "AXMenuBarItem",
-  "AXTextField",
-  "AXTextArea",
-  "AXSearchField",
-  "AXComboBox",
-  "AXPopUpButton",
-  "AXTab",
-  "AXRadioButton",
-  "AXCheckBox",
-  "AXCell",
-]);
-
-export const MAX_AX_SNAP_RADIUS_PX = 72;
-
-export interface AxSnapNodeInput {
-  node: AxNode;
-  fromOverlay?: boolean;
-  ownerApp?: string;
-}
-
-export interface AxSnapMatch {
-  x: number;
-  y: number;
-  w?: number;
-  h?: number;
-  matchedTitle: string;
-  distPx: number;
-}
-
-/**
- * Pure local micro-snap matcher for Realtime visual clicks:
- * - Strictly bounded to `maxRadiusPx` (default 72pt) for ALL candidates (exact, contains, or
- *   single-candidate alike) so AX snapping can NEVER teleport a click across the screen.
- * - Requires matched node text length >= 2 (eliminating 1-char false matches like "1" or "关").
- * - Ignores Halo's own floating overlay nodes unless the user's target label explicitly mentions Halo.
- */
-export function pickAxSnapCandidate(
-  rawLabel: string,
-  approxX: number,
-  approxY: number,
-  nodes: readonly AxSnapNodeInput[],
-  maxRadiusPx = MAX_AX_SNAP_RADIUS_PX,
-): AxSnapMatch | null {
-  const cleaned = rawLabel
-    .replace(/^(点击|单击|双击|三击|右键|打开|选择|勾选|进入|切换|按下|点一下|点)\s*/g, "")
-    .replace(/(按钮|图标|链接|菜单|输入框|标签|选项)$/g, "")
-    .trim()
-    .toLowerCase();
-  if (cleaned.length < 2 || nodes.length === 0) return null;
-
-  const targetMentionsHalo = /halo|小黑板|设置|更新/.test(cleaned);
-  const candidates: Array<{
-    x: number;
-    y: number;
-    w?: number;
-    h?: number;
-    title: string;
-    exact: boolean;
-    fromOverlay: boolean;
-    dist: number;
-  }> = [];
-
-  for (const { node, fromOverlay = false, ownerApp = "" } of nodes) {
-    if (!node || typeof node !== "object") continue;
-    if (fromOverlay && ownerApp.toLowerCase() === "halo" && !targetMentionsHalo) {
-      continue;
-    }
-    if (node.enabled === false) continue;
-    const role = String(node.role ?? "");
-    const title = String(node.title ?? "").trim();
-    const val = String(node.value ?? "").trim();
-    const text = (title || val).toLowerCase();
-    if (text.length < 2 || !INTERACTIVE_AX_ROLES.has(role)) continue;
-    const cx = typeof node.cx === "number" ? node.cx : typeof node.x === "number" ? node.x : null;
-    const cy = typeof node.cy === "number" ? node.cy : typeof node.y === "number" ? node.y : null;
-    if (cx === null || cy === null) continue;
-
-    const dist = Math.hypot(cx - approxX, cy - approxY);
-    // Hard local micro-snap radius: NEVER teleport a click far from the visual target!
-    if (dist > maxRadiusPx) continue;
-
-    const exact = text === cleaned;
-    const contains = !exact && (text.includes(cleaned) || cleaned.includes(text));
-    if (!exact && !contains) continue;
-
-    candidates.push({
-      x: cx,
-      y: cy,
-      w: typeof node.w === "number" && node.w > 0 ? node.w : undefined,
-      h: typeof node.h === "number" && node.h > 0 ? node.h : undefined,
-      title: title || val,
-      exact,
-      fromOverlay,
-      dist,
-    });
-  }
-
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => {
-    if (a.exact !== b.exact) return a.exact ? -1 : 1;
-    if (a.fromOverlay !== b.fromOverlay) return a.fromOverlay ? -1 : 1;
-    return a.dist - b.dist;
-  });
-  const best = candidates[0];
-  return {
-    x: best.x,
-    y: best.y,
-    ...(best.w ? { w: best.w } : {}),
-    ...(best.h ? { h: best.h } : {}),
-    matchedTitle: best.title,
-    distPx: Math.round(best.dist),
-  };
-}
-
-/**
- * In Realtime mode, when the model predicts visual coordinates for a named button/input,
- * micro-snaps ONLY within a strict 72pt radius to an interactive AX node `(cx, cy)`.
- */
-async function snapRealtimeClickToAxTree(
-  rawLabel: string,
-  approxX: number,
-  approxY: number,
-): Promise<AxSnapMatch | null> {
-  // Hard 60ms latency budget so heavy Electron/Chrome AX trees never slow down live mouse clicks
-  const tree = await Promise.race([
-    Native.getUiTree(90, { includeSystemOverlays: true }).catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 60)),
-  ]);
-  if (!tree) return null;
-  const overlayNodes: AxSnapNodeInput[] = (tree.systemOverlays ?? []).flatMap((ov) =>
-    (Array.isArray(ov.nodes) ? ov.nodes : []).map((node) => ({
-      node,
-      fromOverlay: true,
-      ownerApp: ov.appName ?? "",
-    })),
-  );
-  const allNodes: AxSnapNodeInput[] = [
-    ...overlayNodes,
-    ...(Array.isArray(tree.nodes) ? tree.nodes : []).map((node) => ({
-      node,
-      fromOverlay: false,
-      ownerApp: tree.frontmostApp ?? "",
-    })),
-  ];
-  return pickAxSnapCandidate(rawLabel, approxX, approxY, allNodes);
-}
-
 async function executeTool(
   name: string,
   args: Record<string, unknown>,
@@ -1716,14 +1557,6 @@ async function executeToolBody(
   opts?: { skipCursorHint?: boolean },
 ): Promise<ToolExecOutcome> {
   const s = settings();
-
-  if (s.mouseTakeoverGuard && (name.startsWith("mouse_") || name.startsWith("keyboard_"))) {
-    const takeover = await Native.checkHumanTakeover(65);
-    if (takeover.moved) {
-      controlInputGuard.invalidate("human_takeover");
-      throw new Error("__HUMAN_TAKEOVER__");
-    }
-  }
 
   // Explicit wait_for_speech pacing gate when requested by any interactive/visual tool call
   if (
@@ -1950,16 +1783,11 @@ async function executeToolBody(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
-      const highRes = args.high_res === true;
-      const maxWidth = highRes ? 1920 : 1280;
-      const quality = highRes ? 0.85 : 0.74;
-      const cap: ScreenCaptureResult = await Native.captureScreen(maxWidth, false, {
-        cursorOnly: false,
-        useStreamCache: !highRes,
-        composeMultiDisplay: true,
-        quality,
+      const cap: ScreenCaptureResult = await Native.captureScreen(1920, true, {
+        useStreamCache: true,
+        quality: 0.82,
         aspectAlign: preset.protocol === "anthropic",
-        ...(!highRes ? { maxFrameAgeMs: 400 } : {}),
+        maxFrameAgeMs: 600,
       });
       lastCaptureMeta = {
         imageWidth: cap.imageWidth,
@@ -1970,7 +1798,7 @@ async function executeToolBody(
         logicalHeight: cap.logicalHeight,
       };
       lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
-      lastCompositeLayout = cap.compositeLayout ?? null;
+      lastCompositeLayout = null;
       if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
       if (Number.isFinite(cap.cursorX) && Number.isFinite(cap.cursorY)) {
         lastCursorPos = { x: cap.cursorX, y: cap.cursorY };
@@ -1983,19 +1811,9 @@ async function executeToolBody(
               label: sc.label,
             }))
           : [{ base64: cap.base64, mimeType: cap.mimeType }];
-      const activeSystemOverlays = Array.isArray(cap.activeSystemOverlays)
-        ? cap.activeSystemOverlays
-        : [];
-      const totalDisplays = cap.compositeLayout
-        ? 1 + (cap.compositeLayout.thumbnails?.length ?? 0)
-        : lastCaptureScreens.length;
-      const screenSuffix = totalDisplays > 1 ? ` · ${totalDisplays} 屏合成` : "";
-      const overlaySuffix =
-        activeSystemOverlays.length > 0
-          ? ` + 系统浮层(${activeSystemOverlays.map((o) => o.appName).join(",")})`
-          : "";
-      const label = `预览 ${cap.frontmostApp || "桌面"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow.slice(0, 18)}` : ""}${screenSuffix}${overlaySuffix}`;
-      const compositeNote = formatCompositeLayoutSummary(cap.compositeLayout);
+      const totalDisplays = Math.max(1, lastCaptureScreens.length);
+      const screenSuffix = totalDisplays > 1 ? ` · ${totalDisplays} 屏` : "";
+      const label = `预览 ${cap.frontmostApp || "桌面"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow.slice(0, 18)}` : ""}${screenSuffix}`;
       const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
       return {
         ok: true,
@@ -2008,8 +1826,7 @@ async function executeToolBody(
           logicalHeight: cap.logicalHeight,
           frameSource: cap.frameSource || "scstream_live",
           frameAgeMs: cap.frameAgeMs ?? 0,
-          screenCount: Math.max(1, totalDisplays),
-          ...(compositeNote ? { multiDisplayGuide: compositeNote } : {}),
+          screenCount: totalDisplays,
           ...(appHint ? { appExperience: appHint } : {}),
           screens: lastCaptureScreens.map((sc) => ({
             screen: sc.screenIndex,
@@ -2023,44 +1840,8 @@ async function executeToolBody(
           cursorY: Math.round(cap.cursorY),
           frontmostApp: cap.frontmostApp,
           frontmostWindow: cap.frontmostWindow,
-          ...(activeSystemOverlays.length > 0
-            ? {
-                activeSystemOverlays,
-                systemOverlayNote: activeSystemOverlays.some((o) => o.hiddenFromScreenshot)
-                  ? "One or more active macOS system overlays are hidden from screenshots via NSWindowSharingNone. Click their controls directly using their exact logical (cx, cy) with coordinate_space='logical', or call get_ui_tree(target_app='screencaptureui')."
-                  : "Active macOS system overlay detected (e.g. Cmd+Shift+5 screencaptureui toolbar). Prefer its exact logical (cx, cy) coordinates with coordinate_space='logical' (0px click error), or call get_ui_tree(target_app='screencaptureui') for full controls.",
-              }
-            : {}),
         }),
         images: multiImages,
-      };
-    }
-
-    case "get_ui_tree": {
-      const maxNodes = typeof args.max_nodes === "number" ? args.max_nodes : 120;
-      const includeSystemOverlays =
-        typeof args.include_system_overlays === "boolean" ? args.include_system_overlays : true;
-      const targetApp = typeof args.target_app === "string" ? args.target_app.trim() : undefined;
-      const tree = await Native.getUiTree(maxNodes, {
-        includeSystemOverlays,
-        targetApp: targetApp || undefined,
-      });
-      if (tree.frontmostApp && !targetApp) lastFrontmostApp = tree.frontmostApp;
-      const overlayCount = (tree.systemOverlays ?? []).reduce(
-        (sum, ov) => sum + (Array.isArray(ov.nodes) ? ov.nodes.length : 0),
-        0,
-      );
-      const overlayNote = overlayCount > 0 ? ` + ${overlayCount} 系统浮层控件` : "";
-      const label = `预览界面 (${tree.frontmostApp || "Desktop"}, ${tree.nodes.length} 控件${overlayNote})`;
-      return {
-        ok: true,
-        summary: label,
-        content: JSON.stringify({
-          coordinateSpace: "logical",
-          usageHint:
-            "Use node (cx, cy) from `nodes` OR `systemOverlays[].nodes` with coordinate_space='logical' in mouse_click / mouse_move / annotate_screen.",
-          ...tree,
-        }),
       };
     }
 
@@ -2154,25 +1935,14 @@ async function executeToolBody(
               ? "双击"
               : `${modPrefix}点击`);
 
-      // Pure-vision fast path: skip synchronous AX tree traversal on normal clicks!
-      // Engage local AX micro-snap (<=72pt) ONLY during self-healing recovery after a missed click.
-      let snappedAx: AxSnapMatch | null = null;
-      if (
-        liveNoChangeRecoveryActive &&
-        target.coordinateSpace !== "logical" &&
-        rawLabel
-      ) {
-        snappedAx = await snapRealtimeClickToAxTree(rawLabel, target.logicalX, target.logicalY);
-      }
-
-      const useLogical = Boolean(snappedAx) || target.coordinateSpace !== "image";
+      const useLogical = target.coordinateSpace !== "image";
       const spatialToken = beginSpatialCursorAction(cursorLabel);
       let res: Awaited<ReturnType<typeof Native.mouseAction>>;
       try {
         res = await Native.mouseAction({
           action,
-          x: snappedAx ? snappedAx.x : target.coordinateSpace === "image" ? x : target.logicalX,
-          y: snappedAx ? snappedAx.y : target.coordinateSpace === "image" ? y : target.logicalY,
+          x: target.coordinateSpace === "image" ? x : target.logicalX,
+          y: target.coordinateSpace === "image" ? y : target.logicalY,
           coordinateSpace: useLogical ? "logical" : "image",
           imageWidth: !useLogical ? target.screenMeta?.imageWidth : undefined,
           imageHeight: !useLogical ? target.screenMeta?.imageHeight : undefined,
@@ -2183,6 +1953,7 @@ async function executeToolBody(
           label: cursorLabel,
           modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
           speed: s.mouseSpeed,
+          skipAxProbe: true,
         });
       } finally {
         endSpatialCursorAction(spatialToken);
@@ -2190,29 +1961,10 @@ async function executeToolBody(
       const stepLabel = rawLabel
         ? `${rawLabel} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`
         : `${action} (${Math.round(res.logicalX)}, ${Math.round(res.logicalY)})`;
-      const enrichedPayload: Record<string, unknown> = {
-        ...res,
-        ...(snappedAx
-          ? {
-              axSnapped: {
-                from: [Math.round(target.logicalX), Math.round(target.logicalY)],
-                to: [Math.round(snappedAx.x), Math.round(snappedAx.y)],
-                title: snappedAx.matchedTitle,
-                deltaPx: snappedAx.distPx,
-              },
-            }
-          : {}),
-        ...(res.haloOccluded
-          ? {
-              warning:
-                "Target coordinate was covered by Halo's own floating window! Hide/move Halo's window or click an unobstructed area.",
-            }
-          : {}),
-      };
       return {
         ok: res.ok,
         summary: res.ok ? stepLabel : "已取消点击",
-        content: JSON.stringify(enrichedPayload),
+        content: JSON.stringify(res),
         guiTrace: {
           tool: "mouse_click",
           label: rawLabel || undefined,
@@ -2220,17 +1972,7 @@ async function executeToolBody(
             typeof args.coordinate_space === "string" ? args.coordinate_space : "(default)",
           rawCoords: [x, y],
           resolvedCoords: [Math.round(res.logicalX), Math.round(res.logicalY)],
-          axSnapped: Boolean(snappedAx),
-          axSnapDeltaPx: snappedAx?.distPx,
-          axSnapTitle: snappedAx?.matchedTitle,
           windowApp: res.windowApp,
-          windowWasInactive: res.windowWasInactive,
-          activatedBeforeClick: res.activatedBeforeClick,
-          haloOccluded: res.haloOccluded,
-          hitRole: res.hitRole,
-          hitTitle: res.hitTitle,
-          hitValue: res.hitValue,
-          hitSelected: res.hitSelected,
           actionMs: res.actionMs,
         },
         recordedStep: res.ok
@@ -2498,24 +2240,16 @@ async function executeToolBody(
       } finally {
         endSpatialCursorAction(spatialToken);
       }
-      const focusWarn =
-        res.focusedEditable === false
-          ? "Focused element did not report as editable; verify the target text input actually received the text before continuing."
-          : undefined;
       return {
         ok: res.ok,
         summary: label,
         content: JSON.stringify({
           ok: res.ok,
           typedLength: text.length,
-          ...(res.focusedRole ? { focusedRole: res.focusedRole } : {}),
-          ...(res.focusedEditable !== undefined ? { focusedEditable: res.focusedEditable } : {}),
-          ...(focusWarn ? { warning: focusWarn } : {}),
         }),
         guiTrace: {
           tool: "keyboard_type",
           label,
-          hitRole: res.focusedRole,
         },
         recordedStep: {
           kind: "type",
@@ -2888,23 +2622,10 @@ async function executeToolBody(
       });
       const label = String(args.label ?? "这里").trim() || "这里";
       const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
-      let boxW = Math.max(36, target.logicalW ?? 88);
-      let boxH = Math.max(26, target.logicalH ?? 44);
-      let finalX = target.logicalX;
-      let finalY = target.logicalY;
-      if (realtimeLiveActive() && target.coordinateSpace !== "logical" && label !== "这里") {
-        const snapped = await snapRealtimeClickToAxTree(label, finalX, finalY);
-        if (snapped) {
-          finalX = snapped.x;
-          finalY = snapped.y;
-          if (!hasExplicitW && snapped.w && snapped.w >= 20 && snapped.w <= 900) {
-            boxW = Math.round(snapped.w);
-          }
-          if (!hasExplicitH && snapped.h && snapped.h >= 16 && snapped.h <= 600) {
-            boxH = Math.round(snapped.h);
-          }
-        }
-      }
+      const boxW = Math.max(36, target.logicalW ?? 88);
+      const boxH = Math.max(26, target.logicalH ?? 44);
+      const finalX = target.logicalX;
+      const finalY = target.logicalY;
       const style = resolveScreenAnnotationStyle(args.style, boxW, boxH, label);
       const screenMeta = target.screenMeta ?? lastCaptureScreens[0] ?? lastCaptureMeta;
       // Smoothly glide the real macOS system cursor along the annotation trajectory and draw
@@ -3186,11 +2907,9 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
   if (creds.visionEnabled) {
     const capStartedAt = Date.now();
     try {
-      const cap = await Native.captureScreen(1280, false, {
-        cursorOnly: false,
+      const cap = await Native.captureScreen(1920, true, {
         useStreamCache: true,
-        composeMultiDisplay: true,
-        quality: 0.74,
+        quality: 0.82,
         maxFrameAgeMs: 600,
         aspectAlign: preset.protocol === "anthropic",
       });
@@ -3205,9 +2924,7 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
           frameSource: cap.frameSource || "scstream_live",
           imageSize: `${cap.imageWidth}x${cap.imageHeight}`,
           frontmostApp: cap.frontmostApp || "Desktop",
-          screenCount: cap.compositeLayout
-            ? 1 + (cap.compositeLayout.thumbnails?.length ?? 0)
-            : Math.max(1, Array.isArray(cap.screens) ? cap.screens.length : 1),
+          screenCount: Math.max(1, Array.isArray(cap.screens) ? cap.screens.length : 1),
           ...(cap.frameHash ? { frameHash: cap.frameHash } : {}),
         },
       });
@@ -3220,7 +2937,7 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
         logicalHeight: cap.logicalHeight,
       };
       lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
-      lastCompositeLayout = cap.compositeLayout ?? null;
+      lastCompositeLayout = null;
       if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
       if (Number.isFinite(cap.cursorX) && Number.isFinite(cap.cursorY)) {
         lastCursorPos = { x: cap.cursorX, y: cap.cursorY };
@@ -3232,16 +2949,12 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
       } else {
         images.push({ base64: cap.base64, mimeType: cap.mimeType });
       }
-      const totalDisplays = cap.compositeLayout
-        ? 1 + (cap.compositeLayout.thumbnails?.length ?? 0)
-        : lastCaptureScreens.length;
+      const totalDisplays = Math.max(1, lastCaptureScreens.length);
       const multiNote =
         totalDisplays > 1
-          ? cap.compositeLayout
-            ? `, ${totalDisplays} displays stitched into 1 composite frame`
-            : `, ${totalDisplays} displays captured (screen 1 is cursor primary focus)`
+          ? `, ${totalDisplays} displays captured in full (screen 1 has cursor)`
           : "";
-      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
+      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}. Pass coordinate_space='normalized' (0..1000).`;
       const runtimeBlock = controlInputGuard.formatTemporalContext({
         frontmostApp: cap.frontmostApp || lastFrontmostApp,
         frontmostWindow: cap.frontmostWindow,
@@ -3249,15 +2962,10 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
         cursorY: cap.cursorY,
         frameAgeMs: cap.frameAgeMs,
         frameSource: cap.frameSource,
-        multiDisplaySummary: formatCompositeLayoutSummary(cap.compositeLayout),
         appMemoryHint: getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp),
       });
       if (runtimeBlock) {
         turnContext += `\n${runtimeBlock}`;
-      }
-      if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
-        const overlaySummary = JSON.stringify(cap.activeSystemOverlays).slice(0, 2600);
-        turnContext += `\nActive macOS system overlays (click buttons using exact logical (cx, cy) with coordinate_space='logical'): ${overlaySummary}`;
       }
     } catch (capErr) {
       logEvent({
@@ -3266,18 +2974,9 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
         event: "screen.capture_fallback",
         ok: false,
         durationMs: Date.now() - capStartedAt,
-        msg: "Screen capture failed; falling back to UI tree",
+        msg: "Screen capture failed",
         error: capErr,
       });
-      const tree = await Native.getUiTree(80).catch(() => null);
-      if (tree) {
-        turnContext += `\nScreen capture unavailable; UI tree (coordinateSpace=logical): ${JSON.stringify(tree).slice(0, 4000)}`;
-      }
-    }
-  } else {
-    const tree = await Native.getUiTree(80).catch(() => null);
-    if (tree) {
-      turnContext += `\nFrontmost UI tree (coordinateSpace=logical): ${JSON.stringify(tree).slice(0, 4000)}`;
     }
   }
 
@@ -3325,7 +3024,6 @@ async function runLoop(
   );
   const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
   controlInputGuard.reset(Date.now());
-  liveNoChangeRecoveryActive = false;
 
   const abortCtrl = new AbortController();
   currentAbort = abortCtrl;
@@ -3333,10 +3031,6 @@ async function runLoop(
   const signalRef = abortCtrl.signal;
 
   agentStatus.set("running");
-  let lastFailedSig = "";
-  let repeatFailCount = 0;
-  let lastActionSig = "";
-  let repeatSameActionCount = 0;
   let handoffToSpeech = false;
   let pointedToTarget = false;
   let lastAnnotatedTarget: {
@@ -3349,7 +3043,6 @@ async function runLoop(
   } | null = null;
   let spokeInPreviousToolTurn = false;
   let turnCount = 0;
-  let autoContinueCount = 0;
   let runUsedWebSearch = false;
   let runUsedWebFetch = false;
   let runUsedSubstantiveTool = false;
@@ -3567,17 +3260,10 @@ async function runLoop(
 
       // Streaming ActionQueue: begins executing eligible desktop/stateful commands
       // the instant SSE finishes decoding their arguments — overlapping LLM decoding with 120Hz
-      // cursor glides & clicks so adjacent actions chain in <1ms!
-      let streamRanGuiMutation = false;
-      let streamExecutedGuiCount = 0;
-      let streamLastGuiToolName: string | undefined;
-      let streamLastGuiToolArgs: Record<string, unknown> | undefined;
-      let streamLastGuiHitRole: string | undefined;
-      let streamFrontmostChanged = false;
-      const streamFrontmostBefore = lastFrontmostApp;
+      // Streaming ActionQueue: overlaps LLM SSE tool-call decoding with sequential local execution
+      // with zero artificial batch cutoffs or conflict barriers.
       let streamSeenParallelReadOnly = false;
       const streamActionQueue = new StreamingActionQueue<ToolExecOutcome>({
-        guard: controlInputGuard,
         signal: controlStepAbort.signal,
         canStreamExecute: (tc) => {
           if (streamSeenParallelReadOnly) return false;
@@ -3595,16 +3281,6 @@ async function runLoop(
           }
           return true;
         },
-        shouldDefer: (tc) =>
-          shouldDeferGuiBatchTool(streamRanGuiMutation, tc.name, {
-            executedGuiCount: streamExecutedGuiCount,
-            lastToolName: streamLastGuiToolName,
-            lastToolArgs: streamLastGuiToolArgs,
-            lastHitRole: streamLastGuiHitRole,
-            frontmostChanged: streamFrontmostChanged,
-            nextToolArgs: tc.arguments,
-            sameTargetClick: isSameTargetMouseClick(streamLastGuiToolName, streamLastGuiToolArgs, tc.name, tc.arguments),
-          }),
         executor: async (tc) => {
           batch(() => {
             if (replayStage() === "intent") {
@@ -3612,22 +3288,7 @@ async function runLoop(
             }
             agentStatusText.set(friendlyToolStatus(tc.name));
           });
-          const outcome = await executeTool(tc.name, tc.arguments, signalRef);
-          if (outcome.ok && isGuiStateMutationTool(tc.name)) {
-            streamRanGuiMutation = true;
-            streamExecutedGuiCount += 1;
-            streamLastGuiToolName = tc.name;
-            streamLastGuiToolArgs = tc.arguments;
-            streamLastGuiHitRole = outcome.guiTrace?.hitRole;
-            if (
-              outcome.guiTrace?.windowApp &&
-              streamFrontmostBefore &&
-              outcome.guiTrace.windowApp !== streamFrontmostBefore
-            ) {
-              streamFrontmostChanged = true;
-            }
-          }
-          return outcome;
+          return executeTool(tc.name, tc.arguments, signalRef);
         },
       });
 
@@ -3651,7 +3312,7 @@ async function runLoop(
           onToolCallReady,
         });
       } catch (callErr) {
-        streamActionQueue.haltPending("cancelled");
+        streamActionQueue.haltPending();
         if (streamFlushTimer) {
           clearTimeout(streamFlushTimer);
           streamFlushTimer = null;
@@ -3821,20 +3482,6 @@ async function runLoop(
       }
 
       if (response.toolCalls.length === 0) {
-        // Prevent long tasks from stopping prematurely mid-plan when the model merely narrated progress
-        const autoCont = shouldAutoContinueUnfinishedPlan(
-          liveTaskPlan(),
-          displayText,
-          autoContinueCount,
-        );
-        if (autoCont.shouldContinue && turnCount < maxTurns - 1) {
-          autoContinueCount += 1;
-          liveMessages.push({
-            role: "user",
-            text: `[System: your task plan still has unfinished steps (${autoCont.remainingTitles.slice(0, 4).join("、")}). Continue executing the next step directly via tools unless you genuinely need user input, or mark finished steps done via update_plan.]`,
-          });
-          continue;
-        }
         // Mark any still-in-progress plan steps cleanly if the model wrapped up
         if (liveTaskPlan().some((st) => st.status === "in_progress")) {
           liveTaskPlan.update((prev) =>
@@ -4092,32 +3739,6 @@ async function runLoop(
 
         const streamedPromise = streamActionQueue.getPromise(tc.id);
 
-        // Fast/Slow Dual-Loop GUI guard: allows safe deterministic fast-loop micro-chains
-        // (e.g. focus input -> Cmd+A -> type -> Enter, chained scrolls/nav keys, same-target
-        // rapid clicks) while strictly deferring slow-loop mutations.
-        if (
-          !streamedPromise &&
-          shouldDeferGuiBatchTool(ranGuiMutationInBatch, tc.name, {
-            executedGuiCount: controlExecutedGuiCount,
-            lastToolName: controlLastGuiToolName,
-            lastToolArgs: controlLastGuiToolArgs,
-            lastHitRole: controlLastGuiHitRole,
-            frontmostChanged: controlBatchFrontmostChanged,
-            nextToolArgs: tc.arguments,
-            sameTargetClick: isSameTargetMouseClick(controlLastGuiToolName, controlLastGuiToolArgs, tc.name, tc.arguments),
-          })
-        ) {
-          for (const rem of response.toolCalls.slice(tcIdx)) {
-            liveMessages.push({
-              role: "tool",
-              toolCallId: rem.id,
-              toolName: rem.name || "unknown",
-              content: JSON.stringify(SINGLE_STEP_DEFER_PAYLOAD),
-            });
-          }
-          break;
-        }
-
         if (!tc.name || tc.parseError) {
           const errDetail = tc.parseError || "Tool call name was empty";
           appendTimeline({
@@ -4147,34 +3768,6 @@ async function runLoop(
             if (runId !== activeRunId) return;
             readyToStartMs = settled.timing.readyToStartMs;
             executionMs = settled.timing.executionMs;
-            if (settled.status === "deferred") {
-              for (const rem of response.toolCalls.slice(tcIdx)) {
-                liveMessages.push({
-                  role: "tool",
-                  toolCallId: rem.id,
-                  toolName: rem.name || "unknown",
-                  content: JSON.stringify(SINGLE_STEP_DEFER_PAYLOAD),
-                });
-              }
-              break;
-            }
-            if (settled.status === "stale") {
-              if (settled.staleReason === "human_takeover") {
-                throw new Error("__HUMAN_TAKEOVER__");
-              }
-              for (const rem of response.toolCalls.slice(tcIdx)) {
-                liveMessages.push({
-                  role: "tool",
-                  toolCallId: rem.id,
-                  toolName: rem.name || "unknown",
-                  content: JSON.stringify({
-                    ...STALE_INPUT_NACK_PAYLOAD,
-                    detail: settled.staleReason,
-                  }),
-                });
-              }
-              break;
-            }
             if (settled.status === "cancelled") {
               appendMissingToolPlaceholders(
                 response.toolCalls.slice(tcIdx),
@@ -4319,69 +3912,14 @@ async function runLoop(
             appendRecordedStep(sessionId, result.recordedStep);
           }
 
-          const sig = `${tc.name}:${JSON.stringify(tc.arguments)}`;
-          let finalContent = result.content;
-          if (!result.ok) {
-            if (sig === lastFailedSig) {
-              repeatFailCount += 1;
-            } else {
-              lastFailedSig = sig;
-              repeatFailCount = 1;
-            }
-            if (repeatFailCount >= 3) {
-              finalContent +=
-                "\n[System hint: this exact tool call has failed 3 times consecutively; switch to a different approach or ask the user.]";
-              repeatFailCount = 0;
-            }
-            lastActionSig = "";
-            repeatSameActionCount = 0;
-          } else {
-            lastFailedSig = "";
-            repeatFailCount = 0;
-            // Detect no-progress loops (e.g. clicking the exact same spot or looping capture_screen)
-            if (tc.name !== "mouse_scroll" && tc.name !== "wait" && sig === lastActionSig) {
-              repeatSameActionCount += 1;
-            } else {
-              lastActionSig = sig;
-              repeatSameActionCount = 1;
-            }
-            if (repeatSameActionCount >= 4) {
-              finalContent +=
-                "\n[System hint: you repeated this exact tool call 4 times in a row. Check if the UI actually changed; if stuck, try a different coordinate/shortcut/strategy instead of repeating.]";
-              repeatSameActionCount = 0;
-            }
-          }
-
           liveMessages.push({
             role: "tool",
             toolCallId: tc.id,
             toolName: tc.name,
-            content: finalContent,
+            content: result.content,
             images: result.images,
           });
         } catch (err) {
-          if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
-            liveHadUserCorrection = true;
-            updateAgent(sessionId, (prev) => ({ ...prev, hadUserCorrection: true }));
-            // Synthesize clean tool responses for this and all remaining calls so Resume never hits HTTP 400!
-            appendMissingToolPlaceholders(
-              response.toolCalls.slice(tcIdx),
-              "Paused automatically because the user moved the physical mouse.",
-            );
-            if (runId === activeRunId) {
-              agentStatus.set("paused");
-              agentStatusText.set("已暂停，点击继续");
-              hideVirtualCursor();
-              flashCursorStatus("已暂停");
-              playSfx("stop");
-              appendTimeline({
-                kind: "system",
-                title: "已自动暂停：检测到人工移动鼠标",
-                detail: "点击「继续」恢复执行（会自动重新观察屏幕），或直接输入补充指令。",
-              });
-            }
-            return;
-          }
           const errMsg = err instanceof Error ? err.message : String(err);
           appendTimeline({
             kind: "tool",
@@ -4398,9 +3936,7 @@ async function runLoop(
         }
       }
 
-      // Attach a fresh post-action verification frame automatically after any GUI mutation in
-      // Control mode when the model didn't already call `capture_screen`, so the next LLM turn
-      // ALWAYS inspects real post-action icons/toggle states before acting again.
+      // Attach a fresh live screen frame after GUI mutations when the model didn't already call `capture_screen`.
       if (
         ranGuiMutationInBatch &&
         !capturedScreenAfterGuiMutation &&
@@ -4408,14 +3944,13 @@ async function runLoop(
         !signalRef.aborted &&
         runId === activeRunId
       ) {
-        setCursorStatus("确认画面变化…", undefined, "spinner");
+        setCursorStatus("同步画面…", undefined, "spinner");
         const freshFrame = await grabLiveSharedScreenFrame({
           requireFreshAfterAction: true,
-          freshWaitBudgetMs: ranAppLaunchInBatch ? 650 : 240,
+          freshWaitBudgetMs: ranAppLaunchInBatch ? 550 : 220,
         });
         const postChanged = Boolean(freshFrame?.screenChanged || freshFrame?.roiChanged);
         controlInputGuard.annotateLatestScreenChange(postChanged);
-        liveNoChangeRecoveryActive = Boolean(freshFrame && !postChanged);
         if (controlBatchGuiTrace) {
           recordGuiTraceAsync(
             buildGuiTraceEntry({
@@ -4452,7 +3987,7 @@ async function runLoop(
             });
             liveMessages[lastIdx] = {
               ...lastMsg,
-              content: `${lastMsg.content}\n[Post-action verified screen — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]\n${runtimeNote}`,
+              content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]\n${runtimeNote}`,
               images: freshFrame.images,
             };
           }
@@ -4646,204 +4181,9 @@ export function decidePreToolSpeechGate(input: {
 
 const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
 
-const FAST_LOOP_MAX_GUI_STEPS = 4;
-
-const FAST_LOOP_EDITABLE_ROLES = new Set([
-  "AXTextField",
-  "AXSecureTextField",
-  "AXTextArea",
-  "AXSearchField",
-  "AXComboBox",
-  "AXWebArea",
-]);
-
-const SLOW_LOOP_TOGGLE_LABEL_RE =
-  /(?:播放|暂停|静音|开关|切换|勾选|取消勾选|发送|提交|确认|删除|关闭|退出|下载|安装|play|pause|mute|toggle|switch|checkbox|send|submit|confirm|delete|close|quit)/i;
-
-const FAST_LOOP_INPUT_LABEL_RE =
-  /(?:输入|搜索|地址栏|文本框|编辑框|评论|聊天框|消息框|标题|名称|search|input|field|box|address|url|editor|prompt|text)/i;
-
-const FAST_LOOP_NAV_EDIT_HOTKEYS = new Set([
-  "return",
-  "enter",
-  "tab",
-  "escape",
-  "esc",
-  "backspace",
-  "delete",
-  "up",
-  "down",
-  "left",
-  "right",
-  "arrowup",
-  "arrowdown",
-  "arrowleft",
-  "arrowright",
-  "pageup",
-  "pagedown",
-  "home",
-  "end",
-  "space",
-  "cmd+a",
-  "cmd+c",
-  "cmd+v",
-  "cmd+x",
-  "cmd+z",
-  "cmd+l",
-  "cmd+k",
-  "cmd+f",
-  "cmd+return",
-  "shift+tab",
-  "shift+return",
-]);
-
-export interface GuiBatchChainContext {
-  executedGuiCount: number;
-  lastToolName?: string;
-  lastToolArgs?: Record<string, unknown>;
-  lastHitRole?: string;
-  frontmostChanged?: boolean;
-  nextToolArgs?: Record<string, unknown>;
-  /** True when consecutive `mouse_click` calls target the same spot (<=16 units apart), enabling rapid multi-click chains. */
-  sameTargetClick?: boolean;
-}
-
-/** Detects consecutive `mouse_click` calls aimed at the exact same target spot (<=16 units apart). */
-export function isSameTargetMouseClick(
-  lastToolName: string | undefined,
-  lastToolArgs: Record<string, unknown> | undefined,
-  nextToolName: string,
-  nextToolArgs: Record<string, unknown> | undefined,
-): boolean {
-  if (lastToolName !== "mouse_click" || nextToolName !== "mouse_click") return false;
-  if (!lastToolArgs || !nextToolArgs) return false;
-  const x1 = Number(lastToolArgs.x);
-  const y1 = Number(lastToolArgs.y);
-  const x2 = Number(nextToolArgs.x);
-  const y2 = Number(nextToolArgs.y);
-  if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
-    return false;
-  }
-  const s1 = String(lastToolArgs.coordinate_space ?? "normalized");
-  const s2 = String(nextToolArgs.coordinate_space ?? "normalized");
-  if (s1 !== s2) return false;
-  const lbl = typeof lastToolArgs.label === "string" ? lastToolArgs.label.trim() : "";
-  if (lbl && SLOW_LOOP_TOGGLE_LABEL_RE.test(lbl)) return false;
-  return Math.hypot(x2 - x1, y2 - y1) <= 16;
-}
-
-function normalizeHotkeySignature(args?: Record<string, unknown>): string {
-  if (!args || !Array.isArray(args.keys)) return "";
-  return args.keys
-    .map((k) => String(k).trim().toLowerCase())
-    .map((k) => (k === "command" || k === "meta" ? "cmd" : k === "control" ? "ctrl" : k === "option" ? "opt" : k))
-    .filter(Boolean)
-    .join("+");
-}
-
-function isLikelyTextFocusClick(ctx: GuiBatchChainContext): boolean {
-  const label = typeof ctx.lastToolArgs?.label === "string" ? ctx.lastToolArgs.label.trim() : "";
-  if (label && SLOW_LOOP_TOGGLE_LABEL_RE.test(label)) {
-    return false;
-  }
-  if (ctx.lastHitRole && FAST_LOOP_EDITABLE_ROLES.has(ctx.lastHitRole)) {
-    return true;
-  }
-  if (!ctx.lastHitRole && label && FAST_LOOP_INPUT_LABEL_RE.test(label)) {
-    return true;
-  }
-  return false;
-}
-
-const SINGLE_STEP_DEFER_PAYLOAD = {
-  deferred: true,
-  reason: "single_step_visual_verification_required",
-  note: "Stopped chained GUI execution to verify the latest post-action screen (slow-loop barrier for app switches, button/toggle clicks, or window transitions). Inspect the latest screen first before deciding the next step.",
-} as const;
-
-/** Returns true if a tool mutates desktop GUI state and participates in fast/slow visual verification. */
+/** Returns true if a tool mutates desktop GUI state. */
 export function isGuiStateMutationTool(toolName: string): boolean {
   return LIVE_GUI_MUTATION_TOOLS.has(toolName);
-}
-
-/**
- * Fast/Slow Dual-Loop execution guard:
- * - Without `ctx` (strict default): defers any second GUI mutation in the same batch.
- * - With `ctx`: permits up to 4 deterministic fast-loop steps in one turn (e.g. focus input ->
- *   Cmd+A -> type -> Enter, Cmd+L/K/F -> type -> Enter, consecutive scrolls, consecutive nav/edit
- *   hotkeys), while strictly deferring slow-loop mutations (app/URL launches, second clicks,
- *   toggle clicks, sweep contact-sheets, or unexpected frontmost window changes).
- */
-export function shouldDeferGuiBatchTool(
-  hasExecutedGuiMutation: boolean,
-  nextToolName: string,
-  ctx?: GuiBatchChainContext,
-): boolean {
-  if (!hasExecutedGuiMutation || !isGuiStateMutationTool(nextToolName)) {
-    return false;
-  }
-  if (!ctx) {
-    return true;
-  }
-  if (ctx.executedGuiCount >= FAST_LOOP_MAX_GUI_STEPS || ctx.frontmostChanged) {
-    return true;
-  }
-  const prev = ctx.lastToolName ?? "";
-  // Slow-loop boundaries: app launches & sweep contact sheets ALWAYS require visual inspection before continuing
-  if (LIVE_APP_LAUNCH_TOOLS.has(prev) || prev === "screen_sweep_sample") {
-    return true;
-  }
-  // Never chain app launch, sweep, drag, or a different-target second click after an earlier GUI mutation
-  // (Same-target rapid multi-clicks are permitted when `sameTargetClick === true`).
-  if (
-    LIVE_APP_LAUNCH_TOOLS.has(nextToolName) ||
-    nextToolName === "screen_sweep_sample" ||
-    nextToolName === "mouse_drag"
-  ) {
-    return true;
-  }
-  if (nextToolName === "mouse_click") {
-    if (prev === "mouse_click" && ctx.sameTargetClick === true) {
-      return false;
-    }
-    return true;
-  }
-  // 1. Consecutive smooth scrolling
-  if (prev === "mouse_scroll" && nextToolName === "mouse_scroll") {
-    return false;
-  }
-  // 2. Deterministic text input chain: focus-input click -> Cmd+A/Backspace/Paste -> type -> Enter
-  if (prev === "mouse_click" && isLikelyTextFocusClick(ctx)) {
-    if (nextToolName === "keyboard_type") return false;
-    if (nextToolName === "keyboard_hotkey") {
-      const sig = normalizeHotkeySignature(ctx.nextToolArgs);
-      if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(sig)) return false;
-    }
-  }
-  // 3. Hotkey (e.g. Cmd+L / Cmd+K / Cmd+F / Cmd+A / Tab / Backspace) -> type or nav/edit hotkey
-  if (prev === "keyboard_hotkey") {
-    const prevSig = normalizeHotkeySignature(ctx.lastToolArgs);
-    if (nextToolName === "keyboard_type" && FAST_LOOP_NAV_EDIT_HOTKEYS.has(prevSig)) {
-      return false;
-    }
-    if (nextToolName === "keyboard_hotkey") {
-      const nextSig = normalizeHotkeySignature(ctx.nextToolArgs);
-      if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(prevSig) && FAST_LOOP_NAV_EDIT_HOTKEYS.has(nextSig)) {
-        return false;
-      }
-    }
-  }
-  // 4. Streaming/chunked typing -> more typing or commit/navigation hotkey (Return / Tab / Esc / Cmd+Return)
-  if (prev === "keyboard_type") {
-    if (nextToolName === "keyboard_type") return false;
-    if (nextToolName === "keyboard_hotkey") {
-      const nextSig = normalizeHotkeySignature(ctx.nextToolArgs);
-      if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(nextSig)) {
-        return false;
-      }
-    }
-  }
-  return true;
 }
 
 /**
@@ -4863,7 +4203,6 @@ const CONCURRENT_SAFE_TOOLS = new Set([
   "memory_recall",
   "read_skill",
   "clipboard_read",
-  "get_ui_tree",
   "capture_screen",
   "logs_query",
 ]);
@@ -5021,59 +4360,32 @@ export function annotateInterruptedAssistantHistory(
 }
 
 /**
- * Grabs a real-time frame from Halo's persistent 30fps damage-driven SCStream with freshness
- * verification:
- *  - `tier: "action"` -> crisp 1:1 logical up to 1920px, JPEG 0.85 (GUI clicking & visual verify)
- *  - `tier: "chat"`   -> fast 1280px, JPEG 0.76 (live conversation & side-channel perception)
- *  - `maxFrameAgeMs`  -> prevents stale cached frames after Space switches / idle stalls
+ * Grabs a real-time full-screen frame from Halo's persistent 30fps SCStream at a single
+ * consistent native resolution (up to 1920px 1:1 logical, JPEG 0.82) with ZERO resolution
+ * flipping, ZERO window shielding, ZERO display hiding, and ZERO hash-based frame withholding.
  */
 async function grabLiveSharedScreenFrame(opts?: {
-  tier?: "chat" | "action";
   requireFreshAfterAction?: boolean;
   freshWaitBudgetMs?: number;
   maxFrameAgeMs?: number;
-  prevFrameHash?: string;
-  skipIfUnchanged?: boolean;
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const tier = opts?.tier ?? "action";
-  // Low-latency frame tiers: 1024px for rapid conversational checks, 1280px for crisp action targeting
-  const maxWidth = tier === "chat" ? 1024 : 1280;
-  const quality = tier === "chat" ? 0.68 : 0.74;
+  const maxWidth = 1920;
+  const quality = 0.82;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 2500);
   const capStartedAt = Date.now();
   try {
-    const cap = await Native.captureScreen(maxWidth, false, {
-      cursorOnly: tier === "chat",
+    const cap = await Native.captureScreen(maxWidth, true, {
       useStreamCache: true,
-      composeMultiDisplay: tier === "action",
       quality,
       aspectAlign: preset.protocol === "anthropic",
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
       maxFrameAgeMs,
-      prevFrameHash: opts?.prevFrameHash,
-      skipIfUnchanged: opts?.skipIfUnchanged ?? false,
     });
-    if (cap.unchanged) {
-      if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
-      return {
-        images: [],
-        metaLine: `Live screen unchanged (${cap.frontmostApp || lastFrontmostApp || "Desktop"}) [source=${cap.frameSource || "scstream_unchanged"}]`,
-        unchanged: true,
-        screenChanged: false,
-        roiChanged: false,
-        frameSource: cap.frameSource || "scstream_unchanged",
-        frameAgeMs: cap.frameAgeMs,
-        captureMs: cap.captureMs,
-        frameHash: cap.frameHash,
-        frontmostApp: cap.frontmostApp || lastFrontmostApp || "",
-        frontmostWindow: cap.frontmostWindow || "",
-      };
-    }
     if (!cap.base64 && (!Array.isArray(cap.screens) || cap.screens.length === 0)) {
       logEvent({
         level: "warn",
@@ -5094,7 +4406,7 @@ async function grabLiveSharedScreenFrame(opts?: {
       logicalHeight: cap.logicalHeight,
     };
     lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
-    lastCompositeLayout = cap.compositeLayout ?? null;
+    lastCompositeLayout = null;
     if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
     if (Number.isFinite(cap.cursorX) && Number.isFinite(cap.cursorY)) {
       lastCursorPos = { x: cap.cursorX, y: cap.cursorY };
@@ -5107,23 +4419,16 @@ async function grabLiveSharedScreenFrame(opts?: {
             label: sc.label,
           }))
         : [{ base64: cap.base64, mimeType: cap.mimeType }];
-    const screenChanged = cap.screenChanged !== undefined ? Boolean(cap.screenChanged) : !cap.unchanged;
+    const screenChanged = cap.screenChanged !== undefined ? Boolean(cap.screenChanged) : true;
     const roiChanged = Boolean(cap.roiChanged);
     const frameSource = cap.frameSource || "scstream_live";
-    const statusTag = opts?.requireFreshAfterAction
-      ? ` [source=${frameSource}, screenChanged=${screenChanged}${roiChanged ? ", roiChanged=true" : ""}]`
-      : ` [source=${frameSource}${typeof cap.frameAgeMs === "number" ? `, age=${cap.frameAgeMs}ms` : ""}]`;
-    let metaLine = `Live real-time screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
-    const compositeSummary = formatCompositeLayoutSummary(cap.compositeLayout);
-    if (compositeSummary) {
-      metaLine += `\n${compositeSummary}`;
-    }
+    const statusTag = typeof cap.frameAgeMs === "number"
+      ? ` [source=${frameSource}, age=${cap.frameAgeMs}ms]`
+      : ` [source=${frameSource}]`;
+    let metaLine = `Live real-time screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000).`;
     const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
     if (appHint) {
       metaLine += `\n${appHint}`;
-    }
-    if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
-      metaLine += `\nActive macOS system overlays (click via logical (cx, cy)): ${JSON.stringify(cap.activeSystemOverlays).slice(0, 2000)}`;
     }
     logEvent({
       level: "debug",
@@ -5131,10 +4436,9 @@ async function grabLiveSharedScreenFrame(opts?: {
       event: opts?.requireFreshAfterAction ? "screen.post_action_frame" : "screen.live_frame",
       ok: true,
       durationMs: cap.captureMs ?? Date.now() - capStartedAt,
-      msg: `${frameSource} ${cap.frontmostApp || "Desktop"} (${cap.imageWidth}x${cap.imageHeight})${opts?.requireFreshAfterAction ? ` changed=${screenChanged}` : ""}`,
+      msg: `${frameSource} ${cap.frontmostApp || "Desktop"} (${cap.imageWidth}x${cap.imageHeight})`,
       data: {
         frameSource,
-        tier,
         ...(typeof cap.frameAgeMs === "number" ? { frameAgeMs: cap.frameAgeMs } : {}),
         ...(typeof cap.captureMs === "number" ? { captureMs: cap.captureMs } : {}),
         imageSize: `${cap.imageWidth}x${cap.imageHeight}`,
@@ -5174,12 +4478,7 @@ async function grabLiveSharedScreenFrame(opts?: {
 async function captureLiveSharedScreenMessage(
   promptPrefix: string,
   opts?: {
-    tier?: "chat" | "action";
     maxFrameAgeMs?: number;
-    prevFrameHash?: string | null;
-    prevFrontmostApp?: string;
-    forceIncludeImage?: boolean;
-    historyHasImage?: boolean;
   },
 ): Promise<{
   msg: ChatMessage;
@@ -5188,29 +4487,9 @@ async function captureLiveSharedScreenMessage(
   includedImage: boolean;
 }> {
   const frame = await grabLiveSharedScreenFrame({
-    tier: opts?.tier ?? "action",
     maxFrameAgeMs: opts?.maxFrameAgeMs ?? 2000,
   });
   if (frame) {
-    const dedupe = shouldDedupeLiveScreenFrame({
-      prevFrameHash: opts?.prevFrameHash ?? null,
-      prevFrontmostApp: opts?.prevFrontmostApp ?? "",
-      nextFrameHash: frame.frameHash,
-      nextFrontmostApp: frame.frontmostApp,
-      forceIncludeImage: Boolean(opts?.forceIncludeImage),
-      historyHasImage: Boolean(opts?.historyHasImage),
-    });
-    if (dedupe) {
-      return {
-        msg: {
-          role: "user",
-          text: `${promptPrefix}\n[实时画面已核验：与上一帧完全一致，无视觉变化 (${frame.frontmostApp || "Desktop"}${frame.frontmostWindow ? ` · ${frame.frontmostWindow}` : ""})]`,
-        },
-        frameHash: frame.frameHash,
-        frontmostApp: frame.frontmostApp,
-        includedImage: false,
-      };
-    }
     return {
       msg: {
         role: "user",
@@ -5466,7 +4745,6 @@ export async function startRealtimeSession(
           .join("\n");
         const sideFrame = effectiveVision
           ? await grabLiveSharedScreenFrame({
-              tier: isExplicitScreenQuery(spokenText) ? "action" : "chat",
               maxFrameAgeMs: 2000,
             })
           : null;
@@ -5671,13 +4949,12 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    // Keep the latest 2 screen frames (pre-action + post-action) so the model can directly
-    // compare visual state before vs after every click/toggle/scroll without blind guesswork.
+    // Keep the latest 4 live video frames so the vision model has continuous multi-frame memory.
     let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        if (keptCount < 2) {
+        if (keptCount < 4) {
           keptCount += 1;
         } else {
           liveConversation[i] = { ...m, images: undefined };
@@ -5776,14 +5053,7 @@ export async function startRealtimeSession(
     realtimeLiveStatus.set("思考中…");
     syncLiveCursorState("thinking");
 
-    let lastFailedSig = "";
-    let repeatFailCount = 0;
-    let lastActionSig = "";
-    let repeatSameActionCount = 0;
-    let autoContinueCount = 0;
     let turnUsedSpatialMouse = false;
-    let consecutiveNoChangeCount = 0;
-    let lastUnchangedClickPt: { x: number; y: number } | null = null;
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
@@ -5813,32 +5083,12 @@ export async function startRealtimeSession(
         turnOpts?.interruptedPivot || interruptedSnippet
           ? `User interrupted you and switched direction (voice): ${spokenText}`
           : `User says (voice): ${spokenText}`;
-      const historyHasImage = liveConversation.some(
-        (m) => m.role !== "assistant" && Array.isArray(m.images) && m.images.length > 0,
-      );
-      const explicitScreen = isExplicitScreenQuery(spokenText);
       const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
-        tier: explicitScreen ? "action" : "chat",
-        maxFrameAgeMs: explicitScreen ? 800 : 2000,
-        prevFrameHash: lastFedFrameHash,
-        prevFrontmostApp: lastFedFrontmostApp,
-        forceIncludeImage: explicitScreen || Boolean(turnOpts?.interruptedPivot),
-        historyHasImage,
+        maxFrameAgeMs: 1200,
       });
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
       if (obsRes.frontmostApp) lastFedFrontmostApp = obsRes.frontmostApp;
-      // If local System One already detected an unrelated topic switch (`new_task`), drop stale
-      // historical screen frames before appending the fresh turn frame to save 3K–15K input tokens.
-      const settledProfile = turnProfileBox.current;
-      if (settledProfile?.source === "local_qwen3" && settledProfile.taskRouting === "new_task") {
-        for (let idx = 0; idx < liveConversation.length; idx++) {
-          const prevMsg = liveConversation[idx];
-          if (prevMsg.role !== "assistant" && prevMsg.images && prevMsg.images.length > 0) {
-            liveConversation[idx] = { ...prevMsg, images: undefined };
-          }
-        }
-      }
       liveConversation.push(obsRes.msg);
       lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
@@ -5866,7 +5116,6 @@ export async function startRealtimeSession(
       );
       const voiceInputGuard = new InputGuard();
       voiceInputGuard.reset(turnStartedAt);
-      liveNoChangeRecoveryActive = false;
       let cachedPromptContextVersion = workspaceContextVersion();
       if (cachedPromptContextVersion !== lastLiveToolsContextVersion) {
         lastLiveToolsContextVersion = cachedPromptContextVersion;
@@ -5923,10 +5172,7 @@ export async function startRealtimeSession(
           const steerObs = await captureLiveSharedScreenMessage(
             `[用户中途实时修改/调整指令 — 必须立即采纳，直接修改剩余步骤并调用 update_plan 热更新计划，严禁拒绝或反问]: ${mergedSteer}`,
             {
-              tier: "action",
               maxFrameAgeMs: 800,
-              forceIncludeImage: true,
-              historyHasImage: true,
             },
           );
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -6099,18 +5345,9 @@ export async function startRealtimeSession(
         let liveLlmCompacted = false;
 
         // Streaming ActionQueue in Realtime Voice Mode:
-        // Active on fast `act_first` / `concurrent` steps when no spoken narration is blocking
-        // tool execution — overlaps LLM SSE streaming with 120Hz cursor glides & clicks!
-        let voiceStreamRanGui = false;
-        let voiceStreamExecutedGuiCount = 0;
-        let voiceStreamLastGuiName: string | undefined;
-        let voiceStreamLastGuiArgs: Record<string, unknown> | undefined;
-        let voiceStreamLastGuiHitRole: string | undefined;
-        let voiceStreamFrontmostChanged = false;
-        const voiceStreamFrontmostBefore = lastFrontmostApp;
+        // Overlaps LLM SSE streaming with sequential local tool execution (zero artificial batch deferrals).
         let voiceStreamSawReadOnly = false;
         const voiceActionQueue = new StreamingActionQueue<ToolExecOutcome>({
-          guard: voiceInputGuard,
           signal: stepAbort.signal,
           canStreamExecute: (tc) => {
             if (voiceStreamSawReadOnly) return false;
@@ -6120,25 +5357,13 @@ export async function startRealtimeSession(
             }
             if (tc.name === "end_voice_session") return false;
             if (assessToolRisk(tc.name, tc.arguments).requiresConfirmation) return false;
-            const curTiming = speech.getEffectiveTimingMode();
-            if (curTiming === "speak_first" || curTiming === "visual_first") return false;
             if (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) || isVisualTeardownToolCall(tc.name, tc.arguments)) {
               return false;
             }
-            if (isAsrTranscribingOrQueued() || liveTurnSteers.length > 0) return false;
-            if (speech.hasEnqueuedSpeech() || isLocalSpeechBusy()) return false;
+            if (liveTurnSteers.length > 0) return false;
+            if (tc.arguments?.wait_for_speech === true) return false;
             return true;
           },
-          shouldDefer: (tc) =>
-            shouldDeferGuiBatchTool(voiceStreamRanGui, tc.name, {
-              executedGuiCount: voiceStreamExecutedGuiCount,
-              lastToolName: voiceStreamLastGuiName,
-              lastToolArgs: voiceStreamLastGuiArgs,
-              lastHitRole: voiceStreamLastGuiHitRole,
-              frontmostChanged: voiceStreamFrontmostChanged,
-              nextToolArgs: tc.arguments,
-              sameTargetClick: isSameTargetMouseClick(voiceStreamLastGuiName, voiceStreamLastGuiArgs, tc.name, tc.arguments),
-            }),
           executor: async (tc) => {
             isExecutingTools = true;
             turnHasSpokenOrActed = true;
@@ -6146,22 +5371,7 @@ export async function startRealtimeSession(
             if (isSubstantiveActionTool(tc.name)) {
               ensureVoiceTrajectory();
             }
-            const out = await executeTool(tc.name, tc.arguments, turnAbort.signal);
-            if (out.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
-              voiceStreamRanGui = true;
-              voiceStreamExecutedGuiCount += 1;
-              voiceStreamLastGuiName = tc.name;
-              voiceStreamLastGuiArgs = tc.arguments;
-              voiceStreamLastGuiHitRole = out.guiTrace?.hitRole;
-              if (
-                out.guiTrace?.windowApp &&
-                voiceStreamFrontmostBefore &&
-                out.guiTrace.windowApp !== voiceStreamFrontmostBefore
-              ) {
-                voiceStreamFrontmostChanged = true;
-              }
-            }
-            return out;
+            return executeTool(tc.name, tc.arguments, turnAbort.signal);
           },
         });
 
@@ -6209,7 +5419,7 @@ export async function startRealtimeSession(
             },
           });
         } catch (callErr) {
-          voiceActionQueue.haltPending("cancelled");
+          voiceActionQueue.haltPending();
           // Explicit steering interrupted the in-flight LLM stream: keep task & plan intact and
           // immediately loop to consume `liveTurnSteers` with a fresh screen observation!
           if (
@@ -6448,20 +5658,6 @@ export async function startRealtimeSession(
           if (liveTurnSteers.length > 0 && step < maxSteps - 1) {
             continue;
           }
-          // Auto-continue if the multi-step plan still has unfinished steps and the model didn't ask a question
-          const autoCont = shouldAutoContinueUnfinishedPlan(
-            liveTaskPlan(),
-            cleanReply,
-            autoContinueCount,
-          );
-          if (autoCont.shouldContinue && step < maxSteps - 1) {
-            autoContinueCount += 1;
-            liveConversation.push({
-              role: "user",
-              text: `[System: your task plan still has unfinished steps (${autoCont.remainingTitles.slice(0, 4).join("、")}). Continue executing the next step directly via tools unless you genuinely need user input, or mark finished steps done via update_plan.]`,
-            });
-            continue;
-          }
           if (liveTaskPlan().some((st) => st.status === "in_progress")) {
             liveTaskPlan.update((prev) =>
               prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
@@ -6471,11 +5667,8 @@ export async function startRealtimeSession(
           break;
         }
 
-        // Four-state speech-action & visual synchronization (`speak_first` / `visual_first` /
-        // `concurrent` / `act_first`) via `decidePreToolSpeechGate`:
-        const hasGuiMutationTool = response.toolCalls.some((tc) =>
-          LIVE_GUI_MUTATION_TOOLS.has(tc.name),
-        );
+        // Only pause before tool execution when explicitly requested (`wait_for_speech: true`),
+        // or on visual teardown (`end_voice_session` / hiding Halo Board) so farewells aren't cut off.
         const effectiveTimingMode = speech.getEffectiveTimingMode();
         const priorOrCurrentSpeechActive = speech.hasEnqueuedSpeech() || isLocalSpeechBusy();
         const preToolGate = decidePreToolSpeechGate({
@@ -6486,55 +5679,12 @@ export async function startRealtimeSession(
           priorOrCurrentSpeechBusy: priorOrCurrentSpeechActive,
         });
         if (
-          preToolGate !== "none" &&
+          preToolGate === "wait_idle" &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          if (preToolGate === "wait_idle") {
-            await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
-          } else if (preToolGate === "wait_audio_start_or_backlog") {
-            if (!isLocalSpeakerActive()) {
-              await speech.waitForAudioStart(240, turnAbort.signal);
-            } else {
-              await waitForLocalSpeechBacklogBelow(1200, 2600, 4500, turnAbort.signal);
-            }
-          }
+          await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-        }
-
-        // Lightweight Pre-Action ASR Commit Gate: ONLY pause briefly (<= 280ms) when an ASR chunk
-        // from a just-finished user utterance is actively in flight (in case they just said "stop!"
-        // or corrected the target), NEVER blocking desktop actions while the user chats casually.
-        if (
-          hasGuiMutationTool &&
-          isAsrTranscribingOrQueued() &&
-          !turnAbort.signal.aborted &&
-          activeTurnRunId === myTurnRunId
-        ) {
-          const gateDeadline = Date.now() + 280;
-          while (
-            Date.now() < gateDeadline &&
-            isAsrTranscribingOrQueued() &&
-            !turnAbort.signal.aborted &&
-            activeTurnRunId === myTurnRunId &&
-            liveTurnSteers.length === 0
-          ) {
-            await sleepAbortable(30, turnAbort.signal);
-          }
-          if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
-            pushMissingToolPlaceholders(response.toolCalls, {
-              cancelled: true,
-              note: "User interrupted before GUI action committed.",
-            });
-            return;
-          }
-          if (liveTurnSteers.length > 0) {
-            pushMissingToolPlaceholders(response.toolCalls, {
-              skipped: true,
-              note: "User gave a live correction right before click; skipped obsolete action to adapt immediately.",
-            });
-            continue;
-          }
         }
 
         isExecutingTools = true;
@@ -6546,11 +5696,6 @@ export async function startRealtimeSession(
         let ranAppLaunchTool = false;
         let spokeToolTextInBatch = false;
         let voiceRanSweepWithImage = false;
-        let voiceExecutedGuiCount = 0;
-        let voiceLastGuiToolName: string | undefined;
-        let voiceLastGuiToolArgs: Record<string, unknown> | undefined;
-        let voiceLastGuiHitRole: string | undefined;
-        let voiceBatchFrontmostChanged = false;
         let batchGuiTrace: GuiActionTraceMeta | null = null;
         let batchGuiOk = true;
         const frontmostBeforeBatch = lastFrontmostApp;
@@ -6660,23 +5805,6 @@ export async function startRealtimeSession(
 
           const voiceStreamedPromise = voiceActionQueue.getPromise(tc.id);
 
-          // Fast/Slow Dual-Loop GUI guard: chains deterministic input/scroll/nav/same-target
-          // micro-sequences smoothly while verifying toggles, different clicks, sweeps, and launches!
-          if (
-            !voiceStreamedPromise &&
-            shouldDeferGuiBatchTool(ranGuiMutation, tc.name, {
-              executedGuiCount: voiceExecutedGuiCount,
-              lastToolName: voiceLastGuiToolName,
-              lastToolArgs: voiceLastGuiToolArgs,
-              lastHitRole: voiceLastGuiHitRole,
-              frontmostChanged: voiceBatchFrontmostChanged,
-              nextToolArgs: tc.arguments,
-              sameTargetClick: isSameTargetMouseClick(voiceLastGuiToolName, voiceLastGuiToolArgs, tc.name, tc.arguments),
-            })
-          ) {
-            pushMissingToolPlaceholders(response.toolCalls.slice(i), SINGLE_STEP_DEFER_PAYLOAD);
-            break;
-          }
           if (!tc.name || tc.parseError) {
             liveConversation.push({
               role: "tool",
@@ -6698,20 +5826,6 @@ export async function startRealtimeSession(
               }
               voiceReadyToStartMs = settled.timing.readyToStartMs;
               voiceExecutionMs = settled.timing.executionMs;
-              if (settled.status === "deferred") {
-                pushMissingToolPlaceholders(response.toolCalls.slice(i), SINGLE_STEP_DEFER_PAYLOAD);
-                break;
-              }
-              if (settled.status === "stale") {
-                if (settled.staleReason === "human_takeover") {
-                  throw new Error("__HUMAN_TAKEOVER__");
-                }
-                pushMissingToolPlaceholders(response.toolCalls.slice(i), {
-                  ...STALE_INPUT_NACK_PAYLOAD,
-                  detail: settled.staleReason,
-                });
-                break;
-              }
               if (settled.status === "cancelled") {
                 pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
                 return;
@@ -6758,17 +5872,6 @@ export async function startRealtimeSession(
             });
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
-              voiceExecutedGuiCount += 1;
-              voiceLastGuiToolName = tc.name;
-              voiceLastGuiToolArgs = tc.arguments;
-              voiceLastGuiHitRole = outcome.guiTrace?.hitRole;
-              if (
-                outcome.guiTrace?.windowApp &&
-                frontmostBeforeBatch &&
-                outcome.guiTrace.windowApp !== frontmostBeforeBatch
-              ) {
-                voiceBatchFrontmostChanged = true;
-              }
               if (tc.name === "screen_sweep_sample" && Boolean(outcome.images?.length)) {
                 voiceRanSweepWithImage = true;
               }
@@ -6860,63 +5963,15 @@ export async function startRealtimeSession(
               setSessionDuration(callSessionId, getLiveSessionDurationMs());
             }
 
-            // Anti-stuck self-healing parity with runLoop
-            const sig = `${tc.name}:${JSON.stringify(tc.arguments)}`;
-            let finalContent = outcome.content;
-            if (!outcome.ok) {
-              if (sig === lastFailedSig) {
-                repeatFailCount += 1;
-              } else {
-                lastFailedSig = sig;
-                repeatFailCount = 1;
-              }
-              if (repeatFailCount >= 3) {
-                finalContent +=
-                  "\n[System hint: this exact tool call failed 3 times consecutively; switch to a different approach or ask the user.]";
-                repeatFailCount = 0;
-              }
-              lastActionSig = "";
-              repeatSameActionCount = 0;
-            } else {
-              lastFailedSig = "";
-              repeatFailCount = 0;
-              if (tc.name !== "mouse_scroll" && tc.name !== "wait" && sig === lastActionSig) {
-                repeatSameActionCount += 1;
-              } else {
-                lastActionSig = sig;
-                repeatSameActionCount = 1;
-              }
-              if (repeatSameActionCount >= 4) {
-                finalContent +=
-                  "\n[System hint: you repeated this exact tool call 4 times in a row. Check the live shared screen and switch strategy if stuck.]";
-                repeatSameActionCount = 0;
-              }
-            }
-
             liveConversation.push({
               role: "tool",
               toolCallId: tc.id,
               toolName: tc.name,
-              content: finalContent,
+              content: outcome.content,
               images: outcome.images,
             });
             pruneOldScreenImages();
           } catch (err) {
-            if (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") {
-              turnUsedSpatialMouse = false;
-              clearCursorActivity("fg_task");
-              releaseSpatialCursorDwell({ force: true });
-              appendTimeline({
-                kind: "system",
-                title: "检测到人工移动鼠标，已跳过本次点击",
-                ok: true,
-              });
-              pushMissingToolPlaceholders(response.toolCalls.slice(i), {
-                paused: true,
-                note: "User moved the physical mouse; pause desktop clicks and ask user if they want to continue.",
-              });
-              break;
-            }
             const errMsg = err instanceof Error ? err.message : String(err);
             appendTimeline({
               kind: "tool",
@@ -6967,11 +6022,10 @@ export async function startRealtimeSession(
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          setCursorStatus("确认画面变化…", undefined, "spinner", undefined, {
+          setCursorStatus("同步画面…", undefined, "spinner", undefined, {
             keepDetached: turnUsedSpatialMouse,
           });
           const freshFrame = await grabLiveSharedScreenFrame({
-            tier: "action",
             requireFreshAfterAction: true,
             freshWaitBudgetMs: ranAppLaunchTool ? 520 : 220,
           });
@@ -7014,31 +6068,6 @@ export async function startRealtimeSession(
             const effectivelyChanged =
               freshFrame.screenChanged || freshFrame.roiChanged || frontmostChanged;
             voiceInputGuard.annotateLatestScreenChange(effectivelyChanged);
-            liveNoChangeRecoveryActive = !effectivelyChanged;
-            let noChangeHint = "";
-            if (!effectivelyChanged) {
-              const clickPt = batchGuiTrace?.resolvedCoords;
-              const isNearbyRepeat =
-                Boolean(clickPt && lastUnchangedClickPt) &&
-                Math.hypot(
-                  clickPt![0] - lastUnchangedClickPt!.x,
-                  clickPt![1] - lastUnchangedClickPt!.y,
-                ) <= 36;
-              consecutiveNoChangeCount += 1;
-              if (clickPt) {
-                lastUnchangedClickPt = { x: clickPt[0], y: clickPt[1] };
-              }
-              if (consecutiveNoChangeCount >= 2 || isNearbyRepeat) {
-                noChangeHint =
-                  "\n[System diagnostic: screen & local target region did NOT change after repeated/nearby action. Stop clicking nearby blindly—call `get_ui_tree` for exact logical `(cx, cy)` & control states, verify whether the desired state is already active, or switch to a keyboard shortcut.]";
-              } else {
-                noChangeHint =
-                  "\n[Note: screenChanged=false after this action—inspect carefully whether the click missed, the control is already in the target state, or `get_ui_tree` is needed.]";
-              }
-            } else {
-              consecutiveNoChangeCount = 0;
-              lastUnchangedClickPt = null;
-            }
 
             const lastIdx = liveConversation.length - 1;
             const lastMsg = liveConversation[lastIdx];
@@ -7054,7 +6083,7 @@ export async function startRealtimeSession(
               });
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]\n${voiceRuntimeNote}${noChangeHint}`,
+                content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]\n${voiceRuntimeNote}`,
                 images: freshFrame.images,
               };
               pruneOldScreenImages();
@@ -7073,16 +6102,12 @@ export async function startRealtimeSession(
             lastMsg?.role === "tool" && Array.isArray(lastMsg.images) && lastMsg.images.length > 0;
           if (lastMsg && lastMsg.role === "tool" && !batchAlreadyHasImage) {
             const deltaFrame = await grabLiveSharedScreenFrame({
-              tier: "action",
               maxFrameAgeMs: ranHoverTool ? undefined : 800,
               requireFreshAfterAction: ranHoverTool,
               freshWaitBudgetMs: ranHoverTool ? 180 : undefined,
-              prevFrameHash: ranHoverTool ? undefined : (lastFedFrameHash ?? undefined),
-              skipIfUnchanged: !ranHoverTool,
             });
             if (
               deltaFrame &&
-              !deltaFrame.unchanged &&
               deltaFrame.images.length > 0 &&
               !turnAbort.signal.aborted &&
               activeTurnRunId === myTurnRunId
@@ -7091,7 +6116,7 @@ export async function startRealtimeSession(
               if (deltaFrame.frontmostApp) lastFedFrontmostApp = deltaFrame.frontmostApp;
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live real-time screen updated (${ranHoverTool ? "post-hover verified" : "visual change detected"}): ${deltaFrame.metaLine}]`,
+                content: `${lastMsg.content}\n[Live screen frame: ${deltaFrame.metaLine}]`,
                 images: deltaFrame.images,
               };
               pruneOldScreenImages();
@@ -7719,7 +6744,7 @@ export async function startRealtimeSession(
           const now = Date.now();
           if (effectiveVision && !sessionAbort.signal.aborted && now - lastSpeechPrewarmAt >= 1200) {
             lastSpeechPrewarmAt = now;
-            void grabLiveSharedScreenFrame({ tier: "chat", maxFrameAgeMs: 1500 }).catch(
+            void grabLiveSharedScreenFrame({ maxFrameAgeMs: 1500 }).catch(
               () => undefined,
             );
           }
@@ -8314,7 +7339,6 @@ export function stopTask(opts?: { keepLiveCall?: boolean }): void {
     (!keepLiveCall && realtimeLiveActive());
   activeRunId += 1;
   controlInputGuard.invalidate("user_stop");
-  liveNoChangeRecoveryActive = false;
   resolveActionGuard(false);
   if (currentControlStepAbort) {
     currentControlStepAbort.abort("cancelled");

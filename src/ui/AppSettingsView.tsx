@@ -698,49 +698,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "controls"}>
             <View style={{ gap: 16 }}>
               <View>
-                <SettingsGroupHeader title="操控行为" icon={slidersIcon} />
-                <View style={settingsCardStyle()}>
-                  <View
-                    style={{
-                      minHeight: 46,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      paddingVertical: 6,
-                      gap: 12,
-                    }}
-                  >
-                    <View style={{ flex: 1, gap: 1 }}>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 12,
-                          fontWeight: "500",
-                          color: theme().textPrimary,
-                        }}
-                      >
-                        移动鼠标自动暂停
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        你手动移动鼠标时，Halo 会自动停下当前操作
-                      </Text>
-                    </View>
-                    <PillToggle
-                      enabled={() => settings().mouseTakeoverGuard}
-                      onPress={() => {
-                        void saveSettings({
-                          ...settings(),
-                          mouseTakeoverGuard: !settings().mouseTakeoverGuard,
-                        });
-                        playSfx("confirm");
-                      }}
-                    />
-                  </View>
-                </View>
-              </View>
-
-              <View>
                 <SettingsGroupHeader
                   title="快捷键"
                   icon={keyboardIcon}

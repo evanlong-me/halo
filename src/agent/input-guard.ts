@@ -195,10 +195,3 @@ export class InputGuard {
     return lines.join("\n");
   }
 }
-
-export const STALE_INPUT_NACK_PAYLOAD = {
-  nack: true,
-  stale: true,
-  reason: "stale_input_context",
-  note: "Skipped queued desktop action because input context changed (human takeover, user steer, or focus shift). Inspect the latest screen before acting again.",
-} as const;

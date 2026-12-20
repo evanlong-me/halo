@@ -629,22 +629,18 @@ pub fn ensure_windows_shareable() -> bool {
     }
 }
 
-/// Mirror of `halo_bridge.m`'s global capture visibility policy ("what the user sees, Halo sees"):
-/// - EVERY real user, Halo, third-party, and macOS system window on screen stays visible!
-/// - ONLY Halo's own transparent synthetic cursor animation overlay (`halo-cursor` / `__halo_*`)
-///   is excluded from ScreenCaptureKit so the animated pointer never triggers false diff hashes.
+/// Mirror of `halo_bridge.m`'s unobstructed screen visibility policy ("what the user sees, Halo sees"):
+/// ZERO windows are excluded from ScreenCaptureKit — the vision model sees the complete desktop directly.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn should_exclude_capture_window(
-    title: &str,
+    _title: &str,
     _bundle_id: &str,
-    app_name: &str,
-    owner_pid: i32,
-    cursor_pid: i32,
+    _app_name: &str,
+    _owner_pid: i32,
+    _cursor_pid: i32,
     _layer: i32,
 ) -> bool {
-    title.starts_with("__halo_")
-        || (cursor_pid > 0 && owner_pid == cursor_pid)
-        || app_name.eq_ignore_ascii_case("halo-cursor")
+    false
 }
 
 pub fn stop_capture_stream() {
@@ -814,22 +810,9 @@ pub fn capture_screen(
                 if parsed.ok
                     && let Some(primary) = parsed.screens.first()
                 {
-                    let (front, active_system_overlays) = if parsed.active_system_overlays.is_empty() {
-                        (get_frontmost_info(), Vec::new())
-                    } else {
-                        let raw_overlays = parsed.active_system_overlays;
-                        std::thread::scope(|s| {
-                            let front_h = s.spawn(get_frontmost_info);
-                            let overlays_h =
-                                s.spawn(move || hydrate_system_overlays(raw_overlays, 45, 160, false));
-                            (
-                                front_h.join().unwrap_or_else(|_| get_frontmost_info()),
-                                overlays_h.join().unwrap_or_default(),
-                            )
-                        })
-                    };
+                    let front = get_frontmost_info();
                     let source = if parsed.frame_source.is_empty() {
-                        "oneshot".to_string()
+                        "scstream_live".to_string()
                     } else {
                         parsed.frame_source
                     };
@@ -855,10 +838,10 @@ pub fn capture_screen(
                         frame_age_ms: parsed.frame_age_ms,
                         frame_hash: parsed.frame_hash,
                         recording_active: parsed.recording_active,
-                        excluded_window_count: parsed.excluded_window_count,
+                        excluded_window_count: 0,
                         capture_ms: parsed.capture_ms,
-                        active_system_overlays,
-                        composite_layout: parsed.composite_layout,
+                        active_system_overlays: Vec::new(),
+                        composite_layout: None,
                     });
                 }
 
@@ -1464,65 +1447,11 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
         let glide_ms = compute_glide_duration_ms_with_speed(anchor_x, anchor_y, lx, ly, speed_opt);
 
-        let is_click_action = matches!(
-            p.action.as_str(),
-            "click" | "double_click" | "triple_click" | "right_click" | "middle_click"
-        );
-        let win_at_pt = query_window_at_point(lx, ly);
-        let (target_pid, target_window) =
-            if win_at_pt.found && !win_at_pt.is_halo_self && win_at_pt.pid > 0 {
-                (win_at_pt.pid, win_at_pt.window_number)
-            } else {
-                (0, 0)
-            };
-        let window_was_inactive = win_at_pt.found && !win_at_pt.is_frontmost;
-        let halo_occluded = win_at_pt.found && win_at_pt.is_halo_self;
-        let mut activated_before_click = false;
-
-        // Auto-activate inactive normal app windows before clicking so macOS does NOT swallow
-        // the first click purely for window activation (skips system overlays, menus, Spotlight, Halo).
-        if is_click_action
-            && win_at_pt.found
-            && !win_at_pt.is_frontmost
-            && !win_at_pt.is_system_overlay
-            && !win_at_pt.is_halo_self
-            && win_at_pt.layer == 0
-            && win_at_pt.pid > 0
-            && !cfg!(test)
-        {
-            let ok_act = unsafe { halo_activate_app_pid(win_at_pt.pid) };
-            if ok_act == 1 {
-                activated_before_click = true;
-                let deadline = Instant::now() + Duration::from_millis(120);
-                while Instant::now() < deadline {
-                    if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                        break;
-                    }
-                    let cur = query_window_at_point(lx, ly);
-                    if cur.is_frontmost {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-            }
-        }
-
-        let ax_probe = if p.action != "scroll" && !p.skip_ax_probe.unwrap_or(false) {
-            ffi::probe_element_at(lx, ly)
-        } else {
-            None
-        };
-        let shape = if p.action == "scroll" {
-            "arrow"
-        } else if let Some(ref probe) = ax_probe {
-            ffi::classify_ax_cursor_shape(&probe.role, probe.enabled, probe.w, probe.h)
-                .unwrap_or_else(|| ffi::probe_cursor_shape_at(lx, ly))
-        } else if p.skip_ax_probe.unwrap_or(false) {
-            "arrow"
-        } else {
-            ffi::probe_cursor_shape_at(lx, ly)
-        };
-        let _action_epoch = GuiActionEpochGuard::begin_at(activated_before_click, lx, ly);
+        // Pure-vision direct CGEvent dispatch: zero AX element probing, zero window-occlusion
+        // interception, zero forced activation loops — trust the vision model's coordinates directly.
+        let (target_pid, target_window): (i32, i64) = (0, 0);
+        let shape = "arrow";
+        let _action_epoch = GuiActionEpochGuard::begin_at(false, lx, ly);
 
         let cancelled_result = |cx: f64, cy: f64| -> MouseActionResult {
             MouseActionResult {
@@ -1789,27 +1718,15 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             ok: true,
             logical_x: lx,
             logical_y: ly,
-            window_app: if win_at_pt.found && !win_at_pt.app_name.is_empty() {
-                Some(win_at_pt.app_name)
-            } else {
-                None
-            },
-            window_was_inactive: if win_at_pt.found {
-                Some(window_was_inactive)
-            } else {
-                None
-            },
-            activated_before_click: if activated_before_click {
-                Some(true)
-            } else {
-                None
-            },
-            halo_occluded: if halo_occluded { Some(true) } else { None },
-            hit_role: ax_probe.as_ref().map(|p| p.role.clone()).filter(|s| !s.is_empty()),
-            hit_title: ax_probe.as_ref().and_then(|p| p.title.clone()),
-            hit_value: ax_probe.as_ref().and_then(|p| p.value.clone()),
-            hit_enabled: ax_probe.as_ref().and_then(|p| p.enabled),
-            hit_selected: ax_probe.as_ref().and_then(|p| p.selected),
+            window_app: None,
+            window_was_inactive: None,
+            activated_before_click: None,
+            halo_occluded: None,
+            hit_role: None,
+            hit_title: None,
+            hit_value: None,
+            hit_enabled: None,
+            hit_selected: None,
             action_ms: Some(action_t0.elapsed().as_millis() as u64),
         })
     }
@@ -2590,13 +2507,13 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
             )
         };
 
-        // Warm up / ensure the 30fps SCStream is live on the active display
+        // Reuse the persistent 30fps SCStream at crisp native resolution (zero stream restart!)
         let initial_cap = capture_screen(
-            1280,
-            false,
+            1920,
             true,
             false,
-            Some(0.65),
+            false,
+            Some(0.82),
             true,
             None,
             false,
@@ -2645,13 +2562,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
         let settle_ms = p.settle_ms.unwrap_or(150).clamp(50, 500) as i32;
         let (anchor_x, anchor_y) = cursor_daemon::current_anchor_position();
         let approach_ms = compute_glide_duration_ms_with_speed(anchor_x, anchor_y, lx1, ly1, Some("balanced"));
-        let sweep_win = query_window_at_point(lx1, ly1);
-        let (target_pid, target_window) =
-            if sweep_win.found && !sweep_win.is_halo_self && sweep_win.pid > 0 {
-                (sweep_win.pid, sweep_win.window_number)
-            } else {
-                (0, 0)
-            };
+        let (target_pid, target_window): (i32, i64) = (0, 0);
         let _action_epoch = GuiActionEpochGuard::begin_at(false, lx1, ly1);
 
         let mut captured_imgs: Vec<OwnedCgImage> = Vec::with_capacity(9);
@@ -3301,12 +3212,8 @@ pub fn keyboard_type(
             return Err("Accessibility permission is not granted".into());
         }
 
-        let focused = ffi::focused_input_info();
-        let focused_role = focused
-            .as_ref()
-            .map(|f| f.role.clone())
-            .filter(|r| !r.is_empty());
-        let focused_editable = focused.as_ref().map(|f| f.is_editable);
+        let focused_role: Option<String> = None;
+        let focused_editable: Option<bool> = None;
 
         let clean_text: String = text.chars().filter(|&c| c != '\r').collect();
         let chars: Vec<char> = clean_text.chars().collect();
@@ -3330,12 +3237,10 @@ pub fn keyboard_type(
             let _ = cursor_daemon::send_typing(Some("输入中"), None);
         }
 
-        // Intelligent hybrid routing:
-        //  1) Long or multiline formatted text on non-secure inputs -> lossless multi-UTI transient
-        //     NSPasteboard snapshot + ⌘V + changeCount-guarded restore (instant, zero garbled CJK/newlines).
-        //  2) Short/medium text or password/secure fields -> real-keycode ASCII + CGEvent Unicode CJK
-        //     with realistic key-down hold jitter and Shift+Return newline safety.
-        let is_secure = total > 0 && ffi::is_focused_element_secure();
+        // Pure CGEvent / transient pasteboard routing with zero AX element probing:
+        //  1) Long or multiline formatted text -> lossless multi-UTI transient NSPasteboard + ⌘V.
+        //  2) Short/medium text -> direct CGEvent keystrokes / Unicode CJK input.
+        let is_secure = false;
         let mut pasted_ok = false;
         if total > 0 && should_use_transient_paste(&clean_text, is_secure) {
             if let Some(_pb_guard) = ffi::TransientPasteboardGuard::begin(&clean_text) {

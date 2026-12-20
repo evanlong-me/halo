@@ -43,14 +43,11 @@ import {
   isExplicitScreenQuery,
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
-  isSameTargetMouseClick,
   isSubstantiveActionTool,
   isVisualTeardownToolCall,
-  MAX_AX_SNAP_RADIUS_PX,
   openAgent,
   parseSoftResetIntent,
   partitionToolCallBatch,
-  pickAxSnapCandidate,
   resetFlowStateForTests,
   resolveReplaySpokenOutcome,
   resolveTargetCoords,
@@ -58,7 +55,6 @@ import {
   selectHomeReusableWorkflows,
   shouldAutoContinueUnfinishedPlan,
   shouldDedupeLiveScreenFrame,
-  shouldDeferGuiBatchTool,
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   resolveScreenAnnotationStyle,
@@ -430,8 +426,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 2. Quick-switch to separate App Settings (controls / audio / system)
   await app.press("软件设置");
   expect(app.texts()).toContain("软件设置");
-  expect(app.texts()).toContain("操控行为");
-  expect(app.texts()).toContain("移动鼠标自动暂停");
+  expect(app.texts()).not.toContain("移动鼠标自动暂停");
   expect(app.texts()).not.toContain("操作速度");
   expect(app.texts()).not.toContain("极速");
   expect(app.texts()).not.toContain("流畅");
@@ -549,14 +544,15 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
       images: [{ base64: "CCC", mimeType: "image/jpeg" }],
     },
     { role: "user", text: "最新一步", images: [{ base64: "DDD", mimeType: "image/jpeg" }] },
+    { role: "user", text: "再来一步", images: [{ base64: "EEE", mimeType: "image/jpeg" }] },
   ];
 
-  // Prune keeps latest 2 screenshots raw and drops older ones
+  // Prune keeps latest 4 screenshots raw and drops older ones
   const pruned = pruneEphemeralPayloads(msgs);
   const imgCount = pruned.filter(
     (m) => (m.role === "user" || m.role === "tool") && m.images && m.images.length > 0,
   ).length;
-  expect(imgCount).toBe(2);
+  expect(imgCount).toBe(4);
 
   // Split never starts on a tool message
   const split = findSafeSplitIndex(msgs, 3);
@@ -596,7 +592,7 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
   expect(rtTools.some((t) => t.name === "annotate_screen")).toBe(true);
   expect(rtTools.some((t) => t.name === "mouse_move")).toBe(true);
   expect(rtTools.some((t) => t.name === "mouse_click")).toBe(true);
-  expect(rtTools.some((t) => t.name === "get_ui_tree")).toBe(true);
+  expect(rtTools.some((t) => t.name === "get_ui_tree")).toBe(false);
   expect(rtTools.some((t) => t.name === "run_applescript")).toBe(false);
 
   // Research & observation tools are never recorded as replayable desktop trajectory steps
@@ -2365,13 +2361,14 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
   expect(app.texts()).toContain("显示 1 / 10000 条");
 });
 
-test("exposes system overlay targeting parameters on get_ui_tree tool schema", () => {
+test("pure-vision tool catalog omits get_ui_tree and uses direct visual coordinates", () => {
   const tools = getToolsForMode(true);
-  const uiTreeTool = tools.find((t) => t.name === "get_ui_tree");
-  expect(uiTreeTool).toBeDefined();
-  const props = (uiTreeTool?.parameters as { properties?: Record<string, unknown> })?.properties ?? {};
-  expect(Boolean(props.include_system_overlays)).toBe(true);
-  expect(Boolean(props.target_app)).toBe(true);
+  expect(tools.some((t) => t.name === "get_ui_tree")).toBe(false);
+  const clickTool = tools.find((t) => t.name === "mouse_click");
+  expect(clickTool).toBeDefined();
+  const props = (clickTool?.parameters as { properties?: Record<string, unknown> })?.properties ?? {};
+  expect(Boolean(props.coordinate_space)).toBe(true);
+  expect(Boolean(props.screen)).toBe(true);
 });
 
 test("keeps header shortcut hints consistent and predictable across all status states", () => {
@@ -3141,7 +3138,7 @@ test("live screen-share mode keeps capture_screen available for instant fresh fr
   expect(liveSharedTools.find((t) => t.name === "capture_screen")?.description).toContain("real-time");
   expect(liveNames.includes("mouse_click")).toBe(true);
   expect(liveNames.includes("keyboard_type")).toBe(true);
-  expect(liveNames.includes("get_ui_tree")).toBe(true);
+  expect(liveNames.includes("get_ui_tree")).toBe(false);
   expect(getToolsForMode(false, { liveScreenShare: true }).some((t) => t.name === "capture_screen")).toBe(false);
   expect(settings().autoSpeakOutcome).toBe(true);
 });
@@ -3359,104 +3356,12 @@ test("single-step GUI guard blocks blind multi-step UI mutations while allowing 
   ]) {
     expect(isGuiStateMutationTool(t)).toBe(true);
   }
-  for (const t of ["clipboard_write", "clipboard_read", "update_plan", "capture_screen", "get_ui_tree", "wait"]) {
+  for (const t of ["clipboard_write", "clipboard_read", "update_plan", "capture_screen", "wait"]) {
     expect(isGuiStateMutationTool(t)).toBe(false);
   }
-
-  // Safe prep before the first GUI action (e.g. clipboard_write -> Cmd+V, update_plan -> open_app) is NOT deferred
-  expect(shouldDeferGuiBatchTool(false, "mouse_click")).toBe(false);
-  expect(shouldDeferGuiBatchTool(false, "keyboard_hotkey")).toBe(false);
-  expect(shouldDeferGuiBatchTool(false, "open_app")).toBe(false);
-
-  // Once ONE GUI mutation has executed (e.g. clicking a song in Soda Music), a second blind
-  // GUI action in the same turn (e.g. clicking play/pause or typing) MUST be deferred!
-  expect(shouldDeferGuiBatchTool(true, "mouse_click")).toBe(true);
-  expect(shouldDeferGuiBatchTool(true, "keyboard_type")).toBe(true);
-  expect(shouldDeferGuiBatchTool(true, "keyboard_hotkey")).toBe(true);
-  expect(shouldDeferGuiBatchTool(true, "open_app")).toBe(true);
-
-  // Post-action observation / bookkeeping after a GUI mutation remains allowed
-  expect(shouldDeferGuiBatchTool(true, "capture_screen")).toBe(false);
-  expect(shouldDeferGuiBatchTool(true, "get_ui_tree")).toBe(false);
-  expect(shouldDeferGuiBatchTool(true, "update_plan")).toBe(false);
 });
 
-test("Fast/Slow dual-loop scheduler chains deterministic input/scroll sequences while keeping strict barriers on toggles, second clicks, app launches, and sweeps", () => {
-  // Fast-loop allowed: click editable input -> Cmd+A -> type -> Return
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_hotkey", {
-      executedGuiCount: 1,
-      lastToolName: "mouse_click",
-      lastHitRole: "AXTextField",
-      lastToolArgs: { label: "搜索框" },
-      nextToolArgs: { keys: ["cmd", "a"] },
-    }),
-  ).toBe(false);
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_type", {
-      executedGuiCount: 2,
-      lastToolName: "keyboard_hotkey",
-      lastToolArgs: { keys: ["cmd", "a"] },
-    }),
-  ).toBe(false);
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_hotkey", {
-      executedGuiCount: 3,
-      lastToolName: "keyboard_type",
-      nextToolArgs: { keys: ["return"] },
-    }),
-  ).toBe(false);
-
-  // Fast-loop allowed: consecutive smooth scrolls
-  expect(
-    shouldDeferGuiBatchTool(true, "mouse_scroll", {
-      executedGuiCount: 1,
-      lastToolName: "mouse_scroll",
-    }),
-  ).toBe(false);
-
-  // Slow-loop strictly blocked: toggle click -> anything, second click, app launch, sweep, window switch, or >4 steps
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_type", {
-      executedGuiCount: 1,
-      lastToolName: "mouse_click",
-      lastToolArgs: { label: "播放" },
-    }),
-  ).toBe(true);
-  expect(
-    shouldDeferGuiBatchTool(true, "mouse_click", {
-      executedGuiCount: 1,
-      lastToolName: "mouse_click",
-      lastHitRole: "AXTextField",
-    }),
-  ).toBe(true);
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_type", {
-      executedGuiCount: 1,
-      lastToolName: "open_app",
-    }),
-  ).toBe(true);
-  expect(
-    shouldDeferGuiBatchTool(true, "mouse_drag", {
-      executedGuiCount: 1,
-      lastToolName: "screen_sweep_sample",
-    }),
-  ).toBe(true);
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_type", {
-      executedGuiCount: 1,
-      lastToolName: "mouse_click",
-      lastHitRole: "AXTextField",
-      frontmostChanged: true,
-    }),
-  ).toBe(true);
-  expect(
-    shouldDeferGuiBatchTool(true, "mouse_scroll", {
-      executedGuiCount: 4,
-      lastToolName: "mouse_scroll",
-    }),
-  ).toBe(true);
-
+test("pure-vision tool exposure and mid-run steer/cancel routing stay unobstructed", () => {
   // screen_sweep_sample exposed only when vision is enabled
   expect(getToolsForMode(true).some((t) => t.name === "screen_sweep_sample")).toBe(true);
   expect(getToolsForMode(false).some((t) => t.name === "screen_sweep_sample")).toBe(false);
@@ -3934,7 +3839,7 @@ test("Agent concurrent tool scheduler parallelizes contiguous read-only calls wh
   expect(isConcurrentSafeTool("memory_search")).toBe(true);
   expect(isConcurrentSafeTool("load_skill")).toBe(true);
   expect(isConcurrentSafeTool("knowledge_search")).toBe(true);
-  expect(isConcurrentSafeTool("get_ui_tree")).toBe(true);
+  expect(isConcurrentSafeTool("get_ui_tree")).toBe(false);
   expect(isConcurrentSafeTool("mouse_click")).toBe(false);
   expect(isConcurrentSafeTool("keyboard_type")).toBe(false);
   expect(isConcurrentSafeTool("run_shell")).toBe(false);
@@ -4270,50 +4175,6 @@ test("beginSpatialCursorAction blocks mid-gesture forceFollow hijacks, avoids ph
     setCursorDispatchSinkForTests(null);
     resetCursorCoordinatorForTests();
   }
-});
-
-test("pickAxSnapCandidate strictly enforces 72pt local micro-snap radius, rejects 1-char/disabled/Halo false matches, and never teleports clicks", () => {
-  expect(MAX_AX_SNAP_RADIUS_PX).toBe(72);
-
-  // 1. Exact match FAR away (700px) MUST NOT teleport the click!
-  const farExact = pickAxSnapCandidate("播放", 800, 920, [
-    { node: { role: "AXButton", title: "播放", cx: 120, cy: 200 } },
-  ]);
-  expect(farExact).toBeNull();
-
-  // 2. Single substring candidate far away (500px) MUST NOT teleport!
-  const farSingle = pickAxSnapCandidate("搜索", 900, 300, [
-    { node: { role: "AXTextField", title: "搜索历史", cx: 100, cy: 140 } },
-  ]);
-  expect(farSingle).toBeNull();
-
-  // 3. Nearby interactive match within 72pt snaps accurately and reports deltaPx
-  const nearSnap = pickAxSnapCandidate("点击发送按钮", 800, 900, [
-    { node: { role: "AXButton", title: "发送", cx: 824, cy: 882, enabled: true } },
-    { node: { role: "AXButton", title: "发送", cx: 120, cy: 120, enabled: true } },
-  ]);
-  expect(nearSnap).not.toBeNull();
-  expect(nearSnap?.x).toBe(824);
-  expect(nearSnap?.y).toBe(882);
-  expect(nearSnap?.distPx).toBe(30);
-
-  // 4. 1-character AX node ("1" / "关") MUST NOT substring-match longer labels even when nearby
-  const singleChar = pickAxSnapCandidate("关闭弹窗", 500, 500, [
-    { node: { role: "AXButton", title: "关", cx: 505, cy: 502 } },
-  ]);
-  expect(singleChar).toBeNull();
-
-  // 5. Halo's own floating overlay MUST NOT hijack clicks targeting another app
-  const haloHijack = pickAxSnapCandidate("播放", 500, 500, [
-    { node: { role: "AXButton", title: "播放", cx: 510, cy: 505 }, fromOverlay: true, ownerApp: "Halo" },
-  ]);
-  expect(haloHijack).toBeNull();
-
-  // 6. Disabled AX controls are skipped
-  const disabledNode = pickAxSnapCandidate("提交", 500, 500, [
-    { node: { role: "AXButton", title: "提交", cx: 504, cy: 504, enabled: false } },
-  ]);
-  expect(disabledNode).toBeNull();
 });
 
 test("isIncompleteTrailingUtterance holds unfinished half-sentences while passing complete commands with 0ms delay, and actionable mid-task directives steer instead of dropping to side-channel", () => {
@@ -5787,14 +5648,13 @@ test("event-driven live sync dispatches targeted domain reloads and bumps reacti
   }
 });
 
-test("StreamingActionQueue & InputGuard overlap execution, enforce epoch freshness, and halt on human takeover", async () => {
+test("StreamingActionQueue executes multi-step streamed commands sequentially without deferral barriers and cancels cleanly on explicit abort", async () => {
   const guard = new InputGuard();
   guard.reset(1000);
   guard.recordLlmRtt(480);
 
   const executedOrder: string[] = [];
   const queue = new StreamingActionQueue<string>({
-    guard,
     executor: async (tc) => {
       await new Promise((r) => setTimeout(r, 8));
       executedOrder.push(tc.id);
@@ -5802,7 +5662,7 @@ test("StreamingActionQueue & InputGuard overlap execution, enforce epoch freshne
     },
   });
 
-  // Enqueue 3 streamed actions sequentially while draining concurrently
+  // Enqueue 3 streamed actions sequentially while draining concurrently (zero deferral barriers)
   expect(
     queue.enqueueFromStream({ id: "a1", name: "mouse_click", arguments: { x: 100, y: 200 } }),
   ).toBe(true);
@@ -5846,24 +5706,25 @@ test("StreamingActionQueue & InputGuard overlap execution, enforce epoch freshne
   expect(temporal).toContain("Confirmed commands:");
   expect(temporal).toContain("changed=true");
 
-  // Human takeover in first action immediately invalidates guard & skips remaining queued commands as stale
-  const takeoverGuard = new InputGuard();
+  // Explicit abort cancels remaining queued actions immediately
+  const ac = new AbortController();
   const q2 = new StreamingActionQueue<string>({
-    guard: takeoverGuard,
+    signal: ac.signal,
     executor: async (tc) => {
-      if (tc.id === "t1") throw new Error("__HUMAN_TAKEOVER__");
-      return "should_not_run";
+      if (tc.id === "t1") {
+        ac.abort("user_stop");
+      }
+      return `done:${tc.id}`;
     },
   });
   q2.enqueueFromStream({ id: "t1", name: "mouse_click", arguments: { x: 10, y: 10 } });
   q2.enqueueFromStream({ id: "t2", name: "keyboard_type", arguments: { text: "abc" } });
   const [tr1, tr2] = await Promise.all([q2.getPromise("t1")!, q2.getPromise("t2")!]);
-  expect(tr1.status).toBe("error");
-  expect(tr2.status).toBe("stale");
-  expect(tr2.staleReason).toBe("human_takeover");
+  expect(tr1.status).toBe("executed");
+  expect(tr2.status).toBe("cancelled");
 });
 
-test("Multi-display single-frame composite coordinates, streaming JSON detection, Anthropic KV caching, same-target multi-click, and app-aware recall", () => {
+test("Streaming JSON detection, Anthropic KV caching, multi-display coordinates, and app-aware recall", () => {
   // 1. Streaming OpenAI tool JSON completion detection
   expect(tryParseCompleteToolArgsObject('{"x": 120')).toBeNull();
   expect(tryParseCompleteToolArgsObject("[]")).toBeNull();
@@ -5899,7 +5760,7 @@ test("Multi-display single-frame composite coordinates, streaming JSON detection
   expect(cachedParts.tools?.[0].cache_control).toBeUndefined();
   expect(cachedParts.tools?.[1].cache_control).toEqual({ type: "ephemeral" });
 
-  // 3. Multi-display single-frame composite coordinate mapping (active screen left + secondary thumbnail right)
+  // 3. Multi-display coordinate mapping
   const layout = {
     compositeWidth: 1600,
     compositeHeight: 800,
@@ -5928,7 +5789,6 @@ test("Multi-display single-frame composite coordinates, streaming JSON detection
       },
     ],
   };
-  // Center of active view (x=400 in 0..800, y=500 in 0..1000) -> center of Screen 1 (720, 450)
   const activeHit = resolveTargetCoords(
     { x: 400, y: 500, coordinateSpace: "normalized" },
     [],
@@ -5938,7 +5798,6 @@ test("Multi-display single-frame composite coordinates, streaming JSON detection
   expect(activeHit.logicalX).toBe(720);
   expect(activeHit.logicalY).toBe(450);
 
-  // Center of Screen 2 thumbnail (x=900 in 810..990, y=130 in 10..250) -> center of Screen 2 (1440+1280=2720, 720)
   const thumbHit = resolveTargetCoords(
     { x: 900, y: 130, coordinateSpace: "normalized" },
     [],
@@ -5949,30 +5808,7 @@ test("Multi-display single-frame composite coordinates, streaming JSON detection
   expect(thumbHit.logicalY).toBe(720);
   expect(formatCompositeLayoutSummary(layout)).toContain("Screen 2 thumbnail");
 
-  // 4. Same-target rapid multi-click & chunked typing fast-loop chaining
-  expect(
-    isSameTargetMouseClick(
-      "mouse_click",
-      { x: 500, y: 400, coordinate_space: "normalized" },
-      "mouse_click",
-      { x: 504, y: 398, coordinate_space: "normalized" },
-    ),
-  ).toBe(true);
-  expect(
-    shouldDeferGuiBatchTool(true, "mouse_click", {
-      executedGuiCount: 1,
-      lastToolName: "mouse_click",
-      sameTargetClick: true,
-    }),
-  ).toBe(false);
-  expect(
-    shouldDeferGuiBatchTool(true, "keyboard_type", {
-      executedGuiCount: 1,
-      lastToolName: "keyboard_type",
-    }),
-  ).toBe(false);
-
-  // 5. App-aware experience hint filters generic apps and formats app-specific memory bullets
+  // 4. App-aware experience hint filters generic apps and formats app-specific memory bullets
   expect(buildAppAwareMemoryHint("Desktop", [{ content: "ignore" }])).toBe("");
   const hint = buildAppAwareMemoryHint("Figma", [
     { content: "Figma 里优先用 Cmd+K 快速搜命令", category: "preference" },

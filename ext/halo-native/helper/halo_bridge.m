@@ -1,15 +1,12 @@
 // Minimal in-process macOS Objective-C bridge compiled into `libhalo_macos_bridge.a`.
 // Linked statically into `halo-native` (zero subprocess spawn, zero disk extraction):
 //   1. AVFoundation microphone TCC status & native permission prompt
-//   2. ScreenCaptureKit zero-disk-IO multi-monitor capture with:
-//        - Global screen visibility ("what the user sees, Halo sees"): EVERY user, Halo, and
-//          system window on screen is captured and visible to Agent (never excludes Halo windows,
-//          Control Center, menu bar popovers, Snipaste/Shottr/CleanShot, meeting bars, etc.)
-//        - ONLY Halo's own transparent synthetic cursor animation overlay (`halo-cursor` / `__halo_*`)
-//          is excluded from Halo's own SCContentFilter (while keeping NSWindowSharingReadOnly for external recorders)
-//        - Multi-threaded GCD parallel capture, off-lock parallel JPEG/Base64 encoding, and concurrent overlay probe
-//        - Optional lightweight persistent SCStream frame cache + quantized 32x18 frame dedup
-//   3. Z-order-aware target app & display bounds query (immune to Halo panel & recorder bar focus)
+//   2. ScreenCaptureKit zero-disk-IO multi-monitor persistent 30fps SCStream capture with:
+//        - Complete, unobstructed screen visibility ("what the user sees, Halo sees"):
+//          ZERO excluded windows (`excludingWindows:@[]`), ZERO cropping, ZERO thumbnail shrinking,
+//          ZERO display hiding, and ZERO periodic content-filter mutations.
+//        - Per-display persistent 30fps damage-driven SCStream ring buffers + off-lock parallel JPEG encoding
+//   3. Z-order-aware frontmost app & display bounds query (Zero Automation TCC)
 //   4. Active System Input Method (TIS) & Hanzi-to-Pinyin Conversion (ICU)
 
 #import <AppKit/AppKit.h>
@@ -295,167 +292,12 @@ static BOOL isAlwaysExcludedRecorderBundle(NSString *lowerBid) {
         || [lowerBid isEqualToString:@"com.keycastr"];
 }
 
-static BOOL isInteractiveSystemOverlayBundle(NSString *lowerBid) {
-    if (lowerBid.length == 0) return NO;
-    return [lowerBid isEqualToString:@"com.apple.screencaptureui"]
-        || [lowerBid isEqualToString:@"com.apple.controls.screenshot"]
-        || [lowerBid isEqualToString:@"com.apple.screenshot.launcher"]
-        || [lowerBid isEqualToString:@"com.apple.spotlight"];
-}
-
-static NSArray<NSDictionary *> *collectActiveSystemOverlays(
-    pid_t selfPid,
-    pid_t cursorPid,
-    NSString *targetAppHint
-) {
-    NSString *hintLower = [(targetAppHint ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
-    BOOL hasHint = hintLower.length > 0;
-    NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
-    pid_t frontPid = frontApp ? frontApp.processIdentifier : 0;
-
-    CFArrayRef cfList = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly,
-        kCGNullWindowID
-    );
-    NSArray *winList = cfList ? CFBridgingRelease(cfList) : @[];
-
-    NSMutableDictionary<NSNumber *, NSMutableDictionary *> *byPid = [NSMutableDictionary dictionary];
-    NSMutableArray<NSNumber *> *orderedPids = [NSMutableArray array];
-
-    for (NSDictionary *info in winList) {
-        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
-        if (!pidNum || pidNum.intValue <= 0) continue;
-        pid_t pid = (pid_t)pidNum.intValue;
-        // Only skip the non-interactive halo-cursor overlay daemon; Halo's own UI windows remain inspectable!
-        if (cursorPid > 0 && pid == cursorPid) {
-            continue;
-        }
-
-        NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
-        if (alphaNum && alphaNum.doubleValue < 0.05) continue;
-
-        NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
-        CGRect rect = CGRectZero;
-        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
-            continue;
-        }
-        // Skip tiny menu-bar status icons (e.g. 24x24 recording stop icon at top edge) unless explicitly targeted
-        NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
-        NSInteger layer = layerNum ? layerNum.integerValue : 0;
-        if (!hasHint) {
-            if (layer <= 0 && !(selfPid > 0 && pid == selfPid && frontPid == selfPid)) continue;
-            if (rect.size.width < 40.0 || rect.size.height < 24.0) continue;
-            if (rect.origin.y <= 32.0 && rect.size.height <= 30.0 && rect.size.width <= 120.0) continue;
-        } else {
-            if (rect.size.width < 20.0 || rect.size.height < 16.0) continue;
-        }
-
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        NSString *bid = app.bundleIdentifier ?: @"";
-        NSString *lowerBid = bid.lowercaseString;
-        NSString *ownerName = info[(NSString *)kCGWindowOwnerName];
-        NSString *appName = app.localizedName ?: ([ownerName isKindOfClass:[NSString class]] ? ownerName : @"");
-        NSString *lowerName = appName.lowercaseString;
-
-        if ([lowerName isEqualToString:@"halo-cursor"]) {
-            continue;
-        }
-
-        BOOL isHaloSelf = (selfPid > 0 && pid == selfPid) || [lowerBid isEqualToString:@"me.evanlong.halo"];
-        BOOL matched = NO;
-        if (hasHint) {
-            matched = [lowerName containsString:hintLower] || [lowerBid containsString:hintLower];
-        } else {
-            matched = isInteractiveSystemOverlayBundle(lowerBid)
-                || [lowerName isEqualToString:@"screencaptureui"]
-                || [lowerName isEqualToString:@"screenshotcontrols"]
-                || [lowerName isEqualToString:@"screenshot"]
-                // When Halo's own UI (HUD / Settings / Board / Update Prompt) is actively focused,
-                // surface its AX controls alongside the underlying app so Agent can interact with it directly.
-                || (isHaloSelf && frontPid == pid);
-        }
-        if (!matched) continue;
-
-        NSNumber *sharingNum = info[(NSString *)kCGWindowSharingState];
-        BOOL hiddenFromScreenshot = (sharingNum != nil && sharingNum.intValue == kCGWindowSharingNone);
-
-        NSMutableDictionary *entry = byPid[pidNum];
-        if (!entry) {
-            entry = [@{
-                @"appName": appName.length > 0 ? appName : bid,
-                @"bundleId": bid,
-                @"pid": @(pid),
-                @"hiddenFromScreenshot": @(hiddenFromScreenshot),
-                @"windowCount": @(1),
-            } mutableCopy];
-            byPid[pidNum] = entry;
-            [orderedPids addObject:pidNum];
-        } else {
-            NSInteger prevCount = [entry[@"windowCount"] integerValue];
-            entry[@"windowCount"] = @(prevCount + 1);
-            if (hiddenFromScreenshot) {
-                entry[@"hiddenFromScreenshot"] = @YES;
-            }
-        }
-    }
-
-    // Also check runningApplications when explicitly targeting a process (or for screencaptureui
-    // whose HUD window may be hosted with non-standard CGWindowList attributes on newer macOS).
-    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
-        pid_t pid = app.processIdentifier;
-        if (pid <= 0 || (cursorPid > 0 && pid == cursorPid)) {
-            continue;
-        }
-        NSNumber *pidNum = @(pid);
-        if (byPid[pidNum]) continue;
-
-        NSString *bid = app.bundleIdentifier ?: @"";
-        NSString *lowerBid = bid.lowercaseString;
-        NSString *appName = app.localizedName ?: @"";
-        NSString *lowerName = appName.lowercaseString;
-        if ([lowerName isEqualToString:@"halo-cursor"]) {
-            continue;
-        }
-
-        BOOL matched = NO;
-        if (hasHint) {
-            matched = [lowerName containsString:hintLower] || [lowerBid containsString:hintLower];
-        } else if ([lowerBid isEqualToString:@"com.apple.screencaptureui"]) {
-            // Only probe screencaptureui when running; AX walk will naturally yield 0 nodes if closed.
-            matched = YES;
-        }
-        if (!matched) continue;
-
-        NSMutableDictionary *entry = [@{
-            @"appName": appName.length > 0 ? appName : bid,
-            @"bundleId": bid,
-            @"pid": @(pid),
-            @"hiddenFromScreenshot": @([lowerBid isEqualToString:@"com.apple.screencaptureui"]),
-            @"windowCount": @(0),
-        } mutableCopy];
-        byPid[pidNum] = entry;
-        [orderedPids addObject:pidNum];
-    }
-
-    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:orderedPids.count];
-    for (NSNumber *pidNum in orderedPids) {
-        [out addObject:byPid[pidNum]];
-        if (out.count >= 4) break;
-    }
-    return out;
-}
-
 char *halo_active_system_overlays_json(int32_t exclude_pid, int32_t cursor_pid, const char *target_app_hint) {
+    (void)exclude_pid;
+    (void)cursor_pid;
+    (void)target_app_hint;
     @autoreleasepool {
-        NSString *hint = (target_app_hint && target_app_hint[0] != '\0')
-            ? [NSString stringWithUTF8String:target_app_hint]
-            : nil;
-        NSArray<NSDictionary *> *overlays = collectActiveSystemOverlays(
-            (pid_t)exclude_pid,
-            (pid_t)cursor_pid,
-            hint
-        );
-        return copyJsonCString(@{ @"overlays": overlays });
+        return copyJsonCString(@{ @"overlays": @[] });
     }
 }
 
@@ -490,71 +332,23 @@ static BOOL isMeetingShareOverlayBundle(NSString *lowerBid) {
         || [lowerBid isEqualToString:@"com.tencent.meeting"];
 }
 
-/// Identifies ONLY Halo's synthetic non-interactive cursor & circle-guide overlay windows
-/// (`halo-cursor` helper process and `__halo_*` overlay titles). Halo's actual UI windows
-/// (main HUD, Settings, Permissions, Trajectories, Board, Update Prompt, QuickLook) return NO
-/// so "what the user sees, Halo sees" in both screenshots and live screen sharing!
-static BOOL isHaloSyntheticOverlayWindow(
-    SCWindow *win,
-    pid_t cursorPid
-) {
-    NSString *title = win.title ?: @"";
-    if ([title hasPrefix:@"__halo_"]) {
-        return YES;
-    }
-    SCRunningApplication *owner = win.owningApplication;
-    if (!owner) {
-        return NO;
-    }
-    NSString *name = owner.applicationName ?: @"";
-    if ((cursorPid > 0 && owner.processID == cursorPid) ||
-        [name isEqualToString:@"halo-cursor"]) {
-        return YES;
+static BOOL detectRecordingActive(SCShareableContent *content) {
+    for (SCWindow *win in content.windows) {
+        if (!win.isOnScreen) continue;
+        SCRunningApplication *owner = win.owningApplication;
+        if (!owner) continue;
+        NSString *lowerBid = [(owner.bundleIdentifier ?: @"") lowercaseString];
+        NSInteger layer = win.windowLayer;
+        if (isAlwaysExcludedRecorderBundle(lowerBid) ||
+            (isRecorderOverlayBundle(lowerBid) && layer > 0) ||
+            (([lowerBid isEqualToString:@"com.apple.controlcenter"] ||
+              [lowerBid isEqualToString:@"com.apple.systemuiserver"]) && layer > 25) ||
+            (isMeetingShareOverlayBundle(lowerBid) && layer > 0 &&
+             (win.frame.size.height <= 140.0 || win.frame.size.width <= 420.0))) {
+            return YES;
+        }
     }
     return NO;
-}
-
-static NSMutableArray<SCWindow *> *buildExcludedCaptureWindows(
-    SCShareableContent *content,
-    pid_t excludePid,
-    pid_t cursorPid,
-    BOOL *outRecordingActive
-) {
-    (void)excludePid; // Global visibility: Halo & all visible desktop/system/app windows stay visible.
-    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
-    BOOL recordingActive = NO;
-
-    for (SCWindow *win in content.windows) {
-        // Exclude ONLY Halo's synthetic transparent pointer/circle animation helper (`halo-cursor`),
-        // never any real user, Halo, third-party, or macOS system window!
-        if (isHaloSyntheticOverlayWindow(win, cursorPid)) {
-            [excluded addObject:win];
-            continue;
-        }
-
-        // Read-only telemetry: detect active screen recording so `halo-cursor` smoothly adapts cadence,
-        // WITHOUT hiding any recorder, Control Center, menu bar, or meeting window from Agent vision.
-        if (!recordingActive && win.isOnScreen) {
-            SCRunningApplication *owner = win.owningApplication;
-            if (owner) {
-                NSString *lowerBid = [(owner.bundleIdentifier ?: @"") lowercaseString];
-                NSInteger layer = win.windowLayer;
-                if (isAlwaysExcludedRecorderBundle(lowerBid) ||
-                    (isRecorderOverlayBundle(lowerBid) && layer > 0) ||
-                    (([lowerBid isEqualToString:@"com.apple.controlcenter"] ||
-                      [lowerBid isEqualToString:@"com.apple.systemuiserver"]) && layer > 25) ||
-                    (isMeetingShareOverlayBundle(lowerBid) && layer > 0 &&
-                     (win.frame.size.height <= 140.0 || win.frame.size.width <= 420.0))) {
-                    recordingActive = YES;
-                }
-            }
-        }
-    }
-
-    if (outRecordingActive) {
-        *outRecordingActive = recordingActive;
-    }
-    return excluded;
 }
 
 static NSString *classifySckErrorCode(NSError *err, BOOL timedOut) {
@@ -632,9 +426,15 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
     cfg.width = (size_t)targetW;
     cfg.height = (size_t)targetH;
+    cfg.sourceRect = CGRectZero;
+    cfg.destinationRect = CGRectZero;
     cfg.showsCursor = showCursor;
     cfg.capturesAudio = NO;
     cfg.scalesToFit = YES;
+    if (@available(macOS 14.0, *)) {
+        cfg.preservesAspectRatio = YES;
+        cfg.captureResolution = SCCaptureResolutionBest;
+    }
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.colorSpaceName = kCGColorSpaceSRGB;
     if (forContinuousStream) {
@@ -801,15 +601,60 @@ static CFAbsoluteTime sActionStartAt = 0.0;
 static CFAbsoluteTime sActionEndAt = 0.0;
 static int32_t sActionExpectWindowChange = 0;
 
+static NSMutableDictionary<NSNumber *, HaloStreamFrameCache *> *haloStreamCacheRegistry(void) {
+    static NSMutableDictionary<NSNumber *, HaloStreamFrameCache *> *sMap = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sMap = [NSMutableDictionary dictionary];
+    });
+    return sMap;
+}
+
+static HaloStreamFrameCache *sPrimaryStreamCache = nil;
+static os_unfair_lock sStreamRegistryLock = OS_UNFAIR_LOCK_INIT;
+
 @implementation HaloStreamFrameCache
 
 + (instancetype)shared {
-    static HaloStreamFrameCache *sInst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        sInst = [[HaloStreamFrameCache alloc] init];
-    });
-    return sInst;
+    os_unfair_lock_lock(&sStreamRegistryLock);
+    HaloStreamFrameCache *inst = sPrimaryStreamCache;
+    if (!inst) {
+        inst = [[HaloStreamFrameCache alloc] init];
+        sPrimaryStreamCache = inst;
+    }
+    os_unfair_lock_unlock(&sStreamRegistryLock);
+    return inst;
+}
+
++ (instancetype)cacheForDisplayID:(CGDirectDisplayID)displayID setPrimary:(BOOL)isPrimary {
+    NSNumber *key = @(displayID);
+    os_unfair_lock_lock(&sStreamRegistryLock);
+    NSMutableDictionary<NSNumber *, HaloStreamFrameCache *> *map = haloStreamCacheRegistry();
+    HaloStreamFrameCache *inst = map[key];
+    if (!inst) {
+        inst = [[HaloStreamFrameCache alloc] init];
+        map[key] = inst;
+    }
+    if (isPrimary || !sPrimaryStreamCache) {
+        sPrimaryStreamCache = inst;
+    }
+    os_unfair_lock_unlock(&sStreamRegistryLock);
+    return inst;
+}
+
++ (void)stopAllStreams {
+    os_unfair_lock_lock(&sStreamRegistryLock);
+    NSArray<HaloStreamFrameCache *> *all = [haloStreamCacheRegistry().allValues copy];
+    HaloStreamFrameCache *primary = sPrimaryStreamCache;
+    [haloStreamCacheRegistry() removeAllObjects];
+    sPrimaryStreamCache = nil;
+    os_unfair_lock_unlock(&sStreamRegistryLock);
+    for (HaloStreamFrameCache *c in all) {
+        [c stopStream];
+    }
+    if (primary && ![all containsObject:primary]) {
+        [primary stopStream];
+    }
 }
 
 - (instancetype)init {
@@ -843,6 +688,12 @@ static int32_t sActionExpectWindowChange = 0;
     _latestFrameAt = 0.0;
     [_frameCond broadcast];
     [_frameCond unlock];
+    // Prevent stale pre-restart sequence numbers from stalling post-action frame waits
+    os_unfair_lock_lock(&sActionEpochLock);
+    sActionStartSeq = 0;
+    sActionStartHash = 0;
+    sActionStartRoiHash = 0;
+    os_unfair_lock_unlock(&sActionEpochLock);
 }
 
 - (void)snapshotSeq:(uint64_t *)outSeq
@@ -907,13 +758,8 @@ static int32_t sActionExpectWindowChange = 0;
         } else if (frontPid > 0 && self.lastFilterFrontPid == 0) {
             self.lastFilterFrontPid = frontPid;
         }
-        // Refresh excluded windows filter immediately on app switch or every ~1.2s without restarting stream
-        if (frontChanged || (now - self.lastFilterUpdateAt) >= 1.2) {
-            self.lastFilterUpdateAt = now;
-            [self.stream updateContentFilter:filter completionHandler:^(NSError *error) {
-                (void)error;
-            }];
-        }
+        // Unobstructed display filter (`excludingWindows:@[]`) never excludes any window,
+        // so the stream stays hot continuously with zero periodic content-filter mutations!
         return YES;
     }
 
@@ -1341,7 +1187,7 @@ void halo_capture_stream_stop(void) {
     @autoreleasepool {
         NSLock *lock = haloCaptureLock();
         [lock lock];
-        [[HaloStreamFrameCache shared] stopStream];
+        [HaloStreamFrameCache stopAllStreams];
         [lock unlock];
     }
 }
@@ -1503,50 +1349,6 @@ char *halo_compose_contact_sheet_json(
     }
 }
 
-// Picks the display focus point for single-screen live screen share: prefers the center of
-// the frontmost non-Halo target app's topmost normal window (so multi-monitor users don't get
-// stuck viewing Monitor 1 just because their resting physical cursor is on Monitor 1).
-static CGPoint preferredLiveFocusPoint(pid_t excludePid, pid_t cursorPid, CGPoint fallbackCursor) {
-    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-    CFArrayRef cfList = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID
-    );
-    NSArray *winList = cfList ? CFBridgingRelease(cfList) : @[];
-    pid_t preferredPid = 0;
-    if (front) {
-        pid_t fpid = front.processIdentifier;
-        NSString *fbid = [(front.bundleIdentifier ?: @"") lowercaseString];
-        NSString *fname = [(front.localizedName ?: @"") lowercaseString];
-        BOOL skipFront = (excludePid > 0 && fpid == excludePid) ||
-            (cursorPid > 0 && fpid == cursorPid) ||
-            [fbid isEqualToString:@"me.evanlong.halo"] ||
-            [fname isEqualToString:@"halo-cursor"];
-        if (!skipFront) {
-            preferredPid = fpid;
-        }
-    }
-    for (NSDictionary *info in winList) {
-        NSNumber *layerNum = info[(NSString *)kCGWindowLayer];
-        if (layerNum && layerNum.intValue != 0) continue;
-        NSNumber *alphaNum = info[(NSString *)kCGWindowAlpha];
-        if (alphaNum && alphaNum.doubleValue < 0.05) continue;
-        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
-        if (!pidNum || pidNum.intValue <= 0) continue;
-        pid_t pid = (pid_t)pidNum.intValue;
-        if (preferredPid > 0 && pid != preferredPid) continue;
-        if ((excludePid > 0 && pid == excludePid) || (cursorPid > 0 && pid == cursorPid)) continue;
-        NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
-        CGRect rect = CGRectZero;
-        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
-            continue;
-        }
-        if (rect.size.width < 120.0 || rect.size.height < 80.0) continue;
-        return CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
-    }
-    return fallbackCursor;
-}
-
 char *halo_capture_screens_json(
     int32_t max_width,
     double quality,
@@ -1563,6 +1365,12 @@ char *halo_capture_screens_json(
     int32_t max_frame_age_ms,
     int32_t compose_multi_display
 ) {
+    (void)cursor_only;
+    (void)exclude_pid;
+    (void)cursor_pid;
+    (void)prev_frame_hash;
+    (void)skip_if_unchanged;
+    (void)compose_multi_display;
     @autoreleasepool {
         halo_ensure_windows_shareable();
         CFAbsoluteTime tStart = CFAbsoluteTimeGetCurrent();
@@ -1579,13 +1387,7 @@ char *halo_capture_screens_json(
         @try {
             NSError *contentErr = nil;
             BOOL contentTimedOut = NO;
-            BOOL forceRefreshContent = NO;
-            if (require_fresh_after_action != 0) {
-                os_unfair_lock_lock(&sActionEpochLock);
-                forceRefreshContent = (sActionExpectWindowChange != 0);
-                os_unfair_lock_unlock(&sActionEpochLock);
-            }
-            SCShareableContent *content = fetchShareableContentCached(forceRefreshContent, &contentErr, &contentTimedOut);
+            SCShareableContent *content = fetchShareableContentCached(NO, &contentErr, &contentTimedOut);
             if (!content || content.displays.count == 0) {
                 double elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0;
                 return copyJsonCString(@{
@@ -1598,43 +1400,28 @@ char *halo_capture_screens_json(
                 });
             }
 
-            BOOL recordingActive = NO;
-            NSMutableArray<SCWindow *> *excluded = buildExcludedCaptureWindows(
-                content,
-                (pid_t)exclude_pid,
-                (pid_t)cursor_pid,
-                &recordingActive
-            );
+            BOOL recordingActive = detectRecordingActive(content);
             CGPoint cursorCg = currentCursorCGPoint();
-            CGPoint focusPt = (cursor_only && content.displays.count > 1)
-                ? preferredLiveFocusPoint((pid_t)exclude_pid, (pid_t)cursor_pid, cursorCg)
-                : cursorCg;
 
-            // Thread-safe CoreGraphics display bounds (top-left origin, logical points)
+            // Always capture EVERY connected display completely (zero hiding, zero cropping,
+            // zero excluded windows), placing the display holding the cursor first.
             NSArray<SCDisplay *> *sortedDisplays = [content.displays sortedArrayUsingComparator:^NSComparisonResult(SCDisplay *a, SCDisplay *b) {
                 CGRect ra = CGDisplayBounds(a.displayID);
                 CGRect rb = CGDisplayBounds(b.displayID);
-                BOOL aHas = CGRectContainsPoint(ra, focusPt);
-                BOOL bHas = CGRectContainsPoint(rb, focusPt);
+                BOOL aHas = CGRectContainsPoint(ra, cursorCg);
+                BOOL bHas = CGRectContainsPoint(rb, cursorCg);
                 if (aHas != bHas) return aHas ? NSOrderedAscending : NSOrderedDescending;
                 return NSOrderedSame;
             }];
 
             NSUInteger totalDisplays = sortedDisplays.count;
-            BOOL wantMultiCompose = (compose_multi_display != 0 && totalDisplays > 1);
-            if (cursor_only && !wantMultiCompose && totalDisplays > 1) {
-                sortedDisplays = @[sortedDisplays.firstObject];
-            }
-
-            NSUInteger screenCount = sortedDisplays.count;
+            NSUInteger screenCount = totalDisplays;
             CGImageRef *rawImages = (CGImageRef *)calloc(screenCount, sizeof(CGImageRef));
             CGRect *screenBounds = (CGRect *)calloc(screenCount, sizeof(CGRect));
             BOOL *cursorFlags = (BOOL *)calloc(screenCount, sizeof(BOOL));
             __block NSError *lastCapErr = nil;
             __block BOOL lastCapTimedOut = NO;
             uint64_t primaryFrameHash = 0;
-            BOOL earlyUnchanged = NO;
-            uint64_t earlyUnchangedHash = prev_frame_hash;
             NSString *frameSource = @"oneshot";
             BOOL screenChangedFlag = YES;
             BOOL roiChangedFlag = NO;
@@ -1658,435 +1445,166 @@ char *halo_capture_screens_json(
                     bounds = CGRectMake(display.frame.origin.x, display.frame.origin.y, (CGFloat)display.width, (CGFloat)display.height);
                 }
                 screenBounds[idx] = bounds;
-                cursorFlags[idx] = CGRectContainsPoint(bounds, focusPt) || (totalDisplays <= 1 && idx == 0);
+                cursorFlags[idx] = CGRectContainsPoint(bounds, cursorCg) || (totalDisplays <= 1 && idx == 0);
             }
 
-            // Phase 1 (under lock): acquire raw CGImageRefs (fast stream path for single screen,
-            // parallel GCD dispatch_apply for multi-monitor one-shot captures).
-            if (screenCount == 1) {
-                SCDisplay *display = sortedDisplays[0];
-                CGRect bounds = screenBounds[0];
-                CGFloat backingScale = displayBackingScaleFactor(display.displayID, bounds.size.width);
-                NSInteger targetW = 1280, targetH = 800;
-                pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, maxW, aspect_align != 0, &targetW, &targetH);
-                SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                                  excludingWindows:excluded];
-                CGImageRef capturedImg = NULL;
+            // Phase 1 (under lock): acquire raw full-screen CGImageRefs from persistent per-display
+            // 30fps SCStreams with ZERO excluded windows (`excludingWindows:@[]`).
+            os_unfair_lock errLock = OS_UNFAIR_LOCK_INIT;
+            os_unfair_lock *errLockPtr = &errLock;
+            __block NSString *primarySource = @"oneshot";
+            __block BOOL primaryChanged = YES;
+            __block BOOL primaryRoiChanged = NO;
+            __block int64_t primaryAgeMs = 0;
+            dispatch_queue_t qCap = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
 
-                if (use_stream_cache) {
-                    HaloStreamFrameCache *cache = [HaloStreamFrameCache shared];
-                    NSError *streamErr = nil;
-                    BOOL streamReady = [cache ensureRunningForDisplay:display
-                                                               filter:filter
-                                                                width:targetW
-                                                               height:targetH
-                                                           showCursor:(show_cursor != 0)
-                                                                error:&streamErr];
-                    if (streamReady) {
-                        uint64_t seq = 0;
-                        if (require_fresh_after_action != 0) {
-                            BOOL changed = NO;
-                            BOOL roiChanged = NO;
-                            int64_t age = 0;
-                            capturedImg = [cache copyFreshImageAfterActionWithBudgetMs:fresh_wait_budget_ms
-                                                                                outSeq:&seq
-                                                                      outScreenChanged:&changed
-                                                                         outRoiChanged:&roiChanged
-                                                                         outFrameAgeMs:&age];
-                            if (capturedImg) {
-                                cache.lastReadSeq = seq;
-                                screenChangedFlag = changed;
-                                roiChangedFlag = roiChanged;
-                                frameAgeMs = age;
-                                frameSource = changed ? @"scstream_fresh" : @"scstream_unchanged";
-                            }
-                        } else {
-                            BOOL streamUnchanged = NO;
-                            int64_t age = 0;
-                            uint64_t checkSeq = (skip_if_unchanged != 0 && prev_frame_hash != 0 && max_frame_age_ms <= 0) ? cache.lastReadSeq : 0;
-                            capturedImg = [cache copyLatestImageWithSeq:&seq
-                                                          outFrameAgeMs:&age
-                                                      unchangedSinceSeq:checkSeq
-                                                          maxFrameAgeMs:max_frame_age_ms
-                                                        outWasUnchanged:&streamUnchanged];
-                            frameAgeMs = age;
-                            if (streamUnchanged) {
-                                earlyUnchanged = YES;
-                                earlyUnchangedHash = prev_frame_hash;
-                                screenChangedFlag = NO;
-                                frameSource = @"scstream_unchanged";
-                            } else if (capturedImg) {
-                                cache.lastReadSeq = seq;
-                                frameSource = @"scstream_live";
-                            }
-                        }
-                    } else if (streamErr) {
-                        lastCapErr = streamErr;
-                    }
-                }
-
-                if (!earlyUnchanged && !capturedImg) {
+            void (^captureDisplayAt)(size_t) = ^(size_t idx) {
+                @autoreleasepool {
+                    SCDisplay *display = sortedDisplays[idx];
+                    CGRect bounds = screenBounds[idx];
+                    CGFloat backingScale = displayBackingScaleFactor(display.displayID, bounds.size.width);
+                    NSInteger targetW = 1280, targetH = 800;
+                    pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, maxW, aspect_align != 0, &targetW, &targetH);
+                    // Unobstructed full-display filter: ZERO excluded windows, ZERO shielding
+                    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
+                                                                      excludingWindows:@[]];
+                    CGImageRef img = NULL;
                     NSError *err = nil;
                     BOOL timedOut = NO;
-                    capturedImg = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
-                    frameSource = use_stream_cache
-                        ? (max_frame_age_ms > 0 ? @"oneshot_fresh" : @"oneshot_fallback")
-                        : @"oneshot";
-                    frameAgeMs = 0;
-                    if (err) lastCapErr = err;
-                    if (timedOut) lastCapTimedOut = YES;
-                }
-                rawImages[0] = capturedImg;
-            } else {
-                // Multi-monitor parallel acquisition via GCD concurrent queue.
-                // In `compose_multi_display` mode, Display 0 uses the hot 30fps
-                // SCStream ring buffer while secondary displays capture compact thumbnails in parallel.
-                os_unfair_lock errLock = OS_UNFAIR_LOCK_INIT;
-                os_unfair_lock *errLockPtr = &errLock;
-                __block NSString *primarySource = @"oneshot";
-                __block BOOL primaryChanged = YES;
-                __block BOOL primaryRoiChanged = NO;
-                __block int64_t primaryAgeMs = 0;
-                dispatch_queue_t qCap = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-                dispatch_apply(screenCount, qCap, ^(size_t idx) {
-                    @autoreleasepool {
-                        SCDisplay *display = sortedDisplays[idx];
-                        CGRect bounds = screenBounds[idx];
-                        CGFloat backingScale = displayBackingScaleFactor(display.displayID, bounds.size.width);
-                        NSInteger capMaxW = (wantMultiCompose && idx > 0) ? MIN((NSInteger)340, MAX((NSInteger)240, maxW / 3)) : maxW;
-                        NSInteger targetW = 1280, targetH = 800;
-                        pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, capMaxW, aspect_align != 0 && idx == 0, &targetW, &targetH);
-                        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                                          excludingWindows:excluded];
-                        CGImageRef img = NULL;
-                        NSError *err = nil;
-                        BOOL timedOut = NO;
 
-                        if (idx == 0 && use_stream_cache) {
-                            HaloStreamFrameCache *cache = [HaloStreamFrameCache shared];
-                            NSError *streamErr = nil;
-                            BOOL streamReady = [cache ensureRunningForDisplay:display
-                                                                       filter:filter
-                                                                        width:targetW
-                                                                       height:targetH
-                                                                   showCursor:(show_cursor != 0)
-                                                                        error:&streamErr];
-                            if (streamReady) {
-                                uint64_t seq = 0;
-                                if (require_fresh_after_action != 0) {
-                                    BOOL chg = NO;
-                                    BOOL roiChg = NO;
-                                    int64_t age = 0;
-                                    img = [cache copyFreshImageAfterActionWithBudgetMs:fresh_wait_budget_ms
-                                                                                outSeq:&seq
-                                                                      outScreenChanged:&chg
-                                                                         outRoiChanged:&roiChg
-                                                                         outFrameAgeMs:&age];
-                                    if (img) {
-                                        cache.lastReadSeq = seq;
-                                        primaryChanged = chg;
-                                        primaryRoiChanged = roiChg;
-                                        primaryAgeMs = age;
-                                        primarySource = chg ? @"scstream_fresh" : @"scstream_unchanged";
-                                    }
-                                } else {
-                                    BOOL streamUnchanged = NO;
-                                    int64_t age = 0;
-                                    img = [cache copyLatestImageWithSeq:&seq
-                                                          outFrameAgeMs:&age
-                                                      unchangedSinceSeq:0
-                                                          maxFrameAgeMs:max_frame_age_ms
-                                                        outWasUnchanged:&streamUnchanged];
-                                    if (img) {
-                                        cache.lastReadSeq = seq;
+                    if (use_stream_cache) {
+                        HaloStreamFrameCache *cache = [HaloStreamFrameCache cacheForDisplayID:display.displayID setPrimary:(idx == 0)];
+                        NSError *streamErr = nil;
+                        BOOL streamReady = [cache ensureRunningForDisplay:display
+                                                                   filter:filter
+                                                                    width:targetW
+                                                                   height:targetH
+                                                               showCursor:(show_cursor != 0)
+                                                                    error:&streamErr];
+                        if (streamReady) {
+                            uint64_t seq = 0;
+                            if (idx == 0 && require_fresh_after_action != 0) {
+                                BOOL chg = NO;
+                                BOOL roiChg = NO;
+                                int64_t age = 0;
+                                img = [cache copyFreshImageAfterActionWithBudgetMs:fresh_wait_budget_ms
+                                                                            outSeq:&seq
+                                                                  outScreenChanged:&chg
+                                                                     outRoiChanged:&roiChg
+                                                                     outFrameAgeMs:&age];
+                                if (img) {
+                                    cache.lastReadSeq = seq;
+                                    primaryChanged = chg;
+                                    primaryRoiChanged = roiChg;
+                                    primaryAgeMs = age;
+                                    primarySource = chg ? @"scstream_fresh" : @"scstream_live";
+                                }
+                            } else {
+                                BOOL streamUnchanged = NO;
+                                int64_t age = 0;
+                                img = [cache copyLatestImageWithSeq:&seq
+                                                      outFrameAgeMs:&age
+                                                  unchangedSinceSeq:0
+                                                      maxFrameAgeMs:max_frame_age_ms
+                                                    outWasUnchanged:&streamUnchanged];
+                                if (img) {
+                                    cache.lastReadSeq = seq;
+                                    if (idx == 0) {
                                         primaryAgeMs = age;
                                         primarySource = @"scstream_live";
                                     }
                                 }
-                            } else if (streamErr) {
-                                err = streamErr;
                             }
-                        }
-
-                        if (!img) {
-                            img = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
-                        }
-                        rawImages[idx] = img;
-                        if (err || timedOut) {
-                            os_unfair_lock_lock(errLockPtr);
-                            if (err) lastCapErr = err;
-                            if (timedOut) lastCapTimedOut = YES;
-                            os_unfair_lock_unlock(errLockPtr);
+                        } else if (streamErr) {
+                            err = streamErr;
                         }
                     }
-                });
-                if (use_stream_cache && rawImages[0]) {
-                    frameSource = primarySource;
-                    screenChangedFlag = primaryChanged;
-                    roiChangedFlag = primaryRoiChanged;
-                    frameAgeMs = primaryAgeMs;
+
+                    if (!img) {
+                        img = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
+                        if (idx == 0 && img) {
+                            primarySource = use_stream_cache ? @"oneshot_fallback" : @"oneshot";
+                            primaryAgeMs = 0;
+                        }
+                    }
+                    rawImages[idx] = img;
+                    if (err || timedOut) {
+                        os_unfair_lock_lock(errLockPtr);
+                        if (err) lastCapErr = err;
+                        if (timedOut) lastCapTimedOut = YES;
+                        os_unfair_lock_unlock(errLockPtr);
+                    }
                 }
+            };
+
+            if (screenCount == 1) {
+                captureDisplayAt(0);
+            } else {
+                dispatch_apply(screenCount, qCap, captureDisplayAt);
             }
 
-            if (!earlyUnchanged && rawImages[0]) {
+            if (rawImages[0]) {
                 primaryFrameHash = computeCGImageFrameHash(rawImages[0]);
-                if (require_fresh_after_action == 0 &&
-                    skip_if_unchanged != 0 &&
-                    cursor_only != 0 &&
-                    prev_frame_hash != 0 &&
-                    primaryFrameHash == prev_frame_hash) {
-                    earlyUnchanged = YES;
-                    earlyUnchangedHash = primaryFrameHash;
-                }
+                frameSource = primarySource;
+                screenChangedFlag = primaryChanged;
+                roiChangedFlag = primaryRoiChanged;
+                frameAgeMs = primaryAgeMs;
             }
 
-            NSUInteger excludedCount = excluded.count;
-
-            // Release capture lock BEFORE CPU-intensive parallel JPEG/Base64 encoding & overlay probing!
+            // Release capture lock BEFORE CPU-intensive parallel JPEG/Base64 encoding!
             [lock unlock];
             lockHeld = NO;
 
-            if (earlyUnchanged) {
-                for (NSUInteger i = 0; i < screenCount; i++) {
-                    if (rawImages[i]) CGImageRelease(rawImages[i]);
-                }
-                free(rawImages);
-                free(screenBounds);
-                free(cursorFlags);
-                double elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0;
-                return copyJsonCString(@{
-                    @"ok": @YES,
-                    @"unchanged": @YES,
-                    @"screenChanged": @NO,
-                    @"roiChanged": @NO,
-                    @"frameSource": frameSource ?: @"scstream_unchanged",
-                    @"frameAgeMs": @(frameAgeMs),
-                    @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)earlyUnchangedHash],
-                    @"recordingActive": @(recordingActive),
-                    @"excludedWindowCount": @(excludedCount),
-                    @"captureMs": @((NSInteger)llround(elapsedMs)),
-                    @"cursorX": @(cursorCg.x),
-                    @"cursorY": @(cursorCg.y),
-                    @"screens": @[],
-                });
-            }
-
             // Phase 2 (off-lock, multi-threaded): encode all display JPEGs + Base64 in parallel
-            // while concurrently probing active macOS system overlays!
-            __block NSArray<NSDictionary *> *activeOverlays = @[];
             dispatch_queue_t qWork = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-            dispatch_group_t grp = dispatch_group_create();
-            dispatch_group_async(grp, qWork, ^{
-                @autoreleasepool {
-                    activeOverlays = collectActiveSystemOverlays(
-                        (pid_t)exclude_pid,
-                        (pid_t)cursor_pid,
-                        nil
-                    );
-                }
-            });
-
             NSMutableArray *encodedSlots = [NSMutableArray arrayWithCapacity:screenCount];
             for (NSUInteger i = 0; i < screenCount; i++) {
                 [encodedSlots addObject:[NSNull null]];
             }
-            NSDictionary *compositeLayoutDict = nil;
 
-            // Multi-display single-frame composition: stitch active display (left) + secondary
-            // display thumbnail strip (right) into ONE single frame so multi-monitor users pay 1x
-            // vision token latency while keeping full awareness and clickable thumbnail coordinates.
-            if (wantMultiCompose && screenCount > 1 && rawImages[0] != NULL) {
-                CGImageRef activeImg = rawImages[0];
-                NSInteger activeW = (NSInteger)CGImageGetWidth(activeImg);
-                NSInteger activeH = (NSInteger)CGImageGetHeight(activeImg);
-                const NSInteger gap = 8;
-                const NSInteger pad = 6;
-                NSInteger stripW = MIN((NSInteger)260, MAX((NSInteger)180, activeW / 4));
-                NSInteger compW = activeW + gap + stripW + pad;
-                NSInteger compH = activeH;
+            os_unfair_lock slotLock = OS_UNFAIR_LOCK_INIT;
+            os_unfair_lock *slotLockPtr = &slotLock;
+            dispatch_apply(screenCount, qWork, ^(size_t idx) {
+                @autoreleasepool {
+                    CGImageRef img = rawImages[idx];
+                    if (!img) return;
+                    NSInteger actualW = (NSInteger)CGImageGetWidth(img);
+                    NSInteger actualH = (NSInteger)CGImageGetHeight(img);
+                    NSData *jpegData = encodeCGImageAsJPEG(img, q);
+                    CGImageRelease(img);
+                    rawImages[idx] = NULL;
+                    if (!jpegData || jpegData.length == 0) return;
 
-                CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                if (!cs) cs = CGColorSpaceCreateDeviceRGB();
-                CGContextRef ctx = CGBitmapContextCreate(
-                    NULL,
-                    (size_t)compW,
-                    (size_t)compH,
-                    8,
-                    (size_t)compW * 4,
-                    cs,
-                    kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
-                );
-                CGColorSpaceRelease(cs);
-
-                if (ctx) {
-                    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-                    CGContextSetRGBFillColor(ctx, 0.07, 0.075, 0.09, 1.0);
-                    CGContextFillRect(ctx, CGRectMake(0, 0, compW, compH));
-
-                    // Draw active display at top-left (CoreGraphics origin is bottom-left)
-                    CGContextDrawImage(ctx, CGRectMake(0, 0, activeW, activeH), activeImg);
-                    CGContextSetRGBStrokeColor(ctx, 1.0, 0.32, 0.25, 0.92);
-                    CGContextSetLineWidth(ctx, 2.0);
-                    CGContextStrokeRect(ctx, CGRectMake(1, 1, activeW - 2, activeH - 2));
-
-                    NSGraphicsContext *nsCtx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
-                    NSGraphicsContext *prevCtx = [NSGraphicsContext currentContext];
-                    [NSGraphicsContext setCurrentContext:nsCtx];
-                    NSDictionary *pillAttrs = @{
-                        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightBold],
-                        NSForegroundColorAttributeName: [NSColor whiteColor],
-                    };
-
-                    NSMutableArray<NSDictionary *> *thumbEntries = [NSMutableArray arrayWithCapacity:screenCount];
-                    // Entry 0 represents active display's full rect in normalized 0..1000 space
-                    double actNormW = ((double)activeW / (double)compW) * 1000.0;
-                    double actNormH = 1000.0;
-                    NSDictionary *activeRectDict = @{
-                        @"normX": @(0.0),
-                        @"normY": @(0.0),
-                        @"normW": @(actNormW),
-                        @"normH": @(actNormH),
-                        @"screenIndex": @(1),
-                        @"logicalOriginX": @(screenBounds[0].origin.x),
-                        @"logicalOriginY": @(screenBounds[0].origin.y),
-                        @"logicalWidth": @(screenBounds[0].size.width),
-                        @"logicalHeight": @(screenBounds[0].size.height),
-                    };
-
-                    NSUInteger secondaryCount = screenCount - 1;
-                    NSInteger availH = MAX((NSInteger)120, compH - pad * 2 - gap * (NSInteger)(secondaryCount > 1 ? secondaryCount - 1 : 0));
-                    NSInteger maxSlotH = availH / (NSInteger)MAX((NSUInteger)1, secondaryCount);
-                    NSInteger curTopY = pad; // top-down pixel offset
-
-                    for (NSUInteger idx = 1; idx < screenCount; idx++) {
-                        CGImageRef secImg = rawImages[idx];
-                        if (!secImg) continue;
-                        double sw = (double)CGImageGetWidth(secImg);
-                        double sh = (double)CGImageGetHeight(secImg);
-                        if (sw <= 0 || sh <= 0) continue;
-                        double scale = fmin((double)stripW / sw, (double)maxSlotH / sh);
-                        NSInteger tw = MAX((NSInteger)40, (NSInteger)llround(sw * scale));
-                        NSInteger th = MAX((NSInteger)30, (NSInteger)llround(sh * scale));
-                        NSInteger tx = activeW + gap + (stripW - tw) / 2;
-                        NSInteger cgY = compH - curTopY - th;
-                        CGRect dstRect = CGRectMake((CGFloat)tx, (CGFloat)cgY, (CGFloat)tw, (CGFloat)th);
-                        CGContextDrawImage(ctx, dstRect, secImg);
-                        CGContextSetRGBStrokeColor(ctx, 0.72, 0.75, 0.82, 0.75);
-                        CGContextSetLineWidth(ctx, 1.5);
-                        CGContextStrokeRect(ctx, dstRect);
-
-                        NSString *tag = [NSString stringWithFormat:@"Screen %lu", (unsigned long)(idx + 1)];
-                        NSSize tsz = [tag sizeWithAttributes:pillAttrs];
-                        CGFloat pw = fmin(tsz.width + 12.0, (CGFloat)tw - 6.0);
-                        CGFloat ph = 18.0;
-                        CGRect pRect = CGRectMake((CGFloat)tx + 4.0, (CGFloat)cgY + (CGFloat)th - ph - 4.0, pw, ph);
-                        CGContextSetRGBFillColor(ctx, 0.04, 0.04, 0.06, 0.85);
-                        CGContextFillRect(ctx, pRect);
-                        [tag drawInRect:NSMakeRect(pRect.origin.x + 5.0, pRect.origin.y + 1.5, pw - 8.0, ph - 2.0)
-                         withAttributes:pillAttrs];
-
-                        [thumbEntries addObject:@{
-                            @"screenIndex": @(idx + 1),
-                            @"normX": @(((double)tx / (double)compW) * 1000.0),
-                            @"normY": @(((double)curTopY / (double)compH) * 1000.0),
-                            @"normW": @(((double)tw / (double)compW) * 1000.0),
-                            @"normH": @(((double)th / (double)compH) * 1000.0),
-                            @"logicalOriginX": @(screenBounds[idx].origin.x),
-                            @"logicalOriginY": @(screenBounds[idx].origin.y),
-                            @"logicalWidth": @(screenBounds[idx].size.width),
-                            @"logicalHeight": @(screenBounds[idx].size.height),
-                        }];
-                        curTopY += th + gap;
+                    CGRect bounds = screenBounds[idx];
+                    BOOL isCursorScreen = cursorFlags[idx];
+                    NSString *label = nil;
+                    if (totalDisplays <= 1) {
+                        label = [NSString stringWithFormat:@"screen 1 of 1 — cursor is here (image dimensions: %ldx%ld pixels)", (long)actualW, (long)actualH];
+                    } else if (isCursorScreen) {
+                        label = [NSString stringWithFormat:@"screen %lu of %lu — cursor is on this screen (primary focus) (image dimensions: %ldx%ld pixels)",
+                                 (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
+                    } else {
+                        label = [NSString stringWithFormat:@"screen %lu of %lu — secondary screen (image dimensions: %ldx%ld pixels)",
+                                 (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
                     }
-
-                    [NSGraphicsContext setCurrentContext:prevCtx];
-                    CGImageRef compImg = CGBitmapContextCreateImage(ctx);
-                    CGContextRelease(ctx);
-
-                    if (compImg) {
-                        NSData *jpegData = encodeCGImageAsJPEG(compImg, q);
-                        CGImageRelease(compImg);
-                        if (jpegData && jpegData.length > 0) {
-                            compositeLayoutDict = @{
-                                @"compositeWidth": @(compW),
-                                @"compositeHeight": @(compH),
-                                @"activeRect": activeRectDict,
-                                @"thumbnails": thumbEntries,
-                            };
-                            NSString *compLabel = [NSString stringWithFormat:
-                                @"composite multi-display (%lu displays: active screen 1 on left [x:0..%.0f], secondary thumbnails on right; image %ldx%ld)",
-                                (unsigned long)totalDisplays, actNormW, (long)compW, (long)compH];
-                            encodedSlots[0] = @{
-                                @"screenIndex": @(1),
-                                @"label": compLabel,
-                                @"isCursorScreen": @YES,
-                                @"base64": [jpegData base64EncodedStringWithOptions:0],
-                                @"mimeType": @"image/jpeg",
-                                @"imageWidth": @(compW),
-                                @"imageHeight": @(compH),
-                                @"logicalOriginX": @(screenBounds[0].origin.x),
-                                @"logicalOriginY": @(screenBounds[0].origin.y),
-                                @"logicalWidth": @(screenBounds[0].size.width),
-                                @"logicalHeight": @(screenBounds[0].size.height),
-                            };
-                            for (NSUInteger i = 0; i < screenCount; i++) {
-                                if (rawImages[i]) {
-                                    CGImageRelease(rawImages[i]);
-                                    rawImages[i] = NULL;
-                                }
-                            }
-                        }
-                    }
+                    NSDictionary *entry = @{
+                        @"screenIndex": @(idx + 1),
+                        @"label": label,
+                        @"isCursorScreen": @(isCursorScreen),
+                        @"base64": [jpegData base64EncodedStringWithOptions:0],
+                        @"mimeType": @"image/jpeg",
+                        @"imageWidth": @(actualW),
+                        @"imageHeight": @(actualH),
+                        @"logicalOriginX": @(bounds.origin.x),
+                        @"logicalOriginY": @(bounds.origin.y),
+                        @"logicalWidth": @(bounds.size.width),
+                        @"logicalHeight": @(bounds.size.height),
+                    };
+                    os_unfair_lock_lock(slotLockPtr);
+                    encodedSlots[idx] = entry;
+                    os_unfair_lock_unlock(slotLockPtr);
                 }
-            }
-
-            if (!compositeLayoutDict) {
-                os_unfair_lock slotLock = OS_UNFAIR_LOCK_INIT;
-                os_unfair_lock *slotLockPtr = &slotLock;
-                dispatch_apply(screenCount, qWork, ^(size_t idx) {
-                    @autoreleasepool {
-                        CGImageRef img = rawImages[idx];
-                        if (!img) return;
-                        NSInteger actualW = (NSInteger)CGImageGetWidth(img);
-                        NSInteger actualH = (NSInteger)CGImageGetHeight(img);
-                        NSData *jpegData = encodeCGImageAsJPEG(img, q);
-                        CGImageRelease(img);
-                        rawImages[idx] = NULL;
-                        if (!jpegData || jpegData.length == 0) return;
-
-                        CGRect bounds = screenBounds[idx];
-                        BOOL isCursorScreen = cursorFlags[idx];
-                        NSString *label = nil;
-                        if (totalDisplays <= 1) {
-                            label = [NSString stringWithFormat:@"screen 1 of 1 — cursor is here (image dimensions: %ldx%ld pixels)", (long)actualW, (long)actualH];
-                        } else if (isCursorScreen) {
-                            label = [NSString stringWithFormat:@"screen %lu of %lu — cursor is on this screen (primary focus) (image dimensions: %ldx%ld pixels)",
-                                     (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
-                        } else {
-                            label = [NSString stringWithFormat:@"screen %lu of %lu — secondary screen (image dimensions: %ldx%ld pixels)",
-                                     (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
-                        }
-                        NSDictionary *entry = @{
-                            @"screenIndex": @(idx + 1),
-                            @"label": label,
-                            @"isCursorScreen": @(isCursorScreen),
-                            @"base64": [jpegData base64EncodedStringWithOptions:0],
-                            @"mimeType": @"image/jpeg",
-                            @"imageWidth": @(actualW),
-                            @"imageHeight": @(actualH),
-                            @"logicalOriginX": @(bounds.origin.x),
-                            @"logicalOriginY": @(bounds.origin.y),
-                            @"logicalWidth": @(bounds.size.width),
-                            @"logicalHeight": @(bounds.size.height),
-                        };
-                        os_unfair_lock_lock(slotLockPtr);
-                        encodedSlots[idx] = entry;
-                        os_unfair_lock_unlock(slotLockPtr);
-                    }
-                });
-            }
-
-            dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+            });
 
             for (NSUInteger i = 0; i < screenCount; i++) {
                 if (rawImages[i]) CGImageRelease(rawImages[i]);
@@ -2111,31 +1629,27 @@ char *halo_capture_screens_json(
                         ? @"ScreenCaptureKit frame capture timed out"
                         : (lastCapErr ? (lastCapErr.localizedDescription ?: @"No display frame captured") : @"No display frame captured"),
                     @"recordingActive": @(recordingActive),
-                    @"excludedWindowCount": @(excludedCount),
+                    @"excludedWindowCount": @(0),
                     @"captureMs": @((NSInteger)llround(elapsedMs)),
                 });
             }
 
-            NSMutableDictionary *respDict = [NSMutableDictionary dictionaryWithDictionary:@{
+            return copyJsonCString(@{
                 @"ok": @YES,
                 @"unchanged": @NO,
                 @"screenChanged": @(screenChangedFlag),
                 @"roiChanged": @(roiChangedFlag),
-                @"frameSource": frameSource ?: @"oneshot",
+                @"frameSource": frameSource ?: @"scstream_live",
                 @"frameAgeMs": @(frameAgeMs),
                 @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)primaryFrameHash],
                 @"recordingActive": @(recordingActive),
-                @"excludedWindowCount": @(excludedCount),
+                @"excludedWindowCount": @(0),
                 @"captureMs": @((NSInteger)llround(elapsedMs)),
                 @"screens": captured,
                 @"cursorX": @(cursorCg.x),
                 @"cursorY": @(cursorCg.y),
-                @"activeSystemOverlays": activeOverlays,
-            }];
-            if (compositeLayoutDict) {
-                respDict[@"compositeLayout"] = compositeLayoutDict;
-            }
-            return copyJsonCString(respDict);
+                @"activeSystemOverlays": @[],
+            });
         } @finally {
             if (lockHeld) {
                 [lock unlock];
@@ -2387,7 +1901,10 @@ char *halo_window_at_point_json(double x, double y, int32_t self_pid, int32_t cu
             BOOL isHaloSelf = (self_pid > 0 && pid == (pid_t)self_pid) || [lowerBid isEqualToString:@"me.evanlong.halo"];
             BOOL isFrontmost = (frontPid > 0 && pid == frontPid);
             BOOL isSystemOverlay = (layer > 0) ||
-                isInteractiveSystemOverlayBundle(lowerBid) ||
+                [lowerBid isEqualToString:@"com.apple.screencaptureui"] ||
+                [lowerBid isEqualToString:@"com.apple.controls.screenshot"] ||
+                [lowerBid isEqualToString:@"com.apple.screenshot.launcher"] ||
+                [lowerBid isEqualToString:@"com.apple.spotlight"] ||
                 [lowerBid isEqualToString:@"com.apple.controlcenter"] ||
                 [lowerBid isEqualToString:@"com.apple.systemuiserver"] ||
                 [lowerBid isEqualToString:@"com.apple.notificationcenterui"] ||
