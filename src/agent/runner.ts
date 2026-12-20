@@ -58,15 +58,18 @@ import {
   setCursorActivity,
   setCursorCircleHoldActive,
 } from "./cursor-status";
-import { Native, type AxNode, type CapturedScreen, type ScreenCaptureResult } from "../native";
+import { Native, type AxNode, type CapturedScreen, type CompositeDisplayLayout, type ScreenCaptureResult } from "../native";
 import {
   buildEffectiveSystemPrompt,
+  buildSplitSystemPrompt,
   compactConversationIfNeeded,
   isContextOverflowError,
   sanitizeMessageHistory,
   type PlanStepStatus,
   type TaskPlanStep,
 } from "./context";
+import { InputGuard, STALE_INPUT_NACK_PAYLOAD } from "./input-guard";
+import { StreamingActionQueue } from "./action-queue";
 import {
   activeAgent,
   activeAgentId,
@@ -96,6 +99,7 @@ import { getToolsForMode } from "./tools";
 import { workspaceContextVersion } from "./live-sync";
 import { executeMcpTool, isMcpToolName } from "./mcp";
 import {
+  buildAppAwareMemoryHint,
   buildKnowledgePromptSection,
   readKnowledgeNote,
   saveKnowledgeNote,
@@ -395,7 +399,34 @@ let runningSessionId: string | null = null;
 let pendingReplaceStepsSessionId: string | null = null;
 let lastCaptureMeta: CaptureMeta | null = null;
 let lastCaptureScreens: CapturedScreen[] = [];
+let lastCompositeLayout: CompositeDisplayLayout | null = null;
 let lastFrontmostApp = "";
+let lastCursorPos: { x: number; y: number } | null = null;
+/** Engages synchronous AX micro-snap ONLY after a visual click produced `screenChanged=false`. */
+let liveNoChangeRecoveryActive = false;
+const controlInputGuard = new InputGuard();
+
+export function formatCompositeLayoutSummary(layout: CompositeDisplayLayout | null | undefined): string {
+  if (!layout || !layout.activeRect) return "";
+  const a = layout.activeRect;
+  const thumbs = (layout.thumbnails ?? [])
+    .map(
+      (t) =>
+        `Screen ${t.screenIndex} thumbnail [x:${Math.round(t.normX)}..${Math.round(t.normX + t.normW)}, y:${Math.round(t.normY)}..${Math.round(t.normY + t.normH)}]`,
+    )
+    .join(", ");
+  return `Multi-display single frame: active Screen ${a.screenIndex} at top-left [x:0..${Math.round(a.normW)}, y:0..${Math.round(a.normH)}] (red border)${thumbs ? `; ${thumbs}` : ""}. Use coordinate_space='normalized' (0..1000) directly on this image; clicking/moving into a thumbnail switches to that display.`;
+}
+
+function getAppAwareMemoryHintForApp(frontmostApp: string): string {
+  const clean = frontmostApp.trim();
+  if (!clean || clean.length < 2) return "";
+  const memHits = searchMemories(clean, { limit: 3 });
+  return buildAppAwareMemoryHint(
+    clean,
+    memHits.map((m) => ({ content: m.content, category: m.category })),
+  );
+}
 
 /**
  * Sessionless execution context — strictly decoupled from read-only UI inspection
@@ -439,7 +470,10 @@ function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
   if (opts?.clearVisualCache !== false) {
     lastCaptureMeta = null;
     lastCaptureScreens = [];
+    lastCompositeLayout = null;
     lastFrontmostApp = "";
+    lastCursorPos = null;
+    liveNoChangeRecoveryActive = false;
     lastFailedTaskPrompt = "";
   }
 }
@@ -664,6 +698,7 @@ export function resolveTargetCoords(
   },
   screens: CapturedScreen[] = lastCaptureScreens,
   fallbackMeta: CaptureMeta | null = lastCaptureMeta,
+  compositeLayout: CompositeDisplayLayout | null = lastCompositeLayout,
 ): ResolvedCoordTarget {
   const requestedSpace =
     typeof args.coordinateSpace === "string" ? args.coordinateSpace.trim().toLowerCase() : "";
@@ -672,6 +707,88 @@ export function resolveTargetCoords(
     typeof args.screen === "number" && Number.isFinite(args.screen)
       ? Math.round(args.screen)
       : null;
+
+  // Skydive-style MultiDisplayComposition coordinate mapping:
+  // When the latest frame is a stitched multi-display composite image and `coordinate_space` is
+  // `normalized` (0..1000 on the composite frame), map points inside `activeRect` to Screen 1's
+  // exact logical space and points inside any secondary `thumbnail` to that monitor's logical space!
+  if (
+    requestedSpace === "normalized" &&
+    compositeLayout &&
+    compositeLayout.activeRect &&
+    compositeLayout.activeRect.normW > 0 &&
+    compositeLayout.activeRect.normH > 0
+  ) {
+    const mapInRect = (
+      nx: number,
+      ny: number,
+      rect: CompositeDisplayLayout["activeRect"],
+    ): { lx: number; ly: number } => {
+      const rx = Math.max(0, Math.min(1, (nx - rect.normX) / rect.normW));
+      const ry = Math.max(0, Math.min(1, (ny - rect.normY) / rect.normH));
+      return {
+        lx: Math.round(rect.logicalOriginX + rx * rect.logicalWidth),
+        ly: Math.round(rect.logicalOriginY + ry * rect.logicalHeight),
+      };
+    };
+
+    const pickRectForPoint = (nx: number, ny: number) => {
+      if (screenNum && screenNum >= 2) {
+        const explicitThumb = compositeLayout.thumbnails.find((t) => t.screenIndex === screenNum);
+        if (explicitThumb) {
+          // Explicit `screen >= 2` uses 0..1000 within that display directly
+          const clampNorm = (v: number) => Math.max(0, Math.min(v, 1000));
+          return {
+            lx: Math.round(explicitThumb.logicalOriginX + (clampNorm(nx) / 1000) * explicitThumb.logicalWidth),
+            ly: Math.round(explicitThumb.logicalOriginY + (clampNorm(ny) / 1000) * explicitThumb.logicalHeight),
+            rect: explicitThumb,
+          };
+        }
+      }
+      for (const thumb of compositeLayout.thumbnails) {
+        if (
+          nx >= thumb.normX &&
+          nx <= thumb.normX + thumb.normW &&
+          ny >= thumb.normY &&
+          ny <= thumb.normY + thumb.normH
+        ) {
+          const pt = mapInRect(nx, ny, thumb);
+          return { ...pt, rect: thumb };
+        }
+      }
+      const pt = mapInRect(nx, ny, compositeLayout.activeRect);
+      return { ...pt, rect: compositeLayout.activeRect };
+    };
+
+    const p1 = pickRectForPoint(args.x, args.y);
+    const p2 =
+      typeof args.x2 === "number" && typeof args.y2 === "number"
+        ? pickRectForPoint(args.x2, args.y2)
+        : undefined;
+    return {
+      coordinateSpace: "normalized",
+      logicalX: p1.lx,
+      logicalY: p1.ly,
+      logicalX2: p2?.lx,
+      logicalY2: p2?.ly,
+      logicalW:
+        typeof args.w === "number"
+          ? Math.round((args.w / Math.max(1, p1.rect.normW)) * p1.rect.logicalWidth)
+          : undefined,
+      logicalH:
+        typeof args.h === "number"
+          ? Math.round((args.h / Math.max(1, p1.rect.normH)) * p1.rect.logicalHeight)
+          : undefined,
+      screenMeta: {
+        imageWidth: compositeLayout.compositeWidth,
+        imageHeight: compositeLayout.compositeHeight,
+        logicalOriginX: p1.rect.logicalOriginX,
+        logicalOriginY: p1.rect.logicalOriginY,
+        logicalWidth: p1.rect.logicalWidth,
+        logicalHeight: p1.rect.logicalHeight,
+      },
+    };
+  }
 
   const pickedScreen: CaptureMeta | null =
     screenNum && screenNum >= 1 && screenNum <= screens.length
@@ -1105,12 +1222,16 @@ const MID_RUN_STEER_CANCEL_RULE =
 const DIAGNOSTIC_LOG_RULE =
   "DIAGNOSTICS: When asked why a recent action or session failed, call `logs_query` first to pinpoint the cause; use `feedback_prepare` if the user wants to file an issue draft.";
 
-function buildSystemPrompt(
+/**
+ * Builds the KV-cache-stable static prefix and per-turn dynamic tail separately so OpenAI/Gemini
+ * prefix caching and Anthropic explicit `cache_control` achieve maximum cache hit rate.
+ */
+function buildSystemPromptParts(
   visionEnabled: boolean,
   liveVoiceMode = false,
   userPromptHint = "",
   excludeEchoSessionId?: string | null,
-): string {
+): { staticPrefix: string; dynamicSections: string[] } {
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
@@ -1125,9 +1246,9 @@ function buildSystemPrompt(
     "Act directly with macOS mouse/keyboard tools when asked to do something. When pointing out UI elements without clicking, use `annotate_screen` (choose a fitting `style`: `underline`, `box`, `arrow`, `bracket`, `circle`, or `auto`) or inline `[POINT:x,y:label]`.";
 
   const obsHint = liveVoiceMode && visionEnabled
-    ? "LIVE SCREEN ACTIVE: Fresh frames arrive automatically when the user speaks, when the screen changes, and after actions. Call `capture_screen` only if a slow page/animation finishes loading later."
+    ? "LIVE SCREEN ACTIVE: Fresh frames arrive automatically when the user speaks, when the screen changes, and after actions. Call `capture_screen` only if a slow page/animation finishes loading later or when `high_res: true` is needed for tiny text."
     : visionEnabled
-      ? "Call `capture_screen` when visual inspection is needed."
+      ? "LIVE STREAM ACTIVE: Fresh frames arrive automatically after GUI actions; call `capture_screen` only for fresh visual inspection (pass `high_res: true` for dense code/tiny text)."
       : "Vision is disabled; use `get_ui_tree` (`coordinate_space: 'logical'`) and keyboard tools.";
 
   const liveRules = liveVoiceMode
@@ -1145,13 +1266,9 @@ function buildSystemPrompt(
         .join("\n")
     : "";
 
-  return [
+  const staticPrefix = [
     "You are Halo, a macOS personal desktop assistant.",
-    memorySection,
-    knowledgeSection,
     skillsSection,
-    boardSection,
-    workingEchoSection,
     modeDesc,
     liveVoiceMode ? "" : CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
@@ -1166,6 +1283,32 @@ function buildSystemPrompt(
   ]
     .filter(Boolean)
     .join("\n\n");
+
+  const dynamicSections = [
+    memorySection,
+    knowledgeSection,
+    boardSection,
+    workingEchoSection,
+  ].filter(Boolean);
+
+  return { staticPrefix, dynamicSections };
+}
+
+function buildSystemPrompt(
+  visionEnabled: boolean,
+  liveVoiceMode = false,
+  userPromptHint = "",
+  excludeEchoSessionId?: string | null,
+): string {
+  const { staticPrefix, dynamicSections } = buildSystemPromptParts(
+    visionEnabled,
+    liveVoiceMode,
+    userPromptHint,
+    excludeEchoSessionId,
+  );
+  return dynamicSections.length > 0
+    ? `${staticPrefix}\n\n${dynamicSections.join("\n\n")}`
+    : staticPrefix;
 }
 
 function cursorHintForTool(name: string, args: Record<string, unknown>): string | null {
@@ -1574,9 +1717,10 @@ async function executeToolBody(
 ): Promise<ToolExecOutcome> {
   const s = settings();
 
-  if (s.mouseTakeoverGuard && name.startsWith("mouse_")) {
+  if (s.mouseTakeoverGuard && (name.startsWith("mouse_") || name.startsWith("keyboard_"))) {
     const takeover = await Native.checkHumanTakeover(65);
     if (takeover.moved) {
+      controlInputGuard.invalidate("human_takeover");
       throw new Error("__HUMAN_TAKEOVER__");
     }
   }
@@ -1806,13 +1950,16 @@ async function executeToolBody(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
-      const inLiveVoice = realtimeLiveActive();
-      const cap: ScreenCaptureResult = await Native.captureScreen(1920, false, {
-        cursorOnly: inLiveVoice,
-        useStreamCache: inLiveVoice,
-        quality: 0.85,
+      const highRes = args.high_res === true;
+      const maxWidth = highRes ? 1920 : 1280;
+      const quality = highRes ? 0.85 : 0.74;
+      const cap: ScreenCaptureResult = await Native.captureScreen(maxWidth, false, {
+        cursorOnly: false,
+        useStreamCache: !highRes,
+        composeMultiDisplay: true,
+        quality,
         aspectAlign: preset.protocol === "anthropic",
-        ...(inLiveVoice ? { maxFrameAgeMs: 250 } : {}),
+        ...(!highRes ? { maxFrameAgeMs: 400 } : {}),
       });
       lastCaptureMeta = {
         imageWidth: cap.imageWidth,
@@ -1823,7 +1970,11 @@ async function executeToolBody(
         logicalHeight: cap.logicalHeight,
       };
       lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
+      lastCompositeLayout = cap.compositeLayout ?? null;
       if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
+      if (Number.isFinite(cap.cursorX) && Number.isFinite(cap.cursorY)) {
+        lastCursorPos = { x: cap.cursorX, y: cap.cursorY };
+      }
       const multiImages: ImageAttachment[] =
         lastCaptureScreens.length > 0
           ? lastCaptureScreens.map((sc) => ({
@@ -1835,22 +1986,31 @@ async function executeToolBody(
       const activeSystemOverlays = Array.isArray(cap.activeSystemOverlays)
         ? cap.activeSystemOverlays
         : [];
-      const screenSuffix = lastCaptureScreens.length > 1 ? ` · ${lastCaptureScreens.length} 屏` : "";
+      const totalDisplays = cap.compositeLayout
+        ? 1 + (cap.compositeLayout.thumbnails?.length ?? 0)
+        : lastCaptureScreens.length;
+      const screenSuffix = totalDisplays > 1 ? ` · ${totalDisplays} 屏合成` : "";
       const overlaySuffix =
         activeSystemOverlays.length > 0
           ? ` + 系统浮层(${activeSystemOverlays.map((o) => o.appName).join(",")})`
           : "";
       const label = `预览 ${cap.frontmostApp || "桌面"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow.slice(0, 18)}` : ""}${screenSuffix}${overlaySuffix}`;
+      const compositeNote = formatCompositeLayoutSummary(cap.compositeLayout);
+      const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
       return {
         ok: true,
         summary: label,
         content: JSON.stringify({
-          coordinateSpace: "image",
+          coordinateSpace: "normalized",
           imageWidth: cap.imageWidth,
           imageHeight: cap.imageHeight,
           logicalWidth: cap.logicalWidth,
           logicalHeight: cap.logicalHeight,
-          screenCount: Math.max(1, lastCaptureScreens.length),
+          frameSource: cap.frameSource || "scstream_live",
+          frameAgeMs: cap.frameAgeMs ?? 0,
+          screenCount: Math.max(1, totalDisplays),
+          ...(compositeNote ? { multiDisplayGuide: compositeNote } : {}),
+          ...(appHint ? { appExperience: appHint } : {}),
           screens: lastCaptureScreens.map((sc) => ({
             screen: sc.screenIndex,
             isCursorScreen: sc.isCursorScreen,
@@ -1932,6 +2092,7 @@ async function executeToolBody(
           logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
           label: cursorLabel,
           speed: s.mouseSpeed,
+          skipAxProbe: true,
         });
       } finally {
         endSpatialCursorAction(spatialToken);
@@ -1993,9 +2154,14 @@ async function executeToolBody(
               ? "双击"
               : `${modPrefix}点击`);
 
-      // Micro-snap ONLY within 72pt to an interactive AX node when coordinates came from visual guess
+      // Skydive-style pure-vision fast path: skip synchronous AX tree traversal on normal clicks!
+      // Engage local AX micro-snap (<=72pt) ONLY during self-healing recovery after a missed click.
       let snappedAx: AxSnapMatch | null = null;
-      if (realtimeLiveActive() && target.coordinateSpace !== "logical" && rawLabel) {
+      if (
+        liveNoChangeRecoveryActive &&
+        target.coordinateSpace !== "logical" &&
+        rawLabel
+      ) {
         snappedAx = await snapRealtimeClickToAxTree(rawLabel, target.logicalX, target.logicalY);
       }
 
@@ -3020,8 +3186,12 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
   if (creds.visionEnabled) {
     const capStartedAt = Date.now();
     try {
-      const cap = await Native.captureScreen(1920, false, {
-        quality: 0.85,
+      const cap = await Native.captureScreen(1280, false, {
+        cursorOnly: false,
+        useStreamCache: true,
+        composeMultiDisplay: true,
+        quality: 0.74,
+        maxFrameAgeMs: 600,
         aspectAlign: preset.protocol === "anthropic",
       });
       logEvent({
@@ -3032,10 +3202,12 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
         durationMs: cap.captureMs ?? Date.now() - capStartedAt,
         msg: `Captured ${cap.frontmostApp || "Desktop"} (${cap.imageWidth}x${cap.imageHeight})`,
         data: {
-          frameSource: cap.frameSource || "single_shot",
+          frameSource: cap.frameSource || "scstream_live",
           imageSize: `${cap.imageWidth}x${cap.imageHeight}`,
           frontmostApp: cap.frontmostApp || "Desktop",
-          screenCount: Math.max(1, Array.isArray(cap.screens) ? cap.screens.length : 1),
+          screenCount: cap.compositeLayout
+            ? 1 + (cap.compositeLayout.thumbnails?.length ?? 0)
+            : Math.max(1, Array.isArray(cap.screens) ? cap.screens.length : 1),
           ...(cap.frameHash ? { frameHash: cap.frameHash } : {}),
         },
       });
@@ -3048,7 +3220,11 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
         logicalHeight: cap.logicalHeight,
       };
       lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
+      lastCompositeLayout = cap.compositeLayout ?? null;
       if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
+      if (Number.isFinite(cap.cursorX) && Number.isFinite(cap.cursorY)) {
+        lastCursorPos = { x: cap.cursorX, y: cap.cursorY };
+      }
       if (lastCaptureScreens.length > 0) {
         for (const sc of lastCaptureScreens) {
           images.push({ base64: sc.base64, mimeType: sc.mimeType, label: sc.label });
@@ -3056,11 +3232,29 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
       } else {
         images.push({ base64: cap.base64, mimeType: cap.mimeType });
       }
+      const totalDisplays = cap.compositeLayout
+        ? 1 + (cap.compositeLayout.thumbnails?.length ?? 0)
+        : lastCaptureScreens.length;
       const multiNote =
-        lastCaptureScreens.length > 1
-          ? `, ${lastCaptureScreens.length} displays captured (screen 1 is cursor primary focus)`
+        totalDisplays > 1
+          ? cap.compositeLayout
+            ? `, ${totalDisplays} displays stitched into 1 composite frame`
+            : `, ${totalDisplays} displays captured (screen 1 is cursor primary focus)`
           : "";
-      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}.`;
+      turnContext += `\nFrontmost app: ${cap.frontmostApp || "Desktop"} (${cap.frontmostWindow || "no title"}), screen ${cap.imageWidth}x${cap.imageHeight} (logical ${Math.round(cap.logicalWidth)}x${Math.round(cap.logicalHeight)})${multiNote}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
+      const runtimeBlock = controlInputGuard.formatTemporalContext({
+        frontmostApp: cap.frontmostApp || lastFrontmostApp,
+        frontmostWindow: cap.frontmostWindow,
+        cursorX: cap.cursorX,
+        cursorY: cap.cursorY,
+        frameAgeMs: cap.frameAgeMs,
+        frameSource: cap.frameSource,
+        multiDisplaySummary: formatCompositeLayoutSummary(cap.compositeLayout),
+        appMemoryHint: getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp),
+      });
+      if (runtimeBlock) {
+        turnContext += `\n${runtimeBlock}`;
+      }
       if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
         const overlaySummary = JSON.stringify(cap.activeSystemOverlays).slice(0, 2600);
         turnContext += `\nActive macOS system overlays (click buttons using exact logical (cx, cy) with coordinate_space='logical'): ${overlaySummary}`;
@@ -3117,6 +3311,12 @@ async function runLoop(
   let tools = getToolsForMode(effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
   let lastContextVersion = workspaceContextVersion();
+  let promptParts = buildSystemPromptParts(
+    effectiveVision,
+    false,
+    liveOriginalGoal || runSessionObj()?.prompt || "",
+    sessionId,
+  );
   let baseSystemPrompt = buildSystemPrompt(
     effectiveVision,
     false,
@@ -3124,6 +3324,8 @@ async function runLoop(
     sessionId,
   );
   const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
+  controlInputGuard.reset(Date.now());
+  liveNoChangeRecoveryActive = false;
 
   const abortCtrl = new AbortController();
   currentAbort = abortCtrl;
@@ -3205,6 +3407,12 @@ async function runLoop(
       if (curCtxVer !== lastContextVersion) {
         lastContextVersion = curCtxVer;
         tools = getToolsForMode(effectiveVision);
+        promptParts = buildSystemPromptParts(
+          effectiveVision,
+          false,
+          liveOriginalGoal || runSessionObj()?.prompt || "",
+          sessionId,
+        );
         baseSystemPrompt = buildSystemPrompt(
           effectiveVision,
           false,
@@ -3289,13 +3497,16 @@ async function runLoop(
 
       const wrapUpNote =
         turnCount >= maxTurns - 2
-          ? "\n\n[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
+          ? "[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
           : "";
-      const effectivePrompt =
-        buildEffectiveSystemPrompt(baseSystemPrompt, liveMemorySummary, {
-          originalGoal: liveOriginalGoal,
-          plan: liveTaskPlan(),
-        }) + wrapUpNote;
+      const splitPrompt = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
+        originalGoal: liveOriginalGoal,
+        plan: liveTaskPlan(),
+        extraDynamicSections: [
+          ...promptParts.dynamicSections,
+          wrapUpNote,
+        ].filter(Boolean),
+      });
 
       let response;
       let streamBubbleId: string | null = null;
@@ -3354,18 +3565,93 @@ async function runLoop(
       const onParentAbortForControl = () => controlStepAbort.abort("cancelled");
       signalRef.addEventListener("abort", onParentAbortForControl, { once: true });
 
+      // Skydive-style Streaming ActionQueue: begins executing eligible desktop/stateful commands
+      // the instant SSE finishes decoding their arguments — overlapping LLM decoding with 120Hz
+      // cursor glides & clicks so adjacent actions chain in <1ms!
+      let streamRanGuiMutation = false;
+      let streamExecutedGuiCount = 0;
+      let streamLastGuiToolName: string | undefined;
+      let streamLastGuiToolArgs: Record<string, unknown> | undefined;
+      let streamLastGuiHitRole: string | undefined;
+      let streamFrontmostChanged = false;
+      const streamFrontmostBefore = lastFrontmostApp;
+      let streamSeenParallelReadOnly = false;
+      const streamActionQueue = new StreamingActionQueue<ToolExecOutcome>({
+        guard: controlInputGuard,
+        signal: controlStepAbort.signal,
+        canStreamExecute: (tc) => {
+          if (streamSeenParallelReadOnly) return false;
+          if (isConcurrentSafeTool(tc.name)) {
+            streamSeenParallelReadOnly = true;
+            return false;
+          }
+          if (assessToolRisk(tc.name, tc.arguments).requiresConfirmation) return false;
+          if (
+            (spokeInPreviousToolTurn || outcomeSpeaking()) &&
+            (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
+              isVisualTeardownToolCall(tc.name, tc.arguments))
+          ) {
+            return false;
+          }
+          return true;
+        },
+        shouldDefer: (tc) =>
+          shouldDeferGuiBatchTool(streamRanGuiMutation, tc.name, {
+            executedGuiCount: streamExecutedGuiCount,
+            lastToolName: streamLastGuiToolName,
+            lastToolArgs: streamLastGuiToolArgs,
+            lastHitRole: streamLastGuiHitRole,
+            frontmostChanged: streamFrontmostChanged,
+            nextToolArgs: tc.arguments,
+            sameTargetClick: isSameTargetMouseClick(streamLastGuiToolName, streamLastGuiToolArgs, tc.name, tc.arguments),
+          }),
+        executor: async (tc) => {
+          batch(() => {
+            if (replayStage() === "intent") {
+              replayStage.set("steps");
+            }
+            agentStatusText.set(friendlyToolStatus(tc.name));
+          });
+          const outcome = await executeTool(tc.name, tc.arguments, signalRef);
+          if (outcome.ok && isGuiStateMutationTool(tc.name)) {
+            streamRanGuiMutation = true;
+            streamExecutedGuiCount += 1;
+            streamLastGuiToolName = tc.name;
+            streamLastGuiToolArgs = tc.arguments;
+            streamLastGuiHitRole = outcome.guiTrace?.hitRole;
+            if (
+              outcome.guiTrace?.windowApp &&
+              streamFrontmostBefore &&
+              outcome.guiTrace.windowApp !== streamFrontmostBefore
+            ) {
+              streamFrontmostChanged = true;
+            }
+          }
+          return outcome;
+        },
+      });
+
+      const onToolCallReady = (tc: ToolCall) => {
+        if (signalRef.aborted || controlStepAbort.signal.aborted || runId !== activeRunId) return;
+        if (!llmFirstDeltaAt) llmFirstDeltaAt = Date.now();
+        streamActionQueue.enqueueFromStream(tc);
+      };
+
       try {
         response = await callModel({
           preset,
           creds,
-          systemPrompt: effectivePrompt,
+          systemPrompt: splitPrompt.staticPrefix,
+          systemPromptDynamic: splitPrompt.dynamicTail,
           messages: liveMessages,
           tools,
           signal: controlStepAbort.signal,
           onTextDelta,
           onToolCallStart,
+          onToolCallReady,
         });
       } catch (callErr) {
+        streamActionQueue.haltPending("cancelled");
         if (streamFlushTimer) {
           clearTimeout(streamFlushTimer);
           streamFlushTimer = null;
@@ -3424,13 +3710,16 @@ async function runLoop(
           liveMemorySummary = forced.memorySummary;
           liveCompactedCount = forced.compactedCount;
           setCursorStatus(buildPlanProgressLabel("思考中…"));
+          const retrySplit = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
+            originalGoal: liveOriginalGoal,
+            plan: liveTaskPlan(),
+            extraDynamicSections: promptParts.dynamicSections,
+          });
           response = await callModel({
             preset,
             creds,
-            systemPrompt: buildEffectiveSystemPrompt(baseSystemPrompt, liveMemorySummary, {
-              originalGoal: liveOriginalGoal,
-              plan: liveTaskPlan(),
-            }),
+            systemPrompt: retrySplit.staticPrefix,
+            systemPromptDynamic: retrySplit.dynamicTail,
             messages: liveMessages,
             tools,
             signal: controlStepAbort.signal,
@@ -3466,6 +3755,7 @@ async function runLoop(
         }
       }
 
+      controlInputGuard.recordLlmRtt(Date.now() - llmStartedAt);
       logEvent({
         level: "info",
         module: "llm",
@@ -3800,10 +4090,13 @@ async function runLoop(
         const tcIdx = processedCount;
         processedCount += 1;
 
+        const streamedPromise = streamActionQueue.getPromise(tc.id);
+
         // Fast/Slow Dual-Loop GUI guard: allows safe deterministic fast-loop micro-chains
-        // (e.g. focus input -> Cmd+A -> type -> Enter, chained scrolls/nav keys) up to 4 steps,
-        // while strictly deferring slow-loop mutations (second click, toggles, app launches, window change).
+        // (e.g. focus input -> Cmd+A -> type -> Enter, chained scrolls/nav keys, same-target
+        // rapid clicks) while strictly deferring slow-loop mutations.
         if (
+          !streamedPromise &&
           shouldDeferGuiBatchTool(ranGuiMutationInBatch, tc.name, {
             executedGuiCount: controlExecutedGuiCount,
             lastToolName: controlLastGuiToolName,
@@ -3811,6 +4104,7 @@ async function runLoop(
             lastHitRole: controlLastGuiHitRole,
             frontmostChanged: controlBatchFrontmostChanged,
             nextToolArgs: tc.arguments,
+            sameTargetClick: isSameTargetMouseClick(controlLastGuiToolName, controlLastGuiToolArgs, tc.name, tc.arguments),
           })
         ) {
           for (const rem of response.toolCalls.slice(tcIdx)) {
@@ -3844,32 +4138,92 @@ async function runLoop(
           continue;
         }
 
-        batch(() => {
-          if (replayStage() === "intent") {
-            replayStage.set("steps");
-          }
-          agentStatusText.set(friendlyToolStatus(tc.name));
-        });
+        let result: ToolExecOutcome;
+        let readyToStartMs = 0;
+        let executionMs = 0;
         try {
-          // Control Mode speech-visual beat sync: wait for active narration from an earlier
-          // annotation/board beat before drawing the next annotation, flipping/replacing the board,
-          // or hiding/clearing Halo Board!
-          if (
-            (spokeInPreviousToolTurn || outcomeSpeaking()) &&
-            (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
-              isVisualTeardownToolCall(tc.name, tc.arguments))
-          ) {
-            await waitForStandaloneSpeechIdle(12_000, signalRef);
-            if (signalRef.aborted || runId !== activeRunId) {
+          if (streamedPromise) {
+            const settled = await streamedPromise;
+            if (runId !== activeRunId) return;
+            readyToStartMs = settled.timing.readyToStartMs;
+            executionMs = settled.timing.executionMs;
+            if (settled.status === "deferred") {
+              for (const rem of response.toolCalls.slice(tcIdx)) {
+                liveMessages.push({
+                  role: "tool",
+                  toolCallId: rem.id,
+                  toolName: rem.name || "unknown",
+                  content: JSON.stringify(SINGLE_STEP_DEFER_PAYLOAD),
+                });
+              }
+              break;
+            }
+            if (settled.status === "stale") {
+              if (settled.staleReason === "human_takeover") {
+                throw new Error("__HUMAN_TAKEOVER__");
+              }
+              for (const rem of response.toolCalls.slice(tcIdx)) {
+                liveMessages.push({
+                  role: "tool",
+                  toolCallId: rem.id,
+                  toolName: rem.name || "unknown",
+                  content: JSON.stringify({
+                    ...STALE_INPUT_NACK_PAYLOAD,
+                    detail: settled.staleReason,
+                  }),
+                });
+              }
+              break;
+            }
+            if (settled.status === "cancelled") {
               appendMissingToolPlaceholders(
                 response.toolCalls.slice(tcIdx),
                 "Task stopped by user before tool execution.",
               );
               return;
             }
+            if (settled.status === "error") {
+              throw settled.error ?? new Error("Streamed tool execution failed");
+            }
+            result = settled.value!;
+          } else {
+            batch(() => {
+              if (replayStage() === "intent") {
+                replayStage.set("steps");
+              }
+              agentStatusText.set(friendlyToolStatus(tc.name));
+            });
+            // Control Mode speech-visual beat sync: wait for active narration from an earlier
+            // annotation/board beat before drawing the next annotation, flipping/replacing the board,
+            // or hiding/clearing Halo Board!
+            if (
+              (spokeInPreviousToolTurn || outcomeSpeaking()) &&
+              (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
+                isVisualTeardownToolCall(tc.name, tc.arguments))
+            ) {
+              await waitForStandaloneSpeechIdle(12_000, signalRef);
+              if (signalRef.aborted || runId !== activeRunId) {
+                appendMissingToolPlaceholders(
+                  response.toolCalls.slice(tcIdx),
+                  "Task stopped by user before tool execution.",
+                );
+                return;
+              }
+            }
+            const tExec0 = Date.now();
+            result = await executeTool(tc.name, tc.arguments, signalRef);
+            executionMs = Math.max(0, Date.now() - tExec0);
+            if (runId !== activeRunId) return;
           }
-          const result = await executeTool(tc.name, tc.arguments, signalRef);
-          if (runId !== activeRunId) return;
+
+          controlInputGuard.recordConfirmedCommand({
+            id: tc.id,
+            tool: tc.name,
+            summary: result.summary,
+            ok: result.ok,
+            readyToStartMs,
+            executionMs,
+          });
 
           if (result.ok && isGuiStateMutationTool(tc.name)) {
             ranGuiMutationInBatch = true;
@@ -4057,8 +4411,11 @@ async function runLoop(
         setCursorStatus("确认画面变化…", undefined, "spinner");
         const freshFrame = await grabLiveSharedScreenFrame({
           requireFreshAfterAction: true,
-          freshWaitBudgetMs: ranAppLaunchInBatch ? 650 : 260,
+          freshWaitBudgetMs: ranAppLaunchInBatch ? 650 : 240,
         });
+        const postChanged = Boolean(freshFrame?.screenChanged || freshFrame?.roiChanged);
+        controlInputGuard.annotateLatestScreenChange(postChanged);
+        liveNoChangeRecoveryActive = Boolean(freshFrame && !postChanged);
         if (controlBatchGuiTrace) {
           recordGuiTraceAsync(
             buildGuiTraceEntry({
@@ -4083,9 +4440,19 @@ async function runLoop(
           const lastIdx = liveMessages.length - 1;
           const lastMsg = liveMessages[lastIdx];
           if (lastMsg && lastMsg.role === "tool") {
+            const runtimeNote = controlInputGuard.formatTemporalContext({
+              frontmostApp: freshFrame.frontmostApp || lastFrontmostApp,
+              frontmostWindow: freshFrame.frontmostWindow,
+              cursorX: lastCursorPos?.x,
+              cursorY: lastCursorPos?.y,
+              frameAgeMs: freshFrame.frameAgeMs,
+              frameSource: freshFrame.frameSource,
+              runStartedAtMs: runStartedAt,
+              appMemoryHint: getAppAwareMemoryHintForApp(freshFrame.frontmostApp || lastFrontmostApp),
+            });
             liveMessages[lastIdx] = {
               ...lastMsg,
-              content: `${lastMsg.content}\n[Post-action verified screen — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]`,
+              content: `${lastMsg.content}\n[Post-action verified screen — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]\n${runtimeNote}`,
               images: freshFrame.images,
             };
           }
@@ -4337,6 +4704,32 @@ export interface GuiBatchChainContext {
   lastHitRole?: string;
   frontmostChanged?: boolean;
   nextToolArgs?: Record<string, unknown>;
+  /** True when consecutive `mouse_click` calls target the same spot (<=16 units apart), enabling rapid multi-click chains. */
+  sameTargetClick?: boolean;
+}
+
+/** Detects consecutive `mouse_click` calls aimed at the exact same target spot (<=16 units apart). */
+export function isSameTargetMouseClick(
+  lastToolName: string | undefined,
+  lastToolArgs: Record<string, unknown> | undefined,
+  nextToolName: string,
+  nextToolArgs: Record<string, unknown> | undefined,
+): boolean {
+  if (lastToolName !== "mouse_click" || nextToolName !== "mouse_click") return false;
+  if (!lastToolArgs || !nextToolArgs) return false;
+  const x1 = Number(lastToolArgs.x);
+  const y1 = Number(lastToolArgs.y);
+  const x2 = Number(nextToolArgs.x);
+  const y2 = Number(nextToolArgs.y);
+  if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+    return false;
+  }
+  const s1 = String(lastToolArgs.coordinate_space ?? "normalized");
+  const s2 = String(nextToolArgs.coordinate_space ?? "normalized");
+  if (s1 !== s2) return false;
+  const lbl = typeof lastToolArgs.label === "string" ? lastToolArgs.label.trim() : "";
+  if (lbl && SLOW_LOOP_TOGGLE_LABEL_RE.test(lbl)) return false;
+  return Math.hypot(x2 - x1, y2 - y1) <= 16;
 }
 
 function normalizeHotkeySignature(args?: Record<string, unknown>): string {
@@ -4400,13 +4793,19 @@ export function shouldDeferGuiBatchTool(
   if (LIVE_APP_LAUNCH_TOOLS.has(prev) || prev === "screen_sweep_sample") {
     return true;
   }
-  // Never chain app launch, sweep, drag, or a second click after an earlier GUI mutation
+  // Never chain app launch, sweep, drag, or a different-target second click after an earlier GUI mutation
+  // (Skydive-style same-target rapid multi-clicks are permitted when `sameTargetClick === true`).
   if (
     LIVE_APP_LAUNCH_TOOLS.has(nextToolName) ||
     nextToolName === "screen_sweep_sample" ||
-    nextToolName === "mouse_click" ||
     nextToolName === "mouse_drag"
   ) {
+    return true;
+  }
+  if (nextToolName === "mouse_click") {
+    if (prev === "mouse_click" && ctx.sameTargetClick === true) {
+      return false;
+    }
     return true;
   }
   // 1. Consecutive smooth scrolling
@@ -4434,11 +4833,14 @@ export function shouldDeferGuiBatchTool(
       }
     }
   }
-  // 4. Typing -> commit/navigation hotkey (Return / Tab / Esc / Cmd+Return)
-  if (prev === "keyboard_type" && nextToolName === "keyboard_hotkey") {
-    const nextSig = normalizeHotkeySignature(ctx.nextToolArgs);
-    if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(nextSig)) {
-      return false;
+  // 4. Streaming/chunked typing -> more typing or commit/navigation hotkey (Return / Tab / Esc / Cmd+Return)
+  if (prev === "keyboard_type") {
+    if (nextToolName === "keyboard_type") return false;
+    if (nextToolName === "keyboard_hotkey") {
+      const nextSig = normalizeHotkeySignature(ctx.nextToolArgs);
+      if (FAST_LOOP_NAV_EDIT_HOTKEYS.has(nextSig)) {
+        return false;
+      }
     }
   }
   return true;
@@ -4636,16 +5038,18 @@ async function grabLiveSharedScreenFrame(opts?: {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
   const tier = opts?.tier ?? "action";
-  const maxWidth = tier === "chat" ? 1152 : 1440;
-  const quality = tier === "chat" ? 0.70 : 0.76;
+  // Skydive-tuned frame tiers: 1024px for rapid conversational checks, 1280px for crisp action targeting
+  const maxWidth = tier === "chat" ? 1024 : 1280;
+  const quality = tier === "chat" ? 0.68 : 0.74;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 2500);
   const capStartedAt = Date.now();
   try {
     const cap = await Native.captureScreen(maxWidth, false, {
-      cursorOnly: true,
+      cursorOnly: tier === "chat",
       useStreamCache: true,
+      composeMultiDisplay: tier === "action",
       quality,
       aspectAlign: preset.protocol === "anthropic",
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
@@ -4690,7 +5094,11 @@ async function grabLiveSharedScreenFrame(opts?: {
       logicalHeight: cap.logicalHeight,
     };
     lastCaptureScreens = Array.isArray(cap.screens) ? cap.screens : [];
+    lastCompositeLayout = cap.compositeLayout ?? null;
     if (cap.frontmostApp) lastFrontmostApp = cap.frontmostApp;
+    if (Number.isFinite(cap.cursorX) && Number.isFinite(cap.cursorY)) {
+      lastCursorPos = { x: cap.cursorX, y: cap.cursorY };
+    }
     const images: ImageAttachment[] =
       lastCaptureScreens.length > 0
         ? lastCaptureScreens.map((sc) => ({
@@ -4706,6 +5114,14 @@ async function grabLiveSharedScreenFrame(opts?: {
       ? ` [source=${frameSource}, screenChanged=${screenChanged}${roiChanged ? ", roiChanged=true" : ""}]`
       : ` [source=${frameSource}${typeof cap.frameAgeMs === "number" ? `, age=${cap.frameAgeMs}ms` : ""}]`;
     let metaLine = `Live real-time screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000) for visual targets or 'logical' for get_ui_tree (cx, cy).`;
+    const compositeSummary = formatCompositeLayoutSummary(cap.compositeLayout);
+    if (compositeSummary) {
+      metaLine += `\n${compositeSummary}`;
+    }
+    const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
+    if (appHint) {
+      metaLine += `\n${appHint}`;
+    }
     if (Array.isArray(cap.activeSystemOverlays) && cap.activeSystemOverlays.length > 0) {
       metaLine += `\nActive macOS system overlays (click via logical (cx, cy)): ${JSON.stringify(cap.activeSystemOverlays).slice(0, 2000)}`;
     }
@@ -5436,12 +5852,21 @@ export async function startRealtimeSession(
         turnProfileBox.current?.complexity === "complex" && configuredThinking !== "minimal"
           ? "low"
           : "minimal";
+      let cachedPromptParts = buildSystemPromptParts(
+        effectiveVision,
+        true,
+        liveVoiceOriginalGoal || spokenText,
+        callSessionId,
+      );
       let cachedBaseSystemPrompt = buildSystemPrompt(
         effectiveVision,
         true,
         liveVoiceOriginalGoal || spokenText,
         callSessionId,
       );
+      const voiceInputGuard = new InputGuard();
+      voiceInputGuard.reset(turnStartedAt);
+      liveNoChangeRecoveryActive = false;
       let cachedPromptContextVersion = workspaceContextVersion();
       if (cachedPromptContextVersion !== lastLiveToolsContextVersion) {
         lastLiveToolsContextVersion = cachedPromptContextVersion;
@@ -5470,6 +5895,12 @@ export async function startRealtimeSession(
             liveScreenShare: effectiveVision,
             liveVoiceMode: true,
           });
+          cachedPromptParts = buildSystemPromptParts(
+            effectiveVision,
+            true,
+            liveVoiceOriginalGoal || spokenText,
+            callSessionId,
+          );
           cachedBaseSystemPrompt = buildSystemPrompt(
             effectiveVision,
             true,
@@ -5479,6 +5910,7 @@ export async function startRealtimeSession(
         }
 
         if (liveTurnSteers.length > 0) {
+          voiceInputGuard.invalidate("voice_steer");
           // Advance turnGen after consuming a mid-task user steer so any earlier barge-in
           // never mutes Halo's reply to the user's new guidance!
           activeSharedTurnGen = nextLocalTurnGen();
@@ -5502,6 +5934,12 @@ export async function startRealtimeSession(
           if (steerObs.frontmostApp) lastFedFrontmostApp = steerObs.frontmostApp;
           liveConversation.push(steerObs.msg);
           pruneOldScreenImages();
+          cachedPromptParts = buildSystemPromptParts(
+            effectiveVision,
+            true,
+            liveVoiceOriginalGoal || spokenText,
+            callSessionId,
+          );
           cachedBaseSystemPrompt = buildSystemPrompt(
             effectiveVision,
             true,
@@ -5546,13 +5984,20 @@ export async function startRealtimeSession(
 
         const wrapUpNote =
           step >= maxSteps - 2
-            ? "\n\n[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
+            ? "[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
             : "";
-        const effectivePrompt =
-          buildEffectiveSystemPrompt(baseSystemPrompt, liveVoiceMemorySummary, {
+        const liveSplitPrompt = buildSplitSystemPrompt(
+          cachedPromptParts.staticPrefix,
+          liveVoiceMemorySummary,
+          {
             originalGoal: liveVoiceOriginalGoal,
             plan: liveTaskPlan(),
-          }) + wrapUpNote;
+            extraDynamicSections: [
+              ...cachedPromptParts.dynamicSections,
+              wrapUpNote,
+            ].filter(Boolean),
+          },
+        );
 
         // Per-step AbortController linked to `turnAbort` so mid-thinking Steering can abort ONLY
         // this stale LLM call and seamlessly re-enter the loop without destroying the task or plan!
@@ -5652,11 +6097,80 @@ export async function startRealtimeSession(
         const liveLlmStartedAt = Date.now();
         let liveLlmFirstDeltaAt = 0;
         let liveLlmCompacted = false;
+
+        // Skydive-style Streaming ActionQueue in Realtime Voice Mode:
+        // Active on fast `act_first` / `concurrent` steps when no spoken narration is blocking
+        // tool execution — overlaps LLM SSE streaming with 120Hz cursor glides & clicks!
+        let voiceStreamRanGui = false;
+        let voiceStreamExecutedGuiCount = 0;
+        let voiceStreamLastGuiName: string | undefined;
+        let voiceStreamLastGuiArgs: Record<string, unknown> | undefined;
+        let voiceStreamLastGuiHitRole: string | undefined;
+        let voiceStreamFrontmostChanged = false;
+        const voiceStreamFrontmostBefore = lastFrontmostApp;
+        let voiceStreamSawReadOnly = false;
+        const voiceActionQueue = new StreamingActionQueue<ToolExecOutcome>({
+          guard: voiceInputGuard,
+          signal: stepAbort.signal,
+          canStreamExecute: (tc) => {
+            if (voiceStreamSawReadOnly) return false;
+            if (isConcurrentSafeTool(tc.name)) {
+              voiceStreamSawReadOnly = true;
+              return false;
+            }
+            if (tc.name === "end_voice_session") return false;
+            if (assessToolRisk(tc.name, tc.arguments).requiresConfirmation) return false;
+            const curTiming = speech.getEffectiveTimingMode();
+            if (curTiming === "speak_first" || curTiming === "visual_first") return false;
+            if (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) || isVisualTeardownToolCall(tc.name, tc.arguments)) {
+              return false;
+            }
+            if (isAsrTranscribingOrQueued() || liveTurnSteers.length > 0) return false;
+            if (speech.hasEnqueuedSpeech() || isLocalSpeechBusy()) return false;
+            return true;
+          },
+          shouldDefer: (tc) =>
+            shouldDeferGuiBatchTool(voiceStreamRanGui, tc.name, {
+              executedGuiCount: voiceStreamExecutedGuiCount,
+              lastToolName: voiceStreamLastGuiName,
+              lastToolArgs: voiceStreamLastGuiArgs,
+              lastHitRole: voiceStreamLastGuiHitRole,
+              frontmostChanged: voiceStreamFrontmostChanged,
+              nextToolArgs: tc.arguments,
+              sameTargetClick: isSameTargetMouseClick(voiceStreamLastGuiName, voiceStreamLastGuiArgs, tc.name, tc.arguments),
+            }),
+          executor: async (tc) => {
+            isExecutingTools = true;
+            turnHasSpokenOrActed = true;
+            realtimeActionRunning.set(true);
+            if (isSubstantiveActionTool(tc.name)) {
+              ensureVoiceTrajectory();
+            }
+            const out = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+            if (out.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
+              voiceStreamRanGui = true;
+              voiceStreamExecutedGuiCount += 1;
+              voiceStreamLastGuiName = tc.name;
+              voiceStreamLastGuiArgs = tc.arguments;
+              voiceStreamLastGuiHitRole = out.guiTrace?.hitRole;
+              if (
+                out.guiTrace?.windowApp &&
+                voiceStreamFrontmostBefore &&
+                out.guiTrace.windowApp !== voiceStreamFrontmostBefore
+              ) {
+                voiceStreamFrontmostChanged = true;
+              }
+            }
+            return out;
+          },
+        });
+
         try {
           response = await callModel({
             preset,
             creds,
-            systemPrompt: effectivePrompt,
+            systemPrompt: liveSplitPrompt.staticPrefix,
+            systemPromptDynamic: liveSplitPrompt.dynamicTail,
             messages: liveConversation,
             tools,
             thinkingLevelOverride: liveThinkingLevel,
@@ -5684,8 +6198,18 @@ export async function startRealtimeSession(
                 keepDetached: turnUsedSpatialMouse,
               });
             },
+            onToolCallReady: (tc) => {
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              if (slowThinkHintTimer) {
+                clearTimeout(slowThinkHintTimer);
+                slowThinkHintTimer = null;
+              }
+              if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
+              voiceActionQueue.enqueueFromStream(tc);
+            },
           });
         } catch (callErr) {
+          voiceActionQueue.haltPending("cancelled");
           // Explicit steering interrupted the in-flight LLM stream: keep task & plan intact and
           // immediately loop to consume `liveTurnSteers` with a fresh screen observation!
           if (
@@ -5761,13 +6285,20 @@ export async function startRealtimeSession(
             speech = retryBundle.speech;
             getStreamingId = retryBundle.getStreamingId;
             activeSpeech = speech;
+            const retryVoiceSplit = buildSplitSystemPrompt(
+              cachedPromptParts.staticPrefix,
+              liveVoiceMemorySummary,
+              {
+                originalGoal: liveVoiceOriginalGoal,
+                plan: liveTaskPlan(),
+                extraDynamicSections: cachedPromptParts.dynamicSections,
+              },
+            );
             response = await callModel({
               preset,
               creds,
-              systemPrompt: buildEffectiveSystemPrompt(baseSystemPrompt, liveVoiceMemorySummary, {
-                originalGoal: liveVoiceOriginalGoal,
-                plan: liveTaskPlan(),
-              }),
+              systemPrompt: retryVoiceSplit.staticPrefix,
+              systemPromptDynamic: retryVoiceSplit.dynamicTail,
               messages: liveConversation,
               tools,
               thinkingLevelOverride: liveThinkingLevel,
@@ -5835,6 +6366,7 @@ export async function startRealtimeSession(
             if (pendingUsage.length > 64) pendingUsage.shift();
           }
         }
+        voiceInputGuard.recordLlmRtt(Date.now() - liveLlmStartedAt);
         logEvent({
           level: "info",
           module: "llm",
@@ -6126,9 +6658,12 @@ export async function startRealtimeSession(
           const i = voiceProcessed;
           voiceProcessed += 1;
 
-          // Fast/Slow Dual-Loop GUI guard: chains deterministic input/scroll/nav micro-sequences
-          // smoothly while strictly verifying toggles, second clicks, sweeps, and app launches!
+          const voiceStreamedPromise = voiceActionQueue.getPromise(tc.id);
+
+          // Fast/Slow Dual-Loop GUI guard: chains deterministic input/scroll/nav/same-target
+          // micro-sequences smoothly while verifying toggles, different clicks, sweeps, and launches!
           if (
+            !voiceStreamedPromise &&
             shouldDeferGuiBatchTool(ranGuiMutation, tc.name, {
               executedGuiCount: voiceExecutedGuiCount,
               lastToolName: voiceLastGuiToolName,
@@ -6136,6 +6671,7 @@ export async function startRealtimeSession(
               lastHitRole: voiceLastGuiHitRole,
               frontmostChanged: voiceBatchFrontmostChanged,
               nextToolArgs: tc.arguments,
+              sameTargetClick: isSameTargetMouseClick(voiceLastGuiToolName, voiceLastGuiToolArgs, tc.name, tc.arguments),
             })
           ) {
             pushMissingToolPlaceholders(response.toolCalls.slice(i), SINGLE_STEP_DEFER_PAYLOAD);
@@ -6151,30 +6687,75 @@ export async function startRealtimeSession(
             continue;
           }
           try {
-            // Inter-tool speech beat gate: whenever an earlier visual tool in THIS batch already
-            // started speaking, wait for that beat to finish cleanly before drawing the next
-            // annotation, updating/hiding the board, or (in speak_first/visual_first) acting!
-            if (
-              spokeToolTextInBatch &&
-              (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
-                isVisualTeardownToolCall(tc.name, tc.arguments) ||
-                ((effectiveTimingMode === "speak_first" || effectiveTimingMode === "visual_first") &&
-                  LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)))
-            ) {
-              await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+            let outcome: ToolExecOutcome;
+            let voiceReadyToStartMs = 0;
+            let voiceExecutionMs = 0;
+            if (voiceStreamedPromise) {
+              const settled = await voiceStreamedPromise;
+              if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+                pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
+                return;
+              }
+              voiceReadyToStartMs = settled.timing.readyToStartMs;
+              voiceExecutionMs = settled.timing.executionMs;
+              if (settled.status === "deferred") {
+                pushMissingToolPlaceholders(response.toolCalls.slice(i), SINGLE_STEP_DEFER_PAYLOAD);
+                break;
+              }
+              if (settled.status === "stale") {
+                if (settled.staleReason === "human_takeover") {
+                  throw new Error("__HUMAN_TAKEOVER__");
+                }
+                pushMissingToolPlaceholders(response.toolCalls.slice(i), {
+                  ...STALE_INPUT_NACK_PAYLOAD,
+                  detail: settled.staleReason,
+                });
+                break;
+              }
+              if (settled.status === "cancelled") {
+                pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
+                return;
+              }
+              if (settled.status === "error") {
+                throw settled.error ?? new Error("Streamed voice tool failed");
+              }
+              outcome = settled.value!;
+            } else {
+              // Inter-tool speech beat gate: whenever an earlier visual tool in THIS batch already
+              // started speaking, wait for that beat to finish cleanly before drawing the next
+              // annotation, updating/hiding the board, or (in speak_first/visual_first) acting!
+              if (
+                spokeToolTextInBatch &&
+                (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
+                  isVisualTeardownToolCall(tc.name, tc.arguments) ||
+                  ((effectiveTimingMode === "speak_first" || effectiveTimingMode === "visual_first") &&
+                    LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)))
+              ) {
+                await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
+                  pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
+                  return;
+                }
+              }
+              if (isSubstantiveActionTool(tc.name)) {
+                ensureVoiceTrajectory();
+              }
+              const tVoiceExec0 = Date.now();
+              outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+              voiceExecutionMs = Math.max(0, Date.now() - tVoiceExec0);
               if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
                 pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
                 return;
               }
             }
-            if (isSubstantiveActionTool(tc.name)) {
-              ensureVoiceTrajectory();
-            }
-            const outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
-            if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
-              pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
-              return;
-            }
+            voiceInputGuard.recordConfirmedCommand({
+              id: tc.id,
+              tool: tc.name,
+              summary: outcome.summary,
+              ok: outcome.ok,
+              readyToStartMs: voiceReadyToStartMs,
+              executionMs: voiceExecutionMs,
+            });
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
               voiceExecutedGuiCount += 1;
@@ -6432,6 +7013,8 @@ export async function startRealtimeSession(
               freshFrame.frontmostApp !== frontmostBeforeBatch;
             const effectivelyChanged =
               freshFrame.screenChanged || freshFrame.roiChanged || frontmostChanged;
+            voiceInputGuard.annotateLatestScreenChange(effectivelyChanged);
+            liveNoChangeRecoveryActive = !effectivelyChanged;
             let noChangeHint = "";
             if (!effectivelyChanged) {
               const clickPt = batchGuiTrace?.resolvedCoords;
@@ -6460,9 +7043,18 @@ export async function startRealtimeSession(
             const lastIdx = liveConversation.length - 1;
             const lastMsg = liveConversation[lastIdx];
             if (lastMsg && lastMsg.role === "tool") {
+              const voiceRuntimeNote = voiceInputGuard.formatTemporalContext({
+                frontmostApp: freshFrame.frontmostApp || lastFrontmostApp,
+                frontmostWindow: freshFrame.frontmostWindow,
+                cursorX: lastCursorPos?.x,
+                cursorY: lastCursorPos?.y,
+                frameAgeMs: freshFrame.frameAgeMs,
+                frameSource: freshFrame.frameSource,
+                runStartedAtMs: turnStartedAt,
+              });
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]${noChangeHint}`,
+                content: `${lastMsg.content}\n[Live shared screen updated (post-action verified) — inspect actual UI & toggle icons (e.g. play ▶ vs pause ⏸) before deciding the next step: ${freshFrame.metaLine}]\n${voiceRuntimeNote}${noChangeHint}`,
                 images: freshFrame.images,
               };
               pruneOldScreenImages();
@@ -7367,8 +7959,9 @@ export function steerTask(instruction: string): boolean {
       title: `补充：${trimmed}`,
     });
     playSfx("confirm");
-    // Immediately interrupt any running drag/scroll/wait and abort the stale LLM step
-    // so the new steering instruction takes effect immediately without waiting for a full turn.
+    // Immediately interrupt any running drag/scroll/wait, invalidate queued streaming actions,
+    // and abort the stale LLM step so the new steering instruction takes effect immediately.
+    controlInputGuard.invalidate("user_steer");
     void Native.cancelActiveExecution().catch(() => undefined);
     currentControlStepAbort?.abort("steered");
     return true;
@@ -7720,6 +8313,8 @@ export function stopTask(opts?: { keepLiveCall?: boolean }): void {
     agentStatus() === "paused" ||
     (!keepLiveCall && realtimeLiveActive());
   activeRunId += 1;
+  controlInputGuard.invalidate("user_stop");
+  liveNoChangeRecoveryActive = false;
   resolveActionGuard(false);
   if (currentControlStepAbort) {
     currentControlStepAbort.abort("cancelled");
@@ -7735,6 +8330,7 @@ export function stopTask(opts?: { keepLiveCall?: boolean }): void {
   void Native.cancelActiveExecution().catch(() => undefined);
   if (!keepLiveCall) {
     realtimeActionRunning.set(false);
+    void Native.stopCaptureStream().catch(() => undefined);
     void stopLocalLiveSession();
   }
   clearVirtualCursorCircleOnly();

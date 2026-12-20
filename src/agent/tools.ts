@@ -200,11 +200,15 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "capture_screen",
     description:
-      "Capture a fresh screenshot of everything visible on the user's macOS screen(s) — including all user apps, floating panels, Control Center, menu bar popovers, and Halo's own visible HUD/Settings/Board/dialog windows ('what the user sees, Halo sees'). Returns image pixel dimensions and logical screen dimensions for each display (screen 1 is cursor focus).",
+      "Capture a fresh screenshot of everything visible on the user's macOS screen(s) from Halo's low-latency 30fps live screen stream (multi-monitor setups are stitched into ONE composite frame: active screen on the left + secondary thumbnails on the right). Pass `high_res: true` only when reading very tiny text or dense code.",
     parameters: {
       type: "object",
       properties: {
         reason: { type: "string", description: "Why a fresh screenshot is needed" },
+        high_res: {
+          type: "boolean",
+          description: "Optional: capture full 1920px detail for tiny text/dense code (default false = fast 1280px live stream frame)",
+        },
       },
     },
   },

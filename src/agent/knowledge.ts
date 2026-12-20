@@ -777,3 +777,54 @@ export function buildKnowledgePromptSection(userPrompt = ""): string {
   }
   return lines.join("\n");
 }
+
+const GENERIC_APP_NAMES = new Set([
+  "desktop",
+  "finder",
+  "halo",
+  "loginwindow",
+  "dock",
+  "windowserver",
+]);
+
+/**
+ * Skydive-style 0ms app-aware experience recall:
+ * Matches local Markdown knowledge notes and user preference/lesson memories specifically
+ * associated with the currently active foreground app (`frontmostApp`), returning a compact
+ * hint suitable for injection into the dynamic frame context (zero extra LLM calls, zero
+ * KV-cache invalidation of the static system prompt prefix).
+ */
+export function buildAppAwareMemoryHint(
+  frontmostApp: string,
+  extraMatches?: Array<{ content: string; category?: string }>,
+): string {
+  const cleanApp = frontmostApp.trim();
+  if (!cleanApp || cleanApp.length < 2) return "";
+  if (GENERIC_APP_NAMES.has(cleanApp.toLowerCase())) return "";
+
+  const bullets: string[] = [];
+  const seen = new Set<string>();
+
+  if (settings().knowledgeEnabled) {
+    const kbHits = searchKnowledge(cleanApp, { limit: 2, minScore: 0.32 });
+    for (const h of kbHits) {
+      const line = `KB「${h.title}」(\`${h.slug}\`): ${h.summary.slice(0, 90)}`;
+      if (!seen.has(line)) {
+        seen.add(line);
+        bullets.push(`- ${line}`);
+      }
+    }
+  }
+
+  if (Array.isArray(extraMatches)) {
+    for (const m of extraMatches.slice(0, 3)) {
+      const txt = m.content.trim().slice(0, 110);
+      if (!txt || seen.has(txt)) continue;
+      seen.add(txt);
+      bullets.push(`- ${m.category ? `[${m.category}] ` : ""}${txt}`);
+    }
+  }
+
+  if (bullets.length === 0) return "";
+  return `[App Experience · ${cleanApp}]\n${bullets.slice(0, 4).join("\n")}`;
+}

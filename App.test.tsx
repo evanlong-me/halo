@@ -15,12 +15,20 @@ import {
 import {
   buildEffectiveSystemPrompt,
   buildLocalFallbackSummary,
+  buildSplitSystemPrompt,
   findSafeSplitIndex,
   formatTaskPlanMarkdown,
   isContextOverflowError,
   pruneEphemeralPayloads,
   sanitizeMessageHistory,
 } from "./src/agent/context";
+import { InputGuard } from "./src/agent/input-guard";
+import { StreamingActionQueue } from "./src/agent/action-queue";
+import { buildAppAwareMemoryHint } from "./src/agent/knowledge";
+import {
+  buildAnthropicCachedPayloadParts,
+  tryParseCompleteToolArgsObject,
+} from "./src/llm/client";
 import {
   annotateInterruptedAssistantHistory,
   assessToolRisk,
@@ -29,11 +37,13 @@ import {
   decidePreToolSpeechGate,
   decideTaskRouting,
   extractSpokenSummary,
+  formatCompositeLayoutSummary,
   getReplayableCachedSteps,
   isConcurrentSafeTool,
   isExplicitScreenQuery,
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
+  isSameTargetMouseClick,
   isSubstantiveActionTool,
   isVisualTeardownToolCall,
   MAX_AX_SNAP_RADIUS_PX,
@@ -5775,4 +5785,198 @@ test("event-driven live sync dispatches targeted domain reloads and bumps reacti
   } finally {
     unsub();
   }
+});
+
+test("Skydive-style StreamingActionQueue & InputGuard overlap execution, enforce epoch freshness, and halt on human takeover", async () => {
+  const guard = new InputGuard();
+  guard.reset(1000);
+  guard.recordLlmRtt(480);
+
+  const executedOrder: string[] = [];
+  const queue = new StreamingActionQueue<string>({
+    guard,
+    executor: async (tc) => {
+      await new Promise((r) => setTimeout(r, 8));
+      executedOrder.push(tc.id);
+      return `ok:${tc.name}`;
+    },
+  });
+
+  // Enqueue 3 streamed actions sequentially while draining concurrently
+  expect(
+    queue.enqueueFromStream({ id: "a1", name: "mouse_click", arguments: { x: 100, y: 200 } }),
+  ).toBe(true);
+  expect(
+    queue.enqueueFromStream({ id: "a2", name: "keyboard_type", arguments: { text: "halo" } }),
+  ).toBe(true);
+  expect(
+    queue.enqueueFromStream({ id: "a3", name: "keyboard_hotkey", arguments: { keys: ["return"] } }),
+  ).toBe(true);
+
+  const [r1, r2, r3] = await Promise.all([
+    queue.getPromise("a1")!,
+    queue.getPromise("a2")!,
+    queue.getPromise("a3")!,
+  ]);
+  expect(executedOrder).toEqual(["a1", "a2", "a3"]);
+  expect(r1.status).toBe("executed");
+  expect(r2.status).toBe("executed");
+  expect(r3.status).toBe("executed");
+  expect(r1.timing.executionMs).toBeGreaterThanOrEqual(5);
+
+  guard.recordConfirmedCommand({
+    id: "a1",
+    tool: "mouse_click",
+    summary: "点击搜索框",
+    ok: true,
+    readyToStartMs: r1.timing.readyToStartMs,
+    executionMs: r1.timing.executionMs,
+  });
+  guard.annotateLatestScreenChange(true);
+  const temporal = guard.formatTemporalContext({
+    frontmostApp: "Safari",
+    frontmostWindow: "GitHub",
+    cursorX: 412,
+    cursorY: 228,
+    frameAgeMs: 14,
+    frameSource: "scstream_live",
+  });
+  expect(temporal).toContain("RTT: 480ms");
+  expect(temporal).toContain("FrameAge: 14ms");
+  expect(temporal).toContain("Confirmed commands:");
+  expect(temporal).toContain("changed=true");
+
+  // Human takeover in first action immediately invalidates guard & skips remaining queued commands as stale
+  const takeoverGuard = new InputGuard();
+  const q2 = new StreamingActionQueue<string>({
+    guard: takeoverGuard,
+    executor: async (tc) => {
+      if (tc.id === "t1") throw new Error("__HUMAN_TAKEOVER__");
+      return "should_not_run";
+    },
+  });
+  q2.enqueueFromStream({ id: "t1", name: "mouse_click", arguments: { x: 10, y: 10 } });
+  q2.enqueueFromStream({ id: "t2", name: "keyboard_type", arguments: { text: "abc" } });
+  const [tr1, tr2] = await Promise.all([q2.getPromise("t1")!, q2.getPromise("t2")!]);
+  expect(tr1.status).toBe("error");
+  expect(tr2.status).toBe("stale");
+  expect(tr2.staleReason).toBe("human_takeover");
+});
+
+test("Skydive multi-display single-frame composite coordinates, streaming JSON detection, Anthropic KV caching, same-target multi-click, and app-aware recall", () => {
+  // 1. Streaming OpenAI tool JSON completion detection
+  expect(tryParseCompleteToolArgsObject('{"x": 120')).toBeNull();
+  expect(tryParseCompleteToolArgsObject("[]")).toBeNull();
+  expect(tryParseCompleteToolArgsObject('{"x":120,"y":240,"coordinate_space":"normalized"}')).toEqual({
+    x: 120,
+    y: 240,
+    coordinate_space: "normalized",
+  });
+
+  // 2. KV-cache split system prompt & Anthropic explicit cache_control blocks
+  const split = buildSplitSystemPrompt("STATIC_CORE_RULES", "ROLLING_MEMORY", {
+    originalGoal: "完成任务",
+    plan: [{ title: "打开设置", status: "in_progress" }],
+  });
+  expect(split.staticPrefix).toBe("STATIC_CORE_RULES");
+  expect(split.dynamicTail).toContain("完成任务");
+  expect(split.dynamicTail).toContain("ROLLING_MEMORY");
+
+  const cachedParts = buildAnthropicCachedPayloadParts({
+    staticSystem: split.staticPrefix,
+    dynamicSystem: split.dynamicTail,
+    tools: [
+      { name: "t1", description: "first", parameters: { type: "object", properties: {} } },
+      { name: "t2", description: "last", parameters: { type: "object", properties: {} } },
+    ],
+    enableCacheControl: true,
+  });
+  expect(Array.isArray(cachedParts.system)).toBe(true);
+  const sysBlocks = cachedParts.system as Array<Record<string, unknown>>;
+  expect(sysBlocks.length).toBe(2);
+  expect(sysBlocks[0].cache_control).toEqual({ type: "ephemeral" });
+  expect(sysBlocks[1].cache_control).toBeUndefined();
+  expect(cachedParts.tools?.[0].cache_control).toBeUndefined();
+  expect(cachedParts.tools?.[1].cache_control).toEqual({ type: "ephemeral" });
+
+  // 3. Multi-display single-frame composite coordinate mapping (active screen left + secondary thumbnail right)
+  const layout = {
+    compositeWidth: 1600,
+    compositeHeight: 800,
+    activeRect: {
+      screenIndex: 1,
+      normX: 0,
+      normY: 0,
+      normW: 800,
+      normH: 1000,
+      logicalOriginX: 0,
+      logicalOriginY: 0,
+      logicalWidth: 1440,
+      logicalHeight: 900,
+    },
+    thumbnails: [
+      {
+        screenIndex: 2,
+        normX: 810,
+        normY: 10,
+        normW: 180,
+        normH: 240,
+        logicalOriginX: 1440,
+        logicalOriginY: 0,
+        logicalWidth: 2560,
+        logicalHeight: 1440,
+      },
+    ],
+  };
+  // Center of active view (x=400 in 0..800, y=500 in 0..1000) -> center of Screen 1 (720, 450)
+  const activeHit = resolveTargetCoords(
+    { x: 400, y: 500, coordinateSpace: "normalized" },
+    [],
+    null,
+    layout,
+  );
+  expect(activeHit.logicalX).toBe(720);
+  expect(activeHit.logicalY).toBe(450);
+
+  // Center of Screen 2 thumbnail (x=900 in 810..990, y=130 in 10..250) -> center of Screen 2 (1440+1280=2720, 720)
+  const thumbHit = resolveTargetCoords(
+    { x: 900, y: 130, coordinateSpace: "normalized" },
+    [],
+    null,
+    layout,
+  );
+  expect(thumbHit.logicalX).toBe(2720);
+  expect(thumbHit.logicalY).toBe(720);
+  expect(formatCompositeLayoutSummary(layout)).toContain("Screen 2 thumbnail");
+
+  // 4. Same-target rapid multi-click & chunked typing fast-loop chaining
+  expect(
+    isSameTargetMouseClick(
+      "mouse_click",
+      { x: 500, y: 400, coordinate_space: "normalized" },
+      "mouse_click",
+      { x: 504, y: 398, coordinate_space: "normalized" },
+    ),
+  ).toBe(true);
+  expect(
+    shouldDeferGuiBatchTool(true, "mouse_click", {
+      executedGuiCount: 1,
+      lastToolName: "mouse_click",
+      sameTargetClick: true,
+    }),
+  ).toBe(false);
+  expect(
+    shouldDeferGuiBatchTool(true, "keyboard_type", {
+      executedGuiCount: 1,
+      lastToolName: "keyboard_type",
+    }),
+  ).toBe(false);
+
+  // 5. App-aware experience hint filters generic apps and formats app-specific memory bullets
+  expect(buildAppAwareMemoryHint("Desktop", [{ content: "ignore" }])).toBe("");
+  const hint = buildAppAwareMemoryHint("Figma", [
+    { content: "Figma 里优先用 Cmd+K 快速搜命令", category: "preference" },
+  ]);
+  expect(hint).toContain("[App Experience · Figma]");
+  expect(hint).toContain("Cmd+K");
 });

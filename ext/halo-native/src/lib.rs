@@ -72,6 +72,7 @@ struct CaptureArgs {
     require_fresh_after_action: Option<bool>,
     fresh_wait_budget_ms: Option<u32>,
     max_frame_age_ms: Option<u32>,
+    compose_multi_display: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -339,6 +340,7 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
                 args.require_fresh_after_action.unwrap_or(false),
                 args.fresh_wait_budget_ms,
                 args.max_frame_age_ms,
+                args.compose_multi_display.unwrap_or(false),
             )?;
             to_json(&res)
         }
@@ -850,25 +852,25 @@ mod tests {
 
     #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
-        // Near-zero move has zero glide; distance-adaptive natural glide scales smoothly across speed profiles
+        // Near-zero move has zero glide; Skydive-tuned natural glide scales smoothly across speed profiles
         assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
         let short = mac_tools::compute_glide_duration_ms(100.0, 100.0, 140.0, 100.0);
         let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
         let far = mac_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
-        assert!((150..=560).contains(&short));
-        assert!((150..=560).contains(&mid));
+        assert!((105..=310).contains(&short));
+        assert!((105..=310).contains(&mid));
         assert!(short < mid && mid < far);
-        assert_eq!(far, 560);
+        assert_eq!(far, 310);
 
         let mid_fast = mac_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("fast"));
         let mid_cin = mac_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("cinematic"));
-        assert!((120..=440).contains(&mid_fast));
-        assert!((195..=720).contains(&mid_cin));
+        assert!((72..=210).contains(&mid_fast));
+        assert!((165..=520).contains(&mid_cin));
         assert!(mid_fast < mid && mid < mid_cin);
 
         // Drag duration is deliberately calmer than free pointer glide
         let drag_mid = mac_tools::compute_drag_duration_ms(100.0, 100.0, 500.0, 100.0, Some("balanced"));
-        assert!(drag_mid >= mid && (220..=680).contains(&drag_mid));
+        assert!(drag_mid >= mid && (165..=460).contains(&drag_mid));
 
         // Natural ease curve & micro-arc Bezier endpoints + smooth monotonicity
         assert_eq!(mac_tools::ease_in_out_natural(0.0), 0.0);

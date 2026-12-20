@@ -1376,6 +1376,74 @@ function stripThinkingFields(body: Record<string, unknown>): Record<string, unkn
 }
 
 const unsupportedStreamOptionsCache = new Set<string>();
+const unsupportedAnthropicCacheControl = new Set<string>();
+
+/**
+ * Checks whether a streaming OpenAI tool-call arguments buffer contains a complete top-level JSON
+ * object (`{...}`). Because OpenAI streams `function.name` before `function.arguments`, a valid
+ * parsed object guarantees this tool call can be dispatched immediately while subsequent tool
+ * calls or trailing narration are still streaming.
+ */
+export function tryParseCompleteToolArgsObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Still streaming incomplete JSON
+  }
+  return null;
+}
+
+/**
+ * Builds Anthropic `system` blocks and `tools` with explicit `cache_control: { type: "ephemeral" }`
+ * on the stable static prefix and the final tool declaration so repeated multi-turn GUI steps
+ * reuse KV-cached prompt prefixes instead of re-prefilling thousands of tokens every turn.
+ */
+export function buildAnthropicCachedPayloadParts(params: {
+  staticSystem: string;
+  dynamicSystem?: string;
+  tools: ToolSpec[];
+  enableCacheControl: boolean;
+}): {
+  system: string | Array<Record<string, unknown>>;
+  tools?: Array<Record<string, unknown>>;
+} {
+  const staticTrim = params.staticSystem.trim();
+  const dynTrim = params.dynamicSystem?.trim() ?? "";
+  let system: string | Array<Record<string, unknown>>;
+  if (!params.enableCacheControl) {
+    system = dynTrim ? `${staticTrim}\n\n${dynTrim}` : params.staticSystem;
+  } else {
+    const blocks: Array<Record<string, unknown>> = [
+      {
+        type: "text",
+        text: staticTrim || params.staticSystem,
+        cache_control: { type: "ephemeral" },
+      },
+    ];
+    if (dynTrim) {
+      blocks.push({ type: "text", text: dynTrim });
+    }
+    system = blocks;
+  }
+
+  let tools: Array<Record<string, unknown>> | undefined;
+  if (params.tools.length > 0) {
+    tools = params.tools.map((t, i) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.parameters,
+      ...(params.enableCacheControl && i === params.tools.length - 1
+        ? { cache_control: { type: "ephemeral" } }
+        : {}),
+    }));
+  }
+  return { system, tools };
+}
 
 async function callOpenAI(params: {
   providerId: string;
@@ -1383,16 +1451,21 @@ async function callOpenAI(params: {
   apiKey: string;
   model: string;
   systemPrompt: string;
+  systemPromptDynamic?: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
-  const apiMessages = formatOpenAIMessages(params.systemPrompt, params.messages);
+  const fullSystemPrompt = params.systemPromptDynamic?.trim()
+    ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
+    : params.systemPrompt;
+  const apiMessages = formatOpenAIMessages(fullSystemPrompt, params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
-  const wantStream = Boolean(params.onTextDelta);
+  const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
 
   const buildBaseBody = (): Record<string, unknown> => {
     const b: Record<string, unknown> = {
@@ -1442,42 +1515,91 @@ async function callOpenAI(params: {
 
   let streamText = "";
   const streamToolMap = new Map<number, { id: string; name: string; argsBuf: string }>();
+  const emittedToolIndices = new Set<number>();
   let streamUsage: TokenUsage | undefined;
   let notifiedToolStart = false;
+  const streamBatchTs = Date.now();
+
+  const emitOpenAIToolIfReady = (idx: number, force = false) => {
+    if (!params.onToolCallReady || emittedToolIndices.has(idx)) return;
+    const cur = streamToolMap.get(idx);
+    if (!cur) return;
+    const cleanName = cur.name.trim();
+    if (!cleanName) return;
+    if (!force) {
+      const completeArgs = tryParseCompleteToolArgsObject(cur.argsBuf);
+      if (!completeArgs) return;
+      const stableId = cur.id || `call_${streamBatchTs}_${idx}`;
+      cur.id = stableId;
+      emittedToolIndices.add(idx);
+      params.onToolCallReady({ id: stableId, name: cleanName, arguments: completeArgs }, idx);
+      return;
+    }
+    const parsed = parseToolArgs(cur.argsBuf);
+    const stableId = cur.id || `call_${streamBatchTs}_${idx}`;
+    cur.id = stableId;
+    emittedToolIndices.add(idx);
+    params.onToolCallReady(
+      {
+        id: stableId,
+        name: cleanName,
+        arguments: parsed.args,
+        parseError: parsed.parseError,
+      },
+      idx,
+    );
+  };
 
   const onOpenAISse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
         const u = extractOpenAITokenUsage(chunk);
         if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
         const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
-        const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
-        if (!delta) return;
-        const tcDeltas = delta.tool_calls as Array<Record<string, unknown>> | undefined;
-        if (Array.isArray(tcDeltas)) {
-          for (const tc of tcDeltas) {
-            const idx = typeof tc.index === "number" ? tc.index : 0;
-            const cur = streamToolMap.get(idx) ?? {
-              id: "",
-              name: "",
-              argsBuf: "",
-            };
-            if (typeof tc.id === "string" && tc.id) cur.id = tc.id;
-            const fn = tc.function as Record<string, unknown> | undefined;
-            if (fn) {
-              if (typeof fn.name === "string" && fn.name) cur.name += fn.name;
-              if (typeof fn.arguments === "string" && fn.arguments) cur.argsBuf += fn.arguments;
-            }
-            streamToolMap.set(idx, cur);
-            if (!notifiedToolStart) {
-              notifiedToolStart = true;
-              params.onToolCallStart?.(cur.name.trim() || "tool");
+        const firstChoice = choices?.[0];
+        const delta = firstChoice?.delta as Record<string, unknown> | undefined;
+        if (delta) {
+          const tcDeltas = delta.tool_calls as Array<Record<string, unknown>> | undefined;
+          if (Array.isArray(tcDeltas)) {
+            for (const tc of tcDeltas) {
+              const idx = typeof tc.index === "number" ? tc.index : 0;
+              // When a newer tool index starts streaming, all earlier indices are finished.
+              for (const prevIdx of streamToolMap.keys()) {
+                if (prevIdx < idx && !emittedToolIndices.has(prevIdx)) {
+                  emitOpenAIToolIfReady(prevIdx, true);
+                }
+              }
+              const cur = streamToolMap.get(idx) ?? {
+                id: "",
+                name: "",
+                argsBuf: "",
+              };
+              if (typeof tc.id === "string" && tc.id) cur.id = tc.id;
+              const fn = tc.function as Record<string, unknown> | undefined;
+              if (fn) {
+                if (typeof fn.name === "string" && fn.name) cur.name += fn.name;
+                if (typeof fn.arguments === "string" && fn.arguments) cur.argsBuf += fn.arguments;
+              }
+              streamToolMap.set(idx, cur);
+              if (!notifiedToolStart) {
+                notifiedToolStart = true;
+                params.onToolCallStart?.(cur.name.trim() || "tool");
+              }
+              if (cur.argsBuf.length >= 2) {
+                emitOpenAIToolIfReady(idx, false);
+              }
             }
           }
+          const contentPart = extractOpenAIText(delta.content);
+          if (contentPart) {
+            streamText += contentPart;
+            params.onTextDelta?.(contentPart);
+          }
         }
-        const contentPart = extractOpenAIText(delta.content);
-        if (contentPart) {
-          streamText += contentPart;
-          params.onTextDelta?.(contentPart);
+        if (typeof firstChoice?.finish_reason === "string" && firstChoice.finish_reason) {
+          const sortedKeys = [...streamToolMap.keys()].sort((a, b) => a - b);
+          for (const k of sortedKeys) {
+            emitOpenAIToolIfReady(k, true);
+          }
         }
       }
     : undefined;
@@ -1505,6 +1627,7 @@ async function callOpenAI(params: {
     body = applyPatch(false);
     streamText = "";
     streamToolMap.clear();
+    emittedToolIndices.clear();
     streamUsage = undefined;
     notifiedToolStart = false;
     res = await fetchSseOrJsonWithRetry({
@@ -1524,6 +1647,7 @@ async function callOpenAI(params: {
         body = applyPatch(true);
         streamText = "";
         streamToolMap.clear();
+        emittedToolIndices.clear();
         streamUsage = undefined;
         notifiedToolStart = false;
         res = await fetchSseOrJsonWithRetry({
@@ -1542,6 +1666,7 @@ async function callOpenAI(params: {
           body = stripThinkingFields(baseBody);
           streamText = "";
           streamToolMap.clear();
+          emittedToolIndices.clear();
           streamUsage = undefined;
           notifiedToolStart = false;
           res = await fetchSseOrJsonWithRetry({
@@ -1568,7 +1693,7 @@ async function callOpenAI(params: {
     const toolCalls: ToolCall[] = sortedEntries.map(([idx, tc]) => {
       const parsed = parseToolArgs(tc.argsBuf);
       return {
-        id: tc.id || `call_${Date.now()}_${idx}`,
+        id: tc.id || `call_${streamBatchTs}_${idx}`,
         name: tc.name.trim(),
         arguments: parsed.args,
         parseError: parsed.parseError,
@@ -1576,7 +1701,7 @@ async function callOpenAI(params: {
     });
     const usage =
       streamUsage ??
-      estimateFallbackUsage(params.systemPrompt, params.messages, params.tools, streamText, toolCalls);
+      estimateFallbackUsage(fullSystemPrompt, params.messages, params.tools, streamText, toolCalls);
     return { text: streamText, toolCalls, usage };
   }
 
@@ -1617,31 +1742,43 @@ async function callAnthropic(params: {
   apiKey: string;
   model: string;
   systemPrompt: string;
+  systemPromptDynamic?: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
   const apiMessages = formatAnthropicMessages(params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
-  const wantStream = Boolean(params.onTextDelta);
+  const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
+  const fullSystemPrompt = params.systemPromptDynamic?.trim()
+    ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
+    : params.systemPrompt;
 
-  const baseBody: Record<string, unknown> = {
-    model: params.model,
-    max_tokens: 4096,
-    system: params.systemPrompt,
-    messages: apiMessages,
-    ...(wantStream ? { stream: true } : {}),
+  const buildBaseBody = (enableCacheControl: boolean): Record<string, unknown> => {
+    const cachedParts = buildAnthropicCachedPayloadParts({
+      staticSystem: params.systemPrompt,
+      dynamicSystem: params.systemPromptDynamic,
+      tools: params.tools,
+      enableCacheControl,
+    });
+    const b: Record<string, unknown> = {
+      model: params.model,
+      max_tokens: 4096,
+      system: cachedParts.system,
+      messages: apiMessages,
+      ...(wantStream ? { stream: true } : {}),
+    };
+    if (cachedParts.tools) {
+      b.tools = cachedParts.tools;
+    }
+    return b;
   };
-  if (params.tools.length > 0) {
-    baseBody.tools = params.tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      input_schema: t.parameters,
-    }));
-  }
+
+  let baseBody = buildBaseBody(!unsupportedAnthropicCacheControl.has(cacheKey));
 
   const headers = {
     "Content-Type": "application/json",
@@ -1663,6 +1800,7 @@ async function callAnthropic(params: {
 
   let streamText = "";
   const streamToolBlocks = new Map<number, { id: string; name: string; inputBuf: string }>();
+  const emittedBlockIndices = new Set<number>();
   let streamBaseInput = 0;
   let streamCacheCreate = 0;
   let streamCacheRead = 0;
@@ -1708,6 +1846,22 @@ async function callAnthropic(params: {
             const cur = streamToolBlocks.get(idx);
             if (cur) cur.inputBuf += delta.partial_json;
           }
+        } else if (typ === "content_block_stop") {
+          const idx = typeof chunk.index === "number" ? chunk.index : 0;
+          const tb = streamToolBlocks.get(idx);
+          if (tb && params.onToolCallReady && !emittedBlockIndices.has(idx)) {
+            emittedBlockIndices.add(idx);
+            const parsed = parseToolArgs(tb.inputBuf);
+            params.onToolCallReady(
+              {
+                id: tb.id,
+                name: tb.name.trim(),
+                arguments: parsed.args,
+                parseError: parsed.parseError,
+              },
+              idx,
+            );
+          }
         } else if (typ === "message_delta") {
           mergeAnthropicUsageFields(chunk.usage as Record<string, unknown> | undefined);
         }
@@ -1722,6 +1876,41 @@ async function callAnthropic(params: {
     onSseEvent: onAnthropicSse,
   });
 
+  if (!res.ok && res.status === 400 && !unsupportedAnthropicCacheControl.has(cacheKey)) {
+    const errObj = res.data.error as Record<string, unknown> | undefined;
+    const msg = String(errObj?.message || "");
+    if (/cache_control|ephemeral|system.*string/i.test(msg)) {
+      unsupportedAnthropicCacheControl.add(cacheKey);
+      baseBody = buildBaseBody(false);
+      body = unsupportedThinkingCache.has(cacheKey)
+        ? baseBody
+        : {
+            ...baseBody,
+            ...buildThinkingPatch({
+              protocol: "anthropic",
+              providerId: params.providerId,
+              model: params.model,
+              level: params.thinkingLevel,
+            }),
+          };
+      streamText = "";
+      streamToolBlocks.clear();
+      emittedBlockIndices.clear();
+      streamBaseInput = 0;
+      streamCacheCreate = 0;
+      streamCacheRead = 0;
+      streamOutputTokens = 0;
+      notifiedToolStart = false;
+      res = await fetchSseOrJsonWithRetry({
+        url: `${params.baseUrl}/messages`,
+        headers,
+        body: JSON.stringify(body),
+        signal: params.signal,
+        onSseEvent: onAnthropicSse,
+      });
+    }
+  }
+
   if (!res.ok && body.thinking && !unsupportedThinkingCache.has(cacheKey)) {
     const errObj = res.data.error as Record<string, unknown> | undefined;
     const msg = String(errObj?.message || `HTTP ${res.status}`);
@@ -1730,6 +1919,7 @@ async function callAnthropic(params: {
       body = baseBody;
       streamText = "";
       streamToolBlocks.clear();
+      emittedBlockIndices.clear();
       streamBaseInput = 0;
       streamCacheCreate = 0;
       streamCacheRead = 0;
@@ -1816,19 +2006,24 @@ async function callGemini(params: {
   apiKey: string;
   model: string;
   systemPrompt: string;
+  systemPromptDynamic?: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
   const contents = formatGeminiContents(params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
-  const wantStream = Boolean(params.onTextDelta);
+  const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
+  const fullSystemPrompt = params.systemPromptDynamic?.trim()
+    ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
+    : params.systemPrompt;
 
   const baseBody: Record<string, unknown> = {
-    systemInstruction: { parts: [{ text: params.systemPrompt }] },
+    systemInstruction: { parts: [{ text: fullSystemPrompt }] },
     contents,
   };
   if (params.tools.length > 0) {
@@ -1880,19 +2075,22 @@ async function callGemini(params: {
             const parsed = parseToolArgs(fc.args);
             const rawId = typeof fc.id === "string" && fc.id.trim() ? fc.id.trim() : undefined;
             const fnName = typeof fc.name === "string" ? fc.name.trim() : "";
-            streamToolCalls.push({
-              id: rawId ?? `gem_${Date.now()}_${streamToolCalls.length}`,
+            const callIdx = streamToolCalls.length;
+            const readyCall: ToolCall = {
+              id: rawId ?? `gem_${Date.now()}_${callIdx}`,
               name: fnName,
               arguments: parsed.args,
               parseError: parsed.parseError,
               geminiCallId: rawId,
               thoughtSignature:
                 typeof part.thoughtSignature === "string" ? part.thoughtSignature : undefined,
-            });
+            };
+            streamToolCalls.push(readyCall);
             if (!notifiedToolStart) {
               notifiedToolStart = true;
               params.onToolCallStart?.(fnName || "tool");
             }
+            params.onToolCallReady?.(readyCall, callIdx);
           }
           if (typeof part.text === "string" && !part.thought) {
             streamText += part.text;
@@ -2032,12 +2230,15 @@ export async function callModel(params: {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   systemPrompt: string;
+  /** Optional dynamic tail kept separate from the stable KV-cached prefix (Anthropic cache_control + OpenAI/Gemini prefix reuse). */
+  systemPromptDynamic?: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
   signal?: AbortSignal;
   thinkingLevelOverride?: ThinkingLevel;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
   const baseUrl = normalizeBaseUrl(params.creds.baseUrl, params.preset.defaultBaseUrl);
   const model = (params.creds.model || params.preset.defaultModel).trim();
@@ -2066,12 +2267,14 @@ export async function callModel(params: {
       apiKey: params.creds.apiKey,
       model,
       systemPrompt: params.systemPrompt,
+      systemPromptDynamic: params.systemPromptDynamic,
       messages: params.messages,
       tools: params.tools,
       thinkingLevel,
       signal: params.signal,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
+      onToolCallReady: params.onToolCallReady,
     });
   } else if (params.preset.protocol === "gemini") {
     res = await callGemini({
@@ -2080,12 +2283,14 @@ export async function callModel(params: {
       apiKey: params.creds.apiKey,
       model,
       systemPrompt: params.systemPrompt,
+      systemPromptDynamic: params.systemPromptDynamic,
       messages: params.messages,
       tools: params.tools,
       thinkingLevel,
       signal: params.signal,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
+      onToolCallReady: params.onToolCallReady,
     });
   } else {
     res = await callOpenAI({
@@ -2094,12 +2299,14 @@ export async function callModel(params: {
       apiKey: params.creds.apiKey,
       model,
       systemPrompt: params.systemPrompt,
+      systemPromptDynamic: params.systemPromptDynamic,
       messages: params.messages,
       tools: params.tools,
       thinkingLevel,
       signal: params.signal,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
+      onToolCallReady: params.onToolCallReady,
     });
   }
 

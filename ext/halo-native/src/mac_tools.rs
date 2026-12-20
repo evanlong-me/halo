@@ -30,6 +30,7 @@ unsafe extern "C" {
         require_fresh_after_action: i32,
         fresh_wait_budget_ms: i32,
         max_frame_age_ms: i32,
+        compose_multi_display: i32,
     ) -> *mut std::ffi::c_char;
     fn halo_capture_stream_stop();
     fn halo_stream_grab_fresh_cgimage(
@@ -521,6 +522,30 @@ fn hydrate_system_overlays(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompositeDisplayRect {
+    pub screen_index: usize,
+    pub norm_x: f64,
+    pub norm_y: f64,
+    pub norm_w: f64,
+    pub norm_h: f64,
+    pub logical_origin_x: f64,
+    pub logical_origin_y: f64,
+    pub logical_width: f64,
+    pub logical_height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompositeDisplayLayout {
+    pub composite_width: u32,
+    pub composite_height: u32,
+    pub active_rect: CompositeDisplayRect,
+    #[serde(default)]
+    pub thumbnails: Vec<CompositeDisplayRect>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HelperCaptureOutput {
@@ -556,6 +581,8 @@ struct HelperCaptureOutput {
     cursor_y: f64,
     #[serde(default)]
     active_system_overlays: Vec<RawOverlayMeta>,
+    #[serde(default)]
+    composite_layout: Option<CompositeDisplayLayout>,
 }
 
 #[derive(Debug, Serialize)]
@@ -584,6 +611,8 @@ pub struct ScreenCaptureResult {
     pub excluded_window_count: usize,
     pub capture_ms: u64,
     pub active_system_overlays: Vec<SystemOverlayInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composite_layout: Option<CompositeDisplayLayout>,
 }
 
 pub fn ensure_windows_shareable() -> bool {
@@ -680,6 +709,7 @@ pub fn capture_screen(
     require_fresh_after_action: bool,
     fresh_wait_budget_ms: Option<u32>,
     max_frame_age_ms: Option<u32>,
+    compose_multi_display: bool,
 ) -> Result<ScreenCaptureResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -695,6 +725,7 @@ pub fn capture_screen(
             require_fresh_after_action,
             fresh_wait_budget_ms,
             max_frame_age_ms,
+            compose_multi_display,
         );
         return Err("capture_screen is only supported on macOS".into());
     }
@@ -732,6 +763,7 @@ pub fn capture_screen(
                     i32::from(require_fresh_after_action && attempt == 0),
                     fresh_budget,
                     max_age,
+                    i32::from(compose_multi_display),
                 )
             });
 
@@ -775,6 +807,7 @@ pub fn capture_screen(
                         excluded_window_count: parsed.excluded_window_count,
                         capture_ms: parsed.capture_ms,
                         active_system_overlays: Vec::new(),
+                        composite_layout: None,
                     });
                 }
 
@@ -825,6 +858,7 @@ pub fn capture_screen(
                         excluded_window_count: parsed.excluded_window_count,
                         capture_ms: parsed.capture_ms,
                         active_system_overlays,
+                        composite_layout: parsed.composite_layout,
                     });
                 }
 
@@ -989,6 +1023,8 @@ pub struct MouseActionPayload {
     pub label: Option<String>,
     pub modifiers: Option<Vec<String>>,
     pub speed: Option<String>, // "fast" | "balanced" | "cinematic"
+    #[serde(default)]
+    pub skip_ax_probe: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1103,9 +1139,9 @@ pub fn sample_natural_arc_point(
     (px, py)
 }
 
-/// Computes natural, distance-adaptive continuous pointer glide duration (in ms) honoring the
-/// configured speed profile (`"fast"`, `"balanced"`, `"cinematic"`).
-/// Short distances feel nimble and crisp; cross-screen travel feels calm, readable, and fluid.
+/// Computes Skydive-caliber distance-adaptive continuous pointer glide duration (in ms) honoring
+/// the configured speed profile (`"fast"`, `"balanced"`, `"cinematic"`).
+/// Preserves the 120Hz natural wrist-arc curve while cutting typical travel latency to ~105-180ms.
 pub fn compute_glide_duration_ms_with_speed(
     from_x: f64,
     from_y: f64,
@@ -1117,11 +1153,11 @@ pub fn compute_glide_duration_ms_with_speed(
     if dist < 4.0 {
         return 0;
     }
-    let base = (120.0 + dist.sqrt() * 10.2 + dist * 0.062).clamp(150.0, 560.0);
+    let base = (78.0 + dist.sqrt() * 6.4 + dist * 0.036).clamp(105.0, 310.0);
     let (scale, lo, hi) = match speed.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("fast") => (0.78, 120.0, 440.0),
-        Some("cinematic") | Some("slow") => (1.28, 195.0, 720.0),
-        _ => (1.0, 150.0, 560.0),
+        Some("fast") => (0.68, 72.0, 210.0),
+        Some("cinematic") | Some("slow") => (1.55, 165.0, 520.0),
+        _ => (1.0, 105.0, 310.0),
     };
     (base * scale).clamp(lo, hi).round() as u64
 }
@@ -1142,11 +1178,11 @@ pub fn compute_drag_duration_ms(
     speed: Option<&str>,
 ) -> u64 {
     let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
-    let base = (180.0 + dist.sqrt() * 12.5 + dist * 0.095).clamp(220.0, 680.0);
+    let base = (130.0 + dist.sqrt() * 9.2 + dist * 0.065).clamp(165.0, 460.0);
     let (scale, lo, hi) = match speed.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("fast") => (0.80, 180.0, 540.0),
-        Some("cinematic") | Some("slow") => (1.28, 280.0, 860.0),
-        _ => (1.0, 220.0, 680.0),
+        Some("fast") => (0.74, 125.0, 350.0),
+        Some("cinematic") | Some("slow") => (1.45, 240.0, 680.0),
+        _ => (1.0, 165.0, 460.0),
     };
     (base * scale).clamp(lo, hi).round() as u64
 }
@@ -1471,7 +1507,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
             }
         }
 
-        let ax_probe = if p.action != "scroll" {
+        let ax_probe = if p.action != "scroll" && !p.skip_ax_probe.unwrap_or(false) {
             ffi::probe_element_at(lx, ly)
         } else {
             None
@@ -1481,6 +1517,8 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         } else if let Some(ref probe) = ax_probe {
             ffi::classify_ax_cursor_shape(&probe.role, probe.enabled, probe.w, probe.h)
                 .unwrap_or_else(|| ffi::probe_cursor_shape_at(lx, ly))
+        } else if p.skip_ax_probe.unwrap_or(false) {
+            "arrow"
         } else {
             ffi::probe_cursor_shape_at(lx, ly)
         };
@@ -2565,6 +2603,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
             false,
             Some(160),
             None,
+            false,
         )?;
         let eff_origin_x = if initial_cap.logical_width > 0.0 {
             initial_cap.logical_origin_x

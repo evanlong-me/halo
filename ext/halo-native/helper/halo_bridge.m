@@ -1560,7 +1560,8 @@ char *halo_capture_screens_json(
     int32_t skip_if_unchanged,
     int32_t require_fresh_after_action,
     int32_t fresh_wait_budget_ms,
-    int32_t max_frame_age_ms
+    int32_t max_frame_age_ms,
+    int32_t compose_multi_display
 ) {
     @autoreleasepool {
         halo_ensure_windows_shareable();
@@ -1620,7 +1621,8 @@ char *halo_capture_screens_json(
             }];
 
             NSUInteger totalDisplays = sortedDisplays.count;
-            if (cursor_only && totalDisplays > 1) {
+            BOOL wantMultiCompose = (compose_multi_display != 0 && totalDisplays > 1);
+            if (cursor_only && !wantMultiCompose && totalDisplays > 1) {
                 sortedDisplays = @[sortedDisplays.firstObject];
             }
 
@@ -1671,7 +1673,7 @@ char *halo_capture_screens_json(
                                                                   excludingWindows:excluded];
                 CGImageRef capturedImg = NULL;
 
-                if (use_stream_cache && cursor_only) {
+                if (use_stream_cache) {
                     HaloStreamFrameCache *cache = [HaloStreamFrameCache shared];
                     NSError *streamErr = nil;
                     BOOL streamReady = [cache ensureRunningForDisplay:display
@@ -1727,7 +1729,7 @@ char *halo_capture_screens_json(
                     NSError *err = nil;
                     BOOL timedOut = NO;
                     capturedImg = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
-                    frameSource = (use_stream_cache && cursor_only)
+                    frameSource = use_stream_cache
                         ? (max_frame_age_ms > 0 ? @"oneshot_fresh" : @"oneshot_fallback")
                         : @"oneshot";
                     frameAgeMs = 0;
@@ -1736,22 +1738,79 @@ char *halo_capture_screens_json(
                 }
                 rawImages[0] = capturedImg;
             } else {
-                // Multi-monitor parallel acquisition via GCD concurrent queue
+                // Multi-monitor parallel acquisition via GCD concurrent queue.
+                // In Skydive-style `compose_multi_display` mode, Display 0 uses the hot 30fps
+                // SCStream ring buffer while secondary displays capture compact thumbnails in parallel.
                 os_unfair_lock errLock = OS_UNFAIR_LOCK_INIT;
                 os_unfair_lock *errLockPtr = &errLock;
+                __block NSString *primarySource = @"oneshot";
+                __block BOOL primaryChanged = YES;
+                __block BOOL primaryRoiChanged = NO;
+                __block int64_t primaryAgeMs = 0;
                 dispatch_queue_t qCap = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                 dispatch_apply(screenCount, qCap, ^(size_t idx) {
                     @autoreleasepool {
                         SCDisplay *display = sortedDisplays[idx];
                         CGRect bounds = screenBounds[idx];
                         CGFloat backingScale = displayBackingScaleFactor(display.displayID, bounds.size.width);
+                        NSInteger capMaxW = (wantMultiCompose && idx > 0) ? MIN((NSInteger)340, MAX((NSInteger)240, maxW / 3)) : maxW;
                         NSInteger targetW = 1280, targetH = 800;
-                        pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, maxW, aspect_align != 0, &targetW, &targetH);
+                        pickAlignedResolution(bounds.size.width, bounds.size.height, backingScale, capMaxW, aspect_align != 0 && idx == 0, &targetW, &targetH);
                         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
                                                                           excludingWindows:excluded];
+                        CGImageRef img = NULL;
                         NSError *err = nil;
                         BOOL timedOut = NO;
-                        CGImageRef img = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
+
+                        if (idx == 0 && use_stream_cache) {
+                            HaloStreamFrameCache *cache = [HaloStreamFrameCache shared];
+                            NSError *streamErr = nil;
+                            BOOL streamReady = [cache ensureRunningForDisplay:display
+                                                                       filter:filter
+                                                                        width:targetW
+                                                                       height:targetH
+                                                                   showCursor:(show_cursor != 0)
+                                                                        error:&streamErr];
+                            if (streamReady) {
+                                uint64_t seq = 0;
+                                if (require_fresh_after_action != 0) {
+                                    BOOL chg = NO;
+                                    BOOL roiChg = NO;
+                                    int64_t age = 0;
+                                    img = [cache copyFreshImageAfterActionWithBudgetMs:fresh_wait_budget_ms
+                                                                                outSeq:&seq
+                                                                      outScreenChanged:&chg
+                                                                         outRoiChanged:&roiChg
+                                                                         outFrameAgeMs:&age];
+                                    if (img) {
+                                        cache.lastReadSeq = seq;
+                                        primaryChanged = chg;
+                                        primaryRoiChanged = roiChg;
+                                        primaryAgeMs = age;
+                                        primarySource = chg ? @"scstream_fresh" : @"scstream_unchanged";
+                                    }
+                                } else {
+                                    BOOL streamUnchanged = NO;
+                                    int64_t age = 0;
+                                    img = [cache copyLatestImageWithSeq:&seq
+                                                          outFrameAgeMs:&age
+                                                      unchangedSinceSeq:0
+                                                          maxFrameAgeMs:max_frame_age_ms
+                                                        outWasUnchanged:&streamUnchanged];
+                                    if (img) {
+                                        cache.lastReadSeq = seq;
+                                        primaryAgeMs = age;
+                                        primarySource = @"scstream_live";
+                                    }
+                                }
+                            } else if (streamErr) {
+                                err = streamErr;
+                            }
+                        }
+
+                        if (!img) {
+                            img = captureOneShotImage(filter, targetW, targetH, show_cursor != 0, &err, &timedOut);
+                        }
                         rawImages[idx] = img;
                         if (err || timedOut) {
                             os_unfair_lock_lock(errLockPtr);
@@ -1761,6 +1820,12 @@ char *halo_capture_screens_json(
                         }
                     }
                 });
+                if (use_stream_cache && rawImages[0]) {
+                    frameSource = primarySource;
+                    screenChangedFlag = primaryChanged;
+                    roiChangedFlag = primaryRoiChanged;
+                    frameAgeMs = primaryAgeMs;
+                }
             }
 
             if (!earlyUnchanged && rawImages[0]) {
@@ -1825,49 +1890,201 @@ char *halo_capture_screens_json(
             for (NSUInteger i = 0; i < screenCount; i++) {
                 [encodedSlots addObject:[NSNull null]];
             }
-            os_unfair_lock slotLock = OS_UNFAIR_LOCK_INIT;
-            os_unfair_lock *slotLockPtr = &slotLock;
-            dispatch_apply(screenCount, qWork, ^(size_t idx) {
-                @autoreleasepool {
-                    CGImageRef img = rawImages[idx];
-                    if (!img) return;
-                    NSInteger actualW = (NSInteger)CGImageGetWidth(img);
-                    NSInteger actualH = (NSInteger)CGImageGetHeight(img);
-                    NSData *jpegData = encodeCGImageAsJPEG(img, q);
-                    CGImageRelease(img);
-                    rawImages[idx] = NULL;
-                    if (!jpegData || jpegData.length == 0) return;
+            NSDictionary *compositeLayoutDict = nil;
 
-                    CGRect bounds = screenBounds[idx];
-                    BOOL isCursorScreen = cursorFlags[idx];
-                    NSString *label = nil;
-                    if (totalDisplays <= 1) {
-                        label = [NSString stringWithFormat:@"screen 1 of 1 — cursor is here (image dimensions: %ldx%ld pixels)", (long)actualW, (long)actualH];
-                    } else if (isCursorScreen) {
-                        label = [NSString stringWithFormat:@"screen %lu of %lu — cursor is on this screen (primary focus) (image dimensions: %ldx%ld pixels)",
-                                 (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
-                    } else {
-                        label = [NSString stringWithFormat:@"screen %lu of %lu — secondary screen (image dimensions: %ldx%ld pixels)",
-                                 (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
-                    }
-                    NSDictionary *entry = @{
-                        @"screenIndex": @(idx + 1),
-                        @"label": label,
-                        @"isCursorScreen": @(isCursorScreen),
-                        @"base64": [jpegData base64EncodedStringWithOptions:0],
-                        @"mimeType": @"image/jpeg",
-                        @"imageWidth": @(actualW),
-                        @"imageHeight": @(actualH),
-                        @"logicalOriginX": @(bounds.origin.x),
-                        @"logicalOriginY": @(bounds.origin.y),
-                        @"logicalWidth": @(bounds.size.width),
-                        @"logicalHeight": @(bounds.size.height),
+            // Skydive-style MultiDisplayComposition: stitch active display (left) + secondary
+            // display thumbnail strip (right) into ONE single frame so multi-monitor users pay 1x
+            // vision token latency while keeping full awareness and clickable thumbnail coordinates.
+            if (wantMultiCompose && screenCount > 1 && rawImages[0] != NULL) {
+                CGImageRef activeImg = rawImages[0];
+                NSInteger activeW = (NSInteger)CGImageGetWidth(activeImg);
+                NSInteger activeH = (NSInteger)CGImageGetHeight(activeImg);
+                const NSInteger gap = 8;
+                const NSInteger pad = 6;
+                NSInteger stripW = MIN((NSInteger)260, MAX((NSInteger)180, activeW / 4));
+                NSInteger compW = activeW + gap + stripW + pad;
+                NSInteger compH = activeH;
+
+                CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                if (!cs) cs = CGColorSpaceCreateDeviceRGB();
+                CGContextRef ctx = CGBitmapContextCreate(
+                    NULL,
+                    (size_t)compW,
+                    (size_t)compH,
+                    8,
+                    (size_t)compW * 4,
+                    cs,
+                    kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+                );
+                CGColorSpaceRelease(cs);
+
+                if (ctx) {
+                    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                    CGContextSetRGBFillColor(ctx, 0.07, 0.075, 0.09, 1.0);
+                    CGContextFillRect(ctx, CGRectMake(0, 0, compW, compH));
+
+                    // Draw active display at top-left (CoreGraphics origin is bottom-left)
+                    CGContextDrawImage(ctx, CGRectMake(0, 0, activeW, activeH), activeImg);
+                    CGContextSetRGBStrokeColor(ctx, 1.0, 0.32, 0.25, 0.92);
+                    CGContextSetLineWidth(ctx, 2.0);
+                    CGContextStrokeRect(ctx, CGRectMake(1, 1, activeW - 2, activeH - 2));
+
+                    NSGraphicsContext *nsCtx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+                    NSGraphicsContext *prevCtx = [NSGraphicsContext currentContext];
+                    [NSGraphicsContext setCurrentContext:nsCtx];
+                    NSDictionary *pillAttrs = @{
+                        NSFontAttributeName: [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightBold],
+                        NSForegroundColorAttributeName: [NSColor whiteColor],
                     };
-                    os_unfair_lock_lock(slotLockPtr);
-                    encodedSlots[idx] = entry;
-                    os_unfair_lock_unlock(slotLockPtr);
+
+                    NSMutableArray<NSDictionary *> *thumbEntries = [NSMutableArray arrayWithCapacity:screenCount];
+                    // Entry 0 represents active display's full rect in normalized 0..1000 space
+                    double actNormW = ((double)activeW / (double)compW) * 1000.0;
+                    double actNormH = 1000.0;
+                    NSDictionary *activeRectDict = @{
+                        @"normX": @(0.0),
+                        @"normY": @(0.0),
+                        @"normW": @(actNormW),
+                        @"normH": @(actNormH),
+                        @"screenIndex": @(1),
+                        @"logicalOriginX": @(screenBounds[0].origin.x),
+                        @"logicalOriginY": @(screenBounds[0].origin.y),
+                        @"logicalWidth": @(screenBounds[0].size.width),
+                        @"logicalHeight": @(screenBounds[0].size.height),
+                    };
+
+                    NSUInteger secondaryCount = screenCount - 1;
+                    NSInteger availH = MAX((NSInteger)120, compH - pad * 2 - gap * (NSInteger)(secondaryCount > 1 ? secondaryCount - 1 : 0));
+                    NSInteger maxSlotH = availH / (NSInteger)MAX((NSUInteger)1, secondaryCount);
+                    NSInteger curTopY = pad; // top-down pixel offset
+
+                    for (NSUInteger idx = 1; idx < screenCount; idx++) {
+                        CGImageRef secImg = rawImages[idx];
+                        if (!secImg) continue;
+                        double sw = (double)CGImageGetWidth(secImg);
+                        double sh = (double)CGImageGetHeight(secImg);
+                        if (sw <= 0 || sh <= 0) continue;
+                        double scale = fmin((double)stripW / sw, (double)maxSlotH / sh);
+                        NSInteger tw = MAX((NSInteger)40, (NSInteger)llround(sw * scale));
+                        NSInteger th = MAX((NSInteger)30, (NSInteger)llround(sh * scale));
+                        NSInteger tx = activeW + gap + (stripW - tw) / 2;
+                        NSInteger cgY = compH - curTopY - th;
+                        CGRect dstRect = CGRectMake((CGFloat)tx, (CGFloat)cgY, (CGFloat)tw, (CGFloat)th);
+                        CGContextDrawImage(ctx, dstRect, secImg);
+                        CGContextSetRGBStrokeColor(ctx, 0.72, 0.75, 0.82, 0.75);
+                        CGContextSetLineWidth(ctx, 1.5);
+                        CGContextStrokeRect(ctx, dstRect);
+
+                        NSString *tag = [NSString stringWithFormat:@"Screen %lu", (unsigned long)(idx + 1)];
+                        NSSize tsz = [tag sizeWithAttributes:pillAttrs];
+                        CGFloat pw = fmin(tsz.width + 12.0, (CGFloat)tw - 6.0);
+                        CGFloat ph = 18.0;
+                        CGRect pRect = CGRectMake((CGFloat)tx + 4.0, (CGFloat)cgY + (CGFloat)th - ph - 4.0, pw, ph);
+                        CGContextSetRGBFillColor(ctx, 0.04, 0.04, 0.06, 0.85);
+                        CGContextFillRect(ctx, pRect);
+                        [tag drawInRect:NSMakeRect(pRect.origin.x + 5.0, pRect.origin.y + 1.5, pw - 8.0, ph - 2.0)
+                         withAttributes:pillAttrs];
+
+                        [thumbEntries addObject:@{
+                            @"screenIndex": @(idx + 1),
+                            @"normX": @(((double)tx / (double)compW) * 1000.0),
+                            @"normY": @(((double)curTopY / (double)compH) * 1000.0),
+                            @"normW": @(((double)tw / (double)compW) * 1000.0),
+                            @"normH": @(((double)th / (double)compH) * 1000.0),
+                            @"logicalOriginX": @(screenBounds[idx].origin.x),
+                            @"logicalOriginY": @(screenBounds[idx].origin.y),
+                            @"logicalWidth": @(screenBounds[idx].size.width),
+                            @"logicalHeight": @(screenBounds[idx].size.height),
+                        }];
+                        curTopY += th + gap;
+                    }
+
+                    [NSGraphicsContext setCurrentContext:prevCtx];
+                    CGImageRef compImg = CGBitmapContextCreateImage(ctx);
+                    CGContextRelease(ctx);
+
+                    if (compImg) {
+                        NSData *jpegData = encodeCGImageAsJPEG(compImg, q);
+                        CGImageRelease(compImg);
+                        if (jpegData && jpegData.length > 0) {
+                            compositeLayoutDict = @{
+                                @"compositeWidth": @(compW),
+                                @"compositeHeight": @(compH),
+                                @"activeRect": activeRectDict,
+                                @"thumbnails": thumbEntries,
+                            };
+                            NSString *compLabel = [NSString stringWithFormat:
+                                @"composite multi-display (%lu displays: active screen 1 on left [x:0..%.0f], secondary thumbnails on right; image %ldx%ld)",
+                                (unsigned long)totalDisplays, actNormW, (long)compW, (long)compH];
+                            encodedSlots[0] = @{
+                                @"screenIndex": @(1),
+                                @"label": compLabel,
+                                @"isCursorScreen": @YES,
+                                @"base64": [jpegData base64EncodedStringWithOptions:0],
+                                @"mimeType": @"image/jpeg",
+                                @"imageWidth": @(compW),
+                                @"imageHeight": @(compH),
+                                @"logicalOriginX": @(screenBounds[0].origin.x),
+                                @"logicalOriginY": @(screenBounds[0].origin.y),
+                                @"logicalWidth": @(screenBounds[0].size.width),
+                                @"logicalHeight": @(screenBounds[0].size.height),
+                            };
+                            for (NSUInteger i = 0; i < screenCount; i++) {
+                                if (rawImages[i]) {
+                                    CGImageRelease(rawImages[i]);
+                                    rawImages[i] = NULL;
+                                }
+                            }
+                        }
+                    }
                 }
-            });
+            }
+
+            if (!compositeLayoutDict) {
+                os_unfair_lock slotLock = OS_UNFAIR_LOCK_INIT;
+                os_unfair_lock *slotLockPtr = &slotLock;
+                dispatch_apply(screenCount, qWork, ^(size_t idx) {
+                    @autoreleasepool {
+                        CGImageRef img = rawImages[idx];
+                        if (!img) return;
+                        NSInteger actualW = (NSInteger)CGImageGetWidth(img);
+                        NSInteger actualH = (NSInteger)CGImageGetHeight(img);
+                        NSData *jpegData = encodeCGImageAsJPEG(img, q);
+                        CGImageRelease(img);
+                        rawImages[idx] = NULL;
+                        if (!jpegData || jpegData.length == 0) return;
+
+                        CGRect bounds = screenBounds[idx];
+                        BOOL isCursorScreen = cursorFlags[idx];
+                        NSString *label = nil;
+                        if (totalDisplays <= 1) {
+                            label = [NSString stringWithFormat:@"screen 1 of 1 — cursor is here (image dimensions: %ldx%ld pixels)", (long)actualW, (long)actualH];
+                        } else if (isCursorScreen) {
+                            label = [NSString stringWithFormat:@"screen %lu of %lu — cursor is on this screen (primary focus) (image dimensions: %ldx%ld pixels)",
+                                     (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
+                        } else {
+                            label = [NSString stringWithFormat:@"screen %lu of %lu — secondary screen (image dimensions: %ldx%ld pixels)",
+                                     (unsigned long)(idx + 1), (unsigned long)totalDisplays, (long)actualW, (long)actualH];
+                        }
+                        NSDictionary *entry = @{
+                            @"screenIndex": @(idx + 1),
+                            @"label": label,
+                            @"isCursorScreen": @(isCursorScreen),
+                            @"base64": [jpegData base64EncodedStringWithOptions:0],
+                            @"mimeType": @"image/jpeg",
+                            @"imageWidth": @(actualW),
+                            @"imageHeight": @(actualH),
+                            @"logicalOriginX": @(bounds.origin.x),
+                            @"logicalOriginY": @(bounds.origin.y),
+                            @"logicalWidth": @(bounds.size.width),
+                            @"logicalHeight": @(bounds.size.height),
+                        };
+                        os_unfair_lock_lock(slotLockPtr);
+                        encodedSlots[idx] = entry;
+                        os_unfair_lock_unlock(slotLockPtr);
+                    }
+                });
+            }
 
             dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
 
@@ -1899,7 +2116,7 @@ char *halo_capture_screens_json(
                 });
             }
 
-            return copyJsonCString(@{
+            NSMutableDictionary *respDict = [NSMutableDictionary dictionaryWithDictionary:@{
                 @"ok": @YES,
                 @"unchanged": @NO,
                 @"screenChanged": @(screenChangedFlag),
@@ -1914,7 +2131,11 @@ char *halo_capture_screens_json(
                 @"cursorX": @(cursorCg.x),
                 @"cursorY": @(cursorCg.y),
                 @"activeSystemOverlays": activeOverlays,
-            });
+            }];
+            if (compositeLayoutDict) {
+                respDict[@"compositeLayout"] = compositeLayoutDict;
+            }
+            return copyJsonCString(respDict);
         } @finally {
             if (lockHeld) {
                 [lock unlock];

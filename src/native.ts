@@ -71,6 +71,25 @@ export interface SystemOverlayInfo {
   nodes: AxNode[];
 }
 
+export interface CompositeDisplayRect {
+  screenIndex: number;
+  normX: number;
+  normY: number;
+  normW: number;
+  normH: number;
+  logicalOriginX: number;
+  logicalOriginY: number;
+  logicalWidth: number;
+  logicalHeight: number;
+}
+
+export interface CompositeDisplayLayout {
+  compositeWidth: number;
+  compositeHeight: number;
+  activeRect: CompositeDisplayRect;
+  thumbnails: CompositeDisplayRect[];
+}
+
 export interface ScreenCaptureResult {
   base64: string;
   mimeType: string;
@@ -95,6 +114,7 @@ export interface ScreenCaptureResult {
   excludedWindowCount?: number;
   captureMs?: number;
   activeSystemOverlays?: SystemOverlayInfo[];
+  compositeLayout?: CompositeDisplayLayout;
 }
 
 export interface AxNode {
@@ -459,6 +479,7 @@ export const Native = {
       requireFreshAfterAction?: boolean;
       freshWaitBudgetMs?: number;
       maxFrameAgeMs?: number;
+      composeMultiDisplay?: boolean;
     },
   ) =>
     callBridge<ScreenCaptureResult>("capture_screen", {
@@ -473,6 +494,7 @@ export const Native = {
       requireFreshAfterAction: opts?.requireFreshAfterAction ?? false,
       freshWaitBudgetMs: opts?.freshWaitBudgetMs,
       maxFrameAgeMs: opts?.maxFrameAgeMs,
+      composeMultiDisplay: opts?.composeMultiDisplay ?? false,
     }),
   ensureWindowsShareable: () =>
     callBridge<{ ok: boolean }>("ensure_windows_shareable"),
@@ -513,6 +535,7 @@ export const Native = {
     label?: string;
     modifiers?: string[];
     speed?: "fast" | "balanced" | "cinematic";
+    skipAxProbe?: boolean;
   }) => callBridge<MouseActionResult>("mouse_action", args),
   annotateScreen: (args: {
     x: number;

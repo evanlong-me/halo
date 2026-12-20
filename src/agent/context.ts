@@ -336,19 +336,31 @@ export function formatTaskPlanMarkdown(plan: TaskPlanStep[]): string {
     .join("\n");
 }
 
-export function buildEffectiveSystemPrompt(
+export interface SplitSystemPrompt {
+  staticPrefix: string;
+  dynamicTail: string;
+}
+
+/**
+ * Separates the immutable system prompt prefix (rules, identity, skills catalog, stable profile)
+ * from per-turn dynamic state (active goal, plan progress, rolling memory, board summary,
+ * task echoes) so OpenAI/Gemini implicit prefix caches and Anthropic explicit `cache_control`
+ * breakpoints achieve maximum KV-cache reuse across multi-step desktop runs.
+ */
+export function buildSplitSystemPrompt(
   basePrompt: string,
   memorySummary: string,
   opts?: {
     originalGoal?: string;
     plan?: TaskPlanStep[];
+    extraDynamicSections?: string[];
   },
-): string {
-  const sections: string[] = [basePrompt];
+): SplitSystemPrompt {
+  const dynamicSections: string[] = [];
 
   const goal = opts?.originalGoal?.trim() ?? "";
   if (goal) {
-    sections.push(
+    dynamicSections.push(
       [
         "## Original User Request (Authoritative Goal — Do Not Forget Any Sub-Requirement)",
         goal,
@@ -358,7 +370,7 @@ export function buildEffectiveSystemPrompt(
 
   const plan = opts?.plan ?? [];
   if (plan.length > 0) {
-    sections.push(
+    dynamicSections.push(
       [
         "## Active Task Plan Progress",
         formatTaskPlanMarkdown(plan),
@@ -369,7 +381,7 @@ export function buildEffectiveSystemPrompt(
 
   const trimmed = memorySummary.trim();
   if (trimmed) {
-    sections.push(
+    dynamicSections.push(
       [
         "---",
         "## Rolling Conversation Memory (Verified Earlier Context)",
@@ -379,7 +391,30 @@ export function buildEffectiveSystemPrompt(
     );
   }
 
-  return sections.join("\n\n");
+  if (opts?.extraDynamicSections) {
+    for (const s of opts.extraDynamicSections) {
+      const clean = s.trim();
+      if (clean) dynamicSections.push(clean);
+    }
+  }
+
+  return {
+    staticPrefix: basePrompt,
+    dynamicTail: dynamicSections.join("\n\n"),
+  };
+}
+
+export function buildEffectiveSystemPrompt(
+  basePrompt: string,
+  memorySummary: string,
+  opts?: {
+    originalGoal?: string;
+    plan?: TaskPlanStep[];
+    extraDynamicSections?: string[];
+  },
+): string {
+  const split = buildSplitSystemPrompt(basePrompt, memorySummary, opts);
+  return split.dynamicTail ? `${split.staticPrefix}\n\n${split.dynamicTail}` : split.staticPrefix;
 }
 
 export interface CompactResult {
