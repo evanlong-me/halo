@@ -26,7 +26,9 @@ static const CGFloat kHotspotY = 48.0;
 
 #define MAX_RIPPLES 6
 #define MAX_TRAIL_POINTS 48
-#define MAX_TRACE_POINTS 512
+#define MAX_TRACE_POINTS 2048
+#define MAX_COMMITTED_STROKES 32
+#define MAX_SCREEN_NOTES 16
 static const NSTimeInterval kRippleDuration = 0.34;
 static const NSTimeInterval kClickPressDuration = 0.15;
 static const NSTimeInterval kTrailLifetime = 0.19;
@@ -302,6 +304,66 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
     return CGPointMake(pt.x + wobX, pt.y + wobY);
 }
 
+// MARK: - Multi-Layer On-Screen Drawing & Progressive Writing Models
+
+static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *outR, CGFloat *outG, CGFloat *outB) {
+    NSString *c = colorStr ? [colorStr.lowercaseString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if ([c isEqualToString:@"amber"] || [c isEqualToString:@"yellow"] || [c isEqualToString:@"gold"]) {
+        *outR = 0.96; *outG = 0.66; *outB = 0.08;
+    } else if ([c isEqualToString:@"emerald"] || [c isEqualToString:@"green"]) {
+        *outR = 0.14; *outG = 0.75; *outB = 0.48;
+    } else if ([c isEqualToString:@"sky"] || [c isEqualToString:@"blue"] || [c isEqualToString:@"cyan"]) {
+        *outR = 0.18; *outG = 0.56; *outB = 0.98;
+    } else if ([c isEqualToString:@"rose"] || [c isEqualToString:@"red"] || [c isEqualToString:@"pink"]) {
+        *outR = 0.94; *outG = 0.25; *outB = 0.38;
+    } else if ([c isEqualToString:@"violet"] || [c isEqualToString:@"purple"]) {
+        *outR = 0.58; *outG = 0.38; *outB = 0.96;
+    } else if ([c isEqualToString:@"ink"] || [c isEqualToString:@"white"] || [c isEqualToString:@"black"]) {
+        *outR = lerpF(0.14, 0.95, darkMix);
+        *outG = lerpF(0.15, 0.96, darkMix);
+        *outB = lerpF(0.18, 0.98, darkMix);
+    } else {
+        // Signature Halo coral-orange ink
+        *outR = 1.0; *outG = 0.38; *outB = 0.20;
+    }
+}
+
+@interface HaloCommittedStroke : NSObject
+@property(nonatomic, strong) NSData *pointsData;
+@property(nonatomic, assign) NSInteger pointCount;
+@property(nonatomic, assign) CGFloat inkR;
+@property(nonatomic, assign) CGFloat inkG;
+@property(nonatomic, assign) CGFloat inkB;
+@property(nonatomic, assign) BOOL isHighlighter;
+@property(nonatomic, assign) HaloAnnotationStyle style;
+@property(nonatomic, assign) CGPoint centerCG;
+@property(nonatomic, assign) CGFloat rx;
+@property(nonatomic, assign) CGFloat ry;
+@property(nonatomic, copy) NSString *hintLabel;
+@end
+
+@implementation HaloCommittedStroke
+@end
+
+@interface HaloScreenNote : NSObject
+@property(nonatomic, assign) CGPoint anchorCG;
+@property(nonatomic, copy) NSString *fullText;
+@property(nonatomic, assign) NSUInteger visibleLength;
+@property(nonatomic, assign) CGFloat maxWidth;
+@property(nonatomic, assign) CGFloat fontSize;
+@property(nonatomic, assign) CGFloat inkR;
+@property(nonatomic, assign) CGFloat inkG;
+@property(nonatomic, assign) CGFloat inkB;
+@property(nonatomic, assign) BOOL writingActive;
+@property(nonatomic, assign) BOOL autoAnimate;
+@property(nonatomic, assign) NSTimeInterval lastAutoStepTime;
+@property(nonatomic, assign) CGPoint penPosCG;
+@property(nonatomic, assign) CGRect cachedLocalRect;
+@end
+
+@implementation HaloScreenNote
+@end
+
 // MARK: - Full-Screen Action & Hand-Drawn Circle Overlay View
 
 @interface HaloCircleOverlayView : NSView {
@@ -321,6 +383,13 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
 @property(nonatomic, assign) CGFloat darkMix;        // 0.0 = Light, 1.0 = Dark
 @property(nonatomic, assign) CGFloat breathPhase;
 @property(nonatomic, assign) BOOL useLiveTrace;      // True when Rust streams real-cursor 120Hz trace points
+@property(nonatomic, assign) BOOL drawingLive;       // True while active stroke is being traced
+@property(nonatomic, assign) CGFloat activeInkR;
+@property(nonatomic, assign) CGFloat activeInkG;
+@property(nonatomic, assign) CGFloat activeInkB;
+@property(nonatomic, assign) BOOL activeIsHighlighter;
+@property(nonatomic, strong) NSMutableArray<HaloCommittedStroke *> *committedStrokes;
+@property(nonatomic, strong) NSMutableArray<HaloScreenNote *> *screenNotes;
 @property(nonatomic, copy) NSString *hintLabel;      // Independent hint pill anchored cleanly near annotation
 @property(nonatomic, assign) CGFloat hintAlpha;      // 0.0 .. 1.0
 @property(nonatomic, assign) CGFloat hintOffsetY;    // Gentle upward float during slow fade-out
@@ -336,12 +405,27 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
 - (BOOL)hasTrailSamples;
 - (void)clearTrail;
 - (void)resetLiveTrace;
+- (void)commitCurrentLiveTrace;
+- (void)clearAllLayers;
+- (BOOL)hasAnyAnnotationContent;
 - (void)appendLiveTracePointCG:(CGPoint)ptCG moveTo:(BOOL)moveTo;
 - (BOOL)hasLiveTrace;
 - (NSRect)computeActiveDirtyRect;
 @end
 
 @implementation HaloCircleOverlayView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _activeInkR = 1.0;
+        _activeInkG = 0.38;
+        _activeInkB = 0.20;
+        _committedStrokes = [NSMutableArray array];
+        _screenNotes = [NSMutableArray array];
+    }
+    return self;
+}
 
 - (BOOL)isFlipped {
     return YES;
@@ -389,6 +473,44 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
 
 - (void)resetLiveTrace {
     _traceCount = 0;
+}
+
+- (void)commitCurrentLiveTrace {
+    if (_traceCount <= 0) return;
+    HaloCommittedStroke *layer = [[HaloCommittedStroke alloc] init];
+    layer.pointsData = [NSData dataWithBytes:_tracePoints length:(NSUInteger)_traceCount * sizeof(TracePoint)];
+    layer.pointCount = _traceCount;
+    layer.inkR = self.activeInkR;
+    layer.inkG = self.activeInkG;
+    layer.inkB = self.activeInkB;
+    layer.isHighlighter = self.activeIsHighlighter;
+    layer.style = self.annotationStyle;
+    layer.centerCG = self.centerCG;
+    layer.rx = self.rx;
+    layer.ry = self.ry;
+    layer.hintLabel = self.hintLabel ?: @"";
+    if (!self.committedStrokes) {
+        self.committedStrokes = [NSMutableArray array];
+    }
+    if (self.committedStrokes.count >= MAX_COMMITTED_STROKES) {
+        [self.committedStrokes removeObjectAtIndex:0];
+    }
+    [self.committedStrokes addObject:layer];
+    _traceCount = 0;
+    self.hintLabel = @"";
+}
+
+- (void)clearAllLayers {
+    _traceCount = 0;
+    [self.committedStrokes removeAllObjects];
+    [self.screenNotes removeAllObjects];
+    self.drawingLive = NO;
+    self.activeIsHighlighter = NO;
+    self.hintLabel = @"";
+}
+
+- (BOOL)hasAnyAnnotationContent {
+    return _traceCount > 0 || self.committedStrokes.count > 0 || self.screenNotes.count > 0;
 }
 
 - (void)appendLiveTracePointCG:(CGPoint)ptCG moveTo:(BOOL)moveTo {
@@ -530,8 +652,179 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
             r = NSUnionRect(r, pillRect);
         }
     }
+    if (self.committedStrokes.count > 0 || self.screenNotes.count > 0) {
+        // Multi-layer strokes or on-screen written notes active: dirty union covers full overlay cleanly
+        return self.bounds;
+    }
     if (NSIsEmptyRect(r)) return NSZeroRect;
     return NSIntersectionRect(r, self.bounds);
+}
+
+- (void)drawInkPath:(CGPathRef)path
+          inContext:(CGContextRef)ctx
+               inkR:(CGFloat)inkR
+               inkG:(CGFloat)inkG
+               inkB:(CGFloat)inkB
+       primaryWidth:(CGFloat)primaryWidth
+      isHighlighter:(BOOL)isHighlighter
+              alpha:(CGFloat)alpha
+             breath:(CGFloat)breath
+            darkMix:(CGFloat)dm {
+    if (!path || CGPathIsEmpty(path) || alpha <= 0.005) return;
+    if (isHighlighter) {
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, path);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineWidth(ctx, 19.0);
+        CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.34 * alpha * breath);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, path);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineWidth(ctx, 11.0);
+        CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.24 * alpha * breath);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        return;
+    }
+
+    // Soft outer glow halo around the hand-drawn stroke
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, path);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextSetLineWidth(ctx, primaryWidth + 3.6);
+    CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.22 * alpha * breath);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    // Crisp outer contrast rim
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, path);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextSetLineWidth(ctx, primaryWidth + 1.25);
+    CGFloat rimR = lerpF(1.0, 0.14, dm * 0.4);
+    CGFloat rimG = lerpF(0.98, 0.14, dm * 0.4);
+    CGFloat rimB = lerpF(0.96, 0.16, dm * 0.4);
+    CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.36 * alpha);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    // Primary crisp hand-drawn ink stroke
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, path);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextSetLineWidth(ctx, primaryWidth);
+    CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, 0.96 * alpha * breath);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawScreenNotesInContext:(CGContextRef)ctx alpha:(CGFloat)alpha darkMix:(CGFloat)dm {
+    if (self.screenNotes.count == 0 || alpha <= 0.005) return;
+    CGFloat viewW = self.bounds.size.width;
+    CGFloat viewH = self.bounds.size.height;
+
+    for (HaloScreenNote *note in self.screenNotes) {
+        if (!note.fullText || note.fullText.length == 0) continue;
+        NSUInteger visLen = MIN(note.visibleLength, note.fullText.length);
+        NSString *shown = (visLen > 0) ? [note.fullText substringToIndex:visLen] : @"";
+        if (shown.length == 0 && !note.writingActive) continue;
+
+        CGFloat fSize = fmax(13.0, fmin(34.0, note.fontSize > 0.0 ? note.fontSize : 18.0));
+        NSFont *font = [NSFont fontWithName:@"PingFang SC" size:fSize];
+        if (!font) {
+            font = [NSFont systemFontOfSize:fSize weight:NSFontWeightMedium];
+        }
+        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+        para.lineBreakMode = NSLineBreakByWordWrapping;
+        para.lineSpacing = fmax(4.0, fSize * 0.28);
+
+        CGFloat textR = lerpF(0.98, 0.98, dm);
+        CGFloat textG = lerpF(0.98, 0.98, dm);
+        CGFloat textB = lerpF(0.99, 0.99, dm);
+        NSDictionary *attrs = @{
+            NSFontAttributeName: font,
+            NSParagraphStyleAttributeName: para,
+            NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:textR green:textG blue:textB alpha:0.98 * alpha],
+        };
+
+        CGFloat maxW = fmax(160.0, fmin(viewW - 48.0, note.maxWidth > 0.0 ? note.maxWidth : 380.0));
+        // Measure visible text (plus a subtle live cursor glyph while writing so card expands naturally)
+        NSString *displayStr = note.writingActive ? [shown stringByAppendingString:@"▍"] : shown;
+        NSString *measureStr = displayStr.length > 0 ? displayStr : @"▍";
+        NSRect measured = [measureStr boundingRectWithSize:NSMakeSize(maxW - 30.0, viewH - 48.0)
+                                                   options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading)
+                                                attributes:attrs];
+
+        CGFloat padLeft = 18.0;
+        CGFloat padRight = 14.0;
+        CGFloat padY = 10.0;
+        CGFloat cardW = fmin(maxW, fmax(54.0, ceil(measured.size.width) + padLeft + padRight));
+        CGFloat cardH = fmax(fSize + padY * 2.0 + 4.0, ceil(measured.size.height) + padY * 2.0);
+
+        CGFloat lx = note.anchorCG.x - self.screenOriginCG.x;
+        CGFloat ly = note.anchorCG.y - self.screenOriginCG.y;
+        lx = fmax(14.0, fmin(viewW - cardW - 14.0, lx));
+        ly = fmax(14.0, fmin(viewH - cardH - 14.0, ly));
+        CGRect cardRect = CGRectMake(lx, ly, cardW, cardH);
+        note.cachedLocalRect = cardRect;
+
+        // Soft adaptive frosted-ink card directly on screen (high legibility on any wallpaper/app)
+        CGPathRef cardPath = CGPathCreateWithRoundedRect(cardRect, 12.0, 12.0, NULL);
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(
+            ctx,
+            CGSizeMake(0.0, -4.0),
+            16.0,
+            [NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:0.26 * alpha].CGColor
+        );
+        CGContextAddPath(ctx, cardPath);
+        CGContextSetRGBFillColor(ctx, 0.09, 0.10, 0.13, 0.84 * alpha);
+        CGContextFillPath(ctx);
+        CGContextRestoreGState(ctx);
+
+        // Crisp subtle border
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, cardPath);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.15 * alpha);
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        CGPathRelease(cardPath);
+
+        // Hand-drawn ink accent bar along left edge
+        CGRect barRect = CGRectMake(lx + 6.0, ly + 9.0, 3.5, fmax(10.0, cardH - 18.0));
+        CGPathRef barPath = CGPathCreateWithRoundedRect(barRect, 1.75, 1.75, NULL);
+        CGContextSaveGState(ctx);
+        CGContextAddPath(ctx, barPath);
+        CGContextSetRGBFillColor(ctx, note.inkR, note.inkG, note.inkB, 0.96 * alpha);
+        CGContextFillPath(ctx);
+        CGContextRestoreGState(ctx);
+        CGPathRelease(barPath);
+
+        // Render progressive text with colored active nib block at the end while writing
+        NSRect textRect = NSMakeRect(lx + padLeft, ly + padY, cardW - padLeft - padRight, cardH - padY * 2.0 + 4.0);
+        if (note.writingActive) {
+            NSMutableAttributedString *attrStr = [[NSMutableAttributedString alloc] initWithString:shown attributes:attrs];
+            CGFloat pulse = 0.55 + 0.45 * sin(self.breathPhase * 2.4);
+            NSDictionary *caretAttrs = @{
+                NSFontAttributeName: font,
+                NSParagraphStyleAttributeName: para,
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:note.inkR green:note.inkG blue:note.inkB alpha:pulse * alpha],
+            };
+            [attrStr appendAttributedString:[[NSAttributedString alloc] initWithString:@"▍" attributes:caretAttrs]];
+            [attrStr drawInRect:textRect];
+        } else {
+            [shown drawInRect:textRect withAttributes:attrs];
+        }
+    }
 }
 
 - (void)drawResizeCursorInContext:(CGContextRef)ctx
@@ -772,40 +1065,89 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
         CGContextRestoreGState(ctx);
     }
 
-    // 3. Multi-style natural hand-drawn screen annotation & floating hint pill
-    if ((!self.useLiveTrace && self.drawProgress <= 0.005) || (self.useLiveTrace && _traceCount == 0) || self.strokeAlpha <= 0.005) return;
+    // 3. Multi-layer hand-drawn screen annotations & progressive on-screen notes
+    CGFloat alpha = self.strokeAlpha;
+    CGFloat breath = 0.92 + 0.08 * sin(self.breathPhase);
 
-    CGPoint localCenter = CGPointMake(
-        self.centerCG.x - self.screenOriginCG.x,
-        self.centerCG.y - self.screenOriginCG.y
-    );
-
-    CGMutablePathRef path = CGPathCreateMutable();
-    CGMutablePathRef accentPath = NULL;
-    CGFloat prog = fmax(0.0, fmin(1.0, self.drawProgress));
-    CGFloat seed = self.strokeSeed;
-
-    if (self.useLiveTrace) {
-        BOOL hasSegment = NO;
-        CGPoint prevLocal = CGPointZero;
-        for (int i = 0; i < _traceCount; i++) {
-            CGPoint lp = CGPointMake(
-                _tracePoints[i].ptCG.x - self.screenOriginCG.x,
-                _tracePoints[i].ptCG.y - self.screenOriginCG.y
-            );
-            if (i == 0 || _tracePoints[i].moveTo) {
-                CGPathMoveToPoint(path, NULL, lp.x, lp.y);
-                prevLocal = lp;
-            } else {
-                CGPathAddLineToPoint(path, NULL, lp.x, lp.y);
-                prevLocal = lp;
-                hasSegment = YES;
+    // 3A. Previously committed stroke layers (when keepExisting = true)
+    if (self.committedStrokes.count > 0 && alpha > 0.005) {
+        for (HaloCommittedStroke *layer in self.committedStrokes) {
+            const TracePoint *pts = (const TracePoint *)layer.pointsData.bytes;
+            NSInteger cnt = layer.pointCount;
+            if (!pts || cnt <= 0) continue;
+            CGMutablePathRef lpath = CGPathCreateMutable();
+            BOOL hasSeg = NO;
+            CGPoint prevL = CGPointZero;
+            for (NSInteger i = 0; i < cnt; i++) {
+                CGPoint lp = CGPointMake(
+                    pts[i].ptCG.x - self.screenOriginCG.x,
+                    pts[i].ptCG.y - self.screenOriginCG.y
+                );
+                if (i == 0 || pts[i].moveTo) {
+                    CGPathMoveToPoint(lpath, NULL, lp.x, lp.y);
+                    prevL = lp;
+                } else {
+                    CGPathAddLineToPoint(lpath, NULL, lp.x, lp.y);
+                    prevL = lp;
+                    hasSeg = YES;
+                }
             }
+            if (!hasSeg && cnt == 1) {
+                CGPathAddLineToPoint(lpath, NULL, prevL.x + 0.5, prevL.y + 0.5);
+            }
+            CGFloat lw = (layer.style == HaloAnnotationStyleUnderline || layer.style == HaloAnnotationStyleArrow) ? 3.1 : 2.85;
+            [self drawInkPath:lpath
+                    inContext:ctx
+                         inkR:layer.inkR
+                         inkG:layer.inkG
+                         inkB:layer.inkB
+                 primaryWidth:lw
+                isHighlighter:layer.isHighlighter
+                        alpha:alpha
+                       breath:breath
+                      darkMix:dm];
+            CGPathRelease(lpath);
         }
-        if (!hasSegment && _traceCount == 1) {
-            CGPathAddLineToPoint(path, NULL, prevLocal.x + 0.5, prevLocal.y + 0.5);
-        }
-    } else if (self.annotationStyle == HaloAnnotationStyleUnderline) {
+    }
+
+    // 3B. Active stroke (live 120Hz cursor trace OR animated fallback shape)
+    BOOL hasActiveStroke = ((self.useLiveTrace && _traceCount > 0) || (!self.useLiveTrace && self.drawProgress > 0.005)) && alpha > 0.005;
+    if (hasActiveStroke) {
+        CGPoint localCenter = CGPointMake(
+            self.centerCG.x - self.screenOriginCG.x,
+            self.centerCG.y - self.screenOriginCG.y
+        );
+
+        CGMutablePathRef path = CGPathCreateMutable();
+        CGMutablePathRef accentPath = NULL;
+        CGFloat prog = fmax(0.0, fmin(1.0, self.drawProgress));
+        CGFloat seed = self.strokeSeed;
+        CGPoint liveTipLocal = CGPointZero;
+        BOOL hasLiveTip = NO;
+
+        if (self.useLiveTrace) {
+            BOOL hasSegment = NO;
+            CGPoint prevLocal = CGPointZero;
+            for (int i = 0; i < _traceCount; i++) {
+                CGPoint lp = CGPointMake(
+                    _tracePoints[i].ptCG.x - self.screenOriginCG.x,
+                    _tracePoints[i].ptCG.y - self.screenOriginCG.y
+                );
+                if (i == 0 || _tracePoints[i].moveTo) {
+                    CGPathMoveToPoint(path, NULL, lp.x, lp.y);
+                    prevLocal = lp;
+                } else {
+                    CGPathAddLineToPoint(path, NULL, lp.x, lp.y);
+                    prevLocal = lp;
+                    hasSegment = YES;
+                }
+                liveTipLocal = lp;
+                hasLiveTip = YES;
+            }
+            if (!hasSegment && _traceCount == 1) {
+                CGPathAddLineToPoint(path, NULL, prevLocal.x + 0.5, prevLocal.y + 0.5);
+            }
+        } else if (self.annotationStyle == HaloAnnotationStyleUnderline) {
         CGFloat viewH = self.bounds.size.height;
         CGFloat baseY = fmin(viewH - 16.0, localCenter.y + fmin(self.ry, 34.0) + 5.0);
         CGFloat x0 = localCenter.x - self.rx;
@@ -946,95 +1288,81 @@ static CGPoint haloHandDrawnBoxPoint(CGPoint center, CGFloat rx, CGFloat ry, CGF
         }
     }
 
-    if (CGPathIsEmpty(path)) {
+        if (!CGPathIsEmpty(path)) {
+            CGFloat primaryWidth = (self.annotationStyle == HaloAnnotationStyleUnderline || self.annotationStyle == HaloAnnotationStyleArrow) ? 3.1 : 2.85;
+            [self drawInkPath:path
+                    inContext:ctx
+                         inkR:self.activeInkR
+                         inkG:self.activeInkG
+                         inkB:self.activeInkB
+                 primaryWidth:primaryWidth
+                isHighlighter:self.activeIsHighlighter
+                        alpha:alpha
+                       breath:breath
+                      darkMix:dm];
+
+            if (accentPath && !CGPathIsEmpty(accentPath)) {
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, accentPath);
+                CGContextSetLineCap(ctx, kCGLineCapRound);
+                CGContextSetLineJoin(ctx, kCGLineJoinRound);
+                CGContextSetLineWidth(ctx, 2.0);
+                CGContextSetRGBStrokeColor(ctx, self.activeInkR, self.activeInkG, self.activeInkB, 0.78 * alpha * breath);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+            }
+
+            // Glowing live pen nib spark while actively tracing a stroke
+            if (self.drawingLive && hasLiveTip) {
+                CGFloat nibR = self.activeIsHighlighter ? 9.0 : 5.2;
+                CGContextSaveGState(ctx);
+                CGContextSetRGBFillColor(ctx, self.activeInkR, self.activeInkG, self.activeInkB, 0.34 * alpha);
+                CGContextFillEllipseInRect(ctx, CGRectMake(liveTipLocal.x - nibR * 1.9, liveTipLocal.y - nibR * 1.9, nibR * 3.8, nibR * 3.8));
+                CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.96 * alpha);
+                CGContextFillEllipseInRect(ctx, CGRectMake(liveTipLocal.x - nibR * 0.55, liveTipLocal.y - nibR * 0.55, nibR * 1.1, nibR * 1.1));
+                CGContextRestoreGState(ctx);
+            }
+        }
+
         CGPathRelease(path);
         if (accentPath) CGPathRelease(accentPath);
-        return;
-    }
 
-    CGFloat alpha = self.strokeAlpha;
-    CGFloat breath = 0.92 + 0.08 * sin(self.breathPhase);
-    CGFloat primaryWidth = (self.annotationStyle == HaloAnnotationStyleUnderline || self.annotationStyle == HaloAnnotationStyleArrow) ? 3.1 : 2.85;
+        // Independent floating hint pill anchored cleanly near the active stroke
+        if (self.hintLabel.length > 0 && self.hintAlpha > 0.01) {
+            NSFont *font = [NSFont fontWithName:@"Maple Mono NF CN" size:12.5];
+            if (!font) {
+                font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+            }
+            CGFloat ha = self.hintAlpha;
+            NSDictionary *attrs = @{
+                NSFontAttributeName: font,
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:0.98 * ha],
+            };
+            NSSize textSz = [self.hintLabel sizeWithAttributes:attrs];
+            CGFloat padX = 11.0;
+            CGFloat pillW = fmin(textSz.width + padX * 2.0, 280.0);
+            CGFloat pillH = 26.0;
+            CGRect pillRect = [self computeHintPillRectForWidth:pillW height:pillH];
 
-    // Soft outer glow halo around the hand-drawn stroke
-    CGContextSaveGState(ctx);
-    CGContextAddPath(ctx, path);
-    CGContextSetLineCap(ctx, kCGLineCapRound);
-    CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, primaryWidth + 3.6);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, 0.22 * alpha * breath);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
+            CGPathRef pill = CGPathCreateWithRoundedRect(pillRect, 8.0, 8.0, NULL);
+            CGContextSaveGState(ctx);
+            CGContextAddPath(ctx, pill);
+            CGContextSetRGBFillColor(ctx, self.activeInkR, self.activeInkG, self.activeInkB, 0.94 * ha);
+            CGContextFillPath(ctx);
+            CGContextAddPath(ctx, pill);
+            CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.24 * ha);
+            CGContextSetLineWidth(ctx, 0.9);
+            CGContextStrokePath(ctx);
+            CGContextRestoreGState(ctx);
+            CGPathRelease(pill);
 
-    // Crisp outer contrast rim
-    CGContextSaveGState(ctx);
-    CGContextAddPath(ctx, path);
-    CGContextSetLineCap(ctx, kCGLineCapRound);
-    CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, primaryWidth + 1.25);
-    CGFloat rimR = 1.0;
-    CGFloat rimG = lerpF(0.98, 0.78, dm);
-    CGFloat rimB = lerpF(0.96, 0.68, dm);
-    CGContextSetRGBStrokeColor(ctx, rimR, rimG, rimB, 0.36 * alpha);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
-
-    // Primary crisp hand-drawn ink stroke
-    CGContextSaveGState(ctx);
-    CGContextAddPath(ctx, path);
-    CGContextSetLineCap(ctx, kCGLineCapRound);
-    CGContextSetLineJoin(ctx, kCGLineJoinRound);
-    CGContextSetLineWidth(ctx, primaryWidth);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 0.38, 0.20, 0.96 * alpha * breath);
-    CGContextStrokePath(ctx);
-    CGContextRestoreGState(ctx);
-
-    if (accentPath && !CGPathIsEmpty(accentPath)) {
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, accentPath);
-        CGContextSetLineCap(ctx, kCGLineCapRound);
-        CGContextSetLineJoin(ctx, kCGLineJoinRound);
-        CGContextSetLineWidth(ctx, 2.0);
-        CGContextSetRGBStrokeColor(ctx, 1.0, 0.44, 0.24, 0.78 * alpha * breath);
-        CGContextStrokePath(ctx);
-        CGContextRestoreGState(ctx);
-    }
-
-    CGPathRelease(path);
-    if (accentPath) CGPathRelease(accentPath);
-
-    // Independent floating hint pill anchored cleanly near the annotation
-    if (self.hintLabel.length > 0 && self.hintAlpha > 0.01) {
-        NSFont *font = [NSFont fontWithName:@"Maple Mono NF CN" size:12.5];
-        if (!font) {
-            font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+            NSRect textRect = NSMakeRect(pillRect.origin.x + padX, pillRect.origin.y + 4.5, pillW - padX * 2.0, pillH - 6.0);
+            [self.hintLabel drawInRect:textRect withAttributes:attrs];
         }
-        CGFloat ha = self.hintAlpha;
-        NSDictionary *attrs = @{
-            NSFontAttributeName: font,
-            NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:0.98 * ha],
-        };
-        NSSize textSz = [self.hintLabel sizeWithAttributes:attrs];
-        CGFloat padX = 11.0;
-        CGFloat pillW = fmin(textSz.width + padX * 2.0, 280.0);
-        CGFloat pillH = 26.0;
-        CGRect pillRect = [self computeHintPillRectForWidth:pillW height:pillH];
-
-        CGPathRef pill = CGPathCreateWithRoundedRect(pillRect, 8.0, 8.0, NULL);
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, pill);
-        CGContextSetRGBFillColor(ctx, 1.0, 0.38, 0.20, 0.94 * ha);
-        CGContextFillPath(ctx);
-        CGContextAddPath(ctx, pill);
-        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.24 * ha);
-        CGContextSetLineWidth(ctx, 0.9);
-        CGContextStrokePath(ctx);
-        CGContextRestoreGState(ctx);
-        CGPathRelease(pill);
-
-        NSRect textRect = NSMakeRect(pillRect.origin.x + padX, pillRect.origin.y + 4.5, pillW - padX * 2.0, pillH - 6.0);
-        [self.hintLabel drawInRect:textRect withAttributes:attrs];
     }
+
+    // 3C. Progressive on-screen written text notes
+    [self drawScreenNotesInContext:ctx alpha:alpha darkMix:dm];
 }
 
 @end
@@ -2183,7 +2511,7 @@ static CGEventRef haloCursorMouseTapCallback(
 - (void)clearCircleOnly {
     self.circlePhase = HaloCirclePhaseNone;
     self.circleView.useLiveTrace = NO;
-    [self.circleView resetLiveTrace];
+    [self.circleView clearAllLayers];
     self.circleView.drawProgress = 0.0;
     self.circleView.strokeAlpha = 0.0;
     self.circleView.hintAlpha = 0.0;
@@ -2335,6 +2663,7 @@ static CGEventRef haloCursorMouseTapCallback(
 
     BOOL overlayHasTrail = [self.circleView pruneTrailAtTime:now];
     BOOL overlayActive = (self.circlePhase != HaloCirclePhaseNone)
+        || [self.circleView hasAnyAnnotationContent]
         || (self.circleView.dragAlpha > 0.005)
         || self.isDragging
         || overlayHasTrail;
@@ -2391,13 +2720,45 @@ static CGEventRef haloCursorMouseTapCallback(
         [self syncFollowMouseImmediately];
     }
 
-    // 1A. Hand-Drawn Circle & Slow-Fade Prompt State Machine (draws cleanly on full-screen overlay)
+    // 1A. Hand-Drawn Strokes & Progressive On-Screen Writing State Machine
     if (self.circlePhase == HaloCirclePhaseDraw) {
-        if (self.circleView.useLiveTrace) {
-            // Driven 1:1 by Rust's real-cursor 120Hz `annotate_point` stream;
-            // only keep a safety fallback in case a caller aborts without `annotate_finish`.
+        // Handle auto-animated progressive text notes (fallback when Accessibility isn't granted)
+        HaloScreenNote *activeAutoNote = nil;
+        for (HaloScreenNote *n in self.circleView.screenNotes) {
+            if (n.writingActive && n.autoAnimate) {
+                activeAutoNote = n;
+                break;
+            }
+        }
+        if (activeAutoNote) {
             self.circleView.breathPhase = (CGFloat)(now * 3.0);
-            if (now - self.circlePhaseStart >= 6.0) {
+            self.circleView.strokeAlpha = 1.0;
+            if (now - activeAutoNote.lastAutoStepTime >= 0.032) {
+                activeAutoNote.lastAutoStepTime = now;
+                if (activeAutoNote.visibleLength < activeAutoNote.fullText.length) {
+                    NSRange seq = [activeAutoNote.fullText rangeOfComposedCharacterSequenceAtIndex:activeAutoNote.visibleLength];
+                    activeAutoNote.visibleLength = NSMaxRange(seq);
+                    needsCircleRedraw = YES;
+                } else {
+                    activeAutoNote.writingActive = NO;
+                    activeAutoNote.autoAnimate = NO;
+                    self.circlePhase = HaloCirclePhaseHold;
+                    self.circlePhaseStart = now;
+                    needsCircleRedraw = YES;
+                }
+            }
+        } else if (self.circleView.useLiveTrace) {
+            // Driven 1:1 by Rust's real-cursor 120Hz `annotate_point` / `annotate_text_step` stream;
+            // keep a generous safety fallback in case a caller aborts without `*_finish`.
+            self.circleView.breathPhase = (CGFloat)(now * 3.0);
+            if (now - self.circlePhaseStart >= 12.0) {
+                for (HaloScreenNote *n in self.circleView.screenNotes) {
+                    if (n.writingActive) {
+                        n.visibleLength = n.fullText.length;
+                        n.writingActive = NO;
+                    }
+                }
+                self.circleView.drawingLive = NO;
                 self.circlePhase = HaloCirclePhaseHold;
                 self.circlePhaseStart = now;
                 self.circleView.drawProgress = 1.0;
@@ -2842,7 +3203,7 @@ static CGEventRef haloCursorMouseTapCallback(
 
     if ([cmd isEqualToString:@"refresh_circle_hold"]) {
         if (self.circlePhase != HaloCirclePhaseNone
-            && (self.circleView.drawProgress > 0.01 || [self.circleView hasLiveTrace])) {
+            && (self.circleView.drawProgress > 0.01 || [self.circleView hasAnyAnnotationContent])) {
             self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 4.8;
             if (self.circlePhase == HaloCirclePhaseHold || self.circlePhase == HaloCirclePhaseFade) {
                 self.circlePhase = HaloCirclePhaseHold;
@@ -2862,6 +3223,10 @@ static CGEventRef haloCursorMouseTapCallback(
         CGPoint center = CGPointMake(nx.doubleValue, ny.doubleValue);
         CGFloat rx = nw ? fmax(24.0, fmin(440.0, nw.doubleValue * 0.5 + 14.0)) : 46.0;
         CGFloat ry = nh ? fmax(20.0, fmin(300.0, nh.doubleValue * 0.5 + 12.0)) : 28.0;
+        NSNumber *keepNum = [dict[@"keepExisting"] isKindOfClass:[NSNumber class]] ? dict[@"keepExisting"] : nil;
+        NSNumber *hlNum = [dict[@"isHighlighter"] isKindOfClass:[NSNumber class]] ? dict[@"isHighlighter"] : nil;
+        NSString *colorStr = [dict[@"color"] isKindOfClass:[NSString class]] ? dict[@"color"] : nil;
+        BOOL keepExisting = keepNum ? keepNum.boolValue : NO;
 
         [self positionCircleOverlayForCGPoint:center];
         [self ensureOverlayVisibleAtCGPoint:center];
@@ -2878,10 +3243,24 @@ static CGEventRef haloCursorMouseTapCallback(
             @"circle"
         );
 
+        if (keepExisting) {
+            [self.circleView commitCurrentLiveTrace];
+        } else {
+            [self.circleView clearAllLayers];
+        }
+
+        CGFloat inkR = 1.0, inkG = 0.38, inkB = 0.20;
+        haloResolveInkColor(colorStr, self.curDarkMix, &inkR, &inkG, &inkB);
+        self.circleView.activeInkR = inkR;
+        self.circleView.activeInkG = inkG;
+        self.circleView.activeInkB = inkB;
+        self.circleView.activeIsHighlighter = hlNum ? hlNum.boolValue : ([styleStr isEqualToString:@"highlight"]);
+        self.circleView.drawingLive = YES;
+
         self.circleCenter = center;
         self.circleRx = rx;
         self.circleRy = ry;
-        self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 5.2;
+        self.circleHoldSec = holdNum ? fmax(1.2, holdNum.doubleValue) : 6.0;
         self.circlePhase = HaloCirclePhaseDraw;
         self.circlePhaseStart = now;
         self.circleView.useLiveTrace = YES;
@@ -2932,6 +3311,7 @@ static CGEventRef haloCursorMouseTapCallback(
 
     if ([cmd isEqualToString:@"annotate_finish"]) {
         if (self.circlePhase == HaloCirclePhaseDraw && self.circleView.useLiveTrace) {
+            self.circleView.drawingLive = NO;
             self.circlePhase = HaloCirclePhaseHold;
             self.circlePhaseStart = now;
             if (holdNum) {
@@ -2947,6 +3327,120 @@ static CGEventRef haloCursorMouseTapCallback(
             [self invalidateCircleOverlayDirtyRect];
             [self ensureAnimTimerRunning];
         }
+        return;
+    }
+
+    if ([cmd isEqualToString:@"annotate_text_start"] && nx && ny) {
+        NSString *textStr = [dict[@"text"] isKindOfClass:[NSString class]] ? dict[@"text"] : @"";
+        if (textStr.length == 0) return;
+        self.circleCommandTime = now;
+        CGPoint anchor = CGPointMake(nx.doubleValue, ny.doubleValue);
+        NSNumber *keepNum = [dict[@"keepExisting"] isKindOfClass:[NSNumber class]] ? dict[@"keepExisting"] : nil;
+        NSNumber *autoNum = [dict[@"autoAnimate"] isKindOfClass:[NSNumber class]] ? dict[@"autoAnimate"] : nil;
+        NSNumber *fontSizeNum = [dict[@"fontSize"] isKindOfClass:[NSNumber class]] ? dict[@"fontSize"] : nil;
+        NSString *colorStr = [dict[@"color"] isKindOfClass:[NSString class]] ? dict[@"color"] : nil;
+        BOOL keepExisting = keepNum ? keepNum.boolValue : NO;
+        BOOL autoAnimate = autoNum ? autoNum.boolValue : NO;
+
+        [self positionCircleOverlayForCGPoint:anchor];
+        [self ensureOverlayVisibleAtCGPoint:anchor];
+
+        if (keepExisting) {
+            [self.circleView commitCurrentLiveTrace];
+        } else {
+            [self.circleView clearAllLayers];
+        }
+
+        // Mark any prior notes finished so only the newest note animates
+        for (HaloScreenNote *existing in self.circleView.screenNotes) {
+            existing.visibleLength = existing.fullText.length;
+            existing.writingActive = NO;
+            existing.autoAnimate = NO;
+        }
+
+        CGFloat inkR = 1.0, inkG = 0.38, inkB = 0.20;
+        haloResolveInkColor(colorStr, self.curDarkMix, &inkR, &inkG, &inkB);
+
+        HaloScreenNote *note = [[HaloScreenNote alloc] init];
+        note.anchorCG = anchor;
+        note.fullText = textStr;
+        note.visibleLength = 0;
+        note.maxWidth = nw ? fmax(160.0, fmin(680.0, nw.doubleValue)) : 380.0;
+        note.fontSize = fontSizeNum ? fmax(13.0, fmin(34.0, fontSizeNum.doubleValue)) : 18.0;
+        note.inkR = inkR;
+        note.inkG = inkG;
+        note.inkB = inkB;
+        note.writingActive = YES;
+        note.autoAnimate = autoAnimate;
+        note.lastAutoStepTime = now;
+        note.penPosCG = anchor;
+        if (!self.circleView.screenNotes) {
+            self.circleView.screenNotes = [NSMutableArray array];
+        }
+        if (self.circleView.screenNotes.count >= MAX_SCREEN_NOTES) {
+            [self.circleView.screenNotes removeObjectAtIndex:0];
+        }
+        [self.circleView.screenNotes addObject:note];
+
+        self.circleHoldSec = holdNum ? fmax(1.5, holdNum.doubleValue) : 9.0;
+        self.circlePhase = HaloCirclePhaseDraw;
+        self.circlePhaseStart = now;
+        self.circleView.useLiveTrace = !autoAnimate;
+        self.circleView.strokeAlpha = 1.0;
+        self.circleView.breathPhase = (CGFloat)(now * 3.0);
+        self.circleView.lastPaintedDirtyRect = NSZeroRect;
+        [self.circleView setNeedsDisplay:YES];
+        [self.circleWindow orderFrontRegardless];
+        [self ensureAnimTimerRunning];
+        return;
+    }
+
+    if ([cmd isEqualToString:@"annotate_text_step"]) {
+        HaloScreenNote *note = self.circleView.screenNotes.lastObject;
+        if (!note) return;
+        NSNumber *visNum = [dict[@"visibleChars"] isKindOfClass:[NSNumber class]] ? dict[@"visibleChars"] : nil;
+        if (visNum) {
+            NSUInteger targetLen = (NSUInteger)MAX(0, visNum.integerValue);
+            if (targetLen > note.fullText.length) {
+                targetLen = note.fullText.length;
+            } else if (targetLen > 0 && targetLen < note.fullText.length) {
+                NSRange seq = [note.fullText rangeOfComposedCharacterSequenceAtIndex:targetLen - 1];
+                targetLen = NSMaxRange(seq);
+            }
+            note.visibleLength = targetLen;
+        }
+        if (nx && ny) {
+            CGPoint pt = CGPointMake(nx.doubleValue, ny.doubleValue);
+            note.penPosCG = pt;
+            self.curX = pt.x;
+            self.curY = pt.y;
+            self.targetX = pt.x;
+            self.targetY = pt.y;
+            if (self.desiredVisible) {
+                [self updateWindowFrame];
+            }
+        }
+        self.circleView.strokeAlpha = 1.0;
+        self.circleView.breathPhase = (CGFloat)(now * 3.0);
+        [self.circleView setNeedsDisplay:YES];
+        return;
+    }
+
+    if ([cmd isEqualToString:@"annotate_text_finish"]) {
+        HaloScreenNote *note = self.circleView.screenNotes.lastObject;
+        if (note) {
+            note.visibleLength = note.fullText.length;
+            note.writingActive = NO;
+            note.autoAnimate = NO;
+        }
+        if (holdNum) {
+            self.circleHoldSec = fmax(1.5, holdNum.doubleValue);
+        }
+        self.circlePhase = HaloCirclePhaseHold;
+        self.circlePhaseStart = now;
+        self.circleView.strokeAlpha = 1.0;
+        [self.circleView setNeedsDisplay:YES];
+        [self ensureAnimTimerRunning];
         return;
     }
 

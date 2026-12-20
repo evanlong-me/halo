@@ -74,36 +74,6 @@ const TTS_MIRRORS: &[MirrorHost] = &[
     },
 ];
 
-const SYSTEM_ONE_MIRRORS: &[MirrorHost] = &[
-    MirrorHost {
-        label: "国内高速节点",
-        base_url: "https://modelscope.cn/models/unsloth/Qwen3-0.6B-GGUF/resolve/master",
-    },
-    MirrorHost {
-        label: "备用镜像节点",
-        base_url: "https://hf-mirror.com/unsloth/Qwen3-0.6B-GGUF/resolve/main",
-    },
-    MirrorHost {
-        label: "海外节点",
-        base_url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main",
-    },
-];
-
-const SYSTEM_ONE_TOKENIZER_MIRRORS: &[MirrorHost] = &[
-    MirrorHost {
-        label: "国内高速节点",
-        base_url: "https://modelscope.cn/models/Qwen/Qwen3-0.6B/resolve/master",
-    },
-    MirrorHost {
-        label: "备用镜像节点",
-        base_url: "https://hf-mirror.com/Qwen/Qwen3-0.6B/resolve/main",
-    },
-    MirrorHost {
-        label: "海外节点",
-        base_url: "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main",
-    },
-];
-
 const PYPI_MIRRORS: &[(&str, &str)] = &[
     ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple/"),
     ("清华 TUNA 镜像", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
@@ -201,19 +171,6 @@ const TTS_FILES: &[ModelFileSpec] = &[
     },
 ];
 
-const SYSTEM_ONE_FILES: &[ModelFileSpec] = &[
-    ModelFileSpec {
-        name: crate::system_one::TOKENIZER_FILENAME,
-        approx_bytes: 11_422_654,
-        min_valid_bytes: 500_000,
-    },
-    ModelFileSpec {
-        name: crate::system_one::GGUF_FILENAME,
-        approx_bytes: 396_705_472,
-        min_valid_bytes: 150_000_000,
-    },
-];
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoicePresetOption {
@@ -242,7 +199,6 @@ pub struct VoiceModelState {
 pub struct VoiceStatusResult {
     pub asr: VoiceModelState,
     pub tts: VoiceModelState,
-    pub system_one: VoiceModelState,
     pub recording: bool,
     pub speaking: bool,
     pub voices: Vec<VoicePresetOption>,
@@ -501,7 +457,6 @@ fn model_dir(which: &str) -> Result<PathBuf, String> {
     let sub = match which {
         "asr" => "models/qwen3-asr-0.6b",
         "tts" => "models/qwen3-tts-1.7b-customvoice-8bit",
-        "system_one" => "models/qwen3-0.6b-gguf",
         other => return Err(format!("Unknown voice model id: {other}")),
     };
     Ok(app_support_dir().join(sub))
@@ -513,7 +468,6 @@ fn model_specs(
     match which {
         "asr" => Ok(("语音识别", ASR_FILES, ASR_MIRRORS)),
         "tts" => Ok(("语音播报", TTS_FILES, TTS_MIRRORS)),
-        "system_one" => Ok(("智能对话节奏", SYSTEM_ONE_FILES, SYSTEM_ONE_MIRRORS)),
         other => Err(format!("Unknown voice model id: {other}")),
     }
 }
@@ -744,19 +698,9 @@ pub fn prewarm_asr_async() {
     }
 }
 
-pub fn prewarm_system_one_async() {
-    if cfg!(test) || !is_model_ready("system_one") {
-        return;
-    }
-    if let Ok(dir) = model_dir("system_one") {
-        crate::system_one::prewarm_async(dir);
-    }
-}
-
 pub fn prewarm_voice_engines_async() {
     prewarm_asr_async();
     prewarm_tts_async();
-    prewarm_system_one_async();
 }
 
 pub fn get_status() -> VoiceStatusResult {
@@ -764,20 +708,15 @@ pub fn get_status() -> VoiceStatusResult {
     let speaking = refresh_speaking_state();
     let asr = model_state("asr");
     let tts = model_state("tts");
-    let system_one = model_state("system_one");
     if asr.status == "ready" {
         prewarm_asr_async();
     }
     if tts.status == "ready" {
         prewarm_tts_async();
     }
-    if system_one.status == "ready" {
-        prewarm_system_one_async();
-    }
     VoiceStatusResult {
         asr,
         tts,
-        system_one,
         recording,
         speaking,
         voices: discover_installed_voices(),
@@ -1584,7 +1523,7 @@ fn download_file_accelerated(
 }
 
 pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
-    if which != "asr" && which != "tts" && which != "system_one" {
+    if which != "asr" && which != "tts" {
         return Err(format!("未知模型: {which}"));
     }
     if is_model_ready(which) {
@@ -1646,33 +1585,11 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
         let mut failed: Option<String> = None;
 
         for spec in specs {
-            // Re-order tokenizer mirrors for `system_one` to match the winning region without extra probe delay
-            let file_mirrors: Vec<MirrorHost> = if which_owned == "system_one"
-                && spec.name == crate::system_one::TOKENIZER_FILENAME
-            {
-                let mut ordered: Vec<MirrorHost> = ranked
-                    .iter()
-                    .filter_map(|rm| {
-                        SYSTEM_ONE_TOKENIZER_MIRRORS
-                            .iter()
-                            .find(|tm| tm.label == rm.label)
-                            .copied()
-                    })
-                    .collect();
-                for tm in SYSTEM_ONE_TOKENIZER_MIRRORS {
-                    if !ordered.iter().any(|o| o.base_url == tm.base_url) {
-                        ordered.push(*tm);
-                    }
-                }
-                ordered
-            } else {
-                ranked.clone()
-            };
             if let Err(err) = download_file_accelerated(
                 &which_owned,
                 &dir,
                 spec,
-                &file_mirrors,
+                &ranked,
                 prior,
                 total,
                 &cancel,
@@ -1713,8 +1630,6 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
         if which_owned == "tts" && is_model_ready("tts") {
             TTS_PREWARM_STARTED.store(false, Ordering::SeqCst);
             prewarm_tts_async();
-        } else if which_owned == "system_one" && is_model_ready("system_one") {
-            prewarm_system_one_async();
         }
     });
 
@@ -1762,10 +1677,6 @@ fn shutdown_asr_daemon() {
     }
 }
 
-fn shutdown_system_one_daemon() {
-    crate::system_one::unload_async();
-}
-
 pub fn delete_model(which: &str) -> Result<VoiceStatusResult, String> {
     let _ = cancel_download(which);
     if which == "tts" {
@@ -1773,8 +1684,6 @@ pub fn delete_model(which: &str) -> Result<VoiceStatusResult, String> {
         shutdown_tts_daemon();
     } else if which == "asr" {
         shutdown_asr_daemon();
-    } else if which == "system_one" {
-        shutdown_system_one_daemon();
     }
     let dir = model_dir(which)?;
     if dir.exists() {
@@ -2381,48 +2290,9 @@ pub fn stream_audio_stop() {
     crate::audio_native::stream_audio_stop();
 }
 
-/// Evaluates structured decision questions locally in-process via pure-Rust `candle` (`Qwen3-0.6B-Q4_K_M.gguf`).
-pub fn system_one_decide(
-    state: &str,
-    questions: serde_json::Value,
-    timeout_ms: u64,
-) -> crate::system_one::SystemOneDecideResult {
-    if !is_model_ready("system_one") {
-        return crate::system_one::SystemOneDecideResult {
-            ok: false,
-            device: None,
-            latency_ms: None,
-            answers: None,
-            error: Some("not_downloaded".to_string()),
-        };
-    }
-    let Ok(dir) = model_dir("system_one") else {
-        return crate::system_one::SystemOneDecideResult {
-            ok: false,
-            device: None,
-            latency_ms: None,
-            answers: None,
-            error: Some("invalid model dir".to_string()),
-        };
-    };
-    crate::system_one::decide(dir, state, questions, timeout_ms, is_tts_in_flight)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{TtsTurnRouter, model_dir, model_specs};
-
-    #[test]
-    fn system_one_model_specs_are_pure_rust_gguf_without_python() {
-        let dir = model_dir("system_one").expect("system_one dir");
-        assert!(dir.ends_with("models/qwen3-0.6b-gguf"));
-        let (name, files, mirrors) = model_specs("system_one").expect("system_one specs");
-        assert_eq!(name, "智能对话节奏");
-        assert!(files.iter().any(|f| f.name == crate::system_one::GGUF_FILENAME));
-        assert!(files.iter().any(|f| f.name == crate::system_one::TOKENIZER_FILENAME));
-        assert_eq!(files.len(), 2);
-        assert!(mirrors.len() >= 3);
-    }
+    use super::TtsTurnRouter;
 
     #[test]
     fn tts_turn_router_prevents_crosstalk_and_never_silences_after_barge_in() {

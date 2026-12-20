@@ -1,7 +1,6 @@
 //! Native macOS system bridge for Halo (NSH mixed app).
 
 mod audio_native;
-mod board_server;
 mod cursor_daemon;
 mod ffi;
 mod mac_tools;
@@ -10,7 +9,6 @@ mod permissions;
 mod ptt_daemon;
 mod security;
 mod sfx_daemon;
-mod system_one;
 mod voice;
 mod voice_dsp;
 mod workspace_fs;
@@ -433,15 +431,6 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             voice::prewarm_voice_engines_async();
             Ok(r#"{"ok":true}"#.to_string())
         }
-        "system_one_decide" => {
-            let args: system_one::SystemOneDecideArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            to_json(&voice::system_one_decide(
-                &args.state,
-                args.questions,
-                args.timeout_ms.unwrap_or(220),
-            ))
-        }
         "voice_transcribe_pcm" => {
             let args: VoiceTranscribePcmArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
@@ -561,12 +550,6 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             } else {
                 Err("Provide text, imagePath, or filePaths".into())
             }
-        }
-        "board_server_info" => to_json(&board_server::server_info()?),
-        "board_register_file" => {
-            let args: PathArgs =
-                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            to_json(&board_server::register_file(&args.path)?)
         }
         "quicklook_preview" => {
             let args: PathArgs =
@@ -802,7 +785,18 @@ mod tests {
 
     #[test]
     fn annotation_trajectory_planner_and_dispatch_work_for_all_styles() {
-        for style in ["circle", "underline", "box", "arrow", "bracket"] {
+        for style in [
+            "circle",
+            "underline",
+            "box",
+            "arrow",
+            "bracket",
+            "line",
+            "highlight",
+            "check",
+            "cross",
+            "star",
+        ] {
             let strokes = mac_tools::plan_annotation_strokes(
                 style, 720.0, 450.0, 140.0, 56.0, 0.0, 0.0, 1440.0, 900.0, 1.2,
             );
@@ -815,6 +809,42 @@ mod tests {
                 }
             }
         }
+        // Explicit endpoint arrow and freehand polyline produce smooth dense strokes
+        let explicit_arrow = mac_tools::plan_annotation_strokes_ex(
+            "arrow",
+            220.0,
+            240.0,
+            Some(640.0),
+            Some(420.0),
+            None,
+            80.0,
+            40.0,
+            0.0,
+            0.0,
+            1440.0,
+            900.0,
+            0.4,
+        );
+        assert_eq!(explicit_arrow.len(), 3);
+        let freehand_pts = [(100.0, 100.0), (260.0, 180.0), (420.0, 120.0)];
+        let freehand = mac_tools::plan_annotation_strokes_ex(
+            "freehand",
+            100.0,
+            100.0,
+            None,
+            None,
+            Some(&freehand_pts),
+            80.0,
+            40.0,
+            0.0,
+            0.0,
+            1440.0,
+            900.0,
+            0.4,
+        );
+        assert_eq!(freehand.len(), 1);
+        assert!(freehand[0].len() >= 20);
+
         // Multi-stroke styles emit separate subpaths for natural pen-up hops
         assert_eq!(
             mac_tools::plan_annotation_strokes("underline", 720.0, 450.0, 260.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
@@ -822,6 +852,10 @@ mod tests {
         );
         assert_eq!(
             mac_tools::plan_annotation_strokes("bracket", 720.0, 450.0, 80.0, 220.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            2
+        );
+        assert_eq!(
+            mac_tools::plan_annotation_strokes("cross", 720.0, 450.0, 64.0, 64.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
             2
         );
         assert_eq!(
@@ -840,6 +874,18 @@ mod tests {
         .unwrap();
         assert!(res.contains(r#""ok":true"#));
         assert!(res.contains(r#""style":"circle""#));
+
+        let text_res = dispatch(
+            "annotate_screen",
+            r#"{"x":320,"y":200,"style":"text","text":"第一步：点击这里","color":"sky","keepExisting":true}"#,
+        )
+        .unwrap();
+        assert!(text_res.contains(r#""ok":true"#));
+        assert!(text_res.contains(r#""style":"text""#));
+
+        let clear_res = dispatch("annotate_screen", r#"{"style":"clear"}"#).unwrap();
+        assert!(clear_res.contains(r#""ok":true"#));
+        assert!(clear_res.contains(r#""style":"clear""#));
     }
 
     #[test]
@@ -1021,14 +1067,6 @@ mod tests {
         // recorders, meeting bars) stays visible! Only synthetic `halo-cursor` overlays are excluded.
         assert!(!mac_tools::should_exclude_capture_window(
             "Halo",
-            "me.evanlong.halo",
-            "Halo",
-            4242,
-            9999,
-            3,
-        ));
-        assert!(!mac_tools::should_exclude_capture_window(
-            "Halo 小黑板",
             "me.evanlong.halo",
             "Halo",
             4242,

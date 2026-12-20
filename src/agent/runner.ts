@@ -135,19 +135,10 @@ import {
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import {
-  decideActionGuardVoiceReply,
-  decideLiveInterruption,
-  decideLiveTurnProfile,
-  decideTurnTimingByRules,
-  type LiveTurnProfileDecision,
-} from "./system-one";
-import {
-  isSystemOneReady,
   outcomeSpeaking,
   parsePointTag,
   parseTimingTag,
   parseVoiceToneTag,
-  resolvePaceVoiceInstruct,
   speakTextIfReady,
   stopVoiceAll,
   voiceNotice,
@@ -168,17 +159,6 @@ import {
 } from "./logger";
 import { prepareFeedbackDraft, type FeedbackCategory } from "./feedback";
 import { webFetch, webSearch } from "./web";
-import {
-  annotateOnBoard,
-  boardOpen,
-  buildBoardContextSummary,
-  controlBoard,
-  presentOnBoard,
-  waitForBoardVisualSettle,
-  type BoardAnnotationKind,
-  type BoardLayout,
-  type PresentBoardItemInput,
-} from "./board";
 
 export {
   buildWorkingMemoryEchoSection,
@@ -565,7 +545,21 @@ function setCursorStatus(
   });
 }
 
-export type ScreenAnnotationStyle = "auto" | "circle" | "underline" | "box" | "arrow" | "bracket";
+export type ScreenAnnotationStyle =
+  | "auto"
+  | "circle"
+  | "underline"
+  | "box"
+  | "arrow"
+  | "bracket"
+  | "line"
+  | "highlight"
+  | "check"
+  | "cross"
+  | "star"
+  | "freehand"
+  | "text"
+  | "clear";
 
 const VALID_SCREEN_ANNOTATION_STYLES = new Set<ScreenAnnotationStyle>([
   "auto",
@@ -574,6 +568,14 @@ const VALID_SCREEN_ANNOTATION_STYLES = new Set<ScreenAnnotationStyle>([
   "box",
   "arrow",
   "bracket",
+  "line",
+  "highlight",
+  "check",
+  "cross",
+  "star",
+  "freehand",
+  "text",
+  "clear",
 ]);
 
 /**
@@ -1019,12 +1021,6 @@ function friendlyToolStatus(name: string): string {
     case "clipboard_read":
     case "clipboard_write":
       return "处理剪贴板…";
-    case "board_present":
-      return "展示小黑板…";
-    case "board_annotate":
-      return "标注小黑板…";
-    case "board_control":
-      return "调整小黑板…";
     case "update_plan":
       return "更新计划…";
     case "load_skill":
@@ -1207,8 +1203,8 @@ const LONG_TASK_DISCIPLINE_RULE = [
 const AGENT_RESEARCH_TOOLS_RULE =
   "Use available web, memory, knowledge-base, skill, and MCP tools directly whenever relevant.";
 
-const BOARD_USAGE_RULE =
-  "HALO BOARD (小黑板): Halo's own floating visual board (`board_present`, `board_annotate`, `board_control`) for showing media, files, code, comparisons, or key points. Keep cards short, visual, and scannable—never dump walls of text. Reveal or annotate ONE beat at a time so Halo finishes rendering/drawing before speaking about it, and let the final spoken line finish before hiding or clearing the board.";
+const SCREEN_DRAW_WRITE_RULE =
+  "DIRECT ON-SCREEN DRAWING & WRITING (`annotate_screen`): You can draw hand-drawn shapes (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `bracket`, `check`, `cross`, `star`, `freehand`) and progressively write notes (`style: 'text'` or `text` param) directly on the user's screen—every stroke and character appears visibly with live cursor motion (never pops in). Set `keep_existing: true` to layer multiple marks or bullet notes together, and `style: 'clear'` to erase when done.";
 
 const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
@@ -1229,7 +1225,6 @@ function buildSystemPromptParts(
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
-  const boardSection = buildBoardContextSummary();
   const workingEchoSection = buildWorkingMemoryEchoSection(
     recentTaskEchoes,
     Date.now(),
@@ -1237,7 +1232,7 @@ function buildSystemPromptParts(
   );
 
   const modeDesc =
-    "Act directly with macOS mouse/keyboard tools when asked to do something. When pointing out UI elements without clicking, use `annotate_screen` (choose a fitting `style`: `underline`, `box`, `arrow`, `bracket`, `circle`, or `auto`) or inline `[POINT:x,y:label]`.";
+    "Act directly with macOS mouse/keyboard tools when asked to do something. To point out, explain, sketch, or write notes directly on screen without clicking, use `annotate_screen` (or inline `[POINT:x,y:label]`).";
 
   const obsHint = liveVoiceMode && visionEnabled
     ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically when the user speaks and after actions. Call `capture_screen` only if a slow page or animation finishes loading later."
@@ -1247,11 +1242,8 @@ function buildSystemPromptParts(
 
   const liveRules = liveVoiceMode
     ? [
-        "LIVE VOICE & PACING: You are conversing naturally in real-time voice while seeing and operating the screen together.",
-        "- **先做后说 (`[TIMING:act_first]`)**: Quick instant controls (mute, pause/play, scroll, open/close) or actions requiring visual verification first—act immediately, then report concisely.",
-        "- **先画/先展后说 (`[TIMING:visual_first]`)**: Screen annotations (`annotate_screen`) and Halo Board presentations (`board_present` / `board_annotate`). Halo finishes tracing the real-cursor annotation or rendering the board card/stroke BEFORE speaking that beat so voice never jumps ahead of visuals; reveal one point per beat and finish speaking before advancing or hiding the board.",
-        "- **边说边做 (`[TIMING:concurrent]`)**: Ordinary multi-step tasks or searches—speak concisely alongside actions without reading coordinates aloud.",
-        "- **先说后做 (`[TIMING:speak_first]`)**: Walkthroughs, introductions, capability demos, screen recordings, closing remarks, or farewells. Pace like a real person: present one beat at a time, let each spoken point finish before clicking, switching away, or stopping.",
+        "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
+        "- Speak concisely and naturally alongside your actions (never read coordinates aloud). For quick instant actions (pause, mute, scroll, click), act immediately and confirm briefly. When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
         "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up or says goodbye, say a brief warm farewell and call `end_voice_session` in the same turn.",
         "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
         SPOKEN_OUTPUT_NOTE,
@@ -1266,7 +1258,7 @@ function buildSystemPromptParts(
     modeDesc,
     liveVoiceMode ? "" : CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
-    BOARD_USAGE_RULE,
+    SCREEN_DRAW_WRITE_RULE,
     DIAGNOSTIC_LOG_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     MID_RUN_STEER_CANCEL_RULE,
@@ -1281,7 +1273,6 @@ function buildSystemPromptParts(
   const dynamicSections = [
     memorySection,
     knowledgeSection,
-    boardSection,
     workingEchoSection,
   ].filter(Boolean);
 
@@ -1351,12 +1342,6 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "读取剪贴板…";
     case "clipboard_write":
       return "写入剪贴板…";
-    case "board_present":
-      return "更新小黑板…";
-    case "board_annotate":
-      return "标注小黑板…";
-    case "board_control":
-      return "调整小黑板…";
     case "logs_query":
       return "查询诊断日志…";
     case "feedback_prepare":
@@ -1564,9 +1549,6 @@ async function executeToolBody(
     (name.startsWith("mouse_") ||
       name === "screen_sweep_sample" ||
       name === "annotate_screen" ||
-      name === "board_present" ||
-      name === "board_annotate" ||
-      name === "board_control" ||
       name === "open_app" ||
       name === "keyboard_hotkey")
   ) {
@@ -2507,140 +2489,130 @@ async function executeToolBody(
       };
     }
 
-    case "board_present": {
-      const rawItems = Array.isArray(args.items) ? (args.items as PresentBoardItemInput[]) : [];
-      const mode =
-        args.mode === "append" || args.mode === "update" || args.mode === "replace"
-          ? args.mode
-          : "replace";
-      const layout =
-        typeof args.layout === "string" ? (args.layout as BoardLayout) : undefined;
-      const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
-      const res = await presentOnBoard({
-        title: typeof args.title === "string" ? args.title : undefined,
-        subtitle: typeof args.subtitle === "string" ? args.subtitle : undefined,
-        layout,
-        mode,
-        items: rawItems,
-      });
-      // Wait for Halo Board's panel & card enter animation to visibly settle before returning
-      // so accompanying speech always starts naturally right after the card appears.
-      const settle = await waitForBoardVisualSettle("present", res.version, {
-        firstOpen: !res.wasAlreadyOpen,
-        signal: signalRef,
-      });
-      return {
-        ok: res.ok,
-        summary: `小黑板展示 ${res.itemIds.length} 项 (${res.layout})`,
-        content: JSON.stringify({
-          ok: res.ok,
-          itemIds: res.itemIds,
-          layout: res.layout,
-          count: res.count,
-          warnings: res.warnings,
-          renderedMs: settle.waitedMs,
-        }),
-        spokenText: spokenText || undefined,
-      };
-    }
-
-    case "board_annotate": {
-      const regionRaw =
-        args.region && typeof args.region === "object"
-          ? (args.region as Record<string, unknown>)
-          : null;
-      const region =
-        regionRaw && typeof regionRaw.x === "number" && typeof regionRaw.y === "number"
-          ? {
-              x: regionRaw.x,
-              y: regionRaw.y,
-              w: typeof regionRaw.w === "number" ? regionRaw.w : undefined,
-              h: typeof regionRaw.h === "number" ? regionRaw.h : undefined,
-            }
-          : undefined;
-      const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
-      const res = annotateOnBoard({
-        targetItemId: typeof args.target_item_id === "string" ? args.target_item_id : undefined,
-        kind:
-          typeof args.kind === "string" ? (args.kind as BoardAnnotationKind) : "circle",
-        region,
-        toItemId: typeof args.to_item_id === "string" ? args.to_item_id : undefined,
-        label: typeof args.label === "string" ? args.label : undefined,
-        step: typeof args.step === "number" ? args.step : undefined,
-        color: typeof args.color === "string" ? args.color : undefined,
-        replace: Boolean(args.replace),
-        spotlight: Boolean(args.spotlight),
-      });
-      // Wait for the hand-drawn SVG annotation stroke inside Halo Board to finish drawing
-      // before returning so voice narration naturally follows the completed drawing.
-      const settle = await waitForBoardVisualSettle("annotate", res.version, {
-        firstOpen: !res.wasAlreadyOpen,
-        signal: signalRef,
-      });
-      return {
-        ok: res.ok,
-        summary: `小黑板标注${typeof args.label === "string" && args.label ? ` "${args.label}"` : ""}`,
-        content: JSON.stringify({
-          ok: res.ok,
-          annotationId: res.annotationId,
-          count: res.count,
-          drawnMs: settle.waitedMs,
-        }),
-        spokenText: spokenText || undefined,
-      };
-    }
-
-    case "board_control": {
-      const action = String(args.action ?? "show") as Parameters<typeof controlBoard>[0]["action"];
-      const res = controlBoard({
-        action,
-        layout: typeof args.layout === "string" ? (args.layout as BoardLayout) : undefined,
-        width: typeof args.width === "number" ? args.width : undefined,
-        height: typeof args.height === "number" ? args.height : undefined,
-        itemId: typeof args.item_id === "string" ? args.item_id : undefined,
-        pinned: typeof args.pinned === "boolean" ? args.pinned : undefined,
-      });
-      return {
-        ok: res.ok,
-        summary: `小黑板操作: ${action}`,
-        content: JSON.stringify(res),
-      };
-    }
-
     case "annotate_screen": {
-      const rawX = Number(args.x ?? 100);
-      const rawY = Number(args.y ?? 100);
-      const hasExplicitW = typeof args.width === "number" && Number.isFinite(args.width) && args.width > 0;
-      const hasExplicitH = typeof args.height === "number" && Number.isFinite(args.height) && args.height > 0;
+      const requestedStyleRaw =
+        typeof args.style === "string" ? args.style.trim().toLowerCase() : "";
+      const coordSpace = args.coordinate_space ?? "normalized";
+      const colorRaw = typeof args.color === "string" ? args.color.trim().toLowerCase() : "";
+      const validColors = new Set(["coral", "amber", "emerald", "sky", "rose", "violet", "ink"]);
+      const color = validColors.has(colorRaw)
+        ? (colorRaw as "coral" | "amber" | "emerald" | "sky" | "rose" | "violet" | "ink")
+        : undefined;
+      const keepExisting = Boolean(args.keep_existing);
+      const fontSize =
+        typeof args.font_size === "number" && Number.isFinite(args.font_size)
+          ? Math.max(13, Math.min(34, args.font_size))
+          : undefined;
+      const holdSeconds =
+        typeof args.hold_seconds === "number" && Number.isFinite(args.hold_seconds)
+          ? Math.max(1.2, Math.min(30, args.hold_seconds))
+          : 6.8;
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
+
+      // Fast path: clear all drawings & written notes on screen
+      if (requestedStyleRaw === "clear" || requestedStyleRaw === "erase") {
+        await Native.annotateScreen({ x: 0, y: 0, style: "clear" });
+        setCursorCircleHoldActive(false);
+        return {
+          ok: true,
+          summary: "已清空屏幕标注与板书",
+          content: JSON.stringify({ ok: true, style: "clear" }),
+          spokenText: spokenText || undefined,
+        };
+      }
+
+      const rawPoints = Array.isArray(args.points)
+        ? (args.points as Array<{ x?: unknown; y?: unknown }>)
+            .filter((pt) => pt && typeof pt.x === "number" && typeof pt.y === "number")
+            .map((pt) => {
+              const resolved = resolveTargetCoords({
+                x: Number(pt.x),
+                y: Number(pt.y),
+                coordinateSpace: coordSpace,
+                screen: args.screen,
+              });
+              return [resolved.logicalX, resolved.logicalY] as [number, number];
+            })
+        : [];
+
+      const rawX =
+        typeof args.x === "number" && Number.isFinite(args.x)
+          ? args.x
+          : rawPoints.length > 0
+            ? Number((args.points as Array<{ x: number }>)[0].x)
+            : 500;
+      const rawY =
+        typeof args.y === "number" && Number.isFinite(args.y)
+          ? args.y
+          : rawPoints.length > 0
+            ? Number((args.points as Array<{ y: number }>)[0].y)
+            : 400;
+      const hasExplicitW =
+        typeof args.width === "number" && Number.isFinite(args.width) && args.width > 0;
+      const hasExplicitH =
+        typeof args.height === "number" && Number.isFinite(args.height) && args.height > 0;
       const target = resolveTargetCoords({
         x: rawX,
         y: rawY,
-        w: hasExplicitW ? args.width as number : undefined,
-        h: hasExplicitH ? args.height as number : undefined,
-        coordinateSpace: args.coordinate_space,
+        w: hasExplicitW ? (args.width as number) : undefined,
+        h: hasExplicitH ? (args.height as number) : undefined,
+        coordinateSpace: coordSpace,
         screen: args.screen,
       });
-      const label = String(args.label ?? "这里").trim() || "这里";
-      const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
-      const boxW = Math.max(36, target.logicalW ?? 88);
+
+      const hasTo =
+        typeof args.to_x === "number" &&
+        Number.isFinite(args.to_x) &&
+        typeof args.to_y === "number" &&
+        Number.isFinite(args.to_y);
+      const toTarget = hasTo
+        ? resolveTargetCoords({
+            x: args.to_x as number,
+            y: args.to_y as number,
+            coordinateSpace: coordSpace,
+            screen: args.screen,
+          })
+        : null;
+
+      const label = typeof args.label === "string" ? args.label.trim() : "";
+      const boxW = Math.max(36, target.logicalW ?? (text ? 380 : 88));
       const boxH = Math.max(26, target.logicalH ?? 44);
       const finalX = target.logicalX;
       const finalY = target.logicalY;
-      const style = resolveScreenAnnotationStyle(args.style, boxW, boxH, label);
+      const style: Exclude<ScreenAnnotationStyle, "auto"> =
+        !requestedStyleRaw || requestedStyleRaw === "auto"
+          ? rawPoints.length >= 2
+            ? "freehand"
+            : text && !hasTo && !hasExplicitW && !hasExplicitH
+              ? "text"
+              : resolveScreenAnnotationStyle(args.style, boxW, boxH, label)
+          : resolveScreenAnnotationStyle(requestedStyleRaw, boxW, boxH, label);
+
       const screenMeta = target.screenMeta ?? lastCaptureScreens[0] ?? lastCaptureMeta;
-      // Smoothly glide the real macOS system cursor along the annotation trajectory and draw
-      // frame-by-frame at 120Hz, awaiting completion before returning so voice flows right after.
-      const spatialToken = beginSpatialCursorAction(label);
+      const spatialHint =
+        style === "text"
+          ? "屏幕写字…"
+          : label || (style === "freehand" ? "自由绘图…" : "屏幕标注…");
+      // Smoothly glide the real macOS cursor along every stroke / written line at 120Hz
+      const spatialToken = beginSpatialCursorAction(spatialHint);
       let drawRes: Awaited<ReturnType<typeof Native.annotateScreen>>;
       try {
         drawRes = await Native.annotateScreen({
           x: finalX,
           y: finalY,
+          toX: toTarget?.logicalX,
+          toY: toTarget?.logicalY,
+          points: rawPoints.length >= 2 ? rawPoints : undefined,
           width: boxW,
           height: boxH,
           style,
-          label,
-          holdSeconds: 5.6,
+          text: text || undefined,
+          label: label || undefined,
+          color,
+          keepExisting,
+          fontSize,
+          holdSeconds,
           speed: s.mouseSpeed,
           logicalOriginX: screenMeta?.logicalOriginX,
           logicalOriginY: screenMeta?.logicalOriginY,
@@ -2653,7 +2625,7 @@ async function executeToolBody(
       if (!drawRes.ok || drawRes.cancelled) {
         return {
           ok: false,
-          summary: `已取消屏幕标注 "${label}"`,
+          summary: `已取消屏幕${style === "text" ? "写字" : "标注"}`,
           content: JSON.stringify({
             ok: false,
             cancelled: true,
@@ -2664,9 +2636,13 @@ async function executeToolBody(
         };
       }
       setCursorCircleHoldActive(true);
+      const summaryText =
+        style === "text"
+          ? `屏幕写字 "${(text || label).slice(0, 18)}"`
+          : `屏幕标注${label ? ` "${label}"` : ""} (${style})`;
       return {
         ok: true,
-        summary: `屏幕标注 "${label}" (${style})`,
+        summary: summaryText,
         content: JSON.stringify({
           ok: true,
           x: finalX,
@@ -2674,16 +2650,17 @@ async function executeToolBody(
           width: boxW,
           height: boxH,
           style,
+          keepExisting,
           drawnMs: drawRes.drawnMs,
           spokeAfterDraw: Boolean(spokenText),
         }),
-        annotatedTarget: { x: finalX, y: finalY, width: boxW, height: boxH, label, style },
+        annotatedTarget: { x: finalX, y: finalY, width: boxW, height: boxH, label: label || text.slice(0, 16), style },
         spokenText: spokenText || undefined,
         recordedStep: {
           kind: "annotate",
-          label: `屏幕标注 "${label}"`,
+          label: summaryText,
           tool: "annotate_screen",
-          args: { label, style },
+          args: { label: label || undefined, text: text || undefined, style },
           logicalX: Math.round(finalX),
           logicalY: Math.round(finalY),
           app: lastFrontmostApp || undefined,
@@ -3050,24 +3027,6 @@ async function runLoop(
   const runFetchedSources: Array<{ title: string; url: string; content: string }> = [];
   const runStartedAt = Date.now();
   const activeModelName = (creds.model || preset.defaultModel || "").trim();
-
-  // Launch local System One timing & vocal-pace judgment in parallel with first LLM TTFT
-  // so Control Mode speech pacing, board reveals, and screen annotations share the same natural rhythm.
-  const controlGoalForTiming = liveOriginalGoal || runSessionObj()?.prompt || "";
-  const controlTurnProfileBox: { current: LiveTurnProfileDecision | null } = { current: null };
-  if (controlGoalForTiming && (forceSpeakOutcome || s.autoSpeakOutcome)) {
-    void decideLiveTurnProfile({
-      utterance: controlGoalForTiming,
-      frontmostApp: lastFrontmostApp,
-      hasActivePlan: liveTaskPlan().length > 0,
-      boardOpen: boardOpen(),
-      timeoutMs: 220,
-    })
-      .then((profile) => {
-        controlTurnProfileBox.current = profile;
-      })
-      .catch(() => undefined);
-  }
 
   logEvent({
     level: "info",
@@ -3547,15 +3506,11 @@ async function runLoop(
           if (forceSpeakOutcome || settings().autoSpeakOutcome) {
             handoffToSpeech = true;
             const spokenText = extractSpokenSummary(displayText) || displayText;
-            const paceInstruct =
-              parsedTone.toneInstruct ??
-              resolvePaceVoiceInstruct(controlTurnProfileBox.current?.pace) ??
-              undefined;
             void speakTextIfReady(
               spokenText,
               forceSpeakOutcome,
               undefined,
-              paceInstruct,
+              parsedTone.toneInstruct ?? undefined,
               lastUserText,
               forceSpeakOutcome,
             );
@@ -3870,17 +3825,10 @@ async function runLoop(
             runHadToolFailure = true;
           }
 
-          if (
-            (tc.name === "annotate_screen" ||
-              tc.name === "board_present" ||
-              tc.name === "board_annotate") &&
-            result.ok
-          ) {
-            if (tc.name === "annotate_screen") {
-              pointedToTarget = true;
-              if (result.annotatedTarget) {
-                lastAnnotatedTarget = result.annotatedTarget;
-              }
+          if (tc.name === "annotate_screen" && result.ok) {
+            pointedToTarget = true;
+            if (result.annotatedTarget) {
+              lastAnnotatedTarget = result.annotatedTarget;
             }
             if (result.spokenText) {
               saveSessionOutcome(sessionId, result.spokenText);
@@ -3890,13 +3838,11 @@ async function runLoop(
               });
               if (forceSpeakOutcome || settings().autoSpeakOutcome) {
                 spokeInPreviousToolTurn = true;
-                const paceInstruct =
-                  resolvePaceVoiceInstruct(controlTurnProfileBox.current?.pace) ?? undefined;
                 void speakTextIfReady(
                   result.spokenText,
                   forceSpeakOutcome,
                   undefined,
-                  paceInstruct,
+                  undefined,
                   liveOriginalGoal,
                   forceSpeakOutcome,
                 );
@@ -4062,34 +4008,22 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "open_path",
 ]);
 
-/** Visual companion tools that naturally draw/render FIRST, then flow seamlessly into narration. */
+/** Visual companion tool (`annotate_screen`) that draws/writes directly on screen. */
 const LIVE_VISUAL_COMPANION_TOOLS = new Set([
   "annotate_screen",
-  "board_present",
-  "board_annotate",
 ]);
 
-/** All desktop/app/navigation/board tools gated by speech pacing under `speak_first`. */
+/** Desktop/app/navigation tools gated by speech pacing under `speak_first`. */
 const LIVE_SPEAK_FIRST_GATED_TOOLS = new Set([
   ...LIVE_GUI_MUTATION_TOOLS,
   "mouse_move",
   "annotate_screen",
-  "board_present",
-  "board_annotate",
-  "board_control",
   "end_voice_session",
-]);
-
-const BOARD_TEARDOWN_ACTIONS = new Set([
-  "hide",
-  "clear",
-  "remove_item",
-  "clear_annotations",
 ]);
 
 /**
  * Returns true when a tool tears down visible content or ends the live session
- * (e.g. hiding/clearing Halo Board or hanging up), which MUST ALWAYS wait for active
+ * (e.g. clearing on-screen annotations or hanging up), which MUST wait for active
  * speech to finish so visuals never vanish mid-sentence.
  */
 export function isVisualTeardownToolCall(
@@ -4097,9 +4031,9 @@ export function isVisualTeardownToolCall(
   args?: Record<string, unknown>,
 ): boolean {
   if (toolName === "end_voice_session") return true;
-  if (toolName === "board_control") {
-    const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
-    return BOARD_TEARDOWN_ACTIONS.has(action);
+  if (toolName === "annotate_screen") {
+    const style = typeof args?.style === "string" ? args.style.trim().toLowerCase() : "";
+    return style === "clear" || style === "erase";
   }
   return false;
 }
@@ -5012,39 +4946,6 @@ export async function startRealtimeSession(
     liveVoiceOriginalGoal = spokenText;
     liveTaskPlan.set([]);
 
-    // Launch local System One (Qwen3-0.6B-4bit, 0-token, ~30-60ms) IN PARALLEL with screen capture
-    // & main LLM TTFT so speech-action timing (`speak_first` / `concurrent` / `act_first`), vocal
-    // pace, and complexity resolve with ~0ms perceived latency.
-    const ruleTimingFallback = decideTurnTimingByRules({
-      utterance: spokenText,
-      recentGoal: prevGoalForTurn,
-      boardOpen: boardOpen(),
-    });
-    const hasPriorLiveTurn = liveConversation.length >= 2 && Boolean(prevGoalForTurn);
-    const turnProfileBox: { current: LiveTurnProfileDecision | null } = { current: null };
-    const turnProfilePromise = decideLiveTurnProfile({
-      utterance: spokenText,
-      frontmostApp: lastFrontmostApp,
-      recentGoal: prevGoalForTurn,
-      hasActivePlan: liveTaskPlan().length > 0,
-      boardOpen: boardOpen(),
-      taskRoutingInput: hasPriorLiveTurn
-        ? {
-            prompt: spokenText,
-            hasActiveLiveContext: true,
-            liveContextStatus: "idle",
-            lastCompletedAt: lastTurnCompletedAt,
-            lastCompletedApp: lastTurnCompletedApp,
-            currentFrontmostApp: lastFrontmostApp,
-            nowMs: Date.now(),
-          }
-        : null,
-      timeoutMs: 220,
-    }).then((profile) => {
-      turnProfileBox.current = profile;
-      return profile;
-    });
-
     isTurnBusy = true;
     isExecutingTools = false;
     turnHasSpokenOrActed = false;
@@ -5095,13 +4996,7 @@ export async function startRealtimeSession(
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
       let completedCleanly = false;
-      // Adaptive thinking level: stay `"minimal"` by default for ultra-low live latency,
-      // and only nudge up to `"low"` on complex requests when user's configured level permits it.
-      const configuredThinking = creds.thinkingLevel ?? "low";
-      const liveThinkingLevel: "minimal" | "low" =
-        turnProfileBox.current?.complexity === "complex" && configuredThinking !== "minimal"
-          ? "low"
-          : "minimal";
+      const liveThinkingLevel: "minimal" | "low" = "minimal";
       let cachedPromptParts = buildSystemPromptParts(
         effectiveVision,
         true,
@@ -5268,34 +5163,13 @@ export async function startRealtimeSession(
 
         const createStepSpeech = () => {
           let streamingAssistantId: string | null = null;
-          // Step 0 races concurrent System One decision; on Step 1+, carry `speak_first` and
-          // `visual_first` across multi-step walkthroughs/board presentations while switching
-          // `act_first` back to `concurrent` so post-action verified replies stream with low TTFA.
-          const curProfile = turnProfileBox.current;
-          const resolvedTurnMode = curProfile?.timingMode ?? ruleTimingFallback.timingMode;
-          const stepInitialTiming: SpeechTimingMode =
-            step === 0
-              ? resolvedTurnMode
-              : resolvedTurnMode === "speak_first" || resolvedTurnMode === "visual_first"
-                ? resolvedTurnMode
-                : "concurrent";
-          const stepTurnPaceInstruct = resolvePaceVoiceInstruct(
-            curProfile?.pace ?? ruleTimingFallback.pace,
-          );
+          // Direct 知行合一 live speech pipeline: stream voice fluidly alongside actions & drawing
+          // with 0ms sidecar overhead (honoring explicit `[TIMING:...]` tags if emitted by the model).
           const speech = new LocalSpeechPipeline({
             turnGen: activeSharedTurnGen,
             stepIndex: step,
             contextHint: spokenText,
-            initialTimingMode: stepInitialTiming,
-            timingDecisionPromise:
-              step === 0 && !curProfile
-                ? turnProfilePromise.then((p) => ({
-                    timingMode: p.timingMode,
-                    pace: p.pace,
-                  }))
-                : undefined,
-            timingWaitBudgetMs: 180,
-            turnPaceInstruct: stepTurnPaceInstruct,
+            initialTimingMode: "concurrent",
             deferPrematureCompletion: tools.length > 0,
             isSpeakerActive: isLocalSpeakerActive,
             enqueueSink: async (turnGen, clause, voice, instruct) => {
@@ -5892,17 +5766,8 @@ export async function startRealtimeSession(
             if (outcome.ok && tc.name === "mouse_move") {
               ranHoverTool = true;
             }
-            // Post-visual natural speech handoff ("画完/展示完再自然衔接说话"):
-            // If `board_present` is immediately followed by `board_annotate` in the SAME batch,
-            // wait until `board_annotate` also finishes drawing before releasing the held narration!
-            const nextToolInBatch = response.toolCalls[i + 1];
-            const deferHeldSpeechForPairedBoardAnnotate =
-              tc.name === "board_present" && nextToolInBatch?.name === "board_annotate";
-            if (
-              outcome.ok &&
-              LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) &&
-              !deferHeldSpeechForPairedBoardAnnotate
-            ) {
+            // Post-visual natural speech handoff ("画完/写完再自然衔接说话")
+            if (outcome.ok && LIVE_VISUAL_COMPANION_TOOLS.has(tc.name)) {
               if (speech.hasHeldVisualSpeech()) {
                 const released = await speech.releaseHeldVisualSpeech();
                 if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
@@ -6409,23 +6274,6 @@ export async function startRealtimeSession(
             }
           };
 
-          // Fast 0-token local System One semantic approval (~35ms) before falling back to cloud LLM
-          const localGuard = await decideActionGuardVoiceReply({
-            spokenReply: spokenText,
-            guardTitle: guard.title,
-            guardDetail: guard.detail,
-            timeoutMs: 180,
-          });
-          if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
-          if (localGuard && (localGuard.decision === "approve" || localGuard.decision === "reject")) {
-            const approved = localGuard.decision === "approve";
-            applyGuardDecision(approved ? "guard_approve" : "guard_reject");
-            const ack = approved ? "好，这就执行。" : "好的，已经取消这步操作。";
-            guardSpeech.pushDelta(ack);
-            await guardSpeech.finish(false);
-            return;
-          }
-
           await callModel({
             preset,
             creds,
@@ -6695,30 +6543,6 @@ export async function startRealtimeSession(
         interruptedPivot: Boolean(lastInterruptedAssistantSnippet),
       });
     };
-
-    // When a background/multi-step task is running and local Qwen3-0.6B System One is ready,
-    // semantically disambiguate nuanced mid-task interruptions (`steer` / `pivot` / `normal_interrupt`)
-    // within <= 180ms; unambiguous fast paths (`cancel`, `soft_reset`, `action_guard_semantic`, `new_turn`)
-    // dispatch synchronously with 0ms added latency.
-    if (
-      interruptCtx.hasActiveTask &&
-      isSystemOneReady() &&
-      (initialIntent === "steer" ||
-        initialIntent === "pivot" ||
-        initialIntent === "normal_interrupt")
-    ) {
-      const currentPlanTitle = liveTaskPlan().find((st) => st.status === "in_progress")?.title;
-      void decideLiveInterruption({
-        text: cleanPrompt,
-        ctx: interruptCtx,
-        activeGoal: liveVoiceOriginalGoal,
-        currentStepHint: currentPlanTitle,
-        timeoutMs: 180,
-      })
-        .then((res) => dispatchResolvedIntent(res.kind))
-        .catch(() => dispatchResolvedIntent(initialIntent));
-      return;
-    }
 
     dispatchResolvedIntent(initialIntent);
   };

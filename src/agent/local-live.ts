@@ -446,11 +446,9 @@ export interface LocalSpeechPipelineOptions {
   enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<boolean | void>;
 }
 
-/** Visual presentation & annotation tools whose accompanying narration should play AFTER drawing/rendering finishes. */
+/** Visual annotation tool (`annotate_screen`) whose accompanying narration can flow with on-screen drawing. */
 export const VISUAL_COMPANION_TOOL_NAMES = new Set([
   "annotate_screen",
-  "board_present",
-  "board_annotate",
 ]);
 
 /**
@@ -751,7 +749,7 @@ export class LocalSpeechPipeline {
       }
     }
 
-    // Dynamic visual-sync guard: if a visual tool (`annotate_screen` / `board_present` / `board_annotate`)
+    // Dynamic visual-sync guard: if a visual tool (`annotate_screen`)
     // already started before any clause was spoken, hold this beat's narration until drawing finishes!
     if (this.toolCallStarted && this.sawVisualToolCall && this.emittedClauseCount === 0) {
       this.visualHeldClauses.push({ clause, toneInstruct });

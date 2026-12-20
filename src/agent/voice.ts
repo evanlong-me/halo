@@ -34,18 +34,6 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
     currentFile: "",
     error: null,
   },
-  systemOne: {
-    id: "system_one",
-    name: "智能对话节奏",
-    status: "not_downloaded",
-    downloadedBytes: 0,
-    totalBytes: 408_128_126,
-    progress: 0,
-    speedBytesPerSec: 0,
-    sourceLabel: "",
-    currentFile: "",
-    error: null,
-  },
   recording: false,
   speaking: false,
   voices: [],
@@ -92,13 +80,12 @@ function stopDownloadPolling(): void {
 function applyVoiceStatus(next: VoiceStatusResult): void {
   const normalized: VoiceStatusResult = {
     ...next,
-    systemOne: next.systemOne ?? DEFAULT_VOICE_STATUS.systemOne,
     voices: Array.isArray(next.voices) ? next.voices : [],
   };
   if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
     voiceStatus.set(normalized);
   }
-  const activeDownloads = [normalized.asr, normalized.tts, normalized.systemOne].filter(
+  const activeDownloads = [normalized.asr, normalized.tts].filter(
     (m): m is VoiceModelState => Boolean(m && m.status === "downloading"),
   );
   if (activeDownloads.length > 0) {
@@ -169,13 +156,6 @@ export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> =
     required: true,
     summary: "自然口语与多方言发声",
   },
-  system_one: {
-    id: "system_one",
-    title: "智能节奏",
-    modelTag: "Qwen3-0.6B-GGUF",
-    required: false,
-    summary: "本地毫秒级判断打断与话轮",
-  },
 };
 
 export interface VoiceReadinessSummary {
@@ -193,7 +173,7 @@ export interface VoiceReadinessSummary {
 
 export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus()): VoiceReadinessSummary {
   const required = [status.asr, status.tts];
-  const allModels = [status.asr, status.tts, status.systemOne].filter(
+  const allModels = [status.asr, status.tts].filter(
     (m): m is VoiceModelState => Boolean(m),
   );
   const readyRequiredCount = required.filter((m) => m.status === "ready").length;
@@ -303,10 +283,6 @@ export function isTtsReady(): boolean {
 
 export function isLocalVoiceReady(): boolean {
   return isAsrReady() && isTtsReady();
-}
-
-export function isSystemOneReady(): boolean {
-  return voiceStatus().systemOne?.status === "ready";
 }
 
 export async function downloadVoiceModel(model: LocalModelId): Promise<void> {

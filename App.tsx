@@ -96,10 +96,8 @@ import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettings
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { FeedbackDraftCard } from "./src/ui/FeedbackDraftCard";
 import { MainView } from "./src/ui/MainView";
-import { BoardWindow } from "./src/ui/BoardWindow";
 import { ActionGuardWindow } from "./src/ui/ActionGuardWindow";
 import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
-import { boardOpen, controlBoard } from "./src/agent/board";
 import { PermissionsView } from "./src/ui/PermissionsView";
 import { TrajectoriesView } from "./src/ui/TrajectoriesView";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
@@ -416,12 +414,6 @@ function HaloApp() {
             onSelect: () => toggleMainWindow(false),
           },
           {
-            label: "显示 / 隐藏小黑板",
-            onSelect: () => {
-              controlBoard({ action: boardOpen() ? "hide" : "show" });
-            },
-          },
-          {
             label: "开始 / 结束实时语音通话",
             onSelect: () => {
               if (!ensureVoiceEntryReady()) return;
@@ -695,7 +687,6 @@ function HaloApp() {
     </Window>
     <If when={desktopAvailable}>
       <ActionGuardWindow />
-      <BoardWindow />
       <UpdatePromptWindow />
     </If>
     </>

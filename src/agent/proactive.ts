@@ -15,7 +15,6 @@ import { getBackgroundProvider } from "../llm/providers";
 import { Native } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import { memoryProfile } from "./memory";
-import { decideProactiveClipboardValue } from "./system-one";
 
 export interface PullSuggestion {
   label: string;
@@ -335,16 +334,6 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
 
   const kind: AmbientCardKind = isErr ? "clipboard_error" : "clipboard_text";
   if (!canEmitAmbientKind(kind, now)) return;
-
-  // 0-token local System One pre-filter: skip noisy logs / trivial text before invoking cloud LLM
-  const front = await Native.getFrontmostInfo().catch(() => null);
-  const clipDecision = await decideProactiveClipboardValue({
-    clipboardText: clipText,
-    frontmostApp: front?.appName,
-    heuristicKind: isErr ? "error" : "translate",
-    timeoutMs: 280,
-  });
-  if (!clipDecision.worthPrepping) return;
 
   const { preset, creds } = getBackgroundProvider();
   if (!creds.apiKey.trim() && preset.id !== "custom") return;

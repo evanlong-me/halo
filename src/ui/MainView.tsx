@@ -9,7 +9,6 @@ import volumeIcon from "../../assets/icons/volume.svg";
 import zapIcon from "../../assets/icons/zap.svg";
 import pointerIcon from "../../assets/tray.svg";
 import { recentMemoryHint } from "../agent/memory";
-import { boardItems, boardOpen, controlBoard } from "../agent/board";
 import {
   acceptAmbientCard,
   ambientCard,
@@ -1278,14 +1277,6 @@ export function MainView(props: MainViewProps) {
         <View desktop={{ windowDrag: true }} style={{ width: 6, height: 22 }} />
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
-          <UIButton
-            label={boardItems().length > 0 ? `黑板 ${boardItems().length}` : "黑板"}
-            variant="ghost"
-            size="md"
-            active={() => boardOpen()}
-            onPress={() => controlBoard({ action: boardOpen() ? "hide" : "show" })}
-          />
-          <VerticalDivider />
           <UIButton
             label="轨迹"
             icon={clockIcon}

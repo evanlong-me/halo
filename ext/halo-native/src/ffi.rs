@@ -760,6 +760,33 @@ mod mac {
         completed
     }
 
+    /// Glides the real macOS cursor smoothly across a short writing step (e.g., character-by-character
+    /// on-screen writing) without stopping hover or emitting clicks.
+    pub fn mouse_write_step<C>(
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        step_ms: u64,
+        is_cancelled: C,
+    ) -> bool
+    where
+        C: FnMut() -> bool,
+    {
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+        stream_real_pointer_glide(
+            src_ptr,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            step_ms.max(8),
+            |_, _| {},
+            is_cancelled,
+        )
+    }
+
     fn sample_polyline_at_arc(pts: &[(f64, f64)], cum: &[f64], target_arc: f64) -> (f64, f64) {
         if pts.is_empty() {
             return (0.0, 0.0);

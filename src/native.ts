@@ -214,35 +214,14 @@ export interface VoiceModelState {
   error: string | null;
 }
 
-export type LocalModelId = "asr" | "tts" | "system_one";
+export type LocalModelId = "asr" | "tts";
 
 export interface VoiceStatusResult {
   asr: VoiceModelState;
   tts: VoiceModelState;
-  systemOne?: VoiceModelState;
   recording: boolean;
   speaking: boolean;
   voices: VoicePresetOption[];
-}
-
-export interface SystemOneQuestionSpec {
-  type: "choice" | "noul";
-  prompt: string;
-  options: Record<string, string>;
-}
-
-export interface SystemOneQuestionAnswer {
-  value: string;
-  confidence: number;
-  probs?: Record<string, number>;
-}
-
-export interface SystemOneDecideResult {
-  ok: boolean;
-  device?: "gpu" | "cpu";
-  latencyMs?: number;
-  answers?: Record<string, SystemOneQuestionAnswer>;
-  error?: string;
 }
 
 export interface TranscribeResult {
@@ -384,27 +363,6 @@ export interface WorkspaceWatchEvent {
   paths: string[];
 }
 
-export interface BoardServerInfo {
-  ok: boolean;
-  origin: string;
-  baseUrl: string;
-}
-
-export interface BoardRegisteredFile {
-  ok: boolean;
-  id: string;
-  origin: string;
-  path: string;
-  fileName: string;
-  ext: string;
-  mimeType: string;
-  mediaKind: "image" | "video" | "audio" | "pdf" | "markdown" | "code" | "csv" | "html" | "quicklook";
-  sizeBytes: number;
-  assetUrl: string;
-  thumbUrl: string;
-  textPreview?: string | null;
-}
-
 async function callBridge<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const raw = await MacBridge.call(action, JSON.stringify(payload));
   return JSON.parse(raw) as T;
@@ -479,10 +437,31 @@ export const Native = {
   annotateScreen: (args: {
     x: number;
     y: number;
+    toX?: number;
+    toY?: number;
+    points?: Array<[number, number]>;
     width?: number;
     height?: number;
-    style?: "auto" | "circle" | "underline" | "box" | "arrow" | "bracket";
+    style?:
+      | "auto"
+      | "circle"
+      | "underline"
+      | "box"
+      | "arrow"
+      | "bracket"
+      | "line"
+      | "highlight"
+      | "check"
+      | "cross"
+      | "star"
+      | "freehand"
+      | "text"
+      | "clear";
+    text?: string;
     label?: string;
+    color?: "coral" | "amber" | "emerald" | "sky" | "rose" | "violet" | "ink";
+    keepExisting?: boolean;
+    fontSize?: number;
     holdSeconds?: number;
     speed?: "fast" | "balanced" | "cinematic";
     logicalOriginX?: number;
@@ -566,7 +545,21 @@ export const Native = {
       | "context_menu"
       | "zoom_in"
       | "zoom_out";
-    style?: "auto" | "circle" | "underline" | "box" | "arrow" | "bracket";
+    style?:
+      | "auto"
+      | "circle"
+      | "underline"
+      | "box"
+      | "arrow"
+      | "bracket"
+      | "line"
+      | "highlight"
+      | "check"
+      | "cross"
+      | "star"
+      | "freehand"
+      | "text"
+      | "clear";
     ime?: string;
     badge?: string;
     mirrorSystemCursor?: boolean;
@@ -579,16 +572,6 @@ export const Native = {
   voiceDeleteModel: (model: LocalModelId) =>
     callBridge<VoiceStatusResult>("voice_delete_model", { model }),
   voicePrewarm: () => callBridge<{ ok: boolean }>("voice_prewarm"),
-  systemOneDecide: (
-    state: string,
-    questions: Record<string, SystemOneQuestionSpec>,
-    timeoutMs = 220,
-  ) =>
-    callBridge<SystemOneDecideResult>("system_one_decide", {
-      state,
-      questions,
-      timeoutMs,
-    }),
   voiceTranscribePcm: (base64Pcm: string, sampleRate = 16000) =>
     callBridge<TranscribeResult>("voice_transcribe_pcm", { base64Pcm, sampleRate }),
   voiceTtsEnqueue: (turnGen: number, text: string, voice?: string, instruct?: string) =>
@@ -652,9 +635,6 @@ export const Native = {
       "clipboard_write",
       typeof arg === "string" ? { text: arg } : arg,
     ),
-  boardServerInfo: () => callBridge<BoardServerInfo>("board_server_info"),
-  boardRegisterFile: (path: string) =>
-    callBridge<BoardRegisteredFile>("board_register_file", { path }),
   quicklookPreview: (path: string) =>
     callBridge<{ ok: boolean }>("quicklook_preview", { path }),
   revealPathInFinder: (path: string) =>

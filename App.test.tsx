@@ -148,26 +148,6 @@ import {
   summarizeToolArgsForLog,
 } from "./src/agent/logger";
 import { getToolsForMode } from "./src/agent/tools";
-import {
-  annotateOnBoard,
-  boardAnnotations,
-  boardItems,
-  boardOpen,
-  boardSpotlightId,
-  buildBoardContextSummary,
-  clampBoardSize,
-  computeIdealBoardSize,
-  controlBoard,
-  inferBoardItemKindFromPath,
-  notifyBoardAnnotationDrawn,
-  notifyBoardRendered,
-  presentOnBoard,
-  resetBoardStateForTests,
-  resolveEffectiveBoardLayout,
-  setBoardNativeIoEnabledForTests,
-  waitForBoardVisualSettle,
-} from "./src/agent/board";
-import { buildBoardWebViewHtml } from "./src/ui/boardHtml";
 import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "./src/agent/mcp";
 import {
   buildCompanionGreeting,
@@ -257,17 +237,6 @@ import {
   resolvePaceVoiceInstruct,
   StreamingSpeechChunker,
 } from "./src/agent/voice";
-import {
-  decideActionGuardVoiceReply,
-  decideComplexityByRules,
-  decideLiveInterruption,
-  decideLiveTurnProfile,
-  decideProactiveClipboardValue,
-  decideTurnTimingByRules,
-  isSystemOneCircuitOpen,
-  resetSystemOneCircuitBreaker,
-  setSystemOneAdapterForTests,
-} from "./src/agent/system-one";
 import {
   SseLineParser,
   buildThinkingPatch,
@@ -463,10 +432,10 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("离线语音包");
   expect(app.texts()).toContain("语音识别");
   expect(app.texts()).toContain("语音播报");
-  expect(app.texts()).toContain("智能节奏");
   expect(app.texts()).toContain("Qwen3-ASR-0.6B");
   expect(app.texts()).toContain("Qwen3-TTS-1.7B-8bit");
-  expect(app.texts()).toContain("Qwen3-0.6B-GGUF");
+  expect(app.texts()).not.toContain("Qwen3-0.6B-GGUF");
+  expect(app.texts()).not.toContain("智能节奏");
   // Ensure developer jargon stays hidden while concise offline model tags remain transparent
   const audioJoined = app.texts().join("\n");
   expect(audioJoined).not.toContain("Rust");
@@ -2885,12 +2854,13 @@ test("SseLineParser parses multi-chunk SSE frames and skips [DONE]", () => {
   expect(parser.flush().length).toBe(0);
 });
 
-test("Halo Board tools & enhanced clipboard/shell schemas are exposed", () => {
+test("Halo Board tools are removed in favor of direct on-screen drawing/writing, and clipboard/shell schemas are exposed", () => {
   const controlTools = getToolsForMode(true);
   const controlNames = new Set(controlTools.map((t) => t.name));
-  expect(controlNames.has("board_present")).toBe(true);
-  expect(controlNames.has("board_annotate")).toBe(true);
-  expect(controlNames.has("board_control")).toBe(true);
+  expect(controlNames.has("board_present")).toBe(false);
+  expect(controlNames.has("board_annotate")).toBe(false);
+  expect(controlNames.has("board_control")).toBe(false);
+  expect(controlNames.has("annotate_screen")).toBe(true);
 
   const clipTool = controlTools.find((t) => t.name === "clipboard_write");
   expect(clipTool).toBeTruthy();
@@ -2901,101 +2871,6 @@ test("Halo Board tools & enhanced clipboard/shell schemas are exposed", () => {
   const shellTool = controlTools.find((t) => t.name === "run_shell");
   const shellProps = (shellTool?.parameters as Record<string, unknown>).properties as Record<string, unknown>;
   expect(Boolean(shellProps.timeout_ms)).toBe(true);
-});
-
-test("Halo Board state engine infers layouts, presents items, annotates, and builds context", async () => {
-  setBoardNativeIoEnabledForTests(false);
-  resetBoardStateForTests();
-
-  expect(inferBoardItemKindFromPath("/tmp/a.png")).toBe("image");
-  expect(inferBoardItemKindFromPath("/tmp/clip.mp4")).toBe("video");
-  expect(inferBoardItemKindFromPath("/tmp/doc.pdf")).toBe("file");
-  expect(inferBoardItemKindFromPath("/tmp/notes.md")).toBe("markdown");
-  expect(inferBoardItemKindFromPath("/tmp/main.ts")).toBe("code");
-
-  expect(clampBoardSize(100, 9999)).toEqual({ width: 340, height: 820 });
-
-  expect(
-    resolveEffectiveBoardLayout([{ id: "1", kind: "message", text: "你好" }], "auto"),
-  ).toBe("compact");
-  expect(
-    resolveEffectiveBoardLayout(
-      [
-        { id: "1", kind: "image", path: "/a.png" },
-        { id: "2", kind: "image", path: "/b.png" },
-      ],
-      "auto",
-    ),
-  ).toBe("compare");
-  expect(
-    resolveEffectiveBoardLayout(
-      [
-        { id: "1", kind: "image", path: "/a.png" },
-        { id: "2", kind: "video", path: "/b.mp4" },
-        { id: "3", kind: "message", text: "说明" },
-      ],
-      "auto",
-    ),
-  ).toBe("bento");
-
-  const sz = computeIdealBoardSize([{ id: "1", kind: "message", text: "短消息" }], "compact");
-  expect(sz.width).toBeGreaterThanOrEqual(340);
-  expect(sz.height).toBeGreaterThanOrEqual(200);
-
-  const p1 = await presentOnBoard({
-    title: "设计对比",
-    items: [
-      { id: "img-a", kind: "image", path: "/tmp/a.png", title: "方案 A" },
-      { id: "img-b", kind: "image", path: "/tmp/b.png", title: "方案 B" },
-    ],
-  });
-  expect(p1.ok).toBe(true);
-  expect(p1.layout).toBe("compare");
-  expect(boardOpen()).toBe(true);
-  expect(boardItems().length).toBe(2);
-
-  const p2 = await presentOnBoard({
-    mode: "append",
-    items: [{ id: "note-1", kind: "message", text: "重点看配色" }],
-  });
-  expect(p2.count).toBe(3);
-
-  const ann = annotateOnBoard({
-    targetItemId: "img-a",
-    kind: "circle",
-    region: { x: 0.5, y: 0.4, w: 0.3, h: 0.25 },
-    label: "这里细节更好",
-    step: 1,
-    spotlight: true,
-    flyCursor: false,
-  });
-  expect(ann.ok).toBe(true);
-  expect(boardAnnotations().length).toBe(1);
-  expect(boardSpotlightId()).toBe("img-a");
-
-  const ctx = buildBoardContextSummary();
-  expect(ctx.includes("img-a")).toBe(true);
-  expect(ctx.includes("active_annotations=1")).toBe(true);
-
-  controlBoard({ action: "remove_item", itemId: "img-a" });
-  expect(boardItems().length).toBe(2);
-  expect(boardAnnotations().length).toBe(0);
-  expect(boardSpotlightId()).toBeNull();
-
-  controlBoard({ action: "clear" });
-  expect(boardItems().length).toBe(0);
-  controlBoard({ action: "hide" });
-  expect(boardOpen()).toBe(false);
-
-  resetBoardStateForTests();
-});
-
-test("Halo Board WebView HTML is self-contained and includes bridge & annotation layer", () => {
-  const html = buildBoardWebViewHtml();
-  expect(html.includes("window.nsh.postMessage")).toBe(true);
-  expect(html.includes("ann-layer")).toBe(true);
-  expect(html.includes('sandbox", "allow-scripts"') || html.includes("sandbox")).toBe(true);
-  expect(html.includes("https://")).toBe(false);
 });
 
 test("isLiveActionCancelIntent matches short stop/cancel commands and ignores longer task instructions", () => {
@@ -4765,168 +4640,8 @@ test("three-state LocalSpeechPipeline handles act_first buffering, pure Q&A rele
   expect(explicitClauses.join("")).toBe("这一段讲完之后，我们再停止录屏。");
 });
 
-test("Local SystemOneRouter evaluates rules, Qwen3-0.6B single-pass answers, hard speak_first guard, interruptions, guard approvals, proactive filter, and circuit breaker", async () => {
-  setSystemOneAdapterForTests(null);
-
-  // 1. Deterministic 0ms rules
-  expect(decideTurnTimingByRules({ utterance: "鼠标走一步、语音介绍一步" }).timingMode).toBe("speak_first");
-  expect(decideTurnTimingByRules({ utterance: "说完谢幕语再停录屏" }).isHardSpeakFirst).toBe(true);
-  expect(decideTurnTimingByRules({ utterance: "先这样吧，拜拜" }).timingMode).toBe("speak_first");
-  expect(decideTurnTimingByRules({ utterance: "静音" }).timingMode).toBe("act_first");
-  expect(decideTurnTimingByRules({ utterance: "帮我往下滚一点" }).timingMode).toBe("act_first");
-  expect(decideTurnTimingByRules({ utterance: "帮我整理这三个方案并对比优缺点" }).timingMode).toBe("concurrent");
-  expect(decideComplexityByRules("静音")).toBe("trivial");
-  expect(decideComplexityByRules("帮我对比这三份报价单并整理一个总结方案")).toBe("complex");
-
-  // 2. Local Qwen3-0.6B adapter overrides ambiguous timing + reports task_routing + respects hard speak_first lock
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => ({
-      ok: true,
-      device: "gpu",
-      latencyMs: 34,
-      answers: {
-        timing_mode: { value: "act_first", confidence: 0.89 },
-        speech_pace: { value: "snappy", confidence: 0.85 },
-        complexity: { value: "trivial", confidence: 0.91 },
-        task_routing: { value: "new_task", confidence: 0.82 },
-      },
-    }),
-  });
-
-  const ambiguous = await decideLiveTurnProfile({
-    utterance: "把右上角那个小铃铛关了吧",
-    frontmostApp: "Chrome",
-    recentGoal: "查一下机票价格",
-    taskRoutingInput: {
-      prompt: "把右上角那个小铃铛关了吧",
-      hasActiveLiveContext: true,
-      liveContextStatus: "idle",
-      lastCompletedAt: Date.now() - 10_000,
-      lastCompletedApp: "Chrome",
-      currentFrontmostApp: "Chrome",
-      nowMs: Date.now(),
-    },
-  });
-  expect(ambiguous.source).toBe("local_qwen3");
-  expect(ambiguous.timingMode).toBe("act_first");
-  expect(ambiguous.taskRouting).toBe("new_task");
-  expect(ambiguous.complexity).toBe("trivial");
-
-  // Hard speak_first user directive MUST NOT be downgraded to act_first by 0.6B model
-  const protectedWalkthrough = await decideLiveTurnProfile({
-    utterance: "先讲完这段再停录屏",
-  });
-  expect(protectedWalkthrough.timingMode).toBe("speak_first");
-
-  // 3. Interruption routing: standalone "停" stays 0ms rule fast-path; nuanced mid-task utterance uses local model
-  let localInterruptCalls = 0;
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => {
-      localInterruptCalls += 1;
-      return {
-        ok: true,
-        device: "cpu",
-        latencyMs: 78,
-        answers: {
-          interruption_kind: { value: "steer", confidence: 0.86 },
-        },
-      };
-    },
-  });
-
-  const fastCancel = await decideLiveInterruption({
-    text: "停",
-    ctx: { hasActiveTask: true },
-  });
-  expect(fastCancel.kind).toBe("cancel");
-  expect(fastCancel.source).toBe("rules");
-  expect(localInterruptCalls).toBe(0);
-
-  const nuancedSteer = await decideLiveInterruption({
-    text: "发给老王那边就行",
-    ctx: { hasActiveTask: true },
-    activeGoal: "给同事发周报",
-  });
-  expect(nuancedSteer.kind).toBe("steer");
-  expect(nuancedSteer.source).toBe("local_qwen3");
-  expect(localInterruptCalls).toBe(1);
-
-  // 4. Fast local Action Guard semantic approval (0.78 threshold)
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => ({
-      ok: true,
-      device: "gpu",
-      latencyMs: 31,
-      answers: {
-        guard_decision: { value: "approve", confidence: 0.92 },
-      },
-    }),
-  });
-  const approved = await decideActionGuardVoiceReply({
-    spokenReply: "嗯可以，放行吧",
-    guardTitle: "高风险终端命令",
-    guardDetail: "rm -rf ./dist",
-  });
-  expect(approved?.decision).toBe("approve");
-
-  // Low-confidence guard reply returns null so caller falls back to full LLM
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => ({
-      ok: true,
-      device: "gpu",
-      latencyMs: 29,
-      answers: {
-        guard_decision: { value: "approve", confidence: 0.61 },
-      },
-    }),
-  });
-  const uncertain = await decideActionGuardVoiceReply({
-    spokenReply: "这个删了会怎么样啊",
-    guardTitle: "高风险终端命令",
-    guardDetail: "rm -rf ./dist",
-  });
-  expect(uncertain).toBeNull();
-
-  // 5. Proactive clipboard 0-token local pre-filter
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => ({
-      ok: true,
-      device: "gpu",
-      latencyMs: 26,
-      answers: {
-        clip_action: { value: "ignore", confidence: 0.88 },
-      },
-    }),
-  });
-  const noisyClip = await decideProactiveClipboardValue({
-    clipboardText: "INFO 2026-12-19 server started listening on 127.0.0.1:8080",
-    heuristicKind: "translate",
-  });
-  expect(noisyClip.worthPrepping).toBe(false);
-
-  // 6. Circuit breaker trips cleanly after 3 consecutive failures and falls back to rules
-  resetSystemOneCircuitBreaker();
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => ({ ok: false, error: "timeout(220ms)" }),
-  });
-  for (let i = 0; i < 3; i++) {
-    const res = await decideLiveTurnProfile({ utterance: "静音" });
-    expect(res.source).toBe("rules");
-    expect(res.timingMode).toBe("act_first");
-  }
-  expect(isSystemOneCircuitOpen()).toBe(true);
-
-  setSystemOneAdapterForTests(null);
-});
-
-test("multi-style screen annotations, tool spoken_text playback, self-demo pacing, and flicker-free Halo Board", async () => {
-  // 1. Multi-style screen annotation trajectory selection
+test("multi-style progressive on-screen drawing/writing, tool spoken_text playback, and visual speech sync", async () => {
+  // 1. Multi-style screen annotation trajectory selection (including new shapes & progressive writing)
   expect(resolveScreenAnnotationStyle("auto", 310, 48, "B站搜索框")).toBe("underline");
   expect(resolveScreenAnnotationStyle(undefined, 120, 340, "侧边栏")).toBe("bracket");
   expect(resolveScreenAnnotationStyle("auto", 280, 190, "视频画面")).toBe("box");
@@ -4934,15 +4649,43 @@ test("multi-style screen annotations, tool spoken_text playback, self-demo pacin
   expect(resolveScreenAnnotationStyle("auto", 110, 42, "换一换按钮")).toBe("circle");
   expect(resolveScreenAnnotationStyle("box", 36, 36, "小图标")).toBe("box");
   expect(resolveScreenAnnotationStyle("arrow", 300, 40, "标题")).toBe("arrow");
+  expect(resolveScreenAnnotationStyle("text", 300, 40, "")).toBe("text");
+  expect(resolveScreenAnnotationStyle("highlight", 200, 30, "")).toBe("highlight");
+  expect(resolveScreenAnnotationStyle("check", 48, 48, "")).toBe("check");
+  expect(resolveScreenAnnotationStyle("cross", 48, 48, "")).toBe("cross");
+  expect(resolveScreenAnnotationStyle("star", 60, 60, "")).toBe("star");
+  expect(resolveScreenAnnotationStyle("freehand", 100, 100, "")).toBe("freehand");
+  expect(resolveScreenAnnotationStyle("clear", 0, 0, "")).toBe("clear");
 
-  // 2. annotate_screen tool exposes natural style enum
+  // 2. annotate_screen tool exposes full on-screen drawing & progressive writing schema
   const tools = getToolsForMode(true, { liveScreenShare: true, liveVoiceMode: true });
   const annotateTool = tools.find((t) => t.name === "annotate_screen");
-  const styleEnum = (
-    (annotateTool?.parameters as { properties?: Record<string, { enum?: string[] }> })?.properties
-      ?.style?.enum ?? []
-  );
-  expect(styleEnum).toEqual(["auto", "circle", "underline", "box", "arrow", "bracket"]);
+  const annotateProps = (
+    annotateTool?.parameters as { properties?: Record<string, { enum?: string[] }> }
+  )?.properties;
+  expect(annotateProps?.style?.enum).toEqual([
+    "auto",
+    "circle",
+    "box",
+    "underline",
+    "arrow",
+    "line",
+    "highlight",
+    "bracket",
+    "check",
+    "cross",
+    "star",
+    "freehand",
+    "text",
+    "clear",
+  ]);
+  expect(annotateProps?.text).toBeDefined();
+  expect(annotateProps?.points).toBeDefined();
+  expect(annotateProps?.to_x).toBeDefined();
+  expect(annotateProps?.to_y).toBeDefined();
+  expect(annotateProps?.keep_existing).toBeDefined();
+  expect(annotateProps?.color).toBeDefined();
+  expect(annotateProps?.wait_for_speech).toBeDefined();
 
   // 3. LocalSpeechPipeline.speakImmediate actually speaks tool spoken_text & deduplicates
   const enqueued: Array<{ turnGen: number; clause: string }> = [];
@@ -4960,27 +4703,78 @@ test("multi-style screen annotations, tool spoken_text playback, self-demo pacin
   expect(pipe.hasEnqueuedSpeech()).toBe(true);
   expect(enqueued.length).toBeGreaterThanOrEqual(1);
   expect(enqueued[0].turnGen).toBe(77);
-  // Repeating the same spoken_text in the same step is deduplicated
   const dupCountBefore = enqueued.length;
   const dupSpoke = await pipe.speakImmediate("大家好，我是 Halo。先看看上面的搜索框。");
   expect(dupSpoke).toBe(false);
   expect(enqueued.length).toBe(dupCountBefore);
 
-  // 4. Self-intro / demo / walkthrough utterances trigger speak_first + steady pace
-  expect(decideTurnTimingByRules({ utterance: "开始录屏，你自导自演介绍一下自己" })).toMatchObject({
-    timingMode: "speak_first",
-    pace: "steady",
+  // 4. LocalSpeechPipeline holds narration under visual_first until on-screen drawing finishes
+  expect(parseTimingTag("[TIMING:visual_first] 你看这里就是设置按钮。")).toEqual({
+    cleanText: "你看这里就是设置按钮。",
+    timingMode: "visual_first",
   });
-  expect(decideTurnTimingByRules({ utterance: "逐步讲解一下你的能力" })).toMatchObject({
-    timingMode: "speak_first",
-    pace: "steady",
+  const spokenOrder: string[] = [];
+  const pVisual = new LocalSpeechPipeline({
+    turnGen: 901,
+    stepIndex: 0,
+    initialTimingMode: "visual_first",
+    enqueueSink: async (_gen, clause) => {
+      spokenOrder.push(clause);
+      return true;
+    },
   });
+  pVisual.pushDelta("你看右上角这个齿轮图标，点进去就能改快捷键。");
+  pVisual.markToolCallStarted("annotate_screen");
+  await pVisual.finish(true, ["annotate_screen"]);
+  expect(spokenOrder).toEqual([]);
+  expect(pVisual.hasHeldVisualSpeech()).toBe(true);
+  const released = await pVisual.releaseHeldVisualSpeech();
+  expect(released).toBe(true);
+  expect(spokenOrder.join("")).toBe("你看右上角这个齿轮图标，点进去就能改快捷键。");
 
-  // 5. Halo Board HTML supports flicker-free annotation updates & dynamic SVG stroke length
-  const html = buildBoardWebViewHtml();
-  expect(html).toContain("lastStructureSig");
-  expect(html).toContain("getTotalLength");
-  expect(html).toContain("updateCardSpotlightClasses");
+  // 5. Teardown speech protection applies to annotate_screen(clear) and end_voice_session
+  expect(isVisualTeardownToolCall("annotate_screen", { style: "clear" })).toBe(true);
+  expect(isVisualTeardownToolCall("annotate_screen", { style: "circle" })).toBe(false);
+  expect(isVisualTeardownToolCall("end_voice_session")).toBe(true);
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "concurrent",
+      toolCalls: [{ name: "annotate_screen", arguments: { style: "clear" } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "concurrent",
+      toolCalls: [{ name: "annotate_screen", arguments: { x: 500, y: 300, label: "按钮" } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: true,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "act_first",
+      toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 300 } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("none");
+
+  for (const name of ["annotate_screen", "open_app", "keyboard_hotkey"]) {
+    const props = (
+      tools.find((t) => t.name === name)?.parameters as {
+        properties?: Record<string, unknown>;
+      }
+    )?.properties;
+    expect(props?.wait_for_speech).toBeDefined();
+  }
 
   // 6. Clearing all cursor activities always emits `hide` even after spatial actions (never leaves stale labels)
   const dispatched: Array<Record<string, unknown>> = [];
@@ -5003,180 +4797,6 @@ test("multi-style screen annotations, tool spoken_text playback, self-demo pacin
   } finally {
     setCursorDispatchSinkForTests(null);
     resetCursorCoordinatorForTests();
-  }
-});
-
-test("visual_first timing syncs real-cursor annotations, Halo Board settle handshake, teardown speech protection, and System One rules", async () => {
-  // 1. Tag parser & System One deterministic rules for visual_first (screen annotation & Halo Board)
-  expect(parseTimingTag("[TIMING:visual_first] 你看这里就是设置按钮。")).toEqual({
-    cleanText: "你看这里就是设置按钮。",
-    timingMode: "visual_first",
-  });
-  const circleRule = decideTurnTimingByRules({ utterance: "帮我把右上角的设置按钮圈出来" });
-  expect(circleRule.timingMode).toBe("visual_first");
-  expect(circleRule.isHardVisualFirst).toBe(true);
-  expect(circleRule.pace).toBe("steady");
-
-  const boardRule = decideTurnTimingByRules({ utterance: "用小黑板展示一下今天的三项重点" });
-  expect(boardRule.timingMode).toBe("visual_first");
-  expect(boardRule.isHardVisualFirst).toBe(true);
-
-  const openBoardFollowup = decideTurnTimingByRules({
-    utterance: "再详细讲解一下第二点",
-    boardOpen: true,
-  });
-  expect(openBoardFollowup.timingMode).toBe("visual_first");
-
-  // Hard visual_first protects explicit annotation/board turns from accidental downgrade to act_first
-  setSystemOneAdapterForTests({
-    isReady: () => true,
-    decide: async () => ({
-      ok: true,
-      device: "gpu",
-      latencyMs: 28,
-      answers: {
-        timing_mode: { value: "act_first", confidence: 0.91 },
-        speech_pace: { value: "steady", confidence: 0.85 },
-        complexity: { value: "normal", confidence: 0.8 },
-      },
-    }),
-  });
-  try {
-    const protectedVisual = await decideLiveTurnProfile({
-      utterance: "把导出按钮圈出来告诉我",
-      boardOpen: false,
-    });
-    expect(protectedVisual.timingMode).toBe("visual_first");
-  } finally {
-    setSystemOneAdapterForTests(null);
-  }
-
-  // 2. LocalSpeechPipeline holds narration under visual_first until visual drawing completes
-  const spokenOrder: string[] = [];
-  const pVisual = new LocalSpeechPipeline({
-    turnGen: 901,
-    stepIndex: 0,
-    initialTimingMode: "visual_first",
-    enqueueSink: async (_gen, clause) => {
-      spokenOrder.push(clause);
-      return true;
-    },
-  });
-  pVisual.pushDelta("你看右上角这个齿轮图标，点进去就能改快捷键。");
-  pVisual.markToolCallStarted("annotate_screen");
-  await pVisual.finish(true, ["annotate_screen"]);
-  // MUST NOT speak before annotate_screen finishes drawing!
-  expect(spokenOrder).toEqual([]);
-  expect(pVisual.hasHeldVisualSpeech()).toBe(true);
-  // Once drawing finishes, releaseHeldVisualSpeech flows cleanly into TTS
-  const released = await pVisual.releaseHeldVisualSpeech();
-  expect(released).toBe(true);
-  expect(spokenOrder.join("")).toBe("你看右上角这个齿轮图标，点进去就能改快捷键。");
-
-  // 3. visual_first step calling a non-visual prep tool (e.g. web_search) still speaks its transition
-  const prepSpoken: string[] = [];
-  const pPrep = new LocalSpeechPipeline({
-    turnGen: 902,
-    stepIndex: 0,
-    initialTimingMode: "visual_first",
-    enqueueSink: async (_gen, clause) => {
-      prepSpoken.push(clause);
-      return true;
-    },
-  });
-  pPrep.pushDelta("好，我先查一下资料，等会列在小黑板上给你看。");
-  pPrep.markToolCallStarted("web_search");
-  await pPrep.finish(true, ["web_search"]);
-  expect(prepSpoken.join("")).toBe("好，我先查一下资料，等会列在小黑板上给你看。");
-
-  // 4. Unified pre-tool speech gate protects board teardown, multi-beat visuals, and four timing modes
-  expect(isVisualTeardownToolCall("board_control", { action: "hide" })).toBe(true);
-  expect(isVisualTeardownToolCall("board_control", { action: "clear" })).toBe(true);
-  expect(isVisualTeardownToolCall("board_control", { action: "show" })).toBe(false);
-  expect(isVisualTeardownToolCall("end_voice_session")).toBe(true);
-
-  expect(
-    decidePreToolSpeechGate({
-      timingMode: "concurrent",
-      toolCalls: [{ name: "board_control", arguments: { action: "hide" } }],
-      hasEnqueuedSpeechInThisStep: false,
-      hasHeldVisualSpeechInThisStep: false,
-      priorOrCurrentSpeechBusy: true,
-    }),
-  ).toBe("wait_idle");
-
-  expect(
-    decidePreToolSpeechGate({
-      timingMode: "concurrent",
-      toolCalls: [{ name: "annotate_screen", arguments: { x: 500, y: 300, label: "按钮" } }],
-      hasEnqueuedSpeechInThisStep: false,
-      hasHeldVisualSpeechInThisStep: true,
-      priorOrCurrentSpeechBusy: true,
-    }),
-  ).toBe("wait_idle");
-
-  expect(
-    decidePreToolSpeechGate({
-      timingMode: "visual_first",
-      toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 300 } }],
-      hasEnqueuedSpeechInThisStep: false,
-      hasHeldVisualSpeechInThisStep: false,
-      priorOrCurrentSpeechBusy: true,
-    }),
-  ).toBe("wait_idle");
-
-  expect(
-    decidePreToolSpeechGate({
-      timingMode: "act_first",
-      toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 300 } }],
-      hasEnqueuedSpeechInThisStep: false,
-      hasHeldVisualSpeechInThisStep: false,
-      priorOrCurrentSpeechBusy: true,
-    }),
-  ).toBe("none");
-
-  // 5. Halo Board visual settle handshake resolves immediately upon WebView rendered/annotation_drawn ack
-  resetBoardStateForTests();
-  setBoardNativeIoEnabledForTests(true);
-  try {
-    const presentWait = waitForBoardVisualSettle("present", 3, { maxWaitMs: 800 });
-    setTimeout(() => notifyBoardRendered(3), 15);
-    const presentRes = await presentWait;
-    expect(presentRes.settled).toBe(true);
-    expect(presentRes.waitedMs).toBeLessThan(300);
-
-    const annWait = waitForBoardVisualSettle("annotate", 4, { maxWaitMs: 800 });
-    setTimeout(() => notifyBoardAnnotationDrawn(4), 15);
-    const annRes = await annWait;
-    expect(annRes.settled).toBe(true);
-    expect(annRes.waitedMs).toBeLessThan(300);
-  } finally {
-    setBoardNativeIoEnabledForTests(false);
-    resetBoardStateForTests();
-  }
-
-  // 6. Board WebView HTML emits rendered/annotation_drawn acks & avoids re-animating old strokes
-  const html = buildBoardWebViewHtml();
-  expect(html).toContain("annotation_drawn");
-  expect(html).toContain("animatedAnnotationIds");
-  expect(html).toContain('type: "rendered"');
-
-  // 7. Tools expose spoken_text on board_present and wait_for_speech across board/annotate/nav tools
-  const tools = getToolsForMode(true, { liveScreenShare: true, liveVoiceMode: true });
-  const boardPresentProps = (
-    tools.find((t) => t.name === "board_present")?.parameters as {
-      properties?: Record<string, unknown>;
-    }
-  )?.properties;
-  expect(boardPresentProps?.spoken_text).toBeDefined();
-  expect(boardPresentProps?.wait_for_speech).toBeDefined();
-  for (const name of ["board_annotate", "board_control", "annotate_screen", "open_app", "keyboard_hotkey"]) {
-    const props = (
-      tools.find((t) => t.name === name)?.parameters as {
-        properties?: Record<string, unknown>;
-      }
-    )?.properties;
-    expect(props?.wait_for_speech).toBeDefined();
   }
 });
 
@@ -5451,10 +5071,9 @@ test("voice readiness summary exposes required model tags and guides missing, do
   expect(LOCAL_VOICE_MODEL_META.asr.required).toBe(true);
   expect(LOCAL_VOICE_MODEL_META.tts.modelTag).toBe("Qwen3-TTS-1.7B-8bit");
   expect(LOCAL_VOICE_MODEL_META.tts.required).toBe(true);
-  expect(LOCAL_VOICE_MODEL_META.system_one.modelTag).toBe("Qwen3-0.6B-GGUF");
-  expect(LOCAL_VOICE_MODEL_META.system_one.required).toBe(false);
+  expect(Object.keys(LOCAL_VOICE_MODEL_META)).toEqual(["asr", "tts"]);
 
-  const baseModel = (id: "asr" | "tts" | "system_one", status: "not_downloaded" | "downloading" | "ready" | "error", progress = 0) => ({
+  const baseModel = (id: "asr" | "tts", status: "not_downloaded" | "downloading" | "ready" | "error", progress = 0) => ({
     id,
     name: LOCAL_VOICE_MODEL_META[id].title,
     status,
@@ -5470,7 +5089,6 @@ test("voice readiness summary exposes required model tags and guides missing, do
   const bothMissing = getVoiceReadinessSummary({
     asr: baseModel("asr", "not_downloaded"),
     tts: baseModel("tts", "not_downloaded"),
-    systemOne: baseModel("system_one", "not_downloaded"),
     recording: false,
     speaking: false,
     voices: [],
@@ -5482,7 +5100,6 @@ test("voice readiness summary exposes required model tags and guides missing, do
   const oneMissing = getVoiceReadinessSummary({
     asr: baseModel("asr", "ready", 1),
     tts: baseModel("tts", "not_downloaded"),
-    systemOne: baseModel("system_one", "not_downloaded"),
     recording: false,
     speaking: false,
     voices: [],
@@ -5494,7 +5111,6 @@ test("voice readiness summary exposes required model tags and guides missing, do
   const downloading = getVoiceReadinessSummary({
     asr: baseModel("asr", "downloading", 0.4),
     tts: baseModel("tts", "downloading", 0.2),
-    systemOne: baseModel("system_one", "not_downloaded"),
     recording: false,
     speaking: false,
     voices: [],
@@ -5505,7 +5121,6 @@ test("voice readiness summary exposes required model tags and guides missing, do
   const errored = getVoiceReadinessSummary({
     asr: baseModel("asr", "error"),
     tts: baseModel("tts", "ready", 1),
-    systemOne: baseModel("system_one", "not_downloaded"),
     recording: false,
     speaking: false,
     voices: [],
@@ -5513,11 +5128,9 @@ test("voice readiness summary exposes required model tags and guides missing, do
   expect(errored.hasError).toBe(true);
   expect(errored.actionLabel).toBe("去重试");
 
-  // Required ready even when optional system_one is not downloaded
   const ready = getVoiceReadinessSummary({
     asr: baseModel("asr", "ready", 1),
     tts: baseModel("tts", "ready", 1),
-    systemOne: baseModel("system_one", "not_downloaded"),
     recording: false,
     speaking: false,
     voices: [],

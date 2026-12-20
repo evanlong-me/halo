@@ -438,10 +438,10 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.colorSpaceName = kCGColorSpaceSRGB;
     if (forContinuousStream) {
-        // Damage-driven up to 30 FPS (33ms min interval): static screens emit 0 frames (0% CPU),
-        // while clicks, typing, menus, and window switches surface within 16-33ms!
-        cfg.minimumFrameInterval = CMTimeMake(1, 30);
-        cfg.queueDepth = 3;
+        // Damage-driven up to 5 FPS (200ms min interval): static screens emit 0 frames (0% CPU),
+        // and video/animations stay ultra-lightweight while clicks/typing land in <=200ms.
+        cfg.minimumFrameInterval = CMTimeMake(1, 5);
+        cfg.queueDepth = 2;
     }
     return cfg;
 }

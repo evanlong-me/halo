@@ -326,24 +326,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           id: "tts",
           state: () => voiceStatus().tts,
           fallbackTotalBytes: 3_080_141_659,
-          borderedBottom: true,
-        })}
-        {renderOfflineModelRow({
-          id: "system_one",
-          state: () =>
-            voiceStatus().systemOne ?? {
-              id: "system_one",
-              name: "智能节奏",
-              status: "not_downloaded",
-              downloadedBytes: 0,
-              totalBytes: 408_128_126,
-              progress: 0,
-              speedBytesPerSec: 0,
-              sourceLabel: "",
-              currentFile: "",
-              error: null,
-            },
-          fallbackTotalBytes: 408_128_126,
           borderedBottom: false,
         })}
       </View>

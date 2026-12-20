@@ -503,169 +503,96 @@ export const ALL_TOOLS: ToolSpec[] = [
     },
   },
   {
-    name: "board_present",
+    name: "annotate_screen",
     description:
-      "Show or update Halo's floating visual board (Halo Board) with short cards, Markdown, code, media, files, or HTML. Waits until the card finishes rendering before returning so voice narration flows naturally right after display. Keep content concise; use mode='append' or 'update' to reveal points progressively one beat at a time.",
+      "Draw animated hand-drawn shapes OR write progressive character-by-character notes directly on the user's screen (transparent, click-through overlay, never instantaneous). The real macOS cursor traces every stroke and writes every line visibly in real time. Supports: `circle`, `box`, `underline`, `arrow` (pointing to `(x,y)` or connecting `(x,y)` -> `(to_x,to_y)`), `line`, `highlight`, `bracket`, `check` (✓), `cross` (✗), `star` (★), `freehand` (`points`), `text` (progressive on-screen writing), and `clear` (erase all drawings/notes). Set `keep_existing: true` to layer multiple strokes & written notes together on screen.",
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Short board title" },
-        subtitle: { type: "string", description: "Optional brief subtitle" },
-        layout: {
+        style: {
           type: "string",
-          enum: ["auto", "compact", "stage", "bento", "split", "compare", "freeform"],
-          description: "Layout mode (default 'auto')",
+          enum: [
+            "auto",
+            "circle",
+            "box",
+            "underline",
+            "arrow",
+            "line",
+            "highlight",
+            "bracket",
+            "check",
+            "cross",
+            "star",
+            "freehand",
+            "text",
+            "clear",
+          ],
+          description:
+            "Drawing/writing style (default 'auto'). Use 'text' to progressively write words/points directly on screen; 'circle'/'box'/'underline'/'highlight'/'arrow'/'line'/'bracket'/'check'/'cross'/'star'/'freehand' to draw shapes stroke-by-stroke; 'clear' to wipe the screen.",
         },
-        mode: {
-          type: "string",
-          enum: ["replace", "append", "update"],
-          description: "Replace items (default), append new items progressively, or update items by id",
-        },
-        items: {
+        x: { type: "number", description: "Anchor/center X coordinate (or arrow/line start X)" },
+        y: { type: "number", description: "Anchor/center Y coordinate (or arrow/line start Y)" },
+        to_x: { type: "number", description: "Optional end X for 'arrow', 'line', or 'highlight'" },
+        to_y: { type: "number", description: "Optional end Y for 'arrow', 'line', or 'highlight'" },
+        points: {
           type: "array",
-          description: "Items to display on the board",
+          description: "Ordered vertices for `style: 'freehand'` in the chosen coordinate_space",
           items: {
             type: "object",
             properties: {
-              id: { type: "string", description: "Optional stable item id for later update or annotation" },
-              kind: {
-                type: "string",
-                enum: ["message", "image", "video", "audio", "file", "markdown", "code", "html"],
-              },
-              title: { type: "string" },
-              text: { type: "string", description: "Message, Markdown, or code text" },
-              html: { type: "string", description: "Self-contained HTML/CSS/SVG snippet when kind='html'" },
-              path: { type: "string", description: "Local file path to preview" },
-              language: { type: "string" },
-              span: { type: "number", enum: [1, 2], description: "Column span in bento layout (1 or 2)" },
+              x: { type: "number" },
+              y: { type: "number" },
             },
+            required: ["x", "y"],
           },
         },
-        spoken_text: {
+        width: { type: "number", description: "Optional shape width or text note max width" },
+        height: { type: "number", description: "Optional shape height" },
+        text: {
           type: "string",
           description:
-            "Optional brief spoken line played naturally RIGHT AFTER the board card finishes rendering.",
+            "Text to write progressively character-by-character directly on screen (for `style: 'text'`, or as a companion written note beside a drawn shape).",
         },
-        wait_for_speech: {
+        label: { type: "string", description: "Optional short caption pill beside a drawn shape" },
+        color: {
+          type: "string",
+          enum: ["coral", "amber", "emerald", "sky", "rose", "violet", "ink"],
+          description: "Ink color preset (default 'coral'; use 'amber' for highlight, 'emerald' for check, 'rose' for cross/errors).",
+        },
+        keep_existing: {
           type: "boolean",
-          description:
-            "Optional: wait for prior spoken narration to finish before updating the board.",
+          description: "Keep previous on-screen strokes & written notes so you can layer multi-part sketches or bullet points (default false).",
         },
-      },
-      required: ["items"],
-    },
-  },
-  {
-    name: "board_annotate",
-    description:
-      "Draw an animated hand-drawn annotation (circle, arrow, underline, highlight, box, note, spotlight) inside Halo Board. Waits until the hand-drawn stroke finishes animating before returning so speech naturally follows the finished drawing.",
-    parameters: {
-      type: "object",
-      properties: {
-        target_item_id: {
-          type: "string",
-          description: "Target item id on the board (defaults to first item)",
+        font_size: {
+          type: "number",
+          description: "Optional text font size in pt (13..34, default 18) when writing on screen.",
         },
-        kind: {
-          type: "string",
-          enum: ["circle", "arrow", "underline", "highlight", "box", "note", "spotlight"],
-          description: "Annotation style (default 'circle')",
-        },
-        region: {
-          type: "object",
-          description: "Optional normalized 0..1 sub-region inside the target item",
-          properties: {
-            x: { type: "number", description: "Center X (0..1)" },
-            y: { type: "number", description: "Center Y (0..1)" },
-            w: { type: "number", description: "Width (0..1, optional)" },
-            h: { type: "number", description: "Height (0..1, optional)" },
-          },
-          required: ["x", "y"],
-        },
-        to_item_id: { type: "string", description: "Destination item id when kind='arrow'" },
-        label: { type: "string", description: "Short caption beside the annotation" },
-        step: { type: "number", description: "Optional step number badge" },
-        color: { type: "string", description: "Optional CSS color" },
-        replace: { type: "boolean", description: "Replace previous annotations (default false)" },
-        spotlight: { type: "boolean", description: "Dim other cards to focus the target" },
-        spoken_text: {
-          type: "string",
-          description: "Optional brief spoken line played naturally AFTER the annotation stroke finishes drawing.",
-        },
-        wait_for_speech: {
-          type: "boolean",
-          description: "Optional: wait for prior spoken narration to finish before drawing this annotation.",
-        },
-      },
-    },
-  },
-  {
-    name: "board_control",
-    description:
-      "Control Halo Board: show, hide, clear, change layout, resize, toggle pin, remove an item, or clear annotations. Hide/clear/remove actions automatically wait for active speech to finish so the board never vanishes mid-sentence.",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["show", "hide", "clear", "set_layout", "resize", "toggle_pin", "remove_item", "clear_annotations"],
-        },
-        layout: {
-          type: "string",
-          enum: ["auto", "compact", "stage", "bento", "split", "compare", "freeform"],
-        },
-        width: { type: "number" },
-        height: { type: "number" },
-        item_id: { type: "string" },
-        pinned: { type: "boolean" },
-        wait_for_speech: {
-          type: "boolean",
-          description: "Optional: explicitly wait for current spoken narration to finish before applying this control.",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "annotate_screen",
-    description:
-      "Smoothly glide the real macOS mouse cursor along the annotation trajectory and draw a hand-drawn screen annotation frame-by-frame (non-blocking, click-through) without clicking. Waits until the cursor finishes tracing the full stroke before returning so voice narration flows naturally right after drawing. Supports `style`: `auto`, `circle`, `underline`, `box`, `arrow`, `bracket`.",
-    parameters: {
-      type: "object",
-      properties: {
-        x: { type: "number", description: "Center X coordinate" },
-        y: { type: "number", description: "Center Y coordinate" },
-        width: { type: "number", description: "Optional target width in the chosen coordinate_space" },
-        height: { type: "number", description: "Optional target height in the chosen coordinate_space" },
-        style: {
-          type: "string",
-          enum: ["auto", "circle", "underline", "box", "arrow", "bracket"],
-          description:
-            "Annotation trajectory (default 'auto'): 'underline' for titles/inputs/links, 'box' for cards/panels/videos, 'arrow' for small icons/edge controls, 'bracket' for vertical sidebars/lists, 'circle' for compact buttons.",
+        hold_seconds: {
+          type: "number",
+          description: "How long the drawing/note stays visible before gently fading (default 6.8s, max 30s).",
         },
         coordinate_space: {
           type: "string",
           enum: ["normalized", "logical", "image"],
           description:
-            "REQUIRED: 'normalized' (0..1000, preferred for visual targets), 'image' (frame pixels), or 'logical' (macOS points).",
+            "Coordinate space: 'normalized' (0..1000, default & preferred), 'image' (frame pixels), or 'logical' (macOS points).",
         },
         screen: {
           type: "number",
           description: "1-based display index when using 'normalized' or 'image' (default 1)",
         },
-        label: { type: "string", description: "Short caption shown beside the annotation" },
         spoken_text: {
           type: "string",
           description:
-            "Optional brief spoken line played naturally RIGHT AFTER the real cursor finishes drawing this annotation.",
+            "Optional brief spoken line played naturally right after finishing this stroke or written note.",
         },
         wait_for_speech: {
           type: "boolean",
           description:
-            "Optional: wait for prior spoken narration to finish before drawing this annotation.",
+            "Optional: wait for prior spoken narration to finish before drawing or clearing.",
         },
       },
-      required: ["x", "y", "label", "coordinate_space"],
+      required: ["coordinate_space"],
     },
   },
   {
