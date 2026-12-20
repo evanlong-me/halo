@@ -10,8 +10,6 @@ import { logEvent } from "./logger";
 
 export const DEFAULT_HALO_AUTH_BASE_URL = "https://halo.evanlong.me";
 export const KEYCHAIN_SESSION_ACCOUNT = "session_v1";
-export const HEARTBEAT_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
-export const WAKE_HEARTBEAT_MIN_GAP_MS = 30 * 60 * 1000; // 30 min
 
 export type AccountGateStatus =
   | "loading"
@@ -115,8 +113,6 @@ function defaultAdapters(): AccountAdapters {
 
 let adapters: AccountAdapters = defaultAdapters();
 let activeSessionToken: string | null = null;
-let lastHeartbeatAtMs = 0;
-let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
 function initialAccountState(): AccountStateSnapshot {
@@ -365,7 +361,6 @@ export async function refreshAccountHeartbeat(opts?: { silent?: boolean }): Prom
     await saveStoredSession(stored);
 
     const nowMs = adapters.nowMs();
-    lastHeartbeatAtMs = nowMs;
     patchAccountState({
       status: "authenticated",
       error: null,
@@ -386,13 +381,13 @@ export async function refreshAccountHeartbeat(opts?: { silent?: boolean }): Prom
     });
     return true;
   } catch (err) {
-    // Network unreachable: stay authenticated if offline license is still valid!
+    // Network unreachable: bound device stays authenticated locally.
     logEvent({
       level: "warn",
       module: "system",
       event: "account.heartbeat_network_error",
       ok: false,
-      msg: "Account heartbeat skipped due to network error (using offline grace)",
+      msg: "Account status sync skipped due to network error",
       error: err,
     });
     return false;
@@ -449,7 +444,7 @@ export async function initAccountSession(): Promise<AccountGateStatus> {
     return "unauthenticated";
   }
 
-  // Native Rust Ed25519 + live IOKit hardware fingerprint + clock rollback check
+  // Native Rust Ed25519 + live IOKit hardware fingerprint check (permanent device binding)
   const localVerify = await adapters
     .verifyLicense(stored.license.canonical, stored.license.signature)
     .catch(
@@ -483,18 +478,16 @@ export async function initAccountSession(): Promise<AccountGateStatus> {
         lastOnlineVerifiedAt: null,
       },
     });
-    startAccountHeartbeatMonitor();
-    // Refresh in background so revocation/reset takes effect promptly without blocking launch
+    // Quiet non-blocking sync on launch so admin revocation/reset still takes effect when online
     void refreshAccountHeartbeat({ silent: true });
     return "authenticated";
   }
 
-  // If offline license expired, try online refresh once with stored session token
+  // Smooth migration for legacy short-lived licenses issued before permanent binding
   if (localVerify.reason === "license_expired" && stored.sessionToken) {
     activeSessionToken = stored.sessionToken;
     const refreshed = await refreshAccountHeartbeat({ silent: true });
     if (refreshed) {
-      startAccountHeartbeatMonitor();
       return "authenticated";
     }
   }
@@ -508,11 +501,7 @@ export async function initAccountSession(): Promise<AccountGateStatus> {
     error:
       localVerify.reason === "device_mismatch"
         ? "检测到授权文件与本机硬件指纹不匹配，请在本账号绑定的原 Mac 上重新登录。"
-        : localVerify.reason === "clock_rollback"
-          ? "检测到系统时间异常回拨，请校准系统时间后重新登录。"
-          : localVerify.reason === "license_expired"
-            ? "离线授权已过期，请联网重新登录验证。"
-            : null,
+        : null,
   });
   return status;
 }
@@ -696,7 +685,6 @@ export async function verifyDesktopOtpAndBind(rawCode: string): Promise<boolean>
     await saveStoredSession(stored);
 
     const nowMs = adapters.nowMs();
-    lastHeartbeatAtMs = nowMs;
     patchAccountState({
       busy: false,
       status: "authenticated",
@@ -718,7 +706,6 @@ export async function verifyDesktopOtpAndBind(rawCode: string): Promise<boolean>
         lastOnlineVerifiedAt: Math.floor(nowMs / 1000),
       },
     });
-    startAccountHeartbeatMonitor();
     return true;
   } catch {
     patchAccountState({
@@ -731,7 +718,6 @@ export async function verifyDesktopOtpAndBind(rawCode: string): Promise<boolean>
 
 export async function signOutDesktopAccount(): Promise<void> {
   const token = activeSessionToken;
-  stopAccountHeartbeatMonitor();
   await clearStoredSession();
   if (token) {
     void adapters
@@ -759,41 +745,8 @@ export function resetAccountLoginStep(): void {
   });
 }
 
-export function startAccountHeartbeatMonitor(): void {
-  if (heartbeatTimer !== null) return;
-  heartbeatTimer = setInterval(() => {
-    if (isAccountAuthorized()) {
-      void refreshAccountHeartbeat({ silent: true });
-    }
-  }, HEARTBEAT_INTERVAL_MS);
-}
-
-export function stopAccountHeartbeatMonitor(): void {
-  if (heartbeatTimer !== null) {
-    clearInterval(heartbeatTimer);
-    heartbeatTimer = null;
-  }
-}
-
-export function maybeRefreshAccountOnWake(): void {
-  if (!isAccountAuthorized()) return;
-  if (adapters.nowMs() - lastHeartbeatAtMs >= WAKE_HEARTBEAT_MIN_GAP_MS) {
-    void refreshAccountHeartbeat({ silent: true });
-  }
-}
-
 export function openBetaWebsite(): void {
   void openUrl(DEFAULT_HALO_AUTH_BASE_URL).catch(() => undefined);
-}
-
-export function formatOfflineGraceRemaining(expiresAtSec: number, nowMs = Date.now()): string {
-  const diffSec = Math.max(0, expiresAtSec - Math.floor(nowMs / 1000));
-  if (diffSec <= 0) return "需要联网刷新";
-  const hours = Math.floor(diffSec / 3600);
-  if (hours >= 24) {
-    return `离线宽限剩余 ${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
-  }
-  return `离线宽限剩余 ${Math.max(1, hours)} 小时`;
 }
 
 // ============================================================================
@@ -805,13 +758,11 @@ export function setAccountAdaptersForTest(patch: Partial<AccountAdapters>): void
 }
 
 export function resetAccountStateForTest(): void {
-  stopAccountHeartbeatMonitor();
   if (cooldownTimer !== null) {
     clearInterval(cooldownTimer);
     cooldownTimer = null;
   }
   adapters = defaultAdapters();
   activeSessionToken = null;
-  lastHeartbeatAtMs = 0;
   accountState.set(initialAccountState());
 }

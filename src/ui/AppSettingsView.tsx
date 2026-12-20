@@ -8,8 +8,6 @@ import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import {
   accountState,
-  formatOfflineGraceRemaining,
-  refreshAccountHeartbeat,
   signOutDesktopAccount,
 } from "../agent/account";
 import { prepareFeedbackDraft } from "../agent/feedback";
@@ -887,28 +885,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           >
                             {`已绑定 · ${accountState().account?.deviceName ?? "当前 Mac"}`}
                           </Text>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              color: theme().textFaint,
-                            }}
-                          >
-                            {accountState().account
-                              ? formatOfflineGraceRemaining(accountState().account!.licenseExpiresAt)
-                              : ""}
-                          </Text>
                         </View>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <UIButton
-                            label="刷新状态"
-                            variant="secondary"
-                            size="md"
-                            onPress={() => {
-                              playSfx("confirm");
-                              void refreshAccountHeartbeat({ silent: false });
-                            }}
-                          />
                           <UIButton
                             label="退出登录"
                             variant="ghost"

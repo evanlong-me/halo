@@ -15,7 +15,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::permissions;
 use crate::workspace_fs;
 
-const CLOCK_HWM_KEYCHAIN_ACCOUNT: &str = "clock_hwm";
 const VAULT_MAGIC: &[u8; 4] = b"HLV1";
 const VAULT_IV_LEN: usize = 16;
 const VAULT_TAG_LEN: usize = 32;
@@ -666,8 +665,8 @@ pub fn verify_license_with_pubkey(
     signature_b64: &str,
     expected_fingerprint: &str,
     pubkey_bytes: &[u8; 32],
-    now_sec: u64,
-    clock_hwm_sec: Option<u64>,
+    _now_sec: u64,
+    _clock_hwm_sec: Option<u64>,
 ) -> VerifiedLicenseResult {
     let fail = |reason: &str| VerifiedLicenseResult {
         valid: false,
@@ -723,17 +722,6 @@ pub fn verify_license_with_pubkey(
     if license_fp != expected_fingerprint.trim().to_lowercase() {
         return fail("device_mismatch");
     }
-    if let Some(hwm) = clock_hwm_sec
-        && now_sec + 300 < hwm
-    {
-        return fail("clock_rollback");
-    }
-    if now_sec + 300 < issued_at {
-        return fail("clock_skew");
-    }
-    if now_sec >= expires_at {
-        return fail("license_expired");
-    }
 
     VerifiedLicenseResult {
         valid: true,
@@ -749,25 +737,15 @@ pub fn verify_license_with_pubkey(
 pub fn verify_license(canonical: &str, signature_b64: &str) -> VerifiedLicenseResult {
     let id = device_identity();
     let now = unix_now_sec();
-    let hwm = keychain_get(CLOCK_HWM_KEYCHAIN_ACCOUNT)
-        .ok()
-        .flatten()
-        .and_then(|s| s.trim().parse::<u64>().ok());
-
     let pubkey = unmask_license_pubkey();
-    let res = verify_license_with_pubkey(
+    verify_license_with_pubkey(
         canonical,
         signature_b64,
         &id.device_fingerprint,
         &pubkey,
         now,
-        hwm,
-    );
-
-    if res.valid && hwm.is_none_or(|prev| now > prev) {
-        let _ = keychain_set(CLOCK_HWM_KEYCHAIN_ACCOUNT, &now.to_string());
-    }
-    res
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -793,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_license_checks_signature_hardware_lock_expiry_and_clock_rollback() {
+    fn verify_license_checks_signature_and_hardware_lock_without_offline_expiry() {
         let sk = SigningKey::from_bytes(&[7u8; 32]);
         let pk = sk.verifying_key().to_bytes();
         let fp_a = "a".repeat(64);
@@ -804,25 +782,19 @@ mod tests {
         let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
 
         // Valid on matching device
-        let ok = verify_license_with_pubkey(&canonical, &sig_b64, &fp_a, &pk, now, Some(now - 10));
+        let ok = verify_license_with_pubkey(&canonical, &sig_b64, &fp_a, &pk, now, None);
         assert!(ok.valid, "expected valid license: {:?}", ok);
         assert_eq!(ok.member_id, Some(12));
         assert_eq!(ok.position, Some(5));
+
+        // Remains valid offline indefinitely on the bound device (no offline grace expiry)
+        let later = verify_license_with_pubkey(&canonical, &sig_b64, &fp_a, &pk, now + 365 * 86400, None);
+        assert!(later.valid, "expected bound license to remain valid offline: {:?}", later);
 
         // Rejected on another machine
         let wrong_hw = verify_license_with_pubkey(&canonical, &sig_b64, &fp_b, &pk, now, None);
         assert!(!wrong_hw.valid);
         assert_eq!(wrong_hw.reason, "device_mismatch");
-
-        // Rejected if expired
-        let expired = verify_license_with_pubkey(&canonical, &sig_b64, &fp_a, &pk, now + 4000, None);
-        assert!(!expired.valid);
-        assert_eq!(expired.reason, "license_expired");
-
-        // Rejected if system clock rolled backwards past high-water mark
-        let rollback = verify_license_with_pubkey(&canonical, &sig_b64, &fp_a, &pk, now, Some(now + 1000));
-        assert!(!rollback.valid);
-        assert_eq!(rollback.reason, "clock_rollback");
 
         // Rejected if canonical payload tampered
         let tampered = canonical.replace("|5|", "|1|");

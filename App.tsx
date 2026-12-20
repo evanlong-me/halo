@@ -11,8 +11,6 @@ import {
   accountState,
   initAccountSession,
   isAccountAuthorized,
-  maybeRefreshAccountOnWake,
-  stopAccountHeartbeatMonitor,
 } from "./src/agent/account";
 import {
   cancelPttKeyCapture,
@@ -323,7 +321,6 @@ function HaloApp() {
     lastShownAt = Date.now();
     markUserInteraction(lastShownAt);
     nudgeUpdatePushConnection();
-    maybeRefreshAccountOnWake();
     void Native.ensureWindowsShareable().catch(() => undefined);
     if (!authGateActive()) {
       void refreshPullSuggestions();
@@ -356,7 +353,6 @@ function HaloApp() {
     Application.setQuitMode("explicit");
     Application.on("reopen", () => showMainWindow());
     Application.on("quit", () => {
-      stopAccountHeartbeatMonitor();
       stopBackgroundUpdateChecks();
       stopProactiveMonitor();
       stopAutoDreamMonitor();
@@ -571,7 +567,6 @@ function HaloApp() {
         if (focused) {
           lastShownAt = Date.now();
           markUserInteraction(lastShownAt);
-          maybeRefreshAccountOnWake();
           if (!authGateActive()) {
             void refreshPullSuggestions();
           }
