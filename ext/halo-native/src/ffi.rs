@@ -638,8 +638,10 @@ mod mac {
         if is_cancelled() {
             return false;
         }
+        let _mouse_op_guard = crate::mac_tools::AgentMouseOpGuard::enter();
         if duration_ms == 0 {
             warp_cursor(to_x, to_y);
+            crate::mac_tools::record_agent_cursor(to_x, to_y);
             post_tagged_mouse_moved_delta(src_ptr, to_x, to_y, to_x - from_x, to_y - from_y);
             on_step(to_x, to_y);
             return true;
@@ -652,6 +654,7 @@ mod mac {
         let mut prev_y = from_y;
 
         warp_cursor(from_x, from_y);
+        crate::mac_tools::record_agent_cursor(from_x, from_y);
         post_tagged_mouse_moved_delta(src_ptr, from_x, from_y, 0.0, 0.0);
         on_step(from_x, from_y);
 
@@ -682,6 +685,7 @@ mod mac {
             prev_x = px;
             prev_y = py;
             warp_cursor(px, py);
+            crate::mac_tools::record_agent_cursor(px, py);
             post_tagged_mouse_moved_delta(src_ptr, px, py, dx, dy);
             on_step(px, py);
             if done {

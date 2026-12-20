@@ -31,6 +31,11 @@ export const realtimePttHolding = signal(false);
 export const realtimePttStandby = signal(false);
 export const realtimeLiveStatus = signal<string>("未连接");
 export const realtimeLiveMuted = signal(false);
+export const realtimeLivePausedInfo = signal<{
+  statusLabel: string;
+  cursorLabel: string;
+  remainingSteps: string[];
+} | null>(null);
 
 const CN_CANCEL_INTENT_RE =
   /^(?:先|请|快|快点|赶紧|马上|帮我)?(?:停|停下|停下吧|停一下|停一下吧|停下来|停止|停止执行|停止任务|先停|等等|等一下|慢着|暂停|取消|取消吧|取消任务|取消操作|取消当前任务|先取消|别动|先别动|别点了|不要点了|别打了|不要打了|别操作了|不要操作了|别弄了|别做了|不要做了|不做了|先别做了|不用继续了|别继续了|不用弄了|莫动|莫点了|算了|算了吧|算了不弄了|算了不做了|不用了|先不用了)(?:[，。！？!,.?\s]*)$/;
@@ -954,6 +959,7 @@ interface LocalLiveSessionState {
 export type LiveCursorPhase =
   | "connecting"
   | "listening"
+  | "paused"
   | "hearing"
   | "transcribing"
   | "thinking"
@@ -1028,7 +1034,9 @@ export function buildLiveCursorPayload(
       ? "准备本地语音…"
       : phase === "listening"
         ? "实时聆听中…"
-        : phase === "hearing"
+        : phase === "paused"
+          ? realtimeLivePausedInfo()?.cursorLabel || "已暂停 · 说「继续」恢复"
+          : phase === "hearing"
           ? "正在听你说…"
           : phase === "transcribing"
             ? "听写识别中…"
@@ -1072,7 +1080,7 @@ export function syncLiveCursorState(
     return;
   }
   const payload = buildLiveCursorPayload(phase, opts);
-  const isPassive = phase === "listening" || phase === "muted";
+  const isPassive = phase === "listening" || phase === "muted" || phase === "paused";
   setCursorActivity(
     {
       id: "live_voice",
@@ -1164,6 +1172,7 @@ export async function stopLocalLiveSession(): Promise<void> {
       realtimePttHolding.set(false);
       realtimePttStandby.set(false);
       realtimeLiveMuted.set(false);
+      realtimeLivePausedInfo.set(null);
       realtimeLiveStatus.set("未连接");
       latestSpeakerActive = false;
       latestTtsInFlight = false;
@@ -1295,8 +1304,14 @@ export async function startLocalLiveSession(params: {
       realtimeLiveStatus.set("松手待命");
       if (!toolsRunning) syncLiveCursorState("ptt_standby");
     } else {
-      realtimeLiveStatus.set("聆听中…");
-      if (!toolsRunning) syncLiveCursorState("listening");
+      const paused = realtimeLivePausedInfo();
+      if (paused) {
+        realtimeLiveStatus.set(paused.statusLabel);
+        if (!toolsRunning) syncLiveCursorState("paused", { label: paused.cursorLabel });
+      } else {
+        realtimeLiveStatus.set("聆听中…");
+        if (!toolsRunning) syncLiveCursorState("listening");
+      }
     }
   };
 
@@ -1327,9 +1342,17 @@ export async function startLocalLiveSession(params: {
           syncLiveCursorState("muted");
         }
       } else {
-        realtimeLiveStatus.set("聆听中…");
-        if (!params.isExecutingTools?.()) {
-          syncLiveCursorState("listening");
+        const paused = realtimeLivePausedInfo();
+        if (paused) {
+          realtimeLiveStatus.set(paused.statusLabel);
+          if (!params.isExecutingTools?.()) {
+            syncLiveCursorState("paused", { label: paused.cursorLabel });
+          }
+        } else {
+          realtimeLiveStatus.set("聆听中…");
+          if (!params.isExecutingTools?.()) {
+            syncLiveCursorState("listening");
+          }
         }
       }
     },
@@ -1583,12 +1606,15 @@ export async function startLocalLiveSession(params: {
                 syncLiveCursorState("speaking");
               }
             } else if (!speakerActive && !params.isAssistantBusy() && !state.transcribing) {
+              const paused = realtimeLivePausedInfo();
               realtimeLiveStatus.set(
                 realtimeLiveMuted()
                   ? "已静音"
                   : state.mode === "ptt" && !state.pttHolding
                     ? "松手待命"
-                    : "聆听中…",
+                    : paused
+                      ? paused.statusLabel
+                      : "聆听中…",
               );
               if (!toolsRunning) {
                 syncLiveCursorState(
@@ -1596,7 +1622,10 @@ export async function startLocalLiveSession(params: {
                     ? "muted"
                     : state.mode === "ptt" && !state.pttHolding
                       ? "ptt_standby"
-                      : "listening",
+                      : paused
+                        ? "paused"
+                        : "listening",
+                  paused ? { label: paused.cursorLabel } : undefined,
                 );
               }
             }
@@ -1688,7 +1717,13 @@ export async function startLocalLiveSession(params: {
                   restoreIdleStatusAndCursor();
                 }
               } else if (prevGateOpen && !toolsRunning && !params.isAssistantBusy() && !speakerActive) {
-                syncLiveCursorState("listening");
+                const paused = realtimeLivePausedInfo();
+                if (paused) {
+                  realtimeLiveStatus.set(paused.statusLabel);
+                  syncLiveCursorState("paused", { label: paused.cursorLabel });
+                } else {
+                  syncLiveCursorState("listening");
+                }
               }
               for (const c of rawChunks) {
                 preRoll.push(c);

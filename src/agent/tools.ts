@@ -648,7 +648,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "feedback_prepare",
     description:
-      "Prepare a pre-filled cloud bug/issue feedback draft for the user to review and confirm in Halo's UI before submitting. NEVER submits silently without explicit user confirmation. Use after diagnosing a real issue with `logs_query` or when the user asks to report a bug/problem. (Diagnostic tool only — never recorded as a desktop trajectory step.)",
+      "Open Halo's standalone floating feedback window pre-filled with a cloud bug/issue draft so the user can directly review, edit, and click '一键提交' right on screen (or explicitly tell Halo to submit on their behalf via `feedback_submit`). NEVER submits silently without explicit user authorization. Use after diagnosing an issue with `logs_query` or when the user asks to report a bug/problem. (Diagnostic tool only — never recorded as a desktop trajectory step.)",
     parameters: {
       type: "object",
       properties: {
@@ -669,12 +669,56 @@ export const ALL_TOOLS: ToolSpec[] = [
           type: "string",
           description: "Clear pre-filled summary of symptom, repro context, and root-cause findings from logs.",
         },
+        contact: {
+          type: "string",
+          description: "Optional user contact info (email/WeChat) if the user provided one.",
+        },
         include_logs: {
           type: "boolean",
           description: "Whether to attach redacted session logs (default true).",
         },
       },
       required: ["category", "title", "description"],
+    },
+  },
+  {
+    name: "feedback_submit",
+    description:
+      "Submit the pending floating feedback draft (or prepare and submit one) on the user's behalf. ONLY call this when the user has EXPLICITLY authorized Halo to submit directly (e.g., '帮我直接提交', '你替我发出去', '不用我点了直接提交', '确认提交'). If the user has NOT explicitly asked Halo to submit for them, call `feedback_prepare` instead so the floating feedback window opens for them to review and click '一键提交'. (Diagnostic tool only — never recorded as a desktop trajectory step.)",
+    parameters: {
+      type: "object",
+      properties: {
+        user_authorized: {
+          type: "boolean",
+          description: "Must be true, confirming the user explicitly asked Halo to submit the feedback directly on their behalf.",
+        },
+        session_id: {
+          type: "string",
+          description: "Optional session ID if preparing a new draft.",
+        },
+        category: {
+          type: "string",
+          enum: ["bug", "gui_accuracy", "voice", "model", "performance", "other"],
+          description: "Optional category update (required only if no draft is currently open).",
+        },
+        title: {
+          type: "string",
+          description: "Optional updated issue title (<= 80 chars).",
+        },
+        description: {
+          type: "string",
+          description: "Optional updated issue description.",
+        },
+        contact: {
+          type: "string",
+          description: "Optional contact info.",
+        },
+        include_logs: {
+          type: "boolean",
+          description: "Whether to attach redacted session logs (default true).",
+        },
+      },
+      required: ["user_authorized"],
     },
   },
   {

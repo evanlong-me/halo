@@ -148,6 +148,17 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
     const liveText =
       input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "对话中");
     const muted = input.realtimeLiveMuted || liveText === "已静音";
+    const paused = !muted && liveText.startsWith("已暂停");
+    if (paused) {
+      return {
+        primary: "已暂停",
+        detail: liveText,
+        dotTone: "amber",
+        pulse: false,
+        detailTone: "amber",
+        showShortcuts: false,
+      };
+    }
     const busyThinking =
       !muted && liveText !== "对话中" && liveText !== "聆听中…" && liveText !== "说话中…";
     return {

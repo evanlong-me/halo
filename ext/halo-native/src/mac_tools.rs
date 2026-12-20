@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -100,6 +100,9 @@ fn take_bridge_string(ptr: *mut std::ffi::c_char) -> Option<String> {
 }
 
 static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+/// Ref-counted guard indicating Halo itself is currently gliding/warping the real OS pointer.
+/// While > 0, `check_human_takeover` suppresses false positives caused by Halo's own pointer motion.
+static AGENT_MOUSE_OP_DEPTH: AtomicUsize = AtomicUsize::new(0);
 static INPUT_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 static SHELL_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
@@ -218,7 +221,29 @@ pub fn scale_point(
     (sx.clamp(0.0, logical_w.max(1.0)), sy.clamp(0.0, logical_h.max(1.0)))
 }
 
-fn record_agent_cursor(x: f64, y: f64) {
+pub(crate) struct AgentMouseOpGuard;
+
+impl AgentMouseOpGuard {
+    pub(crate) fn enter() -> Self {
+        AGENT_MOUSE_OP_DEPTH.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for AgentMouseOpGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if !cfg!(test) {
+                let (rx, ry) = ffi::cursor_location();
+                record_agent_cursor(rx, ry);
+            }
+        }
+        AGENT_MOUSE_OP_DEPTH.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn record_agent_cursor(x: f64, y: f64) {
     if let Ok(mut guard) = LAST_AGENT_CURSOR.lock() {
         *guard = Some((x, y));
     }
@@ -239,13 +264,21 @@ pub struct HumanTakeoverResult {
     pub cursor_y: f64,
 }
 
-pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
-    #[cfg(target_os = "macos")]
-    let (cx, cy) = ffi::cursor_location();
-    #[cfg(not(target_os = "macos"))]
-    let (cx, cy) = (0.0, 0.0);
-
-    let last = LAST_AGENT_CURSOR.lock().ok().and_then(|g| *g);
+fn evaluate_human_takeover(
+    cx: f64,
+    cy: f64,
+    last: Option<(f64, f64)>,
+    threshold_px: f64,
+    agent_op_active: bool,
+) -> HumanTakeoverResult {
+    if agent_op_active {
+        return HumanTakeoverResult {
+            moved: false,
+            distance: 0.0,
+            cursor_x: cx,
+            cursor_y: cy,
+        };
+    }
     if let Some((lx, ly)) = last {
         let dist = ((cx - lx).powi(2) + (cy - ly).powi(2)).sqrt();
         HumanTakeoverResult {
@@ -262,6 +295,17 @@ pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
             cursor_y: cy,
         }
     }
+}
+
+pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
+    #[cfg(target_os = "macos")]
+    let (cx, cy) = ffi::cursor_location();
+    #[cfg(not(target_os = "macos"))]
+    let (cx, cy) = (0.0, 0.0);
+
+    let agent_op_active = AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) > 0;
+    let last = LAST_AGENT_CURSOR.lock().ok().and_then(|g| *g);
+    evaluate_human_takeover(cx, cy, last, threshold_px, agent_op_active)
 }
 
 #[derive(Debug, Serialize)]
@@ -1407,6 +1451,7 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
         let (target_pid, target_window): (i32, i64) = (0, 0);
         let shape = "arrow";
         let _action_epoch = GuiActionEpochGuard::begin_at(false, lx, ly);
+        let _mouse_op_guard = AgentMouseOpGuard::enter();
 
         let cancelled_result = |cx: f64, cy: f64| -> MouseActionResult {
             MouseActionResult {
@@ -4148,5 +4193,26 @@ pub fn reveal_in_finder(path: &str) -> Result<(), String> {
     {
         let _ = path;
         Err("Finder reveal is only supported on macOS".into())
+    }
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    use super::*;
+
+    #[test]
+    fn suppresses_takeover_while_agent_mouse_op_is_active() {
+        let suppressed = evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, true);
+        assert!(!suppressed.moved);
+        assert_eq!(suppressed.distance, 0.0);
+
+        let detected = evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, false);
+        assert!(detected.moved);
+        assert!(detected.distance > 500.0);
+
+        let guard = AgentMouseOpGuard::enter();
+        assert!(AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) >= 1);
+        drop(guard);
+        assert_eq!(AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst), 0);
     }
 }

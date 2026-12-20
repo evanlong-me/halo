@@ -30,6 +30,7 @@ import {
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
+  realtimeLivePausedInfo,
   realtimeLiveStatus,
   realtimePttHolding,
   realtimePttStandby,
@@ -164,7 +165,11 @@ import {
   type LogLevel,
   type LogModule,
 } from "./logger";
-import { prepareFeedbackDraft, type FeedbackCategory } from "./feedback";
+import {
+  prepareFeedbackDraft,
+  submitFeedbackOnUserBehalf,
+  type FeedbackCategory,
+} from "./feedback";
 import { webFetch, webSearch } from "./web";
 
 export {
@@ -183,6 +188,7 @@ export {
   realtimeLiveActive,
   realtimeLiveConnecting,
   realtimeLiveMuted,
+  realtimeLivePausedInfo,
   realtimeLiveStatus,
   realtimePttHolding,
   realtimePttStandby,
@@ -998,6 +1004,45 @@ function saveSessionOutcome(sessionId: string, outcome: string): void {
   }));
 }
 
+export function buildNaturalToolLeadIn(
+  toolName: string,
+  args: Record<string, unknown> = {},
+): string | null {
+  const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
+  const cleanLabel = rawLabel && rawLabel.length <= 10 ? rawLabel : "";
+  if (toolName.startsWith("mcp_")) {
+    const lower = toolName.toLowerCase();
+    if (lower.includes("image") || lower.includes("draw") || lower.includes("paint")) {
+      return "正在帮你生成图片，稍等几秒";
+    }
+    return "正在调用扩展工具处理，稍等一下";
+  }
+  switch (toolName) {
+    case "mouse_click":
+      return cleanLabel ? `好，我先点一下${cleanLabel}` : "好，我来点一下";
+    case "keyboard_type":
+      return "好，我来输入内容";
+    case "keyboard_hotkey":
+      return "好，我用快捷键处理一下";
+    case "mouse_scroll":
+      return "好，我翻一下页面";
+    case "mouse_drag":
+      return "好，我来拖动一下";
+    case "open_app": {
+      const app = typeof args.app === "string" ? args.app.trim() : "";
+      return app ? `好，我先打开${app}` : "好，我先打开应用";
+    }
+    case "web_search":
+      return "我先帮你联网查一下";
+    case "web_fetch":
+      return "我先帮你看看这个网页";
+    case "run_shell":
+      return "我先在后台处理一下，稍等";
+    default:
+      return null;
+  }
+}
+
 function friendlyToolStatus(name: string): string {
   switch (name) {
     case "capture_screen":
@@ -1035,7 +1080,9 @@ function friendlyToolStatus(name: string): string {
     case "logs_query":
       return "查询诊断日志…";
     case "feedback_prepare":
-      return "准备问题反馈…";
+      return "弹出问题反馈…";
+    case "feedback_submit":
+      return "代为提交反馈…";
     case "wait":
       return "稍候…";
     case "wait_for_speech":
@@ -1224,11 +1271,11 @@ const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
 
 const DIAGNOSTIC_LOG_RULE =
-  "DIAGNOSTICS & CONVERSATIONAL FEEDBACK: When the user mentions a bug, glitch, misclick, slowness, unwanted speech, or asks why a recent action failed, call `logs_query` first if helpful to pinpoint the cause, and let them know they can submit feedback directly by telling you (with auto-redacted logs attached). Call `feedback_prepare` immediately whenever they ask to file/report an issue or agree to submit feedback.";
+  "DIAGNOSTICS & CONVERSATIONAL FEEDBACK: When the user mentions a bug, glitch, misclick, slowness, unwanted speech, or asks why a recent action failed, call `logs_query` first if helpful to pinpoint the cause, and let them know they can submit feedback directly by telling you (with auto-redacted logs attached). Call `feedback_prepare` immediately whenever they ask to file/report an issue so Halo's standalone floating feedback window pops up right on screen for direct editing and one-click submission. ONLY call `feedback_submit` (with `user_authorized: true`) when the user explicitly authorizes Halo to submit the feedback directly on their behalf (e.g. 「直接帮我提交」「你替我发出去」「提交吧」).";
 
 const BUILT_IN_CAPABILITY_DISCOVERY_RULE = [
   "CONTEXTUAL FEATURE DISCOVERY (when the user hits a matching scenario in voice or chat, casually introduce the relevant built-in Halo capability in at most 1 short natural sentence — NEVER dump feature lists unprompted and NEVER repeat the same tip twice in a session):",
-  "- Direct conversational feedback (`feedback_prepare` + `logs_query`): If the user complains about a bug, lag, or UX rough edge, briefly mention they can just tell you right here to file a feedback report with redacted logs attached.",
+  "- Direct conversational feedback (`feedback_prepare` + `feedback_submit` + `logs_query`): If the user complains about a bug, lag, or UX rough edge, briefly mention they can just tell you right here to pop up the floating feedback box with redacted logs attached (and even authorize you to submit it directly if they want).",
   "- Hands-free voice auto-close (`end_voice_session`): When wrapping up a live voice task or if the user hesitates/asks how to close the call, briefly mention they can simply say「没事了」「先这样」or「拜拜」anytime to end the conversation automatically.",
   "- Mouse-takeover auto-pause & mid-task steering: When resuming after a pause or when the user asks to pause/change direction mid-task, briefly mention they can move the mouse anytime to auto-pause and preserve progress without cursor fights, or speak directly mid-task to redirect/stop.",
   "- On-screen drawing/writing (`annotate_screen`), one-click trajectory replay, long-term memory & local knowledge base: Only mention the one matching capability briefly when the user asks you to point/explain on screen, repeats a routine task, or shares preferences/reference docs they want remembered.",
@@ -1262,10 +1309,14 @@ export function buildSystemPromptParts(
       ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically on each turn and after actions; call `capture_screen` only if you want an extra fresh frame."
       : "Vision is disabled; use keyboard, app, and shell tools.";
 
+  const autoSpeakEnabled = settings().autoSpeakOutcome;
   const liveRules = liveVoiceMode
     ? [
         "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
-        "- Speak concisely and naturally alongside your actions (never read coordinates aloud). For quick instant actions (pause, mute, scroll, click), act immediately and confirm briefly. When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
+        autoSpeakEnabled
+          ? "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural spoken lead-in sentence (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Never read coordinates aloud. Skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence."
+          : "- Keep actions crisp and coordinate-free; communicate key status visually on screen since automatic voice playback is off.",
+        "- When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
         "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
         "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
         SPOKEN_OUTPUT_NOTE,
@@ -1293,7 +1344,6 @@ export function buildSystemPromptParts(
     .filter(Boolean)
     .join("\n\n");
 
-  const autoSpeakEnabled = settings().autoSpeakOutcome;
   const dynamicSections = [
     !autoSpeakEnabled ? SILENT_VISUAL_COMMUNICATION_RULE : "",
     memorySection,
@@ -1370,7 +1420,9 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
     case "logs_query":
       return "查询诊断日志…";
     case "feedback_prepare":
-      return "准备问题反馈…";
+      return "弹出问题反馈…";
+    case "feedback_submit":
+      return "代为提交反馈…";
     case "wait":
       return "等待中…";
     case "wait_for_speech":
@@ -2890,6 +2942,7 @@ async function executeToolBody(
       const category: FeedbackCategory = validCats.has(rawCat) ? rawCat : "bug";
       const title = String(args.title ?? "").trim() || "使用问题反馈";
       const description = String(args.description ?? "").trim();
+      const contact = typeof args.contact === "string" ? args.contact.trim() : undefined;
       const sessionIdArg = typeof args.session_id === "string" ? args.session_id.trim() : undefined;
       const includeLogs = typeof args.include_logs === "boolean" ? args.include_logs : true;
       const draft = await prepareFeedbackDraft({
@@ -2898,18 +2951,81 @@ async function executeToolBody(
         category,
         title,
         description,
+        contact,
         includeLogs,
       });
       return {
         ok: true,
-        summary: `已生成反馈草稿（附带 ${draft.logEntries.length} 条脱敏日志）`,
+        summary: `已弹出反馈悬浮窗（附带 ${draft.logEntries.length} 条脱敏日志）`,
         content: JSON.stringify({
           status: "awaiting_user_confirmation",
           draftId: draft.draftId,
           sessionId: draft.sessionId,
           attachedLogCount: draft.includeLogs ? draft.logEntries.length : 0,
           estimatedBytes: draft.estimatedBytes,
-          note: "Feedback draft is now displayed in Halo's UI. Do NOT claim it has been submitted yet—tell the user they can review, edit, and click '确认提交' in the card.",
+          note: "Standalone floating feedback window is now open and focused on top of the current screen. Do NOT claim it has been submitted yet—tell the user they can edit it directly and click '一键提交', or explicitly ask you to submit it on their behalf.",
+        }),
+      };
+    }
+
+    case "feedback_submit": {
+      const userAuthorized = args.user_authorized === true;
+      if (!userAuthorized) {
+        return {
+          ok: false,
+          summary: "未获用户授权，取消代为提交",
+          content: JSON.stringify({
+            ok: false,
+            error: "user_authorization_required",
+            note: "Do not submit feedback without explicit user authorization. Call `feedback_prepare` so the user can review and submit in the floating dialog.",
+          }),
+        };
+      }
+      const validCats = new Set<FeedbackCategory>([
+        "bug",
+        "gui_accuracy",
+        "voice",
+        "model",
+        "performance",
+        "other",
+      ]);
+      const rawCat =
+        typeof args.category === "string" ? (args.category.trim() as FeedbackCategory) : undefined;
+      const category = rawCat && validCats.has(rawCat) ? rawCat : undefined;
+      const title = typeof args.title === "string" ? args.title.trim() : undefined;
+      const description = typeof args.description === "string" ? args.description.trim() : undefined;
+      const contact = typeof args.contact === "string" ? args.contact.trim() : undefined;
+      const sessionIdArg = typeof args.session_id === "string" ? args.session_id.trim() : undefined;
+      const includeLogs = typeof args.include_logs === "boolean" ? args.include_logs : undefined;
+      const res = await submitFeedbackOnUserBehalf({
+        userAuthorized: true,
+        sessionId: sessionIdArg,
+        source: "agent_prefilled",
+        category,
+        title,
+        description,
+        contact,
+        includeLogs,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          summary: `代为提交反馈失败：${res.error || "未知错误"}`,
+          content: JSON.stringify({
+            ok: false,
+            error: res.error || "submit_failed",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        summary: `已代为提交反馈（${res.ticketId ?? ""}）`,
+        content: JSON.stringify({
+          ok: true,
+          status: "submitted",
+          ticketId: res.ticketId,
+          receivedAt: res.receivedAt,
+          note: "Feedback has been submitted on the user's behalf and confirmation is shown in the floating window. Report the ticketId concisely to the user.",
         }),
       };
     }
@@ -5356,6 +5472,7 @@ export async function startRealtimeSession(
       pausedVoiceTask !== null && VOICE_RESUME_PAUSED_RE.test(spokenText.trim());
     const pausedSnapshot = pausedVoiceTask;
     pausedVoiceTask = null;
+    realtimeLivePausedInfo.set(null);
     if (resumingPausedVoiceTask && pausedSnapshot) {
       liveVoiceOriginalGoal = pausedSnapshot.goal;
       liveTaskPlan.set(pausedSnapshot.plan);
@@ -5378,6 +5495,7 @@ export async function startRealtimeSession(
 
     let turnUsedSpatialMouse = false;
     let voiceHasRunGuiAction = false;
+    let turnSpokeCompanionCue = false;
     let voiceTakeoverPaused = false;
     let voiceTakeoverTimer: ReturnType<typeof setInterval> | null = null;
     let voiceTakeoverProbing = false;
@@ -5440,6 +5558,23 @@ export async function startRealtimeSession(
         plan: liveTaskPlan().map((s) => ({ ...s })),
         pausedAt: Date.now(),
       };
+      const remainingSteps = pausedVoiceTask.plan
+        .filter((s) => s.status !== "done")
+        .map((s) => s.title)
+        .filter(Boolean);
+      const pausedStatusLabel =
+        remainingSteps.length > 0
+          ? `已暂停（剩余 ${remainingSteps.length} 步）· 说「继续」恢复`
+          : "已暂停（手动接管）· 说「继续」恢复";
+      const pausedCursorLabel =
+        remainingSteps.length > 0
+          ? `已暂停(${remainingSteps.length}步待续)·说继续`
+          : "已暂停 · 说「继续」恢复";
+      realtimeLivePausedInfo.set({
+        statusLabel: pausedStatusLabel,
+        cursorLabel: pausedCursorLabel,
+        remainingSteps,
+      });
       void Native.cancelActiveExecution().catch(() => undefined);
       activeSpeech?.cancel();
       activeSpeech = null;
@@ -5447,12 +5582,23 @@ export async function startRealtimeSession(
       hideVirtualCursor();
       playSfx("stop");
       if (activeTurnRunId === myTurnRunId) {
-        realtimeLiveStatus.set("已暂停（手动接管）· 说「继续」恢复");
-        flashCursorStatus("已暂停");
+        realtimeLiveStatus.set(pausedStatusLabel);
+        syncLiveCursorState("paused", {
+          label: pausedCursorLabel,
+          keepDetached: false,
+          force: true,
+        });
+        const remainingPreview =
+          remainingSteps.length > 0
+            ? `\n待继续步骤：${remainingSteps.slice(0, 3).join(" → ")}${remainingSteps.length > 3 ? " …" : ""}`
+            : "";
         appendTimeline({
           kind: "system",
-          title: "检测到手动操作，已自动暂停",
-          detail: "已保留当前进度与计划，避免抢夺光标。忙完后直接说「继续」就会接着往下做。",
+          title:
+            remainingSteps.length > 0
+              ? `已暂停（剩余 ${remainingSteps.length} 步待继续）`
+              : "检测到手动操作，已自动暂停",
+          detail: `已保留当前进度与计划，避免抢夺光标。忙完后直接说「继续」就会接着往下做。${remainingPreview}`,
         });
       }
       logEvent({
@@ -5749,6 +5895,60 @@ export async function startRealtimeSession(
         let liveLlmFirstDeltaAt = 0;
         let liveLlmCompacted = false;
 
+        const SLOW_BRIDGE_TOOL_RE = /^(?:mcp_|run_shell$|web_search$|web_fetch$)/;
+        const FIRST_STEP_GUI_BRIDGE_TOOLS = new Set([
+          "mouse_click",
+          "keyboard_type",
+          "keyboard_hotkey",
+          "mouse_scroll",
+          "mouse_drag",
+          "open_app",
+        ]);
+        let stepSpokeFallbackBridge = false;
+        const triggerSilentToolBridgeIfNeeded = (tc: ToolCall): (() => void) => {
+          if (
+            !settings().autoSpeakOutcome ||
+            stepSpokeFallbackBridge ||
+            turnAbort.signal.aborted ||
+            activeTurnRunId !== myTurnRunId
+          ) {
+            return () => undefined;
+          }
+          const alreadySpokeThisStep = speech.getSpokenText().trim().length > 0;
+          if (alreadySpokeThisStep) {
+            turnSpokeCompanionCue = true;
+            return () => undefined;
+          }
+          const cue = buildNaturalToolLeadIn(tc.name, tc.arguments);
+          if (!cue) return () => undefined;
+          // Immediate brief lead-in on step 0 first GUI action when the model emitted zero text
+          if (step === 0 && !turnSpokeCompanionCue && FIRST_STEP_GUI_BRIDGE_TOOLS.has(tc.name)) {
+            stepSpokeFallbackBridge = true;
+            turnSpokeCompanionCue = true;
+            enqueueLiveSystemVoice(cue);
+            return () => undefined;
+          }
+          // Delayed reassuring cue if a slow tool (MCP image gen, shell, web) runs >1.8s in silence
+          if (SLOW_BRIDGE_TOOL_RE.test(tc.name)) {
+            const timer = setTimeout(() => {
+              if (
+                stepSpokeFallbackBridge ||
+                turnAbort.signal.aborted ||
+                activeTurnRunId !== myTurnRunId ||
+                !settings().autoSpeakOutcome ||
+                speech.getSpokenText().trim().length > 0
+              ) {
+                return;
+              }
+              stepSpokeFallbackBridge = true;
+              turnSpokeCompanionCue = true;
+              enqueueLiveSystemVoice(cue);
+            }, 1800);
+            return () => clearTimeout(timer);
+          }
+          return () => undefined;
+        };
+
         // Streaming ActionQueue in Realtime Voice Mode:
         // Overlaps LLM SSE streaming with sequential local tool execution (zero artificial batch deferrals).
         let voiceStreamSawReadOnly = false;
@@ -5776,7 +5976,12 @@ export async function startRealtimeSession(
             if (isSubstantiveActionTool(tc.name)) {
               ensureVoiceTrajectory();
             }
-            return executeTool(tc.name, tc.arguments, turnAbort.signal);
+            const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
+            try {
+              return await executeTool(tc.name, tc.arguments, turnAbort.signal);
+            } finally {
+              clearBridge();
+            }
           },
         });
 
@@ -6167,6 +6372,7 @@ export async function startRealtimeSession(
               group.calls,
               MAX_CONCURRENT_TOOLS,
               async (tc) => {
+                const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
                 try {
                   if (isSubstantiveActionTool(tc.name)) {
                     ensureVoiceTrajectory();
@@ -6178,6 +6384,7 @@ export async function startRealtimeSession(
                 } catch (err) {
                   return { tc, outcome: null as ToolExecOutcome | null, error: err };
                 } finally {
+                  clearBridge();
                   clearCursorActivity(`tool:${tc.id}`);
                 }
               },
@@ -6296,7 +6503,12 @@ export async function startRealtimeSession(
                 ensureVoiceTrajectory();
               }
               const tVoiceExec0 = Date.now();
-              outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+              const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
+              try {
+                outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+              } finally {
+                clearBridge();
+              }
               voiceExecutionMs = Math.max(0, Date.now() - tVoiceExec0);
               if (voiceTakeoverPaused || turnAbort.signal.reason === "human_takeover") {
                 voiceActionQueue.haltPending();
@@ -6653,8 +6865,15 @@ export async function startRealtimeSession(
         clearCursorActivitiesByPrefix("tool:");
         if (realtimeLiveActive()) {
           if (voiceTakeoverPaused) {
-            realtimeLiveStatus.set("已暂停（手动接管）· 说「继续」恢复");
-            syncLiveCursorState("listening", { keepDetached: false });
+            const pausedInfo = realtimeLivePausedInfo();
+            realtimeLiveStatus.set(
+              pausedInfo?.statusLabel || "已暂停（手动接管）· 说「继续」恢复",
+            );
+            syncLiveCursorState("paused", {
+              label: pausedInfo?.cursorLabel || "已暂停 · 说「继续」恢复",
+              keepDetached: false,
+              force: true,
+            });
           } else if (realtimeLiveMuted()) {
             realtimeLiveStatus.set("已静音");
             syncLiveCursorState("muted", { keepDetached: turnUsedSpatialMouse });
@@ -6732,6 +6951,8 @@ export async function startRealtimeSession(
       activeStepIndex = 0;
       liveTurnSteers.length = 0;
       liveTaskPlan.set([]);
+      pausedVoiceTask = null;
+      realtimeLivePausedInfo.set(null);
       lastCaptureMeta = null;
       lastCaptureScreens = [];
       realtimeActionRunning.set(false);

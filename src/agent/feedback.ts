@@ -125,9 +125,28 @@ const MAX_FEEDBACK_LOG_ENTRIES = 200;
 const MAX_FEEDBACK_LOGS_BYTES = 180 * 1024;
 const MAX_FEEDBACK_PAYLOAD_BYTES = 250 * 1024;
 
+export interface FeedbackSubmittedReceipt {
+  ticketId: string;
+  title: string;
+  submittedBy: "user" | "agent";
+  receivedAt?: string;
+}
+
 export const pendingFeedbackDraft = signal<FeedbackDraft | null>(null);
 export const feedbackSubmitting = signal<boolean>(false);
 export const feedbackNotice = signal<{ ok: boolean; text: string; ticketId?: string } | null>(null);
+export const feedbackWindowOpen = signal<boolean>(false);
+export const feedbackRaiseSeq = signal<number>(0);
+export const feedbackSubmittedReceipt = signal<FeedbackSubmittedReceipt | null>(null);
+
+let receiptAutoCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReceiptAutoCloseTimer(): void {
+  if (receiptAutoCloseTimer) {
+    clearTimeout(receiptAutoCloseTimer);
+    receiptAutoCloseTimer = null;
+  }
+}
 
 const defaultAdapters: FeedbackAdapters = {
   endpoint: DEFAULT_FEEDBACK_ENDPOINT,
@@ -147,9 +166,13 @@ export function setFeedbackAdaptersForTest(override: Partial<FeedbackAdapters> |
 }
 
 export function resetFeedbackStateForTest(): void {
+  clearReceiptAutoCloseTimer();
   pendingFeedbackDraft.set(null);
   feedbackSubmitting.set(false);
   feedbackNotice.set(null);
+  feedbackWindowOpen.set(false);
+  feedbackRaiseSeq.set(0);
+  feedbackSubmittedReceipt.set(null);
   cachedOsInfo = null;
   adapters = { ...defaultAdapters };
 }
@@ -361,8 +384,12 @@ export async function prepareFeedbackDraft(input: PrepareFeedbackInput = {}): Pr
   };
 
   draft.estimatedBytes = JSON.stringify(buildFeedbackPayload(draft)).length;
+  clearReceiptAutoCloseTimer();
+  feedbackSubmittedReceipt.set(null);
   feedbackNotice.set(null);
   pendingFeedbackDraft.set(draft);
+  feedbackWindowOpen.set(true);
+  feedbackRaiseSeq.set(feedbackRaiseSeq() + 1);
   return draft;
 }
 
@@ -380,11 +407,22 @@ export function updatePendingFeedbackDraft(
 }
 
 export function cancelPendingFeedbackDraft(): void {
+  clearReceiptAutoCloseTimer();
   pendingFeedbackDraft.set(null);
+  feedbackSubmittedReceipt.set(null);
+  feedbackNotice.set(null);
   feedbackSubmitting.set(false);
+  feedbackWindowOpen.set(false);
 }
 
-export async function submitPendingFeedbackDraft(): Promise<FeedbackSubmitResult> {
+export function closeFeedbackWindow(): void {
+  if (feedbackSubmitting()) return;
+  cancelPendingFeedbackDraft();
+}
+
+export async function submitPendingFeedbackDraft(opts?: {
+  submittedBy?: "user" | "agent";
+}): Promise<FeedbackSubmitResult> {
   const draft = pendingFeedbackDraft();
   if (!draft) {
     return { ok: false, error: "没有待提交的反馈草稿" };
@@ -393,10 +431,12 @@ export async function submitPendingFeedbackDraft(): Promise<FeedbackSubmitResult
     return { ok: false, error: "正在提交中，请稍候" };
   }
 
+  clearReceiptAutoCloseTimer();
   feedbackSubmitting.set(true);
   feedbackNotice.set(null);
   const startedAt = Date.now();
   const payload = buildFeedbackPayload(draft);
+  const submittedBy = opts?.submittedBy ?? "user";
 
   try {
     const clientHeader = `desktop/${payload.environment.appVersion}+${payload.environment.appBuild ?? 0}`;
@@ -458,9 +498,28 @@ export async function submitPendingFeedbackDraft(): Promise<FeedbackSubmitResult
       },
     });
     pendingFeedbackDraft.set(null);
+    feedbackSubmittedReceipt.set({
+      ticketId,
+      title: payload.title,
+      submittedBy,
+      receivedAt: data.receivedAt,
+    });
+    feedbackWindowOpen.set(true);
+    feedbackRaiseSeq.set(feedbackRaiseSeq() + 1);
+    clearReceiptAutoCloseTimer();
+    receiptAutoCloseTimer = setTimeout(() => {
+      receiptAutoCloseTimer = null;
+      if (pendingFeedbackDraft() === null) {
+        feedbackSubmittedReceipt.set(null);
+        feedbackWindowOpen.set(false);
+      }
+    }, 2600);
     feedbackNotice.set({
       ok: true,
-      text: `反馈已提交（编号 ${ticketId}），感谢帮助改进 Halo`,
+      text:
+        submittedBy === "agent"
+          ? `Halo 已代为提交反馈（编号 ${ticketId}）`
+          : `反馈已提交（编号 ${ticketId}），感谢帮助改进 Halo`,
       ticketId,
     });
     return {
@@ -487,4 +546,40 @@ export async function submitPendingFeedbackDraft(): Promise<FeedbackSubmitResult
   } finally {
     feedbackSubmitting.set(false);
   }
+}
+
+/**
+ * Submit feedback on the user's behalf ONLY after explicit user authorization.
+ * Reuses the currently open floating feedback draft (applying any final edits),
+ * or prepares a new pre-filled draft first so the floating dialog transparently
+ * displays progress and the final ticket confirmation.
+ */
+export async function submitFeedbackOnUserBehalf(
+  input: PrepareFeedbackInput & { userAuthorized: boolean },
+): Promise<FeedbackSubmitResult> {
+  if (!input.userAuthorized) {
+    return { ok: false, error: "需要用户明确授权后才能代为提交反馈" };
+  }
+  const existing = pendingFeedbackDraft();
+  if (existing) {
+    const patch: Partial<Pick<FeedbackDraft, "title" | "description" | "category" | "contact" | "includeLogs">> = {};
+    if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim();
+    if (typeof input.description === "string" && input.description.trim()) {
+      patch.description = input.description.trim();
+    }
+    if (input.category) patch.category = input.category;
+    if (typeof input.contact === "string") patch.contact = input.contact.trim();
+    if (typeof input.includeLogs === "boolean") patch.includeLogs = input.includeLogs;
+    if (Object.keys(patch).length > 0) {
+      updatePendingFeedbackDraft(patch);
+    }
+    feedbackWindowOpen.set(true);
+    feedbackRaiseSeq.set(feedbackRaiseSeq() + 1);
+  } else {
+    await prepareFeedbackDraft({
+      ...input,
+      source: input.source ?? "agent_prefilled",
+    });
+  }
+  return submitPendingFeedbackDraft({ submittedBy: "agent" });
 }

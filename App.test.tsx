@@ -5735,3 +5735,120 @@ test("panel toggles for memoryEnabled, knowledgeEnabled, skillsEnabled, and slot
     setModelSlotThinkingLevel("background", prev.modelSlots.background.thinkingLevel ?? "minimal");
   }
 });
+
+test("standalone floating feedback window opens on draft, supports authorized agent submit, and shows receipt", async () => {
+  const {
+    closeFeedbackWindow,
+    feedbackSubmittedReceipt,
+    feedbackWindowOpen,
+    submitFeedbackOnUserBehalf,
+  } = await import("./src/agent/feedback");
+  const { getToolsForMode } = await import("./src/agent/tools");
+
+  expect(getToolsForMode(true).some((t) => t.name === "feedback_submit")).toBe(true);
+
+  resetFeedbackStateForTest();
+  let submittedBodies: Array<Record<string, unknown>> = [];
+  setFeedbackAdaptersForTest({
+    readSystemVersionPlist: async () =>
+      "<key>ProductVersion</key><string>27.2.1</string><key>ProductBuildVersion</key><string>26B131</string>",
+    fetchImpl: (async (_url, init) => {
+      submittedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({ ok: true, ticketId: "FB-20261220-TEST", receivedAt: "2026-12-20T14:30:00Z" }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch,
+  });
+
+  try {
+    // 1. Preparing a draft opens the standalone floating feedback window
+    const draft = await prepareFeedbackDraft({
+      source: "agent_prefilled",
+      category: "bug",
+      title: "弹窗测试标题",
+      description: "原始描述",
+    });
+    expect(feedbackWindowOpen()).toBe(true);
+    expect(pendingFeedbackDraft()?.draftId).toBe(draft.draftId);
+    expect(feedbackSubmittedReceipt()).toBeNull();
+
+    // 2. Unauthorized agent submit is rejected without calling network
+    const blocked = await submitFeedbackOnUserBehalf({ userAuthorized: false });
+    expect(blocked.ok).toBe(false);
+    expect(submittedBodies.length).toBe(0);
+    expect(pendingFeedbackDraft()?.draftId).toBe(draft.draftId);
+
+    // 3. User-authorized agent submit applies optional edits, submits once, and shows confirmation receipt
+    const res = await submitFeedbackOnUserBehalf({
+      userAuthorized: true,
+      title: "用户修改后的标题",
+      contact: "test@example.com",
+    });
+    expect(res.ok).toBe(true);
+    expect(res.ticketId).toBe("FB-20261220-TEST");
+    expect(submittedBodies.length).toBe(1);
+    expect(submittedBodies[0]?.title).toBe("用户修改后的标题");
+    expect(submittedBodies[0]?.contact).toBe("test@example.com");
+    expect(pendingFeedbackDraft()).toBeNull();
+    expect(feedbackWindowOpen()).toBe(true);
+    expect(feedbackSubmittedReceipt()?.ticketId).toBe("FB-20261220-TEST");
+    expect(feedbackSubmittedReceipt()?.submittedBy).toBe("agent");
+
+    closeFeedbackWindow();
+    expect(feedbackWindowOpen()).toBe(false);
+    expect(feedbackSubmittedReceipt()).toBeNull();
+  } finally {
+    resetFeedbackStateForTest();
+  }
+});
+
+test("paused takeover cursor phase, header status, and live talk-while-acting narration helpers work", async () => {
+  const { realtimeLivePausedInfo } = await import("./src/agent/local-live");
+  const { buildNaturalToolLeadIn, buildSystemPromptParts } = await import("./src/agent/runner");
+  const { resolveMainHeaderStatus } = await import("./src/ui/MainView");
+  const { setAutoSpeakOutcome, settings } = await import("./src/llm/providers");
+
+  const prevAutoSpeak = settings().autoSpeakOutcome;
+  try {
+    // 1. Paused takeover cursor payload & header badge
+    realtimeLivePausedInfo.set({
+      statusLabel: "已暂停（剩余 2 步）· 说「继续」恢复",
+      cursorLabel: "已暂停(2步待续)·说继续",
+      remainingSteps: ["点击发送GIF", "输入补充消息"],
+    });
+    const pausedCursor = buildLiveCursorPayload("paused");
+    expect(pausedCursor.cmd).toBe("mode");
+    expect(pausedCursor.label).toBe("已暂停(2步待续)·说继续");
+
+    const hdr = resolveMainHeaderStatus({
+      realtimeLiveConnecting: false,
+      realtimeLiveActive: true,
+      realtimeLiveStatus: "已暂停（剩余 2 步）· 说「继续」恢复",
+      realtimeLiveMuted: false,
+      realtimeSessionMode: "live",
+      pttPressed: false,
+      pttHotkeyLabel: "Fn",
+      agentStatus: "idle",
+      agentStatusText: "",
+      voiceNotice: null,
+      recentMemoryHint: null,
+      lastSkillLoadedHint: null,
+      hasCurrentSession: true,
+    });
+    expect(hdr.primary).toBe("已暂停");
+    expect(hdr.dotTone).toBe("amber");
+    expect(hdr.pulse).toBe(false);
+
+    // 2. Talk-while-acting prompt guidance & silent-tool bridge cues
+    setAutoSpeakOutcome(true);
+    const livePrompt = buildSystemPromptParts(true, true, "帮我给微信发张图");
+    expect(livePrompt.staticPrefix).toContain("TALK WHILE ACTING");
+    expect(livePrompt.staticPrefix).toContain("feedback_submit");
+    expect(buildNaturalToolLeadIn("mouse_click", { label: "发送GIF" })).toBe("好，我先点一下发送GIF");
+    expect(buildNaturalToolLeadIn("mcp_image_relay__image_generate", {})).toContain("生成图片");
+  } finally {
+    realtimeLivePausedInfo.set(null);
+    setAutoSpeakOutcome(prevAutoSpeak);
+  }
+});

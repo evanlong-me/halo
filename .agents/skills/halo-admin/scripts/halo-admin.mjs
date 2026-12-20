@@ -66,9 +66,13 @@ function parseIntFlag(raw, fallback, min, max) {
   return Math.max(min, Math.min(max, n));
 }
 
-function formatTs(unixSec) {
-  if (!unixSec) return "-";
-  const d = new Date(Number(unixSec) * 1000);
+function formatTs(unixTs) {
+  if (!unixTs) return "-";
+  const n = Number(unixTs);
+  if (!Number.isFinite(n) || n <= 0) return "-";
+  // Waitlist/beta tables store unix seconds; halo_feedback stores unix milliseconds.
+  const ms = n > 1e12 ? n : n * 1000;
+  const d = new Date(ms);
   return d.toISOString().replace("T", " ").slice(0, 19) + "Z";
 }
 
