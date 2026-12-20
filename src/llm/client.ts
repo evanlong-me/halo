@@ -920,6 +920,7 @@ async function fetchSseOrJsonWithRetry(params: {
 export function formatOpenAIMessages(
   systemPrompt: string,
   messages: ChatMessage[],
+  systemPromptDynamic?: string,
 ): Record<string, unknown>[] {
   const apiMessages: Record<string, unknown>[] = [
     { role: "system", content: systemPrompt },
@@ -1031,6 +1032,12 @@ export function formatOpenAIMessages(
   }
 
   flushPendingToolImages();
+
+  const dynTail = systemPromptDynamic?.trim() ?? "";
+  if (dynTail) {
+    pushUserMessage(`[Runtime Context]\n${dynTail}`);
+  }
+
   return apiMessages;
 }
 
@@ -1127,7 +1134,10 @@ export function formatAnthropicMessages(messages: ChatMessage[]): Record<string,
  *   `functionResponse` parts strictly equals the preceding model's `functionCall` parts
  * - Merges consecutive same-role turns and guarantees conversation starts with `role: "user"`
  */
-export function formatGeminiContents(messages: ChatMessage[]): Record<string, unknown>[] {
+export function formatGeminiContents(
+  messages: ChatMessage[],
+  systemPromptDynamic?: string,
+): Record<string, unknown>[] {
   const contents: Array<{ role: "user" | "model"; parts: Record<string, unknown>[] }> = [];
   const callIdToGeminiId = new Map<string, string>();
   for (const m of messages) {
@@ -1232,10 +1242,21 @@ export function formatGeminiContents(messages: ChatMessage[]): Record<string, un
     });
   }
 
+  const dynTail = systemPromptDynamic?.trim() ?? "";
+  if (dynTail) {
+    pushParts("user", [{ text: `[Runtime Context]\n${dynTail}` }]);
+  }
+
   return contents;
 }
 
 const unsupportedThinkingCache = new Set<string>();
+const downgradeMinimalThinkingCache = new Set<string>();
+
+export function resetThinkingCompatibilityCachesForTest(): void {
+  unsupportedThinkingCache.clear();
+  downgradeMinimalThinkingCache.clear();
+}
 
 function thinkingCacheKey(providerId: string, baseUrl: string, model: string): string {
   return `${providerId}|${baseUrl}|${model.trim().toLowerCase()}`;
@@ -1460,10 +1481,14 @@ async function callOpenAI(params: {
   onToolCallStart?: (toolName: string) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
+  const apiMessages = formatOpenAIMessages(
+    params.systemPrompt,
+    params.messages,
+    params.systemPromptDynamic,
+  );
   const fullSystemPrompt = params.systemPromptDynamic?.trim()
     ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
     : params.systemPrompt;
-  const apiMessages = formatOpenAIMessages(fullSystemPrompt, params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
   const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
 
@@ -1501,7 +1526,7 @@ async function callOpenAI(params: {
         providerId: params.providerId,
         model: params.model,
         level: params.thinkingLevel,
-        downgradeMinimalToLow: downgrade,
+        downgradeMinimalToLow: downgrade || downgradeMinimalThinkingCache.has(cacheKey),
       }),
     };
   };
@@ -1657,6 +1682,9 @@ async function callOpenAI(params: {
           signal: params.signal,
           onSseEvent: onOpenAISse,
         });
+        if (res.ok) {
+          downgradeMinimalThinkingCache.add(cacheKey);
+        }
       }
       if (!res.ok) {
         const err2 = res.data.error as Record<string, unknown> | undefined;
@@ -2015,15 +2043,12 @@ async function callGemini(params: {
   onToolCallStart?: (toolName: string) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
-  const contents = formatGeminiContents(params.messages);
+  const contents = formatGeminiContents(params.messages, params.systemPromptDynamic);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
   const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
-  const fullSystemPrompt = params.systemPromptDynamic?.trim()
-    ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
-    : params.systemPrompt;
 
   const baseBody: Record<string, unknown> = {
-    systemInstruction: { parts: [{ text: fullSystemPrompt }] },
+    systemInstruction: { parts: [{ text: params.systemPrompt }] },
     contents,
   };
   if (params.tools.length > 0) {
@@ -2052,7 +2077,7 @@ async function callGemini(params: {
         providerId: params.providerId,
         model: cleanModel,
         level: params.thinkingLevel,
-        downgradeMinimalToLow: downgrade,
+        downgradeMinimalToLow: downgrade || downgradeMinimalThinkingCache.has(cacheKey),
       }),
     };
   };
@@ -2126,6 +2151,9 @@ async function callGemini(params: {
           signal: params.signal,
           onSseEvent: onGeminiSse,
         });
+        if (res.ok) {
+          downgradeMinimalThinkingCache.add(cacheKey);
+        }
       }
       if (!res.ok) {
         const err2 = res.data.error as Record<string, unknown> | undefined;

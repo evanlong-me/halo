@@ -12,6 +12,7 @@ import {
   refreshAccountHeartbeat,
   signOutDesktopAccount,
 } from "../agent/account";
+import { prepareFeedbackDraft } from "../agent/feedback";
 import {
   cancelPttKeyCapture,
   pttCapturingTarget,
@@ -35,6 +36,7 @@ import {
   previewingVoiceId,
   previewLocalVoice,
   refreshVoiceStatus,
+  stopVoiceAll,
   voiceNotice,
   voiceStatus,
 } from "../agent/voice";
@@ -50,6 +52,7 @@ import {
   setLiveToggleEnabled,
   setLiveToggleHotkey,
   setLocalTtsVoice,
+  setMouseTakeoverGuard,
   setPttEnabled,
   setPttHotkey,
   setSoundEffectsEnabled,
@@ -475,6 +478,9 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             onPress={() => {
               const next = !settings().autoSpeakOutcome;
               setAutoSpeakOutcome(next);
+              if (!next) {
+                stopVoiceAll();
+              }
               playSfx("confirm");
             }}
           />
@@ -775,6 +781,40 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   </If>
                 </View>
               </View>
+
+              <View>
+                <SettingsGroupHeader title="桌面协同" icon={slidersIcon} />
+                <View style={settingsCardStyle()}>
+                  <View
+                    style={{
+                      minHeight: 48,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                        手动接管自动暂停
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                        执行长任务时移动鼠标自动暂停并保留当前进度，避免抢光标
+                      </Text>
+                    </View>
+                    <PillToggle
+                      enabled={() => settings().mouseTakeoverGuard}
+                      onPress={() => {
+                        const next = !settings().mouseTakeoverGuard;
+                        setMouseTakeoverGuard(next);
+                        playSfx("confirm");
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
             </View>
           </If>
 
@@ -932,6 +972,41 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       onPress={() => {
                         playSfx("confirm");
                         props.onOpenPermissions();
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
+
+              <View>
+                <SettingsGroupHeader title="问题反馈" icon={slidersIcon} />
+                <View style={settingsCardStyle()}>
+                  <View
+                    style={{
+                      minHeight: 48,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
+                        直接提交问题反馈
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                        也可在对话中直接让 Halo 反馈问题，自动附带脱敏日志
+                      </Text>
+                    </View>
+                    <UIButton
+                      label="反馈问题"
+                      variant="secondary"
+                      size="md"
+                      onPress={() => {
+                        playSfx("confirm");
+                        void prepareFeedbackDraft({ source: "user_manual" });
                       }}
                     />
                   </View>

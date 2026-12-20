@@ -1210,13 +1210,21 @@ const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
 
 const DIAGNOSTIC_LOG_RULE =
-  "DIAGNOSTICS: When asked why a recent action or session failed, call `logs_query` first to pinpoint the cause; use `feedback_prepare` if the user wants to file an issue draft.";
+  "DIAGNOSTICS & CONVERSATIONAL FEEDBACK: When the user mentions a bug, glitch, misclick, slowness, unwanted speech, or asks why a recent action failed, call `logs_query` first if helpful to pinpoint the cause, and let them know they can submit feedback directly by telling you (with auto-redacted logs attached). Call `feedback_prepare` immediately whenever they ask to file/report an issue or agree to submit feedback.";
+
+const BUILT_IN_CAPABILITY_DISCOVERY_RULE = [
+  "CONTEXTUAL FEATURE DISCOVERY (when the user hits a matching scenario in voice or chat, casually introduce the relevant built-in Halo capability in at most 1 short natural sentence — NEVER dump feature lists unprompted and NEVER repeat the same tip twice in a session):",
+  "- Direct conversational feedback (`feedback_prepare` + `logs_query`): If the user complains about a bug, lag, or UX rough edge, briefly mention they can just tell you right here to file a feedback report with redacted logs attached.",
+  "- Hands-free voice auto-close (`end_voice_session`): When wrapping up a live voice task or if the user hesitates/asks how to close the call, briefly mention they can simply say「没事了」「先这样」or「拜拜」anytime to end the conversation automatically.",
+  "- Mouse-takeover auto-pause & mid-task steering: When resuming after a pause or when the user asks to pause/change direction mid-task, briefly mention they can move the mouse anytime to auto-pause and preserve progress without cursor fights, or speak directly mid-task to redirect/stop.",
+  "- On-screen drawing/writing (`annotate_screen`), one-click trajectory replay, long-term memory & local knowledge base: Only mention the one matching capability briefly when the user asks you to point/explain on screen, repeats a routine task, or shares preferences/reference docs they want remembered.",
+].join("\n");
 
 /**
  * Builds the KV-cache-stable static prefix and per-turn dynamic tail separately so OpenAI/Gemini
  * prefix caching and Anthropic explicit `cache_control` achieve maximum cache hit rate.
  */
-function buildSystemPromptParts(
+export function buildSystemPromptParts(
   visionEnabled: boolean,
   liveVoiceMode = false,
   userPromptHint = "",
@@ -1244,7 +1252,7 @@ function buildSystemPromptParts(
     ? [
         "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
         "- Speak concisely and naturally alongside your actions (never read coordinates aloud). For quick instant actions (pause, mute, scroll, click), act immediately and confirm briefly. When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
-        "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up or says goodbye, say a brief warm farewell and call `end_voice_session` in the same turn.",
+        "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
         "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
         SPOKEN_OUTPUT_NOTE,
       ]
@@ -1260,6 +1268,7 @@ function buildSystemPromptParts(
     AGENT_RESEARCH_TOOLS_RULE,
     SCREEN_DRAW_WRITE_RULE,
     DIAGNOSTIC_LOG_RULE,
+    BUILT_IN_CAPABILITY_DISCOVERY_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     MID_RUN_STEER_CANCEL_RULE,
     LONG_TASK_DISCIPLINE_RULE,
@@ -1535,6 +1544,22 @@ async function executeTool(
   }
 }
 
+const HUMAN_TAKEOVER_THRESHOLD_PX = 80;
+const HUMAN_TAKEOVER_WATCH_INTERVAL_MS = 200;
+const HUMAN_TAKEOVER_GUARDED_TOOLS = new Set([
+  "mouse_move",
+  "mouse_click",
+  "mouse_drag",
+  "mouse_scroll",
+  "keyboard_type",
+  "keyboard_hotkey",
+  "screen_sweep_sample",
+  "open_app",
+]);
+
+const VOICE_RESUME_PAUSED_RE =
+  /^(?:好了|行了|搞定了|我弄完了|回完了|发完了|可以了|嗯|那|现在)?[\s，,。.]*(?:继续|继续吧|继续做|继续执行|接着|接着做|接着来|接着执行|恢复|恢复任务|恢复执行|往下做|continue|resume)(?:吧|啊|呀|哈|呗)?[\s，,。.!！]*$/i;
+
 async function executeToolBody(
   name: string,
   args: Record<string, unknown>,
@@ -1542,6 +1567,15 @@ async function executeToolBody(
   opts?: { skipCursorHint?: boolean },
 ): Promise<ToolExecOutcome> {
   const s = settings();
+
+  if (s.mouseTakeoverGuard && HUMAN_TAKEOVER_GUARDED_TOOLS.has(name)) {
+    const takeover = await Native.checkHumanTakeover(HUMAN_TAKEOVER_THRESHOLD_PX).catch(() => null);
+    if (takeover?.moved) {
+      controlInputGuard.invalidate("human_takeover");
+      void Native.cancelActiveExecution().catch(() => undefined);
+      throw new Error("__HUMAN_TAKEOVER__");
+    }
+  }
 
   // Explicit wait_for_speech pacing gate when requested by any interactive/visual tool call
   if (
@@ -1765,9 +1799,10 @@ async function executeToolBody(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
-      const cap: ScreenCaptureResult = await Native.captureScreen(1920, true, {
+      const highRes = args.high_res === true;
+      const cap: ScreenCaptureResult = await Native.captureScreen(highRes ? 1920 : 1440, true, {
         useStreamCache: true,
-        quality: 0.82,
+        quality: highRes ? 0.82 : 0.72,
         aspectAlign: preset.protocol === "anthropic",
         maxFrameAgeMs: 600,
       });
@@ -2884,9 +2919,9 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
   if (creds.visionEnabled) {
     const capStartedAt = Date.now();
     try {
-      const cap = await Native.captureScreen(1920, true, {
+      const cap = await Native.captureScreen(1440, true, {
         useStreamCache: true,
-        quality: 0.82,
+        quality: 0.72,
         maxFrameAgeMs: 600,
         aspectAlign: preset.protocol === "anthropic",
       });
@@ -3024,9 +3059,91 @@ async function runLoop(
   let runUsedWebFetch = false;
   let runUsedSubstantiveTool = false;
   let runHadToolFailure = false;
+  let hasRunGuiActionInRun = false;
+  let takeoverPausedInRun = false;
+  let takeoverWatchTimer: ReturnType<typeof setInterval> | null = null;
+  let takeoverWatchInFlight = false;
   const runFetchedSources: Array<{ title: string; url: string; content: string }> = [];
   const runStartedAt = Date.now();
   const activeModelName = (creds.model || preset.defaultModel || "").trim();
+
+  const stopTakeoverWatcher = () => {
+    if (takeoverWatchTimer) {
+      clearInterval(takeoverWatchTimer);
+      takeoverWatchTimer = null;
+    }
+  };
+
+  const pauseControlRunForTakeover = (remainingCalls?: ToolCall[]) => {
+    stopTakeoverWatcher();
+    takeoverPausedInRun = true;
+    liveHadUserCorrection = true;
+    updateAgent(sessionId, (prev) => ({ ...prev, hadUserCorrection: true }));
+    if (remainingCalls && remainingCalls.length > 0) {
+      appendMissingToolPlaceholders(
+        remainingCalls,
+        "Paused automatically because the user moved the physical mouse to take over.",
+      );
+    }
+    liveMessages = sanitizeMessageHistory(liveMessages);
+    void Native.cancelActiveExecution().catch(() => undefined);
+    releaseSpatialCursorDwell({ force: true });
+    hideVirtualCursor();
+    if (runId === activeRunId) {
+      replayStage.set("idle");
+      agentStatus.set("paused");
+      agentStatusText.set("检测到手动操作已暂停，点继续恢复");
+      flashCursorStatus("已暂停");
+      playSfx("stop");
+      appendTimeline({
+        kind: "system",
+        title: "检测到手动操作，已自动暂停",
+        detail: "已保留当前进度与任务计划，避免抢夺光标。忙完后点击「继续」或补充指示即可接着执行。",
+      });
+    }
+    logEvent({
+      level: "info",
+      module: "session",
+      event: "session.paused_human_takeover",
+      sessionId,
+      runId: traceRunId,
+      mode: traceMode,
+      ok: true,
+      durationMs: Date.now() - runStartedAt,
+      msg: "Paused control run automatically due to physical mouse takeover",
+      data: { turns: turnCount, planSteps: liveTaskPlan().length },
+    });
+  };
+
+  const ensureTakeoverWatcher = () => {
+    if (takeoverWatchTimer || !settings().mouseTakeoverGuard) return;
+    takeoverWatchTimer = setInterval(() => {
+      if (
+        takeoverWatchInFlight ||
+        takeoverPausedInRun ||
+        !hasRunGuiActionInRun ||
+        !settings().mouseTakeoverGuard ||
+        signalRef.aborted ||
+        runId !== activeRunId
+      ) {
+        return;
+      }
+      takeoverWatchInFlight = true;
+      void Native.checkHumanTakeover(HUMAN_TAKEOVER_THRESHOLD_PX)
+        .then((res) => {
+          if (res?.moved && !takeoverPausedInRun && !signalRef.aborted && runId === activeRunId) {
+            takeoverPausedInRun = true;
+            controlInputGuard.invalidate("human_takeover");
+            void Native.cancelActiveExecution().catch(() => undefined);
+            currentControlStepAbort?.abort("human_takeover");
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          takeoverWatchInFlight = false;
+        });
+    }, HUMAN_TAKEOVER_WATCH_INTERVAL_MS);
+  };
 
   logEvent({
     level: "info",
@@ -3275,6 +3392,13 @@ async function runLoop(
         if (streamFlushTimer) {
           clearTimeout(streamFlushTimer);
           streamFlushTimer = null;
+        }
+        if (
+          (controlStepAbort.signal.aborted && controlStepAbort.signal.reason === "human_takeover") ||
+          takeoverPausedInRun
+        ) {
+          pauseControlRunForTakeover();
+          return;
         }
         // Mid-run user steering aborted this stale LLM turn: immediately loop around to consume
         // `livePendingSteers` + fresh screen frame without losing task context or plan!
@@ -3775,6 +3899,8 @@ async function runLoop(
 
           if (result.ok && isGuiStateMutationTool(tc.name)) {
             ranGuiMutationInBatch = true;
+            hasRunGuiActionInRun = true;
+            ensureTakeoverWatcher();
             controlExecutedGuiCount += 1;
             controlLastGuiToolName = tc.name;
             controlLastGuiToolArgs = tc.arguments;
@@ -3866,6 +3992,14 @@ async function runLoop(
             images: result.images,
           });
         } catch (err) {
+          if (
+            (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") ||
+            takeoverPausedInRun
+          ) {
+            streamActionQueue.haltPending();
+            pauseControlRunForTakeover(response.toolCalls.slice(tcIdx));
+            return;
+          }
           const errMsg = err instanceof Error ? err.message : String(err);
           appendTimeline({
             kind: "tool",
@@ -3880,6 +4014,11 @@ async function runLoop(
             content: JSON.stringify({ error: errMsg }),
           });
         }
+      }
+
+      if (takeoverPausedInRun && !signalRef.aborted && runId === activeRunId) {
+        pauseControlRunForTakeover();
+        return;
       }
 
       // Attach a fresh live screen frame after GUI mutations when the model didn't already call `capture_screen`.
@@ -3979,6 +4118,7 @@ async function runLoop(
       ok: false,
     });
   } finally {
+    stopTakeoverWatcher();
     if (runId === activeRunId) {
       setSessionDuration(sessionId, Date.now() - runStartedAt);
       if (currentAbort === abortCtrl) {
@@ -3991,7 +4131,9 @@ async function runLoop(
         setCursorCircleHoldActive(true);
       }
       hideVirtualCursor();
-      scheduleSpatialCursorDwellRelease(3500);
+      if (!takeoverPausedInRun) {
+        scheduleSpatialCursorDwellRelease(3500);
+      }
     }
   }
 }
@@ -4305,8 +4447,8 @@ async function grabLiveSharedScreenFrame(opts?: {
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const maxWidth = 1920;
-  const quality = 0.82;
+  const maxWidth = 1440;
+  const quality = 0.72;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 2500);
@@ -4524,6 +4666,7 @@ export async function startRealtimeSession(
   let liveVoiceMemorySummary = "";
   let liveVoiceCompactedCount = 0;
   let liveVoiceOriginalGoal = "";
+  let pausedVoiceTask: { goal: string; plan: TaskPlanStep[]; pausedAt: number } | null = null;
   let activeTurnAbort: AbortController | null = null;
   let activeStepAbort: AbortController | null = null;
   let activeSpeech: LocalSpeechPipeline | null = null;
@@ -4883,12 +5026,12 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    // Keep the latest 4 live video frames so the vision model has continuous multi-frame memory.
+    // Keep the latest 2 live frames (before + current) for fast upload & vision prefill while preserving visual diff memory.
     let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        if (keptCount < 4) {
+        if (keptCount < 2) {
           keptCount += 1;
         } else {
           liveConversation[i] = { ...m, images: undefined };
@@ -4943,18 +5086,122 @@ export async function startRealtimeSession(
     // smoothly without abrupt step-to-step audio cutoffs; bumped automatically after barge-in/steer.
     activeSharedTurnGen = nextLocalTurnGen();
     const prevGoalForTurn = liveVoiceOriginalGoal;
-    liveVoiceOriginalGoal = spokenText;
-    liveTaskPlan.set([]);
+    const resumingPausedVoiceTask =
+      pausedVoiceTask !== null && VOICE_RESUME_PAUSED_RE.test(spokenText.trim());
+    const pausedSnapshot = pausedVoiceTask;
+    pausedVoiceTask = null;
+    if (resumingPausedVoiceTask && pausedSnapshot) {
+      liveVoiceOriginalGoal = pausedSnapshot.goal;
+      liveTaskPlan.set(pausedSnapshot.plan);
+    } else {
+      liveVoiceOriginalGoal = spokenText;
+      liveTaskPlan.set([]);
+    }
 
     isTurnBusy = true;
     isExecutingTools = false;
     turnHasSpokenOrActed = false;
     activeStepIndex = 0;
     liveTurnSteers.length = 0;
-    realtimeLiveStatus.set("思考中…");
-    syncLiveCursorState("thinking");
+    realtimeLiveStatus.set(resumingPausedVoiceTask ? "恢复执行中…" : "思考中…");
+    syncLiveCursorState("thinking", {
+      label: resumingPausedVoiceTask ? "恢复执行…" : undefined,
+    });
+    await Native.resetCursorTracking().catch(() => undefined);
+    if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
     let turnUsedSpatialMouse = false;
+    let voiceHasRunGuiAction = false;
+    let voiceTakeoverPaused = false;
+    let voiceTakeoverTimer: ReturnType<typeof setInterval> | null = null;
+    let voiceTakeoverProbing = false;
+
+    const stopVoiceTakeoverWatcher = () => {
+      if (voiceTakeoverTimer) {
+        clearInterval(voiceTakeoverTimer);
+        voiceTakeoverTimer = null;
+      }
+    };
+
+    const ensureVoiceTakeoverWatcher = () => {
+      if (voiceTakeoverTimer || !settings().mouseTakeoverGuard) return;
+      voiceTakeoverTimer = setInterval(() => {
+        if (
+          voiceTakeoverProbing ||
+          voiceTakeoverPaused ||
+          !voiceHasRunGuiAction ||
+          !settings().mouseTakeoverGuard ||
+          turnAbort.signal.aborted ||
+          activeTurnRunId !== myTurnRunId
+        ) {
+          return;
+        }
+        voiceTakeoverProbing = true;
+        void Native.checkHumanTakeover(HUMAN_TAKEOVER_THRESHOLD_PX)
+          .then((res) => {
+            if (
+              res?.moved &&
+              !voiceTakeoverPaused &&
+              !turnAbort.signal.aborted &&
+              activeTurnRunId === myTurnRunId
+            ) {
+              voiceTakeoverPaused = true;
+              void Native.cancelActiveExecution().catch(() => undefined);
+              activeSpeech?.cancel();
+              activeStepAbort?.abort("human_takeover");
+              turnAbort.abort("human_takeover");
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            voiceTakeoverProbing = false;
+          });
+      }, HUMAN_TAKEOVER_WATCH_INTERVAL_MS);
+    };
+
+    const pauseVoiceTurnForTakeover = (remainingCalls?: ToolCall[]) => {
+      stopVoiceTakeoverWatcher();
+      voiceTakeoverPaused = true;
+      if (remainingCalls && remainingCalls.length > 0) {
+        pushMissingToolPlaceholders(remainingCalls, {
+          paused: true,
+          reason: "Paused automatically because the user moved the physical mouse to take over.",
+        });
+      }
+      liveConversation = sanitizeMessageHistory(liveConversation);
+      pausedVoiceTask = {
+        goal: liveVoiceOriginalGoal || spokenText,
+        plan: liveTaskPlan().map((s) => ({ ...s })),
+        pausedAt: Date.now(),
+      };
+      void Native.cancelActiveExecution().catch(() => undefined);
+      activeSpeech?.cancel();
+      activeSpeech = null;
+      releaseSpatialCursorDwell({ force: true });
+      hideVirtualCursor();
+      playSfx("stop");
+      if (activeTurnRunId === myTurnRunId) {
+        realtimeLiveStatus.set("已暂停（手动接管）· 说「继续」恢复");
+        flashCursorStatus("已暂停");
+        appendTimeline({
+          kind: "system",
+          title: "检测到手动操作，已自动暂停",
+          detail: "已保留当前进度与计划，避免抢夺光标。忙完后直接说「继续」就会接着往下做。",
+        });
+      }
+      logEvent({
+        level: "info",
+        module: "session",
+        event: "session.voice_paused_human_takeover",
+        sessionId: callSessionId ?? traceSessionId,
+        runId: callRunId,
+        turnId: voiceTurnId,
+        mode: liveTraceMode,
+        ok: true,
+        durationMs: Date.now() - turnStartedAt,
+        msg: "Paused live voice task automatically due to physical mouse takeover",
+      });
+    };
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
@@ -4980,8 +5227,9 @@ export async function startRealtimeSession(
       if (interruptedSnippet || turnOpts?.interruptedPivot) {
         liveConversation = annotateInterruptedAssistantHistory(liveConversation, interruptedSnippet);
       }
-      const promptPrefix =
-        turnOpts?.interruptedPivot || interruptedSnippet
+      const promptPrefix = resumingPausedVoiceTask && pausedSnapshot
+        ? `[恢复执行] 用户刚刚手动接管操作并已忙完，现在说「${spokenText}」要求继续原任务「${pausedSnapshot.goal}」。请结合当前最新屏幕状态与未完成计划接着往下做，不要重复已完成的步骤。`
+        : turnOpts?.interruptedPivot || interruptedSnippet
           ? `User interrupted you and switched direction (voice): ${spokenText}`
           : `User says (voice): ${spokenText}`;
       const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
@@ -5294,6 +5542,16 @@ export async function startRealtimeSession(
           });
         } catch (callErr) {
           voiceActionQueue.haltPending();
+          if (
+            voiceTakeoverPaused ||
+            stepAbort.signal.reason === "human_takeover" ||
+            turnAbort.signal.reason === "human_takeover"
+          ) {
+            speech.cancel();
+            if (activeSpeech === speech) activeSpeech = null;
+            pauseVoiceTurnForTakeover();
+            return;
+          }
           // Explicit steering interrupted the in-flight LLM stream: keep task & plan intact and
           // immediately loop to consume `liveTurnSteers` with a fresh screen observation!
           if (
@@ -5578,6 +5836,11 @@ export async function startRealtimeSession(
         let voiceProcessed = 0;
 
         for (const group of voiceToolGroups) {
+          if (voiceTakeoverPaused || turnAbort.signal.reason === "human_takeover") {
+            voiceActionQueue.haltPending();
+            pauseVoiceTurnForTakeover(response.toolCalls.slice(voiceProcessed));
+            return;
+          }
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
             pushMissingToolPlaceholders(response.toolCalls.slice(voiceProcessed), { cancelled: true });
             return;
@@ -5694,6 +5957,11 @@ export async function startRealtimeSession(
             let voiceExecutionMs = 0;
             if (voiceStreamedPromise) {
               const settled = await voiceStreamedPromise;
+              if (voiceTakeoverPaused || turnAbort.signal.reason === "human_takeover") {
+                voiceActionQueue.haltPending();
+                pauseVoiceTurnForTakeover(response.toolCalls.slice(i));
+                return;
+              }
               if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
                 pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
                 return;
@@ -5720,6 +5988,11 @@ export async function startRealtimeSession(
                     LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)))
               ) {
                 await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+                if (voiceTakeoverPaused || turnAbort.signal.reason === "human_takeover") {
+                  voiceActionQueue.haltPending();
+                  pauseVoiceTurnForTakeover(response.toolCalls.slice(i));
+                  return;
+                }
                 if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
                   pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
                   return;
@@ -5731,6 +6004,11 @@ export async function startRealtimeSession(
               const tVoiceExec0 = Date.now();
               outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
               voiceExecutionMs = Math.max(0, Date.now() - tVoiceExec0);
+              if (voiceTakeoverPaused || turnAbort.signal.reason === "human_takeover") {
+                voiceActionQueue.haltPending();
+                pauseVoiceTurnForTakeover(response.toolCalls.slice(i + 1));
+                return;
+              }
               if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
                 pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
                 return;
@@ -5746,6 +6024,8 @@ export async function startRealtimeSession(
             });
             if (outcome.ok && LIVE_GUI_MUTATION_TOOLS.has(tc.name)) {
               ranGuiMutation = true;
+              voiceHasRunGuiAction = true;
+              ensureVoiceTakeoverWatcher();
               if (tc.name === "screen_sweep_sample" && Boolean(outcome.images?.length)) {
                 voiceRanSweepWithImage = true;
               }
@@ -5837,6 +6117,15 @@ export async function startRealtimeSession(
             });
             pruneOldScreenImages();
           } catch (err) {
+            if (
+              (err instanceof Error && err.message === "__HUMAN_TAKEOVER__") ||
+              voiceTakeoverPaused ||
+              turnAbort.signal.reason === "human_takeover"
+            ) {
+              voiceActionQueue.haltPending();
+              pauseVoiceTurnForTakeover(response.toolCalls.slice(i));
+              return;
+            }
             const errMsg = err instanceof Error ? err.message : String(err);
             appendTimeline({
               kind: "tool",
@@ -6038,6 +6327,7 @@ export async function startRealtimeSession(
         flashCursorStatus("语音回复出错");
       }
     } finally {
+      stopVoiceTakeoverWatcher();
       sessionAbort.signal.removeEventListener("abort", onSessionAbort);
       const turnElapsedMs = Math.max(0, Date.now() - turnStartedAt);
       if (callSessionId) {
@@ -6059,7 +6349,10 @@ export async function startRealtimeSession(
         clearCursorActivity("fg_task");
         clearCursorActivitiesByPrefix("tool:");
         if (realtimeLiveActive()) {
-          if (realtimeLiveMuted()) {
+          if (voiceTakeoverPaused) {
+            realtimeLiveStatus.set("已暂停（手动接管）· 说「继续」恢复");
+            syncLiveCursorState("listening", { keepDetached: false });
+          } else if (realtimeLiveMuted()) {
             realtimeLiveStatus.set("已静音");
             syncLiveCursorState("muted", { keepDetached: turnUsedSpatialMouse });
           } else if (isLocalSpeakerActive()) {
@@ -7112,7 +7405,6 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
   await startTask(originalIntent, {
     replaceSessionId: source.id,
     executionPrompt: semanticPlaybook,
-    forceSpeakOutcome: true,
     isReplay: true,
   });
 }

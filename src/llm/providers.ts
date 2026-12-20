@@ -763,6 +763,7 @@ export interface HaloSettings {
   keyboardUseActiveIme: boolean;
   mouseTakeoverGuard: boolean;
   mouseTakeoverOptInMigrated?: boolean;
+  mouseTakeoverSmartPauseMigrated?: boolean;
   soundEffectsEnabled: boolean;
   webSearchPreset: WebSearchPresetId;
   webSearchApiKey: string;
@@ -917,8 +918,9 @@ function buildDefaultSettings(): HaloSettings {
     maxSteps: 20,
     mouseSpeed: "fast",
     keyboardUseActiveIme: true,
-    mouseTakeoverGuard: false,
+    mouseTakeoverGuard: true,
     mouseTakeoverOptInMigrated: true,
+    mouseTakeoverSmartPauseMigrated: true,
     soundEffectsEnabled: true,
     webSearchPreset: "auto",
     webSearchApiKey: "",
@@ -1136,10 +1138,12 @@ export async function loadSettings(): Promise<void> {
         mouseSpeed: "fast",
         keyboardUseActiveIme: true,
         mouseTakeoverGuard:
-          parsed.mouseTakeoverOptInMigrated === true && typeof parsed.mouseTakeoverGuard === "boolean"
+          parsed.mouseTakeoverSmartPauseMigrated === true &&
+          typeof parsed.mouseTakeoverGuard === "boolean"
             ? parsed.mouseTakeoverGuard
-            : false,
+            : true,
         mouseTakeoverOptInMigrated: true,
+        mouseTakeoverSmartPauseMigrated: true,
         soundEffectsEnabled:
           typeof parsed.soundEffectsEnabled === "boolean"
             ? parsed.soundEffectsEnabled
@@ -1423,6 +1427,15 @@ export function setStopBackHotkey(stopBackHotkey: PttHotkeyConfig): void {
 export function setSoundEffectsEnabled(soundEffectsEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, soundEffectsEnabled });
+}
+
+export function setMouseTakeoverGuard(mouseTakeoverGuard: boolean): void {
+  const s = settings();
+  void saveSettings({
+    ...s,
+    mouseTakeoverGuard,
+    mouseTakeoverSmartPauseMigrated: true,
+  });
 }
 
 export function setKnowledgeEnabled(knowledgeEnabled: boolean): void {

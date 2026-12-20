@@ -27,12 +27,15 @@ import { StreamingActionQueue } from "./src/agent/action-queue";
 import { buildAppAwareMemoryHint } from "./src/agent/knowledge";
 import {
   buildAnthropicCachedPayloadParts,
+  callModel,
+  resetThinkingCompatibilityCachesForTest,
   tryParseCompleteToolArgsObject,
 } from "./src/llm/client";
 import {
   annotateInterruptedAssistantHistory,
   assessToolRisk,
   buildGuiTraceEntry,
+  buildSystemPromptParts,
   buildWorkingMemoryEchoSection,
   decidePreToolSpeechGate,
   decideTaskRouting,
@@ -272,8 +275,10 @@ import {
   isLocalModelEndpoint,
   isLocalModelName,
   saveSettings,
+  setAutoSpeakOutcome,
   setModelSlot,
   setModelSlotThinkingLevel,
+  setMouseTakeoverGuard,
   settings,
   splitHotkeyTokens,
 } from "./src/llm/providers";
@@ -516,12 +521,12 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
     { role: "user", text: "再来一步", images: [{ base64: "EEE", mimeType: "image/jpeg" }] },
   ];
 
-  // Prune keeps latest 4 screenshots raw and drops older ones
+  // Prune keeps latest 2 screenshots raw and drops older ones for fast vision upload/prefill
   const pruned = pruneEphemeralPayloads(msgs);
   const imgCount = pruned.filter(
     (m) => (m.role === "user" || m.role === "tool") && m.images && m.images.length > 0,
   ).length;
-  expect(imgCount).toBe(4);
+  expect(imgCount).toBe(2);
 
   // Split never starts on a tool message
   const split = findSafeSplitIndex(msgs, 3);
@@ -969,8 +974,8 @@ test("heals interrupted tool_calls, supports dual/multi-screen coords, long-task
   expect(ddg[0].url).toBe("https://halo.app/docs");
   expect(ddg[0].snippet).toBe("Fast macOS assistant");
 
-  // 7. Mouse movement does not auto-pause by default; unified tools expose desktop + research; dual voice hotkeys configured
-  expect(settings().mouseTakeoverGuard).toBe(false);
+  // 7. Smart mouse takeover pause defaults to enabled; unified tools expose desktop + research; dual voice hotkeys configured
+  expect(settings().mouseTakeoverGuard).toBe(true);
   expect(settings().pttEnabled).toBe(true);
   expect(settings().pttHotkey.label).toBe(DEFAULT_PTT_HOTKEY.label);
   expect(settings().liveToggleEnabled).toBe(true);
@@ -5428,4 +5433,102 @@ test("Streaming JSON detection, Anthropic KV caching, multi-display coordinates,
   ]);
   expect(hint).toContain("[App Experience · Figma]");
   expect(hint).toContain("Cmd+K");
+});
+
+test("beta feedback fixes: mouseTakeoverGuard default/toggle, Gemini prefix cache split + thinking downgrade cache, and voice capability discovery prompts", async () => {
+  const prev = settings();
+  const prevFetch = globalThis.fetch;
+  resetThinkingCompatibilityCachesForTest();
+  try {
+    // 1. Smart mouse takeover guard defaults ON and toggles cleanly
+    expect(settings().mouseTakeoverGuard).toBe(true);
+    setMouseTakeoverGuard(false);
+    expect(settings().mouseTakeoverGuard).toBe(false);
+    setMouseTakeoverGuard(true);
+    expect(settings().mouseTakeoverGuard).toBe(true);
+
+    // 2. autoSpeakOutcome toggle persists cleanly
+    setAutoSpeakOutcome(false);
+    expect(settings().autoSpeakOutcome).toBe(false);
+    setAutoSpeakOutcome(true);
+
+    // 3. Gemini & OpenAI keep static system prompt immutable and append systemPromptDynamic to trailing user turn
+    const sampleMsgs: ChatMessage[] = [{ role: "user", text: "帮我点一下提交按钮" }];
+    const gemContents = formatGeminiContents(sampleMsgs, "## Active Plan\n1. [>] 点击提交");
+    expect(gemContents.length).toBe(1);
+    const gemParts = gemContents[0].parts as Array<{ text?: string }>;
+    expect(gemParts.some((p) => (p.text ?? "").includes("[Runtime Context]"))).toBe(true);
+    expect(gemParts.some((p) => (p.text ?? "").includes("点击提交"))).toBe(true);
+
+    const oaiMsgs = formatOpenAIMessages("STATIC_SYS_ONLY", sampleMsgs, "## Active Plan\n1. [>] 点击提交");
+    expect(oaiMsgs[0]).toEqual({ role: "system", content: "STATIC_SYS_ONLY" });
+    expect(String(oaiMsgs[oaiMsgs.length - 1].content)).toContain("[Runtime Context]");
+
+    // 4. Gemini minimal->low thinking downgrade is cached so Turn 2+ avoids repeated HTTP 400 round-trips
+    const seenBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seenBodies.push(parsed);
+      const genCfg = parsed.generationConfig as { thinkingConfig?: { thinkingLevel?: string } } | undefined;
+      if (genCfg?.thinkingConfig?.thinkingLevel === "MINIMAL") {
+        return new Response(
+          JSON.stringify({ error: { message: "Unsupported thinkingLevel MINIMAL for this model" } }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "好的" }] }, finishReason: "STOP" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const geminiPreset = PROVIDERS.find((p) => p.id === "gemini")!;
+    const geminiCreds = {
+      ...prev.providers.gemini,
+      apiKey: "AIzaTestKey1234567890",
+      model: "gemini-4-helium-test",
+      thinkingLevel: "minimal" as const,
+    };
+    const r1 = await callModel({
+      preset: geminiPreset,
+      creds: geminiCreds,
+      systemPrompt: "STATIC_PREFIX",
+      systemPromptDynamic: "TURN_1_DYNAMIC",
+      messages: [{ role: "user", text: "第一轮" }],
+      tools: [],
+    });
+    expect(r1.text).toBe("好的");
+    expect(seenBodies.length).toBe(2); // 1st fails MINIMAL, 2nd succeeds with LOW
+    // Static systemInstruction stays strictly STATIC_PREFIX (never polluted with dynamic tail)
+    expect(seenBodies[1].systemInstruction).toEqual({ parts: [{ text: "STATIC_PREFIX" }] });
+
+    const r2 = await callModel({
+      preset: geminiPreset,
+      creds: geminiCreds,
+      systemPrompt: "STATIC_PREFIX",
+      systemPromptDynamic: "TURN_2_DYNAMIC",
+      messages: [{ role: "user", text: "第二轮" }],
+      tools: [],
+    });
+    expect(r2.text).toBe("好的");
+    // Turn 2 goes straight to LOW in a single request (no wasted 400 retry!)
+    expect(seenBodies.length).toBe(3);
+    expect(
+      (seenBodies[2].generationConfig as { thinkingConfig?: { thinkingLevel?: string } })?.thinkingConfig
+        ?.thinkingLevel,
+    ).toBe("LOW");
+
+    // 5. Voice system prompt includes conversational feedback, auto-close farewell, and contextual feature discovery
+    const voicePrompt = buildSystemPromptParts(true, true, "测试语音引导");
+    expect(voicePrompt.staticPrefix).toContain("feedback_prepare");
+    expect(voicePrompt.staticPrefix).toContain("end_voice_session");
+    expect(voicePrompt.staticPrefix).toContain("CONTEXTUAL FEATURE DISCOVERY");
+    expect(voicePrompt.staticPrefix).toContain("没事了");
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetThinkingCompatibilityCachesForTest();
+    await saveSettings(prev);
+  }
 });

@@ -575,6 +575,18 @@ export function MainView(props: MainViewProps) {
                     </View>
                   )}
                 </Each>
+                <If when={realtimeLiveActive() && realtimeSessionMode() === "live"}>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 10,
+                      color: theme().textFaint,
+                      marginTop: 2,
+                    }}
+                  >
+                    说「没事了 / 拜拜」自动结束对话 · 遇到问题可直接跟 Halo 说「提交反馈」
+                  </Text>
+                </If>
               </View>
             </If>
 

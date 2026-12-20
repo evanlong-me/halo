@@ -822,6 +822,8 @@ export async function speakTextIfReady(
   if (!isTtsReady()) {
     await refreshVoiceStatus();
   }
+  // Re-check after async status refresh in case user toggled "自动朗读结果" off mid-flight
+  if (!force && !settings().autoSpeakOutcome) return false;
   if (!isTtsReady() && !allowSystemFallback) return false;
 
   const voice = voiceOverride || settings().localTtsVoice || "Vivian";
