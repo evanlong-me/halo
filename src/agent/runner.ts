@@ -1,4 +1,5 @@
 import { batch, signal } from "nsh";
+import { Window } from "nsh/desktop";
 import {
   callModel,
   formatFriendlyError,
@@ -1212,6 +1213,13 @@ const AGENT_RESEARCH_TOOLS_RULE =
 const SCREEN_DRAW_WRITE_RULE =
   "DIRECT ON-SCREEN DRAWING & WRITING (`annotate_screen`): You can draw hand-drawn shapes (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `bracket`, `check`, `cross`, `star`, `freehand`) and progressively write notes (`style: 'text'` or `text` param) directly on the user's screen—every stroke and character appears visibly with live cursor motion (never pops in). Set `keep_existing: true` to layer multiple marks or bullet notes together, and `style: 'clear'` to erase when done.";
 
+const SILENT_VISUAL_COMMUNICATION_RULE = [
+  "SILENT VISUAL MODE (自动播报语音已关闭):",
+  "- Automatic voice TTS broadcast is currently OFF — the user will NOT hear any spoken audio.",
+  "- Whenever you need to convey information, explain, guide, answer a question, confirm a status, or present a result to the user on screen, proactively fall back to `annotate_screen` — draw shapes (`circle`, `box`, `arrow`, `underline`, `highlight`, `check`, `cross`, `freehand`) and/or write concise notes directly on screen (`style: 'text'` or `text` beside a shape, using `keep_existing: true` to layer notes) in a clean non-occluding spot near the target.",
+  "- Keep text crisp, scannable, and self-contained without assuming the user can hear voice playback.",
+].join("\n");
+
 const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
 
@@ -1285,7 +1293,9 @@ export function buildSystemPromptParts(
     .filter(Boolean)
     .join("\n\n");
 
+  const autoSpeakEnabled = settings().autoSpeakOutcome;
   const dynamicSections = [
+    !autoSpeakEnabled ? SILENT_VISUAL_COMMUNICATION_RULE : "",
     memorySection,
     knowledgeSection,
     workingEchoSection,
@@ -2336,12 +2346,12 @@ async function executeToolBody(
       }
       const risk = assessToolRisk("run_shell", args);
       if (risk.requiresConfirmation) {
-        if (realtimeLiveActive()) {
+        if (realtimeLiveActive() && settings().autoSpeakOutcome) {
           const promptText = `这步涉及高风险命令，我已经弹出确认窗了。同意的话直接跟我说一声，或者点弹窗允许。`;
           if (activeLiveTurnSpeakHook) {
             activeLiveTurnSpeakHook(promptText);
           } else {
-            void speakTextIfReady(promptText, true);
+            void speakTextIfReady(promptText, false);
           }
         }
         const approved = await requestActionConfirmation(
@@ -2868,12 +2878,12 @@ async function executeToolBody(
       if (isMcpToolName(name)) {
         const risk = assessToolRisk(name, args);
         if (risk.requiresConfirmation) {
-          if (realtimeLiveActive()) {
+          if (realtimeLiveActive() && settings().autoSpeakOutcome) {
             const promptText = `这步涉及敏感外部操作，我已经弹出确认窗了。同意的话直接跟我说一声，或者点弹窗允许。`;
             if (activeLiveTurnSpeakHook) {
               activeLiveTurnSpeakHook(promptText);
             } else {
-              void speakTextIfReady(promptText, true);
+              void speakTextIfReady(promptText, false);
             }
           }
           const approved = await requestActionConfirmation(name, risk.title, risk.detail, signalRef);
@@ -3641,17 +3651,24 @@ async function runLoop(
             setCursorCircleHoldActive(true);
             refreshVirtualCursorCircleHold(5.6);
           }
-          if (forceSpeakOutcome || settings().autoSpeakOutcome) {
+          if (settings().autoSpeakOutcome) {
             handoffToSpeech = true;
             const spokenText = extractSpokenSummary(displayText) || displayText;
             void speakTextIfReady(
               spokenText,
-              forceSpeakOutcome,
+              false,
               undefined,
               parsedTone.toneInstruct ?? undefined,
               lastUserText,
               forceSpeakOutcome,
             );
+          } else if (!lastAnnotatedTarget && !pointedToTarget) {
+            const mainState = Window.get("main")?.state();
+            const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
+            if (forceSpeakOutcome || !mainVisibleAndFocused) {
+              const fallbackNote = extractSpokenSummary(displayText) || displayText;
+              void showSilentVisualFallbackNote(fallbackNote);
+            }
           }
         }
         if (runId === activeRunId) {
@@ -3976,11 +3993,11 @@ async function runLoop(
                 kind: "assistant",
                 title: result.spokenText,
               });
-              if (forceSpeakOutcome || settings().autoSpeakOutcome) {
+              if (settings().autoSpeakOutcome) {
                 spokeInPreviousToolTurn = true;
                 void speakTextIfReady(
                   result.spokenText,
-                  forceSpeakOutcome,
+                  false,
                   undefined,
                   undefined,
                   liveOriginalGoal,
@@ -4480,6 +4497,88 @@ export function formatProtectedWindowsNotice(
 }
 
 /**
+ * Formats a concise, readable on-screen visual note from assistant text when
+ * "自动播报语音" (`autoSpeakOutcome`) is turned off.
+ */
+export function formatSilentVisualFallbackText(rawText: string, maxChars = 140): string {
+  const stripped = parseVoiceToneTag(parseTimingTag(parsePointTag(rawText).spokenText).cleanText)
+    .cleanText
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/[`*_#>]+/g, "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 4)
+    .join("\n")
+    .trim();
+  if (!stripped) return "";
+  if (stripped.length <= maxChars) return stripped;
+  return `${stripped.slice(0, Math.max(24, maxChars - 1)).trimEnd()}…`;
+}
+
+/**
+ * Automatic visual fallback when "自动播报语音" is disabled:
+ * renders concise text directly on screen via `Native.annotateScreen` (`style: "text"`)
+ * in a clean, clamped position instead of playing TTS audio.
+ */
+export async function showSilentVisualFallbackNote(
+  rawText: string,
+  opts?: { anchorX?: number; anchorY?: number; holdSeconds?: number },
+): Promise<boolean> {
+  if (settings().autoSpeakOutcome) return false;
+  const note = formatSilentVisualFallbackText(rawText);
+  if (!note) return false;
+  const activeScreen = lastCaptureScreens[0] ?? lastCaptureMeta;
+  const originX = activeScreen?.logicalOriginX ?? 0;
+  const originY = activeScreen?.logicalOriginY ?? 0;
+  const dispW = Math.max(640, activeScreen?.logicalWidth ?? 1440);
+  const dispH = Math.max(480, activeScreen?.logicalHeight ?? 900);
+  const noteW = Math.min(420, Math.max(260, Math.round(dispW * 0.28)));
+  const minX = originX + 48;
+  const maxX = Math.max(minX, originX + dispW - noteW - 48);
+  const minY = originY + 64;
+  const maxY = Math.max(minY, originY + dispH - 180);
+
+  const rawX =
+    typeof opts?.anchorX === "number" && Number.isFinite(opts.anchorX)
+      ? opts.anchorX
+      : lastCursorPos
+        ? lastCursorPos.x + 28
+        : originX + dispW * 0.56;
+  const rawY =
+    typeof opts?.anchorY === "number" && Number.isFinite(opts.anchorY)
+      ? opts.anchorY
+      : lastCursorPos
+        ? lastCursorPos.y - 36
+        : originY + dispH * 0.22;
+  const x = Math.round(Math.max(minX, Math.min(maxX, rawX)));
+  const y = Math.round(Math.max(minY, Math.min(maxY, rawY)));
+  const holdSeconds = Math.max(2.5, Math.min(20, opts?.holdSeconds ?? 7.5));
+
+  try {
+    const res = await Native.annotateScreen({
+      x,
+      y,
+      style: "text",
+      text: note,
+      width: noteW,
+      color: "ink",
+      fontSize: 17,
+      holdSeconds,
+      keepExisting: false,
+    });
+    if (res?.ok !== false) {
+      setCursorCircleHoldActive(true);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Grabs a real-time full-screen frame from Halo's persistent SCStream at a single
  * consistent crisp native resolution (up to 1920px 1:1 logical, JPEG 0.84) with ZERO resolution
  * flipping, ZERO window shielding, ZERO display hiding, and ZERO hash-based frame withholding.
@@ -4773,6 +4872,10 @@ export async function startRealtimeSession(
   const enqueueLiveSystemVoice = (text: string) => {
     const clean = text.trim();
     if (!clean || sessionAbort.signal.aborted) return;
+    if (!settings().autoSpeakOutcome) {
+      void showSilentVisualFallbackNote(clean, { holdSeconds: 5.5 });
+      return;
+    }
     const voice = settings().localTtsVoice || "Vivian";
     void Native.voiceTtsEnqueue(activeSharedTurnGen, clean, voice, "").catch(() => undefined);
   };
@@ -4780,6 +4883,14 @@ export async function startRealtimeSession(
   const speakShortAck = (text: string) => {
     const clean = text.trim();
     if (!clean || sessionAbort.signal.aborted) return;
+    if (!settings().autoSpeakOutcome) {
+      if (clean.length <= 12) {
+        flashCursorStatus(clean);
+      } else {
+        void showSilentVisualFallbackNote(clean, { holdSeconds: 5.0 });
+      }
+      return;
+    }
     const ackGen = nextLocalTurnGen();
     activeSharedTurnGen = ackGen;
     const voice = settings().localTtsVoice || "Vivian";
@@ -4788,7 +4899,7 @@ export async function startRealtimeSession(
       .then(() => {
         if (sessionAbort.signal.aborted) return;
         return Native.voiceTtsEnqueue(ackGen, clean, voice, "").catch(() => {
-          void speakTextIfReady(clean, true);
+          void speakTextIfReady(clean, false);
         });
       });
   };
@@ -4884,7 +4995,9 @@ export async function startRealtimeSession(
           "2. 如果用户其实是在**取消/停止**当前任务（但不一定是挂断会话），请**只在回复最开头输出 `[CANCEL_TASK]`**，系统会立刻帮你停掉任务，紧跟一句简短自然的回应（如「好，已经停下了」）。",
           "3. 如果用户其实是在**修改当前任务的步骤、要求、目标或操作方向**，请**只在回复最开头输出 `[STEER_TASK]`**，系统会立刻打断旧动作并把用户这句话交给主执行器热更新计划执行，紧跟一句简短自然的回应（如「好，马上改」）。严禁回复「正在进行中暂时没办法改」或反问用户重说！",
           "4. 如果只是纯闲聊、问时间/知识/屏幕信息且不影响后台任务，则不要加任何标签，像朋友一样自然陪聊即可。",
-          SPOKEN_OUTPUT_NOTE,
+          !settings().autoSpeakOutcome
+            ? "当前已关闭自动播报语音（静默模式）：回复将自动以屏幕文字标注形式呈现在屏幕上，请控制在 1 句精炼短语内。"
+            : SPOKEN_OUTPUT_NOTE,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -4994,6 +5107,9 @@ export async function startRealtimeSession(
         }
         if (cleanReply) {
           liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
+          if (!settings().autoSpeakOutcome && !sideRequestedEndSession) {
+            void showSilentVisualFallbackNote(cleanReply, { holdSeconds: 6.0 });
+          }
         }
         if (sideRequestedEndSession) {
           await waitForLocalSpeechIdle(10_000, sideAbort.signal, { minGraceMs: 260 });
@@ -5308,6 +5424,8 @@ export async function startRealtimeSession(
       const voiceInputGuard = new InputGuard();
       voiceInputGuard.reset(turnStartedAt);
       let cachedPromptContextVersion = workspaceContextVersion();
+      let cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
+      let turnUsedAnnotateScreen = false;
       if (cachedPromptContextVersion !== lastLiveToolsContextVersion) {
         lastLiveToolsContextVersion = cachedPromptContextVersion;
         tools = getToolsForMode(effectiveVision, {
@@ -5326,10 +5444,12 @@ export async function startRealtimeSession(
         });
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
-        // Hot-refresh live voice Skills / MCP tools / Agent prompt when an event-driven update arrives
+        // Hot-refresh live voice Skills / MCP tools / Agent prompt when workspace or auto-speak toggles
         const curLiveCtxVer = workspaceContextVersion();
-        if (curLiveCtxVer !== cachedPromptContextVersion) {
+        const curAutoSpeak = settings().autoSpeakOutcome;
+        if (curLiveCtxVer !== cachedPromptContextVersion || curAutoSpeak !== cachedAutoSpeakOutcome) {
           cachedPromptContextVersion = curLiveCtxVer;
+          cachedAutoSpeakOutcome = curAutoSpeak;
           lastLiveToolsContextVersion = curLiveCtxVer;
           tools = getToolsForMode(effectiveVision, {
             liveScreenShare: effectiveVision,
@@ -5469,6 +5589,9 @@ export async function startRealtimeSession(
             deferPrematureCompletion: tools.length > 0,
             isSpeakerActive: isLocalSpeakerActive,
             enqueueSink: async (turnGen, clause, voice, instruct) => {
+              if (!settings().autoSpeakOutcome) {
+                return false;
+              }
               // Audio arbitration: never clobber an active concurrent side-channel reply
               // answering the user's live interruption while this background step runs.
               if (step >= 1 && isSideChannelAudioActive() && activeSideTurnGen !== turnGen) {
@@ -5843,6 +5966,17 @@ export async function startRealtimeSession(
               prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
             );
           }
+          // When "自动播报语音" is off and the model didn't already draw/write on screen in this turn,
+          // automatically degrade final communication to a clean on-screen visual note!
+          if (
+            !settings().autoSpeakOutcome &&
+            cleanReply &&
+            !turnUsedAnnotateScreen &&
+            !turnAbort.signal.aborted &&
+            activeTurnRunId === myTurnRunId
+          ) {
+            void showSilentVisualFallbackNote(cleanReply);
+          }
           completedCleanly = true;
           break;
         }
@@ -6096,6 +6230,9 @@ export async function startRealtimeSession(
             }
             // Post-visual natural speech handoff ("画完/写完再自然衔接说话")
             if (outcome.ok && LIVE_VISUAL_COMPANION_TOOLS.has(tc.name)) {
+              if (tc.name === "annotate_screen") {
+                turnUsedAnnotateScreen = true;
+              }
               if (speech.hasHeldVisualSpeech()) {
                 const released = await speech.releaseHeldVisualSpeech();
                 if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) {
@@ -6135,6 +6272,12 @@ export async function startRealtimeSession(
                     fullText: outcome.spokenText,
                     startedAt: Date.now(),
                   };
+                  appendTimeline({ kind: "assistant", title: outcome.spokenText });
+                  liveRealtimeTranscriptBuffer.push({ role: "assistant", text: outcome.spokenText });
+                  if (callSessionId) {
+                    saveSessionOutcome(callSessionId, outcome.spokenText);
+                  }
+                } else if (!settings().autoSpeakOutcome) {
                   appendTimeline({ kind: "assistant", title: outcome.spokenText });
                   liveRealtimeTranscriptBuffer.push({ role: "assistant", text: outcome.spokenText });
                   if (callSessionId) {

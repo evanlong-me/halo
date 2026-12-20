@@ -648,6 +648,8 @@ export class LocalSpeechPipeline {
 
   private enqueueNow(clause: string, toneInstruct: string | null): void {
     if (this.cancelled || !clause.trim()) return;
+    // Strictly honor the master "自动播报语音" switch across all live & side-channel pipelines.
+    if (!settings().autoSpeakOutcome) return;
     this.emittedClauseCount += 1;
     this.spokenClauses.push(clause.trim());
     const voice = settings().localTtsVoice || "Vivian";
@@ -892,7 +894,7 @@ export class LocalSpeechPipeline {
    * if the assistant already spoke the same text during this step.
    */
   async speakImmediate(rawText: string): Promise<boolean> {
-    if (this.cancelled) return false;
+    if (this.cancelled || !settings().autoSpeakOutcome) return false;
     const cleaned = rawText.trim();
     if (!cleaned) return false;
     const alreadySpoken = this.getSpokenText();

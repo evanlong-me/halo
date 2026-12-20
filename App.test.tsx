@@ -436,7 +436,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("Vivian");
   expect(app.texts()).toContain("试听");
   expect(app.texts()).not.toContain("方言口语协同");
-  expect(app.texts()).toContain("自动朗读结果");
+  expect(app.texts()).toContain("自动播报语音");
   expect(app.texts()).toContain("操作音效");
   expect(app.texts()).toContain("离线语音包");
   expect(app.texts()).toContain("语音识别");
@@ -5624,4 +5624,55 @@ test("formatProtectedWindowsNotice surfaces NSWindowSharingNone windows (e.g. We
   expect(notice).toContain("(125,138)-(812,843)");
   expect(notice).toContain("NSWindowSharingNone");
   expect(notice).toContain("standalone window");
+});
+
+test("turning off autoSpeakOutcome silences LocalSpeechPipeline and enables silent on-screen visual fallback guidance", async () => {
+  const { LocalSpeechPipeline } = await import("./src/agent/local-live");
+  const { buildSystemPromptParts, formatSilentVisualFallbackText } = await import("./src/agent/runner");
+  const { setAutoSpeakOutcome, settings } = await import("./src/llm/providers");
+
+  const prev = settings().autoSpeakOutcome;
+  try {
+    setAutoSpeakOutcome(false);
+    expect(settings().autoSpeakOutcome).toBe(false);
+
+    // 1. LocalSpeechPipeline must still emit display text, yet enqueue ZERO TTS clauses
+    const enqueued: string[] = [];
+    const displayed: string[] = [];
+    const pipe = new LocalSpeechPipeline({
+      turnGen: 99,
+      enqueueSink: async (_gen, clause) => {
+        enqueued.push(clause);
+        return true;
+      },
+      onDisplayText: (txt) => displayed.push(txt),
+    });
+    pipe.pushDelta("我已经帮你把文件整理好了。");
+    const finalDisplay = await pipe.finish(false);
+    expect(finalDisplay).toContain("我已经帮你把文件整理好了");
+    expect(displayed.length).toBeGreaterThan(0);
+    expect(enqueued).toEqual([]);
+    expect(pipe.hasEnqueuedSpeech()).toBe(false);
+
+    const immediateSpoke = await pipe.speakImmediate("这条工具播报也必须保持静默。");
+    expect(immediateSpoke).toBe(false);
+    expect(enqueued).toEqual([]);
+
+    // 2. System prompt injects SILENT VISUAL MODE guidance instructing annotate_screen fallback
+    const silentPrompt = buildSystemPromptParts(true, true, "帮我看看这里");
+    expect(silentPrompt.dynamicSections.join("\n")).toContain("SILENT VISUAL MODE");
+    expect(silentPrompt.dynamicSections.join("\n")).toContain("annotate_screen");
+
+    // 3. Re-enabling autoSpeakOutcome removes the silent-mode prompt block
+    setAutoSpeakOutcome(true);
+    const loudPrompt = buildSystemPromptParts(true, true, "帮我看看这里");
+    expect(loudPrompt.dynamicSections.join("\n")).not.toContain("SILENT VISUAL MODE");
+
+    // 4. Visual fallback text formatter strips tags/markdown cleanly
+    expect(formatSilentVisualFallbackText("[TONE:warm] **已完成**：点击了右上角按钮。")).toBe(
+      "已完成：点击了右上角按钮。",
+    );
+  } finally {
+    setAutoSpeakOutcome(prev);
+  }
 });

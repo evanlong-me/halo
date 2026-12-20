@@ -465,10 +465,10 @@ export function AppSettingsView(props: AppSettingsViewProps) {
         >
           <View style={{ gap: 1 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              自动朗读结果
+              自动播报语音
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              任务完成后自动用当前音色播报摘要
+              开启后自动语音播报；关闭时静默改用屏幕标注或文字呈现
             </Text>
           </View>
           <PillToggle
