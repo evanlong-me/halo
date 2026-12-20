@@ -241,12 +241,12 @@ export async function saveSoulContent(
   }
 
   soulContent.set(clean);
-  try {
-    await Storage.setItem(SOUL_STORAGE_KEY, clean);
-  } catch {
-    // Non-fatal
-  }
   if (memoryDiskIoEnabled) {
+    try {
+      await Storage.setItem(SOUL_STORAGE_KEY, clean);
+    } catch {
+      // Non-fatal
+    }
     try {
       lastSelfWrittenSoul = clean;
       lastSelfWriteSoulAt = Date.now();
@@ -269,6 +269,10 @@ let lastSelfWriteMemAt = 0;
 
 export function setMemoryDiskIoEnabledForTests(enabled: boolean): void {
   memoryDiskIoEnabled = enabled;
+  if (!enabled && diskSyncTimer) {
+    clearTimeout(diskSyncTimer);
+    diskSyncTimer = null;
+  }
 }
 
 async function writeMemoryFilesNow(items: MemoryItem[], profile: MemoryProfile): Promise<void> {
@@ -354,7 +358,11 @@ export async function reloadMemoryFromDisk(): Promise<{
                 ),
             );
             const sorted = [...validItems].sort((a, b) => b.updatedAt - a.updatedAt);
-            if (JSON.stringify(sorted) !== JSON.stringify(memories())) {
+            const currentItems = memories();
+            if (JSON.stringify(sorted) !== JSON.stringify(currentItems)) {
+              if (sorted.length === 0 && currentItems.length > 0) {
+                await archiveMemoryItems(currentItems, { reason: "external_disk_empty_backup" });
+              }
               memories.set(sorted);
               memoryChanged = true;
               try {
@@ -422,6 +430,7 @@ async function persistMemories(items: MemoryItem[]): Promise<void> {
     );
   }
   memories.set(bounded);
+  if (!memoryDiskIoEnabled) return;
   try {
     await Storage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(bounded));
   } catch (err) {
@@ -432,12 +441,82 @@ async function persistMemories(items: MemoryItem[]): Promise<void> {
 
 async function persistProfile(profile: MemoryProfile): Promise<void> {
   memoryProfile.set(profile);
+  if (!memoryDiskIoEnabled) return;
   try {
     await Storage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
   } catch (err) {
     console.warn("Failed to persist memory profile:", err);
   }
   scheduleMemoryDiskSync();
+}
+
+export function hasPopulatedProfile(p: MemoryProfile): boolean {
+  return Boolean(
+    p.preferredName.trim() ||
+      p.role.trim() ||
+      p.preferences.trim() ||
+      p.currentFocus.trim() ||
+      p.boundaries.trim() ||
+      p.notes.trim(),
+  );
+}
+
+/**
+ * Lossless merge between `Storage` and `~/.halo/memory/memories.json` on startup / app upgrade.
+ * - Unions items by `id`, keeping the fresher `updatedAt` record.
+ * - Merges profile fields preferring the newer non-empty value so neither an empty Storage
+ *   after upgrade nor a stale disk copy can clobber populated preferences.
+ */
+export function mergeMemoryStores(
+  storage: { items: MemoryItem[]; profile: MemoryProfile },
+  disk: { items: MemoryItem[]; profile: MemoryProfile },
+): {
+  items: MemoryItem[];
+  profile: MemoryProfile;
+  storageNeedsSync: boolean;
+  diskNeedsSync: boolean;
+} {
+  const byId = new Map<string, MemoryItem>();
+  for (const m of disk.items) {
+    byId.set(m.id, m);
+  }
+  for (const m of storage.items) {
+    const prev = byId.get(m.id);
+    if (!prev || m.updatedAt >= prev.updatedAt) {
+      byId.set(m.id, m);
+    }
+  }
+  const mergedItems = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+
+  const storageNewer = storage.profile.updatedAt >= disk.profile.updatedAt;
+  const primary = storageNewer ? storage.profile : disk.profile;
+  const secondary = storageNewer ? disk.profile : storage.profile;
+  const pickField = (a: string, b: string): string => (a.trim() ? a : b);
+  const mergedProfile: MemoryProfile = {
+    preferredName: pickField(primary.preferredName, secondary.preferredName),
+    role: pickField(primary.role, secondary.role),
+    preferences: pickField(primary.preferences, secondary.preferences),
+    currentFocus: pickField(primary.currentFocus, secondary.currentFocus),
+    boundaries: pickField(primary.boundaries, secondary.boundaries),
+    notes: pickField(primary.notes, secondary.notes),
+    updatedAt: Math.max(storage.profile.updatedAt, disk.profile.updatedAt),
+  };
+
+  const storageItemsSorted = [...storage.items].sort((a, b) => b.updatedAt - a.updatedAt);
+  const diskItemsSorted = [...disk.items].sort((a, b) => b.updatedAt - a.updatedAt);
+  const storageNeedsSync =
+    JSON.stringify(mergedItems) !== JSON.stringify(storageItemsSorted) ||
+    JSON.stringify(mergedProfile) !== JSON.stringify(storage.profile);
+  const diskNeedsSync =
+    JSON.stringify(mergedItems) !== JSON.stringify(diskItemsSorted) ||
+    JSON.stringify(mergedProfile) !== JSON.stringify(disk.profile);
+
+  return {
+    items: mergedItems,
+    profile: mergedProfile,
+    storageNeedsSync,
+    diskNeedsSync,
+  };
 }
 
 export async function loadMemoryStore(): Promise<void> {
@@ -448,13 +527,13 @@ export async function loadMemoryStore(): Promise<void> {
       Storage.getItem(SOUL_STORAGE_KEY),
     ]);
 
-    let items: MemoryItem[] = [];
-    let profile: MemoryProfile = defaultProfile();
+    let storageItems: MemoryItem[] = [];
+    let storageProfile: MemoryProfile = defaultProfile();
 
     if (rawItems) {
       const parsed = JSON.parse(rawItems);
       if (Array.isArray(parsed)) {
-        items = parsed.filter(
+        storageItems = parsed.filter(
           (m): m is MemoryItem =>
             Boolean(m && typeof m === "object" && typeof m.id === "string" && typeof m.content === "string"),
         );
@@ -462,29 +541,46 @@ export async function loadMemoryStore(): Promise<void> {
     }
     if (rawProfile) {
       const parsed = JSON.parse(rawProfile) as Partial<MemoryProfile>;
-      profile = { ...defaultProfile(), ...parsed };
+      storageProfile = { ...defaultProfile(), ...parsed };
     }
 
-    // Hydrate from local `~/.halo/memory/memories.json` if Storage was empty (e.g., fresh install)
-    if (items.length === 0 && !profile.preferredName) {
-      try {
-        const disk = await Native.fsReadText(MEMORIES_JSON_PATH, 512 * 1024);
-        if (disk.ok && disk.exists && disk.content.trim()) {
-          const parsed = JSON.parse(disk.content) as {
-            profile?: Partial<MemoryProfile>;
-            items?: MemoryItem[];
-          };
-          if (parsed.profile) {
-            profile = { ...defaultProfile(), ...parsed.profile };
+    // Always inspect local `~/.halo/memory/memories.json` and merge losslessly with Storage
+    // so full app updates or container resets never drop saved memories or user preferences.
+    let diskItems: MemoryItem[] = [];
+    let diskProfile: MemoryProfile = defaultProfile();
+    let diskLoaded = false;
+    try {
+      const disk = await Native.fsReadText(MEMORIES_JSON_PATH, 512 * 1024);
+      if (disk.ok && disk.exists && disk.content.trim()) {
+        const parsed = JSON.parse(disk.content) as {
+          profile?: Partial<MemoryProfile>;
+          items?: MemoryItem[];
+        };
+        if (parsed && typeof parsed === "object") {
+          diskLoaded = true;
+          if (parsed.profile && typeof parsed.profile === "object") {
+            diskProfile = { ...defaultProfile(), ...parsed.profile };
           }
           if (Array.isArray(parsed.items)) {
-            items = parsed.items;
+            diskItems = parsed.items.filter(
+              (m): m is MemoryItem =>
+                Boolean(
+                  m && typeof m === "object" && typeof m.id === "string" && typeof m.content === "string",
+                ),
+            );
           }
         }
-      } catch {
-        // Ignore missing/invalid disk cache
       }
+    } catch {
+      // Ignore missing/invalid disk cache
     }
+
+    const merged = mergeMemoryStores(
+      { items: storageItems, profile: storageProfile },
+      { items: diskItems, profile: diskProfile },
+    );
+    let items = merged.items;
+    let profile = merged.profile;
 
     // Merge with any in-memory memories saved before async disk hydration finished
     const inMemory = memories();
@@ -496,9 +592,26 @@ export async function loadMemoryStore(): Promise<void> {
     }
     memories.set(items);
     if (memoryProfile().updatedAt > profile.updatedAt) {
-      // Keep newer in-memory profile written during startup
+      profile = memoryProfile();
     } else {
       memoryProfile.set(profile);
+    }
+
+    // Heal whichever backend fell behind during an update/restart
+    if (merged.storageNeedsSync) {
+      try {
+        await Storage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(items));
+        await Storage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (
+      memoryDiskIoEnabled &&
+      (items.length > 0 || hasPopulatedProfile(profile)) &&
+      (!diskLoaded || merged.diskNeedsSync)
+    ) {
+      scheduleMemoryDiskSync();
     }
 
     // Load ~/.halo/memory/SOUL.md (disk is source of truth if user edited it directly)

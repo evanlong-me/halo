@@ -156,12 +156,12 @@ export function setKnowledgeDiskIoEnabledForTests(enabled: boolean): void {
 async function persistManifest(notes: KnowledgeNoteMeta[]): Promise<void> {
   const sorted = [...notes].sort((a, b) => b.updatedAt - a.updatedAt);
   knowledgeNotes.set(sorted);
+  if (!kbDiskIoEnabled) return;
   try {
     await Storage.setItem(KB_MANIFEST_STORAGE_KEY, JSON.stringify(sorted));
   } catch {
     // Non-fatal
   }
-  if (!kbDiskIoEnabled) return;
   const serialized = JSON.stringify(sorted, null, 2);
   kbDiskChain = kbDiskChain
     .then(async () => {

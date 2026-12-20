@@ -934,6 +934,7 @@ export interface LocalLiveCallbacks {
   onUserUtterance: (text: string) => void;
   onUserSpeechStart?: () => void;
   onBargeIn?: (reason?: "speech_barge_in" | "user_speech_start" | "ptt_press") => void;
+  onPttIdleWithoutTurn?: (reason: "short_audio" | "cancelled" | "noise_or_empty" | "asr_error") => void;
   onSystemNote?: (title: string, detail?: string, ok?: boolean) => void;
   onSessionStopped?: () => void;
 }
@@ -1390,6 +1391,16 @@ export async function startLocalLiveSession(params: {
       const pcm = concatBytes(chunks);
       if (pcm.byteLength < 5120) {
         restoreIdleStatusAndCursor();
+        if (
+          !returnToLive &&
+          !state.stopped &&
+          state.mode === "ptt" &&
+          !state.pttHolding &&
+          !state.hasPendingAsr &&
+          !params.isAssistantBusy()
+        ) {
+          state.callbacks.onPttIdleWithoutTurn?.("short_audio");
+        }
         return;
       }
       enqueueAsrPcm(pcm);
@@ -1409,6 +1420,16 @@ export async function startLocalLiveSession(params: {
         realtimePttStandby.set(true);
       }
       restoreIdleStatusAndCursor();
+      if (
+        !returnToLive &&
+        !state.stopped &&
+        state.mode === "ptt" &&
+        !state.pttHolding &&
+        !state.hasPendingAsr &&
+        !params.isAssistantBusy()
+      ) {
+        state.callbacks.onPttIdleWithoutTurn?.("cancelled");
+      }
     },
   };
 
@@ -1497,6 +1518,15 @@ export async function startLocalLiveSession(params: {
               flushPendingIncomplete();
             } else {
               restoreIdleStatusAndCursor();
+              if (
+                !state.stopped &&
+                state.mode === "ptt" &&
+                !state.pttHolding &&
+                asrQueue.length === 0 &&
+                !params.isAssistantBusy()
+              ) {
+                state.callbacks.onPttIdleWithoutTurn?.("noise_or_empty");
+              }
             }
           }
         } catch (err) {
@@ -1516,6 +1546,14 @@ export async function startLocalLiveSession(params: {
               false,
             );
             restoreIdleStatusAndCursor();
+            if (
+              state.mode === "ptt" &&
+              !state.pttHolding &&
+              asrQueue.length === 0 &&
+              !params.isAssistantBusy()
+            ) {
+              state.callbacks.onPttIdleWithoutTurn?.("asr_error");
+            }
           }
         } finally {
           state.transcribing = false;

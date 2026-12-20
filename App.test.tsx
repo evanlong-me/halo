@@ -198,6 +198,11 @@ import {
   isProtectedSkill,
   recordSkillUsage,
 } from "./src/agent/skills";
+
+// Strictly isolate all unit tests from real ~/.halo/ user data on disk.
+setMemoryDiskIoEnabledForTests(false);
+setKnowledgeDiskIoEnabledForTests(false);
+setEvolutionDiskIoEnabledForTests(false);
 import {
   applyPreparedUpdateNow,
   buildReleaseKey,
@@ -5851,4 +5856,151 @@ test("paused takeover cursor phase, header status, and live talk-while-acting na
     realtimeLivePausedInfo.set(null);
     setAutoSpeakOutcome(prevAutoSpeak);
   }
+});
+
+test("mergeMemoryStores preserves disk memories and user preferences across app updates/empty Storage", async () => {
+  const { mergeMemoryStores } = await import("./src/agent/memory");
+  const diskItem = {
+    id: "mem_disk_1",
+    category: "preference" as const,
+    content: "回复简洁直接，喜欢极简风",
+    tags: ["style"],
+    importance: 5,
+    createdAt: 1000,
+    updatedAt: 2000,
+    lastAccessedAt: 2000,
+    accessCount: 3,
+    source: "manual" as const,
+  };
+  const storageItem = {
+    id: "mem_storage_1",
+    category: "project" as const,
+    content: "正在迭代 Halo macOS 内测版",
+    tags: ["halo"],
+    importance: 4,
+    createdAt: 1500,
+    updatedAt: 2500,
+    lastAccessedAt: 2500,
+    accessCount: 1,
+    source: "auto" as const,
+  };
+  const emptyProfile = {
+    preferredName: "",
+    role: "",
+    preferences: "",
+    currentFocus: "",
+    boundaries: "",
+    notes: "",
+    updatedAt: 0,
+  };
+  const diskProfile = {
+    preferredName: "Evan",
+    role: "独立开发者",
+    preferences: "极简主义，中文直接给重点",
+    currentFocus: "Halo 内测",
+    boundaries: "",
+    notes: "",
+    updatedAt: 3000,
+  };
+
+  // Case 1: Storage reset after app upgrade while ~/.halo/memory/memories.json still has user data
+  const afterUpgrade = mergeMemoryStores(
+    { items: [], profile: emptyProfile },
+    { items: [diskItem], profile: diskProfile },
+  );
+  expect(afterUpgrade.items.map((m) => m.id)).toEqual(["mem_disk_1"]);
+  expect(afterUpgrade.profile.preferredName).toBe("Evan");
+  expect(afterUpgrade.profile.preferences).toBe("极简主义，中文直接给重点");
+  expect(afterUpgrade.storageNeedsSync).toBe(true);
+  expect(afterUpgrade.diskNeedsSync).toBe(false);
+
+  // Case 2: Storage has a partial newer profile (e.g. currentFocus only) -> keeps disk preferredName & preferences
+  const mergedBoth = mergeMemoryStores(
+    {
+      items: [storageItem],
+      profile: { ...emptyProfile, currentFocus: "发布 v0.1.43", updatedAt: 4000 },
+    },
+    { items: [diskItem], profile: diskProfile },
+  );
+  expect(mergedBoth.items.map((m) => m.id)).toEqual(["mem_storage_1", "mem_disk_1"]);
+  expect(mergedBoth.profile.preferredName).toBe("Evan");
+  expect(mergedBoth.profile.preferences).toBe("极简主义，中文直接给重点");
+  expect(mergedBoth.profile.currentFocus).toBe("发布 v0.1.43");
+  expect(mergedBoth.storageNeedsSync).toBe(true);
+  expect(mergedBoth.diskNeedsSync).toBe(true);
+});
+
+test("shouldAutoClosePttSession closes standalone PTT only when completely idle and never closes live calls", async () => {
+  const { shouldAutoClosePttSession } = await import("./src/agent/runner");
+
+  expect(
+    shouldAutoClosePttSession({
+      liveActive: true,
+      sessionMode: "ptt",
+      pttHolding: false,
+      isTurnBusy: false,
+      hasSideReply: false,
+      isAsrBusy: false,
+      voiceTakeoverPaused: false,
+    }),
+  ).toBe(true);
+
+  // Never auto-close full-duplex live calls
+  expect(
+    shouldAutoClosePttSession({
+      liveActive: true,
+      sessionMode: "live",
+      pttHolding: false,
+      isTurnBusy: false,
+      hasSideReply: false,
+      isAsrBusy: false,
+      voiceTakeoverPaused: false,
+    }),
+  ).toBe(false);
+
+  // Never auto-close while user is holding PTT again, turn is running, ASR is transcribing, or paused for takeover
+  expect(
+    shouldAutoClosePttSession({
+      liveActive: true,
+      sessionMode: "ptt",
+      pttHolding: true,
+      isTurnBusy: false,
+      hasSideReply: false,
+      isAsrBusy: false,
+      voiceTakeoverPaused: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldAutoClosePttSession({
+      liveActive: true,
+      sessionMode: "ptt",
+      pttHolding: false,
+      isTurnBusy: true,
+      hasSideReply: false,
+      isAsrBusy: false,
+      voiceTakeoverPaused: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldAutoClosePttSession({
+      liveActive: true,
+      sessionMode: "ptt",
+      pttHolding: false,
+      isTurnBusy: false,
+      hasSideReply: false,
+      isAsrBusy: true,
+      voiceTakeoverPaused: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldAutoClosePttSession({
+      liveActive: true,
+      sessionMode: "ptt",
+      pttHolding: false,
+      isTurnBusy: false,
+      hasSideReply: false,
+      isAsrBusy: false,
+      voiceTakeoverPaused: true,
+    }),
+  ).toBe(false);
 });

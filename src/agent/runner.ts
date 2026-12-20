@@ -213,6 +213,26 @@ export const completedReplaySteps = signal<number>(0);
 /** Whether a full-duplex realtime session currently has an active desktop operation. */
 export const realtimeActionRunning = signal<boolean>(false);
 
+export function shouldAutoClosePttSession(state: {
+  liveActive: boolean;
+  sessionMode: "idle" | "live" | "ptt";
+  pttHolding: boolean;
+  isTurnBusy: boolean;
+  hasSideReply: boolean;
+  isAsrBusy: boolean;
+  voiceTakeoverPaused: boolean;
+}): boolean {
+  return (
+    state.liveActive &&
+    state.sessionMode === "ptt" &&
+    !state.pttHolding &&
+    !state.isTurnBusy &&
+    !state.hasSideReply &&
+    !state.isAsrBusy &&
+    !state.voiceTakeoverPaused
+  );
+}
+
 let activeLiveActionCancelHook: (() => boolean) | null = null;
 let activeLiveSpeechInterruptHook: (() => boolean) | null = null;
 let activeLiveTextInjectHook: ((text: string) => void) | null = null;
@@ -5038,6 +5058,70 @@ export async function startRealtimeSession(
   let activeSideSpeech: LocalSpeechPipeline | null = null;
   let activeSideTurnGen = 0;
   let sideReplySeq = 0;
+  let pttAutoCloseAbort: AbortController | null = null;
+
+  const cancelPendingPttAutoClose = () => {
+    if (pttAutoCloseAbort) {
+      pttAutoCloseAbort.abort("cancelled");
+      pttAutoCloseAbort = null;
+    }
+  };
+
+  const canAutoClosePttNow = () =>
+    shouldAutoClosePttSession({
+      liveActive: realtimeLiveActive(),
+      sessionMode: realtimeSessionMode(),
+      pttHolding: realtimePttHolding(),
+      isTurnBusy,
+      hasSideReply: Boolean(activeSideAbort),
+      isAsrBusy: isAsrTranscribingOrQueued(),
+      voiceTakeoverPaused: pausedVoiceTask !== null,
+    });
+
+  /**
+   * Automatically tears down a standalone Push-to-Talk session (mic stream, SCStream capture,
+   * and floating status) once the task and its spoken reply complete, unless the user holds PTT
+   * again or another turn starts.
+   */
+  const schedulePttAutoCloseIfIdle = (reason: string) => {
+    if (!canAutoClosePttNow()) return;
+    cancelPendingPttAutoClose();
+    const ac = new AbortController();
+    pttAutoCloseAbort = ac;
+    const onStop = () => ac.abort("session_stopped");
+    sessionAbort.signal.addEventListener("abort", onStop, { once: true });
+    void (async () => {
+      try {
+        const mayHaveFreshSpeech =
+          settings().autoSpeakOutcome &&
+          (reason === "turn_completed" || reason === "side_reply_completed");
+        if (mayHaveFreshSpeech || isLocalSpeechBusy()) {
+          await waitForLocalSpeechIdle(20_000, ac.signal, {
+            minGraceMs: mayHaveFreshSpeech ? 320 : 120,
+          });
+        }
+        if (ac.signal.aborted || sessionAbort.signal.aborted) return;
+        if (!canAutoClosePttNow() || isLocalSpeechBusy()) return;
+        logEvent({
+          level: "info",
+          module: "session",
+          event: "session.ptt_auto_close",
+          sessionId: callSessionId ?? traceSessionId,
+          runId: callRunId,
+          mode: "ptt",
+          ok: true,
+          msg: `Auto-closed Push-to-Talk session (${reason})`,
+          data: { reason },
+        });
+        await stopRealtimeLiveCall({ silentSfx: true });
+      } finally {
+        sessionAbort.signal.removeEventListener("abort", onStop);
+        if (pttAutoCloseAbort === ac) {
+          pttAutoCloseAbort = null;
+        }
+      }
+    })();
+  };
   let activeSharedTurnGen = nextLocalTurnGen();
   let isTurnBusy = false;
   let isExecutingTools = false;
@@ -5351,6 +5435,9 @@ export async function startRealtimeSession(
                   ? "ptt_standby"
                   : "listening",
             );
+            if (realtimeSessionMode() === "ptt") {
+              schedulePttAutoCloseIfIdle("side_reply_completed");
+            }
           }
         }
       }
@@ -6887,6 +6974,9 @@ export async function startRealtimeSession(
             realtimeLiveStatus.set("聆听中…");
             syncLiveCursorState("listening", { keepDetached: turnUsedSpatialMouse });
           }
+          if (realtimeSessionMode() === "ptt" && !voiceTakeoverPaused) {
+            schedulePttAutoCloseIfIdle("turn_completed");
+          }
         }
         // Keep the simulated pointer stably parked for 4s after spatial actions (or until user
         // moves physical mouse) so hover controls/progress bars stay open & follow-ups stay seamless.
@@ -6903,6 +6993,7 @@ export async function startRealtimeSession(
     effectiveSpoken: string,
     opts?: { interruptedPivot?: boolean; coalesceReplace?: boolean },
   ) => {
+    cancelPendingPttAutoClose();
     const myTurnRunId = ++turnRunSeq;
     activeTurnRunId = myTurnRunId;
     lastUserInputAtMs = Date.now();
@@ -6971,6 +7062,9 @@ export async function startRealtimeSession(
             : "listening",
         { force: true },
       );
+      if (realtimeSessionMode() === "ptt") {
+        schedulePttAutoCloseIfIdle("task_cancelled");
+      }
     }
     return true;
   };
@@ -7391,6 +7485,7 @@ export async function startRealtimeSession(
           }
         },
         onBargeIn: () => {
+          cancelPendingPttAutoClose();
           // Immediately silence outgoing TTS (both foreground & side-channel) in ANY state,
           // accurately capturing the interrupted spoken excerpt even after LLM streaming finished,
           // WITHOUT destructively aborting an ongoing multi-step task before ASR classifies intent!
@@ -7400,12 +7495,16 @@ export async function startRealtimeSession(
             liveConversation = annotateInterruptedAssistantHistory(liveConversation, partial);
           }
           lastSpokenTurnState = null;
+          cancelPendingPttAutoClose();
           cancelSideChannelReply();
           activeSpeech?.cancel();
           activeSpeech = null;
           activeSharedTurnGen = nextLocalTurnGen();
         },
         onUserUtterance: handleIncomingUserInput,
+        onPttIdleWithoutTurn: (reason) => {
+          schedulePttAutoCloseIfIdle(reason);
+        },
         onSystemNote: (title, detail, ok) => {
           appendTimeline({ kind: "system", title, detail, ok });
           if (ok === false) {
@@ -7425,6 +7524,7 @@ export async function startRealtimeSession(
           if (activeLiveTurnSpeakHook === enqueueLiveSystemVoice) {
             activeLiveTurnSpeakHook = null;
           }
+          cancelPendingPttAutoClose();
           cancelSideChannelReply();
           if (!sessionAbort.signal.aborted) {
             sessionAbort.abort("session_stopped");
@@ -7509,15 +7609,26 @@ export async function startRealtimeSession(
 let liveToggleInFlight = false;
 let activeStopLiveCallPromise: Promise<void> | null = null;
 
-export async function stopRealtimeLiveCall(): Promise<void> {
+export async function stopRealtimeLiveCall(opts?: { silentSfx?: boolean }): Promise<void> {
   if (activeStopLiveCallPromise) {
     await activeStopLiveCallPromise;
     return;
   }
   const stopPromise = (async () => {
     const wasActive = realtimeLiveActive() || realtimeLiveConnecting();
+    const prevMode = realtimeSessionMode();
     realtimeActionRunning.set(false);
     await stopLocalLiveSession();
+    if (wasActive) {
+      logEvent({
+        level: "info",
+        module: "session",
+        event: "session.stop",
+        mode: prevMode === "ptt" ? "ptt" : "realtime",
+        ok: true,
+        msg: `Stopped ${prevMode} voice session`,
+      });
+    }
     if (lastRealtimeCallPrompt || lastRealtimeCallOutcome) {
       recordTaskEcho({
         sessionId: `live_${Date.now()}`,
@@ -7533,7 +7644,7 @@ export async function stopRealtimeLiveCall(): Promise<void> {
       const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
       scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
     }
-    if (wasActive) {
+    if (wasActive && !opts?.silentSfx) {
       playSfx("call_end");
     }
   })();
