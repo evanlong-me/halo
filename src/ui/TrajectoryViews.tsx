@@ -807,7 +807,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
               >
                 <StatusDot
                   color={replayStage() === "intent" ? theme().emerald : theme().textSecondary}
-                  size={4.5}
+                  size={3.5}
                   pulse={replayStage() === "intent"}
                 />
                 <Text
@@ -1033,7 +1033,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                       backgroundColor: theme().bgPillSubtle,
                     }}
                   >
-                    <StatusDot color={theme().emerald} size={4} />
+                    <StatusDot color={theme().emerald} size={3.5} />
                     <Text
                       style={{
                         ...TEXT_BASE,
@@ -1115,7 +1115,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                <StatusDot color={theme().textPrimary} size={5} />
+                <StatusDot color={theme().textPrimary} size={3.5} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
                   {(breakdown()?.cachedTokens ?? 0) > 0 ? "新增输入" : "输入"}
                 </Text>
@@ -1138,7 +1138,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
 
               <If when={(breakdown()?.cachedTokens ?? 0) > 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                  <StatusDot color={theme().emerald} size={5} />
+                  <StatusDot color={theme().emerald} size={3.5} />
                   <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>缓存读取</Text>
                   <Text
                     style={{
@@ -1155,7 +1155,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
               </If>
 
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                <StatusDot color={theme().iconViolet} size={5} />
+                <StatusDot color={theme().iconViolet} size={3.5} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>输出</Text>
                 <Text
                   style={{
@@ -1381,10 +1381,10 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                 {(step, idx) => (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <If when={step().status === "in_progress"}>
-                      <StatusDot color={theme().emerald} size={4.5} pulse />
+                      <StatusDot color={theme().emerald} size={3.5} pulse />
                     </If>
                     <If when={step().status === "done"}>
-                      <StatusDot color={theme().emerald} size={4.5} />
+                      <StatusDot color={theme().emerald} size={3.5} />
                     </If>
                     <If when={step().status === "pending" || step().status === "skipped"}>
                       <Text
@@ -1461,7 +1461,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                       {/* Step index */}
                       <View style={{ width: 20, alignItems: "flex-end", flexShrink: 0 }}>
                         <If when={isActive()}>
-                          <StatusDot color={theme().emerald} size={5.5} pulse />
+                          <StatusDot color={theme().emerald} size={4} pulse />
                         </If>
                         <If when={!isActive()}>
                           <Text
@@ -1610,7 +1610,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                 <StatusDot
                   color={t().ok === false ? theme().rose : theme().emerald}
-                  size={4}
+                  size={3.5}
                 />
                 <Text
                   style={{
@@ -1643,7 +1643,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
             <If when={replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking}>
-              <StatusDot color={theme().emerald} size={4.5} pulse />
+              <StatusDot color={theme().emerald} size={3.5} pulse />
             </If>
             <If when={!(replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking)}>
               <SvgIcon src={volumeIcon} size={11.5} color={theme().textMuted} />

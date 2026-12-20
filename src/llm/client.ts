@@ -2413,7 +2413,7 @@ export async function fetchProviderModels(
         signal: ctrl.signal,
       });
       const data = (await resp.json().catch(() => ({}))) as {
-        data?: Array<{ id?: string; display_name?: string }>;
+        data?: Array<{ id?: string; display_name?: string; created_at?: string }>;
         error?: { message?: string };
       };
       if (!resp.ok) {
@@ -2423,10 +2423,7 @@ export async function fetchProviderModels(
       for (const item of data.data ?? []) {
         const id = String(item.id ?? "").trim();
         if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
-        const entry = inferModelCapabilities(preset.id, id);
-        if (item.display_name && item.display_name.trim() && item.display_name !== id) {
-          entry.label = item.display_name.trim();
-        }
+        const entry = inferModelCapabilities(preset.id, id, undefined, item.created_at);
         list.push(entry);
       }
       setFetchedProviderModels(preset.id, list);
@@ -2442,7 +2439,7 @@ export async function fetchProviderModels(
       signal: ctrl.signal,
     });
     const data = (await resp.json().catch(() => ({}))) as {
-      data?: Array<{ id?: string }>;
+      data?: Array<{ id?: string; created?: number; created_at?: string }>;
       error?: { message?: string };
       message?: string;
     };
@@ -2453,7 +2450,7 @@ export async function fetchProviderModels(
     for (const item of data.data ?? []) {
       const id = String(item.id ?? "").trim();
       if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
-      list.push(inferModelCapabilities(preset.id, id));
+      list.push(inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at));
     }
     setFetchedProviderModels(preset.id, list);
     return list;

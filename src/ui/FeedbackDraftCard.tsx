@@ -53,7 +53,7 @@ export function FeedbackDraftCard() {
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
-              <StatusDot color={theme().emerald} size={5} />
+              <StatusDot color={theme().emerald} size={3.5} />
               <Text
                 style={{
                   ...TEXT_BASE,
@@ -179,7 +179,7 @@ export function FeedbackDraftCard() {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
             <StatusDot
               color={notice()?.ok ? theme().emerald : theme().rose}
-              size={5}
+              size={3.5}
             />
             <Text
               style={{

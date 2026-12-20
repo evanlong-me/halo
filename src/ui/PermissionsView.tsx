@@ -242,7 +242,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                     >
                       <View style={{ flex: 1, gap: 2 }}>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                          <StatusDot color={statusDotColor(item().status)} size={4.5} />
+                          <StatusDot color={statusDotColor(item().status)} size={3.5} />
                           <Text
                             style={{
                               ...TEXT_BASE,

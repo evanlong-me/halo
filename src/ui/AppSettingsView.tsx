@@ -163,7 +163,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           ? theme().amber
                           : theme().textFaint
                 }
-                size={4.5}
+                size={3.5}
                 pulse={isDownloading()}
               />
               <Text
@@ -751,7 +751,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
                         <StatusDot
                           color={voiceReadiness().hasError ? theme().rose : theme().amber}
-                          size={4.5}
+                          size={3.5}
                           pulse={voiceReadiness().downloading}
                         />
                         <Text

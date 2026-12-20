@@ -10,6 +10,7 @@ import {
   getMergedCatalogForProvider,
   getProviderCreds,
   getProviderForRole,
+  inferModelReleaseTimestamp,
   PROVIDERS,
   setActiveProviderId,
   setModelSlot,
@@ -191,8 +192,6 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       ? merged.filter(
           (m) =>
             m.id.toLowerCase().includes(q) ||
-            (m.note ?? "").toLowerCase().includes(q) ||
-            (m.label ?? "").toLowerCase().includes(q) ||
             preset.shortName.toLowerCase().includes(q) ||
             preset.name.toLowerCase().includes(q),
         )
@@ -205,10 +204,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
     mapped.sort((a, b) => {
       if (a.supported !== b.supported) return a.supported ? -1 : 1;
-      if (Boolean(a.entry.recommended) !== Boolean(b.entry.recommended)) {
-        return a.entry.recommended ? -1 : 1;
-      }
-      return 0;
+      const ta = a.entry.releasedAt ?? inferModelReleaseTimestamp(a.entry.id);
+      const tb = b.entry.releasedAt ?? inferModelReleaseTimestamp(b.entry.id);
+      if (tb !== ta) return tb - ta;
+      return a.entry.id.localeCompare(b.entry.id);
     });
     return mapped;
   };
@@ -356,7 +355,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             color={
                               hasAuth(p().id) ? theme().emerald : theme().textFaint
                             }
-                            size={4.5}
+                            size={3.5}
                           />
                           <Text
                             style={{
@@ -457,12 +456,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                           playSfx("confirm");
                         }}
                         style={{
-                          minHeight: 36,
+                          height: 30,
                           flexDirection: "row",
                           alignItems: "center",
                           justifyContent: "space-between",
                           paddingHorizontal: 9,
-                          paddingVertical: 5,
                           borderRadius: THEME.radiusControl,
                           borderCurve: "continuous",
                           gap: 8,
@@ -478,52 +476,29 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             : undefined
                         }
                       >
-                        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                          <View
+                        <View
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <If when={isPicked()}>
+                            <StatusDot color={theme().emerald} size={3.5} />
+                          </If>
+                          <Text
                             style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 6,
+                              ...TEXT_BASE,
+                              fontSize: 11.5,
+                              fontWeight: isPicked() ? "600" : "400",
+                              numberOfLines: 1,
+                              color: isPicked() ? theme().textPrimary : theme().textBody,
                             }}
                           >
-                            <If when={isPicked()}>
-                              <StatusDot color={theme().emerald} size={4.5} />
-                            </If>
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                fontSize: 11.5,
-                                fontWeight: isPicked() ? "600" : "500",
-                                numberOfLines: 1,
-                                color: theme().textPrimary,
-                              }}
-                            >
-                              {row().entry.id}
-                            </Text>
-                            <If when={Boolean(row().entry.recommended && row().supported)}>
-                              <Text
-                                style={{
-                                  ...TEXT_BASE,
-                                  fontSize: 9.5,
-                                  color: theme().emerald,
-                                }}
-                              >
-                                推荐
-                              </Text>
-                            </If>
-                          </View>
-                          <If when={Boolean(row().entry.note || row().entry.label)}>
-                            <Text
-                              style={{
-                                ...TEXT_BASE,
-                                fontSize: 10,
-                                numberOfLines: 1,
-                                color: theme().textMuted,
-                              }}
-                            >
-                              {row().entry.note || row().entry.label || ""}
-                            </Text>
-                          </If>
+                            {row().entry.id}
+                          </Text>
                         </View>
 
                         <If when={!row().supported && Boolean(row().reason)}>
@@ -672,7 +647,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             >
                               <StatusDot
                                 color={slotAuthed() ? theme().emerald : theme().amber}
-                                size={4.5}
+                                size={3.5}
                               />
                               <Text
                                 style={{

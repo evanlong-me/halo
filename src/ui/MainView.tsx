@@ -343,7 +343,7 @@ export function MainView(props: MainViewProps) {
           <If when={Boolean(headerStatus().dotColor)}>
             <StatusDot
               color={headerStatus().dotColor ?? theme().emerald}
-              size={5}
+              size={3.5}
               pulse={headerStatus().pulse}
             />
           </If>
@@ -490,7 +490,7 @@ export function MainView(props: MainViewProps) {
                   }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <StatusDot color={theme().emerald} size={4.5} pulse />
+                    <StatusDot color={theme().emerald} size={3.5} pulse />
                     <Text
                       style={{
                         ...TEXT_BASE,
@@ -615,7 +615,7 @@ export function MainView(props: MainViewProps) {
                   }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
-                    <StatusDot color={theme().emerald} size={4.5} />
+                    <StatusDot color={theme().emerald} size={3.5} />
                     <Text
                       style={{
                         ...TEXT_BASE,
@@ -731,7 +731,7 @@ export function MainView(props: MainViewProps) {
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
                       <StatusDot
                         color={setupStepPermsDone() ? theme().emerald : theme().amber}
-                        size={4.5}
+                        size={3.5}
                       />
                       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                         <Text
@@ -783,7 +783,7 @@ export function MainView(props: MainViewProps) {
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
                       <StatusDot
                         color={setupStepKeyDone() ? theme().emerald : theme().amber}
-                        size={4.5}
+                        size={3.5}
                       />
                       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                         <Text
@@ -845,7 +845,7 @@ export function MainView(props: MainViewProps) {
                                 ? theme().rose
                                 : theme().amber
                           }
-                          size={4.5}
+                          size={3.5}
                           pulse={voiceReadiness().downloading}
                         />
                         <Text
@@ -985,7 +985,7 @@ export function MainView(props: MainViewProps) {
                       }}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
-                        <StatusDot color={theme().amber} size={4.5} pulse />
+                        <StatusDot color={theme().amber} size={3.5} pulse />
                         <Text
                           style={{
                             ...TEXT_BASE,
@@ -1028,7 +1028,7 @@ export function MainView(props: MainViewProps) {
                     hoverStyle={{ backgroundColor: theme().bgRowHover }}
                   >
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <StatusDot color={theme().amber} size={4.5} />
+                      <StatusDot color={theme().amber} size={3.5} />
                       <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
                         语音唤醒快捷键均已关闭
                       </Text>
@@ -1086,7 +1086,7 @@ export function MainView(props: MainViewProps) {
                       ? theme().amber
                       : theme().emerald
                 }
-                size={4.5}
+                size={3.5}
                 pulse={
                   updateState().status === "downloading" || updateState().status === "installing"
                 }
@@ -1168,7 +1168,6 @@ export function MainView(props: MainViewProps) {
           <If when={updateState().status === "downloading"}>
             <DownloadProgressBar
               progress={updateState().progress}
-              color={theme().emerald}
               indeterminate={updateState().progress <= 0}
               compact
             />
@@ -1199,7 +1198,7 @@ export function MainView(props: MainViewProps) {
                     ? theme().amber
                     : theme().textPrimary
               }
-              size={4.5}
+              size={3.5}
               pulse={agentStatus() !== "error"}
             />
             <Text
@@ -1270,7 +1269,7 @@ export function MainView(props: MainViewProps) {
         >
           <StatusDot
             color={hasKey() && isLocalVoiceReady() ? theme().emerald : theme().amber}
-            size={5}
+            size={3.5}
             pulse={agentStatus() === "running" || voiceReadiness().downloading}
           />
           <Text

@@ -33,6 +33,7 @@ export interface ThemePalette {
   divider: string;
   dividerSoft: string;
   progressTrack: string;
+  progressFill: string;
 
   // Monochrome ink hierarchy
   textPrimary: string;
@@ -102,7 +103,8 @@ export const DARK_THEME: ThemePalette = {
   borderWindow: "rgba(255, 255, 255, 0.13)",
   divider: "rgba(255, 255, 255, 0.085)",
   dividerSoft: "rgba(255, 255, 255, 0.05)",
-  progressTrack: "rgba(255, 255, 255, 0.10)",
+  progressTrack: "rgba(255, 255, 255, 0.12)",
+  progressFill: "#FFFFFF",
 
   textPrimary: "#F5F5F7",
   textBody: "#D4D4D8",
@@ -149,6 +151,7 @@ export const LIGHT_THEME: ThemePalette = {
   divider: "rgba(0, 0, 0, 0.08)",
   dividerSoft: "rgba(0, 0, 0, 0.05)",
   progressTrack: "rgba(0, 0, 0, 0.10)",
+  progressFill: "#18181B",
 
   textPrimary: "#18181B",
   textBody: "#27272A",

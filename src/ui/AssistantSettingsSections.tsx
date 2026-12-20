@@ -219,7 +219,6 @@ export function UpdateSettingsSection() {
           <If when={st().status === "downloading"}>
             <DownloadProgressBar
               progress={st().progress}
-              color={theme().emerald}
               indeterminate={st().progress <= 0}
             />
           </If>
@@ -1205,7 +1204,7 @@ export function SkillsAndMcpSettingsSection() {
                         <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7 }}>
                           <StatusDot
                             color={dotColor()}
-                            size={4.5}
+                            size={3.5}
                             pulse={rt()?.status === "connecting"}
                           />
                           <Text

@@ -15,7 +15,7 @@ import {
   updatePromptOpen,
   updateState,
 } from "../agent/updater";
-import { DownloadProgressBar, UIButton } from "./primitives";
+import { DownloadProgressBar, StatusDot, UIButton } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_APPEARANCE } from "./theme";
 
 export function UpdatePromptWindow() {
@@ -162,15 +162,7 @@ export function UpdatePromptWindow() {
               >
                 {headline()}
               </Text>
-              <View
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: statusDotColor(),
-                  flexShrink: 0,
-                }}
-              />
+              <StatusDot color={statusDotColor()} size={3.5} />
             </View>
 
             <View style={{ flexDirection: "row", alignItems: "center" }}>
@@ -236,7 +228,6 @@ export function UpdatePromptWindow() {
               </Text>
               <DownloadProgressBar
                 progress={st().progress}
-                color={theme().emerald}
                 indeterminate={st().progress <= 0}
               />
             </View>

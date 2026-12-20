@@ -19,6 +19,8 @@ export interface ModelCatalogEntry {
   label?: string;
   note?: string;
   recommended?: boolean;
+  /** Unix timestamp in milliseconds representing when the model was released. */
+  releasedAt?: number;
   capabilities: ModelCapabilities;
   source?: "builtin" | "fetched";
 }
@@ -369,6 +371,169 @@ export function isLocalModelEndpoint(params: {
   return isLocalModelName(params.model);
 }
 
+function utcDateMs(year: number, month: number, day: number): number {
+  return Date.UTC(year, month - 1, day);
+}
+
+/**
+ * Normalizes an API-supplied model creation timestamp or infers an approximate
+ * release timestamp (Unix ms) from a model identifier so model pickers can sort
+ * consistently from newest to oldest.
+ */
+export function inferModelReleaseTimestamp(
+  modelId: string,
+  apiCreated?: number | string | null,
+): number {
+  if (typeof apiCreated === "number" && Number.isFinite(apiCreated) && apiCreated > 0) {
+    // OpenAI-compatible `/v1/models` returns Unix seconds; handle ms defensively.
+    return apiCreated > 1e12 ? Math.trunc(apiCreated) : Math.trunc(apiCreated * 1000);
+  }
+  if (typeof apiCreated === "string" && apiCreated.trim()) {
+    const parsed = Date.parse(apiCreated.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+
+  const clean = modelId.trim().toLowerCase();
+  if (!clean) return 0;
+
+  // 1. Explicit full date in model id: YYYY-MM-DD or YYYYMMDD (2020..2035)
+  const dashDate = /(?:^|[^0-9])(20[23]\d)-([01]\d)-([0-3]\d)(?:[^0-9]|$)/.exec(clean);
+  if (dashDate) {
+    const y = Number(dashDate[1]);
+    const m = Number(dashDate[2]);
+    const d = Number(dashDate[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) return utcDateMs(y, m, d);
+  }
+  const compactDate = /(?:^|[^0-9])(20[23]\d)([01]\d)([0-3]\d)(?:[^0-9]|$)/.exec(clean);
+  if (compactDate) {
+    const y = Number(compactDate[1]);
+    const m = Number(compactDate[2]);
+    const d = Number(compactDate[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) return utcDateMs(y, m, d);
+  }
+  const yearMonth = /(?:^|[^0-9])(20[23]\d)-([01]\d)(?:[^0-9]|$)/.exec(clean);
+  if (yearMonth) {
+    const y = Number(yearMonth[1]);
+    const m = Number(yearMonth[2]);
+    if (m >= 1 && m <= 12) return utcDateMs(y, m, 1);
+  }
+
+  // 2. Known model families & version heuristics (newest -> oldest)
+  const familyRules: Array<[RegExp, number]> = [
+    // OpenAI
+    [/^gpt-6\.3\b/, utcDateMs(2026, 11, 1)],
+    [/^gpt-6\.2\b/, utcDateMs(2026, 9, 1)],
+    [/^gpt-6\.1\b/, utcDateMs(2026, 7, 1)],
+    [/^gpt-6(?:\b|-)/, utcDateMs(2026, 5, 1)],
+    [/^gpt-5\.4\b/, utcDateMs(2026, 3, 1)],
+    [/^gpt-5\.3\b/, utcDateMs(2026, 1, 15)],
+    [/^gpt-5\.2\b/, utcDateMs(2025, 12, 1)],
+    [/^gpt-5\.1\b/, utcDateMs(2025, 10, 1)],
+    [/^gpt-5(?:\b|-)/, utcDateMs(2025, 8, 7)],
+    [/^o4(?:\b|-)/, utcDateMs(2025, 4, 16)],
+    [/^gpt-4\.1(?:\b|-)/, utcDateMs(2025, 4, 14)],
+    [/^o3(?:\b|-)/, utcDateMs(2025, 4, 16)],
+    [/^gpt-4\.5\b/, utcDateMs(2025, 2, 27)],
+    [/^o1(?:\b|-)/, utcDateMs(2024, 12, 5)],
+    [/^gpt-4o-mini\b/, utcDateMs(2024, 7, 18)],
+    [/^gpt-4o\b/, utcDateMs(2024, 5, 13)],
+    [/^gpt-4-turbo\b/, utcDateMs(2024, 4, 9)],
+    [/^gpt-4\b/, utcDateMs(2023, 3, 14)],
+    [/^gpt-3\.5\b/, utcDateMs(2023, 3, 1)],
+
+    // Anthropic Claude
+    [/^claude-opus-5-5\b/, utcDateMs(2026, 10, 15)],
+    [/^claude-sonnet-5-5\b/, utcDateMs(2026, 10, 10)],
+    [/^claude-haiku-5-5\b/, utcDateMs(2026, 10, 5)],
+    [/^claude-fable-5-2\b/, utcDateMs(2026, 6, 1)],
+    [/^claude-.*5-5\b/, utcDateMs(2026, 10, 1)],
+    [/^claude-.*5-2\b/, utcDateMs(2026, 6, 1)],
+    [/^claude-.*5(?:\b|-)/, utcDateMs(2026, 4, 1)],
+    [/^claude-.*4-6\b/, utcDateMs(2026, 2, 1)],
+    [/^claude-.*4-5\b/, utcDateMs(2025, 10, 1)],
+    [/^claude-.*4-1\b/, utcDateMs(2025, 8, 5)],
+    [/^claude-.*4(?:\b|-)/, utcDateMs(2025, 5, 22)],
+    [/^claude-3-7\b/, utcDateMs(2025, 2, 24)],
+    [/^claude-3-5-haiku\b/, utcDateMs(2024, 10, 22)],
+    [/^claude-3-5-sonnet\b/, utcDateMs(2024, 10, 22)],
+    [/^claude-3-/, utcDateMs(2024, 3, 4)],
+
+    // Google Gemini
+    [/^gemini-4-carbon\b/, utcDateMs(2026, 11, 10)],
+    [/^gemini-4-neon\b/, utcDateMs(2026, 10, 20)],
+    [/^gemini-4-hydrogen\b/, utcDateMs(2026, 9, 15)],
+    [/^gemini-4(?:\b|-)/, utcDateMs(2026, 9, 1)],
+    [/^gemini-3\.8\b/, utcDateMs(2026, 6, 15)],
+    [/^gemini-3\.5\b/, utcDateMs(2026, 3, 1)],
+    [/^gemini-3(?:\b|-|\.)/, utcDateMs(2025, 11, 18)],
+    [/^gemini-2\.5-flash-lite\b/, utcDateMs(2025, 6, 17)],
+    [/^gemini-2\.5\b/, utcDateMs(2025, 5, 1)],
+    [/^gemini-2\.0\b/, utcDateMs(2025, 2, 5)],
+    [/^gemini-1\.5\b/, utcDateMs(2024, 5, 14)],
+
+    // Qwen
+    [/^qwen3\.7\b/, utcDateMs(2026, 9, 1)],
+    [/^qwen3\.6\b/, utcDateMs(2026, 6, 1)],
+    [/^qwen3\.5\b/, utcDateMs(2026, 2, 1)],
+    [/^qwen3-vl\b/, utcDateMs(2025, 10, 1)],
+    [/^qwen3(?:\b|-|\.)/, utcDateMs(2025, 4, 29)],
+    [/^qwen2\.5\b/, utcDateMs(2024, 9, 19)],
+    [/^qwen-max\b/, utcDateMs(2025, 1, 28)],
+    [/^qwen-plus\b/, utcDateMs(2025, 1, 25)],
+    [/^qwen-turbo\b/, utcDateMs(2024, 9, 1)],
+
+    // DeepSeek
+    [/^deepseek-v4-pro\b/, utcDateMs(2026, 8, 15)],
+    [/^deepseek-v4\b/, utcDateMs(2026, 8, 1)],
+    [/^deepseek-v3\.2\b/, utcDateMs(2025, 12, 1)],
+    [/^deepseek-v3\.1\b/, utcDateMs(2025, 8, 21)],
+    [/^deepseek-r1\b/, utcDateMs(2025, 1, 20)],
+    [/^deepseek-reasoner\b/, utcDateMs(2025, 1, 20)],
+    [/^deepseek-v3\b/, utcDateMs(2024, 12, 26)],
+    [/^deepseek-chat\b/, utcDateMs(2024, 12, 26)],
+
+    // Zhipu GLM
+    [/^glm-5(?:\b|-|\.)/, utcDateMs(2026, 6, 1)],
+    [/^glm-4\.6v\b/, utcDateMs(2025, 12, 8)],
+    [/^glm-4\.6\b/, utcDateMs(2025, 9, 30)],
+    [/^glm-4\.5\b/, utcDateMs(2025, 7, 28)],
+    [/^glm-4-flash\b/, utcDateMs(2024, 8, 29)],
+    [/^glm-4\b/, utcDateMs(2024, 6, 5)],
+
+    // Kimi
+    [/^kimi-k2\.5\b/, utcDateMs(2026, 1, 27)],
+    [/^kimi-k2\b/, utcDateMs(2025, 7, 11)],
+
+    // Doubao
+    [/^doubao-1-5-ui-tars\b/, utcDateMs(2025, 4, 15)],
+    [/^doubao-1-5-vision-pro\b/, utcDateMs(2025, 1, 22)],
+    [/^doubao-1-5-lite\b/, utcDateMs(2025, 1, 15)],
+
+    // MiniMax
+    [/^minimax-m2\.5\b/, utcDateMs(2026, 2, 12)],
+    [/^minimax-m2\b/, utcDateMs(2025, 10, 27)],
+    [/^minimax-m1\b/, utcDateMs(2025, 6, 16)],
+    [/^minimax-text-01\b/, utcDateMs(2025, 1, 15)],
+  ];
+
+  for (const [re, ts] of familyRules) {
+    if (re.test(clean)) return ts;
+  }
+
+  return 0;
+}
+
+export function sortCatalogByReleaseDate<T extends { id: string; releasedAt?: number }>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort((a, b) => {
+    const ta = a.releasedAt ?? inferModelReleaseTimestamp(a.id);
+    const tb = b.releasedAt ?? inferModelReleaseTimestamp(b.id);
+    if (tb !== ta) return tb - ta;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 export const PROVIDERS: ProviderPreset[] = [
   {
     id: "openai",
@@ -380,42 +545,40 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultModel: DEFAULT_CONTROL_MODEL_ID,
     defaultBackgroundModel: DEFAULT_BACKGROUND_MODEL_ID,
     models: [
-      DEFAULT_CONTROL_MODEL_ID,
       "gpt-6.3-astra",
       "gpt-6.2-sol",
+      DEFAULT_CONTROL_MODEL_ID,
       DEFAULT_BACKGROUND_MODEL_ID,
       "gpt-4.1-mini",
     ],
     catalogModels: [
       {
-        id: "gpt-6.1-terra",
-        note: "超高速桌面操控 · 推荐",
-        recommended: true,
-        capabilities: { vision: true, tools: true, background: true },
-        source: "builtin",
-      },
-      {
         id: "gpt-6.3-astra",
-        note: "旗舰推理 · 复杂多步任务",
+        releasedAt: utcDateMs(2026, 11, 1),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-6.2-sol",
-        note: "均衡主力 · 速度与精度兼顾",
+        releasedAt: utcDateMs(2026, 9, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6.1-terra",
+        releasedAt: utcDateMs(2026, 7, 1),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-6-luna",
-        note: "高速轻量 · 后台记忆默认",
-        recommended: true,
+        releasedAt: utcDateMs(2026, 5, 1),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gpt-4.1-mini",
-        note: "经典轻量",
+        releasedAt: utcDateMs(2025, 4, 14),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
@@ -432,31 +595,29 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.anthropic.com/v1",
     defaultModel: "claude-sonnet-5-5",
     defaultBackgroundModel: "claude-haiku-5-5",
-    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5"],
+    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
     catalogModels: [
       {
-        id: "claude-sonnet-5-5",
-        note: "速度与桌面操控精度均衡",
-        recommended: true,
-        capabilities: { vision: true, tools: true, background: true },
-        source: "builtin",
-      },
-      {
         id: "claude-opus-5-5",
-        note: "旗舰深度推理",
+        releasedAt: utcDateMs(2026, 10, 15),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
-        id: "claude-fable-5-2",
-        note: "长程多步任务专精",
+        id: "claude-sonnet-5-5",
+        releasedAt: utcDateMs(2026, 10, 10),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "claude-haiku-5-5",
-        note: "超低延迟轻量后台",
-        recommended: true,
+        releasedAt: utcDateMs(2026, 10, 5),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-fable-5-2",
+        releasedAt: utcDateMs(2026, 6, 1),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
@@ -474,42 +635,40 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultModel: "gemini-4-hydrogen",
     defaultBackgroundModel: "gemini-3.8-flash",
     models: [
-      "gemini-4-hydrogen",
-      "gemini-4-neon",
       "gemini-4-carbon",
+      "gemini-4-neon",
+      "gemini-4-hydrogen",
       "gemini-3.8-flash",
       "gemini-2.5-flash-lite",
     ],
     catalogModels: [
       {
-        id: "gemini-4-hydrogen",
-        note: "日常桌面操控主力",
-        recommended: true,
+        id: "gemini-4-carbon",
+        releasedAt: utcDateMs(2026, 11, 10),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-4-neon",
-        note: "高速高精度分析与代码",
+        releasedAt: utcDateMs(2026, 10, 20),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
-        id: "gemini-4-carbon",
-        note: "旗舰深度推理",
+        id: "gemini-4-hydrogen",
+        releasedAt: utcDateMs(2026, 9, 15),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-3.8-flash",
-        note: "高速轻量 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2026, 6, 15),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-2.5-flash-lite",
-        note: "极速低成本文本整理",
+        releasedAt: utcDateMs(2025, 6, 17),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
@@ -526,31 +685,29 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     defaultModel: "qwen3.6-plus",
     defaultBackgroundModel: "qwen-turbo",
-    models: ["qwen3.6-plus", "qwen3.7-max", "qwen3-vl-max", "qwen-turbo"],
+    models: ["qwen3.7-max", "qwen3.6-plus", "qwen3-vl-max", "qwen-turbo"],
     catalogModels: [
       {
-        id: "qwen3.6-plus",
-        note: "多模态均衡操控",
-        recommended: true,
+        id: "qwen3.7-max",
+        releasedAt: utcDateMs(2026, 9, 1),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
-        id: "qwen3.7-max",
-        note: "旗舰多模态推理",
+        id: "qwen3.6-plus",
+        releasedAt: utcDateMs(2026, 6, 1),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "qwen3-vl-max",
-        note: "视觉定位专精",
+        releasedAt: utcDateMs(2025, 10, 1),
         capabilities: { vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "qwen-turbo",
-        note: "纯文本轻量 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2024, 9, 1),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -567,25 +724,23 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.deepseek.com/v1",
     defaultModel: "deepseek-v4",
     defaultBackgroundModel: "deepseek-chat",
-    models: ["deepseek-v4", "deepseek-v4-pro", "deepseek-chat"],
+    models: ["deepseek-v4-pro", "deepseek-v4", "deepseek-chat"],
     catalogModels: [
       {
-        id: "deepseek-v4",
-        note: "原生多模态推理",
-        recommended: true,
-        capabilities: { vision: true, tools: true, background: true },
-        source: "builtin",
-      },
-      {
         id: "deepseek-v4-pro",
-        note: "纯文本高阶推理",
+        releasedAt: utcDateMs(2026, 8, 15),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
       {
+        id: "deepseek-v4",
+        releasedAt: utcDateMs(2026, 8, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
         id: "deepseek-chat",
-        note: "高性价比轻量 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2024, 12, 26),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -606,21 +761,19 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "glm-4.6v",
-        note: "视觉理解与桌面操控",
-        recommended: true,
+        releasedAt: utcDateMs(2025, 12, 8),
         capabilities: { vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "glm-4.6",
-        note: "纯文本通用推理",
+        releasedAt: utcDateMs(2025, 9, 30),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "glm-4-flash",
-        note: "免费高速 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2024, 8, 29),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -641,15 +794,13 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "kimi-k2.5",
-        note: "长上下文多模态 Agent",
-        recommended: true,
+        releasedAt: utcDateMs(2026, 1, 27),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "kimi-k2-turbo-preview",
-        note: "纯文本高速 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2025, 7, 11),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -670,21 +821,19 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "doubao-1-5-ui-tars",
-        note: "GUI 桌面定位专精",
-        recommended: true,
+        releasedAt: utcDateMs(2025, 4, 15),
         capabilities: { vision: true, tools: true, background: false },
         source: "builtin",
       },
       {
         id: "doubao-1-5-vision-pro",
-        note: "通用多模态视觉",
+        releasedAt: utcDateMs(2025, 1, 22),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "doubao-1-5-lite",
-        note: "纯文本轻量 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2025, 1, 15),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -705,15 +854,13 @@ export const PROVIDERS: ProviderPreset[] = [
     catalogModels: [
       {
         id: "MiniMax-M2.5",
-        note: "多模态 Agent 旗舰",
-        recommended: true,
+        releasedAt: utcDateMs(2026, 2, 12),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "MiniMax-Text-01",
-        note: "纯文本长上下文 · 后台推荐",
-        recommended: true,
+        releasedAt: utcDateMs(2025, 1, 15),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -795,6 +942,7 @@ export function inferModelCapabilities(
   providerId: string,
   modelId: string,
   _supportedMethods?: string[],
+  apiCreated?: number | string | null,
 ): ModelCatalogEntry {
   const clean = modelId.trim();
   const low = clean.toLowerCase();
@@ -826,6 +974,7 @@ export function inferModelCapabilities(
 
   return {
     id: clean,
+    releasedAt: inferModelReleaseTimestamp(clean, apiCreated),
     capabilities: {
       vision: isVision,
       tools: true,
@@ -839,11 +988,35 @@ export function getMergedCatalogForProvider(providerId: string): ModelCatalogEnt
   const preset = PROVIDERS.find((p) => p.id === providerId);
   const builtin = preset?.catalogModels ?? [];
   const fetched = fetchedProviderModels()[providerId] ?? [];
-  if (fetched.length === 0) return builtin;
+  if (fetched.length === 0) return sortCatalogByReleaseDate(builtin);
 
-  const seen = new Set(builtin.map((m) => m.id.toLowerCase()));
-  const extra = fetched.filter((m) => !seen.has(m.id.toLowerCase()));
-  return [...builtin, ...extra];
+  const fetchedById = new Map<string, ModelCatalogEntry>();
+  for (const item of fetched) {
+    fetchedById.set(item.id.toLowerCase(), item);
+  }
+
+  const seen = new Set<string>();
+  const merged: ModelCatalogEntry[] = [];
+  for (const b of builtin) {
+    const key = b.id.toLowerCase();
+    seen.add(key);
+    const f = fetchedById.get(key);
+    merged.push({
+      ...b,
+      releasedAt:
+        f?.releasedAt && f.releasedAt > 0
+          ? f.releasedAt
+          : (b.releasedAt ?? inferModelReleaseTimestamp(b.id)),
+    });
+  }
+  for (const f of fetched) {
+    const key = f.id.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(f);
+    }
+  }
+  return sortCatalogByReleaseDate(merged);
 }
 
 export function evaluateProviderForRole(

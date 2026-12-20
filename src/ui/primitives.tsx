@@ -49,7 +49,7 @@ export function SectionTitle(props: { text: string; right?: string; icon?: Image
 }
 
 export function StatusDot(props: { color: string; size?: number; pulse?: boolean }) {
-  const s = props.size ?? 5;
+  const s = props.size ?? 3.5;
   return (
     <View
       style={{
@@ -57,6 +57,7 @@ export function StatusDot(props: { color: string; size?: number; pulse?: boolean
         height: s,
         borderRadius: s / 2,
         backgroundColor: props.color,
+        flexShrink: 0,
         transitionProperty: "background-color, opacity",
         transitionDuration: "180ms",
         transitionTimingFunction: "ease-out",
@@ -97,79 +98,76 @@ export function SvgIcon(props: { src: ImageAsset; size?: number; color?: string 
 
 export function DownloadProgressBar(props: {
   progress: number;
-  color?: string;
-  segments?: number;
   compact?: boolean;
   showPercent?: boolean;
   indeterminate?: boolean;
 }) {
-  const count = () => Math.max(8, Math.min(32, props.segments ?? (props.compact ? 16 : 24)));
   const clamped = () => Math.max(0, Math.min(1, Number.isFinite(props.progress) ? props.progress : 0));
   const pct = () => Math.round(clamped() * 100);
-  const fillColor = () => props.color ?? theme().textPrimary;
-  const activeCount = () => {
-    if (props.indeterminate) return 0;
-    return Math.min(count(), Math.floor(clamped() * count()));
-  };
-  const frontierIdx = () => {
-    if (props.indeterminate) return 0;
-    const filled = activeCount();
-    return filled < count() ? filled : -1;
-  };
-  const indices = () => Array.from({ length: count() }, (_, i) => i);
-  const tallH = () => (props.compact ? 5 : 7);
-  const restH = () => (props.compact ? 2.5 : 3.5);
+  const trackH = () => (props.compact ? 1.5 : 2);
+  const isWaiting = () => Boolean(props.indeterminate && clamped() <= 0);
 
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: props.compact ? 7 : 9 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: props.compact ? 8 : 10 }}>
       <View
         style={{
           flex: 1,
-          height: tallH() + 2,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: props.compact ? 2 : 2.5,
+          height: trackH(),
+          borderRadius: 999,
+          overflow: "hidden",
+          position: "relative",
+          backgroundColor: theme().progressTrack,
         }}
       >
-        <Each of={indices()} key={(i) => String(i)}>
-          {(idx) => {
-            const isFilled = () => idx() < activeCount();
-            const isFrontier = () => idx() === frontierIdx();
-            return (
-              <View
-                style={{
-                  flex: 1,
-                  height: isFilled() || isFrontier() ? tallH() : restH(),
-                  borderRadius: 1.5,
-                  backgroundColor:
-                    isFilled() || isFrontier() ? fillColor() : theme().progressTrack,
-                  opacity: isFilled() ? 1 : isFrontier() ? 0.72 : 0.9,
-                  animationName: isFrontier() ? "pulse" : "none",
-                  animationDuration: "1100ms",
-                  animationIterationCount: "infinite",
-                  transitionProperty: "background-color, opacity",
-                  transitionDuration: "180ms",
-                  transitionTimingFunction: "ease-out",
-                }}
-              />
-            );
-          }}
-        </Each>
+        <If when={!isWaiting()}>
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: 0,
+              right: 0,
+              borderRadius: 999,
+              backgroundColor: theme().progressFill,
+              transformOrigin: "left center",
+              transform: [{ scaleX: clamped() }],
+              opacity: clamped() > 0 ? 0.94 : 0,
+              ...TRANSITION_SMOOTH,
+            }}
+          />
+        </If>
+        <If when={isWaiting()}>
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: 0,
+              width: "32%",
+              borderRadius: 999,
+              backgroundColor: theme().progressFill,
+              opacity: 0.65,
+              animationName: "pulse",
+              animationDuration: "1300ms",
+              animationIterationCount: "infinite",
+            }}
+          />
+        </If>
       </View>
       <If when={props.showPercent !== false}>
         <Text
           style={{
             ...TEXT_BASE,
-            width: props.compact ? 28 : 32,
+            width: props.compact ? 26 : 30,
             textAlign: "right",
             fontSize: props.compact ? 10 : 10.5,
-            fontWeight: "600",
+            fontWeight: "400",
             fontVariant: ["tabular-nums"],
-            color: theme().textSecondary,
+            color: theme().textMuted,
             flexShrink: 0,
           }}
         >
-          {props.indeterminate && pct() === 0 ? "…" : `${pct()}%`}
+          {isWaiting() ? "…" : `${pct()}%`}
         </Text>
       </If>
     </View>
@@ -325,7 +323,7 @@ export function SettingsGroupHeader(props: {
       <If when={Boolean(props.right)}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
           <If when={Boolean(props.dotColor)}>
-            <StatusDot color={props.dotColor ?? theme().textMuted} size={4.5} />
+            <StatusDot color={props.dotColor ?? theme().textMuted} size={3.5} />
           </If>
           <Text
             style={{
@@ -523,7 +521,7 @@ export function ChoiceChip(props: {
       activeStyle={{ opacity: 0.82 }}
     >
       <If when={Boolean(props.dotColor?.())}>
-        <StatusDot color={props.dotColor?.() ?? theme().emerald} size={4} />
+        <StatusDot color={props.dotColor?.() ?? theme().emerald} size={3} />
       </If>
       <Text
         style={{
@@ -576,7 +574,7 @@ export function PillToggle(props: {
       hoverStyle={{ backgroundColor: isDisabled() ? "transparent" : theme().bgRowHover }}
       activeStyle={{ opacity: isDisabled() ? 0.5 : 0.82 }}
     >
-      <StatusDot color={props.enabled() ? theme().emerald : theme().textFaint} size={4.5} />
+      <StatusDot color={props.enabled() ? theme().emerald : theme().textFaint} size={3.5} />
       <Text
         style={{
           ...TEXT_BASE,
@@ -762,7 +760,7 @@ export function SegmentedControl<T extends string>(props: {
                   {opt().label}
                 </Text>
                 <If when={Boolean(opt().dotColor?.())}>
-                  <StatusDot color={opt().dotColor?.() ?? theme().amber} size={4.5} />
+                  <StatusDot color={opt().dotColor?.() ?? theme().amber} size={3.5} />
                 </If>
               </Button>
             );

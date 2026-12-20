@@ -92,7 +92,7 @@ export function ActionGuardWindow() {
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-            <StatusDot color={theme().amber} size={6.5} pulse />
+            <StatusDot color={theme().amber} size={4} pulse />
             <Text
               style={{
                 ...TEXT_BASE,
