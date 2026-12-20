@@ -232,15 +232,6 @@ export function ModelsSection() {
                   <span>{selected.shortName}</span>
                 </span>
               </div>
-              <p className="mt-2.5 text-center text-[12.5px] text-ink-muted">
-                {selected.region === "local"
-                  ? isEn
-                    ? "Local or custom service · Never routed through us"
-                    : "本地运行或自定义服务 · 不经中转"
-                  : isEn
-                    ? "Direct connection · Keys stay on Mac"
-                    : "直连官方服务 · 密钥仅存本机"}
-              </p>
             </div>
 
             <div className="mt-6 flex items-baseline justify-between gap-4">
@@ -285,11 +276,11 @@ export function ModelsSection() {
                 <dd className="text-ink-secondary">
                   {selected.region === "local"
                     ? isEn
-                      ? "Local or custom service"
-                      : "本地运行或自定义服务"
+                      ? "Local or custom endpoint"
+                      : "本地或自定义接口"
                     : isEn
-                      ? "Direct · Keys stay on Mac"
-                      : "官方直连 · 密钥仅存本机"}
+                      ? "Direct API"
+                      : "官方直连"}
                 </dd>
               </div>
             </dl>

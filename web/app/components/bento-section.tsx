@@ -14,7 +14,7 @@ import { SkyBackdrop } from "./sky-backdrop";
 /**
  * Sunlit Wildflower Meadow & Airy 12-Column Bento Grid:
  * Mathematically aligned 7/5 + 5/7 translucent mist tiles floating over wildflowers —
- * synced with Halo's core user experience (screen control & floating board, history & 1-click replay,
+ * synced with Halo's core user experience (screen control & on-screen markups, history & 1-click replay,
  * local voice with dialects, memory & quiet help, 4 minimal permissions kept on update).
  */
 export function BentoSection({ locale }: { locale: Locale }) {
@@ -73,7 +73,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <ZapIcon className="h-3.5 w-3.5" />
                   <span>01</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Control & Board" : "操控与小黑板"}</span>
+                <span className="text-ink-muted">{isEn ? "Control & Markup" : "操控与批注"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.nativeTitle}
@@ -94,7 +94,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <LayersIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Floating board" : "浮窗小黑板"}</span>
+                <span>{isEn ? "On-screen markups" : "屏幕圈画批注"}</span>
               </span>
             </div>
           </article>
@@ -152,7 +152,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <MicIcon className="h-3.5 w-3.5" />
                   <span>03</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Voice & Memory" : "语音 · 记忆 · 分忧"}</span>
+                <span className="text-ink-muted">{isEn ? "Voice & Memory" : "语音与记忆"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.safetyTitle}

@@ -39,10 +39,10 @@ Built by [Evan Long](https://evanlong.me/en).
 
 ## Everyday Use Cases & Highlights
 
-- **Two Ways to Talk, Any Model Live**: Hold **Right ⌥** for quick tasks or soft circle guides; press **⌥ Space** to talk live with any connected model—speaks smoothly while acting, and lets you interrupt or steer anytime.
-- **On-Screen Control & Floating Board**: Zero-delay visible cursor using your current input method across web, Mac apps, displays, and desktop phone windows—plus a floating board to lay out visuals, docs, and comparisons with callouts.
-- **Clear Usage & 1-Click Replay**: Speaks a concise summary when done and logs steps, duration, and usage so routine flows replay in one click.
-- **Local Voice, Memory & Seamless Updates**: Offline bilingual & dialect voice, long-term memory and local notes, quiet non-intrusive suggestions, optional tools, and 4 permissions kept intact across updates.
+- **Two Ways to Talk, Any Model Live**: Hold **Right ⌥** for quick tasks or on-screen guides; press **⌥ Space** to talk live with any connected model—interrupt or steer anytime.
+- **On-Screen Control & Direct Markups**: Visible cursor using your current input method across web, Mac apps, displays, and desktop phone windows—plus direct on-screen circles, arrows, and callouts.
+- **Clear Usage & 1-Click Replay**: Speaks a brief summary when done and logs steps and usage so routine flows replay in one click.
+- **Local Voice, Memory & Seamless Updates**: Offline bilingual & dialect voice, local memory and notes, and 4 system permissions kept intact across updates.
 
 ## Supported Models (Your Own Keys)
 
@@ -64,10 +64,10 @@ ${providerLines}
 
 ## 核心体验与使用场景
 
-- **两种说话方式，任意模型实时聊**：按住 **右 ⌥** 交代任务或画柔和圆圈指路；按 **⌥ Space** 开启实时通话，任意接入的模型都能边看屏、边对话、边动手，随时插话或叫停。
-- **可见操控光标与浮窗小黑板**：免装插件，独立光标搭配当前输入法，覆盖网页、桌面软件、多屏与电脑里的手机窗口；需要梳理对比时自动铺开浮窗小黑板画圈讲清。
-- **用量清晰，教一次一键重跑**：办完自动播报摘要，清晰记录步骤、耗时与用量，报税填表等重复流程一键复用。
-- **本地语音、记忆与免重授更新**：离线语音支持中英与多地方言；沉淀长期记忆与本地知识库，悄悄提供快捷建议不抢焦点；仅需 4 项基础权限，自动更新保留全部权限。
+- **两种方式，任意模型实时聊**：按住 **右 ⌥** 交代任务或画圈指路；按 **⌥ Space** 开启实时通话，任意接入的模型都能边看屏边操作，随时插话或叫停。
+- **可见操控与屏幕批注**：免装插件，可见光标搭配当前输入法，覆盖网页、软件、多屏与手机窗口；需要讲解时直接在屏幕上画圈、标注、写字。
+- **用量清晰，一键重跑**：办完自动播报摘要，记录步骤与用量，重复流程一键复用。
+- **本地语音、记忆与免重授更新**：离线语音支持中英与方言；长期记忆与知识库留在本机；仅需 4 项权限，自动更新免重授。
 
 ## 支持的模型服务（自带密钥）
 

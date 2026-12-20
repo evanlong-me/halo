@@ -249,10 +249,10 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
   },
   {
     id: "guide",
-    tabZh: "画圈与小黑板",
-    tabEn: "Guide & board",
-    cueZh: "只画柔和手绘圆圈指路，或铺开小黑板边圈边讲",
-    cueEn: "Draws soft circles without clicking, or opens a visual board to explain",
+    tabZh: "画圈与批注",
+    tabEn: "On-screen guide",
+    cueZh: "直接在屏幕上画圈、标注、写字指路，不挡点击",
+    cueEn: "Draws circles, arrows, and callouts right on screen without clicking",
     cards: [
       {
         id: "newapp",
@@ -267,14 +267,14 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
       },
       {
         id: "board",
-        titleZh: "小黑板图文对比讲解",
-        titleEn: "Visual board comparisons",
-        badgeZh: "浮窗小黑板",
-        badgeEn: "Floating board",
-        promptZh: "“把这几张设计稿和报价单铺开对比，把差异圈出来讲给我听。”",
-        promptEn: "“Lay out these mockups and quotes side by side, and circle what differs.”",
-        modeZh: "图文并排 · 边圈边讲",
-        modeEn: "Side-by-side · Annotated",
+        titleZh: "屏幕圈画标注讲解",
+        titleEn: "Live on-screen markups",
+        badgeZh: "圈画批注",
+        badgeEn: "On-screen markup",
+        promptZh: "“直接在屏幕上把这几处差异圈出来，顺手标上说明。”",
+        promptEn: "“Circle the differences right on screen and write short callouts.”",
+        modeZh: "边圈边讲 · 不挡操作",
+        modeEn: "Annotated · Click-through",
       },
       {
         id: "finance",
@@ -328,8 +328,8 @@ export function ScenariosSection() {
         </h2>
         <p className="mt-3.5 text-[15.5px] leading-[1.7] text-ink-secondary sm:text-[16px]">
           {isEn
-            ? "Tax forms, Mac apps, extra displays, and even phone windows open on your Mac."
-            : "报税填表、桌面软件、外接多屏，连电脑里的手机窗口也能一起办。"}
+            ? "Tax forms, Mac apps, extra displays, and phone windows on your Mac."
+            : "报税填表、桌面软件、外接多屏，连手机窗口也能一起办。"}
         </p>
       </div>
 
