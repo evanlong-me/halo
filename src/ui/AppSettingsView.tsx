@@ -536,7 +536,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
       voiceNotice.set({ ok: true, text: `实时对话已恢复为 ${DEFAULT_LIVE_TOGGLE_HOTKEY.label}` });
     } else if (target === "window_toggle") {
       setWindowToggleHotkey({ ...DEFAULT_WINDOW_TOGGLE_HOTKEY });
-      void syncPttConfig({ windowToggleHotkey: DEFAULT_WINDOW_TOGGLE_HOTKEY });
       voiceNotice.set({
         ok: true,
         text: `显示或隐藏窗口已恢复为 ${DEFAULT_WINDOW_TOGGLE_HOTKEY.label}`,

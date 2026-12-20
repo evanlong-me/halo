@@ -5676,3 +5676,62 @@ test("turning off autoSpeakOutcome silences LocalSpeechPipeline and enables sile
     setAutoSpeakOutcome(prev);
   }
 });
+
+test("panel toggles for memoryEnabled, knowledgeEnabled, skillsEnabled, and slot thinkingLevel take full effect", async () => {
+  const { getToolsForMode } = await import("./src/agent/tools");
+  const { setMemoryEnabled } = await import("./src/agent/memory");
+  const { setSkillsMasterEnabled } = await import("./src/agent/skills");
+  const {
+    getControlProvider,
+    getBackgroundProvider,
+    setKnowledgeEnabled,
+    setModelSlotThinkingLevel,
+    settings,
+  } = await import("./src/llm/providers");
+
+  const prev = settings();
+  try {
+    // 1. Disabling memoryEnabled removes all memory_* tools
+    setMemoryEnabled(false);
+    const noMemTools = getToolsForMode(true).map((t) => t.name);
+    expect(noMemTools).not.toContain("memory_save");
+    expect(noMemTools).not.toContain("memory_search");
+    expect(noMemTools).not.toContain("memory_forget");
+    expect(noMemTools).not.toContain("memory_update_profile");
+
+    // 2. Disabling knowledgeEnabled removes all kb_* tools
+    setKnowledgeEnabled(false);
+    const noKbTools = getToolsForMode(true).map((t) => t.name);
+    expect(noKbTools).not.toContain("kb_search");
+    expect(noKbTools).not.toContain("kb_read");
+    expect(noKbTools).not.toContain("kb_save");
+
+    // 3. Disabling skillsEnabled removes load_skill tool
+    setSkillsMasterEnabled(false);
+    const noSkillTools = getToolsForMode(true).map((t) => t.name);
+    expect(noSkillTools).not.toContain("load_skill");
+
+    // 4. Re-enabling restores all tools
+    setMemoryEnabled(true);
+    setKnowledgeEnabled(true);
+    setSkillsMasterEnabled(true);
+    const restored = getToolsForMode(true).map((t) => t.name);
+    expect(restored).toContain("memory_save");
+    expect(restored).toContain("kb_search");
+    expect(restored).toContain("load_skill");
+
+    // 5. Independent thinkingLevel persists and propagates to both control and background providers
+    setModelSlotThinkingLevel("control", "high");
+    setModelSlotThinkingLevel("background", "medium");
+    expect(getControlProvider().thinkingLevel).toBe("high");
+    expect(getControlProvider().creds.thinkingLevel).toBe("high");
+    expect(getBackgroundProvider().thinkingLevel).toBe("medium");
+    expect(getBackgroundProvider().creds.thinkingLevel).toBe("medium");
+  } finally {
+    setMemoryEnabled(prev.memoryEnabled);
+    setKnowledgeEnabled(prev.knowledgeEnabled);
+    setSkillsMasterEnabled(prev.skillsEnabled);
+    setModelSlotThinkingLevel("control", prev.modelSlots.control.thinkingLevel ?? "minimal");
+    setModelSlotThinkingLevel("background", prev.modelSlots.background.thinkingLevel ?? "minimal");
+  }
+});

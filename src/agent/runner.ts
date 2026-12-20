@@ -1673,6 +1673,17 @@ async function executeToolBody(
     }
 
     case "load_skill": {
+      if (!settings().skillsEnabled) {
+        return {
+          ok: false,
+          summary: "技能功能已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            error: "Skills are disabled in Agent Settings.",
+          }),
+        };
+      }
       const skillName = String(args.name ?? "").trim();
       const relativeFile =
         typeof args.relative_file === "string" ? args.relative_file.trim() : undefined;
@@ -1687,6 +1698,17 @@ async function executeToolBody(
     }
 
     case "memory_save": {
+      if (!settings().memoryEnabled) {
+        return {
+          ok: false,
+          summary: "记忆功能已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            error: "Memory is disabled in Agent Settings.",
+          }),
+        };
+      }
       const content = String(args.content ?? "").trim();
       const category = (typeof args.category === "string" ? args.category : "fact") as MemoryCategory;
       const tags = Array.isArray(args.tags) ? args.tags.map(String) : [];
@@ -1706,6 +1728,19 @@ async function executeToolBody(
     }
 
     case "memory_search": {
+      if (!settings().memoryEnabled) {
+        return {
+          ok: false,
+          summary: "记忆功能已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            count: 0,
+            memories: [],
+            error: "Memory is disabled in Agent Settings.",
+          }),
+        };
+      }
       const query = String(args.query ?? "").trim();
       const category = typeof args.category === "string" ? (args.category as MemoryCategory) : undefined;
       const limit = typeof args.limit === "number" ? args.limit : 6;
@@ -1729,6 +1764,17 @@ async function executeToolBody(
     }
 
     case "memory_forget": {
+      if (!settings().memoryEnabled) {
+        return {
+          ok: false,
+          summary: "记忆功能已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            error: "Memory is disabled in Agent Settings.",
+          }),
+        };
+      }
       const target = String(args.query_or_id ?? "").trim();
       const res = await forgetMemory(target);
       return {
@@ -1739,6 +1785,17 @@ async function executeToolBody(
     }
 
     case "memory_update_profile": {
+      if (!settings().memoryEnabled) {
+        return {
+          ok: false,
+          summary: "记忆功能已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            error: "Memory is disabled in Agent Settings.",
+          }),
+        };
+      }
       const patch: Record<string, string> = {};
       if (typeof args.preferred_name === "string" && args.preferred_name.trim()) {
         patch.preferredName = args.preferred_name.trim();
@@ -1764,6 +1821,19 @@ async function executeToolBody(
     }
 
     case "kb_search": {
+      if (!settings().knowledgeEnabled) {
+        return {
+          ok: false,
+          summary: "知识库已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            count: 0,
+            notes: [],
+            error: "Personal Knowledge Base is disabled in Agent Settings.",
+          }),
+        };
+      }
       const query = String(args.query ?? "").trim();
       const limit = typeof args.limit === "number" ? args.limit : 6;
       const hits = searchKnowledge(query, { limit });
@@ -1787,6 +1857,18 @@ async function executeToolBody(
     }
 
     case "kb_read": {
+      if (!settings().knowledgeEnabled) {
+        return {
+          ok: false,
+          summary: "知识库已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            content: "",
+            error: "Personal Knowledge Base is disabled in Agent Settings.",
+          }),
+        };
+      }
       const slugOrPath = String(args.slug_or_path ?? "").trim();
       const res = await readKnowledgeNote(slugOrPath);
       return {
@@ -1799,6 +1881,17 @@ async function executeToolBody(
     }
 
     case "kb_save": {
+      if (!settings().knowledgeEnabled) {
+        return {
+          ok: false,
+          summary: "知识库已关闭",
+          content: JSON.stringify({
+            ok: false,
+            disabled: true,
+            error: "Personal Knowledge Base is disabled in Agent Settings.",
+          }),
+        };
+      }
       const title = String(args.title ?? "").trim();
       const content = String(args.content ?? "").trim();
       const summary = typeof args.summary === "string" ? args.summary.trim() : undefined;
@@ -4745,7 +4838,7 @@ export async function startRealtimeSession(
 ): Promise<void> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) return;
 
-  const { preset, creds, model: activeModelName, thinkingLevel } = getControlProvider();
+  let { preset, creds, model: activeModelName, thinkingLevel } = getControlProvider();
   warmUpProviderTls(preset, creds);
   voiceNotice.set(null);
   if (agentStatus() !== "running") {
@@ -4766,7 +4859,15 @@ export async function startRealtimeSession(
 
   await Native.resetCursorTracking().catch(() => undefined);
 
-  const effectiveVision = creds.visionEnabled;
+  let effectiveVision = creds.visionEnabled;
+  const refreshLiveControlProvider = () => {
+    const latest = getControlProvider();
+    preset = latest.preset;
+    creds = latest.creds;
+    activeModelName = latest.model;
+    thinkingLevel = latest.thinkingLevel;
+    effectiveVision = latest.creds.visionEnabled;
+  };
   // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
   // omit `capture_screen` so the model never wastes a round-trip taking manual screenshots.
   let tools = getToolsForMode(effectiveVision, {
@@ -4950,6 +5051,7 @@ export async function startRealtimeSession(
     realtimeLiveStatus.set("快捷回复…");
 
     void (async () => {
+      refreshLiveControlProvider();
       let streamingId: string | null = null;
       const sideSpeech = new LocalSpeechPipeline({
         turnGen: sideTurnGen,
@@ -5379,6 +5481,7 @@ export async function startRealtimeSession(
     };
 
     try {
+      refreshLiveControlProvider();
       if (turnOpts?.coalesceReplace && lastPushedUserMsgRef) {
         const dupIdx = liveConversation.lastIndexOf(lastPushedUserMsgRef);
         if (dupIdx >= 0) {
@@ -5408,7 +5511,7 @@ export async function startRealtimeSession(
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
       let completedCleanly = false;
-      const liveThinkingLevel: "minimal" | "low" = "minimal";
+      let liveThinkingLevel = thinkingLevel;
       let cachedPromptParts = buildSystemPromptParts(
         effectiveVision,
         true,
@@ -5444,10 +5547,19 @@ export async function startRealtimeSession(
         });
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
 
-        // Hot-refresh live voice Skills / MCP tools / Agent prompt when workspace or auto-speak toggles
+        // Hot-refresh live model / thinking level / provider credentials if user changed Agent Settings mid-session
+        const prevVision = effectiveVision;
+        refreshLiveControlProvider();
+        liveThinkingLevel = thinkingLevel;
+
+        // Hot-refresh live voice Skills / MCP tools / Agent prompt when workspace, vision, or auto-speak toggles
         const curLiveCtxVer = workspaceContextVersion();
         const curAutoSpeak = settings().autoSpeakOutcome;
-        if (curLiveCtxVer !== cachedPromptContextVersion || curAutoSpeak !== cachedAutoSpeakOutcome) {
+        if (
+          curLiveCtxVer !== cachedPromptContextVersion ||
+          curAutoSpeak !== cachedAutoSpeakOutcome ||
+          effectiveVision !== prevVision
+        ) {
           cachedPromptContextVersion = curLiveCtxVer;
           cachedAutoSpeakOutcome = curAutoSpeak;
           lastLiveToolsContextVersion = curLiveCtxVer;

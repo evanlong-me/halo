@@ -11,7 +11,7 @@
 
 import { Storage, signal } from "nsh";
 import { callModel } from "../llm/client";
-import { getBackgroundProvider } from "../llm/providers";
+import { getBackgroundProvider, settings } from "../llm/providers";
 import { Native } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import { memoryProfile } from "./memory";
@@ -268,7 +268,7 @@ export async function refreshPullSuggestions(): Promise<PullSuggestion[]> {
       frontmostApp: front?.appName,
       windowTitle: front?.windowTitle,
       clipboardText: clip?.text,
-      currentFocus: memoryProfile().currentFocus,
+      currentFocus: settings().memoryEnabled ? memoryProfile().currentFocus : "",
       hour: new Date().getHours(),
     });
     pullSuggestions.set(suggestions);
@@ -296,7 +296,7 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
       now - lateNightStartAt >= LATE_NIGHT_ACTIVE_MS &&
       canEmitAmbientKind("late_night", now)
     ) {
-      const name = memoryProfile().preferredName.trim();
+      const name = settings().memoryEnabled ? memoryProfile().preferredName.trim() : "";
       const greet = name ? `${name}，` : "";
       ambientCard.set({
         id: `amb_${now}`,

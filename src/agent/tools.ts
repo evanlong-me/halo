@@ -1,5 +1,6 @@
 import type { ToolSpec } from "../llm/client";
 import { getActiveMcpToolSpecs } from "./mcp";
+import { settings } from "../llm/providers";
 
 export const ALL_TOOLS: ToolSpec[] = [
   {
@@ -718,15 +719,28 @@ export const ALL_TOOLS: ToolSpec[] = [
   },
 ];
 
+const MEMORY_TOOL_NAMES = new Set([
+  "memory_save",
+  "memory_search",
+  "memory_forget",
+  "memory_update_profile",
+]);
+const KNOWLEDGE_TOOL_NAMES = new Set(["kb_search", "kb_read", "kb_save"]);
+
 export function getToolsForMode(
   visionEnabled: boolean,
   opts?: { liveScreenShare?: boolean; liveVoiceMode?: boolean },
 ): ToolSpec[] {
+  const s = settings();
   const mcpTools = getActiveMcpToolSpecs();
   const includeVoiceSessionTools = Boolean(opts?.liveVoiceMode || opts?.liveScreenShare);
-  const baseTools = includeVoiceSessionTools
-    ? ALL_TOOLS
-    : ALL_TOOLS.filter((t) => t.name !== "end_voice_session");
+  const baseTools = ALL_TOOLS.filter((t) => {
+    if (!includeVoiceSessionTools && t.name === "end_voice_session") return false;
+    if (!s.memoryEnabled && MEMORY_TOOL_NAMES.has(t.name)) return false;
+    if (!s.knowledgeEnabled && KNOWLEDGE_TOOL_NAMES.has(t.name)) return false;
+    if (!s.skillsEnabled && t.name === "load_skill") return false;
+    return true;
+  });
   if (!visionEnabled) {
     return [
       ...baseTools.filter((t) => t.name !== "capture_screen" && t.name !== "screen_sweep_sample"),

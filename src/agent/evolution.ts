@@ -449,7 +449,6 @@ async function autoCompileKnowledgeFromTurn(params: {
     systemPrompt,
     messages: [{ role: "user", text: userText }],
     tools: [],
-    thinkingLevelOverride: "minimal",
     signal: params.signal,
   });
   if (res.usage) params.onUsage?.(res.usage, (creds.model || preset.defaultModel).trim());
@@ -528,7 +527,6 @@ async function learnFromCorrection(params: {
     systemPrompt,
     messages: [{ role: "user", text: userText }],
     tools: [],
-    thinkingLevelOverride: "minimal",
     signal: params.signal,
   });
   if (res.usage) params.onUsage?.(res.usage, (creds.model || preset.defaultModel).trim());
@@ -608,7 +606,6 @@ async function crystallizeSkillFromSession(params: {
     systemPrompt,
     messages: [{ role: "user", text: userText }],
     tools: [],
-    thinkingLevelOverride: "minimal",
     signal: params.signal,
   });
   if (res.usage) params.onUsage?.(res.usage, (creds.model || preset.defaultModel).trim());
@@ -905,7 +902,6 @@ export async function runAutoDreamIfDue(opts?: {
           ].join("\n"),
           messages: [{ role: "user", text: listText }],
           tools: [],
-          thinkingLevelOverride: "minimal",
         });
         const match = modelRes.text.trim().match(/\{[\s\S]*\}/);
         if (!match) return null;
@@ -931,7 +927,6 @@ export async function runAutoDreamIfDue(opts?: {
             "Summarize the user's single clearest current main focus in <= 18 Chinese characters (plain text only, no quotes or punctuation).",
           messages: [{ role: "user", text: recentProjects.join("\n") }],
           tools: [],
-          thinkingLevelOverride: "minimal",
         });
         const cleanFocus = focusRes.text.trim().replace(/^["'「]|["'」]$/g, "").slice(0, 24);
         if (cleanFocus.length >= 2) {
