@@ -718,3 +718,149 @@ export function renderAdminNewMemberEmail(input: {
 
   return { subject, text, html };
 }
+
+const FEEDBACK_CATEGORY_LABELS: Record<string, string> = {
+  bug: "功能异常",
+  gui_accuracy: "点击/识别",
+  voice: "语音/ASR",
+  model: "模型回复",
+  performance: "卡顿耗时",
+  other: "其他",
+};
+
+export function renderAdminFeedbackEmail(input: {
+  ticketId: string;
+  category: string;
+  source: string;
+  title: string;
+  description: string;
+  contact?: string;
+  appVersion?: string;
+  appBuild?: number | null;
+  packageBuild?: number | null;
+  osVersion?: string;
+  arch?: string;
+  controlProvider?: string;
+  controlModel?: string;
+  controlThinkingLevel?: string;
+  logCount: number;
+  nowSec?: number;
+  timeZone?: string | null;
+}): { subject: string; text: string; html: string } {
+  const categoryLabel = FEEDBACK_CATEGORY_LABELS[input.category] ?? input.category;
+  const sourceLabel = input.source === "agent_prefilled" ? "Halo 对话预填" : "用户手动提交";
+  const timeText = formatLocaleDateTime(
+    input.nowSec ?? Math.floor(Date.now() / 1000),
+    "zh",
+    {
+      includeYear: true,
+      includeTimeZone: true,
+      timeZone: input.timeZone ?? "Asia/Shanghai",
+    },
+  );
+  const cleanTitle = input.title.trim() || "问题反馈";
+  const cleanDesc = input.description.trim() || "（未填写详细描述）";
+  const cleanContact = input.contact?.trim() || "";
+  const buildParts = [
+    input.appVersion ? `v${input.appVersion}` : "",
+    input.appBuild ? `build ${input.appBuild}` : "",
+    input.packageBuild && input.packageBuild !== input.appBuild
+      ? `hot ${input.packageBuild}`
+      : "",
+  ].filter(Boolean);
+  const envSummary = [
+    buildParts.join(" · "),
+    input.osVersion ? `macOS ${input.osVersion}` : "",
+    input.arch || "",
+  ]
+    .filter(Boolean)
+    .join(" / ") || "-";
+  const modelSummary = [
+    input.controlProvider && input.controlModel
+      ? `${input.controlProvider} / ${input.controlModel}`
+      : input.controlModel || input.controlProvider || "",
+    input.controlThinkingLevel ? `thinking: ${input.controlThinkingLevel}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ") || "-";
+
+  const subject = `[Halo Feedback] [${categoryLabel}] ${cleanTitle} (${input.ticketId})`;
+
+  const contactRow = cleanContact
+    ? `<tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">联系方式</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:12px 0;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">${escapeHtml(cleanContact)}</td>
+          </tr>`
+    : "";
+
+  const descHtml = escapeHtml(cleanDesc).replace(/\r?\n/g, "<br />");
+
+  const bodyHtml = `
+    <tr>
+      <td class="halo-body-cell halo-surface" style="padding:38px 44px 36px;background-color:${DAY.surfaceBg};">
+        <p class="halo-sage" style="margin:0 0 10px;font-family:${MONO_STACK};font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:${DAY.sage};">
+          NEW FEEDBACK &middot; ${escapeHtml(input.ticketId)} &middot; ${escapeHtml(categoryLabel)}
+        </p>
+        <h1 class="halo-h1 halo-ink" style="margin:0 0 18px;font-size:21px;line-height:29px;font-weight:600;letter-spacing:-0.02em;color:${DAY.ink};">
+          ${escapeHtml(cleanTitle)}
+        </h1>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 24px;border-collapse:separate;background-color:${DAY.meadowTint};border:1px solid ${DAY.meadowBorder};border-radius:14px;">
+          <tr>
+            <td class="halo-secondary" style="padding:18px 20px;font-size:14px;line-height:23px;color:${DAY.secondary};">
+              ${descHtml}
+            </td>
+          </tr>
+        </table>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-divider" style="width:100%;border-collapse:collapse;border-top:1px solid ${DAY.divider};font-size:13.5px;">
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">工单编号</td>
+            <td align="right" class="halo-sage halo-divider" style="padding:12px 0;color:${DAY.sage};font-family:${MONO_STACK};font-weight:600;border-bottom:1px solid ${DAY.divider};">${escapeHtml(input.ticketId)}</td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">分类 / 来源</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:12px 0;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">${escapeHtml(categoryLabel)} / ${escapeHtml(sourceLabel)}</td>
+          </tr>
+          ${contactRow}
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">版本环境</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:12px 0;color:${DAY.ink};font-family:${MONO_STACK};font-size:12.5px;border-bottom:1px solid ${DAY.divider};">${escapeHtml(envSummary)}</td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">模型配置</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:12px 0;color:${DAY.ink};font-family:${MONO_STACK};font-size:12.5px;border-bottom:1px solid ${DAY.divider};">${escapeHtml(modelSummary)}</td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">附带日志</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:12px 0;color:${DAY.ink};font-family:${MONO_STACK};border-bottom:1px solid ${DAY.divider};">${input.logCount} 条脱敏日志</td>
+          </tr>
+          <tr>
+            <td class="halo-muted halo-divider" style="padding:12px 0;color:${DAY.muted};border-bottom:1px solid ${DAY.divider};">提交时间</td>
+            <td align="right" class="halo-ink halo-divider" style="padding:12px 0;color:${DAY.ink};border-bottom:1px solid ${DAY.divider};">${escapeHtml(timeText)}</td>
+          </tr>
+        </table>
+      </td>
+    </tr>`;
+
+  const html = wrapHaloEmailShell({
+    locale: "zh",
+    preheader: `[${categoryLabel}] ${cleanTitle} (${input.ticketId})`,
+    bodyHtml,
+  });
+
+  const text = [
+    `Halo 收到新问题反馈：${input.ticketId}`,
+    `分类：${categoryLabel}（${sourceLabel}）`,
+    `标题：${cleanTitle}`,
+    "",
+    "详细描述：",
+    cleanDesc,
+    "",
+    ...(cleanContact ? [`联系方式：${cleanContact}`] : []),
+    `版本环境：${envSummary}`,
+    `模型配置：${modelSummary}`,
+    `附带日志：${input.logCount} 条脱敏日志`,
+    `提交时间：${timeText}`,
+  ].join("\n");
+
+  return { subject, text, html };
+}

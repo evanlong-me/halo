@@ -2,14 +2,18 @@ import { NextResponse } from "next/server";
 import {
   getCacheKvBindingAsync,
   getD1BindingAsync,
+  getEmailBindingAsync,
   getUpdatesBucketBindingAsync,
+  runInBackground,
 } from "@/lib/edge-cache";
+import { renderAdminFeedbackEmail } from "@/lib/email-templates";
 import {
   checkFeedbackRateLimit,
   MAX_FEEDBACK_BODY_BYTES,
   parseAndSanitizeFeedbackPayload,
   saveFeedbackReport,
 } from "@/lib/feedback";
+import { ADMIN_NOTIFY_EMAIL, sendSiteEmail } from "@/lib/mail";
 
 export const dynamic = "force-dynamic";
 
@@ -75,10 +79,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  const [db, bucket, kv] = await Promise.all([
+  const [db, bucket, kv, emailBinding] = await Promise.all([
     getD1BindingAsync(),
     getUpdatesBucketBindingAsync(),
     getCacheKvBindingAsync(),
+    getEmailBindingAsync(),
   ]);
 
   const allowed = await checkFeedbackRateLimit(kv, getClientIp(request));
@@ -95,6 +100,39 @@ export async function POST(request: Request): Promise<NextResponse> {
       bucket,
       payload: sanitized.payload,
     });
+    if (!saved.deduplicated) {
+      const p = sanitized.payload;
+      const adminMail = renderAdminFeedbackEmail({
+        ticketId: saved.ticketId,
+        category: p.category,
+        source: p.source,
+        title: p.title,
+        description: p.description,
+        contact: p.contact,
+        appVersion: p.environment.appVersion,
+        appBuild: p.environment.appBuild,
+        packageBuild: p.environment.packageBuild,
+        osVersion: p.environment.osVersion,
+        arch: p.environment.arch,
+        controlProvider: p.modelConfig.controlProvider,
+        controlModel: p.modelConfig.controlModel,
+        controlThinkingLevel: p.modelConfig.controlThinkingLevel,
+        logCount: p.logs.entries.length,
+        timeZone: "Asia/Shanghai",
+      });
+      await runInBackground(
+        sendSiteEmail(
+          {
+            to: ADMIN_NOTIFY_EMAIL,
+            subject: adminMail.subject,
+            text: adminMail.text,
+            html: adminMail.html,
+            scenario: "feedback-admin-notify",
+          },
+          emailBinding,
+        ),
+      );
+    }
     return NextResponse.json(
       {
         ok: true,
