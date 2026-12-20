@@ -11,6 +11,7 @@ import {
   getBoundDeviceForMember,
   listEligibleBetaMembersForNotification,
   logoutDesktopSession,
+  PERMANENT_LICENSE_EXPIRES_AT,
   recordBetaInviteSent,
   verifyAndRefreshDesktopSession,
   verifyBetaLicenseSignature,
@@ -124,6 +125,7 @@ test("strict 1-account-to-1-machine binding, Ed25519 license signing, logout pre
   assert.equal(bindA.ok, true);
   if (!bindA.ok) return;
   assert.equal(bindA.newlyBound, true);
+  assert.equal(bindA.license.payload.expiresAt, PERMANENT_LICENSE_EXPIRES_AT);
   assert.equal(await verifyBetaLicenseSignature(bindA.license, publicKeyB64), true);
 
   // Tampering with the license payload breaks Ed25519 verification

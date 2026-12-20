@@ -3,7 +3,12 @@ import { hasLocale, type Locale } from "./i18n.ts";
 import { getMemberByEmail, getMemberById, maskEmail, type WaitlistMember } from "./waitlist-db.ts";
 
 export const DEFAULT_BETA_ELIGIBLE_LIMIT = 100;
-export const LICENSE_OFFLINE_GRACE_SEC = 72 * 3600; // 72 hours offline grace
+/**
+ * Permanent device-binding sentinel timestamp (2100-01-01T00:00:00Z).
+ * Activation permanently binds the account to one Mac with no offline grace window;
+ * using a far-future timestamp also preserves backward compatibility with older desktop shells.
+ */
+export const PERMANENT_LICENSE_EXPIRES_AT = 4_102_444_800;
 
 export type BetaEligibilityReason = "top_100" | "whitelisted" | "waitlist_queue" | "revoked" | "inactive";
 
@@ -266,7 +271,8 @@ export async function bindOrVerifyDeviceSession(
     return { ok: false, error: "signing_unavailable" };
   }
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
-  const graceSec = opts.graceSec ?? LICENSE_OFFLINE_GRACE_SEC;
+  const expiresAt =
+    opts.graceSec !== undefined ? nowSec + opts.graceSec : PERMANENT_LICENSE_EXPIRES_AT;
   const fpHash = await hashDeviceFingerprintServer(device.deviceFingerprint);
   const deviceName = sanitizeField(device.deviceName, "Mac", 80);
   const osVersion = sanitizeField(device.osVersion, "", 32);
@@ -356,7 +362,7 @@ export async function bindOrVerifyDeviceSession(
       maskedEmail: member.maskedEmail,
       deviceFingerprint: device.deviceFingerprint.toLowerCase(),
       issuedAt: nowSec,
-      expiresAt: nowSec + graceSec,
+      expiresAt,
       nonce: generateNonce(),
     },
     opts.licensePrivateKey,
@@ -448,7 +454,8 @@ export async function verifyAndRefreshDesktopSession(
   }
 
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
-  const graceSec = opts.graceSec ?? LICENSE_OFFLINE_GRACE_SEC;
+  const expiresAt =
+    opts.graceSec !== undefined ? nowSec + opts.graceSec : PERMANENT_LICENSE_EXPIRES_AT;
   const nextOs = sanitizeField(device.osVersion, row.os_version, 32);
   const nextApp = sanitizeField(device.appVersion, row.app_version, 32);
 
@@ -469,7 +476,7 @@ export async function verifyAndRefreshDesktopSession(
       maskedEmail: member.maskedEmail,
       deviceFingerprint: device.deviceFingerprint.toLowerCase(),
       issuedAt: nowSec,
-      expiresAt: nowSec + graceSec,
+      expiresAt,
       nonce: generateNonce(),
     },
     opts.licensePrivateKey,
