@@ -33,6 +33,8 @@ unsafe extern "C" {
         compose_multi_display: i32,
     ) -> *mut std::ffi::c_char;
     fn halo_capture_stream_stop();
+    fn halo_capture_stream_mark_baseline();
+    fn halo_capture_stream_pulse_json() -> *mut std::ffi::c_char;
     fn halo_stream_grab_fresh_cgimage(
         prev_hash: u64,
         wait_budget_ms: i32,
@@ -639,6 +641,14 @@ struct HelperCaptureOutput {
     #[serde(default)]
     frame_hash: String,
     #[serde(default)]
+    stream_seq: u64,
+    #[serde(default)]
+    motion_active: bool,
+    #[serde(default)]
+    quiet_ms: i64,
+    #[serde(default)]
+    last_change_ratio: f64,
+    #[serde(default)]
     recording_active: bool,
     #[serde(default)]
     excluded_window_count: usize,
@@ -684,6 +694,10 @@ pub struct ScreenCaptureResult {
     pub frame_source: String,
     pub frame_age_ms: i64,
     pub frame_hash: String,
+    pub stream_seq: u64,
+    pub motion_active: bool,
+    pub quiet_ms: i64,
+    pub last_change_ratio: f64,
     pub recording_active: bool,
     pub excluded_window_count: usize,
     pub capture_ms: u64,
@@ -720,6 +734,93 @@ pub fn should_exclude_capture_window(
     _layer: i32,
 ) -> bool {
     false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenStreamPulse {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub baseline_seq: u64,
+    #[serde(default = "default_neg_one")]
+    pub frame_age_ms: i64,
+    #[serde(default = "default_quiet_ms")]
+    pub quiet_ms: i64,
+    #[serde(default)]
+    pub motion_active: bool,
+    #[serde(default)]
+    pub last_change_ratio: f64,
+    #[serde(default)]
+    pub drift_ratio: f64,
+    #[serde(default)]
+    pub frontmost_app: String,
+    #[serde(default)]
+    pub frontmost_pid: i32,
+    #[serde(default)]
+    pub frontmost_changed_since_baseline: bool,
+    #[serde(default)]
+    pub scene_shifted: bool,
+}
+
+fn default_neg_one() -> i64 {
+    -1
+}
+
+fn default_quiet_ms() -> i64 {
+    9999
+}
+
+impl Default for ScreenStreamPulse {
+    fn default() -> Self {
+        Self {
+            running: false,
+            seq: 0,
+            baseline_seq: 0,
+            frame_age_ms: -1,
+            quiet_ms: 9999,
+            motion_active: false,
+            last_change_ratio: 0.0,
+            drift_ratio: 0.0,
+            frontmost_app: String::new(),
+            frontmost_pid: 0,
+            frontmost_changed_since_baseline: false,
+            scene_shifted: false,
+        }
+    }
+}
+
+/// Zero-encoding, zero-screenshot real-time visual pulse read directly from Halo's persistent
+/// 5fps SCStream cache (<0.1ms): exposes live frame seq, motion state, scene drift ratio, and
+/// frontmost app transitions for unified eye-hand-mouth beat synchronization.
+pub fn screen_stream_pulse() -> ScreenStreamPulse {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return ScreenStreamPulse::default();
+        }
+        let Some(raw) = take_bridge_string(unsafe { halo_capture_stream_pulse_json() }) else {
+            return ScreenStreamPulse::default();
+        };
+        serde_json::from_str::<ScreenStreamPulse>(&raw).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ScreenStreamPulse::default()
+    }
+}
+
+pub fn screen_stream_mark_baseline() {
+    #[cfg(target_os = "macos")]
+    {
+        if !cfg!(test) {
+            unsafe {
+                halo_capture_stream_mark_baseline();
+            }
+        }
+    }
 }
 
 pub fn stop_capture_stream() {
@@ -878,6 +979,10 @@ pub fn capture_screen(
                         frame_source: source,
                         frame_age_ms: parsed.frame_age_ms,
                         frame_hash: parsed.frame_hash,
+                        stream_seq: parsed.stream_seq,
+                        motion_active: parsed.motion_active,
+                        quiet_ms: parsed.quiet_ms,
+                        last_change_ratio: parsed.last_change_ratio,
                         recording_active: parsed.recording_active,
                         excluded_window_count: parsed.excluded_window_count,
                         capture_ms: parsed.capture_ms,
@@ -917,6 +1022,10 @@ pub fn capture_screen(
                         frame_source: source,
                         frame_age_ms: parsed.frame_age_ms,
                         frame_hash: parsed.frame_hash,
+                        stream_seq: parsed.stream_seq,
+                        motion_active: parsed.motion_active,
+                        quiet_ms: parsed.quiet_ms,
+                        last_change_ratio: parsed.last_change_ratio,
                         recording_active: parsed.recording_active,
                         excluded_window_count: 0,
                         capture_ms: parsed.capture_ms,

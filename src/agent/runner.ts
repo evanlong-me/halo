@@ -79,6 +79,10 @@ import {
 import { InputGuard } from "./input-guard";
 import { StreamingActionQueue } from "./action-queue";
 import {
+  formatLiveVideoStreamTelemetry,
+  LiveVisualSyncController,
+} from "./visual-sync";
+import {
   activeAgent,
   activeAgentId,
   agents,
@@ -3403,6 +3407,23 @@ async function runLoop(
 
   let controlSpeechScheduler: LiveSpeechBeatScheduler | null = null;
   let controlBeatSeq = 0;
+  const controlVisualSync = effectiveVision
+    ? new LiveVisualSyncController({
+        onExternalSceneShift: () => {
+          const sched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
+          if (sched) {
+            sched.supersedeOlderBeats(++controlBeatSeq, "visual_scene_shift");
+          }
+        },
+        onClearStaleAnnotation: () => {
+          setCursorCircleHoldActive(false);
+          lastAnnotatedTarget = null;
+          void Native.annotateScreen({ x: 0, y: 0, style: "clear" }).catch(() => undefined);
+        },
+      })
+    : null;
+  controlVisualSync?.onFrameAnchored(lastFrontmostApp);
+  controlVisualSync?.start();
 
   const ensureControlSpeechScheduler = (): LiveSpeechBeatScheduler => {
     if (!controlSpeechScheduler) {
@@ -3495,10 +3516,62 @@ async function runLoop(
     while (true) {
       const controlTurnBeatId = ++controlBeatSeq;
       let controlTurnSuperseded = false;
+      let controlStepMutatedScreen = false;
+      let controlStepLaunchedApp = false;
       const advanceControlBeat = (reason: string) => {
         if (controlTurnBeatId > 1 && !controlTurnSuperseded && controlSpeechScheduler) {
           controlTurnSuperseded = true;
           controlSpeechScheduler.supersedeOlderBeats(controlTurnBeatId, reason);
+        }
+      };
+
+      const executeControlToolWithVisualSync = async (
+        tc: ToolCall,
+        onDriftHalt?: () => void,
+      ): Promise<ToolExecOutcome> => {
+        if (controlVisualSync && isVisibleDesktopActionTool(tc.name)) {
+          const guard = await controlVisualSync.checkPreActionGuard({
+            toolName: tc.name,
+            stepAlreadyMutatedScreen: controlStepMutatedScreen,
+            batchLaunchedApp: controlStepLaunchedApp,
+          });
+          if (!guard.allow) {
+            onDriftHalt?.();
+            advanceControlBeat("visual_drift_guard");
+            const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
+            if (fresh) {
+              controlVisualSync.onFrameAnchored(fresh.frontmostApp, fresh.streamSeq);
+            }
+            return {
+              ok: false,
+              summary: "画面已变化，已暂停盲操作并同步最新画面",
+              content: JSON.stringify({
+                ok: false,
+                visualDrift: true,
+                kind: guard.kind,
+                reason: guard.reason,
+                currentFrontmostApp: fresh?.frontmostApp || guard.pulse?.frontmostApp || lastFrontmostApp,
+              }),
+              images: fresh?.images,
+            };
+          }
+        }
+        const trackSelfVisual = Boolean(controlVisualSync && isVisibleDesktopActionTool(tc.name));
+        if (trackSelfVisual) controlVisualSync!.beginSelfAction();
+        try {
+          const res = await executeTool(tc.name, tc.arguments, signalRef);
+          if (res.ok && isVisibleDesktopActionTool(tc.name)) {
+            controlStepMutatedScreen = true;
+            if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) controlStepLaunchedApp = true;
+            if (tc.name === "annotate_screen") {
+              controlVisualSync?.markAnnotationActive(!isVisualTeardownToolCall(tc.name, tc.arguments));
+            }
+          }
+          return res;
+        } finally {
+          if (trackSelfVisual) {
+            controlVisualSync!.endSelfAction({ updatedFrontmostApp: lastFrontmostApp });
+          }
         }
       };
       if (signalRef.aborted || runId !== activeRunId) {
@@ -3705,7 +3778,7 @@ async function runLoop(
             }
             agentStatusText.set(friendlyToolStatus(tc.name));
           });
-          return executeTool(tc.name, tc.arguments, signalRef);
+          return executeControlToolWithVisualSync(tc, () => streamActionQueue.haltPending());
         },
       });
 
@@ -4250,7 +4323,7 @@ async function runLoop(
               }
             }
             const tExec0 = Date.now();
-            result = await executeTool(tc.name, tc.arguments, signalRef);
+            result = await executeControlToolWithVisualSync(tc);
             executionMs = Math.max(0, Date.now() - tExec0);
             if (runId !== activeRunId) return;
           }
@@ -4397,8 +4470,11 @@ async function runLoop(
         setCursorStatus("同步画面…", undefined, "spinner");
         const freshFrame = await grabLiveSharedScreenFrame({
           requireFreshAfterAction: true,
-          freshWaitBudgetMs: ranAppLaunchInBatch ? 550 : 220,
+          freshWaitBudgetMs: ranAppLaunchInBatch ? 780 : 380,
         });
+        if (freshFrame) {
+          controlVisualSync?.onFrameAnchored(freshFrame.frontmostApp, freshFrame.streamSeq);
+        }
         const postChanged = Boolean(freshFrame?.screenChanged || freshFrame?.roiChanged);
         controlInputGuard.annotateLatestScreenChange(postChanged);
         if (controlBatchGuiTrace) {
@@ -4435,9 +4511,16 @@ async function runLoop(
               runStartedAtMs: runStartedAt,
               appMemoryHint: getAppAwareMemoryHintForApp(freshFrame.frontmostApp || lastFrontmostApp),
             });
+            const shiftNote = controlVisualSync?.consumePendingShiftNote();
+            const streamNote = formatLiveVideoStreamTelemetry({
+              motionActive: freshFrame.motionActive,
+              quietMs: freshFrame.quietMs,
+              lastChangeRatio: freshFrame.lastChangeRatio,
+              externalShiftNote: shiftNote,
+            });
             liveMessages[lastIdx] = {
               ...lastMsg,
-              content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]\n${runtimeNote}`,
+              content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}\n${runtimeNote}`,
               images: freshFrame.images,
             };
           }
@@ -4484,6 +4567,7 @@ async function runLoop(
     });
   } finally {
     stopTakeoverWatcher();
+    controlVisualSync?.stop();
     const activeControlScheduler = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
     if (signalRef.aborted || takeoverPausedInRun) {
       activeControlScheduler?.cancelAll();
@@ -4744,6 +4828,10 @@ interface LiveSharedScreenFrame {
   frameAgeMs?: number;
   captureMs?: number;
   frameHash?: string;
+  streamSeq?: number;
+  motionActive?: boolean;
+  quietMs?: number;
+  lastChangeRatio?: number;
   frontmostApp: string;
   frontmostWindow: string;
 }
@@ -4947,7 +5035,7 @@ async function grabLiveSharedScreenFrame(opts?: {
   const quality = 0.84;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
-    : (opts?.maxFrameAgeMs ?? 2500);
+    : (opts?.maxFrameAgeMs ?? 400);
   const capStartedAt = Date.now();
   try {
     const cap = await Native.captureScreen(maxWidth, true, {
@@ -4997,7 +5085,12 @@ async function grabLiveSharedScreenFrame(opts?: {
     const statusTag = typeof cap.frameAgeMs === "number"
       ? ` [source=${frameSource}, age=${cap.frameAgeMs}ms]`
       : ` [source=${frameSource}]`;
-    let metaLine = `Live real-time screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}. Pass coordinate_space='normalized' (0..1000).`;
+    const streamTelemetryTag = formatLiveVideoStreamTelemetry({
+      motionActive: cap.motionActive,
+      quietMs: cap.quietMs,
+      lastChangeRatio: cap.lastChangeRatio,
+    });
+    let metaLine = `Live real-time screen (${cap.frontmostApp || "Desktop"}${cap.frontmostWindow ? ` · ${cap.frontmostWindow}` : ""}), frame ${cap.imageWidth}x${cap.imageHeight}${statusTag}${streamTelemetryTag ? ` ${streamTelemetryTag}` : ""}. Pass coordinate_space='normalized' (0..1000).`;
     const appHint = getAppAwareMemoryHintForApp(cap.frontmostApp || lastFrontmostApp);
     if (appHint) {
       metaLine += `\n${appHint}`;
@@ -5034,6 +5127,10 @@ async function grabLiveSharedScreenFrame(opts?: {
       frameAgeMs: cap.frameAgeMs,
       captureMs: cap.captureMs,
       frameHash: cap.frameHash,
+      streamSeq: cap.streamSeq,
+      motionActive: cap.motionActive,
+      quietMs: cap.quietMs,
+      lastChangeRatio: cap.lastChangeRatio,
       frontmostApp: cap.frontmostApp || "",
       frontmostWindow: cap.frontmostWindow || "",
     };
@@ -5059,11 +5156,12 @@ async function captureLiveSharedScreenMessage(
 ): Promise<{
   msg: ChatMessage;
   frameHash?: string;
+  streamSeq?: number;
   frontmostApp?: string;
   includedImage: boolean;
 }> {
   const frame = await grabLiveSharedScreenFrame({
-    maxFrameAgeMs: opts?.maxFrameAgeMs ?? 2000,
+    maxFrameAgeMs: opts?.maxFrameAgeMs ?? 300,
   });
   if (frame) {
     return {
@@ -5073,6 +5171,7 @@ async function captureLiveSharedScreenMessage(
         images: frame.images,
       },
       frameHash: frame.frameHash,
+      streamSeq: frame.streamSeq,
       frontmostApp: frame.frontmostApp,
       includedImage: frame.images.length > 0,
     };
@@ -5843,6 +5942,7 @@ export async function startRealtimeSession(
     };
 
     let turnSpeechScheduler: LiveSpeechBeatScheduler | null = null;
+    let turnVisualSync: LiveVisualSyncController | null = null;
     try {
       refreshLiveControlProvider();
       if (turnOpts?.coalesceReplace && lastPushedUserMsgRef) {
@@ -5863,7 +5963,7 @@ export async function startRealtimeSession(
           ? `User interrupted you and switched direction (voice): ${spokenText}`
           : `User says (voice): ${spokenText}`;
       const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
-        maxFrameAgeMs: 1200,
+        maxFrameAgeMs: 300,
       });
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
@@ -5920,6 +6020,20 @@ export async function startRealtimeSession(
       turnSpeechScheduler = turnSpeechSchedulerLocal;
       activeTurnScheduler = turnSpeechSchedulerLocal;
       let turnBeatSeq = 0;
+      const turnVisualSyncLocal = effectiveVision
+        ? new LiveVisualSyncController({
+            onExternalSceneShift: () => {
+              turnSpeechSchedulerLocal.supersedeOlderBeats(++turnBeatSeq, "visual_scene_shift");
+            },
+            onClearStaleAnnotation: () => {
+              setCursorCircleHoldActive(false);
+              void Native.annotateScreen({ x: 0, y: 0, style: "clear" }).catch(() => undefined);
+            },
+          })
+        : null;
+      turnVisualSync = turnVisualSyncLocal;
+      turnVisualSyncLocal?.onFrameAnchored(obsRes.frontmostApp || lastFrontmostApp, obsRes.streamSeq);
+      turnVisualSyncLocal?.start();
       const stepBeatRecords = new Map<
         number,
         {
@@ -5940,10 +6054,64 @@ export async function startRealtimeSession(
         activeStepIndex = step;
         const stepBeatId = ++turnBeatSeq;
         let stepSupersededOlder = false;
+        let voiceStepMutatedScreen = false;
+        let voiceStepLaunchedApp = false;
         const advanceBeatForStep = (reason: string) => {
           if (step > 0 && !stepSupersededOlder) {
             stepSupersededOlder = true;
             turnSpeechSchedulerLocal.supersedeOlderBeats(stepBeatId, reason);
+          }
+        };
+
+        const executeVoiceToolWithVisualSync = async (
+          tc: ToolCall,
+          onDriftHalt?: () => void,
+        ): Promise<ToolExecOutcome> => {
+          if (turnVisualSyncLocal && isVisibleDesktopActionTool(tc.name)) {
+            const guard = await turnVisualSyncLocal.checkPreActionGuard({
+              toolName: tc.name,
+              stepAlreadyMutatedScreen: voiceStepMutatedScreen,
+              batchLaunchedApp: voiceStepLaunchedApp,
+            });
+            if (!guard.allow) {
+              onDriftHalt?.();
+              turnSpeechSchedulerLocal.supersedeOlderBeats(++turnBeatSeq, "visual_drift_guard");
+              const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
+              if (fresh) {
+                if (fresh.frameHash) lastFedFrameHash = fresh.frameHash;
+                if (fresh.frontmostApp) lastFedFrontmostApp = fresh.frontmostApp;
+                turnVisualSyncLocal.onFrameAnchored(fresh.frontmostApp, fresh.streamSeq);
+              }
+              return {
+                ok: false,
+                summary: "画面已变化，已暂停盲操作并同步最新画面",
+                content: JSON.stringify({
+                  ok: false,
+                  visualDrift: true,
+                  kind: guard.kind,
+                  reason: guard.reason,
+                  currentFrontmostApp: fresh?.frontmostApp || guard.pulse?.frontmostApp || lastFrontmostApp,
+                }),
+                images: fresh?.images,
+              };
+            }
+          }
+          const trackSelfVisual = Boolean(turnVisualSyncLocal && isVisibleDesktopActionTool(tc.name));
+          if (trackSelfVisual) turnVisualSyncLocal!.beginSelfAction();
+          try {
+            const res = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+            if (res.ok && isVisibleDesktopActionTool(tc.name)) {
+              voiceStepMutatedScreen = true;
+              if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) voiceStepLaunchedApp = true;
+              if (tc.name === "annotate_screen") {
+                turnVisualSyncLocal?.markAnnotationActive(!isVisualTeardownToolCall(tc.name, tc.arguments));
+              }
+            }
+            return res;
+          } finally {
+            if (trackSelfVisual) {
+              turnVisualSyncLocal!.endSelfAction({ updatedFrontmostApp: lastFrontmostApp });
+            }
           }
         };
         patchActiveLogContext({
@@ -6002,12 +6170,13 @@ export async function startRealtimeSession(
           const steerObs = await captureLiveSharedScreenMessage(
             `[用户中途实时修改/调整指令 — 必须立即采纳，直接修改剩余步骤并调用 update_plan 热更新计划，严禁拒绝或反问]: ${mergedSteer}`,
             {
-              maxFrameAgeMs: 800,
+              maxFrameAgeMs: 300,
             },
           );
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
           if (steerObs.frameHash) lastFedFrameHash = steerObs.frameHash;
           if (steerObs.frontmostApp) lastFedFrontmostApp = steerObs.frontmostApp;
+          turnVisualSyncLocal?.onFrameAnchored(steerObs.frontmostApp || lastFrontmostApp, steerObs.streamSeq);
           liveConversation.push(steerObs.msg);
           pruneOldScreenImages();
           cachedPromptParts = buildSystemPromptParts(
@@ -6275,7 +6444,7 @@ export async function startRealtimeSession(
             }
             const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
             try {
-              return await executeTool(tc.name, tc.arguments, turnAbort.signal);
+              return await executeVoiceToolWithVisualSync(tc, () => voiceActionQueue.haltPending());
             } finally {
               clearBridge();
             }
@@ -6819,7 +6988,7 @@ export async function startRealtimeSession(
               const tVoiceExec0 = Date.now();
               const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
               try {
-                outcome = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+                outcome = await executeVoiceToolWithVisualSync(tc);
               } finally {
                 clearBridge();
               }
@@ -7010,10 +7179,13 @@ export async function startRealtimeSession(
           });
           const freshFrame = await grabLiveSharedScreenFrame({
             requireFreshAfterAction: true,
-            freshWaitBudgetMs: ranAppLaunchTool ? 520 : 220,
+            freshWaitBudgetMs: ranAppLaunchTool ? 780 : 380,
           });
           if (freshFrame?.frameHash) lastFedFrameHash = freshFrame.frameHash;
           if (freshFrame?.frontmostApp) lastFedFrontmostApp = freshFrame.frontmostApp;
+          if (freshFrame) {
+            turnVisualSyncLocal?.onFrameAnchored(freshFrame.frontmostApp, freshFrame.streamSeq);
+          }
           if (batchGuiTrace) {
             recordGuiTraceAsync(
               buildGuiTraceEntry({
@@ -7064,9 +7236,16 @@ export async function startRealtimeSession(
                 frameSource: freshFrame.frameSource,
                 runStartedAtMs: turnStartedAt,
               });
+              const shiftNote = turnVisualSyncLocal?.consumePendingShiftNote();
+              const streamNote = formatLiveVideoStreamTelemetry({
+                motionActive: freshFrame.motionActive,
+                quietMs: freshFrame.quietMs,
+                lastChangeRatio: freshFrame.lastChangeRatio,
+                externalShiftNote: shiftNote,
+              });
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]\n${voiceRuntimeNote}`,
+                content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}\n${voiceRuntimeNote}`,
                 images: freshFrame.images,
               };
               pruneOldScreenImages();
@@ -7085,9 +7264,9 @@ export async function startRealtimeSession(
             lastMsg?.role === "tool" && Array.isArray(lastMsg.images) && lastMsg.images.length > 0;
           if (lastMsg && lastMsg.role === "tool" && !batchAlreadyHasImage) {
             const deltaFrame = await grabLiveSharedScreenFrame({
-              maxFrameAgeMs: ranHoverTool ? undefined : 800,
+              maxFrameAgeMs: ranHoverTool ? undefined : 350,
               requireFreshAfterAction: ranHoverTool,
-              freshWaitBudgetMs: ranHoverTool ? 180 : undefined,
+              freshWaitBudgetMs: ranHoverTool ? 280 : undefined,
             });
             if (
               deltaFrame &&
@@ -7097,9 +7276,17 @@ export async function startRealtimeSession(
             ) {
               if (deltaFrame.frameHash) lastFedFrameHash = deltaFrame.frameHash;
               if (deltaFrame.frontmostApp) lastFedFrontmostApp = deltaFrame.frontmostApp;
+              turnVisualSyncLocal?.onFrameAnchored(deltaFrame.frontmostApp, deltaFrame.streamSeq);
+              const shiftNote = turnVisualSyncLocal?.consumePendingShiftNote();
+              const streamNote = formatLiveVideoStreamTelemetry({
+                motionActive: deltaFrame.motionActive,
+                quietMs: deltaFrame.quietMs,
+                lastChangeRatio: deltaFrame.lastChangeRatio,
+                externalShiftNote: shiftNote,
+              });
               liveConversation[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live screen frame: ${deltaFrame.metaLine}]`,
+                content: `${lastMsg.content}\n[Live screen frame: ${deltaFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}`,
                 images: deltaFrame.images,
               };
               pruneOldScreenImages();
@@ -7157,6 +7344,7 @@ export async function startRealtimeSession(
       }
     } finally {
       stopVoiceTakeoverWatcher();
+      turnVisualSync?.stop();
       sessionAbort.signal.removeEventListener("abort", onSessionAbort);
       const turnElapsedMs = Math.max(0, Date.now() - turnStartedAt);
       if (callSessionId) {

@@ -449,10 +449,15 @@ static SCStreamConfiguration *makeLowOverheadStreamConfig(
     return cfg;
 }
 
-// Fast 64-bit perceptual fingerprint over a 96x54 grid sampled from a BGRA CVPixelBuffer
-// (<0.12ms, zero CGImage allocation) — 9x denser than 32x18 and chroma-aware so small UI buttons,
-// toggle switches, play/pause icons, and text carets are reliably detected.
-static uint64_t computeBGRAPixelBufferHash(CVPixelBufferRef pixelBuffer) {
+enum {
+    kHaloSigGridW = 16,
+    kHaloSigGridH = 12,
+    kHaloSigLen = kHaloSigGridW * kHaloSigGridH,
+};
+
+// Fast 64-bit perceptual fingerprint + compact 16x12 luminance/chroma grid signature
+// in a single CVPixelBuffer pass (<0.12ms, zero CGImage allocation, zero JPEG encode).
+static uint64_t computeBGRAPixelBufferHashAndSig(CVPixelBufferRef pixelBuffer, uint8_t *outSig) {
     if (!pixelBuffer) return 0;
     if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
         return 0;
@@ -479,9 +484,43 @@ static uint64_t computeBGRAPixelBufferHash(CVPixelBufferRef pixelBuffer) {
                 h *= 1099511628211ULL;
             }
         }
+        if (outSig) {
+            for (size_t sy = 0; sy < (size_t)kHaloSigGridH; sy++) {
+                size_t py = ((sy * 2 + 1) * height) / ((size_t)kHaloSigGridH * 2);
+                if (py >= height) py = height - 1;
+                const uint8_t *row = base + py * bpr;
+                for (size_t sx = 0; sx < (size_t)kHaloSigGridW; sx++) {
+                    size_t px = ((sx * 2 + 1) * width) / ((size_t)kHaloSigGridW * 2);
+                    if (px >= width) px = width - 1;
+                    const uint8_t *p = row + px * 4;
+                    uint32_t lum = ((uint32_t)p[0] * 29u + (uint32_t)p[1] * 150u + (uint32_t)p[2] * 77u) >> 8;
+                    uint32_t chroma = ((uint32_t)(p[2] >> 6) << 6) | (uint32_t)(lum >> 2);
+                    outSig[sy * (size_t)kHaloSigGridW + sx] = (uint8_t)(chroma & 0xFFu);
+                }
+            }
+        }
     }
     CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
     return h == 0 ? 1 : h;
+}
+
+static double computeSignatureDiffRatio(const uint8_t *a, const uint8_t *b) {
+    if (!a || !b) return 0.0;
+    int changed = 0;
+    for (int i = 0; i < kHaloSigLen; i++) {
+        uint8_t va = a[i];
+        uint8_t vb = b[i];
+        int lumA = (int)(va & 0x3Fu);
+        int lumB = (int)(vb & 0x3Fu);
+        int chA = (int)((va >> 6) & 0x03u);
+        int chB = (int)((vb >> 6) & 0x03u);
+        int dLum = lumA - lumB;
+        if (dLum < 0) dLum = -dLum;
+        if (dLum >= 3 || chA != chB) {
+            changed += 1;
+        }
+    }
+    return (double)changed / (double)kHaloSigLen;
 }
 
 // High-density local ROI hash over a 144x144px patch centered at display-normalized (normX, normY).
@@ -577,6 +616,14 @@ static CGImageRef createSRGBCGImageFromBGRAPixelBuffer(CVPixelBufferRef pixelBuf
 @interface HaloStreamFrameCache : NSObject <SCStreamOutput, SCStreamDelegate> {
     NSCondition *_frameCond;
     CVPixelBufferRef _latestBuffer;
+    uint8_t _latestSig[kHaloSigLen];
+    BOOL _hasLatestSig;
+    uint8_t _baselineSig[kHaloSigLen];
+    BOOL _hasBaselineSig;
+    uint64_t _baselineSeq;
+    pid_t _baselineFrontPid;
+    double _lastChangeRatio;
+    CFAbsoluteTime _lastMeaningfulChangeAt;
 }
 @property(nonatomic, strong) SCStream *stream;
 @property(nonatomic, strong) dispatch_queue_t sampleQueue;
@@ -689,6 +736,12 @@ static os_unfair_lock sStreamRegistryLock = OS_UNFAIR_LOCK_INIT;
     _latestHash = 0;
     _lastReadSeq = 0;
     _latestFrameAt = 0.0;
+    _hasLatestSig = NO;
+    _hasBaselineSig = NO;
+    _baselineSeq = 0;
+    _baselineFrontPid = 0;
+    _lastChangeRatio = 0.0;
+    _lastMeaningfulChangeAt = 0.0;
     [_frameCond broadcast];
     [_frameCond unlock];
     // Prevent stale pre-restart sequence numbers from stalling post-action frame waits
@@ -717,6 +770,62 @@ static os_unfair_lock sStreamRegistryLock = OS_UNFAIR_LOCK_INIT;
     if (retained) {
         CVPixelBufferRelease(retained);
     }
+}
+
+- (void)markVisualBaselineWithFrontPid:(pid_t)frontPid {
+    [_frameCond lock];
+    _baselineSeq = _latestSeq;
+    if (_hasLatestSig) {
+        memcpy(_baselineSig, _latestSig, kHaloSigLen);
+        _hasBaselineSig = YES;
+    } else {
+        _hasBaselineSig = NO;
+    }
+    if (frontPid > 0) {
+        _baselineFrontPid = frontPid;
+    }
+    [_frameCond unlock];
+}
+
+- (NSDictionary *)snapshotVisualPulseWithFrontPid:(pid_t)frontPid frontApp:(NSString *)frontApp {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    [_frameCond lock];
+    BOOL running = self.running;
+    uint64_t seq = _latestSeq;
+    uint64_t baselineSeq = _baselineSeq;
+    CFAbsoluteTime frameAt = _latestFrameAt;
+    CFAbsoluteTime lastChangeAt = _lastMeaningfulChangeAt;
+    double lastChangeRatio = _lastChangeRatio;
+    double driftRatio = (_hasBaselineSig && _hasLatestSig)
+        ? computeSignatureDiffRatio(_baselineSig, _latestSig)
+        : 0.0;
+    pid_t basePid = _baselineFrontPid;
+    [_frameCond unlock];
+
+    int64_t frameAgeMs = frameAt > 0.0
+        ? (int64_t)llround(fmax(0.0, (now - frameAt) * 1000.0))
+        : -1;
+    int64_t quietMs = lastChangeAt > 0.0
+        ? (int64_t)llround(fmax(0.0, (now - lastChangeAt) * 1000.0))
+        : 9999;
+    BOOL motionActive = (running && lastChangeAt > 0.0 && (now - lastChangeAt) < 0.42 && lastChangeRatio >= 0.015);
+    BOOL frontChanged = (basePid > 0 && frontPid > 0 && frontPid != basePid);
+    BOOL sceneShifted = frontChanged || (driftRatio >= 0.24);
+
+    return @{
+        @"running": @(running),
+        @"seq": @(seq),
+        @"baselineSeq": @(baselineSeq),
+        @"frameAgeMs": @(frameAgeMs),
+        @"quietMs": @(quietMs),
+        @"motionActive": @(motionActive),
+        @"lastChangeRatio": @(round(lastChangeRatio * 1000.0) / 1000.0),
+        @"driftRatio": @(round(driftRatio * 1000.0) / 1000.0),
+        @"frontmostApp": frontApp ?: @"",
+        @"frontmostPid": @(frontPid),
+        @"frontmostChangedSinceBaseline": @(frontChanged),
+        @"sceneShifted": @(sceneShifted),
+    };
 }
 
 - (CGRect)currentDisplayBounds {
@@ -906,7 +1015,7 @@ static os_unfair_lock sStreamRegistryLock = OS_UNFAIR_LOCK_INIT;
     CFAbsoluteTime minFrameAt = startAt - 0.005;
     double budgetSec = (double)(budgetMs > 40 ? (budgetMs < 1500 ? budgetMs : 1500) : 280) / 1000.0;
     CFAbsoluteTime deadline = now + budgetSec;
-    const double settleQuietSec = (expectWin != 0) ? 0.12 : 0.08;
+    const double settleQuietSec = (expectWin != 0) ? 0.16 : 0.11;
 
     CVPixelBufferRef retained = NULL;
     uint64_t pickedSeq = 0;
@@ -949,10 +1058,14 @@ static os_unfair_lock sStreamRegistryLock = OS_UNFAIR_LOCK_INIT;
 
         CFAbsoluteTime cur = CFAbsoluteTimeGetCurrent();
         if (detectedChange && _latestBuffer != NULL) {
-            // Let rapid multi-frame animations/menus settle briefly (<= 80ms quiet or max +160ms)
+            // Motion-aware settling: let active UI transitions / loading animations finish painting
+            // (short quiet settle <= 110..160ms, capped at 360..550ms) so we never feed half-rendered frames!
             CFAbsoluteTime quietElapsed = cur - _latestFrameAt;
             CFAbsoluteTime sinceFirstChange = cur - firstChangeAt;
-            CFAbsoluteTime maxSettleSec = (expectWin != 0) ? 0.30 : 0.16;
+            BOOL heavyPaint = (_lastChangeRatio >= 0.04);
+            CFAbsoluteTime maxSettleSec = (expectWin != 0)
+                ? 0.55
+                : (heavyPaint ? 0.36 : 0.20);
             if (quietElapsed >= settleQuietSec || sinceFirstChange >= maxSettleSec || cur >= deadline) {
                 retained = CVPixelBufferRetain(_latestBuffer);
                 pickedSeq = _latestSeq;
@@ -1049,16 +1162,26 @@ static os_unfair_lock sStreamRegistryLock = OS_UNFAIR_LOCK_INIT;
     CVPixelBufferRef pix = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (!pix) return;
     CVPixelBufferRetain(pix);
-    uint64_t frameHash = computeBGRAPixelBufferHash(pix);
+    uint8_t newSig[kHaloSigLen];
+    memset(newSig, 0, sizeof(newSig));
+    uint64_t frameHash = computeBGRAPixelBufferHashAndSig(pix, newSig);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
 
     [_frameCond lock];
+    double stepDiff = _hasLatestSig ? computeSignatureDiffRatio(_latestSig, newSig) : 0.0;
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
     }
     _latestBuffer = pix;
     _latestSeq += 1;
     _latestHash = frameHash;
-    _latestFrameAt = CFAbsoluteTimeGetCurrent();
+    memcpy(_latestSig, newSig, kHaloSigLen);
+    _hasLatestSig = YES;
+    _latestFrameAt = now;
+    _lastChangeRatio = stepDiff;
+    if (stepDiff >= 0.015) {
+        _lastMeaningfulChangeAt = now;
+    }
     [_frameCond broadcast];
     [_frameCond unlock];
 }
@@ -1192,6 +1315,25 @@ void halo_capture_stream_stop(void) {
         [lock lock];
         [HaloStreamFrameCache stopAllStreams];
         [lock unlock];
+    }
+}
+
+void halo_capture_stream_mark_baseline(void) {
+    @autoreleasepool {
+        NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t frontPid = frontApp ? frontApp.processIdentifier : 0;
+        [[HaloStreamFrameCache shared] markVisualBaselineWithFrontPid:frontPid];
+    }
+}
+
+char *halo_capture_stream_pulse_json(void) {
+    @autoreleasepool {
+        NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t frontPid = frontApp ? frontApp.processIdentifier : 0;
+        NSString *frontName = frontApp.localizedName ?: @"";
+        NSDictionary *pulse = [[HaloStreamFrameCache shared] snapshotVisualPulseWithFrontPid:frontPid
+                                                                                    frontApp:frontName];
+        return copyJsonCString(pulse);
     }
 }
 
@@ -1659,6 +1801,16 @@ char *halo_capture_screens_json(
                 frameAgeMs = primaryAgeMs;
             }
 
+            // Anchor visual baseline on the exact live frame handed to the brain so zero-encode
+            // `halo_capture_stream_pulse_json()` can measure real-time scene drift immediately!
+            NSRunningApplication *baselineFront = [[NSWorkspace sharedWorkspace] frontmostApplication];
+            pid_t baselineFrontPid = baselineFront ? baselineFront.processIdentifier : 0;
+            NSString *baselineFrontName = baselineFront.localizedName ?: @"";
+            HaloStreamFrameCache *primaryCache = [HaloStreamFrameCache shared];
+            NSDictionary *streamPulseAtCapture = [primaryCache snapshotVisualPulseWithFrontPid:baselineFrontPid
+                                                                                      frontApp:baselineFrontName];
+            [primaryCache markVisualBaselineWithFrontPid:baselineFrontPid];
+
             NSArray<NSDictionary *> *protectedWindows = collectProtectedWindowsOnScreens(
                 screenBounds,
                 screenCount,
@@ -1757,6 +1909,10 @@ char *halo_capture_screens_json(
                 @"frameSource": frameSource ?: @"scstream_live",
                 @"frameAgeMs": @(frameAgeMs),
                 @"frameHash": [NSString stringWithFormat:@"%llu", (unsigned long long)primaryFrameHash],
+                @"streamSeq": streamPulseAtCapture[@"seq"] ?: @(0),
+                @"motionActive": streamPulseAtCapture[@"motionActive"] ?: @NO,
+                @"quietMs": streamPulseAtCapture[@"quietMs"] ?: @(0),
+                @"lastChangeRatio": streamPulseAtCapture[@"lastChangeRatio"] ?: @(0.0),
                 @"recordingActive": @(recordingActive),
                 @"excludedWindowCount": @(0),
                 @"captureMs": @((NSInteger)llround(elapsedMs)),

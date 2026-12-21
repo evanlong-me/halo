@@ -117,11 +117,30 @@ export interface ScreenCaptureResult {
   frameSource?: string;
   frameAgeMs?: number;
   frameHash?: string;
+  streamSeq?: number;
+  motionActive?: boolean;
+  quietMs?: number;
+  lastChangeRatio?: number;
   recordingActive?: boolean;
   excludedWindowCount?: number;
   captureMs?: number;
   protectedWindows?: ProtectedWindowInfo[];
   compositeLayout?: CompositeDisplayLayout;
+}
+
+export interface ScreenStreamPulse {
+  running: boolean;
+  seq: number;
+  baselineSeq: number;
+  frameAgeMs: number;
+  quietMs: number;
+  motionActive: boolean;
+  lastChangeRatio: number;
+  driftRatio: number;
+  frontmostApp: string;
+  frontmostPid: number;
+  frontmostChangedSinceBaseline: boolean;
+  sceneShifted: boolean;
 }
 
 export interface FrontmostInfo {
@@ -394,6 +413,8 @@ export const Native = {
   revealAppInFinder: () => callBridge<{ ok: boolean }>("reveal_app_in_finder"),
   cancelActiveExecution: () => callBridge<{ ok: boolean }>("cancel_active_execution"),
   stopCaptureStream: () => callBridge<{ ok: boolean }>("stop_capture_stream"),
+  screenStreamPulse: () => callBridge<ScreenStreamPulse>("screen_stream_pulse"),
+  screenStreamMarkBaseline: () => callBridge<{ ok: boolean }>("screen_stream_mark_baseline"),
   captureScreen: (
     maxWidth = 1920,
     showCursor = true,

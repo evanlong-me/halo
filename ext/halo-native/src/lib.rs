@@ -320,6 +320,11 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             mac_tools::stop_capture_stream();
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "screen_stream_pulse" => to_json(&mac_tools::screen_stream_pulse()),
+        "screen_stream_mark_baseline" => {
+            mac_tools::screen_stream_mark_baseline();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "capture_screen" => {
             let args: CaptureArgs = parse_or_default(payload)?;
             let prev_hash = args
