@@ -57,6 +57,14 @@ const FOCUS_SENSITIVE_TOOLS = new Set([
 const TRANSIENT_OVERLAY_APP_RE =
   /^(?:cleanshot\s*x|cleanshot|halo|halo-cursor|control\s*center|controlcenter|notification\s*center|notificationcenter|screencapture|screencaptureui|screenshot|screen\s*shot|screen\s*studio|loom|spotlight|window\s*server|systemuiserver|kap)$/i;
 
+const HALO_SELF_APP_RE = /^(?:halo|halo-cursor)$/i;
+
+export function isHaloSelfAppName(appName: string | undefined | null): boolean {
+  const clean = (appName ?? "").trim();
+  if (!clean) return false;
+  return HALO_SELF_APP_RE.test(clean);
+}
+
 export function isTransientOverlayAppName(appName: string | undefined | null): boolean {
   const clean = (appName ?? "").trim();
   if (!clean) return false;
@@ -83,12 +91,19 @@ export function evaluateExternalVisualDrift(params: {
   }
   const prevApp = (params.expectedApp ?? "").trim();
   const currentApp = (pulse.frontmostApp ?? "").trim();
+  // When both `prevApp` and `currentApp` are known, rely on actual app-name change rather than
+  // ObjC's sticky `frontmostChangedSinceBaseline` flag (which stays true until the next frame
+  // anchor and would otherwise spam `app_switched` on every 140ms tick even when prevApp === currentApp).
   const rawAppSwitched =
-    Boolean(pulse.frontmostChangedSinceBaseline) ||
-    (Boolean(prevApp) && Boolean(currentApp) && prevApp !== currentApp);
+    Boolean(prevApp) && Boolean(currentApp)
+      ? prevApp !== currentApp
+      : Boolean(pulse.frontmostChangedSinceBaseline);
+  // Focusing Halo's own panel/overlay is NEVER an external workspace switch.
+  const haloSelfFocus = isHaloSelfAppName(currentApp);
   const overlayFlickerOnly =
-    (isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
-    pulse.driftRatio < 0.08;
+    haloSelfFocus ||
+    ((isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
+      pulse.driftRatio < 0.08);
   const appSwitched = rawAppSwitched && !overlayFlickerOnly;
 
   if (appSwitched) {
@@ -146,13 +161,17 @@ export function evaluatePreActionVisualGuard(params: {
   const prevApp = (params.expectedApp ?? "").trim();
   const currentApp = (pulse.frontmostApp ?? "").trim();
   const overlayFlickerOnly =
-    (isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
-    pulse.driftRatio < 0.08;
+    isHaloSelfAppName(currentApp) ||
+    ((isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
+      pulse.driftRatio < 0.08);
+  const appChangedFromBaseline =
+    Boolean(prevApp) && Boolean(currentApp)
+      ? prevApp !== currentApp
+      : Boolean(pulse.frontmostChangedSinceBaseline && !params.stepAlreadyMutatedScreen);
   const appUnexpectedlyChanged =
     !params.batchLaunchedApp &&
     !overlayFlickerOnly &&
-    (Boolean(pulse.frontmostChangedSinceBaseline && !params.stepAlreadyMutatedScreen) ||
-      (Boolean(prevApp) && Boolean(currentApp) && prevApp !== currentApp));
+    appChangedFromBaseline;
 
   // Case 1: Before this step has mutated the screen itself, an unexpected external app switch
   // or major scene shift occurred while the LLM was thinking -> re-observe instead of acting blind!
@@ -246,6 +265,8 @@ export class LiveVisualSyncController {
   private baselineApp = "";
   private baselineSeq = 0;
   private lastHandledShiftSeq = 0;
+  private lastSceneShiftBaselineSeq = -1;
+  private lastSceneShiftDriftRatio = 0;
   private hasActiveAnnotation = false;
   private pendingShiftNote: string | null = null;
   private latestPulse: ScreenStreamPulse | null = null;
@@ -282,6 +303,8 @@ export class LiveVisualSyncController {
       this.baselineSeq = streamSeq;
       this.lastHandledShiftSeq = Math.max(this.lastHandledShiftSeq, streamSeq);
     }
+    this.lastSceneShiftBaselineSeq = -1;
+    this.lastSceneShiftDriftRatio = 0;
   }
 
   markAnnotationActive(active: boolean): void {
@@ -330,9 +353,25 @@ export class LiveVisualSyncController {
       });
       if (!drift) return null;
 
+      // Deduplicate repeated `scene_shifted` notifications measured against the same stale
+      // ObjC visual baseline while the LLM is still thinking (prevents 140ms supersede storms).
+      const pulseBaseline = typeof pulse.baselineSeq === "number" ? pulse.baselineSeq : this.baselineSeq;
+      if (
+        drift.kind === "scene_shifted" &&
+        this.lastSceneShiftBaselineSeq === pulseBaseline &&
+        Math.abs(drift.driftRatio - this.lastSceneShiftDriftRatio) < 0.14
+      ) {
+        this.lastHandledShiftSeq = drift.seq;
+        return null;
+      }
+
       this.lastHandledShiftSeq = drift.seq;
+      if (drift.kind === "scene_shifted") {
+        this.lastSceneShiftBaselineSeq = pulseBaseline;
+        this.lastSceneShiftDriftRatio = drift.driftRatio;
+      }
       this.pendingShiftNote = drift.summary;
-      if (drift.currentApp) {
+      if (drift.currentApp && !isHaloSelfAppName(drift.currentApp)) {
         this.baselineApp = drift.currentApp;
       }
       logEvent({

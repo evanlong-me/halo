@@ -113,6 +113,7 @@ pub fn is_model_ready() -> bool {
     let checks: &[(&str, u64)] = &[
         ("config.json", 200),
         ("tokenizer.json", 100_000),
+        ("chat_template.jinja", 200),
         ("model.safetensors", 500_000_000),
     ];
     checks.iter().all(|(name, min_bytes)| {
@@ -123,6 +124,10 @@ pub fn is_model_ready() -> bool {
 }
 
 /// Builds the `vllm-mlx serve` argument list for Halo's unified local brain.
+/// Tuned for smooth interactive macOS desktop usage alongside Qwen3-ASR & Qwen3-TTS:
+/// - `--mllm-prefill-step-size 512`: chunks vision/prompt prefill so Metal never freezes macOS UI
+/// - `--max-tokens 2048` & `--default-thinking-token-budget 256`: prevents silent runaway decode
+/// - `--cache-memory-mb 384` & `--auto-unload-idle-seconds 600`: keeps unified RAM/GPU headroom healthy
 pub fn build_serve_args(model_path: &Path, host: &str, port: u16) -> Vec<String> {
     vec![
         "serve".to_string(),
@@ -135,10 +140,18 @@ pub fn build_serve_args(model_path: &Path, host: &str, port: u16) -> Vec<String>
         "--port".to_string(),
         port.to_string(),
         "--max-num-seqs".to_string(),
-        "2".to_string(),
+        "1".to_string(),
         "--enable-prefix-cache".to_string(),
         "--cache-memory-mb".to_string(),
+        "384".to_string(),
+        "--mllm-prefill-step-size".to_string(),
         "512".to_string(),
+        "--max-tokens".to_string(),
+        "2048".to_string(),
+        "--default-thinking-token-budget".to_string(),
+        "256".to_string(),
+        "--auto-unload-idle-seconds".to_string(),
+        "600".to_string(),
         "--enable-auto-tool-choice".to_string(),
         "--tool-call-parser".to_string(),
         "qwen3.5".to_string(),
@@ -308,12 +321,12 @@ pub fn start(wait_timeout_ms: u64) -> Result<LocalBrainStatus, String> {
 
     if !is_runtime_ready() {
         return Ok(build_status(Some(
-            "本地 MLX 推理运行时尚未安装（缺少 mlx-venv/bin/vllm-mlx）".to_string(),
+            "本地大模型运行时尚未安装，请在「软件设置 → 语音与离线包」中下载可选的「本地大模型主脑」".to_string(),
         )));
     }
     if !is_model_ready() {
         return Ok(build_status(Some(
-            "本地大脑模型 Qwen3.5-4B-MLX-4bit 尚未下载完整".to_string(),
+            "本地大模型主脑（Qwen3.5-4B-MLX-4bit）尚未下载，请在「软件设置 → 语音与离线包」或「Agent 设置」中按需下载".to_string(),
         )));
     }
 

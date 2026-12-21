@@ -31,6 +31,8 @@ import {
   coerceToolArgsBySchema,
   resetThinkingCompatibilityCachesForTest,
   resolveAdaptiveFirstByteTimeoutMs,
+  StreamingThinkTagFilter,
+  stripThinkTags,
   tryParseCompleteToolArgsObject,
 } from "./src/llm/client";
 import {
@@ -43,11 +45,13 @@ import {
   decideTaskRouting,
   extractSpokenSummary,
   formatCompositeLayoutSummary,
+  getCaptureParamsForProvider,
   getReplayableCachedSteps,
   isConcurrentSafeTool,
   isExplicitScreenQuery,
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
+  isPureConversationalLocalTurn,
   isSubstantiveActionTool,
   isVisualTeardownToolCall,
   openAgent,
@@ -253,6 +257,7 @@ import {
   hasStrongMoodShift,
   inferContextVoiceInstruct,
   isHangingClauseFragment,
+  isLocalBrainReady,
   isPrematureCompletionClaim,
   LOCAL_VOICE_MODEL_META,
   LOCAL_VOICE_PROFILES,
@@ -467,11 +472,14 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("方言口语协同");
   expect(app.texts()).toContain("自动播报语音");
   expect(app.texts()).toContain("操作音效");
-  expect(app.texts()).toContain("离线语音包");
+  expect(app.texts()).toContain("离线语音与本地模型");
   expect(app.texts()).toContain("语音识别");
   expect(app.texts()).toContain("语音播报");
+  expect(app.texts()).toContain("本地大模型主脑");
   expect(app.texts()).toContain("Qwen3-ASR-0.6B");
   expect(app.texts()).toContain("Qwen3-TTS-1.7B-8bit");
+  expect(app.texts()).toContain("Qwen3.5-4B-MLX-4bit");
+  expect(app.texts()).toContain("可选");
   expect(app.texts()).not.toContain("Qwen3-0.6B-GGUF");
   expect(app.texts()).not.toContain("智能节奏");
   // Ensure developer jargon stays hidden while concise offline model tags remain transparent
@@ -5109,7 +5117,9 @@ test("voice readiness summary exposes required model tags and guides missing, do
   expect(LOCAL_VOICE_MODEL_META.asr.required).toBe(true);
   expect(LOCAL_VOICE_MODEL_META.tts.modelTag).toBe("Qwen3-TTS-1.7B-8bit");
   expect(LOCAL_VOICE_MODEL_META.tts.required).toBe(true);
-  expect(Object.keys(LOCAL_VOICE_MODEL_META)).toEqual(["asr", "tts"]);
+  expect(LOCAL_VOICE_MODEL_META.brain.modelTag).toBe("Qwen3.5-4B-MLX-4bit");
+  expect(LOCAL_VOICE_MODEL_META.brain.required).toBe(false);
+  expect(Object.keys(LOCAL_VOICE_MODEL_META)).toEqual(["asr", "tts", "brain"]);
 
   const baseModel = (id: "asr" | "tts", status: "not_downloaded" | "downloading" | "ready" | "error", progress = 0) => ({
     id,
@@ -6463,7 +6473,10 @@ test("local_mlx provider preset integrates Qwen3.5-4B-MLX-4bit keyless local bra
     model: LOCAL_MLX_MODEL_ID,
     level: "minimal",
   });
-  expect(minimalPatch).toEqual({ chat_template_kwargs: { enable_thinking: false } });
+  expect(minimalPatch).toEqual({
+    enable_thinking: false,
+    chat_template_kwargs: { enable_thinking: false },
+  });
 
   const mediumPatch = buildThinkingPatch({
     protocol: "openai",
@@ -6471,7 +6484,36 @@ test("local_mlx provider preset integrates Qwen3.5-4B-MLX-4bit keyless local bra
     model: LOCAL_MLX_MODEL_ID,
     level: "medium",
   });
-  expect(mediumPatch).toEqual({ chat_template_kwargs: { enable_thinking: true } });
+  expect(mediumPatch).toEqual({
+    enable_thinking: true,
+    chat_template_kwargs: { enable_thinking: true },
+    thinking_token_budget: 256,
+  });
+
+  const liveMediumPatch = buildThinkingPatch({
+    protocol: "openai",
+    providerId: LOCAL_MLX_PROVIDER_ID,
+    model: LOCAL_MLX_MODEL_ID,
+    level: "medium",
+    liveVoiceMode: true,
+  });
+  expect(liveMediumPatch).toEqual({
+    enable_thinking: false,
+    chat_template_kwargs: { enable_thinking: false },
+  });
+
+  const liveHighPatch = buildThinkingPatch({
+    protocol: "openai",
+    providerId: LOCAL_MLX_PROVIDER_ID,
+    model: LOCAL_MLX_MODEL_ID,
+    level: "high",
+    liveVoiceMode: true,
+  });
+  expect(liveHighPatch).toEqual({
+    enable_thinking: true,
+    chat_template_kwargs: { enable_thinking: true },
+    thinking_token_budget: 512,
+  });
 
   // Coerces stringified scalar tool arguments emitted by Qwen3.5 XML-to-JSON tool parser
   const coerced = coerceToolArgsBySchema(
@@ -6544,4 +6586,274 @@ test("visual sync ignores transient recorder/system overlays (CleanShot X / Halo
       msSinceSelfActionEnded: 2000,
     })?.kind,
   ).toBe("app_switched");
+});
+
+test("visual sync prevents sticky frontmostChangedSinceBaseline spam and deduplicates scene_shifted per baseline", async () => {
+  // Sticky ObjC flag when prevApp === currentApp must NEVER emit false app_switched
+  expect(
+    evaluateExternalVisualDrift({
+      pulse: {
+        running: true,
+        seq: 30,
+        baselineSeq: 28,
+        frameAgeMs: 45,
+        quietMs: 500,
+        motionActive: false,
+        lastChangeRatio: 0.01,
+        driftRatio: 0.02,
+        frontmostApp: "Notes",
+        frontmostPid: 101,
+        frontmostChangedSinceBaseline: true,
+        sceneShifted: false,
+      },
+      expectedApp: "Notes",
+      selfActionInFlight: false,
+      msSinceSelfActionEnded: 2000,
+    }),
+  ).toBeNull();
+
+  // Halo self-focus must NEVER trigger external app_switched even with moderate drift
+  expect(
+    evaluateExternalVisualDrift({
+      pulse: {
+        running: true,
+        seq: 31,
+        baselineSeq: 28,
+        frameAgeMs: 45,
+        quietMs: 500,
+        motionActive: false,
+        lastChangeRatio: 0.01,
+        driftRatio: 0.15,
+        frontmostApp: "Halo",
+        frontmostPid: 99,
+        frontmostChangedSinceBaseline: true,
+        sceneShifted: false,
+      },
+      expectedApp: "Halo",
+      selfActionInFlight: false,
+      msSinceSelfActionEnded: 2000,
+    }),
+  ).toBeNull();
+
+  // LiveVisualSyncController must fire scene_shifted at most ONCE per anchored baselineSeq
+  let shiftCount = 0;
+  let currentPulse = {
+    running: true,
+    seq: 42,
+    baselineSeq: 40,
+    frameAgeMs: 30,
+    quietMs: 400,
+    motionActive: false,
+    lastChangeRatio: 0.45,
+    driftRatio: 0.45,
+    frontmostApp: "Safari",
+    frontmostPid: 300,
+    frontmostChangedSinceBaseline: false,
+    sceneShifted: true,
+  };
+  const controller = new LiveVisualSyncController({
+    pulseProbe: async () => currentPulse,
+    onExternalSceneShift: () => {
+      shiftCount += 1;
+    },
+  });
+  controller.onFrameAnchored("Safari", 40);
+  await controller.tick();
+  await controller.tick();
+  await controller.tick();
+  expect(shiftCount).toBe(1);
+
+  // Re-anchoring a new baseline resets dedup so a later genuine shift is detected again
+  controller.onFrameAnchored("Safari", 45);
+  currentPulse = { ...currentPulse, seq: 48, baselineSeq: 45 };
+  await controller.tick();
+  expect(shiftCount).toBe(2);
+  controller.stop();
+});
+
+test("local_mlx SSE stream busy error retries cleanly and StreamingThinkTagFilter strips chunked <think> tags", async () => {
+  // Chunked <think> tag filter across arbitrary split boundaries
+  const filter = new StreamingThinkTagFilter();
+  let spoken = "";
+  for (const piece of ["<thi", "nk>先想一下怎么回答", "</th", "ink>\n\n你好呀，", "我在听呢！"]) {
+    spoken += filter.push(piece);
+  }
+  spoken += filter.flush();
+  expect(spoken.trim()).toBe("你好呀，我在听呢！");
+  expect(stripThinkTags("<think>internal reasoning</think>准备好了")).toBe("准备好了");
+
+  // Mock fetch returning an HTTP 200 SSE error frame first (vllm-mlx busy), then succeeding
+  const origFetch = globalThis.fetch;
+  let attempts = 0;
+  const encoder = new TextEncoder();
+  const makeSseStream = (chunks: string[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const c of chunks) {
+          controller.enqueue(encoder.encode(c));
+        }
+        controller.close();
+      },
+    });
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      return new Response(
+        makeSseStream([
+          'data: {"error":{"message":"SimpleEngine serialized route is busy; try again shortly"}}\n\n',
+        ]),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    return new Response(
+      makeSseStream([
+        'data: {"choices":[{"delta":{"content":"<think>打个招呼</think>你好呀！"}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        "data: [DONE]\n\n",
+      ]),
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const customPreset = PROVIDERS.find((p) => p.id === "custom")!;
+    let streamed = "";
+    const res = await callModel({
+      preset: customPreset,
+      creds: {
+        apiKey: "",
+        baseUrl: "http://127.0.0.1:18357/v1",
+        model: LOCAL_MLX_MODEL_ID,
+        backgroundModel: LOCAL_MLX_MODEL_ID,
+        visionEnabled: true,
+        thinkingLevel: "minimal",
+      },
+      systemPrompt: "你是 Halo。",
+      messages: [{ role: "user", text: "你好" }],
+      tools: [],
+      onTextDelta: (d) => {
+        streamed += d;
+      },
+    });
+    expect(attempts).toBe(2);
+    expect(res.text).toBe("你好呀！");
+    expect(streamed).toBe("你好呀！");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("local_mlx enforces compact prompts/tools/captures, conversational fast path, minimal thinking default, and optional brain pack", () => {
+  // Pure conversational fast-path classification
+  expect(isPureConversationalLocalTurn("你好啊")).toBe(true);
+  expect(isPureConversationalLocalTurn("在吗？")).toBe(true);
+  expect(isPureConversationalLocalTurn("谢谢你！")).toBe(true);
+  expect(isPureConversationalLocalTurn("帮我看看屏幕上这是什么")).toBe(false);
+  expect(isPureConversationalLocalTurn("帮我打开 Safari 并圈一下搜索框")).toBe(false);
+  expect(isPureConversationalLocalTurn("查一下今天的天气")).toBe(false);
+
+  // Local MLX compact capture resolutions
+  expect(getCaptureParamsForProvider(LOCAL_MLX_PROVIDER_ID, { liveVoiceFast: true })).toEqual({
+    maxWidth: 896,
+    quality: 0.72,
+  });
+  expect(getCaptureParamsForProvider(LOCAL_MLX_PROVIDER_ID, { liveVoiceFast: false })).toEqual({
+    maxWidth: 1024,
+    quality: 0.72,
+  });
+  expect(getCaptureParamsForProvider("openai", { liveVoiceFast: false })).toEqual({
+    maxWidth: 1920,
+    quality: 0.84,
+  });
+
+  // Compact tool definitions for local 4B model dramatically cut payload size
+  const fullTools = getToolsForMode(true);
+  const compactTools = getToolsForMode(true, {
+    compactForLocal: true,
+    userPromptHint: "帮我点一下左上角按钮",
+  });
+  expect(compactTools.length).toBeLessThan(fullTools.length);
+  expect(JSON.stringify(compactTools).length).toBeLessThan(JSON.stringify(fullTools).length * 0.5);
+  expect(compactTools.some((t) => t.name === "mouse_click")).toBe(true);
+  expect(compactTools.some((t) => t.name === "annotate_screen")).toBe(true);
+  expect(compactTools.some((t) => t.name === "memory_save")).toBe(false);
+
+  const memoryPromptTools = getToolsForMode(true, {
+    compactForLocal: true,
+    userPromptHint: "记住我喜欢喝美式咖啡",
+  });
+  expect(memoryPromptTools.some((t) => t.name === "memory_save")).toBe(true);
+
+  // Compact system prompt for local model is much leaner than cloud prompt
+  const cloudPrompt = buildSystemPromptParts(true, true, "你好", null, { compactForLocal: false });
+  const localPrompt = buildSystemPromptParts(true, true, "你好", null, { compactForLocal: true });
+  expect(localPrompt.staticPrefix.length).toBeLessThan(cloudPrompt.staticPrefix.length * 0.45);
+
+  // Switching from cloud provider into local_mlx resets thinkingLevel to "minimal"
+  const prevControl = settings().modelSlots.control;
+  try {
+    setModelSlot("control", { providerId: "openai", model: "gpt-5.4" });
+    setModelSlotThinkingLevel("control", "high");
+    expect(settings().modelSlots.control.thinkingLevel).toBe("high");
+    setModelSlot("control", { providerId: LOCAL_MLX_PROVIDER_ID, model: LOCAL_MLX_MODEL_ID });
+    expect(settings().modelSlots.control.thinkingLevel).toBe("minimal");
+  } finally {
+    setModelSlot("control", {
+      providerId: prevControl.providerId,
+      model: prevControl.model,
+      thinkingLevel: prevControl.thinkingLevel,
+    });
+  }
+
+  // Optional local brain pack is independent and NEVER blocks required voice readiness
+  expect(LOCAL_VOICE_MODEL_META.brain.required).toBe(false);
+  const readyVoiceStatus = {
+    asr: {
+      id: "asr",
+      name: "语音识别",
+      status: "ready" as const,
+      downloadedBytes: 1_800_000_000,
+      totalBytes: 1_800_000_000,
+      progress: 1,
+      speedBytesPerSec: 0,
+      sourceLabel: "",
+      currentFile: "",
+      error: null,
+    },
+    tts: {
+      id: "tts",
+      name: "语音播报",
+      status: "ready" as const,
+      downloadedBytes: 3_000_000_000,
+      totalBytes: 3_000_000_000,
+      progress: 1,
+      speedBytesPerSec: 0,
+      sourceLabel: "",
+      currentFile: "",
+      error: null,
+    },
+    brain: {
+      id: "brain",
+      name: "本地大模型主脑",
+      status: "not_downloaded" as const,
+      downloadedBytes: 0,
+      totalBytes: 3_061_129_077,
+      progress: 0,
+      speedBytesPerSec: 0,
+      sourceLabel: "",
+      currentFile: "",
+      error: null,
+    },
+    recording: false,
+    speaking: false,
+    voices: [],
+  };
+  expect(getVoiceReadinessSummary(readyVoiceStatus).ready).toBe(true);
+  expect(isLocalBrainReady(readyVoiceStatus)).toBe(false);
+  expect(
+    isLocalBrainReady({
+      ...readyVoiceStatus,
+      brain: { ...readyVoiceStatus.brain, status: "ready", progress: 1 },
+    }),
+  ).toBe(true);
 });

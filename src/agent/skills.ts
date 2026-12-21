@@ -261,19 +261,47 @@ export async function loadSkillByName(
 /**
  * Builds a concise Progressive-Disclosure catalog for the System Prompt.
  * Keeps token overhead minimal while letting the agent immediately recognize when to call `load_skill`.
+ * When `relevantOnlyPrompt` is supplied (used for compact on-device MLX models), filters to skills
+ * with actual lexical relevance to the current request instead of dumping dozens of unrelated skills.
  */
-export function buildSkillsPromptSection(maxSkills = 36): string {
+export function buildSkillsPromptSection(maxSkills = 36, relevantOnlyPrompt?: string): string {
   const enabled = getEnabledSkills();
   if (enabled.length === 0) return "";
 
-  const lines = enabled.slice(0, maxSkills).map((s) => {
-    const desc = (s.description || "无简介").replace(/\s+/g, " ").trim().slice(0, 150);
+  let selected = enabled;
+  if (relevantOnlyPrompt !== undefined) {
+    const query = relevantOnlyPrompt.trim().toLowerCase();
+    if (!query) return "";
+    const tokens = query
+      .split(/[\s,，。！？!?、;；:：/\\()[\]{}"'`]+/)
+      .filter((t) => t.length >= 2);
+    const scored = enabled
+      .map((s) => {
+        const hay = `${s.id} ${s.name} ${s.description || ""}`.toLowerCase();
+        let score = 0;
+        if (query.includes(s.id.toLowerCase()) || query.includes(s.name.toLowerCase())) {
+          score += 10;
+        }
+        for (const tok of tokens) {
+          if (hay.includes(tok)) score += 2;
+        }
+        return { skill: s, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score);
+    if (scored.length === 0) return "";
+    selected = scored.map((item) => item.skill);
+  }
+
+  const lines = selected.slice(0, maxSkills).map((s) => {
+    const maxDesc = relevantOnlyPrompt !== undefined ? 80 : 150;
+    const desc = (s.description || "无简介").replace(/\s+/g, " ").trim().slice(0, maxDesc);
     return `- **${s.name}** (${s.source}): ${desc}`;
   });
 
   const extraNote =
-    enabled.length > maxSkills
-      ? `\n- ...and ${enabled.length - maxSkills} more installed skills (call \`load_skill\` by name if relevant).`
+    relevantOnlyPrompt === undefined && selected.length > maxSkills
+      ? `\n- ...and ${selected.length - maxSkills} more installed skills (call \`load_skill\` by name if relevant).`
       : "";
 
   return [

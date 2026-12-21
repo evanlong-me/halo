@@ -71,6 +71,193 @@ let localMlxEnsureInFlight: Promise<void> | null = null;
 let localMlxLastReadyAt = 0;
 const LOCAL_MLX_READY_TTL_MS = 15_000;
 
+let localMlxForegroundCount = 0;
+let localMlxInFlightCount = 0;
+let localMlxSerialTail: Promise<void> = Promise.resolve();
+
+/** Returns true when a foreground local MLX inference call is currently active or queued. */
+export function isLocalMlxForegroundBusy(): boolean {
+  return localMlxForegroundCount > 0;
+}
+
+/**
+ * Serializes local MLX (`vllm-mlx` SimpleEngine) requests on the client side so concurrent
+ * turns or background tasks never collide with `SimpleEngine serialized route is busy`.
+ * Background tasks (`backgroundPriority: true`) immediately yield when a foreground voice/control
+ * call is active or another local inference is already running.
+ */
+async function withLocalMlxGate<T>(
+  opts: { backgroundPriority?: boolean; signal?: AbortSignal },
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (opts.signal?.aborted) {
+    throw new Error("Aborted");
+  }
+  if (opts.backgroundPriority && (localMlxForegroundCount > 0 || localMlxInFlightCount > 0)) {
+    throw new Error("local_mlx_busy_background_yield");
+  }
+
+  if (!opts.backgroundPriority) {
+    localMlxForegroundCount += 1;
+  }
+  localMlxInFlightCount += 1;
+
+  const prevTail = localMlxSerialTail;
+  let releaseGate!: () => void;
+  const gateDone = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  localMlxSerialTail = prevTail.catch(() => undefined).then(() => gateDone);
+
+  try {
+    // Wait cleanly for any previous local MLX request to finish (or unwind after abort),
+    // bounded by signal cancellation so preempted turns never hang.
+    await new Promise<void>((resolve, reject) => {
+      if (opts.signal?.aborted) {
+        reject(new Error("Aborted"));
+        return;
+      }
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("Aborted"));
+      };
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      void prevTail
+        .catch(() => undefined)
+        .finally(() => {
+          opts.signal?.removeEventListener("abort", onAbort);
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        });
+    });
+
+    if (opts.backgroundPriority && localMlxForegroundCount > 0) {
+      throw new Error("local_mlx_busy_background_yield");
+    }
+    return await fn();
+  } finally {
+    localMlxInFlightCount = Math.max(0, localMlxInFlightCount - 1);
+    if (!opts.backgroundPriority) {
+      localMlxForegroundCount = Math.max(0, localMlxForegroundCount - 1);
+    }
+    releaseGate();
+  }
+}
+
+class SseStreamError extends Error {
+  readonly retryable: boolean;
+  constructor(message: string, retryable = false) {
+    super(message);
+    this.name = "SseStreamError";
+    this.retryable = retryable;
+  }
+}
+
+function isRetryableStreamErrorMessage(msg: string): boolean {
+  return /serialized route is busy|enginebusy|retry later|overloaded|rate limit|temporarily unavailable|too many requests|server busy/i.test(
+    msg,
+  );
+}
+
+function extractSseChunkErrorMessage(chunk: Record<string, unknown>): string | null {
+  const err = chunk.error;
+  if (!err) return null;
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (typeof err === "object" && !Array.isArray(err)) {
+    const obj = err as Record<string, unknown>;
+    const msg = obj.message ?? obj.detail ?? obj.error ?? obj.code;
+    if (typeof msg === "string" && msg.trim()) return msg.trim();
+    try {
+      return JSON.stringify(obj).slice(0, 200);
+    } catch {
+      return "模型流式响应异常";
+    }
+  }
+  return String(err);
+}
+
+/**
+ * Incremental streaming filter that strips leaked `<think>...</think>` blocks from
+ * OpenAI-compatible local models so chain-of-thought tags are never spoken aloud or rendered.
+ */
+export class StreamingThinkTagFilter {
+  private inThink = false;
+  private carry = "";
+
+  push(delta: string): string {
+    if (!delta) return "";
+    let buf = this.carry + delta;
+    this.carry = "";
+    let out = "";
+
+    while (buf.length > 0) {
+      if (this.inThink) {
+        const closeIdx = buf.search(/<\/think>/i);
+        if (closeIdx !== -1) {
+          buf = buf.slice(closeIdx + 8);
+          this.inThink = false;
+          // Trim leading blank lines immediately following `</think>`
+          buf = buf.replace(/^\s+/, "");
+          continue;
+        }
+        // Keep trailing partial `</think>` prefix across chunk boundaries
+        const tailLen = Math.min(buf.length, 7);
+        const tail = buf.slice(-tailLen);
+        const partialStart = tail.lastIndexOf("<");
+        this.carry = partialStart >= 0 ? tail.slice(partialStart) : "";
+        return out;
+      }
+
+      const openIdx = buf.search(/<think>/i);
+      if (openIdx !== -1) {
+        out += buf.slice(0, openIdx);
+        buf = buf.slice(openIdx + 7);
+        this.inThink = true;
+        continue;
+      }
+
+      // Hold a trailing partial `<think` prefix (at most 6 chars) in case the tag splits across chunks
+      const tailLen = Math.min(buf.length, 6);
+      const tail = buf.slice(-tailLen);
+      const lt = tail.lastIndexOf("<");
+      if (lt >= 0) {
+        const maybe = tail.slice(lt).toLowerCase();
+        if ("<think>".startsWith(maybe)) {
+          const cut = buf.length - (tailLen - lt);
+          out += buf.slice(0, cut);
+          this.carry = buf.slice(cut);
+          return out;
+        }
+      }
+
+      out += buf;
+      buf = "";
+    }
+
+    return out;
+  }
+
+  flush(): string {
+    if (this.inThink) {
+      this.carry = "";
+      return "";
+    }
+    const rest = this.carry;
+    this.carry = "";
+    return rest;
+  }
+}
+
+export function stripThinkTags(text: string): string {
+  if (!text || !text.includes("<")) return text;
+  const f = new StreamingThinkTagFilter();
+  return (f.push(text) + f.flush()).trim();
+}
+
 /**
  * Ensures Halo's unified Apple Silicon MLX local brain (`vllm-mlx` on 127.0.0.1:18357) is
  * running and ready before issuing an OpenAI-compatible request. Deduplicates concurrent
@@ -886,6 +1073,7 @@ async function fetchSseOrJsonWithRetry(params: {
   timeoutMs?: number;
   firstByteTimeoutMs?: number;
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
+  onRetryReset?: () => void;
   onSseEvent?: (event: string | null, data: Record<string, unknown>) => void;
 }): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; streamed: boolean }> {
   if (!params.onSseEvent) {
@@ -967,9 +1155,9 @@ async function fetchSseOrJsonWithRetry(params: {
       const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
       const reader = resp.body?.getReader?.();
       const emitSse = (ev: { event: string | null; data: Record<string, unknown> }) => {
-        deliveredAnyEvent = true;
         clearFirstByteTimer();
         params.onSseEvent?.(ev.event, ev.data);
+        deliveredAnyEvent = true;
       };
 
       if (contentType.includes("text/event-stream") && reader) {
@@ -1039,10 +1227,14 @@ async function fetchSseOrJsonWithRetry(params: {
         : timedOut
           ? new Error(`模型请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`)
           : err;
-      if (!deliveredAnyEvent && attempt < MAX_TRANSIENT_RETRIES) {
+      if (
+        ((err instanceof SseStreamError && err.retryable) || !deliveredAnyEvent) &&
+        attempt < MAX_TRANSIENT_RETRIES
+      ) {
         if (firstByteTimedOut && firstByteTimeoutMs) {
           params.onFirstByteRetry?.(attempt + 1, firstByteTimeoutMs);
         }
+        params.onRetryReset?.();
         // Fast re-dial (150ms) on stuck first-byte connections instead of waiting 900-2200ms
         const backoffMs = firstByteTimedOut ? 150 : attempt === 0 ? 900 : 2_200;
         await sleepAbortable(backoffMs, params.signal);
@@ -1438,6 +1630,7 @@ export function buildThinkingPatch(params: {
   model: string;
   level: ThinkingLevel;
   downgradeMinimalToLow?: boolean;
+  liveVoiceMode?: boolean;
 }): Record<string, unknown> {
   const level = normalizeThinkingLevel(params.level);
   const effective: ThinkingLevel =
@@ -1524,9 +1717,17 @@ export function buildThinkingPatch(params: {
 
   // Halo unified Apple Silicon MLX local brain (`vllm-mlx` + `Qwen3.5-4B-MLX-4bit`)
   if (params.providerId === LOCAL_MLX_PROVIDER_ID) {
-    const enableThinking = effective === "medium" || effective === "high";
+    // In real-time voice mode, keep thinking off unless the user explicitly requested "high"
+    // so the 4B local brain replies aloud quickly instead of spending 10-30s inside <think>.
+    const enableThinking = params.liveVoiceMode
+      ? effective === "high"
+      : effective === "medium" || effective === "high";
     return {
+      enable_thinking: enableThinking,
       chat_template_kwargs: { enable_thinking: enableThinking },
+      ...(enableThinking
+        ? { thinking_token_budget: effective === "high" ? 512 : 256 }
+        : {}),
     };
   }
 
@@ -1548,6 +1749,7 @@ function stripThinkingFields(body: Record<string, unknown>): Record<string, unkn
   delete next.thinking;
   delete next.enable_thinking;
   delete next.thinking_budget;
+  delete next.thinking_token_budget;
   delete next.chat_template_kwargs;
   delete next.generationConfig;
   return next;
@@ -1633,6 +1835,7 @@ async function callOpenAI(params: {
   messages: ChatMessage[];
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
+  liveVoiceMode?: boolean;
   signal?: AbortSignal;
   firstByteTimeoutMs?: number;
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
@@ -1673,9 +1876,11 @@ async function callOpenAI(params: {
       b.tool_choice = "auto";
     }
     if (params.providerId === LOCAL_MLX_PROVIDER_ID) {
-      // Crisp deterministic temperature for local GUI tool JSON + coordinates; warm natural tone for pure chat
+      // Crisp deterministic temperature for local GUI tool JSON + coordinates; warm natural tone for pure chat.
+      // Cap max_tokens explicitly so the 4B local model never runs away on degenerate loops.
       b.temperature = params.tools.length > 0 ? 0.15 : 0.6;
       b.top_p = params.tools.length > 0 ? 0.85 : 0.9;
+      b.max_tokens = params.liveVoiceMode ? 1024 : 2048;
     }
     return b;
   };
@@ -1691,6 +1896,7 @@ async function callOpenAI(params: {
         model: params.model,
         level: params.thinkingLevel,
         downgradeMinimalToLow: downgrade || downgradeMinimalThinkingCache.has(cacheKey),
+        liveVoiceMode: params.liveVoiceMode,
       }),
     };
   };
@@ -1707,7 +1913,17 @@ async function callOpenAI(params: {
   const emittedToolIndices = new Set<number>();
   let streamUsage: TokenUsage | undefined;
   let notifiedToolStart = false;
+  let thinkFilter = new StreamingThinkTagFilter();
   const streamBatchTs = Date.now();
+
+  const resetStreamAccumulators = () => {
+    streamText = "";
+    streamToolMap.clear();
+    emittedToolIndices.clear();
+    streamUsage = undefined;
+    notifiedToolStart = false;
+    thinkFilter = new StreamingThinkTagFilter();
+  };
 
   const emitOpenAIToolIfReady = (idx: number, force = false) => {
     if (!params.onToolCallReady || emittedToolIndices.has(idx)) return;
@@ -1748,10 +1964,17 @@ async function callOpenAI(params: {
 
   const onOpenAISse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
+        const sseErr = extractSseChunkErrorMessage(chunk);
+        if (sseErr) {
+          throw new SseStreamError(sseErr, isRetryableStreamErrorMessage(sseErr));
+        }
         const u = extractOpenAITokenUsage(chunk);
         if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
         const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
         const firstChoice = choices?.[0];
+        if (firstChoice?.finish_reason === "error" && !streamText && streamToolMap.size === 0) {
+          throw new SseStreamError("模型流式生成异常中断", true);
+        }
         const delta = firstChoice?.delta as Record<string, unknown> | undefined;
         if (delta) {
           const tcDeltas = delta.tool_calls as Array<Record<string, unknown>> | undefined;
@@ -1785,13 +2008,21 @@ async function callOpenAI(params: {
               }
             }
           }
-          const contentPart = extractOpenAIText(delta.content);
-          if (contentPart) {
-            streamText += contentPart;
-            params.onTextDelta?.(contentPart);
+          const rawContentPart = extractOpenAIText(delta.content);
+          if (rawContentPart) {
+            const contentPart = thinkFilter.push(rawContentPart);
+            if (contentPart) {
+              streamText += contentPart;
+              params.onTextDelta?.(contentPart);
+            }
           }
         }
         if (typeof firstChoice?.finish_reason === "string" && firstChoice.finish_reason) {
+          const tail = thinkFilter.flush();
+          if (tail) {
+            streamText += tail;
+            params.onTextDelta?.(tail);
+          }
           const sortedKeys = [...streamToolMap.keys()].sort((a, b) => a - b);
           for (const k of sortedKeys) {
             emitOpenAIToolIfReady(k, true);
@@ -1808,6 +2039,7 @@ async function callOpenAI(params: {
     signal: params.signal,
     firstByteTimeoutMs: params.firstByteTimeoutMs,
     onFirstByteRetry: params.onFirstByteRetry,
+    onRetryReset: resetStreamAccumulators,
     onSseEvent: onOpenAISse,
   });
 
@@ -1823,11 +2055,7 @@ async function callOpenAI(params: {
     unsupportedStreamOptionsCache.add(cacheKey);
     baseBody = buildBaseBody();
     body = applyPatch(false);
-    streamText = "";
-    streamToolMap.clear();
-    emittedToolIndices.clear();
-    streamUsage = undefined;
-    notifiedToolStart = false;
+    resetStreamAccumulators();
     res = await fetchSseOrJsonWithRetry({
       url: `${params.baseUrl}/chat/completions`,
       headers,
@@ -1843,11 +2071,7 @@ async function callOpenAI(params: {
     if (isUnsupportedThinkingError(res.status, msg)) {
       if (params.thinkingLevel === "minimal" && body.reasoning_effort === "minimal") {
         body = applyPatch(true);
-        streamText = "";
-        streamToolMap.clear();
-        emittedToolIndices.clear();
-        streamUsage = undefined;
-        notifiedToolStart = false;
+        resetStreamAccumulators();
         res = await fetchSseOrJsonWithRetry({
           url: `${params.baseUrl}/chat/completions`,
           headers,
@@ -1865,11 +2089,7 @@ async function callOpenAI(params: {
         if (isUnsupportedThinkingError(res.status, msg2)) {
           unsupportedThinkingCache.add(cacheKey);
           body = stripThinkingFields(baseBody);
-          streamText = "";
-          streamToolMap.clear();
-          emittedToolIndices.clear();
-          streamUsage = undefined;
-          notifiedToolStart = false;
+          resetStreamAccumulators();
           res = await fetchSseOrJsonWithRetry({
             url: `${params.baseUrl}/chat/completions`,
             headers,
@@ -1890,6 +2110,11 @@ async function callOpenAI(params: {
   }
 
   if (streamed) {
+    const tail = thinkFilter.flush();
+    if (tail) {
+      streamText += tail;
+      params.onTextDelta?.(tail);
+    }
     const sortedEntries = [...streamToolMap.entries()].sort((a, b) => a[0] - b[0]);
     const toolCalls: ToolCall[] = sortedEntries.map(([idx, tc]) => {
       const parsed = parseToolArgs(tc.argsBuf);
@@ -1925,7 +2150,7 @@ async function callOpenAI(params: {
     notifiedToolStart = true;
     params.onToolCallStart?.(toolCalls[0].name || "tool");
   }
-  const text = extractOpenAIText(first?.content);
+  const text = stripThinkTags(extractOpenAIText(first?.content));
   if (text && wantStream) {
     params.onTextDelta?.(text);
   }
@@ -2449,6 +2674,8 @@ export async function callModel(params: {
   firstByteTimeoutMs?: number;
   /** Hints adaptive TTFT watchdog tightening for real-time voice/PTT interaction. */
   liveVoiceMode?: boolean;
+  /** Marks low-priority background work (proactive/memory/evolution) so local MLX yields cleanly to foreground turns. */
+  backgroundPriority?: boolean;
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
@@ -2466,100 +2693,113 @@ export async function callModel(params: {
     throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
   }
 
-  // Ensure Halo's unified local MLX daemon is warm and listening before issuing the HTTP call.
-  if (params.preset.id === LOCAL_MLX_PROVIDER_ID) {
-    await ensureLocalMlxBrainReady();
-  }
+  const isLocalMlx = params.preset.id === LOCAL_MLX_PROVIDER_ID;
 
-  const isLocal = isLocalModelEndpoint({
-    baseUrl,
-    defaultBaseUrl: params.preset.defaultBaseUrl,
-    providerId: params.preset.id,
-    model,
-  });
+  const executeRequest = async (): Promise<ModelResponse> => {
+    // Ensure Halo's unified local MLX daemon is warm and listening before issuing the HTTP call.
+    if (isLocalMlx) {
+      await ensureLocalMlxBrainReady();
+    }
 
-  const effectiveFirstByteTimeoutMs =
-    params.firstByteTimeoutMs ??
-    resolveAdaptiveFirstByteTimeoutMs({
-      liveVoiceMode: params.liveVoiceMode,
-      thinkingLevel,
-      isLocal,
-    });
-
-  let res: ModelResponse;
-  if (params.preset.protocol === "anthropic") {
-    res = await callAnthropic({
-      providerId: params.preset.id,
+    const isLocal = isLocalModelEndpoint({
       baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      systemPromptDynamic: params.systemPromptDynamic,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
-      onFirstByteRetry: params.onFirstByteRetry,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-      onToolCallReady: params.onToolCallReady,
-    });
-  } else if (params.preset.protocol === "gemini") {
-    res = await callGemini({
+      defaultBaseUrl: params.preset.defaultBaseUrl,
       providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
       model,
-      systemPrompt: params.systemPrompt,
-      systemPromptDynamic: params.systemPromptDynamic,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
-      onFirstByteRetry: params.onFirstByteRetry,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-      onToolCallReady: params.onToolCallReady,
     });
-  } else {
-    res = await callOpenAI({
-      providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      systemPromptDynamic: params.systemPromptDynamic,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
-      onFirstByteRetry: params.onFirstByteRetry,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-      onToolCallReady: params.onToolCallReady,
-    });
-  }
 
-  if (res.toolCalls.length > 0 && params.tools.length > 0) {
-    res = {
-      ...res,
-      toolCalls: res.toolCalls.map((tc) => ({
-        ...tc,
-        arguments: coerceToolArgsBySchema(tc.name, tc.arguments, params.tools),
-      })),
-    };
-  }
+    const effectiveFirstByteTimeoutMs =
+      params.firstByteTimeoutMs ??
+      resolveAdaptiveFirstByteTimeoutMs({
+        liveVoiceMode: params.liveVoiceMode,
+        thinkingLevel,
+        isLocal,
+      });
 
-  if (isLocal && res.usage) {
-    res = {
-      ...res,
-      usage: { ...res.usage, local: true },
-    };
+    let res: ModelResponse;
+    if (params.preset.protocol === "anthropic") {
+      res = await callAnthropic({
+        providerId: params.preset.id,
+        baseUrl,
+        apiKey: params.creds.apiKey,
+        model,
+        systemPrompt: params.systemPrompt,
+        systemPromptDynamic: params.systemPromptDynamic,
+        messages: params.messages,
+        tools: params.tools,
+        thinkingLevel,
+        signal: params.signal,
+        firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+        onFirstByteRetry: params.onFirstByteRetry,
+        onTextDelta: params.onTextDelta,
+        onToolCallStart: params.onToolCallStart,
+        onToolCallReady: params.onToolCallReady,
+      });
+    } else if (params.preset.protocol === "gemini") {
+      res = await callGemini({
+        providerId: params.preset.id,
+        baseUrl,
+        apiKey: params.creds.apiKey,
+        model,
+        systemPrompt: params.systemPrompt,
+        systemPromptDynamic: params.systemPromptDynamic,
+        messages: params.messages,
+        tools: params.tools,
+        thinkingLevel,
+        signal: params.signal,
+        firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+        onFirstByteRetry: params.onFirstByteRetry,
+        onTextDelta: params.onTextDelta,
+        onToolCallStart: params.onToolCallStart,
+        onToolCallReady: params.onToolCallReady,
+      });
+    } else {
+      res = await callOpenAI({
+        providerId: params.preset.id,
+        baseUrl,
+        apiKey: params.creds.apiKey,
+        model,
+        systemPrompt: params.systemPrompt,
+        systemPromptDynamic: params.systemPromptDynamic,
+        messages: params.messages,
+        tools: params.tools,
+        thinkingLevel,
+        liveVoiceMode: params.liveVoiceMode,
+        signal: params.signal,
+        firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+        onFirstByteRetry: params.onFirstByteRetry,
+        onTextDelta: params.onTextDelta,
+        onToolCallStart: params.onToolCallStart,
+        onToolCallReady: params.onToolCallReady,
+      });
+    }
+
+    if (res.toolCalls.length > 0 && params.tools.length > 0) {
+      res = {
+        ...res,
+        toolCalls: res.toolCalls.map((tc) => ({
+          ...tc,
+          arguments: coerceToolArgsBySchema(tc.name, tc.arguments, params.tools),
+        })),
+      };
+    }
+
+    if (isLocal && res.usage) {
+      res = {
+        ...res,
+        usage: { ...res.usage, local: true },
+      };
+    }
+    return res;
+  };
+
+  if (isLocalMlx) {
+    return withLocalMlxGate(
+      { backgroundPriority: params.backgroundPriority, signal: params.signal },
+      executeRequest,
+    );
   }
-  return res;
+  return executeRequest();
 }
 
 const NON_CHAT_MODEL_RE =

@@ -74,6 +74,21 @@ const TTS_MIRRORS: &[MirrorHost] = &[
     },
 ];
 
+const BRAIN_MIRRORS: &[MirrorHost] = &[
+    MirrorHost {
+        label: "国内高速节点",
+        base_url: "https://modelscope.cn/models/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/master",
+    },
+    MirrorHost {
+        label: "备用镜像节点",
+        base_url: "https://hf-mirror.com/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/main",
+    },
+    MirrorHost {
+        label: "海外节点",
+        base_url: "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/main",
+    },
+];
+
 const PYPI_MIRRORS: &[(&str, &str)] = &[
     ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple/"),
     ("清华 TUNA 镜像", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
@@ -171,6 +186,59 @@ const TTS_FILES: &[ModelFileSpec] = &[
     },
 ];
 
+const BRAIN_FILES: &[ModelFileSpec] = &[
+    ModelFileSpec {
+        name: "config.json",
+        approx_bytes: 3_366,
+        min_valid_bytes: 200,
+    },
+    ModelFileSpec {
+        name: "chat_template.jinja",
+        approx_bytes: 7_756,
+        min_valid_bytes: 200,
+    },
+    ModelFileSpec {
+        name: "preprocessor_config.json",
+        approx_bytes: 390,
+        min_valid_bytes: 20,
+    },
+    ModelFileSpec {
+        name: "processor_config.json",
+        approx_bytes: 1_300,
+        min_valid_bytes: 50,
+    },
+    ModelFileSpec {
+        name: "tokenizer_config.json",
+        approx_bytes: 1_139,
+        min_valid_bytes: 50,
+    },
+    ModelFileSpec {
+        name: "video_preprocessor_config.json",
+        approx_bytes: 385,
+        min_valid_bytes: 20,
+    },
+    ModelFileSpec {
+        name: "model.safetensors.index.json",
+        approx_bytes: 101_944,
+        min_valid_bytes: 1_000,
+    },
+    ModelFileSpec {
+        name: "vocab.json",
+        approx_bytes: 6_722_759,
+        min_valid_bytes: 100_000,
+    },
+    ModelFileSpec {
+        name: "tokenizer.json",
+        approx_bytes: 19_989_343,
+        min_valid_bytes: 100_000,
+    },
+    ModelFileSpec {
+        name: "model.safetensors",
+        approx_bytes: 3_034_300_695,
+        min_valid_bytes: 500_000_000,
+    },
+];
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoicePresetOption {
@@ -199,6 +267,7 @@ pub struct VoiceModelState {
 pub struct VoiceStatusResult {
     pub asr: VoiceModelState,
     pub tts: VoiceModelState,
+    pub brain: VoiceModelState,
     pub recording: bool,
     pub speaking: bool,
     pub voices: Vec<VoicePresetOption>,
@@ -207,7 +276,7 @@ pub struct VoiceStatusResult {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceModelArgs {
-    pub model: String, // "asr" | "tts"
+    pub model: String, // "asr" | "tts" | "brain"
 }
 
 #[derive(Debug, Deserialize)]
@@ -457,6 +526,7 @@ fn model_dir(which: &str) -> Result<PathBuf, String> {
     let sub = match which {
         "asr" => "models/qwen3-asr-0.6b",
         "tts" => "models/qwen3-tts-1.7b-customvoice-8bit",
+        "brain" => "models/qwen3.5-4b-mlx-4bit",
         other => return Err(format!("Unknown voice model id: {other}")),
     };
     Ok(app_support_dir().join(sub))
@@ -468,6 +538,7 @@ fn model_specs(
     match which {
         "asr" => Ok(("语音识别", ASR_FILES, ASR_MIRRORS)),
         "tts" => Ok(("语音播报", TTS_FILES, TTS_MIRRORS)),
+        "brain" => Ok(("本地大模型主脑", BRAIN_FILES, BRAIN_MIRRORS)),
         other => Err(format!("Unknown voice model id: {other}")),
     }
 }
@@ -494,6 +565,9 @@ pub fn is_model_ready(which: &str) -> bool {
     }
     if which == "tts" {
         return tts_venv_python().exists() && tts_venv_marker().exists();
+    }
+    if which == "brain" {
+        return crate::local_brain::is_runtime_ready();
     }
     true
 }
@@ -708,6 +782,7 @@ pub fn get_status() -> VoiceStatusResult {
     let speaking = refresh_speaking_state();
     let asr = model_state("asr");
     let tts = model_state("tts");
+    let brain = model_state("brain");
     if asr.status == "ready" {
         prewarm_asr_async();
     }
@@ -717,6 +792,7 @@ pub fn get_status() -> VoiceStatusResult {
     VoiceStatusResult {
         asr,
         tts,
+        brain,
         recording,
         speaking,
         voices: discover_installed_voices(),
@@ -1083,6 +1159,126 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
     }
 
     fs::write(tts_venv_marker(), "ok").map_err(|e| format!("保存语音环境状态失败: {e}"))?;
+    Ok(())
+}
+
+fn setup_brain_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    if crate::local_brain::is_runtime_ready() {
+        return Ok(());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消下载".to_string());
+    }
+
+    let (pypi_label, pypi_url) = select_fastest_pypi_mirror();
+    let is_china_mirror = pypi_url.contains("aliyun") || pypi_url.contains("tsinghua");
+
+    if let Ok(mut map) = downloads_map().lock()
+        && let Some(dl) = map.get_mut(which)
+    {
+        dl.source_label = pypi_label.to_string();
+        dl.speed_bytes_per_sec = 0;
+        dl.current_file = "正在准备本地大模型 MLX 运行环境…".to_string();
+    }
+
+    let venv = crate::local_brain::mlx_venv_dir();
+    let venv_py = venv.join("bin/python3");
+    let uv = find_executable(&[
+        "~/.local/bin/uv",
+        "/opt/homebrew/bin/uv",
+        "/usr/local/bin/uv",
+    ]);
+    let local_py = find_executable(&[
+        "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+        "/opt/homebrew/opt/python@3.12/bin/python3.12",
+        "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
+    ]);
+
+    if let Some(uv_bin) = uv {
+        let mut venv_cmd = Command::new(&uv_bin);
+        venv_cmd.arg("venv");
+        if let Some(ref py) = local_py {
+            venv_cmd.arg("--python").arg(py);
+        } else {
+            venv_cmd.args(["--python", "3.12"]);
+            if is_china_mirror {
+                venv_cmd.env(
+                    "UV_PYTHON_INSTALL_MIRROR",
+                    "https://registry.npmmirror.com/-/binary/python-build-standalone",
+                );
+            }
+        }
+        venv_cmd
+            .arg(&venv)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+
+        let st_venv = venv_cmd
+            .status()
+            .map_err(|e| format!("准备本地大模型环境失败: {e}"))?;
+        if !st_venv.success() {
+            return Err("准备本地大模型环境失败".to_string());
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消下载".to_string());
+        }
+
+        let st_pip = Command::new(&uv_bin)
+            .args(["pip", "install", "--python"])
+            .arg(&venv_py)
+            .args(["--index-url", pypi_url, "vllm-mlx"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("安装本地大模型推理引擎失败: {e}"))?;
+        if !st_pip.status.success() {
+            let st_retry = Command::new(&uv_bin)
+                .args(["pip", "install", "--python"])
+                .arg(&venv_py)
+                .args(["vllm-mlx"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("安装本地大模型推理引擎失败: {e}"))?;
+            if !st_retry.status.success() {
+                let err = String::from_utf8_lossy(&st_retry.stderr);
+                return Err(format!(
+                    "安装本地大模型推理引擎失败: {}",
+                    err.lines().last().unwrap_or("unknown").trim()
+                ));
+            }
+        }
+    } else {
+        let py = local_py
+            .ok_or_else(|| "未检测到 Python 3.11+ 运行环境，请安装 Python 3.12 或 uv 后重试".to_string())?;
+        let st_venv = Command::new(&py)
+            .args(["-m", "venv"])
+            .arg(&venv)
+            .status()
+            .map_err(|e| format!("准备本地大模型环境失败: {e}"))?;
+        if !st_venv.success() {
+            return Err("准备本地大模型环境失败".to_string());
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消下载".to_string());
+        }
+        let st_pip = Command::new(&venv_py)
+            .args(["-m", "pip", "install", "--quiet", "-i", pypi_url, "vllm-mlx"])
+            .output()
+            .map_err(|e| format!("安装本地大模型推理引擎失败: {e}"))?;
+        if !st_pip.status.success() {
+            let err = String::from_utf8_lossy(&st_pip.stderr);
+            return Err(format!(
+                "安装本地大模型推理引擎失败: {}",
+                err.lines().last().unwrap_or("unknown").trim()
+            ));
+        }
+    }
+
+    if !crate::local_brain::is_runtime_ready() {
+        return Err("本地大模型运行环境安装未完成（缺少 vllm-mlx 可执行文件）".to_string());
+    }
     Ok(())
 }
 
@@ -1523,7 +1719,7 @@ fn download_file_accelerated(
 }
 
 pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
-    if which != "asr" && which != "tts" {
+    if which != "asr" && which != "tts" && which != "brain" {
         return Err(format!("未知模型: {which}"));
     }
     if is_model_ready(which) {
@@ -1611,6 +1807,10 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
             if let Err(err) = setup_tts_mlx_runtime(&which_owned, &cancel) {
                 failed = Some(err);
             }
+        } else if failed.is_none() && which_owned == "brain" {
+            if let Err(err) = setup_brain_mlx_runtime(&which_owned, &cancel) {
+                failed = Some(err);
+            }
         }
 
         if let Ok(mut map) = downloads_map().lock()
@@ -1684,6 +1884,8 @@ pub fn delete_model(which: &str) -> Result<VoiceStatusResult, String> {
         shutdown_tts_daemon();
     } else if which == "asr" {
         shutdown_asr_daemon();
+    } else if which == "brain" {
+        let _ = crate::local_brain::stop();
     }
     let dir = model_dir(which)?;
     if dir.exists() {

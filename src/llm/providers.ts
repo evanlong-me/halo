@@ -1535,8 +1535,12 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
   const cleanModel = selection.model.trim();
   if (!cleanModel) return;
 
+  const prevSlot = s.modelSlots?.[role];
+  const switchingIntoLocalMlx =
+    preset.id === LOCAL_MLX_PROVIDER_ID && prevSlot?.providerId !== LOCAL_MLX_PROVIDER_ID;
   const thinkingLevel = normalizeThinkingLevel(
-    selection.thinkingLevel ?? s.modelSlots?.[role]?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
+    selection.thinkingLevel ??
+      (switchingIntoLocalMlx ? "minimal" : prevSlot?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role]),
   );
   const curCreds = s.providers[preset.id] ?? getProviderCreds(preset.id).creds;
   const credPatch: Partial<ProviderCredentials> =

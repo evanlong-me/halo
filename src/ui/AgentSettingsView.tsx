@@ -1,7 +1,18 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import cpuIcon from "../../assets/icons/cpu.svg";
+import trashIcon from "../../assets/icons/trash.svg";
 import { playSfx } from "../agent/sfx";
+import {
+  cancelVoiceDownload,
+  deleteVoiceModel,
+  downloadVoiceModel,
+  formatBytes,
+  formatSpeed,
+  getLocalBrainState,
+  isLocalBrainReady,
+  refreshVoiceStatus,
+} from "../agent/voice";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../llm/client";
 import {
   evaluateModelForRole,
@@ -32,7 +43,9 @@ import {
 } from "./AssistantSettingsSections";
 import {
   ChoiceChip,
+  DownloadProgressBar,
   footerBarStyle,
+  IconButton,
   PageHeader,
   SegmentedControl,
   settingsCardStyle,
@@ -69,6 +82,7 @@ const inlineInputStyle = () => ({
 });
 
 export function AgentSettingsView(props: AgentSettingsViewProps) {
+  void refreshVoiceStatus();
   const testing = signal(false);
   const testResult = signal<{ ok: boolean; text: string } | null>(null);
   const expandedRole = signal<ModelRoleId | null>(null);
@@ -91,8 +105,33 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
   const active = () => getActiveProvider();
 
-  const hasAuth = (providerId: string) =>
-    hasProviderAuth(providerId, settings().providers[providerId]);
+  const hasAuth = (providerId: string) => {
+    if (providerId === LOCAL_MLX_PROVIDER_ID) {
+      return isLocalBrainReady();
+    }
+    return hasProviderAuth(providerId, settings().providers[providerId]);
+  };
+  const localBrainState = () => getLocalBrainState();
+  const localBrainDownloading = () => localBrainState().status === "downloading";
+  const localBrainReady = () => localBrainState().status === "ready";
+  const localBrainError = () => localBrainState().status === "error";
+  const localBrainIndeterminate = () =>
+    localBrainDownloading() &&
+    (localBrainState().progress <= 0 || localBrainState().currentFile.startsWith("正在"));
+  const localBrainDetail = () => {
+    const s = localBrainState();
+    if (s.status === "downloading") {
+      if (s.currentFile.startsWith("正在")) return s.currentFile;
+      return [formatSpeed(s.speedBytesPerSec), s.sourceLabel].filter(Boolean).join(" · ") || "正在拉取模型文件…";
+    }
+    if (s.status === "ready") {
+      return `已就绪 · ${formatBytes(s.downloadedBytes)} · 可在无网环境运行`;
+    }
+    if (s.status === "error") {
+      return s.error || "下载失败，请重试";
+    }
+    return `可选独立下载 · 约 ${formatBytes(s.totalBytes || 3_061_129_077)}（不下载不影响云端模型与语音）`;
+  };
 
   const toggleRolePicker = (role: ModelRoleId) => {
     if (expandedRole() === role) {
@@ -726,7 +765,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                   dotColor={hasAuth(active().preset.id) ? theme().emerald : theme().amber}
                   right={
                     active().preset.id === LOCAL_MLX_PROVIDER_ID
-                      ? "本机托管 · 免密钥"
+                      ? localBrainReady()
+                        ? "本地主脑已就绪 · 免密钥"
+                        : localBrainDownloading()
+                          ? "正在下载本地主脑…"
+                          : "可选 · 未下载"
                       : hasAuth(active().preset.id)
                         ? "已配置"
                         : "未配置密钥"
@@ -790,6 +833,110 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       实时对话与桌面操控共用
                     </Text>
                   </View>
+
+                  <If when={active().preset.id === LOCAL_MLX_PROVIDER_ID}>
+                    <View
+                      style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
+                        gap: 8,
+                        borderBottomWidth: 1,
+                        borderColor: theme().dividerSoft,
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <StatusDot
+                              color={
+                                localBrainReady()
+                                  ? theme().emerald
+                                  : localBrainDownloading()
+                                    ? theme().amber
+                                    : localBrainError()
+                                      ? theme().rose
+                                      : theme().textFaint
+                              }
+                              size={3.5}
+                              pulse={localBrainDownloading()}
+                            />
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 12,
+                                fontWeight: "500",
+                                color: theme().textPrimary,
+                              }}
+                            >
+                              Qwen3.5-4B-MLX-4bit 离线主脑
+                            </Text>
+                            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                              可选
+                            </Text>
+                          </View>
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 10.5,
+                              color: localBrainError() ? theme().rose : theme().textMuted,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {localBrainDetail()}
+                          </Text>
+                        </View>
+
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          <If when={!localBrainReady() && !localBrainDownloading()}>
+                            <UIButton
+                              label={localBrainError() ? "重试下载" : "下载本地主脑"}
+                              variant="primary"
+                              size="md"
+                              onPress={() => {
+                                playSfx("confirm");
+                                void downloadVoiceModel("brain");
+                              }}
+                            />
+                          </If>
+                          <If when={localBrainDownloading()}>
+                            <UIButton
+                              label="取消"
+                              variant="danger"
+                              size="md"
+                              onPress={() => {
+                                playSfx("stop");
+                                void cancelVoiceDownload("brain");
+                              }}
+                            />
+                          </If>
+                          <If when={localBrainReady()}>
+                            <IconButton
+                              icon={trashIcon}
+                              danger
+                              tooltip="删除本地大模型主脑"
+                              onPress={() => {
+                                playSfx("back");
+                                void deleteVoiceModel("brain");
+                              }}
+                            />
+                          </If>
+                        </View>
+                      </View>
+                      <If when={localBrainDownloading()}>
+                        <DownloadProgressBar
+                          progress={localBrainState().progress}
+                          indeterminate={localBrainIndeterminate()}
+                        />
+                      </If>
+                    </View>
+                  </If>
 
                   <If when={active().preset.id !== LOCAL_MLX_PROVIDER_ID}>
                     <View

@@ -40,7 +40,7 @@ def emit(payload: dict):
 
 
 def configure_metal_wired_limit():
-    """Raise MLX Metal wired memory limit to recommended max for peak Apple Silicon throughput."""
+    """Keep MLX Metal wired memory bounded so Qwen3-TTS shares GPU headroom cleanly with local MLX brain & WindowServer."""
     try:
         import mlx.core as mx
 
@@ -48,7 +48,10 @@ def configure_metal_wired_limit():
             info = mx.device_info()
             limit = info.get("max_recommended_working_set_size")
             if limit:
-                mx.set_wired_limit(int(limit))
+                # Cap wired limit at <= 45% of recommended working set (max 4 GiB) so Qwen3-TTS
+                # never starves the local MLX brain or causes macOS desktop frame drops.
+                tts_budget = min(int(int(limit) * 0.45), 4 * 1024 * 1024 * 1024)
+                mx.set_wired_limit(max(512 * 1024 * 1024, tts_budget))
     except Exception:
         pass
 
@@ -356,7 +359,7 @@ def main():
         is_turn_first = True
         with state_cond:
             while not pending_req and not should_quit:
-                if completed_since_gc >= 4:
+                if completed_since_gc >= 1:
                     completed_since_gc = 0
                     try:
                         import mlx.core as mx

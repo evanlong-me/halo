@@ -1399,11 +1399,18 @@ mod tests {
         assert_eq!(args[1], "/tmp/qwen3.5-4b-mlx-4bit");
         assert!(args.iter().any(|a| a == "--served-model-name"));
         assert!(args.iter().any(|a| a == "--mllm"));
+        assert!(args.iter().any(|a| a == "--mllm-prefill-step-size"));
+        assert!(args.iter().any(|a| a == "--max-tokens"));
+        assert!(args.iter().any(|a| a == "--default-thinking-token-budget"));
+        assert!(args.iter().any(|a| a == "--auto-unload-idle-seconds"));
         assert!(args.iter().any(|a| a == "--enable-auto-tool-choice"));
         assert!(args.iter().any(|a| a == "--tool-call-parser"));
         assert!(args.iter().any(|a| a == "qwen3.5"));
         assert!(args.iter().any(|a| a == "--reasoning-parser"));
         assert!(args.iter().any(|a| a == "qwen3"));
         assert!(args.iter().any(|a| a == "--offline"));
+
+        let voice_st = dispatch("voice_status", "{}").unwrap();
+        assert!(voice_st.contains("\"brain\":"));
     }
 }

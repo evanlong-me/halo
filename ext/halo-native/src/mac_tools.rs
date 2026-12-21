@@ -105,6 +105,11 @@ static LAST_AGENT_CURSOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 /// Ref-counted guard indicating Halo itself is currently gliding/warping the real OS pointer.
 /// While > 0, `check_human_takeover` suppresses false positives caused by Halo's own pointer motion.
 static AGENT_MOUSE_OP_DEPTH: AtomicUsize = AtomicUsize::new(0);
+/// Monotonic epoch-ms timestamp recorded right when `AgentMouseOpGuard` finishes, giving macOS
+/// WindowServer a brief settle window so async `CGWarpMouseCursorPosition` updates never trigger
+/// false human-takeover pauses right at the end of a circle/write/drag stroke.
+static LAST_AGENT_OP_ENDED_MS: AtomicU64 = AtomicU64::new(0);
+const AGENT_MOUSE_OP_SETTLE_GRACE_MS: u64 = 180;
 static INPUT_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 static SHELL_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
@@ -223,6 +228,11 @@ pub fn scale_point(
     (sx.clamp(0.0, logical_w.max(1.0)), sy.clamp(0.0, logical_h.max(1.0)))
 }
 
+fn monotonic_now_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
 pub(crate) struct AgentMouseOpGuard;
 
 impl AgentMouseOpGuard {
@@ -241,6 +251,7 @@ impl Drop for AgentMouseOpGuard {
                 record_agent_cursor(rx, ry);
             }
         }
+        LAST_AGENT_OP_ENDED_MS.store(monotonic_now_ms(), Ordering::SeqCst);
         AGENT_MOUSE_OP_DEPTH.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -255,6 +266,7 @@ pub fn reset_agent_cursor() {
     if let Ok(mut guard) = LAST_AGENT_CURSOR.lock() {
         *guard = None;
     }
+    LAST_AGENT_OP_ENDED_MS.store(0, Ordering::SeqCst);
 }
 
 #[derive(Debug, Serialize)]
@@ -272,8 +284,9 @@ fn evaluate_human_takeover(
     last: Option<(f64, f64)>,
     threshold_px: f64,
     agent_op_active: bool,
+    in_post_op_grace: bool,
 ) -> HumanTakeoverResult {
-    if agent_op_active {
+    if agent_op_active || in_post_op_grace {
         return HumanTakeoverResult {
             moved: false,
             distance: 0.0,
@@ -300,14 +313,28 @@ fn evaluate_human_takeover(
 }
 
 pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
+    // Check guard depth BEFORE and AFTER sampling `cursor_location()` so a concurrent stroke
+    // finishing mid-sample can NEVER compare a mid-circle cursor position against a freshly
+    // updated endpoint coordinate.
+    let active_before = AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) > 0;
     #[cfg(target_os = "macos")]
     let (cx, cy) = ffi::cursor_location();
     #[cfg(not(target_os = "macos"))]
     let (cx, cy) = (0.0, 0.0);
 
-    let agent_op_active = AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) > 0;
+    let active_after = AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) > 0;
+    let ended_at = LAST_AGENT_OP_ENDED_MS.load(Ordering::SeqCst);
+    let in_post_op_grace = ended_at > 0
+        && monotonic_now_ms().saturating_sub(ended_at) < AGENT_MOUSE_OP_SETTLE_GRACE_MS;
     let last = LAST_AGENT_CURSOR.lock().ok().and_then(|g| *g);
-    evaluate_human_takeover(cx, cy, last, threshold_px, agent_op_active)
+    evaluate_human_takeover(
+        cx,
+        cy,
+        last,
+        threshold_px,
+        active_before || active_after,
+        in_post_op_grace,
+    )
 }
 
 #[derive(Debug, Serialize)]
@@ -4316,11 +4343,18 @@ mod takeover_tests {
 
     #[test]
     fn suppresses_takeover_while_agent_mouse_op_is_active() {
-        let suppressed = evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, true);
+        let suppressed =
+            evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, true, false);
         assert!(!suppressed.moved);
         assert_eq!(suppressed.distance, 0.0);
 
-        let detected = evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, false);
+        let grace_suppressed =
+            evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, false, true);
+        assert!(!grace_suppressed.moved);
+        assert_eq!(grace_suppressed.distance, 0.0);
+
+        let detected =
+            evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, false, false);
         assert!(detected.moved);
         assert!(detected.distance > 500.0);
 
@@ -4328,5 +4362,6 @@ mod takeover_tests {
         assert!(AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) >= 1);
         drop(guard);
         assert_eq!(AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst), 0);
+        assert!(LAST_AGENT_OP_ENDED_MS.load(Ordering::SeqCst) > 0);
     }
 }

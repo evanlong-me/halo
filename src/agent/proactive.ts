@@ -357,6 +357,7 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
       systemPrompt: "你是 Halo 的静默分忧预备引擎，输出极短、直接、有帮助的中文摘要。",
       messages: [{ role: "user", text: prompt }],
       tools: [],
+      backgroundPriority: true,
     });
     const draft = res.text.trim().replace(/\s+/g, " ").slice(0, 110);
     if (!draft) return;

@@ -250,11 +250,12 @@ export interface VoiceModelState {
   error: string | null;
 }
 
-export type LocalModelId = "asr" | "tts";
+export type LocalModelId = "asr" | "tts" | "brain";
 
 export interface VoiceStatusResult {
   asr: VoiceModelState;
   tts: VoiceModelState;
+  brain?: VoiceModelState;
   recording: boolean;
   speaking: boolean;
   voices: VoicePresetOption[];

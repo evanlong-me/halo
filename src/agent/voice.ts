@@ -9,6 +9,19 @@ import {
 } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 
+export const DEFAULT_LOCAL_BRAIN_STATE: VoiceModelState = {
+  id: "brain",
+  name: "本地大模型主脑",
+  status: "not_downloaded",
+  downloadedBytes: 0,
+  totalBytes: 3_061_129_077,
+  progress: 0,
+  speedBytesPerSec: 0,
+  sourceLabel: "",
+  currentFile: "",
+  error: null,
+};
+
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
   asr: {
     id: "asr",
@@ -34,6 +47,7 @@ const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
     currentFile: "",
     error: null,
   },
+  brain: DEFAULT_LOCAL_BRAIN_STATE,
   recording: false,
   speaking: false,
   voices: [],
@@ -80,12 +94,13 @@ function stopDownloadPolling(): void {
 function applyVoiceStatus(next: VoiceStatusResult): void {
   const normalized: VoiceStatusResult = {
     ...next,
+    brain: next.brain ?? DEFAULT_LOCAL_BRAIN_STATE,
     voices: Array.isArray(next.voices) ? next.voices : [],
   };
   if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
     voiceStatus.set(normalized);
   }
-  const activeDownloads = [normalized.asr, normalized.tts].filter(
+  const activeDownloads = [normalized.asr, normalized.tts, normalized.brain].filter(
     (m): m is VoiceModelState => Boolean(m && m.status === "downloading"),
   );
   if (activeDownloads.length > 0) {
@@ -155,6 +170,13 @@ export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> =
     modelTag: "Qwen3-TTS-1.7B-8bit",
     required: true,
     summary: "自然口语与多方言发声",
+  },
+  brain: {
+    id: "brain",
+    title: "本地大模型主脑",
+    modelTag: "Qwen3.5-4B-MLX-4bit",
+    required: false,
+    summary: "可选离线多模态主脑 · 免 API 密钥本机运行",
   },
 };
 
@@ -283,6 +305,14 @@ export function isTtsReady(): boolean {
 
 export function isLocalVoiceReady(): boolean {
   return isAsrReady() && isTtsReady();
+}
+
+export function getLocalBrainState(status: VoiceStatusResult = voiceStatus()): VoiceModelState {
+  return status.brain ?? DEFAULT_LOCAL_BRAIN_STATE;
+}
+
+export function isLocalBrainReady(status: VoiceStatusResult = voiceStatus()): boolean {
+  return getLocalBrainState(status).status === "ready";
 }
 
 export async function downloadVoiceModel(model: LocalModelId): Promise<void> {

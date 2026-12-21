@@ -502,6 +502,7 @@ mod mac {
     }
 
     pub fn warp_cursor(x: f64, y: f64) {
+        crate::mac_tools::record_agent_cursor(x, y);
         unsafe {
             let _ = CGWarpMouseCursorPosition(CGPoint { x, y });
         }
