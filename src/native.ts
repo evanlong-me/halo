@@ -260,6 +260,21 @@ export interface VoiceStatusResult {
   voices: VoicePresetOption[];
 }
 
+export interface LocalBrainStatus {
+  running: boolean;
+  ready: boolean;
+  modelReady: boolean;
+  runtimeReady: boolean;
+  host: string;
+  port: number;
+  baseUrl: string;
+  modelId: string;
+  modelDir: string;
+  pid: number | null;
+  rssMb: number | null;
+  error: string | null;
+}
+
 export interface TranscribeResult {
   ok: boolean;
   text: string;
@@ -610,6 +625,11 @@ export const Native = {
   voiceDeleteModel: (model: LocalModelId) =>
     callBridge<VoiceStatusResult>("voice_delete_model", { model }),
   voicePrewarm: () => callBridge<{ ok: boolean }>("voice_prewarm"),
+  localBrainStatus: () => callBridge<LocalBrainStatus>("local_brain_status"),
+  localBrainStart: (waitTimeoutMs = 90_000) =>
+    callBridge<LocalBrainStatus>("local_brain_start", { waitTimeoutMs }),
+  localBrainPrewarm: () => callBridge<{ ok: boolean }>("local_brain_prewarm"),
+  localBrainStop: () => callBridge<{ ok: boolean }>("local_brain_stop"),
   voiceTranscribePcm: (base64Pcm: string, sampleRate = 16000) =>
     callBridge<TranscribeResult>("voice_transcribe_pcm", { base64Pcm, sampleRate }),
   voiceTtsEnqueue: (turnGen: number, text: string, voice?: string, instruct?: string) =>

@@ -28,6 +28,7 @@ import { buildAppAwareMemoryHint } from "./src/agent/knowledge";
 import {
   buildAnthropicCachedPayloadParts,
   callModel,
+  coerceToolArgsBySchema,
   resetThinkingCompatibilityCachesForTest,
   resolveAdaptiveFirstByteTimeoutMs,
   tryParseCompleteToolArgsObject,
@@ -98,6 +99,7 @@ import {
   evaluateExternalVisualDrift,
   evaluatePreActionVisualGuard,
   formatLiveVideoStreamTelemetry,
+  isTransientOverlayAppName,
   LiveVisualSyncController,
 } from "./src/agent/visual-sync";
 import {
@@ -295,9 +297,13 @@ import {
   getMergedCatalogForProvider,
   hotkeyConfigToGlobalShortcutString,
   inferModelReleaseTimestamp,
+  isKeylessProvider,
   isLocalBaseUrl,
   isLocalModelEndpoint,
   isLocalModelName,
+  LOCAL_MLX_BASE_URL,
+  LOCAL_MLX_MODEL_ID,
+  LOCAL_MLX_PROVIDER_ID,
   saveSettings,
   setAutoSpeakOutcome,
   setFetchedProviderModels,
@@ -6432,4 +6438,104 @@ test("resolveAdaptiveFirstByteTimeoutMs enforces crisp TTFT watchdogs in live vo
   expect(
     resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal", isLocal: true }),
   ).toBeUndefined();
+});
+
+test("local_mlx provider preset integrates Qwen3.5-4B-MLX-4bit keyless local brain with dynamic thinking kwargs", () => {
+  const preset = PROVIDERS.find((p) => p.id === LOCAL_MLX_PROVIDER_ID);
+  expect(preset).toBeDefined();
+  expect(preset?.defaultBaseUrl).toBe(LOCAL_MLX_BASE_URL);
+  expect(preset?.defaultModel).toBe(LOCAL_MLX_MODEL_ID);
+  expect(preset?.supportsVision).toBe(true);
+  expect(isKeylessProvider(LOCAL_MLX_PROVIDER_ID)).toBe(true);
+  expect(isKeylessProvider("custom")).toBe(true);
+  expect(isKeylessProvider("openai")).toBe(false);
+  expect(isLocalModelEndpoint({ providerId: LOCAL_MLX_PROVIDER_ID })).toBe(true);
+
+  const minimalPatch = buildThinkingPatch({
+    protocol: "openai",
+    providerId: LOCAL_MLX_PROVIDER_ID,
+    model: LOCAL_MLX_MODEL_ID,
+    level: "minimal",
+  });
+  expect(minimalPatch).toEqual({ chat_template_kwargs: { enable_thinking: false } });
+
+  const mediumPatch = buildThinkingPatch({
+    protocol: "openai",
+    providerId: LOCAL_MLX_PROVIDER_ID,
+    model: LOCAL_MLX_MODEL_ID,
+    level: "medium",
+  });
+  expect(mediumPatch).toEqual({ chat_template_kwargs: { enable_thinking: true } });
+
+  // Coerces stringified scalar tool arguments emitted by Qwen3.5 XML-to-JSON tool parser
+  const coerced = coerceToolArgsBySchema(
+    "mouse_click",
+    { x: "850", y: "250.5", press_enter: "true", button: "left" },
+    [
+      {
+        name: "mouse_click",
+        description: "click",
+        parameters: {
+          type: "object",
+          properties: {
+            x: { type: "integer" },
+            y: { type: "number" },
+            press_enter: { type: "boolean" },
+            button: { type: "string" },
+          },
+        },
+      },
+    ],
+  );
+  expect(coerced).toEqual({ x: 850, y: 250.5, press_enter: true, button: "left" });
+});
+
+test("visual sync ignores transient recorder/system overlays (CleanShot X / Halo) when drift is negligible", () => {
+  expect(isTransientOverlayAppName("CleanShot X")).toBe(true);
+  expect(isTransientOverlayAppName("Halo")).toBe(true);
+  expect(isTransientOverlayAppName("ControlCenter")).toBe(true);
+  expect(isTransientOverlayAppName("Safari")).toBe(false);
+
+  const recorderFlickerPulse = {
+    running: true,
+    seq: 20,
+    baselineSeq: 18,
+    frameAgeMs: 40,
+    quietMs: 320,
+    motionActive: false,
+    lastChangeRatio: 0.005,
+    driftRatio: 0.005,
+    frontmostApp: "CleanShot X",
+    frontmostPid: 888,
+    frontmostChangedSinceBaseline: true,
+    sceneShifted: false,
+  };
+
+  // Must NOT emit false external scene shift or block pre-action guard on recorder HUD flicker
+  expect(
+    evaluateExternalVisualDrift({
+      pulse: recorderFlickerPulse,
+      expectedApp: "Grok Build",
+      selfActionInFlight: false,
+      msSinceSelfActionEnded: 2000,
+    }),
+  ).toBeNull();
+  expect(
+    evaluatePreActionVisualGuard({
+      toolName: "mouse_click",
+      pulse: recorderFlickerPulse,
+      expectedApp: "Grok Build",
+      stepAlreadyMutatedScreen: false,
+    }).allow,
+  ).toBe(true);
+
+  // Genuine user switch to Safari MUST still fire immediately
+  expect(
+    evaluateExternalVisualDrift({
+      pulse: { ...recorderFlickerPulse, frontmostApp: "Safari" },
+      expectedApp: "Grok Build",
+      selfActionInFlight: false,
+      msSinceSelfActionEnded: 2000,
+    })?.kind,
+  ).toBe("app_switched");
 });

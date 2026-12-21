@@ -3,6 +3,7 @@
 mod audio_native;
 mod cursor_daemon;
 mod ffi;
+mod local_brain;
 mod mac_tools;
 mod mcp_stdio;
 mod permissions;
@@ -436,6 +437,16 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             voice::prewarm_voice_engines_async();
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "local_brain_status" => to_json(&local_brain::status()),
+        "local_brain_start" => {
+            let args: local_brain::LocalBrainStartArgs = parse_or_default(payload)?;
+            to_json(&local_brain::start(args.wait_timeout_ms.unwrap_or(90_000))?)
+        }
+        "local_brain_prewarm" => {
+            local_brain::prewarm_async();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "local_brain_stop" => to_json(&local_brain::stop()?),
         "voice_transcribe_pcm" => {
             let args: VoiceTranscribePcmArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
@@ -1362,5 +1373,37 @@ mod tests {
         handle.join().expect("background AX safety thread must not panic");
         assert!(!executed_on_bg.load(Ordering::SeqCst));
         assert!(dropped.load(Ordering::SeqCst), "not-dispatched closure must be dropped without leaking");
+    }
+
+    #[test]
+    fn local_brain_actions_and_serve_args_work_in_test_mode() {
+        let status = dispatch("local_brain_status", "{}").unwrap();
+        assert!(status.contains("\"port\":18357"));
+        assert!(status.contains("http://127.0.0.1:18357/v1"));
+
+        let started = dispatch("local_brain_start", r#"{"waitTimeoutMs":2000}"#).unwrap();
+        assert!(started.contains("\"port\":18357"));
+
+        let prewarm = dispatch("local_brain_prewarm", "{}").unwrap();
+        assert!(prewarm.contains("\"ok\":true"));
+
+        let stopped = dispatch("local_brain_stop", "{}").unwrap();
+        assert!(stopped.contains("\"running\":false"));
+
+        let args = local_brain::build_serve_args(
+            std::path::Path::new("/tmp/qwen3.5-4b-mlx-4bit"),
+            "127.0.0.1",
+            18357,
+        );
+        assert_eq!(args[0], "serve");
+        assert_eq!(args[1], "/tmp/qwen3.5-4b-mlx-4bit");
+        assert!(args.iter().any(|a| a == "--served-model-name"));
+        assert!(args.iter().any(|a| a == "--mllm"));
+        assert!(args.iter().any(|a| a == "--enable-auto-tool-choice"));
+        assert!(args.iter().any(|a| a == "--tool-call-parser"));
+        assert!(args.iter().any(|a| a == "qwen3.5"));
+        assert!(args.iter().any(|a| a == "--reasoning-parser"));
+        assert!(args.iter().any(|a| a == "qwen3"));
+        assert!(args.iter().any(|a| a == "--offline"));
     }
 }

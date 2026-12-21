@@ -2618,6 +2618,9 @@ pub fn annotate_screen(p: AnnotateScreenPayload) -> Result<AnnotateScreenResult,
             });
         }
 
+        // Guard real OS cursor gliding during on-screen drawing/writing so the 500ms human-takeover
+        // detector never mistakes Halo's own annotation stroke for physical user mouse takeover.
+        let _mouse_op_guard = AgentMouseOpGuard::enter();
         let t0 = Instant::now();
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
         let color_opt = p.color.as_deref();
@@ -3083,6 +3086,8 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
             return Err("Accessibility permission is not granted".into());
         }
 
+        // Guard real OS cursor sweeping/probing against false human-takeover triggers.
+        let _mouse_op_guard = AgentMouseOpGuard::enter();
         let t0 = Instant::now();
         let my_gen = INPUT_CANCEL_GEN.load(Ordering::SeqCst);
         let (main_lw, main_lh) = ffi::main_display_bounds();

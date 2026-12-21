@@ -84,6 +84,7 @@ import {
   DEFAULT_WINDOW_TOGGLE_HOTKEY,
   getControlProvider,
   hotkeyConfigToGlobalShortcutString,
+  isKeylessProvider,
   isSameHotkey,
   loadSettings,
   settings,
@@ -163,7 +164,7 @@ function HaloApp() {
   const authGateActive = () => desktopAvailable && !isAccountAuthorized();
   const hasControlKey = () => {
     const ctrl = getControlProvider();
-    return Boolean(ctrl.creds.apiKey.trim()) || ctrl.preset.id === "custom";
+    return Boolean(ctrl.creds.apiKey.trim()) || isKeylessProvider(ctrl.preset.id);
   };
 
   let prevAuthGateActive = authGateActive();

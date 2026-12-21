@@ -39,6 +39,15 @@ export interface ModelSlotsConfig {
 export const DEFAULT_CONTROL_MODEL_ID = "gpt-6.1-terra";
 export const DEFAULT_BACKGROUND_MODEL_ID = "gpt-6-luna";
 
+export const LOCAL_MLX_PROVIDER_ID = "local_mlx";
+export const LOCAL_MLX_BASE_URL = "http://127.0.0.1:18357/v1";
+export const LOCAL_MLX_MODEL_ID = "Qwen3.5-4B-MLX-4bit";
+
+/** Providers that operate locally or with optional auth and do not require an API key. */
+export function isKeylessProvider(providerId: string | undefined | null): boolean {
+  return providerId === "custom" || providerId === LOCAL_MLX_PROVIDER_ID;
+}
+
 export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
   control: "low",
   background: "medium",
@@ -364,6 +373,9 @@ export function isLocalModelEndpoint(params: {
   model?: string | null;
   providerId?: string | null;
 }): boolean {
+  if (params.providerId === LOCAL_MLX_PROVIDER_ID) {
+    return true;
+  }
   const effectiveUrl = (params.baseUrl ?? "").trim() || (params.defaultBaseUrl ?? "").trim();
   if (effectiveUrl && isLocalBaseUrl(effectiveUrl)) {
     return true;
@@ -869,6 +881,27 @@ export const PROVIDERS: ProviderPreset[] = [
     keyHint: "eyJ...",
   },
   {
+    id: LOCAL_MLX_PROVIDER_ID,
+    name: "本地大脑 (Apple Silicon MLX)",
+    shortName: "本地 MLX",
+    region: "custom",
+    protocol: "openai",
+    defaultBaseUrl: LOCAL_MLX_BASE_URL,
+    defaultModel: LOCAL_MLX_MODEL_ID,
+    defaultBackgroundModel: LOCAL_MLX_MODEL_ID,
+    models: [LOCAL_MLX_MODEL_ID],
+    catalogModels: [
+      {
+        id: LOCAL_MLX_MODEL_ID,
+        releasedAt: utcDateMs(2026, 2, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
+    supportsVision: true,
+    keyHint: "无需密钥（自动托管本机 vllm-mlx）",
+  },
+  {
     id: "custom",
     name: "自定义 OpenAI 兼容",
     shortName: "自定义",
@@ -1138,7 +1171,7 @@ function migrateLegacyModelSlots(
   const defaults = buildDefaultModelSlots();
   const activePreset = PROVIDERS.find((p) => p.id === activeId);
   const activeCreds = providers[activeId];
-  const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || activeId === "custom";
+  const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || isKeylessProvider(activeId);
 
   let control = defaults.control;
   if (activePreset && hasActiveAuth && activeCreds?.model.trim()) {

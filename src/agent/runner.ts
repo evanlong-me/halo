@@ -11,6 +11,8 @@ import {
 } from "../llm/client";
 import {
   getControlProvider,
+  isKeylessProvider,
+  LOCAL_MLX_PROVIDER_ID,
   settings,
 } from "../llm/providers";
 import {
@@ -5034,8 +5036,11 @@ async function grabLiveSharedScreenFrame(opts?: {
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const maxWidth = opts?.liveVoiceFast ? 1440 : 1920;
-  const quality = opts?.liveVoiceFast ? 0.78 : 0.84;
+  const isLocalMlx = preset.id === LOCAL_MLX_PROVIDER_ID;
+  const maxWidth = isLocalMlx
+    ? (opts?.liveVoiceFast ? 1024 : 1280)
+    : (opts?.liveVoiceFast ? 1440 : 1920);
+  const quality = opts?.liveVoiceFast || isLocalMlx ? 0.78 : 0.84;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 400);
@@ -5210,7 +5215,7 @@ export async function startRealtimeSession(
     liveTaskPlan.set([]);
   }
 
-  if (!creds.apiKey.trim() && preset.id !== "custom") {
+  if (!creds.apiKey.trim() && !isKeylessProvider(preset.id)) {
     const title = `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
     voiceNotice.set({ ok: false, text: title });
     appendTimeline({
@@ -8412,7 +8417,7 @@ export async function startTask(
   const sessionId = session.id;
   const effectivePromptText = (opts?.executionPrompt ?? trimmed).trim();
 
-  if (!creds.apiKey.trim() && preset.id !== "custom") {
+  if (!creds.apiKey.trim() && !isKeylessProvider(preset.id)) {
     if (runId === activeRunId) {
       agentStatus.set("idle");
       agentStatusText.set("请先配置模型密钥");

@@ -50,6 +50,20 @@ const FOCUS_SENSITIVE_TOOLS = new Set([
 ]);
 
 /**
+ * Floating screen-recorder HUDs, Halo's own overlay, and transient macOS system chrome that can
+ * momentarily steal `NSWorkspace.frontmostApplication` without actually switching the user's
+ * active workspace. Ignored as an `app_switched` trigger when visual pixel drift is negligible.
+ */
+const TRANSIENT_OVERLAY_APP_RE =
+  /^(?:cleanshot\s*x|cleanshot|halo|halo-cursor|control\s*center|controlcenter|notification\s*center|notificationcenter|screencapture|screencaptureui|screenshot|screen\s*shot|screen\s*studio|loom|spotlight|window\s*server|systemuiserver|kap)$/i;
+
+export function isTransientOverlayAppName(appName: string | undefined | null): boolean {
+  const clean = (appName ?? "").trim();
+  if (!clean) return false;
+  return TRANSIENT_OVERLAY_APP_RE.test(clean);
+}
+
+/**
  * Pure deterministic detector for external scene shifts (non-self-caused changes in the 5fps
  * live SCStream while Halo is speaking or thinking).
  */
@@ -69,9 +83,13 @@ export function evaluateExternalVisualDrift(params: {
   }
   const prevApp = (params.expectedApp ?? "").trim();
   const currentApp = (pulse.frontmostApp ?? "").trim();
-  const appSwitched =
+  const rawAppSwitched =
     Boolean(pulse.frontmostChangedSinceBaseline) ||
     (Boolean(prevApp) && Boolean(currentApp) && prevApp !== currentApp);
+  const overlayFlickerOnly =
+    (isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
+    pulse.driftRatio < 0.08;
+  const appSwitched = rawAppSwitched && !overlayFlickerOnly;
 
   if (appSwitched) {
     const summary =
@@ -127,8 +145,12 @@ export function evaluatePreActionVisualGuard(params: {
 
   const prevApp = (params.expectedApp ?? "").trim();
   const currentApp = (pulse.frontmostApp ?? "").trim();
+  const overlayFlickerOnly =
+    (isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
+    pulse.driftRatio < 0.08;
   const appUnexpectedlyChanged =
     !params.batchLaunchedApp &&
+    !overlayFlickerOnly &&
     (Boolean(pulse.frontmostChangedSinceBaseline && !params.stepAlreadyMutatedScreen) ||
       (Boolean(prevApp) && Boolean(currentApp) && prevApp !== currentApp));
 

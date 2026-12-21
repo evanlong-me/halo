@@ -1,6 +1,8 @@
 import {
   inferModelCapabilities,
+  isKeylessProvider,
   isLocalModelEndpoint,
+  LOCAL_MLX_PROVIDER_ID,
   normalizeThinkingLevel,
   setFetchedProviderModels,
   type ModelCatalogEntry,
@@ -8,6 +10,7 @@ import {
   type ProviderPreset,
   type ThinkingLevel,
 } from "./providers";
+import { Native } from "../native";
 
 export interface ToolSpec {
   name: string;
@@ -64,11 +67,61 @@ function warmUpOrigin(rawUrl: string): void {
   }
 }
 
-/** Pre-warms TLS session tickets for HTTP API connections. */
+let localMlxEnsureInFlight: Promise<void> | null = null;
+let localMlxLastReadyAt = 0;
+const LOCAL_MLX_READY_TTL_MS = 15_000;
+
+/**
+ * Ensures Halo's unified Apple Silicon MLX local brain (`vllm-mlx` on 127.0.0.1:18357) is
+ * running and ready before issuing an OpenAI-compatible request. Deduplicates concurrent
+ * callers and safely no-ops in unit-test environments without the native bridge.
+ */
+export async function ensureLocalMlxBrainReady(): Promise<void> {
+  if (Date.now() - localMlxLastReadyAt < LOCAL_MLX_READY_TTL_MS) {
+    return;
+  }
+  if (localMlxEnsureInFlight) {
+    return localMlxEnsureInFlight;
+  }
+  localMlxEnsureInFlight = (async () => {
+    try {
+      const status = await Native.localBrainStart(90_000);
+      if (status?.ready) {
+        localMlxLastReadyAt = Date.now();
+        return;
+      }
+      if (status && status.error) {
+        throw new Error(status.error);
+      }
+      if (status && !status.modelReady) {
+        throw new Error("本地 MLX 模型权重尚未就绪（models/qwen3.5-4b-mlx-4bit）");
+      }
+      if (status && !status.runtimeReady) {
+        throw new Error("本地 MLX 推理运行时尚未安装（mlx-venv/bin/vllm-mlx）");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      // Allow unit tests (where MacBridge is not mounted) to fall through to mocked fetch
+      if (/not available|not initialized|cannot read|undefined is not/i.test(msg)) {
+        return;
+      }
+      throw err;
+    }
+  })().finally(() => {
+    localMlxEnsureInFlight = null;
+  });
+  return localMlxEnsureInFlight;
+}
+
+/** Pre-warms TLS session tickets for HTTP API connections (or warms local MLX daemon). */
 export function warmUpProviderTls(
   preset: ProviderPreset,
   creds: ProviderCredentials,
 ): void {
+  if (preset.id === LOCAL_MLX_PROVIDER_ID) {
+    void Native.localBrainPrewarm().catch(() => undefined);
+    return;
+  }
   warmUpOrigin(normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl));
 }
 
@@ -535,6 +588,46 @@ const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
 function normalizeBaseUrl(url: string, fallback: string): string {
   return (url || fallback).trim().replace(/\/+$/, "");
+}
+
+/**
+ * Coerces stringified scalar tool arguments (e.g. `"850"` -> `850`, `"true"` -> `true`) to match
+ * the declared JSON Schema types. Local XML-to-JSON tool parsers (such as `vllm-mlx` `qwen3.5`)
+ * occasionally serialize numeric/boolean fields as JSON strings.
+ */
+export function coerceToolArgsBySchema(
+  toolName: string,
+  args: Record<string, unknown>,
+  tools: ToolSpec[],
+): Record<string, unknown> {
+  const spec = tools.find((t) => t.name === toolName);
+  const props = spec?.parameters?.properties;
+  if (!props || typeof props !== "object") return args;
+  let changed = false;
+  const out: Record<string, unknown> = { ...args };
+  for (const [k, rawVal] of Object.entries(args)) {
+    if (typeof rawVal !== "string") continue;
+    const propSchema = props[k] as Record<string, unknown> | undefined;
+    const declaredType = typeof propSchema?.type === "string" ? propSchema.type.toLowerCase() : "";
+    const trimmed = rawVal.trim();
+    if (!trimmed) continue;
+    if (declaredType === "number" || declaredType === "integer") {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) {
+        out[k] = declaredType === "integer" ? Math.round(n) : n;
+        changed = true;
+      }
+    } else if (declaredType === "boolean") {
+      if (trimmed.toLowerCase() === "true") {
+        out[k] = true;
+        changed = true;
+      } else if (trimmed.toLowerCase() === "false") {
+        out[k] = false;
+        changed = true;
+      }
+    }
+  }
+  return changed ? out : args;
 }
 
 function parseToolArgs(raw: unknown): { args: Record<string, unknown>; parseError?: string } {
@@ -1324,6 +1417,7 @@ function isUnsupportedThinkingError(status: number, message: string): boolean {
     low.includes("thinking") ||
     low.includes("thinking_budget") ||
     low.includes("enable_thinking") ||
+    low.includes("chat_template_kwargs") ||
     low.includes("budget_tokens") ||
     low.includes("thinkingconfig") ||
     low.includes("thinkinglevel") ||
@@ -1428,6 +1522,14 @@ export function buildThinkingPatch(params: {
     return { reasoning_effort: effective === "medium" ? "medium" : effective };
   }
 
+  // Halo unified Apple Silicon MLX local brain (`vllm-mlx` + `Qwen3.5-4B-MLX-4bit`)
+  if (params.providerId === LOCAL_MLX_PROVIDER_ID) {
+    const enableThinking = effective === "medium" || effective === "high";
+    return {
+      chat_template_kwargs: { enable_thinking: enableThinking },
+    };
+  }
+
   // OpenAI, MiniMax, Custom OpenAI-compatible (local vLLM / Ollama / LM Studio / MLX)
   if (params.providerId === "custom" && effective === "minimal") {
     return {
@@ -1446,6 +1548,7 @@ function stripThinkingFields(body: Record<string, unknown>): Record<string, unkn
   delete next.thinking;
   delete next.enable_thinking;
   delete next.thinking_budget;
+  delete next.chat_template_kwargs;
   delete next.generationConfig;
   return next;
 }
@@ -1569,6 +1672,11 @@ async function callOpenAI(params: {
       }));
       b.tool_choice = "auto";
     }
+    if (params.providerId === LOCAL_MLX_PROVIDER_ID) {
+      // Crisp deterministic temperature for local GUI tool JSON + coordinates; warm natural tone for pure chat
+      b.temperature = params.tools.length > 0 ? 0.15 : 0.6;
+      b.top_p = params.tools.length > 0 ? 0.85 : 0.9;
+    }
     return b;
   };
   let baseBody = buildBaseBody();
@@ -1613,7 +1721,14 @@ async function callOpenAI(params: {
       const stableId = cur.id || `call_${streamBatchTs}_${idx}`;
       cur.id = stableId;
       emittedToolIndices.add(idx);
-      params.onToolCallReady({ id: stableId, name: cleanName, arguments: completeArgs }, idx);
+      params.onToolCallReady(
+        {
+          id: stableId,
+          name: cleanName,
+          arguments: coerceToolArgsBySchema(cleanName, completeArgs, params.tools),
+        },
+        idx,
+      );
       return;
     }
     const parsed = parseToolArgs(cur.argsBuf);
@@ -1624,7 +1739,7 @@ async function callOpenAI(params: {
       {
         id: stableId,
         name: cleanName,
-        arguments: parsed.args,
+        arguments: coerceToolArgsBySchema(cleanName, parsed.args, params.tools),
         parseError: parsed.parseError,
       },
       idx,
@@ -2347,8 +2462,13 @@ export async function callModel(params: {
   if (!model) {
     throw new Error("请先填写模型名称");
   }
-  if (!params.creds.apiKey.trim() && params.preset.id !== "custom") {
+  if (!params.creds.apiKey.trim() && !isKeylessProvider(params.preset.id)) {
     throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
+  }
+
+  // Ensure Halo's unified local MLX daemon is warm and listening before issuing the HTTP call.
+  if (params.preset.id === LOCAL_MLX_PROVIDER_ID) {
+    await ensureLocalMlxBrainReady();
   }
 
   const isLocal = isLocalModelEndpoint({
@@ -2423,6 +2543,16 @@ export async function callModel(params: {
     });
   }
 
+  if (res.toolCalls.length > 0 && params.tools.length > 0) {
+    res = {
+      ...res,
+      toolCalls: res.toolCalls.map((tc) => ({
+        ...tc,
+        arguments: coerceToolArgsBySchema(tc.name, tc.arguments, params.tools),
+      })),
+    };
+  }
+
   if (isLocal && res.usage) {
     res = {
       ...res,
@@ -2446,8 +2576,11 @@ export async function fetchProviderModels(
 ): Promise<ModelCatalogEntry[]> {
   const baseUrl = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
   const apiKey = creds.apiKey.trim();
-  if (!apiKey && preset.id !== "custom") {
+  if (!apiKey && !isKeylessProvider(preset.id)) {
     throw new Error(`请先填写 ${preset.shortName} 的 API 密钥`);
+  }
+  if (preset.id === LOCAL_MLX_PROVIDER_ID) {
+    await ensureLocalMlxBrainReady();
   }
 
   const ctrl = new AbortController();

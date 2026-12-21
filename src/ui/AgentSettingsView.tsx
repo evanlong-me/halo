@@ -11,6 +11,7 @@ import {
   getProviderCreds,
   getProviderForRole,
   inferModelReleaseTimestamp,
+  isKeylessProvider,
   PROVIDERS,
   setActiveProviderId,
   setModelSlot,
@@ -78,7 +79,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const maybeAutoFetchProvider = (providerId: string) => {
     if (autoFetchedProviders.has(providerId)) return;
     const { preset, creds } = getProviderCreds(providerId);
-    if (!creds.apiKey.trim()) return;
+    if (!creds.apiKey.trim() && !isKeylessProvider(providerId)) return;
     autoFetchedProviders.add(providerId);
     void fetchProviderModels(preset, creds).catch(() => {
       autoFetchedProviders.delete(providerId);
@@ -90,7 +91,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const active = () => getActiveProvider();
 
   const hasAuth = (providerId: string) => {
-    if (providerId === "custom") return true;
+    if (isKeylessProvider(providerId)) return true;
     return Boolean(settings().providers[providerId]?.apiKey.trim());
   };
 
@@ -163,7 +164,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     <ChoiceChip
       label={p().shortName}
       selected={() => settings().activeProviderId === p().id}
-      dotColor={() => (settings().providers[p().id]?.apiKey.trim() ? theme().emerald : null)}
+      dotColor={() => (hasAuth(p().id) ? theme().emerald : null)}
       onPress={() => selectProviderForCreds(p())}
     />
   );
