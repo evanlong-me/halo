@@ -161,11 +161,17 @@ const defaultAdapters: LoggerAdapters = {
 };
 
 let adapters: LoggerAdapters = { ...defaultAdapters };
+let diskPersistenceEnabled = true;
 let activeContext: LogContext = {};
 const memoryRing: HaloLogEntry[] = [];
 const memoryDedupeKeys = new Set<string>();
 let writeChain: Promise<void> = Promise.resolve();
 let pruneScheduled = false;
+
+/** Controls whether default disk writes to `~/.halo/logs/` are active (disabled in unit tests to prevent log pollution). */
+export function setLoggerDiskPersistenceEnabled(enabled: boolean): void {
+  diskPersistenceEnabled = enabled;
+}
 
 export function setLoggerAdaptersForTest(override: Partial<LoggerAdapters> | null): void {
   adapters = override ? { ...defaultAdapters, ...override } : { ...defaultAdapters };
@@ -507,6 +513,10 @@ export function buildLogEntry(input: LogInput): HaloLogEntry {
 export function logEvent(input: LogInput): HaloLogEntry {
   const entry = buildLogEntry(input);
   pushMemoryRing(entry);
+  const usingDefaultDiskSink = adapters.appendJsonl === defaultAdapters.appendJsonl;
+  if (!diskPersistenceEnabled && usingDefaultDiskSink) {
+    return entry;
+  }
   const path = logFilePathForDate(formatLocalDateKey(entry.tsMs));
   const line = fitEntrySize(entry);
 

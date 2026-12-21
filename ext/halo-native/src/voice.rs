@@ -1729,6 +1729,72 @@ pub fn clean_text_for_speech(raw: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
+fn detect_asr_pcore_threads() -> usize {
+    static PCORE_THREADS: OnceLock<usize> = OnceLock::new();
+    *PCORE_THREADS.get_or_init(|| {
+        // Pin Qwen3-ASR's synchronous barrier thread pool strictly to Apple Silicon Performance cores
+        // (`hw.perflevel0.physicalcpu`), avoiding 2-3x barrier stalls caused by slow Efficiency cores
+        // whenever Metal TTS, Chrome, or screen recording is active.
+        if let Ok(out) = Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.perflevel0.physicalcpu"])
+            .output()
+            && out.status.success()
+            && let Ok(parsed) = String::from_utf8_lossy(&out.stdout).trim().parse::<usize>()
+            && parsed >= 2
+        {
+            return parsed.clamp(2, 8);
+        }
+        std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(2).clamp(2, 6))
+            .unwrap_or(4)
+    })
+}
+
+/// Trims leading/trailing dead silence from 16 kHz mono PCM16 while preserving a generous 140ms
+/// breath margin on both ends so first/last phonemes are never clipped.
+pub fn trim_pcm16_silence(pcm_16k: &[u8], sample_rate: u32) -> Vec<u8> {
+    let total_samples = pcm_16k.len() / 2;
+    let sr = sample_rate.max(8_000) as usize;
+    let frame_samples = (sr / 50).max(160); // 20ms frame
+    if total_samples <= frame_samples * 12 {
+        return pcm_16k.to_vec();
+    }
+    // ~-42 dBFS RMS threshold: safely below whispered speech, above room noise floor
+    const SILENCE_RMS_THRESHOLD: f64 = 240.0;
+    let total_frames = total_samples / frame_samples;
+    let mut first_active: Option<usize> = None;
+    let mut last_active: Option<usize> = None;
+
+    for f in 0..total_frames {
+        let start = f * frame_samples;
+        let end = (start + frame_samples).min(total_samples);
+        let mut sum_sq: f64 = 0.0;
+        for s in start..end {
+            let v = i16::from_le_bytes([pcm_16k[s * 2], pcm_16k[s * 2 + 1]]) as f64;
+            sum_sq += v * v;
+        }
+        let rms = (sum_sq / ((end - start).max(1) as f64)).sqrt();
+        if rms >= SILENCE_RMS_THRESHOLD {
+            if first_active.is_none() {
+                first_active = Some(f);
+            }
+            last_active = Some(f);
+        }
+    }
+
+    let (Some(first_f), Some(last_f)) = (first_active, last_active) else {
+        return pcm_16k.to_vec();
+    };
+    let margin_frames = 7; // 140ms breath margin
+    let start_sample = first_f.saturating_sub(margin_frames) * frame_samples;
+    let end_sample = ((last_f + 1 + margin_frames) * frame_samples).min(total_samples);
+    if start_sample == 0 && end_sample >= total_samples {
+        return pcm_16k.to_vec();
+    }
+    pcm_16k[start_sample * 2..end_sample * 2].to_vec()
+}
+
+#[cfg(target_os = "macos")]
 fn ensure_warm_asr_daemon(slot: &mut Option<WarmAsrDaemon>) -> Result<&mut WarmAsrDaemon, String> {
     let alive = slot
         .as_mut()
@@ -1742,10 +1808,14 @@ fn ensure_warm_asr_daemon(slot: &mut Option<WarmAsrDaemon>) -> Result<&mut WarmA
         if !is_model_ready("asr") {
             return Err("请先在「软件设置 → 语音」中下载语音识别包".to_string());
         }
+        let asr_threads = detect_asr_pcore_threads();
 
         let mut child = Command::new(&asr_bin)
             .arg("-d")
             .arg(&asr_dir)
+            .arg("-t")
+            .arg(asr_threads.to_string())
+            .arg("--skip-silence")
             .arg("--daemon")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1821,7 +1891,8 @@ pub fn transcribe_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<Trans
         let raw_bytes = base64::engine::general_purpose::STANDARD
             .decode(base64_pcm.trim())
             .map_err(|e| format!("PCM base64 解码失败: {e}"))?;
-        let pcm_16k = resample_pcm16_to_16k(&raw_bytes, sample_rate.clamp(8_000, 48_000));
+        let resampled_16k = resample_pcm16_to_16k(&raw_bytes, sample_rate.clamp(8_000, 48_000));
+        let pcm_16k = trim_pcm16_silence(&resampled_16k, 16_000);
         if pcm_16k.len() < 320 {
             return Ok(TranscribeResult {
                 ok: true,
@@ -2292,7 +2363,30 @@ pub fn stream_audio_stop() {
 
 #[cfg(test)]
 mod tests {
-    use super::TtsTurnRouter;
+    use super::{trim_pcm16_silence, TtsTurnRouter};
+
+    #[test]
+    fn trim_pcm16_silence_strips_dead_air_while_preserving_breath_margins() {
+        // Build 1.6s @ 16kHz PCM16: 600ms silence + 400ms speech (amplitude 2000) + 600ms silence
+        let sr = 16_000usize;
+        let sil_samples = sr * 600 / 1000;
+        let speech_samples = sr * 400 / 1000;
+        let mut pcm = Vec::with_capacity((sil_samples * 2 + speech_samples) * 2);
+        for _ in 0..sil_samples {
+            pcm.extend_from_slice(&0i16.to_le_bytes());
+        }
+        for i in 0..speech_samples {
+            let v: i16 = if i % 2 == 0 { 2000 } else { -2000 };
+            pcm.extend_from_slice(&v.to_le_bytes());
+        }
+        for _ in 0..sil_samples {
+            pcm.extend_from_slice(&0i16.to_le_bytes());
+        }
+        let trimmed = trim_pcm16_silence(&pcm, 16_000);
+        // Should trim significantly (< 900ms) while retaining >= 600ms (400ms speech + 2x140ms breath margins)
+        let trimmed_ms = (trimmed.len() / 2) * 1000 / sr;
+        assert!(trimmed_ms >= 600 && trimmed_ms <= 850, "trimmed_ms={trimmed_ms}");
+    }
 
     #[test]
     fn tts_turn_router_prevents_crosstalk_and_never_silences_after_barge_in() {

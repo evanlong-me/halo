@@ -1616,6 +1616,12 @@ export function isAsrTranscribingOrQueued(): boolean {
   return cur.transcribing || cur.hasPendingAsr;
 }
 
+export function isLocalUserSpeaking(): boolean {
+  const cur = activeSession;
+  if (!cur || cur.stopped) return false;
+  return cur.userSpeaking || cur.pttHolding;
+}
+
 registerLiveCursorOwnerCheck(() => isRealtimeActivelyBusy());
 
 export interface LiveCursorPayload {
@@ -1866,8 +1872,9 @@ export async function startLocalLiveSession(params: {
   const preRoll: Uint8Array[] = [];
   let preRollBytes = 0;
   const MAX_PREROLL_BYTES = 9600;
-  // Safety cap: 30 seconds continuous speech @ 16kHz PCM16 (960,000 bytes)
-  const MAX_LIVE_UTTERANCE_BYTES = 960_000;
+  // Progressive live utterance cap: 18 seconds @ 16kHz PCM16 (576,000 bytes) so marathon
+  // monologues begin transcribing earlier instead of stalling 8-9s after stopping.
+  const MAX_LIVE_UTTERANCE_BYTES = 576_000;
   let liveSpeechChunks: Uint8Array[] = [];
   let liveSpeechBytes = 0;
   let prevGateOpen = false;

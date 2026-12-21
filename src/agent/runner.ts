@@ -23,6 +23,7 @@ import {
   isLiveActionCancelIntent,
   isLocalSpeakerActive,
   isLocalSpeechBusy,
+  isLocalUserSpeaking,
   isRealtimeActivelyBusy,
   LiveSpeechBeatScheduler,
   LocalSpeechPipeline,
@@ -5028,11 +5029,13 @@ async function grabLiveSharedScreenFrame(opts?: {
   requireFreshAfterAction?: boolean;
   freshWaitBudgetMs?: number;
   maxFrameAgeMs?: number;
+  /** Live multi-step voice mode uses crisp 1440px / 0.78 JPEG (~35% faster upload & vision prefill). */
+  liveVoiceFast?: boolean;
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const maxWidth = 1920;
-  const quality = 0.84;
+  const maxWidth = opts?.liveVoiceFast ? 1440 : 1920;
+  const quality = opts?.liveVoiceFast ? 0.78 : 0.84;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 400);
@@ -5152,6 +5155,7 @@ async function captureLiveSharedScreenMessage(
   promptPrefix: string,
   opts?: {
     maxFrameAgeMs?: number;
+    liveVoiceFast?: boolean;
   },
 ): Promise<{
   msg: ChatMessage;
@@ -5162,6 +5166,7 @@ async function captureLiveSharedScreenMessage(
 }> {
   const frame = await grabLiveSharedScreenFrame({
     maxFrameAgeMs: opts?.maxFrameAgeMs ?? 300,
+    liveVoiceFast: opts?.liveVoiceFast ?? true,
   });
   if (frame) {
     return {
@@ -5721,7 +5726,17 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    // Keep the latest 2 live frames (before + current) for fast upload & vision prefill while preserving visual diff memory.
+    // Batch-prune ONLY once >= 4 image messages accumulate (trimming back down to the latest 2):
+    // keeps the message prefix 100% immutable across consecutive 2-3 steps so Gemini/OpenAI/Anthropic
+    // implicit KV-cache stays hot instead of thrashing 8K+ uncached tokens every single step!
+    let totalImageMsgs = 0;
+    for (let i = 0; i < liveConversation.length; i++) {
+      const m = liveConversation[i];
+      if (m.role !== "assistant" && m.images && m.images.length > 0) {
+        totalImageMsgs += 1;
+      }
+    }
+    if (totalImageMsgs < 4) return;
     let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
@@ -5992,6 +6007,7 @@ export async function startRealtimeSession(
       let cachedPromptContextVersion = workspaceContextVersion();
       let cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
       let turnUsedAnnotateScreen = false;
+      let turnUsedThinkingHum = false;
       if (activeTurnScheduler) {
         activeTurnScheduler.cancelAll();
         activeTurnScheduler = null;
@@ -6451,6 +6467,44 @@ export async function startRealtimeSession(
           },
         });
 
+        // Human-like slow-thinking bridge: if a cloud LLM turn takes >3.8s before emitting its
+        // first token while Halo is completely silent (and user is not speaking), murmur ONE brief
+        // droppable natural filler so Halo never feels frozen like a statue on a rare tail-latency turn.
+        const SLOW_THINK_HUM_CUES = ["嗯，我想一下…", "稍等，我看一眼…"];
+        let slowThinkVoiceTimer: ReturnType<typeof setTimeout> | null =
+          settings().autoSpeakOutcome && !turnUsedThinkingHum
+            ? setTimeout(() => {
+                slowThinkVoiceTimer = null;
+                if (
+                  liveLlmFirstDeltaAt > 0 ||
+                  turnUsedThinkingHum ||
+                  stepAbort.signal.aborted ||
+                  turnAbort.signal.aborted ||
+                  activeTurnRunId !== myTurnRunId ||
+                  !settings().autoSpeakOutcome ||
+                  isExecutingTools ||
+                  isLocalSpeechBusy() ||
+                  isLocalUserSpeaking() ||
+                  isAsrTranscribingOrQueued()
+                ) {
+                  return;
+                }
+                turnUsedThinkingHum = true;
+                const hum = SLOW_THINK_HUM_CUES[step % SLOW_THINK_HUM_CUES.length];
+                enqueueStepBridgeCue(hum);
+              }, 3800)
+            : null;
+        const clearSlowThinkTimers = () => {
+          if (slowThinkHintTimer) {
+            clearTimeout(slowThinkHintTimer);
+            slowThinkHintTimer = null;
+          }
+          if (slowThinkVoiceTimer) {
+            clearTimeout(slowThinkVoiceTimer);
+            slowThinkVoiceTimer = null;
+          }
+        };
+
         try {
           response = await callModel({
             preset,
@@ -6460,22 +6514,39 @@ export async function startRealtimeSession(
             messages: liveConversation,
             tools,
             thinkingLevelOverride: liveThinkingLevel,
+            liveVoiceMode: true,
             signal: stepAbort.signal,
+            onFirstByteRetry: (attempt, timeoutMs) => {
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              logEvent({
+                level: "warn",
+                module: "llm",
+                event: "llm.first_byte_retry",
+                sessionId: callSessionId ?? traceSessionId,
+                runId: callRunId,
+                turnId: voiceTurnId,
+                step,
+                mode: liveTraceMode,
+                ok: false,
+                durationMs: Date.now() - liveLlmStartedAt,
+                msg: `Live LLM stalled ${Math.round(timeoutMs / 1000)}s before first byte; re-dialing (attempt ${attempt})`,
+                data: { provider: preset.id, model: activeModelName, attempt, timeoutMs },
+              });
+              realtimeLiveStatus.set("重连思考中…");
+              syncLiveCursorState("thinking", {
+                label: "重连思考中…",
+                keepDetached: turnUsedSpatialMouse,
+              });
+            },
             onTextDelta: (delta) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-              if (slowThinkHintTimer) {
-                clearTimeout(slowThinkHintTimer);
-                slowThinkHintTimer = null;
-              }
+              clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.pushDelta(delta);
             },
             onToolCallStart: (toolName) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-              if (slowThinkHintTimer) {
-                clearTimeout(slowThinkHintTimer);
-                slowThinkHintTimer = null;
-              }
+              clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.markToolCallStarted(toolName);
               const label = friendlyToolStatus(toolName);
@@ -6486,10 +6557,7 @@ export async function startRealtimeSession(
             },
             onToolCallReady: (tc) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-              if (slowThinkHintTimer) {
-                clearTimeout(slowThinkHintTimer);
-                slowThinkHintTimer = null;
-              }
+              clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               voiceActionQueue.enqueueFromStream(tc);
             },
@@ -6635,10 +6703,7 @@ export async function startRealtimeSession(
             throw callErr;
           }
         } finally {
-          if (slowThinkHintTimer) {
-            clearTimeout(slowThinkHintTimer);
-            slowThinkHintTimer = null;
-          }
+          clearSlowThinkTimers();
           turnAbort.signal.removeEventListener("abort", onTurnAbortForStep);
           if (activeStepAbort === stepAbort) activeStepAbort = null;
         }
@@ -7180,6 +7245,7 @@ export async function startRealtimeSession(
           const freshFrame = await grabLiveSharedScreenFrame({
             requireFreshAfterAction: true,
             freshWaitBudgetMs: ranAppLaunchTool ? 780 : 380,
+            liveVoiceFast: true,
           });
           if (freshFrame?.frameHash) lastFedFrameHash = freshFrame.frameHash;
           if (freshFrame?.frontmostApp) lastFedFrontmostApp = freshFrame.frontmostApp;
@@ -7267,6 +7333,7 @@ export async function startRealtimeSession(
               maxFrameAgeMs: ranHoverTool ? undefined : 350,
               requireFreshAfterAction: ranHoverTool,
               freshWaitBudgetMs: ranHoverTool ? 280 : undefined,
+              liveVoiceFast: true,
             });
             if (
               deltaFrame &&
@@ -7904,7 +7971,7 @@ export async function startRealtimeSession(
           const now = Date.now();
           if (effectiveVision && !sessionAbort.signal.aborted && now - lastSpeechPrewarmAt >= 1200) {
             lastSpeechPrewarmAt = now;
-            void grabLiveSharedScreenFrame({ maxFrameAgeMs: 1500 }).catch(
+            void grabLiveSharedScreenFrame({ maxFrameAgeMs: 350, liveVoiceFast: true }).catch(
               () => undefined,
             );
           }

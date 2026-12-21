@@ -29,6 +29,7 @@ import {
   buildAnthropicCachedPayloadParts,
   callModel,
   resetThinkingCompatibilityCachesForTest,
+  resolveAdaptiveFirstByteTimeoutMs,
   tryParseCompleteToolArgsObject,
 } from "./src/llm/client";
 import {
@@ -156,9 +157,13 @@ import {
   resetLoggerStateForTest,
   setActiveLogContext,
   setLoggerAdaptersForTest,
+  setLoggerDiskPersistenceEnabled,
   summarizeToolArgsForLog,
 } from "./src/agent/logger";
 import { getToolsForMode } from "./src/agent/tools";
+
+// Prevent unit tests from ever polluting the user's real `~/.halo/logs/halo-YYYY-MM-DD.jsonl`!
+setLoggerDiskPersistenceEnabled(false);
 import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "./src/agent/mcp";
 import {
   buildCompanionGreeting,
@@ -6416,4 +6421,15 @@ test("Eye-Hand-Mouth LiveVisualSyncController detects external SCStream drift, t
 
   visualSync.stop();
   scheduler.cancelAll();
+});
+
+test("resolveAdaptiveFirstByteTimeoutMs enforces crisp TTFT watchdogs in live voice and relaxes for local/heavy thinking", () => {
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal" })).toBe(12_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "low" })).toBe(12_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "medium" })).toBe(24_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "minimal" })).toBe(22_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "high" })).toBe(45_000);
+  expect(
+    resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal", isLocal: true }),
+  ).toBeUndefined();
 });

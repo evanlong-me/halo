@@ -766,12 +766,33 @@ export class SseLineParser {
   }
 }
 
+/**
+ * Resolves the first-byte stall timeout (TTFT watchdog) so stuck upstream cloud TCP/SSE queues
+ * (e.g. 45s tail stalls) abort and re-dial cleanly on a fresh connection instead of freezing Halo.
+ */
+export function resolveAdaptiveFirstByteTimeoutMs(params: {
+  liveVoiceMode?: boolean;
+  thinkingLevel: ThinkingLevel;
+  isLocal?: boolean;
+}): number | undefined {
+  if (params.isLocal) return undefined;
+  const lowLatencyThinking =
+    params.thinkingLevel === "minimal" ||
+    params.thinkingLevel === "low";
+  if (params.liveVoiceMode) {
+    return lowLatencyThinking ? 12_000 : 24_000;
+  }
+  return lowLatencyThinking ? 22_000 : 45_000;
+}
+
 async function fetchSseOrJsonWithRetry(params: {
   url: string;
   headers: Record<string, string>;
   body: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  firstByteTimeoutMs?: number;
+  onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onSseEvent?: (event: string | null, data: Record<string, unknown>) => void;
 }): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; streamed: boolean }> {
   if (!params.onSseEvent) {
@@ -780,6 +801,13 @@ async function fetchSseOrJsonWithRetry(params: {
   }
 
   const timeoutMs = params.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const firstByteTimeoutMs =
+    typeof params.firstByteTimeoutMs === "number" &&
+    Number.isFinite(params.firstByteTimeoutMs) &&
+    params.firstByteTimeoutMs >= 1_500 &&
+    params.firstByteTimeoutMs < timeoutMs
+      ? Math.round(params.firstByteTimeoutMs)
+      : undefined;
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
@@ -789,6 +817,7 @@ async function fetchSseOrJsonWithRetry(params: {
 
     const reqCtrl = new AbortController();
     let timedOut = false;
+    let firstByteTimedOut = false;
     let deliveredAnyEvent = false;
     const onExternalAbort = () => reqCtrl.abort();
     params.signal?.addEventListener("abort", onExternalAbort, { once: true });
@@ -796,6 +825,20 @@ async function fetchSseOrJsonWithRetry(params: {
       timedOut = true;
       reqCtrl.abort();
     }, timeoutMs);
+    let firstByteTimer: ReturnType<typeof setTimeout> | null = firstByteTimeoutMs
+      ? setTimeout(() => {
+          if (!deliveredAnyEvent) {
+            firstByteTimedOut = true;
+            reqCtrl.abort();
+          }
+        }, firstByteTimeoutMs)
+      : null;
+    const clearFirstByteTimer = () => {
+      if (firstByteTimer) {
+        clearTimeout(firstByteTimer);
+        firstByteTimer = null;
+      }
+    };
 
     try {
       const resp = await fetch(params.url, {
@@ -806,6 +849,7 @@ async function fetchSseOrJsonWithRetry(params: {
       });
 
       if (!resp.ok) {
+        clearFirstByteTimer();
         const rawText = await resp.text().catch(() => "");
         let data: Record<string, unknown> = {};
         if (rawText) {
@@ -831,6 +875,7 @@ async function fetchSseOrJsonWithRetry(params: {
       const reader = resp.body?.getReader?.();
       const emitSse = (ev: { event: string | null; data: Record<string, unknown> }) => {
         deliveredAnyEvent = true;
+        clearFirstByteTimer();
         params.onSseEvent?.(ev.event, ev.data);
       };
 
@@ -860,10 +905,12 @@ async function fetchSseOrJsonWithRetry(params: {
         for (const ev of parser.flush()) {
           emitSse(ev);
         }
+        clearFirstByteTimer();
         return { ok: true, status: resp.status, data: {}, streamed: true };
       }
 
       const rawText = await resp.text().catch(() => "");
+      clearFirstByteTimer();
       const looksLikeSse =
         contentType.includes("text/event-stream") ||
         /^(?:event:|data:)/m.test(rawText.trimStart());
@@ -894,17 +941,24 @@ async function fetchSseOrJsonWithRetry(params: {
       if (params.signal?.aborted) {
         throw err;
       }
-      lastError = timedOut
-        ? new Error(`模型请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`)
-        : err;
+      lastError = firstByteTimedOut
+        ? new Error(`模型首字响应超时（超过 ${Math.round((firstByteTimeoutMs ?? timeoutMs) / 1000)} 秒）`)
+        : timedOut
+          ? new Error(`模型请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`)
+          : err;
       if (!deliveredAnyEvent && attempt < MAX_TRANSIENT_RETRIES) {
-        const backoffMs = attempt === 0 ? 900 : 2_200;
+        if (firstByteTimedOut && firstByteTimeoutMs) {
+          params.onFirstByteRetry?.(attempt + 1, firstByteTimeoutMs);
+        }
+        // Fast re-dial (150ms) on stuck first-byte connections instead of waiting 900-2200ms
+        const backoffMs = firstByteTimedOut ? 150 : attempt === 0 ? 900 : 2_200;
         await sleepAbortable(backoffMs, params.signal);
         continue;
       }
       throw lastError;
     } finally {
       clearTimeout(timer);
+      clearFirstByteTimer();
       params.signal?.removeEventListener("abort", onExternalAbort);
     }
   }
@@ -1477,6 +1531,8 @@ async function callOpenAI(params: {
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
+  firstByteTimeoutMs?: number;
+  onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
@@ -1635,6 +1691,8 @@ async function callOpenAI(params: {
     headers,
     body: JSON.stringify(body),
     signal: params.signal,
+    firstByteTimeoutMs: params.firstByteTimeoutMs,
+    onFirstByteRetry: params.onFirstByteRetry,
     onSseEvent: onOpenAISse,
   });
 
@@ -1775,6 +1833,8 @@ async function callAnthropic(params: {
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
+  firstByteTimeoutMs?: number;
+  onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
@@ -1901,6 +1961,8 @@ async function callAnthropic(params: {
     headers,
     body: JSON.stringify(body),
     signal: params.signal,
+    firstByteTimeoutMs: params.firstByteTimeoutMs,
+    onFirstByteRetry: params.onFirstByteRetry,
     onSseEvent: onAnthropicSse,
   });
 
@@ -2039,6 +2101,8 @@ async function callGemini(params: {
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
   signal?: AbortSignal;
+  firstByteTimeoutMs?: number;
+  onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
@@ -2131,6 +2195,8 @@ async function callGemini(params: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: params.signal,
+    firstByteTimeoutMs: params.firstByteTimeoutMs,
+    onFirstByteRetry: params.onFirstByteRetry,
     onSseEvent: onGeminiSse,
   });
 
@@ -2264,6 +2330,11 @@ export async function callModel(params: {
   tools: ToolSpec[];
   signal?: AbortSignal;
   thinkingLevelOverride?: ThinkingLevel;
+  /** Optional first-byte stall timeout (ms); automatically triggers fast re-dial on hung cloud connections. */
+  firstByteTimeoutMs?: number;
+  /** Hints adaptive TTFT watchdog tightening for real-time voice/PTT interaction. */
+  liveVoiceMode?: boolean;
+  onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
@@ -2287,6 +2358,14 @@ export async function callModel(params: {
     model,
   });
 
+  const effectiveFirstByteTimeoutMs =
+    params.firstByteTimeoutMs ??
+    resolveAdaptiveFirstByteTimeoutMs({
+      liveVoiceMode: params.liveVoiceMode,
+      thinkingLevel,
+      isLocal,
+    });
+
   let res: ModelResponse;
   if (params.preset.protocol === "anthropic") {
     res = await callAnthropic({
@@ -2300,6 +2379,8 @@ export async function callModel(params: {
       tools: params.tools,
       thinkingLevel,
       signal: params.signal,
+      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+      onFirstByteRetry: params.onFirstByteRetry,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
       onToolCallReady: params.onToolCallReady,
@@ -2316,6 +2397,8 @@ export async function callModel(params: {
       tools: params.tools,
       thinkingLevel,
       signal: params.signal,
+      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+      onFirstByteRetry: params.onFirstByteRetry,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
       onToolCallReady: params.onToolCallReady,
@@ -2332,6 +2415,8 @@ export async function callModel(params: {
       tools: params.tools,
       thinkingLevel,
       signal: params.signal,
+      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+      onFirstByteRetry: params.onFirstByteRetry,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
       onToolCallReady: params.onToolCallReady,
