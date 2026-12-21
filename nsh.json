@@ -1,8 +1,8 @@
 {
   "name": "Halo",
   "id": "me.evanlong.halo",
-  "version": "0.1.46",
-  "build": 81,
+  "version": "0.1.47",
+  "build": 82,
   "icon": "assets/icon.png",
   "appearance": "system",
   "capabilities": {

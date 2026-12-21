@@ -59,6 +59,42 @@ int32_t halo_mic_request_auth(void) {
 }
 
 // ============================================================================
+// 1b. Automation (AppleEvents) TCC Auth (AEDeterminePermissionToAutomateTarget)
+// ============================================================================
+// Direct in-process TCC probe for `com.apple.systemevents`:
+//   1  = granted (noErr)
+//   0  = denied  (errAEEventNotPermitted / -1743)
+//  -1  = unknown (errAEEventWouldRequireUserConsent / -1744 — not yet prompted)
+//  -2  = target unavailable (procNotFound / -600 — System Events not running or suspended)
+int32_t halo_automation_check_system_events(int32_t ask_user_if_needed) {
+    @autoreleasepool {
+        const char *bundleId = "com.apple.systemevents";
+        AEAddressDesc targetDesc;
+        OSStatus createStatus = AECreateDesc(
+            typeApplicationBundleID,
+            bundleId,
+            (Size)strlen(bundleId),
+            &targetDesc
+        );
+        if (createStatus != noErr) {
+            return -2;
+        }
+        OSStatus status = AEDeterminePermissionToAutomateTarget(
+            &targetDesc,
+            typeWildCard,
+            typeWildCard,
+            ask_user_if_needed ? true : false
+        );
+        AEDisposeDesc(&targetDesc);
+        if (status == noErr) return 1;
+        if (status == -1743) return 0;  // errAEEventNotPermitted
+        if (status == -1744) return -1; // errAEEventWouldRequireUserConsent
+        if (status == -600) return -2;  // procNotFound
+        return -2;
+    }
+}
+
+// ============================================================================
 // 2. Halo Window Shareability + ScreenCaptureKit Zero-Disk-IO Capture
 // ============================================================================
 

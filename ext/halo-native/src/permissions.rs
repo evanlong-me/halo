@@ -16,10 +16,16 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use crate::ffi;
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn halo_automation_check_system_events(ask_user_if_needed: i32) -> i32;
+}
+
 const PRIVACY_BASE: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
 
 static PROMPTED_PERMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static AUTOMATION_CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
+static SYSTEM_EVENTS_WAKE_LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
 fn invalidate_automation_cache() {
     if let Some(m) = AUTOMATION_CACHE.get()
@@ -96,47 +102,122 @@ pub fn reveal_app_in_finder() -> Result<(), String> {
     }
 }
 
-fn check_automation_system_events(force_refresh: bool) -> String {
-    if !force_refresh {
+fn map_ae_permission_code(code: i32) -> Option<&'static str> {
+    match code {
+        1 => Some("granted"),
+        0 => Some("denied"),
+        -1 => Some("unknown"),
+        _ => None, // -2 = procNotFound (-600) / target unavailable
+    }
+}
+
+/// Inspects `ps -o pid=,state=` output lines to find any stopped (`T` state) PIDs.
+/// macOS RunningBoard occasionally leaves `System Events` wedged in `STAT=T`, which causes
+/// both `AEDeterminePermissionToAutomateTarget` and `osascript` to fail with `-600` even
+/// when Automation permission is already granted in System Settings.
+fn parse_stopped_pids(ps_output: &str) -> Vec<u32> {
+    let mut stopped = Vec::new();
+    for line in ps_output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Some(state) = parts.next() else {
+            continue;
+        };
+        if state.starts_with('T')
+            && let Ok(pid) = pid_str.parse::<u32>()
+            && pid > 1
+        {
+            stopped.push(pid);
+        }
+    }
+    stopped
+}
+
+/// Ensures `System Events` is alive and responsive (recovering it if macOS left it wedged in
+/// stopped `T` state) so `AEDeterminePermissionToAutomateTarget` can query TCC accurately.
+#[cfg(target_os = "macos")]
+fn wake_or_recover_system_events(force: bool) {
+    if !force {
+        let gate = SYSTEM_EVENTS_WAKE_LAST.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = gate.lock() {
+            if let Some(last) = *guard
+                && last.elapsed() < Duration::from_secs(10)
+            {
+                return;
+            }
+            *guard = Some(Instant::now());
+        }
+    }
+
+    // 1. If a `System Events` instance exists in stopped (`T`) state, terminate the wedged copy
+    //    so LaunchServices spawns a healthy instance instead of returning -600 forever.
+    if let Ok(pgrep) = Command::new("/usr/bin/pgrep")
+        .args(["-x", "System Events"])
+        .output()
+        && pgrep.status.success()
+    {
+        let pids: Vec<String> = String::from_utf8_lossy(&pgrep.stdout)
+            .split_whitespace()
+            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
+            .map(String::from)
+            .collect();
+        if !pids.is_empty() {
+            let pid_csv = pids.join(",");
+            if let Ok(ps) = Command::new("/bin/ps")
+                .args(["-o", "pid=,state=", "-p", &pid_csv])
+                .output()
+            {
+                let ps_text = String::from_utf8_lossy(&ps.stdout);
+                for stopped_pid in parse_stopped_pids(&ps_text) {
+                    let _ = Command::new("/bin/kill")
+                        .args(["-9", &stopped_pid.to_string()])
+                        .status();
+                }
+            }
+        }
+    }
+
+    // 2. Launch `System Events` quietly in the background without activating or flashing UI.
+    let _ = Command::new("/usr/bin/open")
+        .args(["-g", "-j", "-b", "com.apple.systemevents"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(target_os = "macos")]
+fn check_automation_system_events(ask_user_if_needed: bool, force_refresh: bool) -> String {
+    if !force_refresh && !ask_user_if_needed {
         let cache = AUTOMATION_CACHE.get_or_init(|| Mutex::new(None));
         if let Ok(guard) = cache.lock()
             && let Some((at, ref status)) = *guard
-            && at.elapsed() < Duration::from_secs(8)
+            && at.elapsed() < Duration::from_secs(2)
         {
             return status.clone();
         }
     }
 
-    let mut child = match Command::new("/usr/bin/osascript")
-        .args(["-e", "tell application \"System Events\" to get name of first process"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => return "unknown".to_string(),
-    };
-
-    let start = Instant::now();
-    let result = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                break if status.success() {
-                    "granted".to_string()
-                } else {
-                    "denied".to_string()
-                };
+    let ask_flag = if ask_user_if_needed { 1 } else { 0 };
+    let first_code = unsafe { halo_automation_check_system_events(ask_flag) };
+    let result = if let Some(mapped) = map_ae_permission_code(first_code) {
+        mapped.to_string()
+    } else {
+        // `-2` (`procNotFound` / `-600`): System Events is not running or stuck in `T` state.
+        // Wake or recover it quietly and re-probe with Apple's native TCC API.
+        wake_or_recover_system_events(force_refresh || ask_user_if_needed);
+        let mut resolved: Option<&'static str> = None;
+        for delay_ms in [120u64, 240u64, 360u64] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let retry_code = unsafe { halo_automation_check_system_events(ask_flag) };
+            if let Some(mapped) = map_ae_permission_code(retry_code) {
+                resolved = Some(mapped);
+                break;
             }
-            Ok(None) => {
-                if start.elapsed() > Duration::from_secs(2) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break "unknown".to_string();
-                }
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            Err(_) => break "unknown".to_string(),
         }
+        // Never falsely report `"denied"` when the target simply wasn't reachable (`-600`).
+        resolved.unwrap_or("unknown").to_string()
     };
 
     let cache = AUTOMATION_CACHE.get_or_init(|| Mutex::new(None));
@@ -146,12 +227,17 @@ fn check_automation_system_events(force_refresh: bool) -> String {
     result
 }
 
+#[cfg(not(target_os = "macos"))]
+fn check_automation_system_events(_ask_user_if_needed: bool, _force_refresh: bool) -> String {
+    "unknown".to_string()
+}
+
 pub fn check_all_permissions() -> Vec<PermissionItem> {
     #[cfg(target_os = "macos")]
     {
-        // Probe all 4 TCC permissions concurrently so Automation's osascript check never stalls UI startup.
+        // Probe all 4 TCC permissions concurrently using direct in-process macOS APIs.
         let (ax, screen, mic, automation) = std::thread::scope(|s| {
-            let auto_h = s.spawn(|| check_automation_system_events(false));
+            let auto_h = s.spawn(|| check_automation_system_events(false, false));
             let mic_h = s.spawn(crate::audio_native::check_microphone_auth);
             let ax_res = if ffi::is_accessibility_trusted() {
                 "granted"
@@ -295,12 +381,17 @@ pub fn request_permission(id: &str) -> Result<Vec<PermissionItem>, String> {
             }
             "automation" => {
                 invalidate_automation_cache();
-                if !mark_and_check_already_prompted("automation") {
-                    std::thread::spawn(|| {
-                        let _ = check_automation_system_events(true);
-                    });
-                } else {
-                    open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Automation"))?;
+                let current = check_automation_system_events(false, true);
+                if current != "granted" {
+                    if current == "unknown" && !mark_and_check_already_prompted("automation") {
+                        // Must invoke AEDeterminePermissionToAutomateTarget(..., askUserIfNeeded=true)
+                        // on a non-main thread per Apple documentation.
+                        std::thread::spawn(|| {
+                            let _ = check_automation_system_events(true, true);
+                        });
+                    } else {
+                        open_system_settings(&format!("{PRIVACY_BASE}?Privacy_Automation"))?;
+                    }
                 }
             }
             other => {
@@ -331,4 +422,20 @@ pub fn request_all_core_permissions() -> Result<Vec<PermissionItem>, String> {
     }
     #[cfg(not(target_os = "macos"))]
     Ok(check_all_permissions())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_ae_permission_codes_and_detects_stopped_system_events_pids() {
+        assert_eq!(map_ae_permission_code(1), Some("granted"));
+        assert_eq!(map_ae_permission_code(0), Some("denied"));
+        assert_eq!(map_ae_permission_code(-1), Some("unknown"));
+        assert_eq!(map_ae_permission_code(-2), None);
+
+        let sample = "54816 T\n56943 S\n58100 T+\n1 T\n";
+        assert_eq!(parse_stopped_pids(sample), vec![54816, 58100]);
+    }
 }
