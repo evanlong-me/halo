@@ -24,6 +24,7 @@ import {
   isLocalSpeakerActive,
   isLocalSpeechBusy,
   isRealtimeActivelyBusy,
+  LiveSpeechBeatScheduler,
   LocalSpeechPipeline,
   nextLocalTurnGen,
   parseSemanticVoiceDirective,
@@ -40,7 +41,6 @@ import {
   stopLocalLiveSession,
   syncLiveCursorState,
   toggleLocalLiveMute,
-  waitForLocalSpeechBacklogBelow,
   waitForLocalSpeechIdle,
   type LocalRealtimeMode,
 } from "./local-live";
@@ -143,12 +143,15 @@ import {
 import { playSfx } from "./sfx";
 import { buildSkillsPromptSection, loadSkillByName } from "./skills";
 import {
+  isTtsReady,
   outcomeSpeaking,
   parsePointTag,
   parseTimingTag,
   parseVoiceToneTag,
+  resolveBeatClauseInstruct,
   speakTextIfReady,
   stopVoiceAll,
+  StreamingSpeechChunker,
   voiceNotice,
   waitForStandaloneSpeechIdle,
   type ParsedPointTag,
@@ -1334,7 +1337,7 @@ export function buildSystemPromptParts(
     ? [
         "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
         autoSpeakEnabled
-          ? "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural spoken lead-in sentence (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Never read coordinates aloud. Skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence."
+          ? "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural, expressive spoken beat (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Speak only for what you are doing right now (never pre-narrate future steps in advance), keep tone warm and continuous with what you just said, never read coordinates aloud, skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence."
           : "- Keep actions crisp and coordinate-free; communicate key status visually on screen since automatic voice playback is off.",
         "- When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
         "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
@@ -3398,6 +3401,80 @@ async function runLoop(
     }, HUMAN_TAKEOVER_WATCH_INTERVAL_MS);
   };
 
+  let controlSpeechScheduler: LiveSpeechBeatScheduler | null = null;
+  let controlBeatSeq = 0;
+
+  const ensureControlSpeechScheduler = (): LiveSpeechBeatScheduler => {
+    if (!controlSpeechScheduler) {
+      controlSpeechScheduler = new LiveSpeechBeatScheduler({
+        turnGen: nextLocalTurnGen(),
+        enableStandalonePolling: true,
+      });
+    }
+    return controlSpeechScheduler;
+  };
+
+  const speakControlBeat = (
+    rawText: string,
+    opts: {
+      beatId: number;
+      droppable: boolean;
+      toneInstruct?: string;
+      contextHint?: string;
+      allowSystemFallback?: boolean;
+    },
+  ): boolean => {
+    const clean = rawText.trim();
+    if (!clean || !settings().autoSpeakOutcome) return false;
+    if (isTtsReady() && !realtimeLiveActive()) {
+      const scheduler = ensureControlSpeechScheduler();
+      scheduler.supersedeOlderBeats(opts.beatId, opts.droppable ? "control_beat" : "control_final");
+      const voice = settings().localTtsVoice || "Vivian";
+      let lockedTone: string | null = null;
+      let queuedAny = false;
+      const chunker = new StreamingSpeechChunker({
+        onClause: (clause, explicitTone) => {
+          if (!clause.trim()) return;
+          const resolved = resolveBeatClauseInstruct({
+            clause,
+            explicitToneInstruct: explicitTone ?? opts.toneInstruct ?? null,
+            lockedBeatInstruct: lockedTone,
+            contextHint: opts.contextHint ?? "",
+            voiceId: voice,
+          });
+          lockedTone = resolved.nextLockedBeatInstruct;
+          const id = scheduler.enqueue({
+            turnGen: scheduler.turnGen,
+            beatId: opts.beatId,
+            clause,
+            voice,
+            instruct: resolved.instruct,
+            droppable: opts.droppable,
+            allowContinuityBridge: !(explicitTone ?? opts.toneInstruct),
+            onDispatched: (accepted) => {
+              if (accepted) {
+                outcomeSpeaking.set(true);
+              }
+            },
+          });
+          if (id > 0) queuedAny = true;
+        },
+      });
+      chunker.push(clean);
+      chunker.flush();
+      return queuedAny;
+    }
+    void speakTextIfReady(
+      clean,
+      false,
+      undefined,
+      opts.toneInstruct,
+      opts.contextHint,
+      Boolean(opts.allowSystemFallback),
+    );
+    return true;
+  };
+
   logEvent({
     level: "info",
     module: "session",
@@ -3416,6 +3493,14 @@ async function runLoop(
 
   try {
     while (true) {
+      const controlTurnBeatId = ++controlBeatSeq;
+      let controlTurnSuperseded = false;
+      const advanceControlBeat = (reason: string) => {
+        if (controlTurnBeatId > 1 && !controlTurnSuperseded && controlSpeechScheduler) {
+          controlTurnSuperseded = true;
+          controlSpeechScheduler.supersedeOlderBeats(controlTurnBeatId, reason);
+        }
+      };
       if (signalRef.aborted || runId !== activeRunId) {
         if (runId === activeRunId) {
           agentStatus.set("idle");
@@ -3611,6 +3696,9 @@ async function runLoop(
           return true;
         },
         executor: async (tc) => {
+          if (isVisibleDesktopActionTool(tc.name)) {
+            advanceControlBeat("control_stream_action");
+          }
           batch(() => {
             if (replayStage() === "intent") {
               replayStage.set("steps");
@@ -3883,14 +3971,13 @@ async function runLoop(
           if (settings().autoSpeakOutcome) {
             handoffToSpeech = true;
             const spokenText = extractSpokenSummary(displayText) || displayText;
-            void speakTextIfReady(
-              spokenText,
-              false,
-              undefined,
-              parsedTone.toneInstruct ?? undefined,
-              lastUserText,
-              forceSpeakOutcome,
-            );
+            speakControlBeat(spokenText, {
+              beatId: controlTurnBeatId,
+              droppable: false,
+              toneInstruct: parsedTone.toneInstruct ?? undefined,
+              contextHint: lastUserText,
+              allowSystemFallback: forceSpeakOutcome,
+            });
           } else if (!lastAnnotatedTarget && !pointedToTarget) {
             const mainState = Window.get("main")?.state();
             const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
@@ -4125,21 +4212,41 @@ async function runLoop(
               }
               agentStatusText.set(friendlyToolStatus(tc.name));
             });
-            // Control Mode speech-visual beat sync: wait for active narration from an earlier
-            // annotation/board beat before drawing the next annotation, flipping/replacing the board,
-            // or hiding/clearing Halo Board!
+            // Control Mode speech-action sync:
+            // - Visual teardown (`annotate_screen(clear)`) or explicit `wait_for_speech: true` waits cleanly.
+            // - Otherwise, when using our unified shallow speech scheduler, advancing to a new visible
+            //   desktop action naturally finishes the active short clause and drops stale un-spoken ones.
             if (
-              (spokeInPreviousToolTurn || outcomeSpeaking()) &&
-              (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
-                isVisualTeardownToolCall(tc.name, tc.arguments))
+              isVisualTeardownToolCall(tc.name, tc.arguments) ||
+              tc.arguments?.wait_for_speech === true
             ) {
-              await waitForStandaloneSpeechIdle(12_000, signalRef);
+              if (controlSpeechScheduler) {
+                await waitForLocalSpeechIdle(12_000, signalRef, { minGraceMs: 180 });
+              } else if (spokeInPreviousToolTurn || outcomeSpeaking()) {
+                await waitForStandaloneSpeechIdle(12_000, signalRef);
+              }
               if (signalRef.aborted || runId !== activeRunId) {
                 appendMissingToolPlaceholders(
                   response.toolCalls.slice(tcIdx),
                   "Task stopped by user before tool execution.",
                 );
                 return;
+              }
+            } else if (isVisibleDesktopActionTool(tc.name)) {
+              if (controlSpeechScheduler) {
+                advanceControlBeat("control_action");
+              } else if (
+                (spokeInPreviousToolTurn || outcomeSpeaking()) &&
+                LIVE_VISUAL_COMPANION_TOOLS.has(tc.name)
+              ) {
+                await waitForStandaloneSpeechIdle(12_000, signalRef);
+                if (signalRef.aborted || runId !== activeRunId) {
+                  appendMissingToolPlaceholders(
+                    response.toolCalls.slice(tcIdx),
+                    "Task stopped by user before tool execution.",
+                  );
+                  return;
+                }
               }
             }
             const tExec0 = Date.now();
@@ -4224,14 +4331,12 @@ async function runLoop(
               });
               if (settings().autoSpeakOutcome) {
                 spokeInPreviousToolTurn = true;
-                void speakTextIfReady(
-                  result.spokenText,
-                  false,
-                  undefined,
-                  undefined,
-                  liveOriginalGoal,
-                  forceSpeakOutcome,
-                );
+                speakControlBeat(result.spokenText, {
+                  beatId: controlTurnBeatId,
+                  droppable: true,
+                  contextHint: liveOriginalGoal,
+                  allowSystemFallback: forceSpeakOutcome,
+                });
               }
             }
           }
@@ -4379,6 +4484,12 @@ async function runLoop(
     });
   } finally {
     stopTakeoverWatcher();
+    const activeControlScheduler = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
+    if (signalRef.aborted || takeoverPausedInRun) {
+      activeControlScheduler?.cancelAll();
+    } else {
+      activeControlScheduler?.disposeWhenIdle();
+    }
     if (runId === activeRunId) {
       setSessionDuration(sessionId, Date.now() - runStartedAt);
       if (currentAbort === abortCtrl) {
@@ -4520,6 +4631,19 @@ const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
 /** Returns true if a tool mutates desktop GUI state. */
 export function isGuiStateMutationTool(toolName: string): boolean {
   return LIVE_GUI_MUTATION_TOOLS.has(toolName);
+}
+
+/**
+ * Returns true for any visible desktop action (typing in Notes, writing/drawing on screen,
+ * clicking, scrolling, moving cursor, launching apps) — all governed by ONE universal
+ * human beat-advance speech cadence.
+ */
+export function isVisibleDesktopActionTool(toolName: string): boolean {
+  return (
+    LIVE_GUI_MUTATION_TOOLS.has(toolName) ||
+    LIVE_VISUAL_COMPANION_TOOLS.has(toolName) ||
+    toolName === "mouse_move"
+  );
 }
 
 /**
@@ -5054,6 +5178,7 @@ export async function startRealtimeSession(
   let activeTurnAbort: AbortController | null = null;
   let activeStepAbort: AbortController | null = null;
   let activeSpeech: LocalSpeechPipeline | null = null;
+  let activeTurnScheduler: LiveSpeechBeatScheduler | null = null;
   let activeSideAbort: AbortController | null = null;
   let activeSideSpeech: LocalSpeechPipeline | null = null;
   let activeSideTurnGen = 0;
@@ -5151,7 +5276,9 @@ export async function startRealtimeSession(
 
   const estimateInterruptedExcerpt = (): string => {
     const activePartial =
+      activeSideSpeech?.getDispatchedText().trim() ||
       activeSideSpeech?.getSpokenText().trim() ||
+      activeSpeech?.getDispatchedText().trim() ||
       activeSpeech?.getSpokenText().trim() ||
       "";
     if (activePartial) return activePartial;
@@ -5663,6 +5790,8 @@ export async function startRealtimeSession(
         remainingSteps,
       });
       void Native.cancelActiveExecution().catch(() => undefined);
+      activeTurnScheduler?.cancelAll();
+      activeTurnScheduler = null;
       activeSpeech?.cancel();
       activeSpeech = null;
       releaseSpatialCursorDwell({ force: true });
@@ -5713,6 +5842,7 @@ export async function startRealtimeSession(
       }
     };
 
+    let turnSpeechScheduler: LiveSpeechBeatScheduler | null = null;
     try {
       refreshLiveControlProvider();
       if (turnOpts?.coalesceReplace && lastPushedUserMsgRef) {
@@ -5762,6 +5892,42 @@ export async function startRealtimeSession(
       let cachedPromptContextVersion = workspaceContextVersion();
       let cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
       let turnUsedAnnotateScreen = false;
+      if (activeTurnScheduler) {
+        activeTurnScheduler.cancelAll();
+        activeTurnScheduler = null;
+      }
+      // Universal beat-aware shallow speech scheduler shared across ALL steps of this turn:
+      // keeps active in-flight clause landing smoothly while naturally dropping stale queued
+      // narration whenever Halo advances to a new action or spoken beat (typing, drawing, clicking).
+      const turnSpeechSchedulerLocal = new LiveSpeechBeatScheduler({
+        turnGen: activeSharedTurnGen,
+        dispatchSink: async (turnGen, clause, voice, instruct) => {
+          if (!settings().autoSpeakOutcome) {
+            return false;
+          }
+          // Audio arbitration: never clobber an active concurrent side-channel reply
+          // answering the user's live interruption while this background step runs.
+          if (activeStepIndex >= 1 && isSideChannelAudioActive() && activeSideTurnGen !== turnGen) {
+            return false;
+          }
+          if (activeSideTurnGen > 0 && !isSideChannelAudioActive()) {
+            activeSideTurnGen = 0;
+          }
+          const res = await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+          return res?.accepted !== false;
+        },
+      });
+      turnSpeechScheduler = turnSpeechSchedulerLocal;
+      activeTurnScheduler = turnSpeechSchedulerLocal;
+      let turnBeatSeq = 0;
+      const stepBeatRecords = new Map<
+        number,
+        {
+          timelineId: string | null;
+          convMsgRef: Extract<ChatMessage, { role: "assistant" }> | null;
+          hasToolCalls: boolean;
+        }
+      >();
       if (cachedPromptContextVersion !== lastLiveToolsContextVersion) {
         lastLiveToolsContextVersion = cachedPromptContextVersion;
         tools = getToolsForMode(effectiveVision, {
@@ -5772,6 +5938,14 @@ export async function startRealtimeSession(
 
       for (let step = 0; step < maxSteps; step++) {
         activeStepIndex = step;
+        const stepBeatId = ++turnBeatSeq;
+        let stepSupersededOlder = false;
+        const advanceBeatForStep = (reason: string) => {
+          if (step > 0 && !stepSupersededOlder) {
+            stepSupersededOlder = true;
+            turnSpeechSchedulerLocal.supersedeOlderBeats(stepBeatId, reason);
+          }
+        };
         patchActiveLogContext({
           sessionId: callSessionId ?? traceSessionId,
           runId: callRunId,
@@ -5924,29 +6098,40 @@ export async function startRealtimeSession(
 
         const createStepSpeech = () => {
           let streamingAssistantId: string | null = null;
-          // Direct 知行合一 live speech pipeline: stream voice fluidly alongside actions & drawing
-          // with 0ms sidecar overhead (honoring explicit `[TIMING:...]` tags if emitted by the model).
+          const beatRecord = {
+            timelineId: null as string | null,
+            convMsgRef: null as Extract<ChatMessage, { role: "assistant" }> | null,
+            hasToolCalls: false,
+          };
+          stepBeatRecords.set(stepBeatId, beatRecord);
+          // Universal 知行合一 beat-aware shallow speech pipeline:
+          // streams voice fluidly with cohesive prosody while naturally self-cancelling stale
+          // un-spoken clauses whenever a subsequent step advances.
           const speech = new LocalSpeechPipeline({
             turnGen: activeSharedTurnGen,
             stepIndex: step,
+            beatId: stepBeatId,
+            scheduler: turnSpeechSchedulerLocal,
+            defaultDroppable: tools.length > 0,
             contextHint: spokenText,
             initialTimingMode: "concurrent",
             deferPrematureCompletion: tools.length > 0,
             isSpeakerActive: isLocalSpeakerActive,
-            enqueueSink: async (turnGen, clause, voice, instruct) => {
-              if (!settings().autoSpeakOutcome) {
-                return false;
+            onFirstClause: () => {
+              advanceBeatForStep("next_beat_speech");
+            },
+            onClauseSuperseded: ({ beatId, dispatchedText }) => {
+              const rec = stepBeatRecords.get(beatId);
+              if (!rec || !rec.hasToolCalls) return;
+              const actual = dispatchedText.trim();
+              if (rec.timelineId && actual) {
+                updateTimelineTitle(rec.timelineId, actual);
               }
-              // Audio arbitration: never clobber an active concurrent side-channel reply
-              // answering the user's live interruption while this background step runs.
-              if (step >= 1 && isSideChannelAudioActive() && activeSideTurnGen !== turnGen) {
-                return false;
+              if (rec.convMsgRef) {
+                rec.convMsgRef.text = actual
+                  ? `${actual} [后续过场口播已随新动作自然收口]`
+                  : "[本步过场口播已随新动作自然收口]";
               }
-              if (activeSideTurnGen > 0 && !isSideChannelAudioActive()) {
-                activeSideTurnGen = 0;
-              }
-              const res = await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
-              return res?.accepted !== false;
             },
             onDisplayText: (display) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -5955,6 +6140,7 @@ export async function startRealtimeSession(
               } else {
                 updateTimelineTitle(streamingAssistantId, display);
               }
+              beatRecord.timelineId = streamingAssistantId;
             },
             onPoint: (point) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -5971,10 +6157,10 @@ export async function startRealtimeSession(
               }
             },
           });
-          return { speech, getStreamingId: () => streamingAssistantId };
+          return { speech, getStreamingId: () => streamingAssistantId, beatRecord };
         };
 
-        let { speech, getStreamingId } = createStepSpeech();
+        let { speech, getStreamingId, beatRecord } = createStepSpeech();
         activeSpeech = speech;
 
         let response;
@@ -5992,6 +6178,26 @@ export async function startRealtimeSession(
           "open_app",
         ]);
         let stepSpokeFallbackBridge = false;
+        const enqueueStepBridgeCue = (cue: string) => {
+          const clean = cue.trim();
+          if (!clean || !settings().autoSpeakOutcome || turnAbort.signal.aborted) return;
+          if (isLocalSpeechBusy()) return;
+          const voice = settings().localTtsVoice || "Vivian";
+          const resolved = resolveBeatClauseInstruct({
+            clause: clean,
+            contextHint: spokenText,
+            voiceId: voice,
+          });
+          turnSpeechSchedulerLocal.enqueue({
+            turnGen: activeSharedTurnGen,
+            beatId: stepBeatId,
+            clause: clean,
+            voice,
+            instruct: resolved.instruct,
+            droppable: true,
+            allowContinuityBridge: true,
+          });
+        };
         const triggerSilentToolBridgeIfNeeded = (tc: ToolCall): (() => void) => {
           if (
             !settings().autoSpeakOutcome ||
@@ -6012,7 +6218,7 @@ export async function startRealtimeSession(
           if (step === 0 && !turnSpokeCompanionCue && FIRST_STEP_GUI_BRIDGE_TOOLS.has(tc.name)) {
             stepSpokeFallbackBridge = true;
             turnSpokeCompanionCue = true;
-            enqueueLiveSystemVoice(cue);
+            enqueueStepBridgeCue(cue);
             return () => undefined;
           }
           // Delayed reassuring cue if a slow tool (MCP image gen, shell, web) runs >1.8s in silence
@@ -6023,13 +6229,14 @@ export async function startRealtimeSession(
                 turnAbort.signal.aborted ||
                 activeTurnRunId !== myTurnRunId ||
                 !settings().autoSpeakOutcome ||
-                speech.getSpokenText().trim().length > 0
+                speech.getSpokenText().trim().length > 0 ||
+                isLocalSpeechBusy()
               ) {
                 return;
               }
               stepSpokeFallbackBridge = true;
               turnSpokeCompanionCue = true;
-              enqueueLiveSystemVoice(cue);
+              enqueueStepBridgeCue(cue);
             }, 1800);
             return () => clearTimeout(timer);
           }
@@ -6057,6 +6264,9 @@ export async function startRealtimeSession(
             return true;
           },
           executor: async (tc) => {
+            if (isVisibleDesktopActionTool(tc.name)) {
+              advanceBeatForStep("next_beat_stream_action");
+            }
             isExecutingTools = true;
             turnHasSpokenOrActed = true;
             realtimeActionRunning.set(true);
@@ -6201,6 +6411,7 @@ export async function startRealtimeSession(
             const retryBundle = createStepSpeech();
             speech = retryBundle.speech;
             getStreamingId = retryBundle.getStreamingId;
+            beatRecord = retryBundle.beatRecord;
             activeSpeech = speech;
             const retryVoiceSplit = buildSplitSystemPrompt(
               cachedPromptParts.staticPrefix,
@@ -6354,11 +6565,17 @@ export async function startRealtimeSession(
           }
         }
 
-        liveConversation.push({
+        const assistantConvMsg: Extract<ChatMessage, { role: "assistant" }> = {
           role: "assistant",
           text: cleanReply || response.text,
           toolCalls: hasToolCalls ? response.toolCalls : undefined,
-        });
+        };
+        beatRecord.hasToolCalls = hasToolCalls;
+        beatRecord.convMsgRef = assistantConvMsg;
+        if (streamingAssistantId) {
+          beatRecord.timelineId = streamingAssistantId;
+        }
+        liveConversation.push(assistantConvMsg);
 
         if (!hasToolCalls) {
           // If the user steered while the final reply was streaming, keep the turn alive to handle it!
@@ -6385,8 +6602,15 @@ export async function startRealtimeSession(
           break;
         }
 
+        // Universal human beat-advance: before running any visible desktop action on a new step
+        // (typing, screen writing/drawing, clicking, scrolling), naturally drop stale un-spoken
+        // clauses from older beats while letting the currently playing short clause finish smoothly.
+        if (response.toolCalls.some((tc) => isVisibleDesktopActionTool(tc.name))) {
+          advanceBeatForStep("next_beat_batch_action");
+        }
+
         // Only pause before tool execution when explicitly requested (`wait_for_speech: true`),
-        // or on visual teardown (`end_voice_session` / hiding Halo Board) so farewells aren't cut off.
+        // or on visual teardown (`end_voice_session` / clearing annotations) so farewells aren't cut off.
         const effectiveTimingMode = speech.getEffectiveTimingMode();
         const priorOrCurrentSpeechActive = speech.hasEnqueuedSpeech() || isLocalSpeechBusy();
         const preToolGate = decidePreToolSpeechGate({
@@ -6585,6 +6809,9 @@ export async function startRealtimeSession(
                   pushMissingToolPlaceholders(response.toolCalls.slice(i), { cancelled: true });
                   return;
                 }
+              }
+              if (isVisibleDesktopActionTool(tc.name)) {
+                advanceBeatForStep("next_beat_tool_action");
               }
               if (isSubstantiveActionTool(tc.name)) {
                 ensureVoiceTrajectory();
@@ -6943,6 +7170,14 @@ export async function startRealtimeSession(
       lastTurnCompletedApp = lastFrontmostApp;
       if (activeTurnRunId === myTurnRunId) {
         if (activeTurnAbort === turnAbort) activeTurnAbort = null;
+        if (turnSpeechScheduler && activeTurnScheduler === turnSpeechScheduler) {
+          if (turnAbort.signal.aborted || voiceTakeoverPaused) {
+            turnSpeechScheduler.cancelAll();
+            activeTurnScheduler = null;
+          } else {
+            turnSpeechScheduler.disposeWhenIdle();
+          }
+        }
         activeSpeech = null;
         isTurnBusy = false;
         isExecutingTools = false;
@@ -7005,6 +7240,8 @@ export async function startRealtimeSession(
         lastInterruptedAssistantSnippet = partial;
       }
       lastSpokenTurnState = null;
+      activeTurnScheduler?.cancelAll();
+      activeTurnScheduler = null;
       activeSpeech?.cancel();
       activeSpeech = null;
       activeStepAbort?.abort("preempted");
@@ -7497,6 +7734,8 @@ export async function startRealtimeSession(
           lastSpokenTurnState = null;
           cancelPendingPttAutoClose();
           cancelSideChannelReply();
+          activeTurnScheduler?.cancelAll();
+          activeTurnScheduler = null;
           activeSpeech?.cancel();
           activeSpeech = null;
           activeSharedTurnGen = nextLocalTurnGen();
@@ -7530,6 +7769,8 @@ export async function startRealtimeSession(
             sessionAbort.abort("session_stopped");
           }
           activeTurnRunId = ++turnRunSeq;
+          activeTurnScheduler?.cancelAll();
+          activeTurnScheduler = null;
           activeSpeech?.cancel();
           activeSpeech = null;
           activeStepAbort?.abort("session_stopped");

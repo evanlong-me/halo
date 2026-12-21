@@ -607,6 +607,104 @@ export function inferContextVoiceInstruct(
   return profile.liveSpeechInstruct;
 }
 
+const STRONG_MOOD_ERROR_RE =
+  /(?:报错|失败|错误|没找到|找不到|权限|注意|抱歉|不好意思|无法|异常|超时|\b(?:error|failed|sorry|warning)\b)/i;
+const STRONG_MOOD_QUESTION_RE = /(?:[?？]\s*$|吗[?？]|呢[?？]|要不要|哪一个|哪种)/;
+const STRONG_MOOD_DONE_RE =
+  /(?:搞定|好了|完成|成功|太棒|没问题|可以了|已经打开|已发|\b(?:done|all set|nice|awesome)\b|[!！]\s*$)/i;
+
+/**
+ * Returns true if a clause carries a distinct emotional shift (error/apology, question, or upbeat
+ * completion) that should naturally shift Qwen3-TTS prosody even within an ongoing beat.
+ */
+export function hasStrongMoodShift(clause: string): boolean {
+  const clean = clause.trim();
+  if (!clean) return false;
+  return (
+    STRONG_MOOD_ERROR_RE.test(clean) ||
+    STRONG_MOOD_QUESTION_RE.test(clean) ||
+    STRONG_MOOD_DONE_RE.test(clean)
+  );
+}
+
+/**
+ * Builds a warm, natural continuation instruct when Halo smoothly pivots to a new beat right after
+ * finishing an earlier short clause (preserving the speaker's character & conversational flow).
+ */
+export function buildContinuityVoiceInstruct(baseInstruct: string): string {
+  const clean = baseInstruct.trim();
+  if (!clean) {
+    return "自然口语化，顺畅自然地接着往下说，轻松亲切，中英自然衔接";
+  }
+  if (clean.includes("接着") || clean.includes("衔接")) {
+    return clean;
+  }
+  return `${clean}，语气温和连贯，自然顺畅地接着往下说`;
+}
+
+/**
+ * Resolves the prosody instruct for a clause inside a beat:
+ * - Explicit LLM `[TONE:...]` or turn-locked pace instruct always wins.
+ * - Within the same beat, locks the inferred opening tone across consecutive clauses so Qwen3-TTS
+ *   maintains cohesive energy & pitch (zero mid-sentence prosody whiplash), while still allowing
+ *   expressive mood shifts on questions, errors, or upbeat wrap-ups.
+ * - On the opening clause right after a natural self-cancellation (soft supersede), smoothly blends
+ *   conversational continuity into the active speaker's natural voice tone.
+ */
+export function resolveBeatClauseInstruct(params: {
+  clause: string;
+  explicitToneInstruct?: string | null;
+  turnPaceInstruct?: string | null;
+  lockedBeatInstruct?: string | null;
+  contextHint?: string;
+  voiceId?: string;
+  isPostSupersedeBridge?: boolean;
+}): { instruct: string; nextLockedBeatInstruct: string } {
+  const voice = params.voiceId ?? settings().localTtsVoice ?? "Vivian";
+  if (params.explicitToneInstruct?.trim()) {
+    const explicit = params.explicitToneInstruct.trim();
+    return { instruct: explicit, nextLockedBeatInstruct: explicit };
+  }
+  if (params.turnPaceInstruct?.trim()) {
+    const pace = params.turnPaceInstruct.trim();
+    return { instruct: pace, nextLockedBeatInstruct: pace };
+  }
+  const inferred = inferContextVoiceInstruct(params.clause, params.contextHint ?? "", voice);
+  if (params.lockedBeatInstruct && !hasStrongMoodShift(params.clause)) {
+    return {
+      instruct: params.lockedBeatInstruct,
+      nextLockedBeatInstruct: params.lockedBeatInstruct,
+    };
+  }
+  const resolved =
+    params.isPostSupersedeBridge && !hasStrongMoodShift(params.clause)
+      ? buildContinuityVoiceInstruct(inferred)
+      : inferred;
+  return {
+    instruct: resolved,
+    nextLockedBeatInstruct: inferred,
+  };
+}
+
+const HANGING_STANDALONE_CONNECTOR_RE =
+  /^(?:因为|如果|虽然|但是|不过|而且|并且|然后|所以|或者|另外|比如|就是|其实|总之|不仅|不但|只要|既然|接着|顺便|同时|还有|那|那么|好吧|嗯)[，、；,;：:\s]*$/;
+
+const HANGING_TRAILING_PARTICLE_RE =
+  /(?:把|给|向|往|从|对|和|与|跟|被|让|将|以及|或者|并且|而且|但是|不过|然后|因为|如果|虽然|所以|的|地|得)[，、；,;：:\s]*$/;
+
+/**
+ * Returns true if cutting at a soft pause (comma/colon) would leave an unnatural hanging fragment
+ * (e.g. "如果，", "我先把，", "因为我刚才把，") that would sound cut off if naturally superseded.
+ */
+export function isHangingClauseFragment(piece: string): boolean {
+  const clean = piece.trim();
+  if (!clean) return true;
+  if (HANGING_STANDALONE_CONNECTOR_RE.test(clean)) return true;
+  const noPunct = clean.replace(/[，、；,;：:\s]+$/g, "").trim();
+  if (!noPunct || noPunct.length < 4) return true;
+  return HANGING_TRAILING_PARTICLE_RE.test(clean);
+}
+
 const PREMATURE_COMPLETION_CN_RE =
   /(?:已经(?:帮你|给你|为你|把)?[^\s，。！？!?,.;；]{0,12}(?:打开|点开|点击|切换|切到|改好|设置好|保存|发送|输入|关闭|弄好|搞定|完成|操作|处理|找到|填好|启动)[^\s，。！？!?,.;；]{0,10}了|搞定了|完成了|都弄好了|已经好了|切过去了|发过去了|保存好了|点好了)/;
 
@@ -765,20 +863,41 @@ export class StreamingSpeechChunker {
     this.spokenPending = parsePointTag(toneParsed.cleanText).spokenText;
 
     while (this.spokenPending.length > 0) {
-      // Keep first-clause TTFA ultra-snappy (6 chars) and subsequent clauses responsive (14 chars)
-      // so speech starts streaming while LLM is emitting tool calls; halo_qwen_tts.py automatically
-      // coalesces any clauses that queue up while the GPU is busy, giving BOTH low latency and zero prefill stalls!
-      const minLen = this.emittedFirst ? 14 : 6;
+      // Natural human breath-group chunking:
+      // - First clause stays ultra-snappy (>=6 chars) for ~500ms TTFA.
+      // - Subsequent clauses split cleanly at natural sentence boundaries (>=10 chars) or
+      //   complete soft-pause breath groups (>=10 chars when pending >=26 chars), while refusing
+      //   to slice hanging connector/particle fragments ("我先把，", "如果，") so every spoken clause
+      //   sounds complete and natural even when a later beat smoothly supersedes remaining clauses.
+      const minStrongLen = this.emittedFirst ? 10 : 6;
+      const minSoftLen = this.emittedFirst ? 10 : 6;
       const strongMatch = /[。！？!?\n]/.exec(this.spokenPending);
-      const softMatch = /[，、；,;：:]/.exec(this.spokenPending);
+
+      const findSafeSoftCut = (text: string, minLen: number): number => {
+        const re = /[，、；,;：:]/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(text)) !== null) {
+          const idx = m.index + 1;
+          if (idx >= minLen && !isHangingClauseFragment(text.slice(0, idx))) {
+            return idx;
+          }
+        }
+        return -1;
+      };
+
+      const strongIdx =
+        strongMatch && strongMatch.index + 1 >= minStrongLen ? strongMatch.index + 1 : -1;
+      const safeSoft = findSafeSoftCut(this.spokenPending, minSoftLen);
 
       let cutIdx = -1;
-      if (strongMatch && strongMatch.index + 1 >= minLen) {
-        cutIdx = strongMatch.index + 1;
-      } else if (!this.emittedFirst && softMatch && softMatch.index + 1 >= 6) {
-        cutIdx = softMatch.index + 1;
-      } else if (this.spokenPending.length >= 38 && softMatch && softMatch.index + 1 >= 14) {
-        cutIdx = softMatch.index + 1;
+      if (strongIdx > 0 && strongIdx < 26) {
+        // Short complete sentence (<26 chars): keep intact for cohesive prosody!
+        cutIdx = strongIdx;
+      } else if (safeSoft > 0 && (!this.emittedFirst || this.spokenPending.length >= 26)) {
+        // Long sentence (>=26 chars) or snappy first clause: split cleanly at the first non-hanging breath pause
+        cutIdx = safeSoft;
+      } else if (strongIdx > 0) {
+        cutIdx = strongIdx;
       } else if (!this.emittedFirst && this.spokenPending.length >= 26) {
         const sp = this.spokenPending.lastIndexOf(" ", 26);
         if (sp >= 10) cutIdx = sp + 1;
@@ -895,6 +1014,16 @@ export async function toggleSpeakOutcome(text: string, contextHint?: string): Pr
   await speakTextIfReady(text, true, undefined, undefined, contextHint, true);
 }
 
+const voiceStopHooks = new Set<() => void>();
+
+/** Allows speech schedulers (e.g. LiveSpeechBeatScheduler) to flush pending queues on global stop. */
+export function registerVoiceStopHook(fn: () => void): () => void {
+  voiceStopHooks.add(fn);
+  return () => {
+    voiceStopHooks.delete(fn);
+  };
+}
+
 export function stopVoiceAll(): void {
   previewingVoiceId.set(null);
   outcomeSpeaking.set(false);
@@ -903,6 +1032,13 @@ export function stopVoiceAll(): void {
     clearCursorActivity("standalone_speak");
   }
   stopSpeakingPolling();
+  for (const hook of voiceStopHooks) {
+    try {
+      hook();
+    } catch {
+      // Ignore hook errors during cleanup
+    }
+  }
   void Native.voiceStopSpeak().catch(() => undefined);
 }
 

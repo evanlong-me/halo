@@ -10,11 +10,14 @@ import {
 } from "./cursor-status";
 import { logEvent } from "./logger";
 import {
-  inferContextVoiceInstruct,
+  buildContinuityVoiceInstruct,
+  hasStrongMoodShift,
   isLocalVoiceReady,
   isPrematureCompletionClaim,
   refreshVoiceStatus,
   registerLiveCursorOwnerCheck,
+  registerVoiceStopHook,
+  resolveBeatClauseInstruct,
   resolvePaceVoiceInstruct,
   StreamingSpeechChunker,
   type ParsedPointTag,
@@ -333,6 +336,37 @@ let latestSpeakerActive = false;
 let latestTtsInFlight = false;
 let latestBufferedMs = 0;
 
+export interface LocalAudioTelemetrySnapshot {
+  speaking: boolean;
+  ttsInFlight: boolean;
+  bufferedMs: number;
+}
+
+const activeSpeechSchedulers = new Set<LiveSpeechBeatScheduler>();
+
+function notifyActiveSpeechSchedulers(snapshot: LocalAudioTelemetrySnapshot): void {
+  for (const scheduler of activeSpeechSchedulers) {
+    scheduler.onAudioTelemetry(snapshot);
+  }
+}
+
+export function hasScheduledLocalSpeech(): boolean {
+  for (const scheduler of activeSpeechSchedulers) {
+    if (scheduler.hasPendingWork()) return true;
+  }
+  return false;
+}
+
+export function cancelAllActiveSpeechSchedulers(): void {
+  for (const scheduler of Array.from(activeSpeechSchedulers)) {
+    scheduler.cancelAll();
+  }
+}
+
+registerVoiceStopHook(() => {
+  cancelAllActiveSpeechSchedulers();
+});
+
 export function nextLocalTurnGen(): number {
   globalTurnSeq += 1;
   return globalTurnSeq;
@@ -351,7 +385,7 @@ export function getLocalSpeechBufferedMs(): number {
 }
 
 export function isLocalSpeechBusy(): boolean {
-  return latestSpeakerActive || latestTtsInFlight || latestBufferedMs > 0;
+  return latestSpeakerActive || latestTtsInFlight || latestBufferedMs > 0 || hasScheduledLocalSpeech();
 }
 
 /**
@@ -419,6 +453,453 @@ export function isCriticalMidActionSpeech(text: string): boolean {
   return CRITICAL_MID_ACTION_SPEECH_RE.test(clean);
 }
 
+export interface ScheduledSpeechItem {
+  id: number;
+  turnGen: number;
+  beatId: number;
+  clause: string;
+  voice: string;
+  instruct: string;
+  /** True for intermediate action narration that can be naturally dropped when a newer beat advances. */
+  droppable: boolean;
+  /** Whether a warm conversational continuity cue may be blended if this clause smoothly follows a soft supersede. */
+  allowContinuityBridge?: boolean;
+  onDispatched?: (accepted: boolean) => void;
+  onSuperseded?: () => void;
+}
+
+export interface LiveSpeechBeatSchedulerOptions {
+  turnGen: number;
+  /** Lookahead watermark (ms of CoreAudio buffer left) before feeding next ephemeral clause (default 1050ms). */
+  ephemeralLookaheadMs?: number;
+  /** Lookahead watermark (ms of CoreAudio buffer left) before feeding next must-deliver clause (default 1450ms). */
+  mustDeliverLookaheadMs?: number;
+  /** Minimum hold (ms) right after dispatching a clause before dispatching another, preventing 30ms poll burst races. */
+  inFlightHoldMs?: number;
+  /** Max characters when prosodically coalescing consecutive must-deliver clauses of the same beat/tone. */
+  mustDeliverCoalesceMaxChars?: number;
+  /** Enable lightweight self-managed `voiceStreamPoll` pump when running outside an active live mic session (e.g. Control Mode). */
+  enableStandalonePolling?: boolean;
+  /** Optional audio telemetry probe override (for deterministic unit tests). */
+  telemetryProbe?: () => LocalAudioTelemetrySnapshot;
+  /** Optional dispatch sink override (defaults to `Native.voiceTtsEnqueue`). */
+  dispatchSink?: (
+    turnGen: number,
+    clause: string,
+    voice: string,
+    instruct: string,
+  ) => Promise<boolean | void>;
+}
+
+/**
+ * Universal Human-Like Beat-Aware Shallow Speech Scheduler (通用节拍浅缓冲语音调度器):
+ *
+ * Works identically across ALL tools & modes (typing in Notes, drawing/writing on screen via
+ * `annotate_screen`, clicking, browsing, Control Mode, Live Voice, PTT):
+ * - Physical Slot A (In-Flight): The single short clause currently synthesizing or playing in CoreAudio.
+ *   Never hard-cut by Halo's own step transitions — always finishes landing smoothly with full cadence.
+ * - Physical Slot B (Pending Queue): Un-dispatched clauses held in memory with `(beatId, droppable)`.
+ *   Fed just-in-time via predictive lookahead (`!ttsInFlight && bufferedMs <= lookaheadMs`) so Qwen3-TTS's
+ *   ~500ms TTFA lands seamlessly before CoreAudio drains (zero dead-air gap, zero premature GPU flooding).
+ * - Natural Self-Cancellation (`supersedeOlderBeats`): When Halo advances to a new beat (new speech or
+ *   new visible desktop action), Slot A finishes naturally while stale un-dispatched `droppable` clauses
+ *   from older beats are silently dropped in 0ms — keeping voice & hands effortlessly aligned like a human.
+ * - Must-Deliver Protection: Final replies, questions, errors, and alerts are never silently dropped, and
+ *   consecutive `must_deliver` clauses with the same tone coalesce up to 68 chars for warm prosodic flow.
+ */
+export class LiveSpeechBeatScheduler {
+  readonly turnGen: number;
+  private readonly ephemeralLookaheadMs: number;
+  private readonly mustDeliverLookaheadMs: number;
+  private readonly inFlightHoldMs: number;
+  private readonly mustDeliverCoalesceMaxChars: number;
+  private readonly enableStandalonePolling: boolean;
+  private readonly telemetryProbe: () => LocalAudioTelemetrySnapshot;
+  private readonly dispatchSink: (
+    turnGen: number,
+    clause: string,
+    voice: string,
+    instruct: string,
+  ) => Promise<boolean | void>;
+
+  private seq = 0;
+  private activeBeatId = 0;
+  private pending: ScheduledSpeechItem[] = [];
+  private dispatching = false;
+  private inFlightHoldUntilMs = 0;
+  private sawSynthActiveSinceDispatch = false;
+  private bufferedMsAtDispatch = 0;
+  private hadRecentSupersede = false;
+  private cancelled = false;
+  private disposed = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private standalonePollTimer: ReturnType<typeof setInterval> | null = null;
+  private standaloneObservedBusy = false;
+  private standaloneLastAudio: LocalAudioTelemetrySnapshot = {
+    speaking: false,
+    ttsInFlight: false,
+    bufferedMs: 0,
+  };
+
+  constructor(opts: LiveSpeechBeatSchedulerOptions) {
+    this.turnGen = opts.turnGen;
+    this.ephemeralLookaheadMs = Math.max(250, opts.ephemeralLookaheadMs ?? 1050);
+    this.mustDeliverLookaheadMs = Math.max(this.ephemeralLookaheadMs, opts.mustDeliverLookaheadMs ?? 1450);
+    this.inFlightHoldMs = Math.max(0, opts.inFlightHoldMs ?? 220);
+    this.mustDeliverCoalesceMaxChars = Math.max(24, opts.mustDeliverCoalesceMaxChars ?? 68);
+    this.enableStandalonePolling = Boolean(opts.enableStandalonePolling);
+    this.telemetryProbe =
+      opts.telemetryProbe ??
+      (() =>
+        this.enableStandalonePolling && !realtimeLiveActive()
+          ? this.standaloneLastAudio
+          : {
+              speaking: latestSpeakerActive,
+              ttsInFlight: latestTtsInFlight,
+              bufferedMs: latestBufferedMs,
+            });
+    this.dispatchSink =
+      opts.dispatchSink ??
+      (async (turnGen, clause, voice, instruct) => {
+        const res = await Native.voiceTtsEnqueue(turnGen, clause, voice, instruct);
+        return res?.accepted !== false;
+      });
+    activeSpeechSchedulers.add(this);
+  }
+
+  hasPendingWork(): boolean {
+    return !this.cancelled && !this.disposed && (this.pending.length > 0 || this.dispatching);
+  }
+
+  getPendingCount(): number {
+    return this.pending.length;
+  }
+
+  getActiveBeatId(): number {
+    return this.activeBeatId;
+  }
+
+  enqueue(input: Omit<ScheduledSpeechItem, "id">): number {
+    if (this.cancelled || this.disposed || !input.clause.trim()) return 0;
+    const id = ++this.seq;
+    this.activeBeatId = Math.max(this.activeBeatId, input.beatId);
+    this.pending.push({
+      ...input,
+      id,
+      clause: input.clause.trim(),
+    });
+    if (this.enableStandalonePolling && !realtimeLiveActive()) {
+      this.ensureStandalonePollTimer();
+    }
+    void this.pump();
+    return id;
+  }
+
+  /**
+   * Natural self-cancellation on beat advance:
+   * Leaves the currently playing / synthesizing short clause (Slot A) untouched so it lands smoothly,
+   * while silently dropping un-dispatched `droppable` clauses from older beats (`beatId < newBeatId`).
+   */
+  supersedeOlderBeats(newBeatId: number, reason = "beat_advance"): {
+    droppedCount: number;
+    droppedClauses: string[];
+  } {
+    if (this.cancelled || this.disposed) {
+      return { droppedCount: 0, droppedClauses: [] };
+    }
+    this.activeBeatId = Math.max(this.activeBeatId, newBeatId);
+    const kept: ScheduledSpeechItem[] = [];
+    const dropped: ScheduledSpeechItem[] = [];
+    for (const item of this.pending) {
+      if (item.beatId < newBeatId && item.droppable) {
+        dropped.push(item);
+      } else {
+        kept.push(item);
+      }
+    }
+    this.pending = kept;
+    const droppedClauses: string[] = [];
+    for (const item of dropped) {
+      droppedClauses.push(item.clause);
+      try {
+        item.onSuperseded?.();
+      } catch {
+        // Never break scheduler state from observer callback
+      }
+    }
+    if (dropped.length > 0) {
+      this.hadRecentSupersede = true;
+      logEvent({
+        level: "debug",
+        module: "tts",
+        event: "tts.soft_supersede",
+        ok: true,
+        msg: `Naturally dropped ${dropped.length} stale queued clause(s) on beat ${newBeatId} (${reason})`,
+        data: {
+          turnGen: this.turnGen,
+          newBeatId,
+          reason,
+          droppedCount: dropped.length,
+          remainingPending: this.pending.length,
+        },
+      });
+    }
+    if (this.pending.length > 0) {
+      void this.pump();
+    }
+    return { droppedCount: dropped.length, droppedClauses };
+  }
+
+  /**
+   * Drops all un-dispatched clauses belonging to a specific beat (e.g. when a step is aborted).
+   */
+  dropBeat(beatId: number): number {
+    if (this.pending.length === 0) return 0;
+    const kept: ScheduledSpeechItem[] = [];
+    let droppedCount = 0;
+    for (const item of this.pending) {
+      if (item.beatId === beatId) {
+        droppedCount += 1;
+        try {
+          item.onSuperseded?.();
+        } catch {
+          // Ignore observer errors
+        }
+      } else {
+        kept.push(item);
+      }
+    }
+    this.pending = kept;
+    return droppedCount;
+  }
+
+  /**
+   * Upgrades all queued clauses of `beatId` to `must_deliver` (non-droppable) once we confirm
+   * the step is a final wrap-up or pure Q&A reply with zero pending tool calls.
+   */
+  promoteBeatToMustDeliver(beatId: number): void {
+    let changed = false;
+    for (const item of this.pending) {
+      if (item.beatId === beatId && item.droppable) {
+        item.droppable = false;
+        changed = true;
+      }
+    }
+    if (changed && this.pending.length > 0) {
+      void this.pump();
+    }
+  }
+
+  /** Reactive telemetry push from 30ms `voiceStreamPoll` (or unit tests). */
+  onAudioTelemetry(snapshot: LocalAudioTelemetrySnapshot): void {
+    if (this.cancelled || this.disposed) return;
+    if (snapshot.ttsInFlight) {
+      this.sawSynthActiveSinceDispatch = true;
+    }
+    if (this.pending.length > 0) {
+      void this.pump(snapshot);
+    }
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private scheduleRetry(delayMs = 35): void {
+    if (this.cancelled || this.disposed || this.retryTimer || this.pending.length === 0) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.pump();
+    }, Math.max(15, delayMs));
+  }
+
+  private stopStandalonePollTimer(): void {
+    if (this.standalonePollTimer) {
+      clearInterval(this.standalonePollTimer);
+      this.standalonePollTimer = null;
+    }
+  }
+
+  private ensureStandalonePollTimer(): void {
+    if (this.standalonePollTimer || this.cancelled || this.disposed) return;
+    this.standaloneObservedBusy = false;
+    this.standalonePollTimer = setInterval(() => {
+      if (this.cancelled || this.disposed || realtimeLiveActive()) {
+        this.stopStandalonePollTimer();
+        return;
+      }
+      void Native.voiceStreamPoll()
+        .then((poll) => {
+          if (this.cancelled || this.disposed) {
+            this.stopStandalonePollTimer();
+            return;
+          }
+          const snap: LocalAudioTelemetrySnapshot = {
+            speaking: Boolean(poll?.speaking),
+            ttsInFlight: Boolean(poll?.ttsInFlight),
+            bufferedMs: typeof poll?.bufferedMs === "number" ? Math.max(0, poll.bufferedMs) : 0,
+          };
+          this.standaloneLastAudio = snap;
+          if (snap.speaking || snap.ttsInFlight || snap.bufferedMs > 0) {
+            this.standaloneObservedBusy = true;
+          }
+          this.onAudioTelemetry(snap);
+          if (
+            this.pending.length === 0 &&
+            !this.dispatching &&
+            this.standaloneObservedBusy &&
+            !snap.speaking &&
+            !snap.ttsInFlight &&
+            snap.bufferedMs === 0
+          ) {
+            this.stopStandalonePollTimer();
+          }
+        })
+        .catch(() => undefined);
+    }, 45);
+  }
+
+  /**
+   * Attempts to feed the next single clause (or coalesced `must_deliver` phrase) into TTS
+   * whenever GPU synthesis is free and CoreAudio buffer is within the predictive lookahead window.
+   */
+  async pump(overrideSnap?: LocalAudioTelemetrySnapshot): Promise<void> {
+    if (this.cancelled || this.disposed || this.dispatching || this.pending.length === 0) {
+      return;
+    }
+    const snap = overrideSnap ?? this.telemetryProbe();
+    if (snap.ttsInFlight) {
+      this.sawSynthActiveSinceDispatch = true;
+      this.scheduleRetry(35);
+      return;
+    }
+
+    const now = Date.now();
+    if (now < this.inFlightHoldUntilMs) {
+      const synthCompletedQuickly =
+        this.sawSynthActiveSinceDispatch || snap.bufferedMs > this.bufferedMsAtDispatch + 120;
+      if (!synthCompletedQuickly) {
+        this.scheduleRetry(Math.min(45, this.inFlightHoldUntilMs - now + 8));
+        return;
+      }
+    }
+
+    const head = this.pending[0];
+    if (!head) return;
+    const lookaheadMs = head.droppable ? this.ephemeralLookaheadMs : this.mustDeliverLookaheadMs;
+    if ((snap.speaking || snap.bufferedMs > 0) && snap.bufferedMs > lookaheadMs) {
+      const waitHint = Math.max(30, Math.min(120, Math.round((snap.bufferedMs - lookaheadMs) * 0.5)));
+      this.scheduleRetry(waitHint);
+      return;
+    }
+
+    this.clearRetryTimer();
+    this.dispatching = true;
+    const primary = this.pending.shift()!;
+    const batchItems: ScheduledSpeechItem[] = [primary];
+    let mergedClause = primary.clause;
+
+    // For `must_deliver` replies (final summary / pure Q&A), coalesce adjacent short clauses
+    // sharing identical `(turnGen, beatId, voice, instruct)` for richer multi-clause prosody.
+    if (!primary.droppable) {
+      while (this.pending.length > 0) {
+        const nxt = this.pending[0];
+        if (
+          !nxt ||
+          nxt.droppable ||
+          nxt.turnGen !== primary.turnGen ||
+          nxt.beatId !== primary.beatId ||
+          nxt.voice !== primary.voice ||
+          nxt.instruct !== primary.instruct
+        ) {
+          break;
+        }
+        if (mergedClause.length + nxt.clause.length > this.mustDeliverCoalesceMaxChars) {
+          break;
+        }
+        this.pending.shift();
+        batchItems.push(nxt);
+        const needsSpace =
+          /[A-Za-z0-9]$/.test(mergedClause) && /^[A-Za-z0-9]/.test(nxt.clause);
+        mergedClause = needsSpace ? `${mergedClause} ${nxt.clause}` : `${mergedClause}${nxt.clause}`;
+      }
+    }
+
+    let finalInstruct = primary.instruct;
+    if (this.hadRecentSupersede) {
+      if (primary.allowContinuityBridge !== false && !hasStrongMoodShift(mergedClause)) {
+        finalInstruct = buildContinuityVoiceInstruct(primary.instruct);
+      }
+      this.hadRecentSupersede = false;
+    }
+
+    this.sawSynthActiveSinceDispatch = false;
+    this.bufferedMsAtDispatch = snap.bufferedMs;
+
+    try {
+      const res = await this.dispatchSink(
+        primary.turnGen,
+        mergedClause,
+        primary.voice,
+        finalInstruct,
+      );
+      const accepted = res !== false && !this.cancelled && !this.disposed;
+      if (accepted && this.inFlightHoldMs > 0) {
+        this.inFlightHoldUntilMs = Date.now() + this.inFlightHoldMs;
+      }
+      for (const item of batchItems) {
+        try {
+          item.onDispatched?.(accepted);
+        } catch {
+          // Ignore observer errors
+        }
+      }
+    } catch {
+      for (const item of batchItems) {
+        try {
+          item.onDispatched?.(false);
+        } catch {
+          // Ignore observer errors
+        }
+      }
+    } finally {
+      this.dispatching = false;
+      if (!this.cancelled && !this.disposed && this.pending.length > 0) {
+        this.scheduleRetry(this.inFlightHoldMs > 0 ? 35 : 15);
+      }
+    }
+  }
+
+  /** Hard-cancels all pending clauses (used on real user barge-in or session stop). */
+  cancelAll(): void {
+    this.cancelled = true;
+    this.clearRetryTimer();
+    this.stopStandalonePollTimer();
+    const dropped = this.pending.splice(0, this.pending.length);
+    for (const item of dropped) {
+      try {
+        item.onSuperseded?.();
+      } catch {
+        // Ignore observer errors
+      }
+    }
+    activeSpeechSchedulers.delete(this);
+  }
+
+  /** Cleanly releases the scheduler once its turn has finished draining (without interrupting audio). */
+  disposeWhenIdle(): void {
+    if (this.pending.length === 0 && !this.dispatching) {
+      this.disposed = true;
+      this.clearRetryTimer();
+      this.stopStandalonePollTimer();
+      activeSpeechSchedulers.delete(this);
+    }
+  }
+}
+
 export interface LocalSpeechTimingDecision {
   timingMode: SpeechTimingMode;
   pace?: SpeechPace | null;
@@ -429,6 +910,12 @@ export interface LocalSpeechPipelineOptions {
   turnGen?: number;
   /** Zero-based step index inside the current turn. */
   stepIndex?: number;
+  /** Monotonic beat ID inside a turn's `LiveSpeechBeatScheduler` (defaults to `stepIndex + 1`). */
+  beatId?: number;
+  /** Optional turn-level shallow speech scheduler enabling natural clause-boundary self-cancellation. */
+  scheduler?: LiveSpeechBeatScheduler;
+  /** Whether non-critical clauses of this step start as `droppable` while streaming (default `true` when scheduler is attached). */
+  defaultDroppable?: boolean;
   contextHint?: string;
   /** Initial fallback timing mode before an async System One decision or explicit `[TIMING:...]` tag lands. */
   initialTimingMode?: SpeechTimingMode;
@@ -447,6 +934,14 @@ export interface LocalSpeechPipelineOptions {
   onDisplayText?: (text: string) => void;
   onPoint?: (point: ParsedPointTag) => void;
   onSpeakingStart?: () => void;
+  /** Fires right when this beat accepts its first speakable clause (useful for triggering `supersedeOlderBeats`). */
+  onFirstClause?: (beatId: number, clause: string) => void;
+  /** Fires whenever an un-dispatched clause of this beat is naturally dropped by a newer beat. */
+  onClauseSuperseded?: (info: {
+    beatId: number;
+    droppedClause: string;
+    dispatchedText: string;
+  }) => void;
   /** Optional custom sink for deterministic unit testing; return `false` when audio was dropped/arbitrated away. */
   enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<boolean | void>;
 }
@@ -471,7 +966,10 @@ export const VISUAL_COMPANION_TOOL_NAMES = new Set([
  */
 export class LocalSpeechPipeline {
   readonly turnGen: number;
+  readonly beatId: number;
   private readonly stepIndex: number;
+  private readonly scheduler?: LiveSpeechBeatScheduler;
+  private readonly defaultDroppable: boolean;
   private readonly deferPrematureCompletion: boolean;
   private readonly maxToolStepClauses?: number;
   private readonly isSpeakerActiveProbe?: () => boolean;
@@ -491,11 +989,15 @@ export class LocalSpeechPipeline {
   private timingMode: SpeechTimingMode;
   private explicitLlmTimingMode: SpeechTimingMode | null = null;
   private turnPaceInstruct: string | null;
+  private lockedBeatInstruct: string | null = null;
   private awaitingTimingDecision = false;
   private decisionWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPreDecisionClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private emittedClauseCount = 0;
+  private firedFirstClause = false;
   private spokenClauses: string[] = [];
+  private dispatchedClauses: string[] = [];
+  private supersededClauses: string[] = [];
   private heldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private visualHeldClauses: Array<{ clause: string; toneInstruct: string | null }> = [];
   private chunker: StreamingSpeechChunker;
@@ -503,10 +1005,19 @@ export class LocalSpeechPipeline {
   private enqueueChain: Promise<void> = Promise.resolve();
   private onSpeakingStart?: () => void;
   private onDisplayText?: (text: string) => void;
+  private onFirstClause?: (beatId: number, clause: string) => void;
+  private onClauseSuperseded?: (info: {
+    beatId: number;
+    droppedClause: string;
+    dispatchedText: string;
+  }) => void;
 
   constructor(opts: LocalSpeechPipelineOptions) {
-    this.turnGen = opts.turnGen ?? nextLocalTurnGen();
+    this.turnGen = opts.turnGen ?? opts.scheduler?.turnGen ?? nextLocalTurnGen();
     this.stepIndex = opts.stepIndex ?? 0;
+    this.beatId = opts.beatId ?? this.stepIndex + 1;
+    this.scheduler = opts.scheduler;
+    this.defaultDroppable = opts.defaultDroppable ?? Boolean(opts.scheduler);
     this.deferPrematureCompletion = opts.deferPrematureCompletion ?? false;
     this.maxToolStepClauses = opts.maxToolStepClauses;
     this.isSpeakerActiveProbe = opts.isSpeakerActive;
@@ -522,6 +1033,8 @@ export class LocalSpeechPipeline {
     this.contextHint = opts.contextHint ?? "";
     this.onSpeakingStart = opts.onSpeakingStart;
     this.onDisplayText = opts.onDisplayText;
+    this.onFirstClause = opts.onFirstClause;
+    this.onClauseSuperseded = opts.onClauseSuperseded;
 
     if (opts.timingDecisionPromise) {
       this.awaitingTimingDecision = true;
@@ -624,6 +1137,19 @@ export class LocalSpeechPipeline {
     return this.spokenClauses.join("").trim();
   }
 
+  /** Text actually dispatched to TTS (excludes clauses naturally dropped via soft supersede). */
+  getDispatchedText(): string {
+    return this.dispatchedClauses.join("").trim();
+  }
+
+  getSupersededClauses(): string[] {
+    return [...this.supersededClauses];
+  }
+
+  wasPartiallySuperseded(): boolean {
+    return this.supersededClauses.length > 0;
+  }
+
   getEnqueuedClauses(): string[] {
     return [...this.spokenClauses];
   }
@@ -652,23 +1178,98 @@ export class LocalSpeechPipeline {
   }
 
   private enqueueNow(clause: string, toneInstruct: string | null): void {
-    if (this.cancelled || !clause.trim()) return;
+    const cleanClause = clause.trim();
+    if (this.cancelled || !cleanClause) return;
     // Strictly honor the master "自动播报语音" switch across all live & side-channel pipelines.
     if (!settings().autoSpeakOutcome) return;
+    if (!this.firedFirstClause) {
+      this.firedFirstClause = true;
+      try {
+        this.onFirstClause?.(this.beatId, cleanClause);
+      } catch {
+        // Ignore observer errors
+      }
+    }
     this.emittedClauseCount += 1;
-    this.spokenClauses.push(clause.trim());
+    this.spokenClauses.push(cleanClause);
     const voice = settings().localTtsVoice || "Vivian";
-    // Preserve turn-locked pace instruct when set so Qwen3-TTS coalesces clauses cleanly without KV stall
-    const instruct =
-      toneInstruct ||
-      this.turnPaceInstruct ||
-      inferContextVoiceInstruct(clause, this.contextHint, voice);
+    // Maintain cohesive prosody within a beat (locking inferred base tone unless an explicit
+    // `[TONE:...]` or strong emotional turn occurs), preserving smooth natural vocal continuity.
+    const toneResolved = resolveBeatClauseInstruct({
+      clause: cleanClause,
+      explicitToneInstruct: toneInstruct,
+      turnPaceInstruct: this.turnPaceInstruct,
+      lockedBeatInstruct: this.lockedBeatInstruct,
+      contextHint: this.contextHint,
+      voiceId: voice,
+    });
+    this.lockedBeatInstruct = toneResolved.nextLockedBeatInstruct;
+    const instruct = toneResolved.instruct;
+
+    if (this.scheduler) {
+      const droppable = this.defaultDroppable && !isCriticalMidActionSpeech(cleanClause);
+      this.scheduler.enqueue({
+        turnGen: this.turnGen,
+        beatId: this.beatId,
+        clause: cleanClause,
+        voice,
+        instruct,
+        droppable,
+        allowContinuityBridge: !toneInstruct?.trim(),
+        onDispatched: (accepted) => {
+          if (this.cancelled) return;
+          if (!accepted) {
+            logEvent({
+              level: "debug",
+              module: "tts",
+              event: "tts.dropped",
+              ok: true,
+              msg: `TTS clause skipped/dropped (turnGen=${this.turnGen}, beat=${this.beatId}, ${cleanClause.length} chars)`,
+              data: { turnGen: this.turnGen, stepIndex: this.stepIndex, beatId: this.beatId, chars: cleanClause.length },
+            });
+            return;
+          }
+          this.dispatchedClauses.push(cleanClause);
+          logEvent({
+            level: "debug",
+            module: "tts",
+            event: "tts.enqueue",
+            ok: true,
+            msg: `TTS dispatched (${voice}, ${cleanClause.length} chars, turnGen=${this.turnGen}, beat=${this.beatId})`,
+            data: {
+              turnGen: this.turnGen,
+              stepIndex: this.stepIndex,
+              beatId: this.beatId,
+              voice,
+              chars: cleanClause.length,
+              droppable,
+              timingMode: this.getEffectiveTimingMode(),
+            },
+          });
+          this.onSpeakingStart?.();
+        },
+        onSuperseded: () => {
+          this.supersededClauses.push(cleanClause);
+          try {
+            this.onClauseSuperseded?.({
+              beatId: this.beatId,
+              droppedClause: cleanClause,
+              dispatchedText: this.getDispatchedText(),
+            });
+          } catch {
+            // Ignore observer errors
+          }
+        },
+      });
+      return;
+    }
+
     this.enqueueChain = this.enqueueChain
       .then(async () => {
         if (this.cancelled) return;
         const t0 = Date.now();
         try {
-          const accepted = await this.enqueueSink(this.turnGen, clause, voice, instruct);
+          const accepted = await this.enqueueSink(this.turnGen, cleanClause, voice, instruct);
           if (this.cancelled) return;
           if (accepted === false) {
             logEvent({
@@ -677,23 +1278,24 @@ export class LocalSpeechPipeline {
               event: "tts.dropped",
               ok: true,
               durationMs: Date.now() - t0,
-              msg: `TTS clause skipped/dropped (turnGen=${this.turnGen}, ${clause.length} chars)`,
-              data: { turnGen: this.turnGen, stepIndex: this.stepIndex, chars: clause.length },
+              msg: `TTS clause skipped/dropped (turnGen=${this.turnGen}, ${cleanClause.length} chars)`,
+              data: { turnGen: this.turnGen, stepIndex: this.stepIndex, chars: cleanClause.length },
             });
             return;
           }
+          this.dispatchedClauses.push(cleanClause);
           logEvent({
             level: "debug",
             module: "tts",
             event: "tts.enqueue",
             ok: true,
             durationMs: Date.now() - t0,
-            msg: `TTS enqueued (${voice}, ${clause.length} chars, turnGen=${this.turnGen})`,
+            msg: `TTS enqueued (${voice}, ${cleanClause.length} chars, turnGen=${this.turnGen})`,
             data: {
               turnGen: this.turnGen,
               stepIndex: this.stepIndex,
               voice,
-              chars: clause.length,
+              chars: cleanClause.length,
               timingMode: this.getEffectiveTimingMode(),
             },
           });
@@ -706,7 +1308,7 @@ export class LocalSpeechPipeline {
             ok: false,
             durationMs: Date.now() - t0,
             msg: `TTS enqueue failed (turnGen=${this.turnGen})`,
-            data: { turnGen: this.turnGen, stepIndex: this.stepIndex, voice, chars: clause.length },
+            data: { turnGen: this.turnGen, stepIndex: this.stepIndex, voice, chars: cleanClause.length },
             error: err,
           });
         }
@@ -877,6 +1479,9 @@ export class LocalSpeechPipeline {
           this.enqueueNow(item.clause, item.toneInstruct);
         }
       }
+      // Confirmed final reply / pure Q&A: protect all remaining clauses of this beat as must-deliver
+      // and unlock prosodic coalescing so the wrap-up flows with natural warmth.
+      this.scheduler?.promoteBeatToMustDeliver(this.beatId);
     } else if (!this.sawVisualToolCall && this.visualHeldClauses.length > 0) {
       // `visual_first` turn called a prep/search/read tool first (no visual tool in THIS step):
       // speak its non-premature transition cleanly instead of going awkwardly silent!
@@ -919,14 +1524,19 @@ export class LocalSpeechPipeline {
     return this.emittedClauseCount > beforeCount;
   }
 
-  cancel(): void {
+  cancel(opts?: { stopAudio?: boolean }): void {
     this.cancelled = true;
     this.interrupted = true;
     this.clearDecisionWaitTimer();
     this.pendingPreDecisionClauses = [];
     this.heldClauses = [];
     this.visualHeldClauses = [];
-    void Native.voiceStopSpeak().catch(() => undefined);
+    if (this.scheduler) {
+      this.scheduler.dropBeat(this.beatId);
+    }
+    if (opts?.stopAudio !== false) {
+      void Native.voiceStopSpeak().catch(() => undefined);
+    }
   }
 }
 
@@ -1105,6 +1715,7 @@ export function interruptLocalSpeech(): void {
   latestSpeakerActive = false;
   latestTtsInFlight = false;
   latestBufferedMs = 0;
+  cancelAllActiveSpeechSchedulers();
   void Native.voiceStopSpeak().catch(() => undefined);
 }
 
@@ -1178,6 +1789,7 @@ export async function stopLocalLiveSession(): Promise<void> {
       latestSpeakerActive = false;
       latestTtsInFlight = false;
       latestBufferedMs = 0;
+      cancelAllActiveSpeechSchedulers();
       clearCursorActivity("live_voice", { force: true });
       if (cur) {
         cur.stopped = true;
@@ -1626,6 +2238,11 @@ export async function startLocalLiveSession(params: {
           latestSpeakerActive = speakerActive;
           latestTtsInFlight = Boolean(poll.ttsInFlight);
           latestBufferedMs = typeof poll.bufferedMs === "number" ? Math.max(0, poll.bufferedMs) : 0;
+          notifyActiveSpeechSchedulers({
+            speaking: latestSpeakerActive,
+            ttsInFlight: latestTtsInFlight,
+            bufferedMs: latestBufferedMs,
+          });
 
           if (speakerActive !== prevSpeaking) {
             prevSpeaking = speakerActive;

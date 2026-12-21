@@ -101,9 +101,11 @@ import {
   isLikelyNoiseTranscript,
   isLiveActionCancelIntent,
   isLivePivotOrInterruptIntent,
+  LiveSpeechBeatScheduler,
   LocalSpeechPipeline,
   parseSemanticVoiceDirective,
   waitForLocalSpeechIdle,
+  type LocalAudioTelemetrySnapshot,
 } from "./src/agent/local-live";
 import {
   batchCursorUpdates,
@@ -232,9 +234,12 @@ import {
   WEB_SEARCH_PRESETS,
 } from "./src/agent/web";
 import {
+  buildContinuityVoiceInstruct,
   getVoiceDialectProfile,
   getVoiceReadinessSummary,
+  hasStrongMoodShift,
   inferContextVoiceInstruct,
+  isHangingClauseFragment,
   isPrematureCompletionClaim,
   LOCAL_VOICE_MODEL_META,
   LOCAL_VOICE_PROFILES,
@@ -242,6 +247,7 @@ import {
   parsePointTag,
   parseTimingTag,
   parseVoiceToneTag,
+  resolveBeatClauseInstruct,
   resolvePaceVoiceInstruct,
   StreamingSpeechChunker,
 } from "./src/agent/voice";
@@ -6003,4 +6009,198 @@ test("shouldAutoClosePttSession closes standalone PTT only when completely idle 
       voiceTakeoverPaused: true,
     }),
   ).toBe(false);
+});
+
+test("StreamingSpeechChunker avoids hanging connector fragments and resolveBeatClauseInstruct preserves beat tone + mood shifts", () => {
+  expect(isHangingClauseFragment("如果，")).toBe(true);
+  expect(isHangingClauseFragment("我先把，")).toBe(true);
+  expect(isHangingClauseFragment("然后把，")).toBe(true);
+  expect(isHangingClauseFragment("我先把标题写进去，")).toBe(false);
+  expect(isHangingClauseFragment("要得没问题，")).toBe(false);
+
+  const clauses: string[] = [];
+  const chunker = new StreamingSpeechChunker({
+    onClause: (c) => clauses.push(c),
+  });
+  chunker.push("我先把，第一段会议纪要写进备忘录，然后把日期和负责人也顺手补齐。");
+  chunker.flush();
+  // Must NOT slice at the awkward hanging comma right after "我先把，"
+  expect(clauses[0]).toBe("我先把，第一段会议纪要写进备忘录，");
+  expect(clauses[1]).toBe("然后把日期和负责人也顺手补齐。");
+
+  // Beat tone locking keeps cohesive prosody within a beat while honoring emotional mood shifts
+  const first = resolveBeatClauseInstruct({
+    clause: "我先点这里把标题写进去。",
+    voiceId: "Vivian",
+  });
+  expect(first.instruct).toContain("清晰干脆");
+  const second = resolveBeatClauseInstruct({
+    clause: "这一行顺便加上时间。",
+    lockedBeatInstruct: first.nextLockedBeatInstruct,
+    voiceId: "Vivian",
+  });
+  // Locked to opening beat tone — no mid-sentence prosody whiplash!
+  expect(second.instruct).toBe(first.instruct);
+  expect(hasStrongMoodShift("要不要我顺便发出去？")).toBe(true);
+  const third = resolveBeatClauseInstruct({
+    clause: "要不要我顺便发出去？",
+    lockedBeatInstruct: second.nextLockedBeatInstruct,
+    voiceId: "Vivian",
+  });
+  expect(third.instruct).toContain("语尾轻轻上扬");
+
+  const bridge = buildContinuityVoiceInstruct("轻松明快");
+  expect(bridge).toContain("接着往下说");
+});
+
+test("LiveSpeechBeatScheduler keeps shallow lookahead buffer, naturally drops stale beats while finishing active clause, and preserves must-deliver + continuity", async () => {
+  let audioState: LocalAudioTelemetrySnapshot = {
+    speaking: false,
+    ttsInFlight: false,
+    bufferedMs: 0,
+  };
+  const dispatched: Array<{ turnGen: number; clause: string; instruct: string }> = [];
+  const scheduler = new LiveSpeechBeatScheduler({
+    turnGen: 777,
+    ephemeralLookaheadMs: 1000,
+    mustDeliverLookaheadMs: 1400,
+    inFlightHoldMs: 0,
+    telemetryProbe: () => audioState,
+    dispatchSink: async (turnGen, clause, _voice, instruct) => {
+      dispatched.push({ turnGen, clause, instruct });
+      // Simulate Rust setting ttsInFlight immediately when a clause is sent to Qwen3-TTS
+      audioState = { speaking: true, ttsInFlight: true, bufferedMs: 2200 };
+      return true;
+    },
+  });
+
+  const supersededEvents: Array<{ beatId: number; droppedClause: string; dispatchedText: string }> = [];
+  const beat1 = new LocalSpeechPipeline({
+    turnGen: 777,
+    stepIndex: 0,
+    beatId: 1,
+    scheduler,
+    defaultDroppable: true,
+    onClauseSuperseded: (info) => supersededEvents.push(info),
+  });
+
+  // Step 1 streams 3 clauses: only Clause 1A enters TTS immediately; 1B & 1C stay shallow in Slot B!
+  beat1.pushDelta("好，我先写第一段标题。");
+  beat1.pushDelta("然后顺便把时间格式调成按月统计。");
+  beat1.pushDelta("这样待会儿对比起来更清楚。");
+  beat1.markToolCallStarted("keyboard_type");
+  await beat1.finish(true);
+
+  expect(dispatched.length).toBe(1);
+  expect(dispatched[0].clause).toBe("好，我先写第一段标题。");
+  expect(scheduler.getPendingCount()).toBe(2);
+
+  // While Slot A (Clause 1A) is still playing with 2200ms buffered, Step 2 advances!
+  const beat2 = new LocalSpeechPipeline({
+    turnGen: 777,
+    stepIndex: 1,
+    beatId: 2,
+    scheduler,
+    defaultDroppable: true,
+    onFirstClause: (bId) => {
+      scheduler.supersedeOlderBeats(bId, "next_beat_speech");
+    },
+  });
+  beat2.pushDelta("好，接着把第二段正文写进去。");
+  beat2.markToolCallStarted("keyboard_type");
+  await beat2.finish(true);
+
+  // Stale un-dispatched clauses 1B & 1C from Beat 1 were naturally dropped without hard-cutting 1A!
+  expect(supersededEvents.length).toBe(2);
+  expect(beat1.getDispatchedText()).toBe("好，我先写第一段标题。");
+  expect(beat1.getSupersededClauses()).toEqual([
+    "然后顺便把时间格式调成按月统计。",
+    "这样待会儿对比起来更清楚。",
+  ]);
+  // Still holding Beat 2's clause while Slot A has 2200ms left (> 1000ms lookahead)
+  expect(dispatched.length).toBe(1);
+
+  // Now Slot A finishes synthesis and drains to 850ms remaining (inside 1000ms predictive lookahead!)
+  audioState = { speaking: true, ttsInFlight: false, bufferedMs: 850 };
+  scheduler.onAudioTelemetry(audioState);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Beat 2's clause seamlessly dispatches on the SAME turnGen with conversational continuity!
+  expect(dispatched.length).toBe(2);
+  expect(dispatched[1].turnGen).toBe(777);
+  expect(dispatched[1].clause).toBe("好，接着把第二段正文写进去。");
+  expect(dispatched[1].instruct).toContain("衔接");
+
+  // Final wrap-up (no tools) promotes remaining clauses to must-deliver & prosodically coalesces them!
+  audioState = { speaking: true, ttsInFlight: true, bufferedMs: 1800 };
+  const beat3Final = new LocalSpeechPipeline({
+    turnGen: 777,
+    stepIndex: 2,
+    beatId: 3,
+    scheduler,
+    defaultDroppable: true,
+  });
+  beat3Final.pushDelta("三点纪要都写好了。");
+  beat3Final.pushDelta("你看这样排版舒服吗？");
+  await beat3Final.finish(false);
+
+  // Even if another beat supersedes, beat 3's must-deliver final reply is NEVER dropped!
+  const dropCheck = scheduler.supersedeOlderBeats(4, "noop");
+  expect(dropCheck.droppedCount).toBe(0);
+
+  audioState = { speaking: true, ttsInFlight: false, bufferedMs: 1100 };
+  scheduler.onAudioTelemetry(audioState);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(dispatched.length).toBeGreaterThanOrEqual(3);
+  expect(dispatched.some((d) => d.clause.includes("三点纪要都写好了"))).toBe(true);
+
+  scheduler.cancelAll();
+});
+
+test("LiveSpeechBeatScheduler protects critical mid-action questions while dropping stale filler on silent action advance", async () => {
+  let audioState: LocalAudioTelemetrySnapshot = {
+    speaking: false,
+    ttsInFlight: false,
+    bufferedMs: 0,
+  };
+  const dispatched: string[] = [];
+  const scheduler = new LiveSpeechBeatScheduler({
+    turnGen: 888,
+    ephemeralLookaheadMs: 1000,
+    inFlightHoldMs: 0,
+    telemetryProbe: () => audioState,
+    dispatchSink: async (_turnGen, clause) => {
+      dispatched.push(clause);
+      audioState = { speaking: true, ttsInFlight: true, bufferedMs: 2000 };
+      return true;
+    },
+  });
+
+  const beat1 = new LocalSpeechPipeline({
+    turnGen: 888,
+    stepIndex: 0,
+    beatId: 1,
+    scheduler,
+    defaultDroppable: true,
+  });
+  beat1.pushDelta("我先打开这个文档看一下。");
+  beat1.pushDelta("顺便把字体再调大一点。");
+  beat1.pushDelta("这里需要你先扫码登录一下？");
+  beat1.markToolCallStarted("annotate_screen");
+  await beat1.finish(true);
+
+  // Silent Beat 2 advances to a new action without speaking: drops stale filler, KEEPS critical login question!
+  const res = scheduler.supersedeOlderBeats(2, "next_beat_action");
+  expect(res.droppedClauses).toEqual(["顺便把字体再调大一点。"]);
+  expect(scheduler.getPendingCount()).toBe(1);
+
+  audioState = { speaking: true, ttsInFlight: false, bufferedMs: 900 };
+  scheduler.onAudioTelemetry(audioState);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(dispatched).toEqual(["我先打开这个文档看一下。", "这里需要你先扫码登录一下？"]);
+
+  scheduler.cancelAll();
 });
