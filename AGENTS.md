@@ -45,3 +45,25 @@
    - 校验通过后直接 `git add web/`、`git commit` 并 `git push origin main`。
 3. **部署到 Cloudflare Workers**
    - 在 `web/` 目录下执行 `pnpm run deploy`（注意不要用 `pnpm deploy`，那是 pnpm 内置子命令；仅在需要手动部署上线时执行，推送 `origin/main` 始终自动执行）。
+
+## 3. 语音与行动同步架构原则（通用「人感」红线，禁止后续优化回退）
+
+Halo 在 Live 实时语音、按住说话（PTT）与文本控制模式下，**嘴和手的协调必须保持真人般的自然对齐、语气稳定与声学连贯**。后续任何重构或性能优化都必须严格遵守以下五条红线：
+
+1. **一套通用模型覆盖所有工具，禁止重引小语言模型或按工具拆补丁**
+   - 记事本/输入框打字（`keyboard_type`）、屏幕写字画图（`annotate_screen`）、点击、滚动、切应用等所有可见桌面动作（`isVisibleDesktopActionTool`）统一复用 [`LiveSpeechBeatScheduler`](src/agent/local-live.ts) 的节拍调度模型，禁止再为单个工具单独打时序补丁。
+   - 禁止为解决“声画不同步 / 边说边写漂移”重新引入独立本地小语言模型（如已移除的 `Qwen3-0.6B` / System One）。
+2. **双槽位浅缓冲 + 预判接力喂句（严禁退化回全量 FIFO 预灌）**
+   - **槽位 A（In-Flight）**：当前正在 Qwen3-TTS 合成或 CoreAudio 播放的 1 个短句。
+   - **槽位 B（Pending Queue）**：留在调度器内存里的待播短句（携带 `beatId` 与 `droppable` 标记）。
+   - 仅在 `!ttsInFlight` 且 CoreAudio 剩余缓冲降入预判水位（过场句约 `1050ms`、必达句约 `1450ms`）时才按需喂下一句；既确保 ~500ms TTFA 无缝接力零空白卡顿，也**严禁**把多步过场话一次性全灌进 TTS/CoreAudio 或跨 `beatId` 贪婪合并成大块音频。
+3. **句末自然软抢占（Soft Supersede）：不半字硬掐，也不卡手死等**
+   - 只有真实用户开口打断（barge-in）、用户手动接管鼠标或会话终止时，才允许硬打断（`cancelAll` + `voiceStopSpeak`）。
+   - Halo 自身推进到新步骤（新一步开口或执行可见桌面动作）时，必须调用 `supersedeOlderBeats(newBeatId)`：**槽位 A 正在说的短句顺着自然落音，槽位 B 中旧步骤尚未说出口的 `droppable` 过场句静默取消**；若新一步有话则紧贴槽位 A 尾音无缝接出，若新一步专心干活则说完眼前这半句自然收口，彻底杜绝“写到后面了，说还在前面”。
+4. **必达内容保护与「耳听 / 界面 / 记忆」三端一致**
+   - 最终收尾回复（无工具调用）、向用户提问/求确认/报错提醒（`isCriticalMidActionSpeech`）及清屏/挂断前的话必须标记为必达（`droppable: false`），**严禁被静默丢弃**；纯问答与最终回复允许同语气最多 ~68 字连贯合并以提升韵律。
+   - 当旧步骤的未播尾句被自然收口时，必须同步将**实际已说出口的文本**回写至时间线与 `liveConversation`，避免界面显示或模型记忆中出现用户从未听过的“幽灵台词”。
+5. **气口、语气与连贯性保护**
+   - [`StreamingSpeechChunker`](src/agent/voice.ts) 必须保留 `isHangingClauseFragment` 防悬挂连接词/介词切分，并保持 26 字以内完整短句不被强行切碎。
+   - 必须通过 `resolveBeatClauseInstruct` 与 `buildContinuityVoiceInstruct` 保持**同节拍锁定底色语气、遇情绪转折（提问/报错/完成）自然变调、自然收口后跨步顺畅衔接**，禁止退回逐句孤立推断 `instruct` 造成句中突兀跳调。
+   - 每次涉及语音、流式切句或行动循环的改动，必须保留并通过 `App.test.tsx` 中 `StreamingSpeechChunker` 与 `LiveSpeechBeatScheduler` 的回归测试。
