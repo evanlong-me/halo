@@ -62,6 +62,7 @@ import {
 import {
   formatHotkeySymbol,
   getControlProvider,
+  hasProviderAuth,
   settings,
 } from "../llm/providers";
 import type { PermissionItem } from "../native";
@@ -219,7 +220,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
 export function MainView(props: MainViewProps) {
   const controlSlot = () => getControlProvider();
   const hasControlKey = () =>
-    Boolean(controlSlot().creds.apiKey.trim()) || controlSlot().preset.id === "custom";
+    hasProviderAuth(controlSlot().preset.id, controlSlot().creds);
   const hasKey = () => hasControlKey();
   const footerModelSummary = () => {
     const modelName = controlSlot().model || controlSlot().preset.shortName;

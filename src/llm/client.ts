@@ -1,6 +1,6 @@
 import {
+  hasProviderAuth,
   inferModelCapabilities,
-  isKeylessProvider,
   isLocalModelEndpoint,
   LOCAL_MLX_PROVIDER_ID,
   normalizeThinkingLevel,
@@ -2462,7 +2462,7 @@ export async function callModel(params: {
   if (!model) {
     throw new Error("请先填写模型名称");
   }
-  if (!params.creds.apiKey.trim() && !isKeylessProvider(params.preset.id)) {
+  if (!hasProviderAuth(params.preset.id, params.creds)) {
     throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
   }
 
@@ -2576,7 +2576,7 @@ export async function fetchProviderModels(
 ): Promise<ModelCatalogEntry[]> {
   const baseUrl = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
   const apiKey = creds.apiKey.trim();
-  if (!apiKey && !isKeylessProvider(preset.id)) {
+  if (!hasProviderAuth(preset.id, creds)) {
     throw new Error(`请先填写 ${preset.shortName} 的 API 密钥`);
   }
   if (preset.id === LOCAL_MLX_PROVIDER_ID) {

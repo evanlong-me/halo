@@ -18,7 +18,7 @@
 
 import { Storage, signal } from "nsh";
 import { callModel, type TokenUsage } from "../llm/client";
-import { getBackgroundProvider, settings } from "../llm/providers";
+import { getBackgroundProvider, hasProviderAuth, settings } from "../llm/providers";
 import { Native } from "../native";
 import { logEvent } from "./logger";
 import {
@@ -263,7 +263,7 @@ export function enqueueEvolutionTask(
 
 function hasBackgroundCredentials(): boolean {
   const { preset, creds } = getBackgroundProvider();
-  return Boolean(creds.apiKey.trim()) || preset.id === "custom";
+  return hasProviderAuth(preset.id, creds);
 }
 
 /**

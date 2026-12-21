@@ -11,7 +11,7 @@ import {
 } from "../llm/client";
 import {
   getControlProvider,
-  isKeylessProvider,
+  hasProviderAuth,
   LOCAL_MLX_PROVIDER_ID,
   settings,
 } from "../llm/providers";
@@ -5215,7 +5215,7 @@ export async function startRealtimeSession(
     liveTaskPlan.set([]);
   }
 
-  if (!creds.apiKey.trim() && !isKeylessProvider(preset.id)) {
+  if (!hasProviderAuth(preset.id, creds)) {
     const title = `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
     voiceNotice.set({ ok: false, text: title });
     appendTimeline({
@@ -8417,7 +8417,7 @@ export async function startTask(
   const sessionId = session.id;
   const effectivePromptText = (opts?.executionPrompt ?? trimmed).trim();
 
-  if (!creds.apiKey.trim() && !isKeylessProvider(preset.id)) {
+  if (!hasProviderAuth(preset.id, creds)) {
     if (runId === activeRunId) {
       agentStatus.set("idle");
       agentStatusText.set("请先配置模型密钥");

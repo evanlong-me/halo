@@ -10,8 +10,9 @@ import {
   getMergedCatalogForProvider,
   getProviderCreds,
   getProviderForRole,
+  hasProviderAuth,
   inferModelReleaseTimestamp,
-  isKeylessProvider,
+  LOCAL_MLX_PROVIDER_ID,
   PROVIDERS,
   setActiveProviderId,
   setModelSlot,
@@ -79,7 +80,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const maybeAutoFetchProvider = (providerId: string) => {
     if (autoFetchedProviders.has(providerId)) return;
     const { preset, creds } = getProviderCreds(providerId);
-    if (!creds.apiKey.trim() && !isKeylessProvider(providerId)) return;
+    if (!hasProviderAuth(providerId, creds)) return;
     autoFetchedProviders.add(providerId);
     void fetchProviderModels(preset, creds).catch(() => {
       autoFetchedProviders.delete(providerId);
@@ -90,10 +91,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
   const active = () => getActiveProvider();
 
-  const hasAuth = (providerId: string) => {
-    if (isKeylessProvider(providerId)) return true;
-    return Boolean(settings().providers[providerId]?.apiKey.trim());
-  };
+  const hasAuth = (providerId: string) =>
+    hasProviderAuth(providerId, settings().providers[providerId]);
 
   const toggleRolePicker = (role: ModelRoleId) => {
     if (expandedRole() === role) {
@@ -725,7 +724,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 <SettingsGroupHeader
                   title="服务商配置"
                   dotColor={hasAuth(active().preset.id) ? theme().emerald : theme().amber}
-                  right={hasAuth(active().preset.id) ? "已配置" : "未配置密钥"}
+                  right={
+                    active().preset.id === LOCAL_MLX_PROVIDER_ID
+                      ? "本机托管 · 免密钥"
+                      : hasAuth(active().preset.id)
+                        ? "已配置"
+                        : "未配置密钥"
+                  }
                 />
                 <View style={settingsCardStyle()}>
                   <View
@@ -786,30 +791,32 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     </Text>
                   </View>
 
-                  <View
-                    style={{
-                      minHeight: 42,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingHorizontal: 14,
-                      gap: 10,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <Text
-                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                  <If when={active().preset.id !== LOCAL_MLX_PROVIDER_ID}>
+                    <View
+                      style={{
+                        minHeight: 42,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        paddingHorizontal: 14,
+                        gap: 10,
+                        borderBottomWidth: 1,
+                        borderColor: theme().dividerSoft,
+                      }}
                     >
-                      API 密钥
-                    </Text>
-                    <Input
-                      masked
-                      value={active().creds.apiKey}
-                      onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
-                      placeholder={active().preset.keyHint}
-                      style={inlineInputStyle()}
-                    />
-                  </View>
+                      <Text
+                        style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                      >
+                        API 密钥
+                      </Text>
+                      <Input
+                        masked
+                        value={active().creds.apiKey}
+                        onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
+                        placeholder={active().preset.keyHint}
+                        style={inlineInputStyle()}
+                      />
+                    </View>
+                  </If>
 
                   <View
                     style={{

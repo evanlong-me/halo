@@ -295,6 +295,7 @@ import {
   getBackgroundProvider,
   getControlProvider,
   getMergedCatalogForProvider,
+  hasProviderAuth,
   hotkeyConfigToGlobalShortcutString,
   inferModelReleaseTimestamp,
   isKeylessProvider,
@@ -6449,6 +6450,11 @@ test("local_mlx provider preset integrates Qwen3.5-4B-MLX-4bit keyless local bra
   expect(isKeylessProvider(LOCAL_MLX_PROVIDER_ID)).toBe(true);
   expect(isKeylessProvider("custom")).toBe(true);
   expect(isKeylessProvider("openai")).toBe(false);
+  expect(hasProviderAuth(LOCAL_MLX_PROVIDER_ID, { apiKey: "", baseUrl: LOCAL_MLX_BASE_URL })).toBe(true);
+  expect(hasProviderAuth("custom", { apiKey: "", baseUrl: "http://127.0.0.1:11434/v1" })).toBe(true);
+  expect(hasProviderAuth("openai", { apiKey: "", baseUrl: "http://127.0.0.1:8000/v1" })).toBe(true);
+  expect(hasProviderAuth("openai", { apiKey: "", baseUrl: "https://api.openai.com/v1" })).toBe(false);
+  expect(hasProviderAuth("openai", { apiKey: "sk-test", baseUrl: "https://api.openai.com/v1" })).toBe(true);
   expect(isLocalModelEndpoint({ providerId: LOCAL_MLX_PROVIDER_ID })).toBe(true);
 
   const minimalPatch = buildThinkingPatch({

@@ -48,6 +48,21 @@ export function isKeylessProvider(providerId: string | undefined | null): boolea
   return providerId === "custom" || providerId === LOCAL_MLX_PROVIDER_ID;
 }
 
+/**
+ * Unified credential readiness check for any provider slot:
+ * keyless providers (`local_mlx`, `custom`), local/LAN endpoints, or a non-empty API key.
+ */
+export function hasProviderAuth(
+  providerId: string | undefined | null,
+  creds?: { apiKey?: string | null; baseUrl?: string | null } | null,
+): boolean {
+  return (
+    isKeylessProvider(providerId) ||
+    Boolean(creds?.apiKey?.trim()) ||
+    isLocalBaseUrl(creds?.baseUrl)
+  );
+}
+
 export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
   control: "low",
   background: "medium",
@@ -1171,7 +1186,7 @@ function migrateLegacyModelSlots(
   const defaults = buildDefaultModelSlots();
   const activePreset = PROVIDERS.find((p) => p.id === activeId);
   const activeCreds = providers[activeId];
-  const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || isKeylessProvider(activeId);
+  const hasActiveAuth = hasProviderAuth(activeId, activeCreds);
 
   let control = defaults.control;
   if (activePreset && hasActiveAuth && activeCreds?.model.trim()) {
