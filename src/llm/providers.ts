@@ -39,30 +39,6 @@ export interface ModelSlotsConfig {
 export const DEFAULT_CONTROL_MODEL_ID = "gpt-6.1-terra";
 export const DEFAULT_BACKGROUND_MODEL_ID = "gpt-6-luna";
 
-export const LOCAL_MLX_PROVIDER_ID = "local_mlx";
-export const LOCAL_MLX_BASE_URL = "http://127.0.0.1:18357/v1";
-export const LOCAL_MLX_MODEL_ID = "Qwen3.5-4B-MLX-4bit";
-
-/** Providers that operate locally or with optional auth and do not require an API key. */
-export function isKeylessProvider(providerId: string | undefined | null): boolean {
-  return providerId === "custom" || providerId === LOCAL_MLX_PROVIDER_ID;
-}
-
-/**
- * Unified credential readiness check for any provider slot:
- * keyless providers (`local_mlx`, `custom`), local/LAN endpoints, or a non-empty API key.
- */
-export function hasProviderAuth(
-  providerId: string | undefined | null,
-  creds?: { apiKey?: string | null; baseUrl?: string | null } | null,
-): boolean {
-  return (
-    isKeylessProvider(providerId) ||
-    Boolean(creds?.apiKey?.trim()) ||
-    isLocalBaseUrl(creds?.baseUrl)
-  );
-}
-
 export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
   control: "low",
   background: "medium",
@@ -388,9 +364,6 @@ export function isLocalModelEndpoint(params: {
   model?: string | null;
   providerId?: string | null;
 }): boolean {
-  if (params.providerId === LOCAL_MLX_PROVIDER_ID) {
-    return true;
-  }
   const effectiveUrl = (params.baseUrl ?? "").trim() || (params.defaultBaseUrl ?? "").trim();
   if (effectiveUrl && isLocalBaseUrl(effectiveUrl)) {
     return true;
@@ -896,27 +869,6 @@ export const PROVIDERS: ProviderPreset[] = [
     keyHint: "eyJ...",
   },
   {
-    id: LOCAL_MLX_PROVIDER_ID,
-    name: "本地大脑 (Apple Silicon MLX)",
-    shortName: "本地 MLX",
-    region: "custom",
-    protocol: "openai",
-    defaultBaseUrl: LOCAL_MLX_BASE_URL,
-    defaultModel: LOCAL_MLX_MODEL_ID,
-    defaultBackgroundModel: LOCAL_MLX_MODEL_ID,
-    models: [LOCAL_MLX_MODEL_ID],
-    catalogModels: [
-      {
-        id: LOCAL_MLX_MODEL_ID,
-        releasedAt: utcDateMs(2026, 2, 1),
-        capabilities: { vision: true, tools: true, background: true },
-        source: "builtin",
-      },
-    ],
-    supportsVision: true,
-    keyHint: "无需密钥（自动托管本机 vllm-mlx）",
-  },
-  {
     id: "custom",
     name: "自定义 OpenAI 兼容",
     shortName: "自定义",
@@ -1166,13 +1118,15 @@ function sanitizeSlot(
   fallback: ModelSlotSelection,
   role: ModelRoleId,
 ): ModelSlotSelection {
-  const providerId =
-    raw?.providerId && PROVIDERS.some((p) => p.id === raw.providerId)
-      ? raw.providerId
-      : fallback.providerId;
+  const providerKnown = Boolean(raw?.providerId && PROVIDERS.some((p) => p.id === raw.providerId));
+  const providerId = providerKnown ? raw!.providerId! : fallback.providerId;
   const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+  // When a saved provider was removed (e.g. rolled back from `local_mlx`), NEVER keep its
+  // foreign model ID (like `Qwen3.5-4B-MLX-4bit`) against the fallback cloud provider.
   const model =
-    typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim() : fallback.model;
+    providerKnown && typeof raw?.model === "string" && raw.model.trim()
+      ? raw.model.trim()
+      : fallback.model;
   const thinkingLevel = raw?.thinkingLevel
     ? normalizeThinkingLevel(raw.thinkingLevel)
     : (fallback.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role]);
@@ -1186,7 +1140,7 @@ function migrateLegacyModelSlots(
   const defaults = buildDefaultModelSlots();
   const activePreset = PROVIDERS.find((p) => p.id === activeId);
   const activeCreds = providers[activeId];
-  const hasActiveAuth = hasProviderAuth(activeId, activeCreds);
+  const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || activeId === "custom";
 
   let control = defaults.control;
   if (activePreset && hasActiveAuth && activeCreds?.model.trim()) {
@@ -1242,17 +1196,54 @@ export async function loadSettings(): Promise<void> {
         }
       }
 
+      const firstConfiguredProviderId =
+        PROVIDERS.find((p) => p.id !== "custom" && Boolean(mergedProviders[p.id]?.apiKey.trim()))?.id ??
+        defaults.activeProviderId;
+      const fallbackActivePreset =
+        PROVIDERS.find((p) => p.id === firstConfiguredProviderId) ?? PROVIDERS[0];
+      const fallbackActiveCreds = mergedProviders[fallbackActivePreset.id];
+      const slotFallbacks: ModelSlotsConfig =
+        firstConfiguredProviderId !== defaults.activeProviderId && fallbackActiveCreds
+          ? {
+              control: {
+                providerId: fallbackActivePreset.id,
+                model: fallbackActiveCreds.model.trim() || fallbackActivePreset.defaultModel,
+                thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
+              },
+              background: {
+                providerId: fallbackActivePreset.id,
+                model:
+                  fallbackActiveCreds.backgroundModel.trim() ||
+                  fallbackActivePreset.defaultBackgroundModel ||
+                  fallbackActiveCreds.model.trim() ||
+                  fallbackActivePreset.defaultModel,
+                thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.background,
+              },
+            }
+          : defaults.modelSlots;
+
+      const hadRemovedProvider =
+        Boolean(parsed.activeProviderId && !mergedProviders[parsed.activeProviderId]) ||
+        Boolean(
+          parsed.modelSlots?.control?.providerId &&
+            !PROVIDERS.some((p) => p.id === parsed.modelSlots?.control?.providerId),
+        ) ||
+        Boolean(
+          parsed.modelSlots?.background?.providerId &&
+            !PROVIDERS.some((p) => p.id === parsed.modelSlots?.background?.providerId),
+        );
+
       const activeProviderId =
         parsed.activeProviderId && mergedProviders[parsed.activeProviderId]
           ? parsed.activeProviderId
-          : defaults.activeProviderId;
+          : firstConfiguredProviderId;
 
       const modelSlots: ModelSlotsConfig = parsed.modelSlots
         ? {
-            control: sanitizeSlot(parsed.modelSlots.control, defaults.modelSlots.control, "control"),
+            control: sanitizeSlot(parsed.modelSlots.control, slotFallbacks.control, "control"),
             background: sanitizeSlot(
               parsed.modelSlots.background,
-              defaults.modelSlots.background,
+              slotFallbacks.background,
               "background",
             ),
           }
@@ -1417,6 +1408,9 @@ export async function loadSettings(): Promise<void> {
             ? parsed.autoUpdateEnabled
             : defaults.autoUpdateEnabled,
       });
+      if (hadRemovedProvider) {
+        void Storage.setItem(STORAGE_KEY, JSON.stringify(settings())).catch(() => undefined);
+      }
     }
   } catch (err) {
     console.warn("Failed to load settings:", err);
@@ -1535,12 +1529,8 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
   const cleanModel = selection.model.trim();
   if (!cleanModel) return;
 
-  const prevSlot = s.modelSlots?.[role];
-  const switchingIntoLocalMlx =
-    preset.id === LOCAL_MLX_PROVIDER_ID && prevSlot?.providerId !== LOCAL_MLX_PROVIDER_ID;
   const thinkingLevel = normalizeThinkingLevel(
-    selection.thinkingLevel ??
-      (switchingIntoLocalMlx ? "minimal" : prevSlot?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role]),
+    selection.thinkingLevel ?? s.modelSlots?.[role]?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
   );
   const curCreds = s.providers[preset.id] ?? getProviderCreds(preset.id).creds;
   const credPatch: Partial<ProviderCredentials> =

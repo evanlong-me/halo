@@ -3,7 +3,6 @@
 mod audio_native;
 mod cursor_daemon;
 mod ffi;
-mod local_brain;
 mod mac_tools;
 mod mcp_stdio;
 mod permissions;
@@ -17,6 +16,49 @@ mod workspace_watcher;
 
 use nsh_core::prelude::*;
 use serde::Deserialize;
+use std::sync::Once;
+
+static LEGACY_LOCAL_BRAIN_CLEANUP: Once = Once::new();
+
+/// One-shot cleanup for users rolling back from v0.1.45–v0.1.47: if an orphaned `vllm-mlx`
+/// server recorded in `local-brain.pid` is still running in the background, terminate it
+/// cleanly so it does not keep holding unified memory after the local brain is removed.
+fn cleanup_legacy_local_brain_daemon_once() {
+    if cfg!(test) {
+        return;
+    }
+    LEGACY_LOCAL_BRAIN_CLEANUP.call_once(|| {
+        #[cfg(target_os = "macos")]
+        std::thread::spawn(|| {
+            let Some(home) = std::env::var_os("HOME") else {
+                return;
+            };
+            let pid_path = std::path::PathBuf::from(home)
+                .join("Library/Application Support/me.evanlong.halo/local-brain.pid");
+            let Ok(raw) = std::fs::read_to_string(&pid_path) else {
+                return;
+            };
+            let _ = std::fs::remove_file(&pid_path);
+            let Ok(pid) = raw.trim().parse::<u32>() else {
+                return;
+            };
+            if pid <= 1 {
+                return;
+            }
+            if let Ok(out) = std::process::Command::new("/bin/ps")
+                .args(["-o", "command=", "-p", &pid.to_string()])
+                .output()
+            {
+                let cmd = String::from_utf8_lossy(&out.stdout);
+                if cmd.contains("vllm-mlx") || cmd.contains("vllm_mlx") {
+                    let _ = std::process::Command::new("/bin/kill")
+                        .args(["-TERM", &pid.to_string()])
+                        .status();
+                }
+            }
+        });
+    });
+}
 
 #[native_module("halo-native")]
 fn native(registry: &mut Registry) {
@@ -31,6 +73,7 @@ pub struct MacBridge;
 impl MacBridge {
     /// Executes a native macOS bridge action with a JSON payload and returns JSON.
     pub async fn call(action: String, payload: String) -> Result<String, String> {
+        cleanup_legacy_local_brain_daemon_once();
         blocking(move || dispatch(&action, &payload))
             .await
             .map_err(|e| format!("Task join error: {e}"))?
@@ -437,16 +480,6 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             voice::prewarm_voice_engines_async();
             Ok(r#"{"ok":true}"#.to_string())
         }
-        "local_brain_status" => to_json(&local_brain::status()),
-        "local_brain_start" => {
-            let args: local_brain::LocalBrainStartArgs = parse_or_default(payload)?;
-            to_json(&local_brain::start(args.wait_timeout_ms.unwrap_or(90_000))?)
-        }
-        "local_brain_prewarm" => {
-            local_brain::prewarm_async();
-            Ok(r#"{"ok":true}"#.to_string())
-        }
-        "local_brain_stop" => to_json(&local_brain::stop()?),
         "voice_transcribe_pcm" => {
             let args: VoiceTranscribePcmArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
@@ -1373,44 +1406,5 @@ mod tests {
         handle.join().expect("background AX safety thread must not panic");
         assert!(!executed_on_bg.load(Ordering::SeqCst));
         assert!(dropped.load(Ordering::SeqCst), "not-dispatched closure must be dropped without leaking");
-    }
-
-    #[test]
-    fn local_brain_actions_and_serve_args_work_in_test_mode() {
-        let status = dispatch("local_brain_status", "{}").unwrap();
-        assert!(status.contains("\"port\":18357"));
-        assert!(status.contains("http://127.0.0.1:18357/v1"));
-
-        let started = dispatch("local_brain_start", r#"{"waitTimeoutMs":2000}"#).unwrap();
-        assert!(started.contains("\"port\":18357"));
-
-        let prewarm = dispatch("local_brain_prewarm", "{}").unwrap();
-        assert!(prewarm.contains("\"ok\":true"));
-
-        let stopped = dispatch("local_brain_stop", "{}").unwrap();
-        assert!(stopped.contains("\"running\":false"));
-
-        let args = local_brain::build_serve_args(
-            std::path::Path::new("/tmp/qwen3.5-4b-mlx-4bit"),
-            "127.0.0.1",
-            18357,
-        );
-        assert_eq!(args[0], "serve");
-        assert_eq!(args[1], "/tmp/qwen3.5-4b-mlx-4bit");
-        assert!(args.iter().any(|a| a == "--served-model-name"));
-        assert!(args.iter().any(|a| a == "--mllm"));
-        assert!(args.iter().any(|a| a == "--mllm-prefill-step-size"));
-        assert!(args.iter().any(|a| a == "--max-tokens"));
-        assert!(args.iter().any(|a| a == "--default-thinking-token-budget"));
-        assert!(args.iter().any(|a| a == "--auto-unload-idle-seconds"));
-        assert!(args.iter().any(|a| a == "--enable-auto-tool-choice"));
-        assert!(args.iter().any(|a| a == "--tool-call-parser"));
-        assert!(args.iter().any(|a| a == "qwen3.5"));
-        assert!(args.iter().any(|a| a == "--reasoning-parser"));
-        assert!(args.iter().any(|a| a == "qwen3"));
-        assert!(args.iter().any(|a| a == "--offline"));
-
-        let voice_st = dispatch("voice_status", "{}").unwrap();
-        assert!(voice_st.contains("\"brain\":"));
     }
 }

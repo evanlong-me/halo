@@ -1249,7 +1249,6 @@ export async function consolidateMemoryFromTurn(params: {
       systemPrompt,
       messages: [{ role: "user", text: userText }],
       tools: [],
-      backgroundPriority: true,
       signal: params.signal,
     });
     if (res.usage) {

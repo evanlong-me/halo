@@ -11,7 +11,7 @@
 
 import { Storage, signal } from "nsh";
 import { callModel } from "../llm/client";
-import { getBackgroundProvider, hasProviderAuth, settings } from "../llm/providers";
+import { getBackgroundProvider, settings } from "../llm/providers";
 import { Native } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import { memoryProfile } from "./memory";
@@ -336,7 +336,7 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
   if (!canEmitAmbientKind(kind, now)) return;
 
   const { preset, creds } = getBackgroundProvider();
-  if (!hasProviderAuth(preset.id, creds)) return;
+  if (!creds.apiKey.trim() && preset.id !== "custom") return;
 
   prepInFlight = true;
   setCursorActivity({
@@ -357,7 +357,6 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
       systemPrompt: "你是 Halo 的静默分忧预备引擎，输出极短、直接、有帮助的中文摘要。",
       messages: [{ role: "user", text: prompt }],
       tools: [],
-      backgroundPriority: true,
     });
     const draft = res.text.trim().replace(/\s+/g, " ").slice(0, 110);
     if (!draft) return;

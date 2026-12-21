@@ -159,15 +159,10 @@ function truncateMiddle(text: string, maxChars: number): string {
  */
 export function pruneEphemeralPayloads(
   messages: ChatMessage[],
-  opts?: { aggressive?: boolean; maxRawImages?: number },
+  opts?: { aggressive?: boolean },
 ): ChatMessage[] {
   const aggressive = Boolean(opts?.aggressive);
-  const maxImages =
-    typeof opts?.maxRawImages === "number" && opts.maxRawImages >= 0
-      ? Math.floor(opts.maxRawImages)
-      : aggressive
-        ? FORCE_MAX_RAW_IMAGES
-        : MAX_RAW_IMAGES;
+  const maxImages = aggressive ? FORCE_MAX_RAW_IMAGES : MAX_RAW_IMAGES;
   const recentToolsLimit = aggressive ? 2 : RECENT_VERBATIM_TOOLS;
   const recentCharCap = aggressive ? FORCE_RECENT_TOOL_CHAR_CAP : RECENT_TOOL_CHAR_CAP;
   const agedCharCap = aggressive ? FORCE_AGED_TOOL_CHAR_LIMIT : AGED_TOOL_CHAR_LIMIT;
@@ -450,27 +445,19 @@ export async function compactConversationIfNeeded(params: {
   compactionTimeoutMs?: number;
   /** When true (used in real-time voice mode), performs instant 0ms local extractive compaction instead of blocking 4-7s on an extra LLM round-trip. */
   preferLocalSummary?: boolean;
-  /** When true (used for on-device MLX 4B brain), uses tighter token/image budgets and zero-latency local compaction. */
-  isLocalModel?: boolean;
 }): Promise<CompactResult> {
-  const isLocal = Boolean(params.isLocalModel);
   const sanitized = sanitizeMessageHistory(params.messages);
-  const pruned = pruneEphemeralPayloads(sanitized, {
-    aggressive: Boolean(params.force),
-    ...(isLocal ? { maxRawImages: 1 } : {}),
-  });
+  const pruned = pruneEphemeralPayloads(sanitized, { aggressive: Boolean(params.force) });
   const sysPrompt = buildEffectiveSystemPrompt(params.baseSystemPrompt, params.existingSummary, {
     originalGoal: params.originalGoal,
     plan: params.plan,
   });
   const estTokens = estimateMessagesTokens(sysPrompt, pruned);
 
-  const tokenThreshold = isLocal ? 9_500 : COMPACT_TOKEN_THRESHOLD;
-  const messageThreshold = isLocal ? 14 : COMPACT_MESSAGE_THRESHOLD;
   const shouldCompact =
     Boolean(params.force) ||
-    estTokens >= tokenThreshold ||
-    pruned.length >= messageThreshold;
+    estTokens >= COMPACT_TOKEN_THRESHOLD ||
+    pruned.length >= COMPACT_MESSAGE_THRESHOLD;
 
   if (!shouldCompact) {
     return {
@@ -481,7 +468,7 @@ export async function compactConversationIfNeeded(params: {
     };
   }
 
-  const keepTail = params.force ? FORCE_KEEP_TARGET : isLocal ? 6 : RECENT_KEEP_TARGET;
+  const keepTail = params.force ? FORCE_KEEP_TARGET : RECENT_KEEP_TARGET;
   const splitIdx = findSafeSplitIndex(pruned, keepTail);
   if (splitIdx <= 0) {
     return {
@@ -501,7 +488,7 @@ export async function compactConversationIfNeeded(params: {
   let compactTimeout: ReturnType<typeof setTimeout> | null = null;
   let compactCtrl: AbortController | null = null;
   let onParentAbort: (() => void) | null = null;
-  if (!params.preferLocalSummary && !isLocal) {
+  if (!params.preferLocalSummary) {
     try {
       const compactionPrompt = [
         "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",

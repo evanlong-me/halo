@@ -26,7 +26,6 @@ import {
   downloadVoiceModel,
   formatBytes,
   formatSpeed,
-  getLocalBrainState,
   getVoiceDialectProfile,
   getVoiceReadinessSummary,
   isLocalVoiceReady,
@@ -267,7 +266,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const renderOfflinePacksSection = () => (
     <View>
       <SettingsGroupHeader
-        title="离线语音与本地模型"
+        title="离线语音包"
         icon={downloadIcon}
         dotColor={
           isLocalVoiceReady()
@@ -328,12 +327,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           id: "tts",
           state: () => voiceStatus().tts,
           fallbackTotalBytes: 3_080_141_659,
-          borderedBottom: true,
-        })}
-        {renderOfflineModelRow({
-          id: "brain",
-          state: () => getLocalBrainState(),
-          fallbackTotalBytes: 3_061_129_077,
           borderedBottom: false,
         })}
       </View>

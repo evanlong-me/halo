@@ -83,7 +83,6 @@ import {
   DEFAULT_STOP_BACK_HOTKEY,
   DEFAULT_WINDOW_TOGGLE_HOTKEY,
   getControlProvider,
-  hasProviderAuth,
   hotkeyConfigToGlobalShortcutString,
   isSameHotkey,
   loadSettings,
@@ -164,7 +163,7 @@ function HaloApp() {
   const authGateActive = () => desktopAvailable && !isAccountAuthorized();
   const hasControlKey = () => {
     const ctrl = getControlProvider();
-    return hasProviderAuth(ctrl.preset.id, ctrl.creds);
+    return Boolean(ctrl.creds.apiKey.trim()) || ctrl.preset.id === "custom";
   };
 
   let prevAuthGateActive = authGateActive();

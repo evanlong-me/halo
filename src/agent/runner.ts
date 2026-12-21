@@ -11,8 +11,6 @@ import {
 } from "../llm/client";
 import {
   getControlProvider,
-  hasProviderAuth,
-  LOCAL_MLX_PROVIDER_ID,
   settings,
 } from "../llm/providers";
 import {
@@ -1312,95 +1310,23 @@ const BUILT_IN_CAPABILITY_DISCOVERY_RULE = [
 ].join("\n");
 
 /**
- * Detects pure conversational greetings / small talk / farewells that require ZERO screen vision
- * and ZERO heavy desktop tool schemas, allowing on-device MLX (`Qwen3.5-4B-MLX-4bit`) to hit its
- * ultra-fast text-only LLM path + System KV cache (~0.6s response instead of MLLM image prefill).
- */
-const PURE_CONVERSATION_VISUAL_OR_ACTION_RE =
-  /(?:屏幕|画面|窗口|看到|看看|看一眼|看下|帮我|给我|打开|关掉|关闭|点击|点一下|点那个|点这个|搜|查一下|查询|写|画|圈|标出|读|找|总结|分析|概括|介绍|解释|翻译|整理|文件|代码|编辑器|浏览器|微信|电脑|这里|这个|那个|上面|下面|左边|右边|右上|左上|右下|左下|继续|录屏|截图|生成|图片|网站|网页|应用|软件|设置|记忆|知识库|日志|反馈|报错|问题|任务|步骤|鼠标|键盘|输入|打字|粘贴|复制|播放|暂停|切歌|静音|音量|天气|新闻|时间|几点|星期|日期|\b(?:screen|window|click|open|close|search|look|see|check|draw|circle|write|read|summarize|code|file|app|browser|continue|record|screenshot|generate|image|weather|time|date|web|url|http)\b)/i;
-
-const PURE_CONVERSATION_GREETING_OR_CHAT_RE =
-  /^(?:(?:你好|您好|哈喽|嗨|嘿|hello|hi|hey|yo|早安|早上好|上午好|中午好|下午好|晚上好|晚安|在吗|在不在|听得到吗|能听到吗|听见了吗|我在跟你打招呼|跟你打个招呼|打个招呼|测试|测试一下|你是谁|你叫什么|介绍一下你自己|你能做什么|你能干什么|谢谢你|非常感谢|太感谢了|谢谢|感谢|多谢|不客气|辛苦了|好的|好吧|明白了|知道了|没问题|ok|okay|thanks|thank you|拜拜|再见|先这样|没事了|退下|关闭对话|挂断吧|最近怎么样|感觉怎么样|反应快不快)(?:[，,、。！？!?\s啊呀呢吧嘛哦哈啦哟~～]*){1,3})$/i;
-
-export function isPureConversationalLocalTurn(text: string): boolean {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (!clean || clean.length > 36) return false;
-  if (PURE_CONVERSATION_VISUAL_OR_ACTION_RE.test(clean)) return false;
-  return PURE_CONVERSATION_GREETING_OR_CHAT_RE.test(clean);
-}
-
-/**
- * Returns optimal screen capture width & JPEG quality for the active provider:
- * on-device MLX uses crisp compact frames (`896px` live / `1024px` control, JPEG `0.72`)
- * so MLLM vision prefill stays fast (~1-3s) without sacrificing 0..1000 UI coordinate precision.
- */
-export function getCaptureParamsForProvider(
-  providerId: string,
-  opts?: { liveVoiceFast?: boolean },
-): { maxWidth: number; quality: number } {
-  if (providerId === LOCAL_MLX_PROVIDER_ID) {
-    return {
-      maxWidth: opts?.liveVoiceFast ? 896 : 1024,
-      quality: 0.72,
-    };
-  }
-  return {
-    maxWidth: opts?.liveVoiceFast ? 1440 : 1920,
-    quality: opts?.liveVoiceFast ? 0.78 : 0.84,
-  };
-}
-
-/**
  * Builds the KV-cache-stable static prefix and per-turn dynamic tail separately so OpenAI/Gemini
  * prefix caching and Anthropic explicit `cache_control` achieve maximum cache hit rate.
- * When `compactForLocal` is true (on-device 4B MLX brain), emits a concise high-signal prompt
- * (~6x smaller) so prefill stays snappy and responsive.
  */
 export function buildSystemPromptParts(
   visionEnabled: boolean,
   liveVoiceMode = false,
   userPromptHint = "",
   excludeEchoSessionId?: string | null,
-  opts?: { compactForLocal?: boolean },
 ): { staticPrefix: string; dynamicSections: string[] } {
-  const compactForLocal = Boolean(opts?.compactForLocal);
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
-  const skillsSection = compactForLocal
-    ? buildSkillsPromptSection(4, userPromptHint)
-    : buildSkillsPromptSection();
+  const skillsSection = buildSkillsPromptSection();
   const workingEchoSection = buildWorkingMemoryEchoSection(
     recentTaskEchoes,
     Date.now(),
     excludeEchoSessionId,
   );
-  const autoSpeakEnabled = settings().autoSpeakOutcome;
-
-  if (compactForLocal) {
-    const localPrefix = [
-      "你是 Halo，运行在 macOS 上的自然口语桌面助手。始终用简洁、自然、像朋友聊天一样的中文直接回答用户（不要输出 Markdown 列表、不要读出坐标数字、不要输出 <think> 标签）。",
-      liveVoiceMode
-        ? autoSpeakEnabled
-          ? "实时语音规则：直接开口简短回应（一般 1~2 句自然口语）；执行桌面操作或画圈标注时，同轮说一句 6~16 字简短过场（如「好，我帮你点一下」），切忌全程沉默。用户告别或说「没事了/拜拜/先这样」时，先简短道别并在同轮调用 `end_voice_session`。"
-          : "当前已关闭自动播报语音：简短清晰回复，必要时用 `annotate_screen` 在屏幕上写字或圈出重点。"
-        : "桌面操控规则：需要操作 macOS 时直接调用鼠标/键盘/应用工具（全部传 `coordinate_space='normalized'` 0..1000），指向或圈出界面元素用 `annotate_screen`，完成后用一两句简洁中文汇报结果。",
-      visionEnabled
-        ? "实时画面会自动附带给你；坐标统一传 normalized (0..1000)。"
-        : "当前未开启视觉，可使用键盘、应用或命令行工具。",
-      skillsSection,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
-    const localDynamic = [
-      !autoSpeakEnabled ? "自动播报语音已关闭，请用简洁文字或 `annotate_screen` 传达结果。" : "",
-      memorySection ? memorySection.slice(0, 900) : "",
-      knowledgeSection ? knowledgeSection.slice(0, 700) : "",
-      workingEchoSection ? workingEchoSection.slice(0, 500) : "",
-    ].filter(Boolean);
-
-    return { staticPrefix: localPrefix, dynamicSections: localDynamic };
-  }
 
   const modeDesc =
     "Act directly with macOS mouse/keyboard tools when asked to do something. To point out, explain, sketch, or write notes directly on screen without clicking, use `annotate_screen` (or inline `[POINT:x,y:label]`).";
@@ -1411,6 +1337,7 @@ export function buildSystemPromptParts(
       ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically on each turn and after actions; call `capture_screen` only if you want an extra fresh frame."
       : "Vision is disabled; use keyboard, app, and shell tools.";
 
+  const autoSpeakEnabled = settings().autoSpeakOutcome;
   const liveRules = liveVoiceMode
     ? [
         "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
@@ -1460,14 +1387,12 @@ function buildSystemPrompt(
   liveVoiceMode = false,
   userPromptHint = "",
   excludeEchoSessionId?: string | null,
-  opts?: { compactForLocal?: boolean },
 ): string {
   const { staticPrefix, dynamicSections } = buildSystemPromptParts(
     visionEnabled,
     liveVoiceMode,
     userPromptHint,
     excludeEchoSessionId,
-    opts,
   );
   return dynamicSections.length > 0
     ? `${staticPrefix}\n\n${dynamicSections.join("\n\n")}`
@@ -1717,7 +1642,7 @@ async function executeTool(
 
 const HUMAN_TAKEOVER_THRESHOLD_PX = 80;
 const HUMAN_TAKEOVER_WATCH_INTERVAL_MS = 200;
-/** Ref-counted depth while `annotate_screen` is actively tracing on-screen strokes/notes. */
+/** Ref-counter for active `annotate_screen` strokes so the JS takeover pollers never interrupt drawing. */
 let activeAnnotateScreenDepth = 0;
 const HUMAN_TAKEOVER_GUARDED_TOOLS = new Set([
   "mouse_move",
@@ -2065,10 +1990,9 @@ async function executeToolBody(
 
     case "capture_screen": {
       const { preset } = getControlProvider();
-      const capParams = getCaptureParamsForProvider(preset.id);
-      const cap: ScreenCaptureResult = await Native.captureScreen(capParams.maxWidth, true, {
+      const cap: ScreenCaptureResult = await Native.captureScreen(1920, true, {
         useStreamCache: true,
-        quality: capParams.quality,
+        quality: 0.84,
         aspectAlign: preset.protocol === "anthropic",
         maxFrameAgeMs: 600,
       });
@@ -3255,11 +3179,10 @@ async function captureObservationMessage(promptPrefix: string): Promise<ChatMess
 
   if (creds.visionEnabled) {
     const capStartedAt = Date.now();
-    const capParams = getCaptureParamsForProvider(preset.id);
     try {
-      const cap = await Native.captureScreen(capParams.maxWidth, true, {
+      const cap = await Native.captureScreen(1920, true, {
         useStreamCache: true,
-        quality: capParams.quality,
+        quality: 0.84,
         maxFrameAgeMs: 600,
         aspectAlign: preset.protocol === "anthropic",
       });
@@ -3360,28 +3283,21 @@ async function runLoop(
 
   const s = settings();
   const { preset, creds } = getControlProvider();
-  const isLocalMlxControl = preset.id === LOCAL_MLX_PROVIDER_ID;
   const effectiveVision = creds.visionEnabled;
+  let tools = getToolsForMode(effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
-  const controlPromptHint = liveOriginalGoal || runSessionObj()?.prompt || "";
-  let tools = getToolsForMode(effectiveVision, {
-    compactForLocal: isLocalMlxControl,
-    userPromptHint: controlPromptHint,
-  });
   let lastContextVersion = workspaceContextVersion();
   let promptParts = buildSystemPromptParts(
     effectiveVision,
     false,
-    controlPromptHint,
+    liveOriginalGoal || runSessionObj()?.prompt || "",
     sessionId,
-    { compactForLocal: isLocalMlxControl },
   );
   let baseSystemPrompt = buildSystemPrompt(
     effectiveVision,
     false,
-    controlPromptHint,
+    liveOriginalGoal || runSessionObj()?.prompt || "",
     sessionId,
-    { compactForLocal: isLocalMlxControl },
   );
   const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
   controlInputGuard.reset(Date.now());
@@ -3676,24 +3592,18 @@ async function runLoop(
       const curCtxVer = workspaceContextVersion();
       if (curCtxVer !== lastContextVersion) {
         lastContextVersion = curCtxVer;
-        const latestGoal = liveOriginalGoal || runSessionObj()?.prompt || "";
-        tools = getToolsForMode(effectiveVision, {
-          compactForLocal: isLocalMlxControl,
-          userPromptHint: latestGoal,
-        });
+        tools = getToolsForMode(effectiveVision);
         promptParts = buildSystemPromptParts(
           effectiveVision,
           false,
-          latestGoal,
+          liveOriginalGoal || runSessionObj()?.prompt || "",
           sessionId,
-          { compactForLocal: isLocalMlxControl },
         );
         baseSystemPrompt = buildSystemPrompt(
           effectiveVision,
           false,
-          latestGoal,
+          liveOriginalGoal || runSessionObj()?.prompt || "",
           sessionId,
-          { compactForLocal: isLocalMlxControl },
         );
       }
 
@@ -3742,7 +3652,6 @@ async function runLoop(
         originalGoal: liveOriginalGoal,
         plan: liveTaskPlan(),
         signal: signalRef,
-        isLocalModel: isLocalMlxControl,
       });
 
       if (compacted.usage) {
@@ -4049,39 +3958,10 @@ async function runLoop(
       }
       if (signalRef.aborted || runId !== activeRunId) return;
 
-      if (
-        response.toolCalls.length === 0 &&
-        !response.text.trim() &&
-        !signalRef.aborted &&
-        runId === activeRunId
-      ) {
-        try {
-          response = await callModel({
-            preset,
-            creds,
-            systemPrompt: splitPrompt.staticPrefix,
-            systemPromptDynamic: splitPrompt.dynamicTail,
-            messages: [
-              ...liveMessages,
-              { role: "user", text: "请直接用简洁清晰的中文回复我刚才的请求。" },
-            ],
-            tools: [],
-            thinkingLevelOverride: "minimal",
-            signal: signalRef,
-          });
-        } catch {
-          // Fall through gracefully
-        }
-      }
-
       const parsedPoint = parsePointTag(response.text);
       const parsedTiming = parseTimingTag(parsedPoint.spokenText);
       const parsedTone = parseVoiceToneTag(parsedTiming.cleanText);
-      const displayText =
-        parsedTone.cleanText ||
-        (response.toolCalls.length === 0 && !signalRef.aborted
-          ? "本地模型刚刚未返回有效内容，请再试一次。"
-          : "");
+      const displayText = parsedTone.cleanText;
 
       if (displayText) {
         if (streamBubbleId) {
@@ -5159,9 +5039,8 @@ async function grabLiveSharedScreenFrame(opts?: {
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const { maxWidth, quality } = getCaptureParamsForProvider(preset.id, {
-    liveVoiceFast: opts?.liveVoiceFast,
-  });
+  const maxWidth = opts?.liveVoiceFast ? 1440 : 1920;
+  const quality = opts?.liveVoiceFast ? 0.78 : 0.84;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 400);
@@ -5336,7 +5215,7 @@ export async function startRealtimeSession(
     liveTaskPlan.set([]);
   }
 
-  if (!hasProviderAuth(preset.id, creds)) {
+  if (!creds.apiKey.trim() && preset.id !== "custom") {
     const title = `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
     voiceNotice.set({ ok: false, text: title });
     appendTimeline({
@@ -5363,7 +5242,6 @@ export async function startRealtimeSession(
   let tools = getToolsForMode(effectiveVision, {
     liveScreenShare: effectiveVision,
     liveVoiceMode: true,
-    compactForLocal: preset.id === LOCAL_MLX_PROVIDER_ID,
   });
   let lastLiveToolsContextVersion = workspaceContextVersion();
   const callStartedAt = Date.now();
@@ -5639,14 +5517,11 @@ export async function startRealtimeSession(
           .slice(-6)
           .map((t) => `${t.role === "user" ? "用户" : "Halo"}：${t.text.slice(0, 160)}`)
           .join("\n");
-        // On local MLX 4B brain, keep side-channel replies ultra-fast text-only so they never
-        // trigger a multi-second MLLM vision prefill while a foreground task is running.
-        const sideFrame =
-          effectiveVision && preset.id !== LOCAL_MLX_PROVIDER_ID
-            ? await grabLiveSharedScreenFrame({
-                maxFrameAgeMs: 2000,
-              })
-            : null;
+        const sideFrame = effectiveVision
+          ? await grabLiveSharedScreenFrame({
+              maxFrameAgeMs: 2000,
+            })
+          : null;
         if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
 
         const sidePrompt = [
@@ -5856,11 +5731,9 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    // On local MLX 4B brain (no MLLM multi-image KV reuse), keep ONLY the latest 1 image so
-    // turn 2+ never re-prefills 2-3 historical screenshots.
-    // On cloud models, batch-prune once >= 4 image messages accumulate (trimming back to 2)
-    // so server-side implicit KV-cache prefixes stay hot across consecutive steps.
-    const isLocalMlx = preset.id === LOCAL_MLX_PROVIDER_ID;
+    // Batch-prune ONLY once >= 4 image messages accumulate (trimming back down to the latest 2):
+    // keeps the message prefix 100% immutable across consecutive 2-3 steps so Gemini/OpenAI/Anthropic
+    // implicit KV-cache stays hot instead of thrashing 8K+ uncached tokens every single step!
     let totalImageMsgs = 0;
     for (let i = 0; i < liveConversation.length; i++) {
       const m = liveConversation[i];
@@ -5868,14 +5741,12 @@ export async function startRealtimeSession(
         totalImageMsgs += 1;
       }
     }
-    const triggerAt = isLocalMlx ? 2 : 4;
-    const keepLatest = isLocalMlx ? 1 : 2;
-    if (totalImageMsgs < triggerAt) return;
+    if (totalImageMsgs < 4) return;
     let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        if (keptCount < keepLatest) {
+        if (keptCount < 2) {
           keptCount += 1;
         } else {
           liveConversation[i] = { ...m, images: undefined };
@@ -6112,65 +5983,35 @@ export async function startRealtimeSession(
         : turnOpts?.interruptedPivot || interruptedSnippet
           ? `User interrupted you and switched direction (voice): ${spokenText}`
           : `User says (voice): ${spokenText}`;
-      const isLocalMlxTurn = preset.id === LOCAL_MLX_PROVIDER_ID;
-      const pureLocalChatTurn =
-        isLocalMlxTurn &&
-        !resumingPausedVoiceTask &&
-        isPureConversationalLocalTurn(spokenText);
-
-      let obsFrameHash: string | undefined;
-      let obsStreamSeq: number | undefined;
-      let obsFrontmostApp: string | undefined;
-      let obsMsg: ChatMessage;
-      if (pureLocalChatTurn) {
-        // Ultra-fast text-only LLM path for pure greetings/small-talk on local MLX (~0.6s with KV hit)
-        // — strip any lingering older images from history so vllm-mlx stays on its fast TextModel route!
-        for (let i = 0; i < liveConversation.length; i++) {
-          const m = liveConversation[i];
-          if (m.role !== "assistant" && m.images && m.images.length > 0) {
-            liveConversation[i] = { ...m, images: undefined };
-          }
-        }
-        obsMsg = { role: "user", text: promptPrefix };
-      } else {
-        const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
-          maxFrameAgeMs: 300,
-        });
-        obsFrameHash = obsRes.frameHash;
-        obsStreamSeq = obsRes.streamSeq;
-        obsFrontmostApp = obsRes.frontmostApp;
-        obsMsg = obsRes.msg;
-      }
+      const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
+        maxFrameAgeMs: 300,
+      });
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-      if (obsFrameHash) lastFedFrameHash = obsFrameHash;
-      if (obsFrontmostApp) lastFedFrontmostApp = obsFrontmostApp;
-      liveConversation.push(obsMsg);
-      lastPushedUserMsgRef = obsMsg;
+      if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
+      if (obsRes.frontmostApp) lastFedFrontmostApp = obsRes.frontmostApp;
+      liveConversation.push(obsRes.msg);
+      lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
 
       const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
       let completedCleanly = false;
       let liveThinkingLevel = thinkingLevel;
-      const turnPromptHint = liveVoiceOriginalGoal || spokenText;
       let cachedPromptParts = buildSystemPromptParts(
-        effectiveVision && !pureLocalChatTurn,
+        effectiveVision,
         true,
-        turnPromptHint,
+        liveVoiceOriginalGoal || spokenText,
         callSessionId,
-        { compactForLocal: isLocalMlxTurn },
       );
       let cachedBaseSystemPrompt = buildSystemPrompt(
-        effectiveVision && !pureLocalChatTurn,
+        effectiveVision,
         true,
-        turnPromptHint,
+        liveVoiceOriginalGoal || spokenText,
         callSessionId,
-        { compactForLocal: isLocalMlxTurn },
       );
       const voiceInputGuard = new InputGuard();
       voiceInputGuard.reset(turnStartedAt);
       let cachedPromptContextVersion = workspaceContextVersion();
       let cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
-      let cachedProviderId = preset.id;
       let turnUsedAnnotateScreen = false;
       let turnUsedThinkingHum = false;
       if (activeTurnScheduler) {
@@ -6213,7 +6054,7 @@ export async function startRealtimeSession(
           })
         : null;
       turnVisualSync = turnVisualSyncLocal;
-      turnVisualSyncLocal?.onFrameAnchored(obsFrontmostApp || lastFrontmostApp, obsStreamSeq);
+      turnVisualSyncLocal?.onFrameAnchored(obsRes.frontmostApp || lastFrontmostApp, obsRes.streamSeq);
       turnVisualSyncLocal?.start();
       const stepBeatRecords = new Map<
         number,
@@ -6223,20 +6064,13 @@ export async function startRealtimeSession(
           hasToolCalls: boolean;
         }
       >();
-      // Refresh tools per-turn so local MLX gets the compact prompt-matched toolset (or minimal farewell tool for pure greetings)
-      lastLiveToolsContextVersion = cachedPromptContextVersion;
-      tools = pureLocalChatTurn
-        ? getToolsForMode(false, {
-            liveVoiceMode: true,
-            compactForLocal: true,
-            userPromptHint: turnPromptHint,
-          }).filter((t) => t.name === "end_voice_session")
-        : getToolsForMode(effectiveVision, {
-            liveScreenShare: effectiveVision,
-            liveVoiceMode: true,
-            compactForLocal: isLocalMlxTurn,
-            userPromptHint: turnPromptHint,
-          });
+      if (cachedPromptContextVersion !== lastLiveToolsContextVersion) {
+        lastLiveToolsContextVersion = cachedPromptContextVersion;
+        tools = getToolsForMode(effectiveVision, {
+          liveScreenShare: effectiveVision,
+          liveVoiceMode: true,
+        });
+      }
 
       for (let step = 0; step < maxSteps; step++) {
         activeStepIndex = step;
@@ -6315,45 +6149,32 @@ export async function startRealtimeSession(
         refreshLiveControlProvider();
         liveThinkingLevel = thinkingLevel;
 
-        // Hot-refresh live voice Skills / MCP tools / Agent prompt when workspace, vision, provider, or auto-speak toggles
+        // Hot-refresh live voice Skills / MCP tools / Agent prompt when workspace, vision, or auto-speak toggles
         const curLiveCtxVer = workspaceContextVersion();
         const curAutoSpeak = settings().autoSpeakOutcome;
-        const curIsLocalMlx = preset.id === LOCAL_MLX_PROVIDER_ID;
         if (
           curLiveCtxVer !== cachedPromptContextVersion ||
           curAutoSpeak !== cachedAutoSpeakOutcome ||
-          effectiveVision !== prevVision ||
-          preset.id !== cachedProviderId
+          effectiveVision !== prevVision
         ) {
           cachedPromptContextVersion = curLiveCtxVer;
           cachedAutoSpeakOutcome = curAutoSpeak;
-          cachedProviderId = preset.id;
           lastLiveToolsContextVersion = curLiveCtxVer;
-          tools = pureLocalChatTurn && step === 0 && curIsLocalMlx
-            ? getToolsForMode(false, {
-                liveVoiceMode: true,
-                compactForLocal: true,
-                userPromptHint: liveVoiceOriginalGoal || spokenText,
-              }).filter((t) => t.name === "end_voice_session")
-            : getToolsForMode(effectiveVision, {
-                liveScreenShare: effectiveVision,
-                liveVoiceMode: true,
-                compactForLocal: curIsLocalMlx,
-                userPromptHint: liveVoiceOriginalGoal || spokenText,
-              });
+          tools = getToolsForMode(effectiveVision, {
+            liveScreenShare: effectiveVision,
+            liveVoiceMode: true,
+          });
           cachedPromptParts = buildSystemPromptParts(
-            effectiveVision && !(pureLocalChatTurn && step === 0 && curIsLocalMlx),
+            effectiveVision,
             true,
             liveVoiceOriginalGoal || spokenText,
             callSessionId,
-            { compactForLocal: curIsLocalMlx },
           );
           cachedBaseSystemPrompt = buildSystemPrompt(
-            effectiveVision && !(pureLocalChatTurn && step === 0 && curIsLocalMlx),
+            effectiveVision,
             true,
             liveVoiceOriginalGoal || spokenText,
             callSessionId,
-            { compactForLocal: curIsLocalMlx },
           );
         }
 
@@ -6385,14 +6206,12 @@ export async function startRealtimeSession(
             true,
             liveVoiceOriginalGoal || spokenText,
             callSessionId,
-            { compactForLocal: preset.id === LOCAL_MLX_PROVIDER_ID },
           );
           cachedBaseSystemPrompt = buildSystemPrompt(
             effectiveVision,
             true,
             liveVoiceOriginalGoal || spokenText,
             callSessionId,
-            { compactForLocal: preset.id === LOCAL_MLX_PROVIDER_ID },
           );
         }
 
@@ -6411,7 +6230,6 @@ export async function startRealtimeSession(
           plan: liveTaskPlan(),
           signal: turnAbort.signal,
           preferLocalSummary: true,
-          isLocalModel: preset.id === LOCAL_MLX_PROVIDER_ID,
         });
         if (compacted.usage) {
           if (callSessionId) {
@@ -6658,10 +6476,9 @@ export async function startRealtimeSession(
         // Human-like slow-thinking bridge: if a cloud LLM turn takes >3.8s before emitting its
         // first token while Halo is completely silent (and user is not speaking), murmur ONE brief
         // droppable natural filler so Halo never feels frozen like a statue on a rare tail-latency turn.
-        // Skip on `local_mlx` so Qwen3-TTS never fights `vllm-mlx` for Apple Silicon Metal GPU mid-prefill!
         const SLOW_THINK_HUM_CUES = ["嗯，我想一下…", "稍等，我看一眼…"];
         let slowThinkVoiceTimer: ReturnType<typeof setTimeout> | null =
-          settings().autoSpeakOutcome && !turnUsedThinkingHum && preset.id !== LOCAL_MLX_PROVIDER_ID
+          settings().autoSpeakOutcome && !turnUsedThinkingHum
             ? setTimeout(() => {
                 slowThinkVoiceTimer = null;
                 if (
@@ -6897,65 +6714,11 @@ export async function startRealtimeSession(
           if (activeStepAbort === stepAbort) activeStepAbort = null;
         }
 
-        let hasToolCalls = response.toolCalls.length > 0;
-        let finalDisplay = await speech.finish(
+        const hasToolCalls = response.toolCalls.length > 0;
+        const finalDisplay = await speech.finish(
           hasToolCalls,
           response.toolCalls.map((tc) => tc.name),
         );
-        // Empty-reply safety net (most commonly seen if a small local model emitted only hidden
-        // reasoning tokens or hit a hiccup): retry ONCE cleanly with minimal thinking so Halo
-        // NEVER leaves the user hanging in dead silence!
-        if (
-          !hasToolCalls &&
-          !finalDisplay.trim() &&
-          !response.text.trim() &&
-          !turnAbort.signal.aborted &&
-          activeTurnRunId === myTurnRunId
-        ) {
-          logEvent({
-            level: "warn",
-            module: "llm",
-            event: "llm.empty_reply_retry",
-            sessionId: callSessionId ?? traceSessionId,
-            runId: callRunId,
-            turnId: voiceTurnId,
-            step,
-            mode: liveTraceMode,
-            ok: false,
-            msg: `Live ${activeModelName || preset.id} returned empty reply; retrying directly`,
-            data: { provider: preset.id, model: activeModelName },
-          });
-          const retryBundle = createStepSpeech();
-          speech = retryBundle.speech;
-          getStreamingId = retryBundle.getStreamingId;
-          beatRecord = retryBundle.beatRecord;
-          activeSpeech = speech;
-          try {
-            const retryMessages: ChatMessage[] = [
-              ...liveConversation,
-              { role: "user", text: "请直接用一两句自然中文口语回答我刚才的话。" },
-            ];
-            response = await callModel({
-              preset,
-              creds,
-              systemPrompt: liveSplitPrompt.staticPrefix,
-              systemPromptDynamic: liveSplitPrompt.dynamicTail,
-              messages: retryMessages,
-              tools: [],
-              thinkingLevelOverride: "minimal",
-              liveVoiceMode: true,
-              signal: turnAbort.signal,
-              onTextDelta: (delta) => {
-                if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-                speech.pushDelta(delta);
-              },
-            });
-            hasToolCalls = response.toolCalls.length > 0;
-            finalDisplay = await speech.finish(false);
-          } catch {
-            // Fall through to graceful spoken fallback below
-          }
-        }
         if (activeSpeech === speech) {
           activeSpeech = null;
         }
@@ -7005,19 +6768,7 @@ export async function startRealtimeSession(
         const cleanReply =
           finalDisplay ||
           parseVoiceToneTag(parseTimingTag(parsePointTag(response.text).spokenText).cleanText)
-            .cleanText ||
-          (!hasToolCalls && !turnAbort.signal.aborted && activeTurnRunId === myTurnRunId
-            ? "刚才我走神了一下，你能再跟我说一遍吗？"
-            : "");
-        if (
-          !hasToolCalls &&
-          !finalDisplay.trim() &&
-          !response.text.trim() &&
-          cleanReply &&
-          settings().autoSpeakOutcome
-        ) {
-          enqueueLiveSystemVoice(cleanReply);
-        }
+            .cleanText;
         const streamingAssistantId = getStreamingId();
         if (speech.hasEnqueuedSpeech() && cleanReply) {
           lastSpokenTurnState = {
@@ -8667,7 +8418,7 @@ export async function startTask(
   const sessionId = session.id;
   const effectivePromptText = (opts?.executionPrompt ?? trimmed).trim();
 
-  if (!hasProviderAuth(preset.id, creds)) {
+  if (!creds.apiKey.trim() && preset.id !== "custom") {
     if (runId === activeRunId) {
       agentStatus.set("idle");
       agentStatusText.set("请先配置模型密钥");

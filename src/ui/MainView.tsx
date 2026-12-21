@@ -53,7 +53,6 @@ import {
 import {
   getVoiceDialectProfile,
   getVoiceReadinessSummary,
-  isLocalBrainReady,
   isLocalVoiceReady,
   outcomeSpeaking,
   toggleSpeakOutcome,
@@ -63,8 +62,6 @@ import {
 import {
   formatHotkeySymbol,
   getControlProvider,
-  hasProviderAuth,
-  LOCAL_MLX_PROVIDER_ID,
   settings,
 } from "../llm/providers";
 import type { PermissionItem } from "../native";
@@ -221,21 +218,11 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
 
 export function MainView(props: MainViewProps) {
   const controlSlot = () => getControlProvider();
-  const hasControlKey = () => {
-    const slot = controlSlot();
-    if (slot.preset.id === LOCAL_MLX_PROVIDER_ID) {
-      return isLocalBrainReady();
-    }
-    return hasProviderAuth(slot.preset.id, slot.creds);
-  };
+  const hasControlKey = () =>
+    Boolean(controlSlot().creds.apiKey.trim()) || controlSlot().preset.id === "custom";
   const hasKey = () => hasControlKey();
   const footerModelSummary = () => {
-    const slot = controlSlot();
-    const baseName = slot.model || slot.preset.shortName;
-    const modelName =
-      slot.preset.id === LOCAL_MLX_PROVIDER_ID && !isLocalBrainReady()
-        ? `${baseName}（未下载）`
-        : baseName;
+    const modelName = controlSlot().model || controlSlot().preset.shortName;
     const voicePart = isLocalVoiceReady()
       ? getVoiceDialectProfile(settings().localTtsVoice).label
       : "未下载语音包";
