@@ -209,6 +209,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           text: mail.text,
           html: mail.html,
           scenario: "beta-launch-invite",
+          listUnsubscribeUrl: unsubscribeUrl,
         },
         emailBinding,
       );

@@ -109,6 +109,12 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     if (!sent.ok) {
       await clearEmailOtp(db, email);
+      if (sent.code === "E_RECIPIENT_SUPPRESSED") {
+        return NextResponse.json(
+          { ok: false, error: "recipient_suppressed" },
+          { status: 422, headers: NO_INDEX_HEADERS },
+        );
+      }
       return NextResponse.json(
         { ok: false, error: "mail_unavailable" },
         { status: 503, headers: NO_INDEX_HEADERS },
@@ -193,6 +199,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           text: welcomeMail.text,
           html: welcomeMail.html,
           scenario: "waitlist-welcome",
+          listUnsubscribeUrl: unsubscribeUrl,
         },
         emailBinding,
       ),

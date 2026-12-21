@@ -31,6 +31,8 @@ export interface D1DatabaseLike {
 export interface EmailSendPayload {
   to: string | string[];
   from: { email: string; name?: string } | string;
+  replyTo?: { email: string; name?: string } | string;
+  headers?: Record<string, string>;
   subject: string;
   text?: string;
   html?: string;

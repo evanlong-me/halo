@@ -134,3 +134,28 @@ export async function GET(request: Request): Promise<NextResponse> {
     locale,
   );
 }
+
+/**
+ * RFC 8058 One-Click Unsubscribe handler for mail clients (`List-Unsubscribe-Post`).
+ */
+export async function POST(request: Request): Promise<NextResponse> {
+  const url = new URL(request.url);
+  const token = url.searchParams.get("token");
+  const [db, kv] = await Promise.all([getD1BindingAsync(), getCacheKvBindingAsync()]);
+  const headers = {
+    "x-robots-tag": "noindex, nofollow",
+    "cache-control": "no-store",
+  };
+
+  if (!db || !token) {
+    return NextResponse.json({ ok: false, error: "invalid_token" }, { status: 400, headers });
+  }
+
+  const removed = await deactivateMemberByUnsubToken(db, token);
+  if (!removed) {
+    return NextResponse.json({ ok: true, unsubscribed: false }, { status: 200, headers });
+  }
+
+  await invalidateWaitlistCountCache(kv);
+  return NextResponse.json({ ok: true, unsubscribed: true }, { status: 200, headers });
+}

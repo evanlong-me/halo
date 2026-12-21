@@ -118,6 +118,8 @@ export const en: Dictionary = {
       invalidCode: "That code does not match. Check your inbox and try again.",
       expiredCode: "This code has expired or hit the attempt limit. Request a new one.",
       mailUnavailable: "Email delivery is temporarily unavailable. Please try again soon.",
+      recipientSuppressed:
+        "This address is temporarily suppressed due to a previous bounce or complaint. Please try another email or contact mail@evanlong.me.",
       generic: "Something went wrong. Please try again.",
     },
   },

@@ -96,6 +96,7 @@ export interface Dictionary {
       invalidCode: string;
       expiredCode: string;
       mailUnavailable: string;
+      recipientSuppressed: string;
       generic: string;
     };
   };
@@ -220,6 +221,8 @@ export const zh: Dictionary = {
       invalidCode: "验证码不正确，请核对后重新输入。",
       expiredCode: "验证码已过期或尝试次数过多，请重新获取。",
       mailUnavailable: "邮件服务暂不可用，请稍后再试。",
+      recipientSuppressed:
+        "该邮箱因历史退信或拒收暂时无法投递，请更换其他邮箱或联系 mail@evanlong.me 解除抑制。",
       generic: "请求未能完成，请稍后重试。",
     },
   },

@@ -133,6 +133,9 @@ export function WaitlistProvider({
       }
       if (code === "invalid_code") return dict.waitlist.errors.invalidCode;
       if (code === "invalid_or_expired_code") return dict.waitlist.errors.expiredCode;
+      if (code === "recipient_suppressed") {
+        return dict.waitlist.errors.recipientSuppressed;
+      }
       if (code === "mail_unavailable" || code === "storage_unavailable") {
         return dict.waitlist.errors.mailUnavailable;
       }
