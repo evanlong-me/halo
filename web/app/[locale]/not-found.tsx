@@ -1,5 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { HaloPointerMark } from "../components/halo-logo";
+
+export const metadata: Metadata = {
+  title: "404",
+  robots: { index: false, follow: false },
+};
 
 export default function NotFound() {
   return (
@@ -12,7 +18,7 @@ export default function NotFound() {
         The requested route does not exist on Halo.
       </p>
       <Link
-        href="/zh"
+        href="/en"
         className="mt-6 inline-flex h-10 items-center rounded-xl bg-ink px-5 text-[14px] font-semibold text-canvas transition-opacity duration-150 hover:opacity-90"
       >
         Return home
