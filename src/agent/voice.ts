@@ -1048,9 +1048,9 @@ export function stopVoiceAll(): void {
  * Immediately aborts if `signal` aborts.
  */
 export async function waitForStandaloneSpeechIdle(
-  maxMs = 12_000,
+  maxMs = 120_000,
   signal?: AbortSignal,
-  opts?: { probeSpeaking?: () => Promise<boolean>; minGraceMs?: number },
+  opts?: { probeSpeaking?: () => Promise<boolean>; minGraceMs?: number; settleQuietMs?: number },
 ): Promise<boolean> {
   if (signal?.aborted) return false;
   const probe =
@@ -1063,15 +1063,26 @@ export async function waitForStandaloneSpeechIdle(
       return Boolean(voiceStatus().speaking);
     });
   const minGrace = Math.max(0, opts?.minGraceMs ?? 120);
+  const settleQuietMs = Math.max(0, opts?.settleQuietMs ?? (opts?.probeSpeaking ? 0 : 220));
   const startedAt = Date.now();
-  const deadline = startedAt + Math.max(120, Math.min(25_000, maxMs));
+  const deadline = startedAt + Math.max(120, Math.min(300_000, maxMs));
   let sawBusy = outcomeSpeaking() || voiceStatus().speaking;
+  let quietSince = 0;
   if (!sawBusy && minGrace === 0) return true;
   while (!signal?.aborted && Date.now() < deadline) {
+    const now = Date.now();
     const busy = await probe();
     if (busy) {
       sawBusy = true;
-    } else if (sawBusy || Date.now() - startedAt >= minGrace) {
+      quietSince = 0;
+    } else if (sawBusy) {
+      if (settleQuietMs === 0) return true;
+      if (quietSince === 0) {
+        quietSince = now;
+      } else if (now - quietSince >= settleQuietMs) {
+        return true;
+      }
+    } else if (now - startedAt >= minGrace) {
       return true;
     }
     await new Promise((r) => setTimeout(r, 85));

@@ -42,6 +42,7 @@ import {
   stopLocalLiveSession,
   syncLiveCursorState,
   toggleLocalLiveMute,
+  waitForLocalSpeechBacklogBelow,
   waitForLocalSpeechIdle,
   type LocalRealtimeMode,
 } from "./local-live";
@@ -1735,9 +1736,9 @@ async function executeToolBody(
       name === "keyboard_hotkey")
   ) {
     if (realtimeLiveActive()) {
-      await waitForLocalSpeechIdle(15_000, signalRef);
-    } else if (outcomeSpeaking()) {
-      await waitForStandaloneSpeechIdle(12_000, signalRef);
+      await waitForLocalSpeechIdle(180_000, signalRef, { minGraceMs: 120, settleQuietMs: 240 });
+    } else if (outcomeSpeaking() || isLocalSpeechBusy()) {
+      await waitForStandaloneSpeechIdle(180_000, signalRef);
     }
     if (signalRef?.aborted) {
       throw new Error("Aborted");
@@ -3129,10 +3130,10 @@ async function executeToolBody(
     }
 
     case "wait_for_speech": {
-      const maxMs = Math.min(Math.max(Number(args.max_ms ?? 15_000), 500), 25_000);
+      const maxMs = Math.min(Math.max(Number(args.max_ms ?? 120_000), 500), 180_000);
       const t0 = Date.now();
       const finished = realtimeLiveActive()
-        ? await waitForLocalSpeechIdle(maxMs, signalRef)
+        ? await waitForLocalSpeechIdle(maxMs, signalRef, { minGraceMs: 180, settleQuietMs: 240 })
         : await waitForStandaloneSpeechIdle(maxMs, signalRef);
       const waitedMs = Date.now() - t0;
       return {
@@ -3144,9 +3145,9 @@ async function executeToolBody(
 
     case "end_voice_session": {
       // Wait for Halo's farewell sentence to finish speaking naturally before closing the session
-      // (260ms grace ensures CoreAudio/TTS poll ticks observe the just-enqueued goodbye speech).
+      // (260ms grace & quiet settle ensure CoreAudio/TTS finish cleanly before hangup).
       // If the user interrupts mid-goodbye (`signalRef.aborted`), keep the live call open!
-      await waitForLocalSpeechIdle(10_000, signalRef, { minGraceMs: 260 });
+      await waitForLocalSpeechIdle(60_000, signalRef, { minGraceMs: 260, settleQuietMs: 260 });
       if (signalRef?.aborted) {
         return {
           ok: true,
@@ -3837,9 +3838,13 @@ async function runLoop(
             return false;
           }
           if (assessToolRisk(tc.name, tc.arguments).requiresConfirmation) return false;
+          const activeCtrlSched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
           if (
-            (spokeInPreviousToolTurn || outcomeSpeaking()) &&
-            (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
+            (spokeInPreviousToolTurn ||
+              outcomeSpeaking() ||
+              isLocalSpeechBusy() ||
+              Boolean(activeCtrlSched?.hasPendingWork())) &&
+            (isVisibleDesktopActionTool(tc.name) ||
               isVisualTeardownToolCall(tc.name, tc.arguments))
           ) {
             return false;
@@ -4364,17 +4369,27 @@ async function runLoop(
               agentStatusText.set(friendlyToolStatus(tc.name));
             });
             // Control Mode speech-action sync:
-            // - Visual teardown (`annotate_screen(clear)`) or explicit `wait_for_speech: true` waits cleanly.
-            // - Otherwise, when using our unified shallow speech scheduler, advancing to a new visible
-            //   desktop action naturally finishes the active short clause and drops stale un-spoken ones.
+            // Whenever voice narration is active or queued (including explicit `wait_for_speech`
+            // or visual teardown), let speech finish and settle calmly before committing visible
+            // desktop actions so mouth and hand stay neatly aligned.
+            const activeCtrlSched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
+            const controlSpeechActive =
+              Boolean(activeCtrlSched?.hasPendingWork()) ||
+              isLocalSpeechBusy() ||
+              spokeInPreviousToolTurn ||
+              outcomeSpeaking();
             if (
               isVisualTeardownToolCall(tc.name, tc.arguments) ||
-              tc.arguments?.wait_for_speech === true
+              tc.arguments?.wait_for_speech === true ||
+              (isVisibleDesktopActionTool(tc.name) && controlSpeechActive)
             ) {
               if (controlSpeechScheduler) {
-                await waitForLocalSpeechIdle(12_000, signalRef, { minGraceMs: 180 });
+                await waitForLocalSpeechIdle(180_000, signalRef, {
+                  minGraceMs: 220,
+                  settleQuietMs: 240,
+                });
               } else if (spokeInPreviousToolTurn || outcomeSpeaking()) {
-                await waitForStandaloneSpeechIdle(12_000, signalRef);
+                await waitForStandaloneSpeechIdle(180_000, signalRef);
               }
               if (signalRef.aborted || runId !== activeRunId) {
                 appendMissingToolPlaceholders(
@@ -4383,22 +4398,11 @@ async function runLoop(
                 );
                 return;
               }
-            } else if (isVisibleDesktopActionTool(tc.name)) {
-              if (controlSpeechScheduler) {
+              if (isVisibleDesktopActionTool(tc.name)) {
                 advanceControlBeat("control_action");
-              } else if (
-                (spokeInPreviousToolTurn || outcomeSpeaking()) &&
-                LIVE_VISUAL_COMPANION_TOOLS.has(tc.name)
-              ) {
-                await waitForStandaloneSpeechIdle(12_000, signalRef);
-                if (signalRef.aborted || runId !== activeRunId) {
-                  appendMissingToolPlaceholders(
-                    response.toolCalls.slice(tcIdx),
-                    "Task stopped by user before tool execution.",
-                  );
-                  return;
-                }
               }
+            } else if (isVisibleDesktopActionTool(tc.name)) {
+              advanceControlBeat("control_action");
             }
             const tExec0 = Date.now();
             result = await executeControlToolWithVisualSync(tc);
@@ -4733,6 +4737,7 @@ export function decidePreToolSpeechGate(input: {
   hasEnqueuedSpeechInThisStep: boolean;
   hasHeldVisualSpeechInThisStep: boolean;
   priorOrCurrentSpeechBusy: boolean;
+  priorBeatSpeechBusy?: boolean;
 }): PreToolSpeechGate {
   if (!input.priorOrCurrentSpeechBusy || input.toolCalls.length === 0) {
     return "none";
@@ -4759,9 +4764,13 @@ export function decidePreToolSpeechGate(input: {
       !LIVE_VISUAL_COMPANION_TOOLS.has(tc.name),
   );
 
-  // Protect prior beat's speech before drawing a new screen annotation or updating Halo Board!
+  // Protect prior beat's speech before drawing a new screen annotation!
   if (hasVisualPresentation) {
-    if (!input.hasEnqueuedSpeechInThisStep || input.hasHeldVisualSpeechInThisStep) {
+    if (
+      input.priorBeatSpeechBusy ||
+      !input.hasEnqueuedSpeechInThisStep ||
+      input.hasHeldVisualSpeechInThisStep
+    ) {
       return "wait_idle";
     }
     if (input.timingMode === "speak_first" && hasStrictPostSpeech) {
@@ -4786,6 +4795,31 @@ export function decidePreToolSpeechGate(input: {
   }
 
   return "none";
+}
+
+/**
+ * Determines whether a streamed tool call in Live Voice Mode may start executing mid-SSE
+ * before the cloud LLM finishes its turn and before `decidePreToolSpeechGate` runs.
+ *
+ * All visible desktop actions (`mouse_*`, `keyboard_*`, `open_*`, `screen_sweep_sample`,
+ * `annotate_screen`) MUST wait until cloud thinking/streaming has settled and active speech
+ * has landed cleanly so hands never jump ahead of the mouth.
+ */
+export function canStreamExecuteVoiceTool(input: {
+  toolCall: { name: string; arguments?: Record<string, unknown> };
+  sawReadOnlyInStream: boolean;
+  hasLiveTurnSteers: boolean;
+  requiresConfirmation: boolean;
+}): boolean {
+  if (input.sawReadOnlyInStream) return false;
+  if (isConcurrentSafeTool(input.toolCall.name)) return false;
+  if (input.toolCall.name === "end_voice_session") return false;
+  if (input.requiresConfirmation) return false;
+  if (isVisibleDesktopActionTool(input.toolCall.name)) return false;
+  if (isVisualTeardownToolCall(input.toolCall.name, input.toolCall.arguments)) return false;
+  if (input.hasLiveTurnSteers) return false;
+  if (input.toolCall.arguments?.wait_for_speech === true) return false;
+  return true;
 }
 
 const LIVE_APP_LAUNCH_TOOLS = new Set(["open_app", "open_url", "open_path"]);
@@ -6390,10 +6424,10 @@ export async function startRealtimeSession(
             hasToolCalls: false,
           };
           stepBeatRecords.set(stepBeatId, beatRecord);
-          // Universal beat-aware shallow speech pipeline:
-          // streams voice fluidly with cohesive prosody while preserving all genuine LLM-spoken
-          // clauses in order across steps (never dropping queued narration when the next beat
-          // starts; only un-spoken synthetic fallback fillers remain droppable).
+          // Settled thought-speech-action cadence (`speak_first` default):
+          // streams spoken clauses immediately as tokens arrive while holding visible desktop
+          // actions until cloud streaming settles and active speech lands cleanly (unless the
+          // model explicitly emits `[TIMING:visual_first]` or `[TIMING:act_first]`).
           const speech = new LocalSpeechPipeline({
             turnGen: activeSharedTurnGen,
             stepIndex: step,
@@ -6401,7 +6435,7 @@ export async function startRealtimeSession(
             scheduler: turnSpeechSchedulerLocal,
             defaultDroppable: false,
             contextHint: spokenText,
-            initialTimingMode: "concurrent",
+            initialTimingMode: "speak_first",
             deferPrematureCompletion: tools.length > 0,
             isSpeakerActive: isLocalSpeakerActive,
             onFirstClause: () => {
@@ -6531,24 +6565,23 @@ export async function startRealtimeSession(
         };
 
         // Streaming ActionQueue in Realtime Voice Mode:
-        // Overlaps LLM SSE streaming with sequential local tool execution (zero artificial batch deferrals).
+        // Only allows non-visible bookkeeping tools to overlap SSE streaming; all visible desktop
+        // actions wait until cloud thinking settles and `decidePreToolSpeechGate` confirms speech
+        // has landed cleanly so hands never jump ahead of the mouth.
         let voiceStreamSawReadOnly = false;
         const voiceActionQueue = new StreamingActionQueue<ToolExecOutcome>({
           signal: stepAbort.signal,
           canStreamExecute: (tc) => {
-            if (voiceStreamSawReadOnly) return false;
             if (isConcurrentSafeTool(tc.name)) {
               voiceStreamSawReadOnly = true;
               return false;
             }
-            if (tc.name === "end_voice_session") return false;
-            if (assessToolRisk(tc.name, tc.arguments).requiresConfirmation) return false;
-            if (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) || isVisualTeardownToolCall(tc.name, tc.arguments)) {
-              return false;
-            }
-            if (liveTurnSteers.length > 0) return false;
-            if (tc.arguments?.wait_for_speech === true) return false;
-            return true;
+            return canStreamExecuteVoiceTool({
+              toolCall: tc,
+              sawReadOnlyInStream: voiceStreamSawReadOnly,
+              hasLiveTurnSteers: liveTurnSteers.length > 0,
+              requiresConfirmation: assessToolRisk(tc.name, tc.arguments).requiresConfirmation,
+            });
           },
           executor: async (tc) => {
             if (isVisibleDesktopActionTool(tc.name)) {
@@ -6651,6 +6684,14 @@ export async function startRealtimeSession(
               clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.markToolCallStarted(toolName);
+              // Keep the calm "说话中…" status while Halo is still narrating before a visible
+              // desktop action, instead of flashing a premature "点击/快捷键" spinner mid-sentence.
+              if (
+                isVisibleDesktopActionTool(toolName) &&
+                (speech.hasEnqueuedSpeech() || isLocalSpeechBusy())
+              ) {
+                return;
+              }
               const label = friendlyToolStatus(toolName);
               realtimeLiveStatus.set(label);
               setCursorStatus(label, undefined, "spinner", undefined, {
@@ -6945,9 +6986,12 @@ export async function startRealtimeSession(
           advanceBeatForStep("next_beat_batch_action");
         }
 
-        // Only pause before tool execution when explicitly requested (`wait_for_speech: true`),
-        // or on visual teardown (`end_voice_session` / clearing annotations) so farewells aren't cut off.
+        // Settled speech-action gate ("先想完、说稳、再动手"):
+        // Under default `speak_first` (or explicit `wait_for_speech` / teardown), waits calmly
+        // with progress-aware tracking and a brief natural breath settle until active narration
+        // completes before committing visible desktop mutations (page flips, clicks, typing).
         const effectiveTimingMode = speech.getEffectiveTimingMode();
+        const priorBeatSpeechBusy = turnSpeechSchedulerLocal.hasQueuedWorkBeforeBeat(stepBeatId);
         const priorOrCurrentSpeechActive = speech.hasEnqueuedSpeech() || isLocalSpeechBusy();
         const preToolGate = decidePreToolSpeechGate({
           timingMode: effectiveTimingMode,
@@ -6955,13 +6999,31 @@ export async function startRealtimeSession(
           hasEnqueuedSpeechInThisStep: speech.hasEnqueuedSpeech(),
           hasHeldVisualSpeechInThisStep: speech.hasHeldVisualSpeech(),
           priorOrCurrentSpeechBusy: priorOrCurrentSpeechActive,
+          priorBeatSpeechBusy,
         });
         if (
           preToolGate === "wait_idle" &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId
         ) {
-          await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+          if (isLocalSpeakerActive() && !realtimeLiveMuted()) {
+            realtimeLiveStatus.set("说话中…");
+            syncLiveCursorState("speaking", { keepDetached: turnUsedSpatialMouse });
+          }
+          await waitForLocalSpeechIdle(180_000, turnAbort.signal, {
+            minGraceMs: 260,
+            settleQuietMs: 260,
+          });
+          if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+        } else if (
+          preToolGate === "wait_audio_start_or_backlog" &&
+          !turnAbort.signal.aborted &&
+          activeTurnRunId === myTurnRunId
+        ) {
+          if (speech.hasEnqueuedSpeech() && !isLocalSpeakerActive()) {
+            await speech.waitForAudioStart(900, turnAbort.signal);
+          }
+          await waitForLocalSpeechBacklogBelow(1400, 2600, 6000, turnAbort.signal);
           if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
         }
 
@@ -7135,7 +7197,10 @@ export async function startRealtimeSession(
                   ((effectiveTimingMode === "speak_first" || effectiveTimingMode === "visual_first") &&
                     LIVE_SPEAK_FIRST_GATED_TOOLS.has(tc.name)))
               ) {
-                await waitForLocalSpeechIdle(15_000, turnAbort.signal, { minGraceMs: 220 });
+                await waitForLocalSpeechIdle(180_000, turnAbort.signal, {
+                  minGraceMs: 260,
+                  settleQuietMs: 260,
+                });
                 if (voiceTakeoverPaused || turnAbort.signal.reason === "human_takeover") {
                   voiceActionQueue.haltPending();
                   pauseVoiceTurnForTakeover(response.toolCalls.slice(i));

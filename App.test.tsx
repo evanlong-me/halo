@@ -38,6 +38,7 @@ import {
   buildGuiTraceEntry,
   buildSystemPromptParts,
   buildWorkingMemoryEchoSection,
+  canStreamExecuteVoiceTool,
   decidePreToolSpeechGate,
   decideTaskRouting,
   extractSpokenSummary,
@@ -6736,4 +6737,117 @@ test("non-droppable live voice narration preserves all queued clauses across bea
   ).toBeNull();
 
   scheduler.disposeWhenIdle();
+});
+
+test("settled thought-speech-action rhythm blocks mid-stream desktop jump-ahead, bridges post-dispatch IPC gaps, and confirms quiet settle before acting", async () => {
+  // 1. Live Voice Mode never stream-executes visible desktop actions mid-SSE before speech settles
+  for (const name of [
+    "mouse_click",
+    "mouse_move",
+    "mouse_drag",
+    "mouse_scroll",
+    "keyboard_hotkey",
+    "keyboard_type",
+    "open_app",
+    "open_url",
+    "annotate_screen",
+    "screen_sweep_sample",
+  ]) {
+    expect(
+      canStreamExecuteVoiceTool({
+        toolCall: { name, arguments: {} },
+        sawReadOnlyInStream: false,
+        hasLiveTurnSteers: false,
+        requiresConfirmation: false,
+      }),
+    ).toBe(false);
+  }
+  expect(
+    canStreamExecuteVoiceTool({
+      toolCall: { name: "memory_save", arguments: { content: "note" } },
+      sawReadOnlyInStream: false,
+      hasLiveTurnSteers: false,
+      requiresConfirmation: false,
+    }),
+  ).toBe(true);
+
+  // 2. Default `speak_first` gates page flips, clicks, typing, and prior-beat overlap behind `wait_idle`
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "speak_first",
+      toolCalls: [{ name: "keyboard_hotkey", arguments: { keys: ["right"] } }],
+      hasEnqueuedSpeechInThisStep: true,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "speak_first",
+      toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 500 } }],
+      hasEnqueuedSpeechInThisStep: false,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "speak_first",
+      toolCalls: [{ name: "annotate_screen", arguments: { x: 400, y: 300 } }],
+      hasEnqueuedSpeechInThisStep: true,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+      priorBeatSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+
+  // 3. `LiveSpeechBeatScheduler.hasPendingWork()` stays true during post-dispatch IPC hold window
+  // until audio telemetry confirms synthesis/playback started
+  const holdScheduler = new LiveSpeechBeatScheduler({
+    turnGen: 950,
+    inFlightHoldMs: 220,
+    telemetryProbe: () => ({ speaking: false, ttsInFlight: false, bufferedMs: 0 }),
+    dispatchSink: async () => true,
+  });
+  holdScheduler.enqueue({
+    turnGen: 950,
+    beatId: 1,
+    clause: "先说完这一句再翻页。",
+    voice: "Vivian",
+    instruct: "",
+    droppable: false,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(holdScheduler.getPendingCount()).toBe(0);
+  expect(holdScheduler.hasPendingWork()).toBe(true);
+  holdScheduler.onAudioTelemetry({ speaking: true, ttsInFlight: true, bufferedMs: 1200 });
+  expect(holdScheduler.hasPendingWork()).toBe(false);
+  holdScheduler.disposeWhenIdle();
+
+  // 4. `waitForLocalSpeechIdle` resists brief inter-clause silence flickers via `settleQuietMs`
+  // and exits safely on stalled non-advancing telemetry via `stallTimeoutMs`
+  let tick = 0;
+  // Ticks: busy, busy, 1-tick gap (false), busy again (next clause!), then quiet continuously
+  const busyPattern = [true, true, false, true, true, false, false, false, false, false, false];
+  const drained = await waitForLocalSpeechIdle(2_000, undefined, {
+    minGraceMs: 0,
+    settleQuietMs: 100,
+    probeBusy: () => {
+      const val = busyPattern[Math.min(tick, busyPattern.length - 1)];
+      tick += 1;
+      return val;
+    },
+  });
+  expect(drained).toBe(true);
+  expect(tick).toBeGreaterThanOrEqual(7);
+
+  const stalled = await waitForLocalSpeechIdle(5_000, undefined, {
+    minGraceMs: 0,
+    settleQuietMs: 0,
+    stallTimeoutMs: 1_000,
+    probeBusy: () => true,
+    probeProgress: () => "stuck:1:1:10:0:1",
+  });
+  expect(stalled).toBe(false);
 });

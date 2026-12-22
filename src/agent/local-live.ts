@@ -357,6 +357,16 @@ export function hasScheduledLocalSpeech(): boolean {
   return false;
 }
 
+function getLocalSpeechProgressSignature(): string {
+  let pendingTotal = 0;
+  let dispatchTotal = 0;
+  for (const scheduler of activeSpeechSchedulers) {
+    pendingTotal += scheduler.getPendingCount();
+    dispatchTotal += scheduler.getDispatchCount();
+  }
+  return `${latestSpeakerActive ? 1 : 0}:${latestTtsInFlight ? 1 : 0}:${Math.round(latestBufferedMs / 100)}:${pendingTotal}:${dispatchTotal}`;
+}
+
 export function cancelAllActiveSpeechSchedulers(): void {
   for (const scheduler of Array.from(activeSpeechSchedulers)) {
     scheduler.cancelAll();
@@ -389,27 +399,69 @@ export function isLocalSpeechBusy(): boolean {
 }
 
 /**
- * Waits until Halo finishes speaking any queued/in-flight TTS narration (used for explicit
- * step-by-step guided narration like "鼠标走一步、语音介绍一步" or "说完谢幕语再停录屏").
- * Immediately aborts if `signal` aborts or the user interrupts via barge-in.
+ * Waits until Halo finishes speaking any queued/in-flight TTS narration (used for speech-action
+ * synchronization like "说完再翻页/点击" or "说完谢幕语再停录屏").
+ *
+ * Progress-aware & breath-settled:
+ * - Never prematurely cuts off healthy long narrations (e.g. 40-60s slide presentations) while
+ *   audio buffers or scheduled clauses are actively advancing; only breaks early if the audio
+ *   pipeline stalls with zero progress for `stallTimeoutMs` (default 20s).
+ * - Requires `settleQuietMs` (default 240ms in live audio) of unbroken silence after speech ends
+ *   so brief inter-clause IPC gaps never cause premature action jump-ahead, and the hand moves
+ *   with a natural human breath beat right after the last word lands.
+ * - Immediately aborts if `signal` aborts (barge-in, stop, or mouse takeover).
  */
 export async function waitForLocalSpeechIdle(
-  maxMs = 15_000,
+  maxMs = 180_000,
   signal?: AbortSignal,
-  opts?: { probeBusy?: () => boolean; minGraceMs?: number },
+  opts?: {
+    probeBusy?: () => boolean;
+    minGraceMs?: number;
+    settleQuietMs?: number;
+    stallTimeoutMs?: number;
+    probeProgress?: () => string;
+  },
 ): Promise<boolean> {
   if (signal?.aborted) return false;
   const probe = opts?.probeBusy ?? isLocalSpeechBusy;
+  const progressProbe =
+    opts?.probeProgress ?? (opts?.probeBusy ? undefined : getLocalSpeechProgressSignature);
   // Give a brief grace window if audio was just enqueued and CoreAudio/TTS hasn't flipped yet.
   const minGrace = Math.max(0, opts?.minGraceMs ?? 120);
+  // Require continuous silence after speech finishes so inter-clause gaps never leak early actions.
+  const settleQuietMs = Math.max(0, opts?.settleQuietMs ?? (opts?.probeBusy ? 0 : 240));
+  const stallTimeoutMs = Math.max(1_000, opts?.stallTimeoutMs ?? 20_000);
   const startedAt = Date.now();
-  const deadline = startedAt + Math.max(120, Math.min(30_000, maxMs));
+  const deadline = startedAt + Math.max(120, Math.min(300_000, maxMs));
   let sawBusy = probe();
+  let quietSince = 0;
+  let lastProgressSig = progressProbe ? progressProbe() : "";
+  let lastProgressAt = startedAt;
   while (!signal?.aborted && Date.now() < deadline) {
+    const now = Date.now();
     const busy = probe();
     if (busy) {
       sawBusy = true;
-    } else if (sawBusy || Date.now() - startedAt >= minGrace) {
+      quietSince = 0;
+      if (progressProbe) {
+        const sig = progressProbe();
+        if (sig !== lastProgressSig) {
+          lastProgressSig = sig;
+          lastProgressAt = now;
+        } else if (now - lastProgressAt >= stallTimeoutMs) {
+          return false;
+        }
+      }
+    } else if (sawBusy) {
+      if (settleQuietMs === 0) {
+        return true;
+      }
+      if (quietSince === 0) {
+        quietSince = now;
+      } else if (now - quietSince >= settleQuietMs) {
+        return true;
+      }
+    } else if (now - startedAt >= minGrace) {
       return true;
     }
     await new Promise((r) => setTimeout(r, 35));
@@ -523,6 +575,7 @@ export class LiveSpeechBeatScheduler {
   ) => Promise<boolean | void>;
 
   private seq = 0;
+  private dispatchCount = 0;
   private activeBeatId = 0;
   private pending: ScheduledSpeechItem[] = [];
   private dispatching = false;
@@ -569,11 +622,27 @@ export class LiveSpeechBeatScheduler {
   }
 
   hasPendingWork(): boolean {
-    return !this.cancelled && !this.disposed && (this.pending.length > 0 || this.dispatching);
+    if (this.cancelled || this.disposed) return false;
+    if (this.pending.length > 0 || this.dispatching) return true;
+    // Bridge the brief IPC window right after dispatching the final clause until
+    // `voiceStreamPoll` observes `ttsInFlight` / `speaking` / `bufferedMs` from Rust.
+    if (!this.sawSynthActiveSinceDispatch && Date.now() < this.inFlightHoldUntilMs) {
+      return true;
+    }
+    return false;
   }
 
   getPendingCount(): number {
     return this.pending.length;
+  }
+
+  getDispatchCount(): number {
+    return this.dispatchCount;
+  }
+
+  hasQueuedWorkBeforeBeat(beatId: number): boolean {
+    if (this.cancelled || this.disposed) return false;
+    return this.pending.some((item) => item.beatId < beatId);
   }
 
   getActiveBeatId(): number {
@@ -694,7 +763,7 @@ export class LiveSpeechBeatScheduler {
   /** Reactive telemetry push from 30ms `voiceStreamPoll` (or unit tests). */
   onAudioTelemetry(snapshot: LocalAudioTelemetrySnapshot): void {
     if (this.cancelled || this.disposed) return;
-    if (snapshot.ttsInFlight) {
+    if (snapshot.ttsInFlight || snapshot.speaking || snapshot.bufferedMs > 0) {
       this.sawSynthActiveSinceDispatch = true;
     }
     if (this.pending.length > 0) {
@@ -848,8 +917,11 @@ export class LiveSpeechBeatScheduler {
         finalInstruct,
       );
       const accepted = res !== false && !this.cancelled && !this.disposed;
-      if (accepted && this.inFlightHoldMs > 0) {
-        this.inFlightHoldUntilMs = Date.now() + this.inFlightHoldMs;
+      if (accepted) {
+        this.dispatchCount += 1;
+        if (this.inFlightHoldMs > 0) {
+          this.inFlightHoldUntilMs = Date.now() + this.inFlightHoldMs;
+        }
       }
       for (const item of batchItems) {
         try {
