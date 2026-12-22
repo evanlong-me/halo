@@ -218,6 +218,9 @@ export interface HumanTakeoverResult {
   distance: number;
   cursorX: number;
   cursorY: number;
+  physicalEventVerified?: boolean;
+  physicalMoveEvents?: number;
+  physicalDragOrClick?: boolean;
 }
 
 export interface StreamMicPollResult {

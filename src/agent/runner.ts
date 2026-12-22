@@ -1640,8 +1640,41 @@ async function executeTool(
   }
 }
 
-const HUMAN_TAKEOVER_THRESHOLD_PX = 80;
+const HUMAN_TAKEOVER_THRESHOLD_PX = 180;
+const HUMAN_TAKEOVER_INSTANT_SWEEP_PX = 320;
 const HUMAN_TAKEOVER_WATCH_INTERVAL_MS = 200;
+const HUMAN_TAKEOVER_CONFIRM_POLLS = 2;
+
+export function shouldConfirmHumanTakeover(
+  sample: {
+    moved?: boolean;
+    distance?: number;
+    physicalEventVerified?: boolean;
+    physicalMoveEvents?: number;
+    physicalDragOrClick?: boolean;
+  } | null,
+  prevStreak: number,
+): { confirm: boolean; nextStreak: number; reason?: "drag_or_click" | "large_sweep" | "sustained_move" } {
+  if (!sample?.moved) {
+    return { confirm: false, nextStreak: 0 };
+  }
+  const dist = typeof sample.distance === "number" ? sample.distance : 0;
+  const moveEvents = typeof sample.physicalMoveEvents === "number" ? sample.physicalMoveEvents : 0;
+  if (sample.physicalDragOrClick) {
+    return { confirm: true, nextStreak: HUMAN_TAKEOVER_CONFIRM_POLLS, reason: "drag_or_click" };
+  }
+  if (
+    dist >= HUMAN_TAKEOVER_INSTANT_SWEEP_PX &&
+    (sample.physicalEventVerified !== true || moveEvents >= 6)
+  ) {
+    return { confirm: true, nextStreak: HUMAN_TAKEOVER_CONFIRM_POLLS, reason: "large_sweep" };
+  }
+  const nextStreak = prevStreak + 1;
+  if (nextStreak >= HUMAN_TAKEOVER_CONFIRM_POLLS) {
+    return { confirm: true, nextStreak, reason: "sustained_move" };
+  }
+  return { confirm: false, nextStreak };
+}
 /** Ref-counter for active `annotate_screen` strokes so the JS takeover pollers never interrupt drawing. */
 let activeAnnotateScreenDepth = 0;
 const HUMAN_TAKEOVER_GUARDED_TOOLS = new Set([
@@ -1669,6 +1702,23 @@ async function executeToolBody(
   if (s.mouseTakeoverGuard && HUMAN_TAKEOVER_GUARDED_TOOLS.has(name)) {
     const takeover = await Native.checkHumanTakeover(HUMAN_TAKEOVER_THRESHOLD_PX).catch(() => null);
     if (takeover?.moved) {
+      logEvent({
+        level: "debug",
+        module: "tool",
+        event: "tool.human_takeover_probe",
+        ok: false,
+        msg: `Pre-tool mouse takeover detected before ${name}`,
+        data: {
+          tool: name,
+          thresholdPx: HUMAN_TAKEOVER_THRESHOLD_PX,
+          distance: Math.round(takeover.distance ?? 0),
+          cursorX: Math.round(takeover.cursorX ?? 0),
+          cursorY: Math.round(takeover.cursorY ?? 0),
+          physicalEventVerified: Boolean(takeover.physicalEventVerified),
+          physicalMoveEvents: takeover.physicalMoveEvents ?? 0,
+          physicalDragOrClick: Boolean(takeover.physicalDragOrClick),
+        },
+      });
       controlInputGuard.invalidate("human_takeover");
       void Native.cancelActiveExecution().catch(() => undefined);
       throw new Error("__HUMAN_TAKEOVER__");
@@ -3328,11 +3378,14 @@ async function runLoop(
   let takeoverPausedInRun = false;
   let takeoverWatchTimer: ReturnType<typeof setInterval> | null = null;
   let takeoverWatchInFlight = false;
+  let takeoverConfirmStreak = 0;
+  let lastControlTakeoverMeta: Record<string, unknown> | null = null;
   const runFetchedSources: Array<{ title: string; url: string; content: string }> = [];
   const runStartedAt = Date.now();
   const activeModelName = (creds.model || preset.defaultModel || "").trim();
 
   const stopTakeoverWatcher = () => {
+    takeoverConfirmStreak = 0;
     if (takeoverWatchTimer) {
       clearInterval(takeoverWatchTimer);
       takeoverWatchTimer = null;
@@ -3376,7 +3429,12 @@ async function runLoop(
       ok: true,
       durationMs: Date.now() - runStartedAt,
       msg: "Paused control run automatically due to physical mouse takeover",
-      data: { turns: turnCount, planSteps: liveTaskPlan().length },
+      data: {
+        turns: turnCount,
+        planSteps: liveTaskPlan().length,
+        thresholdPx: HUMAN_TAKEOVER_THRESHOLD_PX,
+        ...(lastControlTakeoverMeta ?? {}),
+      },
     });
   };
 
@@ -3392,12 +3450,24 @@ async function runLoop(
         signalRef.aborted ||
         runId !== activeRunId
       ) {
+        takeoverConfirmStreak = 0;
         return;
       }
       takeoverWatchInFlight = true;
       void Native.checkHumanTakeover(HUMAN_TAKEOVER_THRESHOLD_PX)
         .then((res) => {
-          if (res?.moved && !takeoverPausedInRun && !signalRef.aborted && runId === activeRunId) {
+          const decision = shouldConfirmHumanTakeover(res, takeoverConfirmStreak);
+          takeoverConfirmStreak = decision.nextStreak;
+          if (decision.confirm && !takeoverPausedInRun && !signalRef.aborted && runId === activeRunId) {
+            lastControlTakeoverMeta = {
+              trigger: decision.reason ?? "watcher",
+              distance: Math.round(res?.distance ?? 0),
+              cursorX: Math.round(res?.cursorX ?? 0),
+              cursorY: Math.round(res?.cursorY ?? 0),
+              physicalEventVerified: Boolean(res?.physicalEventVerified),
+              physicalMoveEvents: res?.physicalMoveEvents ?? 0,
+              physicalDragOrClick: Boolean(res?.physicalDragOrClick),
+            };
             takeoverPausedInRun = true;
             controlInputGuard.invalidate("human_takeover");
             void Native.cancelActiveExecution().catch(() => undefined);
@@ -3413,12 +3483,13 @@ async function runLoop(
 
   let controlSpeechScheduler: LiveSpeechBeatScheduler | null = null;
   let controlBeatSeq = 0;
+  let activeControlBeatId = 0;
   const controlVisualSync = effectiveVision
     ? new LiveVisualSyncController({
         onExternalSceneShift: () => {
           const sched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
-          if (sched) {
-            sched.supersedeOlderBeats(++controlBeatSeq, "visual_scene_shift");
+          if (sched && activeControlBeatId > 0) {
+            sched.supersedeOlderBeats(activeControlBeatId, "visual_scene_shift");
           }
         },
         onClearStaleAnnotation: () => {
@@ -3521,6 +3592,7 @@ async function runLoop(
   try {
     while (true) {
       const controlTurnBeatId = ++controlBeatSeq;
+      activeControlBeatId = controlTurnBeatId;
       let controlTurnSuperseded = false;
       let controlStepMutatedScreen = false;
       let controlStepLaunchedApp = false;
@@ -4412,7 +4484,7 @@ async function runLoop(
                 spokeInPreviousToolTurn = true;
                 speakControlBeat(result.spokenText, {
                   beatId: controlTurnBeatId,
-                  droppable: true,
+                  droppable: false,
                   contextHint: liveOriginalGoal,
                   allowSystemFallback: forceSpeakOutcome,
                 });
@@ -5832,8 +5904,11 @@ export async function startRealtimeSession(
     let voiceTakeoverPaused = false;
     let voiceTakeoverTimer: ReturnType<typeof setInterval> | null = null;
     let voiceTakeoverProbing = false;
+    let voiceTakeoverConfirmStreak = 0;
+    let lastVoiceTakeoverMeta: Record<string, unknown> | null = null;
 
     const stopVoiceTakeoverWatcher = () => {
+      voiceTakeoverConfirmStreak = 0;
       if (voiceTakeoverTimer) {
         clearInterval(voiceTakeoverTimer);
         voiceTakeoverTimer = null;
@@ -5852,17 +5927,29 @@ export async function startRealtimeSession(
           turnAbort.signal.aborted ||
           activeTurnRunId !== myTurnRunId
         ) {
+          voiceTakeoverConfirmStreak = 0;
           return;
         }
         voiceTakeoverProbing = true;
         void Native.checkHumanTakeover(HUMAN_TAKEOVER_THRESHOLD_PX)
           .then((res) => {
+            const decision = shouldConfirmHumanTakeover(res, voiceTakeoverConfirmStreak);
+            voiceTakeoverConfirmStreak = decision.nextStreak;
             if (
-              res?.moved &&
+              decision.confirm &&
               !voiceTakeoverPaused &&
               !turnAbort.signal.aborted &&
               activeTurnRunId === myTurnRunId
             ) {
+              lastVoiceTakeoverMeta = {
+                trigger: decision.reason ?? "watcher",
+                distance: Math.round(res?.distance ?? 0),
+                cursorX: Math.round(res?.cursorX ?? 0),
+                cursorY: Math.round(res?.cursorY ?? 0),
+                physicalEventVerified: Boolean(res?.physicalEventVerified),
+                physicalMoveEvents: res?.physicalMoveEvents ?? 0,
+                physicalDragOrClick: Boolean(res?.physicalDragOrClick),
+              };
               voiceTakeoverPaused = true;
               void Native.cancelActiveExecution().catch(() => undefined);
               activeSpeech?.cancel();
@@ -5948,6 +6035,10 @@ export async function startRealtimeSession(
         ok: true,
         durationMs: Date.now() - turnStartedAt,
         msg: "Paused live voice task automatically due to physical mouse takeover",
+        data: {
+          thresholdPx: HUMAN_TAKEOVER_THRESHOLD_PX,
+          ...(lastVoiceTakeoverMeta ?? {}),
+        },
       });
     };
 
@@ -6042,10 +6133,13 @@ export async function startRealtimeSession(
       turnSpeechScheduler = turnSpeechSchedulerLocal;
       activeTurnScheduler = turnSpeechSchedulerLocal;
       let turnBeatSeq = 0;
+      let activeVoiceBeatId = 0;
       const turnVisualSyncLocal = effectiveVision
         ? new LiveVisualSyncController({
             onExternalSceneShift: () => {
-              turnSpeechSchedulerLocal.supersedeOlderBeats(++turnBeatSeq, "visual_scene_shift");
+              if (activeVoiceBeatId > 0) {
+                turnSpeechSchedulerLocal.supersedeOlderBeats(activeVoiceBeatId, "visual_scene_shift");
+              }
             },
             onClearStaleAnnotation: () => {
               setCursorCircleHoldActive(false);
@@ -6075,6 +6169,7 @@ export async function startRealtimeSession(
       for (let step = 0; step < maxSteps; step++) {
         activeStepIndex = step;
         const stepBeatId = ++turnBeatSeq;
+        activeVoiceBeatId = stepBeatId;
         let stepSupersededOlder = false;
         let voiceStepMutatedScreen = false;
         let voiceStepLaunchedApp = false;
@@ -6097,7 +6192,7 @@ export async function startRealtimeSession(
             });
             if (!guard.allow) {
               onDriftHalt?.();
-              turnSpeechSchedulerLocal.supersedeOlderBeats(++turnBeatSeq, "visual_drift_guard");
+              turnSpeechSchedulerLocal.supersedeOlderBeats(stepBeatId, "visual_drift_guard");
               const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
               if (fresh) {
                 if (fresh.frameHash) lastFedFrameHash = fresh.frameHash;
@@ -6295,15 +6390,16 @@ export async function startRealtimeSession(
             hasToolCalls: false,
           };
           stepBeatRecords.set(stepBeatId, beatRecord);
-          // Universal 知行合一 beat-aware shallow speech pipeline:
-          // streams voice fluidly with cohesive prosody while naturally self-cancelling stale
-          // un-spoken clauses whenever a subsequent step advances.
+          // Universal beat-aware shallow speech pipeline:
+          // streams voice fluidly with cohesive prosody while preserving all genuine LLM-spoken
+          // clauses in order across steps (never dropping queued narration when the next beat
+          // starts; only un-spoken synthetic fallback fillers remain droppable).
           const speech = new LocalSpeechPipeline({
             turnGen: activeSharedTurnGen,
             stepIndex: step,
             beatId: stepBeatId,
             scheduler: turnSpeechSchedulerLocal,
-            defaultDroppable: tools.length > 0,
+            defaultDroppable: false,
             contextHint: spokenText,
             initialTimingMode: "concurrent",
             deferPrematureCompletion: tools.length > 0,

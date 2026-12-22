@@ -85,7 +85,7 @@ export function evaluateExternalVisualDrift(params: {
 }): VisualDriftEvent | null {
   const { pulse } = params;
   if (!pulse.running || pulse.seq <= 0) return null;
-  const graceMs = params.selfActionGraceMs ?? 650;
+  const graceMs = params.selfActionGraceMs ?? 1200;
   if (params.selfActionInFlight || params.msSinceSelfActionEnded < graceMs) {
     return null;
   }
@@ -98,12 +98,13 @@ export function evaluateExternalVisualDrift(params: {
     Boolean(prevApp) && Boolean(currentApp)
       ? prevApp !== currentApp
       : Boolean(pulse.frontmostChangedSinceBaseline);
-  // Focusing Halo's own panel/overlay is NEVER an external workspace switch.
+  // Focusing Halo's own panel/overlay or transient system/recorder HUDs (e.g. CleanShot X,
+  // Control Center) is NEVER an external workspace switch even when background content animates.
   const haloSelfFocus = isHaloSelfAppName(currentApp);
   const overlayFlickerOnly =
     haloSelfFocus ||
-    ((isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
-      pulse.driftRatio < 0.08);
+    isTransientOverlayAppName(currentApp) ||
+    (isTransientOverlayAppName(prevApp) && pulse.driftRatio < 0.08);
   const appSwitched = rawAppSwitched && !overlayFlickerOnly;
 
   if (appSwitched) {
@@ -162,8 +163,8 @@ export function evaluatePreActionVisualGuard(params: {
   const currentApp = (pulse.frontmostApp ?? "").trim();
   const overlayFlickerOnly =
     isHaloSelfAppName(currentApp) ||
-    ((isTransientOverlayAppName(currentApp) || isTransientOverlayAppName(prevApp)) &&
-      pulse.driftRatio < 0.08);
+    isTransientOverlayAppName(currentApp) ||
+    (isTransientOverlayAppName(prevApp) && pulse.driftRatio < 0.08);
   const appChangedFromBaseline =
     Boolean(prevApp) && Boolean(currentApp)
       ? prevApp !== currentApp
@@ -273,7 +274,7 @@ export class LiveVisualSyncController {
 
   constructor(opts: LiveVisualSyncControllerOptions = {}) {
     this.pollIntervalMs = Math.max(60, opts.pollIntervalMs ?? 140);
-    this.selfActionGraceMs = Math.max(150, opts.selfActionGraceMs ?? 650);
+    this.selfActionGraceMs = Math.max(150, opts.selfActionGraceMs ?? 1200);
     this.pulseProbe = opts.pulseProbe ?? (() => Native.screenStreamPulse());
     this.onExternalSceneShift = opts.onExternalSceneShift;
     this.onClearStaleAnnotation = opts.onClearStaleAnnotation;

@@ -532,6 +532,7 @@ export class LiveSpeechBeatScheduler {
   private hadRecentSupersede = false;
   private cancelled = false;
   private disposed = false;
+  private autoDisposeWhenIdle = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private standalonePollTimer: ReturnType<typeof setInterval> | null = null;
   private standaloneObservedBusy = false;
@@ -867,8 +868,12 @@ export class LiveSpeechBeatScheduler {
       }
     } finally {
       this.dispatching = false;
-      if (!this.cancelled && !this.disposed && this.pending.length > 0) {
-        this.scheduleRetry(this.inFlightHoldMs > 0 ? 35 : 15);
+      if (!this.cancelled && !this.disposed) {
+        if (this.pending.length > 0) {
+          this.scheduleRetry(this.inFlightHoldMs > 0 ? 35 : 15);
+        } else if (this.autoDisposeWhenIdle) {
+          this.disposeWhenIdle();
+        }
       }
     }
   }
@@ -891,6 +896,7 @@ export class LiveSpeechBeatScheduler {
 
   /** Cleanly releases the scheduler once its turn has finished draining (without interrupting audio). */
   disposeWhenIdle(): void {
+    this.autoDisposeWhenIdle = true;
     if (this.pending.length === 0 && !this.dispatching) {
       this.disposed = true;
       this.clearRetryTimer();
@@ -1391,9 +1397,9 @@ export class LocalSpeechPipeline {
     }
 
     // Generous safety cap so natural multi-clause talk-while-acting narration flows freely
-    // without silently truncating mid-sentence.
-    if (this.toolCallStarted) {
-      const maxClauses = this.maxToolStepClauses !== undefined ? this.maxToolStepClauses : 8;
+    // without silently truncating mid-sentence or dropping the final flushed tail.
+    if (this.toolCallStarted && (!isFinalFlush || this.maxToolStepClauses !== undefined)) {
+      const maxClauses = this.maxToolStepClauses !== undefined ? this.maxToolStepClauses : 24;
       if (this.emittedClauseCount >= maxClauses) {
         return;
       }

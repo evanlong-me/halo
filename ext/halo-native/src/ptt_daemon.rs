@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
@@ -16,7 +17,7 @@ use std::ffi::c_void;
 #[cfg(target_os = "macos")]
 use std::ptr;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::AtomicPtr;
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -210,6 +211,31 @@ static TAP_THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
 static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
+/// Lock-free physical mouse activity counters fed by the listen-only HID `CGEventTap`
+/// (excluding Halo's own `HALO_EVENT_TAG` synthetic events and active agent mouse ops).
+static PHYSICAL_MOUSE_TAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PHYSICAL_MOUSE_MOVE_SEQ: AtomicU64 = AtomicU64::new(0);
+static PHYSICAL_MOUSE_INTENT_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_PHYSICAL_MOUSE_EVENT_MS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PhysicalMouseSnapshot {
+    pub tap_active: bool,
+    pub move_seq: u64,
+    pub intent_seq: u64,
+    #[allow(dead_code)]
+    pub last_event_ms: u64,
+}
+
+pub(crate) fn physical_mouse_snapshot() -> PhysicalMouseSnapshot {
+    PhysicalMouseSnapshot {
+        tap_active: PHYSICAL_MOUSE_TAP_ACTIVE.load(Ordering::Acquire),
+        move_seq: PHYSICAL_MOUSE_MOVE_SEQ.load(Ordering::Acquire),
+        intent_seq: PHYSICAL_MOUSE_INTENT_SEQ.load(Ordering::Acquire),
+        last_event_ms: LAST_PHYSICAL_MOUSE_EVENT_MS.load(Ordering::Acquire),
+    }
+}
+
 fn shared() -> &'static Arc<Mutex<PttShared>> {
     SHARED.get_or_init(|| {
         Arc::new(Mutex::new(PttShared {
@@ -249,6 +275,11 @@ mod cg {
     pub const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
     pub const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 
+    pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    pub const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+    pub const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+    pub const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+    pub const K_CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
     pub const K_CG_EVENT_KEY_DOWN: u32 = 10;
     pub const K_CG_EVENT_KEY_UP: u32 = 11;
     pub const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
@@ -938,10 +969,35 @@ extern "C" fn event_tap_callback(
         return event;
     }
 
-    // Ignore synthetic events injected by Halo itself so simulated typing/hotkeys never self-trigger voice triggers.
+    // Ignore synthetic events injected by Halo itself so simulated typing/hotkeys/pointer glides
+    // never self-trigger voice hotkeys or physical mouse takeover pauses.
     let user_data = unsafe { cg::CGEventGetIntegerValueField(event, cg::K_CG_EVENT_SOURCE_USER_DATA) };
     if user_data == crate::ffi::HALO_EVENT_TAG {
         return event;
+    }
+
+    match event_type {
+        cg::K_CG_EVENT_MOUSE_MOVED => {
+            if !crate::mac_tools::is_agent_mouse_op_or_grace_active() {
+                PHYSICAL_MOUSE_MOVE_SEQ.fetch_add(1, Ordering::SeqCst);
+                LAST_PHYSICAL_MOUSE_EVENT_MS
+                    .store(crate::mac_tools::monotonic_now_ms(), Ordering::SeqCst);
+            }
+            return event;
+        }
+        cg::K_CG_EVENT_LEFT_MOUSE_DOWN
+        | cg::K_CG_EVENT_RIGHT_MOUSE_DOWN
+        | cg::K_CG_EVENT_LEFT_MOUSE_DRAGGED
+        | cg::K_CG_EVENT_RIGHT_MOUSE_DRAGGED => {
+            if !crate::mac_tools::is_agent_mouse_op_or_grace_active() {
+                PHYSICAL_MOUSE_MOVE_SEQ.fetch_add(1, Ordering::SeqCst);
+                PHYSICAL_MOUSE_INTENT_SEQ.fetch_add(1, Ordering::SeqCst);
+                LAST_PHYSICAL_MOUSE_EVENT_MS
+                    .store(crate::mac_tools::monotonic_now_ms(), Ordering::SeqCst);
+            }
+            return event;
+        }
+        _ => {}
     }
 
     let key_code =
@@ -1050,7 +1106,12 @@ pub fn start(
             std::thread::spawn(move || {
                 let mask: cg::CGEventMask = (1u64 << cg::K_CG_EVENT_FLAGS_CHANGED)
                     | (1u64 << cg::K_CG_EVENT_KEY_DOWN)
-                    | (1u64 << cg::K_CG_EVENT_KEY_UP);
+                    | (1u64 << cg::K_CG_EVENT_KEY_UP)
+                    | (1u64 << cg::K_CG_EVENT_MOUSE_MOVED)
+                    | (1u64 << cg::K_CG_EVENT_LEFT_MOUSE_DOWN)
+                    | (1u64 << cg::K_CG_EVENT_RIGHT_MOUSE_DOWN)
+                    | (1u64 << cg::K_CG_EVENT_LEFT_MOUSE_DRAGGED)
+                    | (1u64 << cg::K_CG_EVENT_RIGHT_MOUSE_DRAGGED);
 
                 let tap = unsafe {
                     cg::CGEventTapCreate(
@@ -1096,6 +1157,7 @@ pub fn start(
                 if let Ok(mut st) = shared().lock() {
                     st.active = true;
                 }
+                PHYSICAL_MOUSE_TAP_ACTIVE.store(true, Ordering::SeqCst);
                 let _ = tx.send(true);
 
                 unsafe {
@@ -1106,6 +1168,7 @@ pub fn start(
                     cg::CFMachPortInvalidate(tap);
                     cg::CFRelease(tap);
                 }
+                PHYSICAL_MOUSE_TAP_ACTIVE.store(false, Ordering::SeqCst);
                 TAP_PORT.store(ptr::null_mut(), Ordering::Release);
                 if let Ok(mut st) = shared().lock() {
                     st.active = false;

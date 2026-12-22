@@ -58,6 +58,7 @@ import {
   runWithConcurrencyLimit,
   selectHomeReusableWorkflows,
   shouldAutoContinueUnfinishedPlan,
+  shouldConfirmHumanTakeover,
   shouldDedupeLiveScreenFrame,
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
@@ -6558,4 +6559,181 @@ test("rollback cleanly removes local_mlx and migrates saved local_mlx slots back
   await app.waitFor("qwen3.6-plus · Vivian", { timeout: 3000 });
   expect(app.texts()).not.toContain("Qwen3.5-4B-MLX-4bit");
   expect(app.texts()).toContain("qwen3.6-plus · Vivian");
+});
+
+test("shouldConfirmHumanTakeover requires sustained movement or deliberate drag/large sweep to prevent false pauses", () => {
+  // No movement -> resets streak
+  expect(shouldConfirmHumanTakeover({ moved: false, distance: 45 }, 1)).toEqual({
+    confirm: false,
+    nextStreak: 0,
+  });
+
+  // Single moderate displacement (190px) -> wait for second confirmation tick instead of instant pause
+  const first = shouldConfirmHumanTakeover(
+    { moved: true, distance: 195, physicalEventVerified: true, physicalMoveEvents: 4 },
+    0,
+  );
+  expect(first).toEqual({ confirm: false, nextStreak: 1 });
+
+  // Second consecutive displaced tick -> confirms genuine takeover
+  const second = shouldConfirmHumanTakeover(
+    { moved: true, distance: 210, physicalEventVerified: true, physicalMoveEvents: 7 },
+    first.nextStreak,
+  );
+  expect(second.confirm).toBe(true);
+  expect(second.reason).toBe("sustained_move");
+
+  // Large deliberate sweep (>=320px with >=6 physical HID move events) -> confirms immediately
+  const bigSweep = shouldConfirmHumanTakeover(
+    { moved: true, distance: 380, physicalEventVerified: true, physicalMoveEvents: 9 },
+    0,
+  );
+  expect(bigSweep.confirm).toBe(true);
+  expect(bigSweep.reason).toBe("large_sweep");
+
+  // Single-tick big jump with too few physical events (e.g. glitch) -> still waits for 2nd tick
+  const glitchJump = shouldConfirmHumanTakeover(
+    { moved: true, distance: 380, physicalEventVerified: true, physicalMoveEvents: 4 },
+    0,
+  );
+  expect(glitchJump.confirm).toBe(false);
+  expect(glitchJump.nextStreak).toBe(1);
+
+  // Explicit physical drag/displaced click -> confirms immediately
+  const dragOrClick = shouldConfirmHumanTakeover(
+    {
+      moved: true,
+      distance: 90,
+      physicalEventVerified: true,
+      physicalMoveEvents: 2,
+      physicalDragOrClick: true,
+    },
+    0,
+  );
+  expect(dragOrClick.confirm).toBe(true);
+  expect(dragOrClick.reason).toBe("drag_or_click");
+});
+
+test("non-droppable live voice narration preserves all queued clauses across beats while still dropping stale synthetic fillers", async () => {
+  let audioState: LocalAudioTelemetrySnapshot = {
+    speaking: false,
+    ttsInFlight: false,
+    bufferedMs: 0,
+  };
+  const dispatched: string[] = [];
+  const scheduler = new LiveSpeechBeatScheduler({
+    turnGen: 901,
+    ephemeralLookaheadMs: 1000,
+    mustDeliverLookaheadMs: 1400,
+    inFlightHoldMs: 0,
+    telemetryProbe: () => audioState,
+    dispatchSink: async (_turnGen, clause) => {
+      dispatched.push(clause);
+      audioState = { speaking: true, ttsInFlight: true, bufferedMs: 2200 };
+      return true;
+    },
+  });
+
+  // Beat 1: real LLM narration (`defaultDroppable: false`) with 3 clauses + a tool call
+  const beat1 = new LocalSpeechPipeline({
+    turnGen: 901,
+    stepIndex: 0,
+    beatId: 1,
+    scheduler,
+    defaultDroppable: false,
+  });
+  beat1.pushDelta("这一页先看核心痛点。");
+  beat1.pushDelta("传统方式需要频繁手动切换窗口。");
+  beat1.pushDelta("而我们用一条龙流程直接打通。");
+  beat1.markToolCallStarted("mouse_click");
+  await beat1.finish(true);
+
+  // Also queue a synthetic droppable filler on Beat 1
+  scheduler.enqueue({
+    turnGen: 901,
+    beatId: 1,
+    clause: "嗯，我想一下…",
+    voice: "Vivian",
+    instruct: "",
+    droppable: true,
+  });
+
+  expect(dispatched).toEqual(["这一页先看核心痛点。"]);
+
+  // Beat 2 starts speaking while Beat 1's remaining clauses are still queued in Slot B
+  const beat2 = new LocalSpeechPipeline({
+    turnGen: 901,
+    stepIndex: 1,
+    beatId: 2,
+    scheduler,
+    defaultDroppable: false,
+    onFirstClause: (bId) => {
+      scheduler.supersedeOlderBeats(bId, "next_beat_speech");
+    },
+  });
+  beat2.pushDelta("接着我们翻到下一页看产品架构。");
+  beat2.markToolCallStarted("mouse_click");
+  await beat2.finish(true);
+
+  // Beat 1's real clauses MUST NOT be superseded; only the synthetic filler is dropped
+  expect(beat1.getSupersededClauses()).toEqual([]);
+
+  // Drain remaining beats naturally
+  for (let i = 0; i < 4; i++) {
+    audioState = { speaking: true, ttsInFlight: false, bufferedMs: 900 };
+    scheduler.onAudioTelemetry(audioState);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  const allSpoken = dispatched.join("");
+  expect(allSpoken).toContain("这一页先看核心痛点。");
+  expect(allSpoken).toContain("传统方式需要频繁手动切换窗口。");
+  expect(allSpoken).toContain("而我们用一条龙流程直接打通。");
+  expect(allSpoken).toContain("接着我们翻到下一页看产品架构。");
+  expect(allSpoken).not.toContain("嗯，我想一下…");
+
+  // Long multi-clause step (>8 clauses) with a tool call must NOT drop the trailing flushed clause
+  const longDispatched: string[] = [];
+  const longBeat = new LocalSpeechPipeline({
+    turnGen: 902,
+    stepIndex: 0,
+    beatId: 1,
+    defaultDroppable: false,
+    enqueueSink: async (_tg, clause) => {
+      longDispatched.push(clause);
+      return true;
+    },
+  });
+  for (let i = 1; i <= 9; i++) {
+    longBeat.pushDelta(`这是第${i}条完整说明内容。`);
+  }
+  longBeat.pushDelta("最后这条收尾句也不能被截断");
+  await longBeat.finish(true);
+  expect(longDispatched.join("")).toContain("最后这条收尾句也不能被截断");
+
+  // Transient overlay (CleanShot X) over an active animating page must NOT trigger false app_switched
+  expect(
+    evaluateExternalVisualDrift({
+      pulse: {
+        running: true,
+        seq: 30,
+        baselineSeq: 25,
+        frameAgeMs: 30,
+        quietMs: 200,
+        motionActive: false,
+        lastChangeRatio: 0.28,
+        driftRatio: 0.22,
+        frontmostApp: "CleanShot X",
+        frontmostPid: 888,
+        frontmostChangedSinceBaseline: true,
+        sceneShifted: false,
+      },
+      expectedApp: "Google Chrome",
+      selfActionInFlight: false,
+      msSinceSelfActionEnded: 2000,
+    }),
+  ).toBeNull();
+
+  scheduler.disposeWhenIdle();
 });

@@ -109,7 +109,9 @@ static AGENT_MOUSE_OP_DEPTH: AtomicUsize = AtomicUsize::new(0);
 /// WindowServer a brief settle window so async `CGWarpMouseCursorPosition` updates never trigger
 /// false human-takeover pauses right at the end of a circle/write/drag stroke.
 static LAST_AGENT_OP_ENDED_MS: AtomicU64 = AtomicU64::new(0);
-const AGENT_MOUSE_OP_SETTLE_GRACE_MS: u64 = 180;
+const AGENT_MOUSE_OP_SETTLE_GRACE_MS: u64 = 400;
+static BASELINE_PHYSICAL_MOVE_SEQ: AtomicU64 = AtomicU64::new(0);
+static BASELINE_PHYSICAL_INTENT_SEQ: AtomicU64 = AtomicU64::new(0);
 static INPUT_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 static SHELL_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
@@ -228,9 +230,23 @@ pub fn scale_point(
     (sx.clamp(0.0, logical_w.max(1.0)), sy.clamp(0.0, logical_h.max(1.0)))
 }
 
-fn monotonic_now_ms() -> u64 {
+pub(crate) fn monotonic_now_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+pub(crate) fn is_agent_mouse_op_or_grace_active() -> bool {
+    if AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) > 0 {
+        return true;
+    }
+    let ended_at = LAST_AGENT_OP_ENDED_MS.load(Ordering::SeqCst);
+    ended_at > 0 && monotonic_now_ms().saturating_sub(ended_at) < AGENT_MOUSE_OP_SETTLE_GRACE_MS
+}
+
+fn snapshot_physical_mouse_baseline() {
+    let snap = crate::ptt_daemon::physical_mouse_snapshot();
+    BASELINE_PHYSICAL_MOVE_SEQ.store(snap.move_seq, Ordering::SeqCst);
+    BASELINE_PHYSICAL_INTENT_SEQ.store(snap.intent_seq, Ordering::SeqCst);
 }
 
 pub(crate) struct AgentMouseOpGuard;
@@ -251,6 +267,7 @@ impl Drop for AgentMouseOpGuard {
                 record_agent_cursor(rx, ry);
             }
         }
+        snapshot_physical_mouse_baseline();
         LAST_AGENT_OP_ENDED_MS.store(monotonic_now_ms(), Ordering::SeqCst);
         AGENT_MOUSE_OP_DEPTH.fetch_sub(1, Ordering::SeqCst);
     }
@@ -267,6 +284,7 @@ pub fn reset_agent_cursor() {
         *guard = None;
     }
     LAST_AGENT_OP_ENDED_MS.store(0, Ordering::SeqCst);
+    snapshot_physical_mouse_baseline();
 }
 
 #[derive(Debug, Serialize)]
@@ -276,8 +294,12 @@ pub struct HumanTakeoverResult {
     pub distance: f64,
     pub cursor_x: f64,
     pub cursor_y: f64,
+    pub physical_event_verified: bool,
+    pub physical_move_events: u64,
+    pub physical_drag_or_click: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_human_takeover(
     cx: f64,
     cy: f64,
@@ -285,6 +307,9 @@ fn evaluate_human_takeover(
     threshold_px: f64,
     agent_op_active: bool,
     in_post_op_grace: bool,
+    physical_tap_active: bool,
+    physical_move_events: u64,
+    physical_drag_or_click: bool,
 ) -> HumanTakeoverResult {
     if agent_op_active || in_post_op_grace {
         return HumanTakeoverResult {
@@ -292,15 +317,33 @@ fn evaluate_human_takeover(
             distance: 0.0,
             cursor_x: cx,
             cursor_y: cy,
+            physical_event_verified: physical_tap_active,
+            physical_move_events: 0,
+            physical_drag_or_click: false,
         };
     }
     if let Some((lx, ly)) = last {
         let dist = ((cx - lx).powi(2) + (cy - ly).powi(2)).sqrt();
+        let moved = if physical_tap_active {
+            // Require genuine non-Halo physical HID mouse events since the last agent operation:
+            // eliminates false pauses from WindowServer/OS cursor warps, display changes, or
+            // single-frame jitter, while still catching intentional mouse grabs or displaced clicks/drags.
+            let displaced_click_or_drag = physical_drag_or_click && dist >= 56.0;
+            let min_move_events: u64 = if threshold_px >= 80.0 { 4 } else { 1 };
+            let sustained_physical_move =
+                dist > threshold_px && physical_move_events >= min_move_events;
+            displaced_click_or_drag || sustained_physical_move
+        } else {
+            dist > threshold_px
+        };
         HumanTakeoverResult {
-            moved: dist > threshold_px,
+            moved,
             distance: dist,
             cursor_x: cx,
             cursor_y: cy,
+            physical_event_verified: physical_tap_active,
+            physical_move_events,
+            physical_drag_or_click,
         }
     } else {
         HumanTakeoverResult {
@@ -308,6 +351,9 @@ fn evaluate_human_takeover(
             distance: 0.0,
             cursor_x: cx,
             cursor_y: cy,
+            physical_event_verified: physical_tap_active,
+            physical_move_events,
+            physical_drag_or_click,
         }
     }
 }
@@ -327,6 +373,13 @@ pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
     let in_post_op_grace = ended_at > 0
         && monotonic_now_ms().saturating_sub(ended_at) < AGENT_MOUSE_OP_SETTLE_GRACE_MS;
     let last = LAST_AGENT_CURSOR.lock().ok().and_then(|g| *g);
+    let phys = crate::ptt_daemon::physical_mouse_snapshot();
+    let move_delta = phys
+        .move_seq
+        .saturating_sub(BASELINE_PHYSICAL_MOVE_SEQ.load(Ordering::SeqCst));
+    let intent_delta = phys
+        .intent_seq
+        .saturating_sub(BASELINE_PHYSICAL_INTENT_SEQ.load(Ordering::SeqCst));
     evaluate_human_takeover(
         cx,
         cy,
@@ -334,6 +387,9 @@ pub fn check_human_takeover(threshold_px: f64) -> HumanTakeoverResult {
         threshold_px,
         active_before || active_after,
         in_post_op_grace,
+        phys.tap_active,
+        move_delta,
+        intent_delta > 0,
     )
 }
 
@@ -4343,25 +4399,141 @@ mod takeover_tests {
 
     #[test]
     fn suppresses_takeover_while_agent_mouse_op_is_active() {
-        let suppressed =
-            evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, true, false);
+        let suppressed = evaluate_human_takeover(
+            1255.0,
+            792.0,
+            Some((756.0, 668.0)),
+            180.0,
+            true,
+            false,
+            true,
+            12,
+            false,
+        );
         assert!(!suppressed.moved);
         assert_eq!(suppressed.distance, 0.0);
 
-        let grace_suppressed =
-            evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, false, true);
+        let grace_suppressed = evaluate_human_takeover(
+            1255.0,
+            792.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            true,
+            true,
+            12,
+            false,
+        );
         assert!(!grace_suppressed.moved);
         assert_eq!(grace_suppressed.distance, 0.0);
 
-        let detected =
-            evaluate_human_takeover(1255.0, 792.0, Some((756.0, 668.0)), 65.0, false, false);
-        assert!(detected.moved);
-        assert!(detected.distance > 500.0);
+        // Fallback when HID event tap is unavailable
+        let fallback_detected = evaluate_human_takeover(
+            1255.0,
+            792.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            false,
+            false,
+            0,
+            false,
+        );
+        assert!(fallback_detected.moved);
+        assert!(fallback_detected.distance > 500.0);
 
         let guard = AgentMouseOpGuard::enter();
         assert!(AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst) >= 1);
         drop(guard);
         assert_eq!(AGENT_MOUSE_OP_DEPTH.load(Ordering::SeqCst), 0);
         assert!(LAST_AGENT_OP_ENDED_MS.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn verifies_physical_hid_mouse_events_to_block_false_positives() {
+        // OS/WindowServer warp with ZERO real physical mouse events -> NEVER false-triggers
+        let os_warp = evaluate_human_takeover(
+            1255.0,
+            792.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            false,
+            true,
+            0,
+            false,
+        );
+        assert!(!os_warp.moved);
+        assert!(os_warp.physical_event_verified);
+
+        // Single stray jitter / tiny 2-event palm graze -> suppressed for task-pause threshold (>=80px)
+        let single_jitter = evaluate_human_takeover(
+            980.0,
+            700.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            false,
+            true,
+            2,
+            false,
+        );
+        assert!(!single_jitter.moved);
+
+        // Sustained deliberate physical mouse movement (>=4 events & >180px) -> detected
+        let real_move = evaluate_human_takeover(
+            980.0,
+            700.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            false,
+            true,
+            6,
+            false,
+        );
+        assert!(real_move.moved);
+
+        // Accidental tap-to-click at the exact same spot (<56px) -> suppressed
+        let same_spot_tap = evaluate_human_takeover(
+            760.0,
+            670.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            false,
+            true,
+            1,
+            true,
+        );
+        assert!(!same_spot_tap.moved);
+
+        // Deliberate physical click/drag at a displaced location (>=56px) -> detected
+        let displaced_click = evaluate_human_takeover(
+            840.0,
+            670.0,
+            Some((756.0, 668.0)),
+            180.0,
+            false,
+            false,
+            true,
+            2,
+            true,
+        );
+        assert!(displaced_click.moved);
+
+        // Low-threshold dwell release (20px) still triggers on 1 genuine physical move event
+        let dwell_release = evaluate_human_takeover(
+            790.0,
+            668.0,
+            Some((756.0, 668.0)),
+            20.0,
+            false,
+            false,
+            true,
+            1,
+            false,
+        );
+        assert!(dwell_release.moved);
     }
 }
