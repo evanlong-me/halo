@@ -17,6 +17,7 @@ import {
   callJevDecisionsNative,
   callOpenAiDecisionsNative,
   callOpenAiLogprobsAdapter,
+  callOpenAiResponsesDecisionAdapter,
   callOpenRouterDecisionsNative,
   type DecisionAdapterTarget,
 } from "./decision-adapters";
@@ -33,6 +34,7 @@ import {
 import {
   hasCredentialsAuth,
   isProviderUsingOAuth,
+  resolveEffectiveProtocol,
   type ProviderCredentials,
   type ProviderPreset,
 } from "./providers";
@@ -86,9 +88,10 @@ export async function callDecisionModel(
   fallbackChoiceId?: string,
 ): Promise<DecisionResult> {
   const start = Date.now();
+  const effectiveProtocol = resolveEffectiveProtocol(target.preset, target.creds);
   let adapterMode = resolveDecisionAdapterMode({
     providerId: target.preset.id,
-    protocol: target.preset.protocol,
+    protocol: effectiveProtocol,
     model: target.model,
   });
 
@@ -144,6 +147,8 @@ export async function callDecisionModel(
       if (nativeRes.fellBackToChat) adapterMode = "openai_logprobs";
     } else if (adapterMode === "anthropic_enum") {
       parsed = await callAnthropicEnumAdapter(target, req, ctrl.signal);
+    } else if (adapterMode === "openai_responses_enum") {
+      parsed = await callOpenAiResponsesDecisionAdapter(target, req, ctrl.signal);
     } else {
       parsed = await callOpenAiLogprobsAdapter(target, req, ctrl.signal);
     }
@@ -167,7 +172,7 @@ export async function callDecisionModel(
       latencyMs,
       providerId: target.preset.id,
       model: target.model,
-      protocol: target.preset.protocol,
+      protocol: effectiveProtocol,
       adapterMode,
       usage: parsed.usage,
       fallbackUsed: false,

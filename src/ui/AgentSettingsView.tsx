@@ -143,6 +143,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   };
 
   const hasAuth = (providerId: string) => hasProviderAuth(providerId);
+  const hasChipDot = (providerId: string) => {
+    if (providerId === "custom") {
+      const c = settings().providers.custom;
+      return Boolean(c?.apiKey.trim() || c?.model.trim());
+    }
+    return hasProviderAuth(providerId);
+  };
 
   const toggleRolePicker = (role: ModelRoleId) => {
     if (expandedRole() === role) {
@@ -310,7 +317,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     <ChoiceChip
       label={p().shortName}
       selected={() => settings().activeProviderId === p().id}
-      dotColor={() => (hasAuth(p().id) ? theme().emerald : null)}
+      dotColor={() => (hasChipDot(p().id) ? theme().emerald : null)}
       onPress={() => selectProviderForCreds(p())}
     />
   );
@@ -512,7 +519,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         >
                           <StatusDot
                             color={
-                              hasAuth(p().id) ? theme().emerald : theme().textFaint
+                              hasChipDot(p().id) ? theme().emerald : theme().textFaint
                             }
                             size={3.5}
                           />

@@ -358,6 +358,85 @@ export async function callOpenAiLogprobsAdapter(
 }
 
 /**
+ * OpenAI Responses API (`chatgpt.com/backend-api/codex/responses`) compact single-letter
+ * decision adapter for ChatGPT OAuth subscriptions.
+ */
+export async function callOpenAiResponsesDecisionAdapter(
+  target: DecisionAdapterTarget,
+  req: DecisionRequest,
+  signal: AbortSignal,
+): Promise<ParsedDecisionAnswer | null> {
+  const oauth = await resolveOAuthRequestAuth(target.preset.id as OAuthProviderId);
+  const endpoint = oauth.baseUrl.endsWith("/responses")
+    ? oauth.baseUrl
+    : `${oauth.baseUrl}/responses`;
+  const promptText = buildCompactDecisionPrompt(req);
+  const parts: Record<string, unknown>[] = [{ type: "input_text", text: promptText }];
+  if (req.frameBase64?.trim()) {
+    parts.push({
+      type: "input_image",
+      image_url: `data:${req.frameMimeType || "image/jpeg"};base64,${req.frameBase64}`,
+    });
+  }
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      Authorization: `Bearer ${oauth.bearerToken}`,
+      ...oauth.extraHeaders,
+    },
+    body: JSON.stringify({
+      model: target.model,
+      instructions:
+        "You are a fast, calibrated classifier. Output ONLY a single uppercase option letter (A, B, C, ...). Never explain.",
+      input: [{ type: "message", role: "user", content: parts }],
+      store: false,
+      stream: true,
+    }),
+    signal,
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`Decision Responses HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+  }
+  const raw = await resp.text();
+  let text = "";
+  let usageObj: Record<string, unknown> | undefined;
+  const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
+  if (contentType.includes("text/event-stream") || raw.includes("data:")) {
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const obj = JSON.parse(payload) as Record<string, unknown>;
+        if (obj.type === "response.output_text.delta" && typeof obj.delta === "string") {
+          text += obj.delta;
+        } else if (obj.type === "response.output_text.done" && !text && typeof obj.text === "string") {
+          text = obj.text;
+        } else if (obj.type === "response.completed" && obj.response && typeof obj.response === "object") {
+          usageObj = obj.response as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore partial SSE chunk
+      }
+    }
+  } else {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      usageObj = obj;
+      if (typeof obj.output_text === "string") text = obj.output_text;
+    } catch {
+      text = raw;
+    }
+  }
+  const usage = usageObj ? extractDecisionUsage(usageObj, req) : undefined;
+  const resolved = resolveChoiceFromLetterOrText(req.choices, text);
+  return resolved ? { ...resolved, usage } : null;
+}
+
+/**
  * TypeSafe AI Jev native System One API (`POST /v1/systemone`).
  * Uses official `instructions` + `criteria` map for Choice primitives.
  */

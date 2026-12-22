@@ -19,6 +19,7 @@ export type DecisionAdapterMode =
   | "openrouter_decisions"
   | "gemini_enum"
   | "openai_logprobs"
+  | "openai_responses_enum"
   | "anthropic_enum";
 
 export interface DecisionChoice {
@@ -124,6 +125,9 @@ export function resolveDecisionAdapterMode(params: {
   if (params.protocol === "anthropic") {
     return "anthropic_enum";
   }
+  if (params.protocol === "openai-responses") {
+    return "openai_responses_enum";
+  }
   if (params.providerId === "openai" && isOpenAiNativeDecisionModel(cleanModel)) {
     return "openai_decisions";
   }
@@ -152,6 +156,8 @@ export function describeDecisionAdapterMode(mode: DecisionAdapterMode): string {
       return "Gemini 枚举概率决策 · 极速无思考";
     case "anthropic_enum":
       return "Anthropic 极速枚举决策";
+    case "openai_responses_enum":
+      return "ChatGPT 订阅极速枚举决策";
     case "openai_logprobs":
     default:
       return "单 Token Logprobs 决策 · 全云端通用";

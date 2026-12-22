@@ -1160,7 +1160,7 @@ function migrateLegacyModelSlots(
 
 export async function loadSettings(): Promise<void> {
   void hydrateOpenRouterCatalogCache();
-  void loadOAuthSessions();
+  await loadOAuthSessions();
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
@@ -1565,7 +1565,7 @@ export function getDecisionProvider(): {
   );
   const adapterMode = resolveDecisionAdapterMode({
     providerId: preset.id,
-    protocol: preset.protocol,
+    protocol: resolveEffectiveProtocol(preset, creds),
     model,
   });
   const supportsVision =

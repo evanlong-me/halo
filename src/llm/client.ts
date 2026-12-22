@@ -890,7 +890,10 @@ async function fetchSseOrJsonWithRetry(params: {
     try {
       const resp = await fetch(params.url, {
         method: "POST",
-        headers: { ...params.headers, Accept: "text/event-stream, application/json" },
+        headers: {
+          Accept: "text/event-stream, application/json",
+          ...params.headers,
+        },
         body: params.body,
         signal: reqCtrl.signal,
       });
@@ -1485,6 +1488,7 @@ function isUnsupportedThinkingError(status: number, message: string): boolean {
   const low = message.toLowerCase();
   return (
     low.includes("reasoning_effort") ||
+    low.includes("reasoning") ||
     low.includes("thinking") ||
     low.includes("thinking_budget") ||
     low.includes("enable_thinking") ||
@@ -2126,6 +2130,14 @@ async function callOpenAIResponses(params: {
       if (delta) {
         streamText += delta;
         params.onTextDelta?.(delta);
+      }
+      return;
+    }
+    if (type === "response.output_text.done") {
+      const finalText = typeof chunk.text === "string" ? chunk.text : "";
+      if (finalText && !streamText) {
+        streamText = finalText;
+        params.onTextDelta?.(finalText);
       }
       return;
     }

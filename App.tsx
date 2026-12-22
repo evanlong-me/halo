@@ -83,7 +83,9 @@ import {
   DEFAULT_STOP_BACK_HOTKEY,
   DEFAULT_WINDOW_TOGGLE_HOTKEY,
   getControlProvider,
+  hasCredentialsAuth,
   hotkeyConfigToGlobalShortcutString,
+  isProviderUsingOAuth,
   isSameHotkey,
   loadSettings,
   settings,
@@ -163,8 +165,20 @@ function HaloApp() {
   const authGateActive = () => desktopAvailable && !isAccountAuthorized();
   const hasControlKey = () => {
     const ctrl = getControlProvider();
-    return Boolean(ctrl.creds.apiKey.trim()) || ctrl.preset.id === "custom";
+    return hasCredentialsAuth(ctrl.preset, ctrl.creds);
   };
+
+  effect(() => {
+    if (!hasControlKey()) return;
+    const notice = voiceNotice();
+    if (
+      notice &&
+      !notice.ok &&
+      (notice.text.includes("主力模型") || notice.text.includes("API Key") || notice.text.includes("订阅账号"))
+    ) {
+      voiceNotice.set(null);
+    }
+  });
 
   let prevAuthGateActive = authGateActive();
   if (desktopAvailable) {
@@ -237,9 +251,15 @@ function HaloApp() {
       return false;
     }
     if (!hasControlKey()) {
+      const ctrl = getControlProvider();
       openAgentSettings("model");
       showMainWindow();
-      voiceNotice.set({ ok: false, text: "请先配置主力模型 API 密钥" });
+      voiceNotice.set({
+        ok: false,
+        text: isProviderUsingOAuth(ctrl.preset, ctrl.creds)
+          ? "请先登录主力模型订阅账号"
+          : "请先配置主力模型 API 密钥",
+      });
       playSfx("error");
       return false;
     }
