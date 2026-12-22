@@ -1,6 +1,7 @@
 import { testDecisionConnection } from "./decision-client";
 import {
   inferModelCapabilities,
+  isDecisionOnlyModel,
   isLocalModelEndpoint,
   normalizeThinkingLevel,
   setFetchedProviderModels,
@@ -2355,11 +2356,11 @@ export async function callModel(params: {
   onToolCallDelta?: (toolName: string, partialArgsJson: string, index: number) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
-  if (params.preset.protocol === "jev") {
-    throw new Error("Jev 属于快速决策模型，请将其配置到「快速决策」槽位而非主力对话槽位");
+  const model = (params.creds.model || params.preset.defaultModel).trim();
+  if (params.preset.protocol === "jev" || isDecisionOnlyModel(params.preset.id, model)) {
+    throw new Error("该模型属于专用快速决策模型，请将其配置到「快速决策」槽位而非主力对话槽位");
   }
   const baseUrl = normalizeBaseUrl(params.creds.baseUrl, params.preset.defaultBaseUrl);
-  const model = (params.creds.model || params.preset.defaultModel).trim();
   const thinkingLevel = normalizeThinkingLevel(
     params.thinkingLevelOverride ?? params.creds.thinkingLevel,
   );
@@ -2601,16 +2602,16 @@ export async function testConnection(
   creds: ProviderCredentials,
   modelOverride?: string,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
-  if (preset.protocol === "jev") {
-    return testDecisionConnection(preset, creds, modelOverride);
-  }
-  const start = Date.now();
   const effectiveModel =
     modelOverride?.trim() ||
     creds.model.trim() ||
     preset.defaultModel ||
     preset.catalogModels[0]?.id ||
     "";
+  if (preset.protocol === "jev" || isDecisionOnlyModel(preset.id, effectiveModel)) {
+    return testDecisionConnection(preset, creds, effectiveModel);
+  }
+  const start = Date.now();
   try {
     const res = await callModel({
       preset,

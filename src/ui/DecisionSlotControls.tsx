@@ -6,6 +6,7 @@
 import { Text, View } from "nsh";
 import { playSfx } from "../agent/sfx";
 import {
+  describeDecisionAdapterMode,
   getDecisionProvider,
   setDecisionSlotEnabled,
   setDecisionSlotOptions,
@@ -57,10 +58,8 @@ export function DecisionSlotControls() {
           }}
         >
           {dec().enabled
-            ? dec().preset.protocol === "jev"
-              ? "原生 Jev 判别协议 · 超时自动回退主力"
-              : "单 Token 限制性决策 · 超时自动回退主力"
-            : "关闭时自动使用主力模型兜底"}
+            ? describeDecisionAdapterMode(dec().adapterMode)
+            : "关闭时自动使用主力模型兜底 · 支持 Google / OpenAI / Jev / DeepSeek 等"}
         </Text>
         <PillToggle
           size="sm"

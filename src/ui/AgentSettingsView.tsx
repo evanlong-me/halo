@@ -56,7 +56,7 @@ const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
   {
     id: "decision",
     title: "快速决策",
-    subtitle: "支持 Jev 及任意云端模型 · 高频状态校验与打断裁决",
+    subtitle: "支持 Google / OpenAI / Jev / OpenRouter / DeepSeek 等全主流云端决策模型",
   },
   { id: "background", title: "后台整理", subtitle: "自动整理记忆与个人知识库" },
 ];

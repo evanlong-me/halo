@@ -5,19 +5,26 @@ import {
   DEFAULT_DECISION_MODEL_ID,
   DEFAULT_DECISION_PROVIDER_ID,
   DEFAULT_DECISION_TIMEOUT_MS,
+  describeDecisionAdapterMode,
+  isDecisionOnlyModel,
   normalizeDecisionConfidence,
   normalizeDecisionTimeoutMs,
+  resolveDecisionAdapterMode,
+  type DecisionAdapterMode,
   type DecisionSlotConfig,
 } from "./decision-types";
 
-export type { DecisionSlotConfig } from "./decision-types";
+export type { DecisionAdapterMode, DecisionSlotConfig } from "./decision-types";
 export {
   DEFAULT_DECISION_MIN_CONFIDENCE,
   DEFAULT_DECISION_MODEL_ID,
   DEFAULT_DECISION_PROVIDER_ID,
   DEFAULT_DECISION_TIMEOUT_MS,
+  describeDecisionAdapterMode,
+  isDecisionOnlyModel,
   normalizeDecisionConfidence,
   normalizeDecisionTimeoutMs,
+  resolveDecisionAdapterMode,
 } from "./decision-types";
 
 export type ProtocolKind = "openai" | "anthropic" | "gemini" | "jev";
@@ -286,6 +293,7 @@ export interface ProviderPreset {
   defaultBaseUrl: string;
   defaultModel: string;
   defaultBackgroundModel?: string;
+  defaultDecisionModel?: string;
   models: string[];
   catalogModels: ModelCatalogEntry[];
   supportsVision: boolean;
@@ -567,6 +575,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.openai.com/v1",
     defaultModel: DEFAULT_CONTROL_MODEL_ID,
     defaultBackgroundModel: DEFAULT_BACKGROUND_MODEL_ID,
+    defaultDecisionModel: "gpt-6-luna",
     models: [
       "gpt-6.3-astra",
       "gpt-6.2-sol",
@@ -618,6 +627,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.anthropic.com/v1",
     defaultModel: "claude-sonnet-5-5",
     defaultBackgroundModel: "claude-haiku-5-5",
+    defaultDecisionModel: "claude-haiku-5-5",
     models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
     catalogModels: [
       {
@@ -657,10 +667,13 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModel: "gemini-4-hydrogen",
     defaultBackgroundModel: "gemini-3.8-flash",
+    defaultDecisionModel: "gemini-decision-2",
     models: [
       "gemini-4-carbon",
       "gemini-4-neon",
       "gemini-4-hydrogen",
+      "gemini-decision-2",
+      "gemini-decision-1",
       "gemini-3.8-flash",
       "gemini-2.5-flash-lite",
     ],
@@ -684,9 +697,33 @@ export const PROVIDERS: ProviderPreset[] = [
         source: "builtin",
       },
       {
+        id: "gemini-decision-2",
+        releasedAt: utcDateMs(2026, 10, 1),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: true,
+        },
+        source: "builtin",
+      },
+      {
+        id: "gemini-decision-1",
+        releasedAt: utcDateMs(2026, 6, 1),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: true,
+        },
+        source: "builtin",
+      },
+      {
         id: "gemini-3.8-flash",
         releasedAt: utcDateMs(2026, 6, 15),
-        capabilities: { vision: true, tools: true, background: true },
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
         source: "builtin",
       },
       {
@@ -700,13 +737,85 @@ export const PROVIDERS: ProviderPreset[] = [
     keyHint: "AIza...",
   },
   {
+    id: "openrouter",
+    name: "OpenRouter",
+    shortName: "OpenRouter",
+    region: "overseas",
+    protocol: "openai",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "openai/gpt-6.1-terra",
+    defaultBackgroundModel: "google/gemini-3.8-flash",
+    defaultDecisionModel: "google/gemini-decision-2",
+    models: [
+      "google/gemini-decision-2",
+      "openai/gpt-6-luna",
+      "typesafe/jev-1.14",
+      "openai/gpt-6.1-terra",
+      "google/gemini-3.8-flash",
+      "anthropic/claude-sonnet-5-5",
+    ],
+    catalogModels: [
+      {
+        id: "google/gemini-decision-2",
+        releasedAt: utcDateMs(2026, 10, 1),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: true,
+        },
+        source: "builtin",
+      },
+      {
+        id: "typesafe/jev-1.14",
+        releasedAt: utcDateMs(2026, 9, 15),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: true,
+        },
+        source: "builtin",
+      },
+      {
+        id: "openai/gpt-6-luna",
+        releasedAt: utcDateMs(2026, 5, 1),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "openai/gpt-6.1-terra",
+        releasedAt: utcDateMs(2026, 7, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "google/gemini-3.8-flash",
+        releasedAt: utcDateMs(2026, 6, 15),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "anthropic/claude-sonnet-5-5",
+        releasedAt: utcDateMs(2026, 10, 10),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+    ],
+    supportsVision: true,
+    keyHint: "sk-or-v1-...",
+  },
+  {
     id: "typesafe",
     name: "TypeSafe AI (Jev)",
     shortName: "Jev",
     region: "overseas",
     protocol: "jev",
     defaultBaseUrl: "https://api.typesafe.ai/v1",
-    defaultModel: DEFAULT_DECISION_MODEL_ID,
+    defaultModel: "jev-1.14",
+    defaultDecisionModel: "jev-1.14",
     models: ["jev-1.14", "jev-1.13"],
     catalogModels: [
       {
@@ -746,6 +855,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     defaultModel: "qwen3.6-plus",
     defaultBackgroundModel: "qwen-turbo",
+    defaultDecisionModel: "qwen-turbo",
     models: ["qwen3.7-max", "qwen3.6-plus", "qwen3-vl-max", "qwen-turbo"],
     catalogModels: [
       {
@@ -785,6 +895,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.deepseek.com/v1",
     defaultModel: "deepseek-v4",
     defaultBackgroundModel: "deepseek-chat",
+    defaultDecisionModel: "deepseek-chat",
     models: ["deepseek-v4-pro", "deepseek-v4", "deepseek-chat"],
     catalogModels: [
       {
@@ -818,6 +929,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
     defaultModel: "glm-4.6v",
     defaultBackgroundModel: "glm-4-flash",
+    defaultDecisionModel: "glm-4-flash",
     models: ["glm-4.6v", "glm-4.6", "glm-4-flash"],
     catalogModels: [
       {
@@ -851,6 +963,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.moonshot.cn/v1",
     defaultModel: "kimi-k2.5",
     defaultBackgroundModel: "kimi-k2-turbo-preview",
+    defaultDecisionModel: "kimi-k2-turbo-preview",
     models: ["kimi-k2.5", "kimi-k2-turbo-preview"],
     catalogModels: [
       {
@@ -878,6 +991,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     defaultModel: "doubao-1-5-ui-tars",
     defaultBackgroundModel: "doubao-1-5-lite",
+    defaultDecisionModel: "doubao-1-5-lite",
     models: ["doubao-1-5-ui-tars", "doubao-1-5-vision-pro", "doubao-1-5-lite"],
     catalogModels: [
       {
@@ -911,6 +1025,7 @@ export const PROVIDERS: ProviderPreset[] = [
     defaultBaseUrl: "https://api.minimaxi.com/v1",
     defaultModel: "MiniMax-M2.5",
     defaultBackgroundModel: "MiniMax-Text-01",
+    defaultDecisionModel: "MiniMax-Text-01",
     models: ["MiniMax-M2.5", "MiniMax-Text-01"],
     catalogModels: [
       {
@@ -1033,16 +1148,16 @@ export function inferModelCapabilities(
     low.includes("sonnet") ||
     !low.includes("vl-max");
 
-  const isJev = providerId === "typesafe" || /^jev[-_]/i.test(clean);
+  const decisionOnly = isDecisionOnlyModel(providerId, clean);
   return {
     id: clean,
     releasedAt: inferModelReleaseTimestamp(clean, apiCreated),
     capabilities: {
-      vision: isJev ? false : isVision,
-      tools: !isJev,
-      background: isJev ? false : isBackground,
+      vision: decisionOnly ? false : isVision,
+      tools: !decisionOnly,
+      background: decisionOnly ? false : isBackground,
       decision: true,
-      decisionVision: isJev ? !low.includes("1.13") : isVision,
+      decisionVision: decisionOnly ? !low.includes("1.13") : isVision,
     },
     source: "fetched",
   };
@@ -1105,7 +1220,7 @@ export function evaluateModelForRole(
     return { supported: true };
   }
 
-  if (preset.protocol === "jev") {
+  if (preset.protocol === "jev" || isDecisionOnlyModel(preset.id, entry.id)) {
     return { supported: false, reason: "仅用于快速决策" };
   }
 
@@ -1126,11 +1241,20 @@ export function evaluateModelForRole(
   return { supported: true };
 }
 
-function buildDefaultDecisionSlot(): DecisionSlotConfig {
+function buildDefaultDecisionSlot(preferredProviderId?: string): DecisionSlotConfig {
+  const preferred = preferredProviderId
+    ? PROVIDERS.find((p) => p.id === preferredProviderId)
+    : undefined;
+  const providerId = preferred?.id ?? DEFAULT_DECISION_PROVIDER_ID;
+  const model =
+    preferred?.defaultDecisionModel ||
+    preferred?.defaultBackgroundModel ||
+    preferred?.defaultModel ||
+    DEFAULT_DECISION_MODEL_ID;
   return {
     enabled: false,
-    providerId: DEFAULT_DECISION_PROVIDER_ID,
-    model: DEFAULT_DECISION_MODEL_ID,
+    providerId,
+    model,
     minConfidence: DEFAULT_DECISION_MIN_CONFIDENCE,
     timeoutMs: DEFAULT_DECISION_TIMEOUT_MS,
   };
@@ -1323,7 +1447,7 @@ export async function loadSettings(): Promise<void> {
                 model: fallbackActiveCreds.model.trim() || fallbackActivePreset.defaultModel,
                 thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
               },
-              decision: buildDefaultDecisionSlot(),
+              decision: buildDefaultDecisionSlot(fallbackActivePreset.id),
               background: {
                 providerId: fallbackActivePreset.id,
                 model:
@@ -1640,6 +1764,7 @@ export function getDecisionProvider(): {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   model: string;
+  adapterMode: DecisionAdapterMode;
   minConfidence: number;
   timeoutMs: number;
   supportsVision: boolean;
@@ -1647,14 +1772,28 @@ export function getDecisionProvider(): {
   const s = settings();
   const rawSlot = s.modelSlots?.decision ?? buildDefaultDecisionSlot();
   const { preset, creds } = getProviderCreds(rawSlot.providerId || DEFAULT_DECISION_PROVIDER_ID);
-  const model = (rawSlot.model || preset.defaultModel || DEFAULT_DECISION_MODEL_ID).trim();
+  const model = (
+    rawSlot.model ||
+    preset.defaultDecisionModel ||
+    preset.defaultModel ||
+    DEFAULT_DECISION_MODEL_ID
+  ).trim();
   const hasAuth = preset.id === "custom" || Boolean(creds.apiKey.trim());
   const catalogEntry = getMergedCatalogForProvider(preset.id).find(
     (m) => m.id.toLowerCase() === model.toLowerCase(),
   );
+  const adapterMode = resolveDecisionAdapterMode({
+    providerId: preset.id,
+    protocol: preset.protocol,
+    model,
+  });
   const supportsVision =
     catalogEntry?.capabilities.decisionVision ??
-    (preset.protocol === "jev" ? !model.toLowerCase().includes("1.13") : isVisionModel(model));
+    (adapterMode === "gemini_decisions"
+      ? true
+      : adapterMode === "jev_decisions"
+        ? !model.toLowerCase().includes("1.13")
+        : isVisionModel(model));
   return {
     enabled: Boolean(rawSlot.enabled),
     configured: Boolean(rawSlot.enabled && hasAuth && model),
@@ -1666,6 +1805,7 @@ export function getDecisionProvider(): {
       thinkingLevel: "minimal",
     },
     model,
+    adapterMode,
     minConfidence: normalizeDecisionConfidence(rawSlot.minConfidence),
     timeoutMs: normalizeDecisionTimeoutMs(rawSlot.timeoutMs),
     supportsVision,

@@ -1,10 +1,22 @@
 /**
- * Shared types and defaults for Halo's unified cloud Decision Model slot (`decision`).
+ * Shared types, defaults, and adapter-mode resolution for Halo's unified cloud Decision Model slot.
  *
- * Supports both native non-autoregressive decision models (TypeSafe AI Jev) and
- * ultra-fast constrained cloud models (OpenAI / DeepSeek / Gemini / Anthropic / OpenRouter /
- * custom OpenAI-compatible endpoints) through one uniform probabilistic choice contract.
+ * Supports native single-pass, zero-output-token Decisions APIs across mainstream providers:
+ *  - Google Gemini Decisions API (`gemini-decision-2`, `gemini-decision-1`)
+ *  - OpenAI Decisions API (`gpt-6-luna`)
+ *  - TypeSafe AI Jev API (`jev-1.14`, `jev-1.13`)
+ * Plus ultra-fast constrained-choice adapters for every other cloud provider
+ * (Gemini Flash `text/x.enum` + logprobs, OpenAI/DeepSeek/OpenRouter/Qwen/Doubao/Zhipu/Kimi/MiniMax
+ * single-token `logprobs`, Anthropic compact enum, and custom OpenAI-compatible gateways).
  */
+
+export type DecisionAdapterMode =
+  | "gemini_decisions"
+  | "openai_decisions"
+  | "jev_decisions"
+  | "gemini_enum"
+  | "openai_logprobs"
+  | "anthropic_enum";
 
 export interface DecisionChoice {
   /** Stable machine-readable identifier returned in `DecisionResult.choiceId`. */
@@ -42,6 +54,8 @@ export interface DecisionResult {
   providerId: string;
   model: string;
   protocol: "jev" | "openai" | "gemini" | "anthropic";
+  /** Exact adapter mode actually executed (native Decisions API vs constrained fallback). */
+  adapterMode: DecisionAdapterMode;
   /** True if the request exceeded `timeoutMs`, aborted, or failed and fell back safely. */
   fallbackUsed: boolean;
   /** Diagnostic reason when `fallbackUsed` is true. */
@@ -58,10 +72,76 @@ export interface DecisionSlotConfig {
   timeoutMs: number;
 }
 
-export const DEFAULT_DECISION_PROVIDER_ID = "typesafe";
-export const DEFAULT_DECISION_MODEL_ID = "jev-1.14";
+export const DEFAULT_DECISION_PROVIDER_ID = "gemini";
+export const DEFAULT_DECISION_MODEL_ID = "gemini-decision-2";
 export const DEFAULT_DECISION_MIN_CONFIDENCE = 0.78;
 export const DEFAULT_DECISION_TIMEOUT_MS = 650;
+
+export function isGeminiNativeDecisionModel(modelId: string): boolean {
+  return /(?:^|\/)gemini-decision(?:-[\w.-]+)?$/i.test(modelId.trim());
+}
+
+export function isOpenAiNativeDecisionModel(modelId: string): boolean {
+  return /(?:^|\/)gpt-6-luna(?:-[\w.-]+)?$/i.test(modelId.trim());
+}
+
+export function isJevDecisionModel(modelId: string): boolean {
+  return /(?:^|\/)jev(?:-[\w.-]+)?$/i.test(modelId.trim());
+}
+
+/**
+ * Returns true for dedicated non-generative decision models that cannot be used as
+ * free-form chat/tool-calling control models (`gemini-decision-*`, `jev-*`).
+ */
+export function isDecisionOnlyModel(providerId: string, modelId: string): boolean {
+  return (
+    providerId === "typesafe" ||
+    isJevDecisionModel(modelId) ||
+    isGeminiNativeDecisionModel(modelId)
+  );
+}
+
+/**
+ * Resolves the optimal decision wire protocol for any `(providerId, protocol, model)` tuple.
+ */
+export function resolveDecisionAdapterMode(params: {
+  providerId: string;
+  protocol: "jev" | "openai" | "gemini" | "anthropic";
+  model: string;
+}): DecisionAdapterMode {
+  const cleanModel = params.model.trim();
+  if (params.protocol === "jev" || params.providerId === "typesafe") {
+    return "jev_decisions";
+  }
+  if (params.protocol === "gemini") {
+    return isGeminiNativeDecisionModel(cleanModel) ? "gemini_decisions" : "gemini_enum";
+  }
+  if (params.protocol === "anthropic") {
+    return "anthropic_enum";
+  }
+  if (params.providerId === "openai" && isOpenAiNativeDecisionModel(cleanModel)) {
+    return "openai_decisions";
+  }
+  return "openai_logprobs";
+}
+
+export function describeDecisionAdapterMode(mode: DecisionAdapterMode): string {
+  switch (mode) {
+    case "gemini_decisions":
+      return "Google Gemini Decisions 原生多模态决策 · 0 输出 Token";
+    case "openai_decisions":
+      return "OpenAI Decisions 原生决策 · 0 输出 Token";
+    case "jev_decisions":
+      return "TypeSafe Jev 原生决策 · 0 输出 Token";
+    case "gemini_enum":
+      return "Gemini 枚举 Logprobs 决策 · 极速无思考";
+    case "anthropic_enum":
+      return "Anthropic 极速枚举决策 · 超时自动回退主力";
+    case "openai_logprobs":
+    default:
+      return "单 Token Logprobs 限制性决策 · 全云端通用";
+  }
+}
 
 export function normalizeDecisionConfidence(raw: unknown): number {
   const n = typeof raw === "number" ? raw : Number(raw);

@@ -16,6 +16,7 @@ import {
   getControlProvider,
   getDecisionProvider,
   PROVIDERS,
+  resolveDecisionAdapterMode,
   setDecisionSlotEnabled,
   setDecisionSlotOptions,
   setModelSlot,
@@ -279,4 +280,225 @@ test("AsyncSlowBrainCoordinator parses directives and escalates after two consec
   brain.reset();
   expect(brain.isEscalated).toBe(false);
   expect(brain.stallStreak).toBe(0);
+});
+
+test("callDecisionModel supports Google Gemini Decisions API (gemini-decision-2) with multimodal image input", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = "";
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, unknown> = {};
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(input);
+    capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+    capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        answers: {
+          decision: {
+            type: "choice",
+            choice: "progress_ok",
+            confidence: 0.96,
+            probabilities: {
+              progress_ok: 0.96,
+              stalled_retry: 0.03,
+              escalate_to_brain: 0.01,
+            },
+          },
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const gemini = PROVIDERS.find((p) => p.id === "gemini")!;
+    const res = await callDecisionModel(
+      {
+        preset: gemini,
+        creds: {
+          apiKey: "AIza-test",
+          model: "gemini-decision-2",
+          backgroundModel: "gemini-3.8-flash",
+          baseUrl: gemini.defaultBaseUrl,
+          visionEnabled: true,
+          thinkingLevel: "minimal",
+        },
+        model: "gemini-decision-2",
+      },
+      {
+        stateText: "GOAL: open browser tab",
+        frameBase64: "BBBB",
+        question: "Did the tab open?",
+        choices: CHOICES,
+      },
+    );
+
+    expect(capturedUrl).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+    expect(capturedHeaders["x-goog-api-key"]).toBe("AIza-test");
+    expect(capturedBody.model).toBe("gemini-decision-2");
+    expect(Array.isArray(capturedBody.input)).toBe(true);
+    expect(res.fallbackUsed).toBe(false);
+    expect(res.adapterMode).toBe("gemini_decisions");
+    expect(res.choiceId).toBe("progress_ok");
+    expect(res.confidence).toBe(0.96);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("callDecisionModel uses Gemini text/x.enum + responseLogprobs for standard Gemini Flash models", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> = {};
+
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: { parts: [{ text: "progress_ok" }] },
+            logprobsResult: {
+              topCandidates: [
+                {
+                  candidates: [
+                    { token: "progress_ok", logProbability: -0.05 },
+                    { token: "stalled_retry", logProbability: -3.2 },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const gemini = PROVIDERS.find((p) => p.id === "gemini")!;
+    const res = await callDecisionModel(
+      {
+        preset: gemini,
+        creds: {
+          apiKey: "AIza-test",
+          model: "gemini-3.8-flash",
+          backgroundModel: "gemini-3.8-flash",
+          baseUrl: gemini.defaultBaseUrl,
+          visionEnabled: true,
+          thinkingLevel: "minimal",
+        },
+        model: "gemini-3.8-flash",
+      },
+      {
+        stateText: "GOAL: save file",
+        question: "Outcome?",
+        choices: CHOICES,
+      },
+    );
+
+    const genCfg = capturedBody.generationConfig as Record<string, unknown>;
+    expect(genCfg.responseMimeType).toBe("text/x.enum");
+    expect(genCfg.responseLogprobs).toBe(true);
+    expect(res.adapterMode).toBe("gemini_enum");
+    expect(res.choiceId).toBe("progress_ok");
+    expect(res.confidence).toBeGreaterThan(0.9);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("callDecisionModel supports OpenAI native /decisions (gpt-6-luna) and falls back cleanly on 404 proxies", async () => {
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calledUrls.push(url);
+    if (url.endsWith("/decisions")) {
+      return new Response("not found", { status: 404 });
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: { content: "A" },
+            logprobs: {
+              content: [
+                {
+                  top_logprobs: [
+                    { token: "A", logprob: -0.08 },
+                    { token: "B", logprob: -2.9 },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const openai = PROVIDERS.find((p) => p.id === "openai")!;
+    const res = await callDecisionModel(
+      {
+        preset: openai,
+        creds: {
+          apiKey: "sk-test",
+          model: "gpt-6-luna",
+          backgroundModel: "gpt-6-luna",
+          baseUrl: openai.defaultBaseUrl,
+          visionEnabled: true,
+          thinkingLevel: "minimal",
+        },
+        model: "gpt-6-luna",
+      },
+      {
+        stateText: "GOAL: submit form",
+        question: "Outcome?",
+        choices: CHOICES,
+      },
+    );
+
+    expect(calledUrls[0]).toBe("https://api.openai.com/v1/decisions");
+    expect(calledUrls[1]).toBe("https://api.openai.com/v1/chat/completions");
+    expect(res.fallbackUsed).toBe(false);
+    expect(res.adapterMode).toBe("openai_logprobs");
+    expect(res.choiceId).toBe("progress_ok");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("all mainstream providers resolve optimal decision adapters and isolate decision-only models from control", () => {
+  const gemini = PROVIDERS.find((p) => p.id === "gemini")!;
+  const openrouter = PROVIDERS.find((p) => p.id === "openrouter")!;
+  expect(openrouter).toBeDefined();
+  expect(gemini.defaultDecisionModel).toBe("gemini-decision-2");
+
+  const geminiDecEntry = gemini.catalogModels.find((m) => m.id === "gemini-decision-2")!;
+  expect(evaluateModelForRole(gemini, geminiDecEntry, "decision").supported).toBe(true);
+  expect(evaluateModelForRole(gemini, geminiDecEntry, "control").supported).toBe(false);
+  expect(evaluateModelForRole(gemini, geminiDecEntry, "background").supported).toBe(false);
+
+  expect(
+    resolveDecisionAdapterMode({ providerId: "gemini", protocol: "gemini", model: "gemini-decision-2" }),
+  ).toBe("gemini_decisions");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "gemini", protocol: "gemini", model: "gemini-3.8-flash" }),
+  ).toBe("gemini_enum");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "openai", protocol: "openai", model: "gpt-6-luna" }),
+  ).toBe("openai_decisions");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "typesafe", protocol: "jev", model: "jev-1.14" }),
+  ).toBe("jev_decisions");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "openrouter", protocol: "openai", model: "google/gemini-decision-2" }),
+  ).toBe("openai_logprobs");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "anthropic", protocol: "anthropic", model: "claude-haiku-5-5" }),
+  ).toBe("anthropic_enum");
 });
