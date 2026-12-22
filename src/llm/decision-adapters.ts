@@ -283,6 +283,15 @@ export async function callOpenAiLogprobsAdapter(
   const promptText = buildCompactDecisionPrompt(req);
   const headers: Record<string, string> = { "Content-Type": "application/json", ...extraHeaders };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (target.preset.id === "github_copilot" && req.frameBase64?.trim()) {
+    headers["Copilot-Vision-Request"] = "true";
+  }
+  if (target.preset.id === "opencode") {
+    headers["x-opencode-session"] = headers["x-opencode-session"] || "ses_halo_decision";
+    headers["x-opencode-request"] =
+      headers["x-opencode-request"] || `req_halo_dec_${Date.now().toString(36)}`;
+    headers["x-opencode-client"] = headers["x-opencode-client"] || "cli";
+  }
 
   const userContent = req.frameBase64?.trim()
     ? [
@@ -415,8 +424,29 @@ export async function callOpenAiResponsesDecisionAdapter(
           text += obj.delta;
         } else if (obj.type === "response.output_text.done" && !text && typeof obj.text === "string") {
           text = obj.text;
-        } else if (obj.type === "response.completed" && obj.response && typeof obj.response === "object") {
+        } else if (
+          obj.type === "response.content_part.done" &&
+          !text &&
+          obj.part &&
+          typeof obj.part === "object" &&
+          typeof (obj.part as Record<string, unknown>).text === "string"
+        ) {
+          text = String((obj.part as Record<string, unknown>).text);
+        } else if (
+          (obj.type === "response.completed" || obj.type === "response.done") &&
+          obj.response &&
+          typeof obj.response === "object"
+        ) {
           usageObj = obj.response as Record<string, unknown>;
+          if (!text && Array.isArray(usageObj.output)) {
+            for (const item of usageObj.output as Record<string, unknown>[]) {
+              if (item?.type === "message" && Array.isArray(item.content)) {
+                for (const part of item.content as Record<string, unknown>[]) {
+                  if (typeof part?.text === "string") text += part.text;
+                }
+              }
+            }
+          }
         }
       } catch {
         // Ignore partial SSE chunk

@@ -1,5 +1,11 @@
+import { logEvent } from "../agent/logger";
 import { testDecisionConnection } from "./decision-client";
-import { resolveOAuthRequestAuth, type OAuthProviderId } from "./oauth";
+import {
+  OPENAI_CODEX_CLIENT_VERSION,
+  OPENAI_CODEX_MODELS_URL,
+  resolveOAuthRequestAuth,
+  type OAuthProviderId,
+} from "./oauth";
 import {
   hasCredentialsAuth,
   inferModelCapabilities,
@@ -640,8 +646,13 @@ export function isNonRetryableQuotaError(
   rawText = "",
 ): boolean {
   if (status !== 429 && status !== 402 && status !== 403) return false;
-  const errObj = data.error as Record<string, unknown> | undefined;
+  const rawErr = data.error;
+  const errObj =
+    rawErr && typeof rawErr === "object" && !Array.isArray(rawErr)
+      ? (rawErr as Record<string, unknown>)
+      : undefined;
   const combined = [
+    typeof rawErr === "string" ? rawErr : "",
     typeof errObj?.message === "string" ? errObj.message : "",
     typeof errObj?.type === "string" ? errObj.type : "",
     typeof errObj?.code === "string" ? errObj.code : "",
@@ -649,6 +660,51 @@ export function isNonRetryableQuotaError(
     rawText.slice(0, 400),
   ].join(" ");
   return NON_RETRYABLE_QUOTA_RE.test(combined);
+}
+
+function extractApiErrorMessage(data: Record<string, unknown>, status: number): string {
+  const rawErr = data.error;
+  const errStr = typeof rawErr === "string" && rawErr.trim() ? rawErr.trim() : "";
+  const errObj =
+    rawErr && typeof rawErr === "object" && !Array.isArray(rawErr)
+      ? (rawErr as Record<string, unknown>)
+      : undefined;
+  const detail = typeof data.detail === "string" && data.detail.trim() ? data.detail.trim() : "";
+  const msg =
+    (typeof errObj?.message === "string" && errObj.message.trim()) ||
+    errStr ||
+    (typeof data.message === "string" && data.message.trim()) ||
+    detail ||
+    (typeof errObj?.code === "string" && errObj.code.trim()) ||
+    "";
+  return msg || `HTTP ${status}`;
+}
+
+function hasEmbeddedApiError(data: Record<string, unknown>): boolean {
+  if (typeof data.error === "string" && data.error.trim().length > 0) return true;
+  if (data.error && typeof data.error === "object" && !Array.isArray(data.error)) {
+    return Object.keys(data.error as Record<string, unknown>).length > 0;
+  }
+  return false;
+}
+
+const OPENCODE_SESSION_ID = `ses_halo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+let opencodeRequestSeq = 0;
+
+function applyProviderProtocolHeaders(
+  providerId: string,
+  headers: Record<string, string>,
+  hasImages: boolean,
+): void {
+  if (providerId === "github_copilot" && hasImages) {
+    headers["Copilot-Vision-Request"] = "true";
+  }
+  if (providerId === "opencode") {
+    headers["x-opencode-session"] = headers["x-opencode-session"] || OPENCODE_SESSION_ID;
+    headers["x-opencode-request"] =
+      headers["x-opencode-request"] || `req_halo_${Date.now().toString(36)}_${++opencodeRequestSeq}`;
+    headers["x-opencode-client"] = headers["x-opencode-client"] || "cli";
+  }
 }
 
 export function formatFriendlyHttpError(status: number, rawMessage: string): string {
@@ -668,7 +724,13 @@ async function fetchJsonWithRetry(params: {
   body: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-}): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+}): Promise<{
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+  contentType?: string;
+  rawPreview?: string;
+}> {
   const timeoutMs = params.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   let lastError: unknown = null;
 
@@ -694,7 +756,9 @@ async function fetchJsonWithRetry(params: {
         body: params.body,
         signal: reqCtrl.signal,
       });
+      const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
       const rawText = await resp.text().catch(() => "");
+      const rawPreview = rawText.trim().slice(0, 240);
       let data: Record<string, unknown> = {};
       if (rawText) {
         try {
@@ -710,7 +774,7 @@ async function fetchJsonWithRetry(params: {
       }
 
       if (resp.ok) {
-        return { ok: true, status: resp.status, data };
+        return { ok: true, status: resp.status, data, contentType, rawPreview };
       }
 
       if (
@@ -724,7 +788,7 @@ async function fetchJsonWithRetry(params: {
         continue;
       }
 
-      return { ok: false, status: resp.status, data };
+      return { ok: false, status: resp.status, data, contentType, rawPreview };
     } catch (err) {
       if (params.signal?.aborted) {
         throw err;
@@ -844,7 +908,14 @@ async function fetchSseOrJsonWithRetry(params: {
   firstByteTimeoutMs?: number;
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onSseEvent?: (event: string | null, data: Record<string, unknown>) => void;
-}): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; streamed: boolean }> {
+}): Promise<{
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+  streamed: boolean;
+  contentType?: string;
+  rawPreview?: string;
+}> {
   if (!params.onSseEvent) {
     const res = await fetchJsonWithRetry(params);
     return { ...res, streamed: false };
@@ -939,6 +1010,7 @@ async function fetchSseOrJsonWithRetry(params: {
       if (contentType.includes("text/event-stream") && reader) {
         const decoder = new TextDecoder();
         const parser = new SseLineParser();
+        let rawPreviewBuf = "";
         while (true) {
           if (params.signal?.aborted) {
             void reader.cancel().catch(() => undefined);
@@ -948,6 +1020,9 @@ async function fetchSseOrJsonWithRetry(params: {
           if (done) break;
           if (value && value.byteLength > 0) {
             const textChunk = decoder.decode(value, { stream: true });
+            if (!deliveredAnyEvent && rawPreviewBuf.length < 240) {
+              rawPreviewBuf += textChunk.slice(0, 240 - rawPreviewBuf.length);
+            }
             for (const ev of parser.push(textChunk)) {
               emitSse(ev);
             }
@@ -955,6 +1030,9 @@ async function fetchSseOrJsonWithRetry(params: {
         }
         const tail = decoder.decode(new Uint8Array(), { stream: false });
         if (tail) {
+          if (!deliveredAnyEvent && rawPreviewBuf.length < 240) {
+            rawPreviewBuf += tail.slice(0, 240 - rawPreviewBuf.length);
+          }
           for (const ev of parser.push(tail)) {
             emitSse(ev);
           }
@@ -963,10 +1041,18 @@ async function fetchSseOrJsonWithRetry(params: {
           emitSse(ev);
         }
         clearFirstByteTimer();
-        return { ok: true, status: resp.status, data: {}, streamed: true };
+        return {
+          ok: true,
+          status: resp.status,
+          data: {},
+          streamed: true,
+          contentType,
+          rawPreview: deliveredAnyEvent ? undefined : rawPreviewBuf.trim().slice(0, 240),
+        };
       }
 
       const rawText = await resp.text().catch(() => "");
+      const rawPreview = rawText.trim().slice(0, 240);
       clearFirstByteTimer();
       const looksLikeSse =
         contentType.includes("text/event-stream") ||
@@ -979,7 +1065,14 @@ async function fetchSseOrJsonWithRetry(params: {
         for (const ev of parser.flush()) {
           emitSse(ev);
         }
-        return { ok: true, status: resp.status, data: {}, streamed: true };
+        return {
+          ok: true,
+          status: resp.status,
+          data: {},
+          streamed: true,
+          contentType,
+          rawPreview: deliveredAnyEvent ? undefined : rawPreview,
+        };
       }
 
       let data: Record<string, unknown> = {};
@@ -993,7 +1086,7 @@ async function fetchSseOrJsonWithRetry(params: {
           // ignore
         }
       }
-      return { ok: true, status: resp.status, data, streamed: false };
+      return { ok: true, status: resp.status, data, streamed: false, contentType, rawPreview };
     } catch (err) {
       if (params.signal?.aborted) {
         throw err;
@@ -1504,7 +1597,10 @@ function isUnsupportedThinkingError(status: number, message: string): boolean {
     low.includes("thinkingbudget") ||
     low.includes("unknown field") ||
     low.includes("unrecognized") ||
-    low.includes("extra_forbidden")
+    low.includes("extra_forbidden") ||
+    low.includes("unsupported parameter") ||
+    low.includes("unsupported_value") ||
+    low.includes("invalid parameter")
   );
 }
 
@@ -1618,12 +1714,31 @@ export function buildThinkingPatch(params: {
     return { reasoning_effort: effective === "medium" ? "medium" : effective };
   }
 
-  // OpenAI, MiniMax, Custom OpenAI-compatible (local vLLM / Ollama / LM Studio / MLX)
+  // OpenAI, Copilot, Gateways, MiniMax, Custom OpenAI-compatible (local vLLM / Ollama / LM Studio / MLX)
   if (params.providerId === "custom" && effective === "minimal") {
     return {
       reasoning_effort: effective,
       enable_thinking: false,
     };
+  }
+  const isMultiVendorGateway =
+    params.providerId === "github_copilot" ||
+    params.providerId === "opencode" ||
+    params.providerId === "kilo" ||
+    params.providerId === "synthetic" ||
+    params.providerId === "nanogpt" ||
+    params.providerId === "chutes" ||
+    params.providerId === "ollama_cloud" ||
+    params.providerId === "requesty" ||
+    params.providerId === "vercel_ai" ||
+    params.providerId === "siliconflow" ||
+    params.providerId === "openrouter" ||
+    params.providerId === "minimax";
+  if (isMultiVendorGateway && effective === "minimal") {
+    const isOpenAiReasoningModel = /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(lowModel);
+    if (!isOpenAiReasoningModel) {
+      return {};
+    }
   }
   return {
     reasoning_effort: effective,
@@ -1789,13 +1904,29 @@ async function callOpenAI(params: {
   if (params.apiKey.trim()) {
     headers.Authorization = `Bearer ${params.apiKey.trim()}`;
   }
+  const hasImages = params.messages.some(
+    (m) => (m.role === "user" || m.role === "tool") && Boolean(m.images && m.images.length > 0),
+  );
+  applyProviderProtocolHeaders(params.providerId, headers, hasImages);
 
   let streamText = "";
   const streamToolMap = new Map<number, { id: string; name: string; argsBuf: string }>();
   const emittedToolIndices = new Set<number>();
   let streamUsage: TokenUsage | undefined;
+  let streamError: string | null = null;
+  let sseEventCount = 0;
   let notifiedToolStart = false;
   const streamBatchTs = Date.now();
+
+  const resetStreamState = () => {
+    streamText = "";
+    streamToolMap.clear();
+    emittedToolIndices.clear();
+    streamUsage = undefined;
+    streamError = null;
+    sseEventCount = 0;
+    notifiedToolStart = false;
+  };
 
   const emitOpenAIToolIfReady = (idx: number, force = false) => {
     if (!params.onToolCallReady || emittedToolIndices.has(idx)) return;
@@ -1829,6 +1960,11 @@ async function callOpenAI(params: {
 
   const onOpenAISse = wantStream
     ? (_ev: string | null, chunk: Record<string, unknown>) => {
+        sseEventCount += 1;
+        if (hasEmbeddedApiError(chunk)) {
+          streamError = extractApiErrorMessage(chunk, 200);
+          return;
+        }
         const u = extractOpenAITokenUsage(chunk);
         if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
         const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
@@ -1885,96 +2021,84 @@ async function callOpenAI(params: {
     : undefined;
 
   let body = applyPatch(false);
-  let res = await fetchSseOrJsonWithRetry({
-    url: `${params.baseUrl}/chat/completions`,
-    headers,
-    body: JSON.stringify(body),
-    signal: params.signal,
-    firstByteTimeoutMs: params.firstByteTimeoutMs,
-    onFirstByteRetry: params.onFirstByteRetry,
-    onSseEvent: onOpenAISse,
-  });
-
-  if (
-    wantStream &&
-    !res.ok &&
-    res.status === 400 &&
-    !unsupportedStreamOptionsCache.has(cacheKey) &&
-    /stream_options|include_usage|unknown parameter|unrecognized/i.test(
-      String((res.data.error as Record<string, unknown> | undefined)?.message || res.data.message || ""),
-    )
-  ) {
-    unsupportedStreamOptionsCache.add(cacheKey);
-    baseBody = buildBaseBody();
-    body = applyPatch(false);
-    streamText = "";
-    streamToolMap.clear();
-    emittedToolIndices.clear();
-    streamUsage = undefined;
-    notifiedToolStart = false;
-    res = await fetchSseOrJsonWithRetry({
+  const runRequest = () =>
+    fetchSseOrJsonWithRetry({
       url: `${params.baseUrl}/chat/completions`,
       headers,
       body: JSON.stringify(body),
       signal: params.signal,
+      firstByteTimeoutMs: params.firstByteTimeoutMs,
+      onFirstByteRetry: params.onFirstByteRetry,
       onSseEvent: onOpenAISse,
     });
-  }
 
-  if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
-    const errObj = res.data.error as Record<string, unknown> | undefined;
-    const detail = typeof res.data.detail === "string" ? res.data.detail : "";
-    const msg = String(errObj?.message || res.data.message || detail || `HTTP ${res.status}`);
-    if (isUnsupportedThinkingError(res.status, msg)) {
-      if (params.thinkingLevel === "minimal" && body.reasoning_effort === "minimal") {
+  let res = await runRequest();
+
+  // Handle gateway parameter incompatibilities in any order (stream_options <-> reasoning_effort/thinking)
+  for (let compatRetry = 0; compatRetry < 3 && !res.ok; compatRetry += 1) {
+    const errMsg = extractApiErrorMessage(res.data, res.status);
+    if (
+      wantStream &&
+      (res.status === 400 || res.status === 422) &&
+      !unsupportedStreamOptionsCache.has(cacheKey) &&
+      /stream_options|include_usage/i.test(errMsg)
+    ) {
+      unsupportedStreamOptionsCache.add(cacheKey);
+      baseBody = buildBaseBody();
+      body = applyPatch(false);
+      resetStreamState();
+      res = await runRequest();
+      continue;
+    }
+
+    if (!unsupportedThinkingCache.has(cacheKey) && isUnsupportedThinkingError(res.status, errMsg)) {
+      if (
+        params.thinkingLevel === "minimal" &&
+        body.reasoning_effort === "minimal" &&
+        !downgradeMinimalThinkingCache.has(cacheKey)
+      ) {
         body = applyPatch(true);
-        streamText = "";
-        streamToolMap.clear();
-        emittedToolIndices.clear();
-        streamUsage = undefined;
-        notifiedToolStart = false;
-        res = await fetchSseOrJsonWithRetry({
-          url: `${params.baseUrl}/chat/completions`,
-          headers,
-          body: JSON.stringify(body),
-          signal: params.signal,
-          onSseEvent: onOpenAISse,
-        });
+        resetStreamState();
+        res = await runRequest();
         if (res.ok) {
           downgradeMinimalThinkingCache.add(cacheKey);
+          break;
         }
+        continue;
       }
-      if (!res.ok) {
-        const err2 = res.data.error as Record<string, unknown> | undefined;
-        const msg2 = String(err2?.message || res.data.message || `HTTP ${res.status}`);
-        if (isUnsupportedThinkingError(res.status, msg2)) {
-          unsupportedThinkingCache.add(cacheKey);
-          body = stripThinkingFields(baseBody);
-          streamText = "";
-          streamToolMap.clear();
-          emittedToolIndices.clear();
-          streamUsage = undefined;
-          notifiedToolStart = false;
-          res = await fetchSseOrJsonWithRetry({
-            url: `${params.baseUrl}/chat/completions`,
-            headers,
-            body: JSON.stringify(body),
-            signal: params.signal,
-            onSseEvent: onOpenAISse,
-          });
-        }
-      }
+      unsupportedThinkingCache.add(cacheKey);
+      body = stripThinkingFields(baseBody);
+      resetStreamState();
+      res = await runRequest();
+      continue;
     }
+
+    if (
+      wantStream &&
+      (res.status === 400 || res.status === 422) &&
+      !unsupportedStreamOptionsCache.has(cacheKey) &&
+      /unknown parameter|unrecognized/i.test(errMsg)
+    ) {
+      unsupportedStreamOptionsCache.add(cacheKey);
+      baseBody = buildBaseBody();
+      body = applyPatch(false);
+      resetStreamState();
+      res = await runRequest();
+      continue;
+    }
+    break;
   }
 
   const { ok, status, data, streamed } = res;
   if (!ok) {
-    const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = String(errObj?.message || data.message || `HTTP ${status}`);
+    const msg = extractApiErrorMessage(data, status);
     throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   if (streamed) {
+    if (streamError && !streamText.trim() && streamToolMap.size === 0) {
+      throw new Error(formatFriendlyError(streamError));
+    }
     const sortedEntries = [...streamToolMap.entries()].sort((a, b) => a[0] - b[0]);
     const toolCalls: ToolCall[] = sortedEntries.map(([idx, tc]) => {
       const parsed = parseToolArgs(tc.argsBuf);
@@ -1985,10 +2109,34 @@ async function callOpenAI(params: {
         parseError: parsed.parseError,
       };
     });
+    if (!streamText.trim() && toolCalls.length === 0) {
+      logEvent({
+        level: "warn",
+        module: "llm",
+        event: "llm.empty_response",
+        ok: false,
+        msg: `Empty streamed response from ${params.providerId}/${params.model}`,
+        data: {
+          provider: params.providerId,
+          model: params.model,
+          protocol: "openai",
+          streamed: true,
+          sseEventCount,
+          contentType: res.contentType,
+          rawPreview: res.rawPreview,
+        },
+      });
+      throw new Error("模型返回了空响应，请检查当前模型是否被该订阅/网关支持或稍后重试");
+    }
     const usage =
       streamUsage ??
       estimateFallbackUsage(fullSystemPrompt, params.messages, params.tools, streamText, toolCalls);
     return { text: streamText, toolCalls, usage };
+  }
+
+  if (hasEmbeddedApiError(data)) {
+    const msg = extractApiErrorMessage(data, status);
+    throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   const choices = data.choices as Array<Record<string, unknown>> | undefined;
@@ -2013,6 +2161,24 @@ async function callOpenAI(params: {
   const text = extractOpenAIText(first?.content);
   if (text && wantStream) {
     params.onTextDelta?.(text);
+  }
+  if (!text.trim() && toolCalls.length === 0) {
+    logEvent({
+      level: "warn",
+      module: "llm",
+      event: "llm.empty_response",
+      ok: false,
+      msg: `Empty JSON response from ${params.providerId}/${params.model}`,
+      data: {
+        provider: params.providerId,
+        model: params.model,
+        protocol: "openai",
+        streamed: false,
+        contentType: res.contentType,
+        rawPreview: res.rawPreview,
+      },
+    });
+    throw new Error("模型返回了空响应，请检查当前模型是否被该订阅/网关支持或稍后重试");
   }
 
   const usage =
@@ -2087,6 +2253,9 @@ async function callOpenAIResponses(params: {
   const emittedToolIndices = new Set<number>();
   let streamUsage: TokenUsage | undefined;
   let streamError: string | null = null;
+  let incompleteReason: string | null = null;
+  let sseEventCount = 0;
+  const seenEventTypes: string[] = [];
   let notifiedToolStart = false;
   const streamBatchTs = Date.now();
 
@@ -2127,11 +2296,61 @@ async function callOpenAIResponses(params: {
     emittedToolIndices.clear();
     streamUsage = undefined;
     streamError = null;
+    incompleteReason = null;
+    sseEventCount = 0;
+    seenEventTypes.length = 0;
     notifiedToolStart = false;
   };
 
+  const extractResponsesOutputIntoState = (responseObj: Record<string, unknown> | undefined) => {
+    if (!responseObj) return;
+    const outItems = Array.isArray(responseObj.output)
+      ? (responseObj.output as Array<Record<string, unknown>>)
+      : [];
+    if (!streamText) {
+      let recovered = "";
+      if (typeof responseObj.output_text === "string" && responseObj.output_text) {
+        recovered = responseObj.output_text;
+      } else {
+        for (const item of outItems) {
+          if (item?.type === "message" && Array.isArray(item.content)) {
+            for (const part of item.content as Array<Record<string, unknown>>) {
+              const txt = typeof part?.text === "string" ? part.text : "";
+              if (txt) recovered += txt;
+            }
+          }
+        }
+      }
+      if (recovered) {
+        streamText = recovered;
+        params.onTextDelta?.(recovered);
+      }
+    }
+    if (streamToolMap.size === 0) {
+      for (let i = 0; i < outItems.length; i += 1) {
+        const item = outItems[i];
+        if (item?.type === "function_call") {
+          const itemId = typeof item.id === "string" ? item.id : "";
+          const callId = typeof item.call_id === "string" && item.call_id ? item.call_id : itemId;
+          const name = typeof item.name === "string" ? item.name : "";
+          const argsBuf = typeof item.arguments === "string" ? item.arguments : "";
+          streamToolMap.set(i, { callId, itemId, name, argsBuf });
+          if (itemId) itemIdToIndex.set(itemId, i);
+          if (!notifiedToolStart) {
+            notifiedToolStart = true;
+            params.onToolCallStart?.(name.trim() || "tool");
+          }
+        }
+      }
+    }
+  };
+
   const onResponsesSse = (ev: string | null, chunk: Record<string, unknown>) => {
+    sseEventCount += 1;
     const type = String(chunk.type ?? ev ?? "");
+    if (type && seenEventTypes.length < 16 && !seenEventTypes.includes(type)) {
+      seenEventTypes.push(type);
+    }
     if (type === "response.output_text.delta") {
       const delta = typeof chunk.delta === "string" ? chunk.delta : "";
       if (delta) {
@@ -2145,6 +2364,15 @@ async function callOpenAIResponses(params: {
       if (finalText && !streamText) {
         streamText = finalText;
         params.onTextDelta?.(finalText);
+      }
+      return;
+    }
+    if (type === "response.content_part.done") {
+      const part = chunk.part as Record<string, unknown> | undefined;
+      const partText = typeof part?.text === "string" ? part.text : "";
+      if (partText && !streamText) {
+        streamText = partText;
+        params.onTextDelta?.(partText);
       }
       return;
     }
@@ -2244,9 +2472,10 @@ async function callOpenAIResponses(params: {
     }
     if (type === "response.completed" || type === "response.done") {
       const responseObj = chunk.response as Record<string, unknown> | undefined;
-      if (responseObj) {
-        const u = extractOpenAITokenUsage(responseObj);
-        if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
+      const u = extractOpenAITokenUsage(responseObj ?? chunk);
+      if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
+      if (!streamText && streamToolMap.size === 0) {
+        extractResponsesOutputIntoState(responseObj);
       }
       const sortedKeys = [...streamToolMap.keys()].sort((a, b) => a - b);
       for (const k of sortedKeys) {
@@ -2254,14 +2483,33 @@ async function callOpenAIResponses(params: {
       }
       return;
     }
-    if (type === "response.failed" || type === "error") {
-      const errObj =
-        (chunk.error as Record<string, unknown> | undefined) ??
-        ((chunk.response as Record<string, unknown> | undefined)?.error as
-          | Record<string, unknown>
-          | undefined);
-      const msg = String(errObj?.message || chunk.message || "Responses stream failed");
-      streamError = msg;
+    if (type === "response.incomplete") {
+      const responseObj = chunk.response as Record<string, unknown> | undefined;
+      const u = extractOpenAITokenUsage(responseObj ?? chunk);
+      if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
+      const incDetails = (responseObj?.incomplete_details ?? chunk.incomplete_details) as
+        | Record<string, unknown>
+        | undefined;
+      incompleteReason =
+        typeof incDetails?.reason === "string" && incDetails.reason.trim()
+          ? incDetails.reason.trim()
+          : "incomplete";
+      if (!streamText && streamToolMap.size === 0) {
+        extractResponsesOutputIntoState(responseObj);
+      }
+      const sortedKeys = [...streamToolMap.keys()].sort((a, b) => a - b);
+      for (const k of sortedKeys) {
+        emitToolIfReady(k, true);
+      }
+      return;
+    }
+    if (type === "response.failed" || type === "error" || hasEmbeddedApiError(chunk)) {
+      const respObj = chunk.response as Record<string, unknown> | undefined;
+      const errSource =
+        respObj && hasEmbeddedApiError(respObj)
+          ? respObj
+          : chunk;
+      streamError = extractApiErrorMessage(errSource, 200);
     }
   };
 
@@ -2277,44 +2525,56 @@ async function callOpenAIResponses(params: {
         }),
       };
 
-  let res = await fetchSseOrJsonWithRetry({
-    url: endpoint,
-    headers,
-    body: JSON.stringify(body),
-    signal: params.signal,
-    firstByteTimeoutMs: params.firstByteTimeoutMs,
-    onFirstByteRetry: params.onFirstByteRetry,
-    onSseEvent: onResponsesSse,
-  });
+  const runResponsesRequest = () =>
+    fetchSseOrJsonWithRetry({
+      url: endpoint,
+      headers,
+      body: JSON.stringify(body),
+      signal: params.signal,
+      firstByteTimeoutMs: params.firstByteTimeoutMs,
+      onFirstByteRetry: params.onFirstByteRetry,
+      onSseEvent: onResponsesSse,
+    });
+
+  let res = await runResponsesRequest();
 
   if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
-    const errObj = res.data.error as Record<string, unknown> | undefined;
-    const detail = typeof res.data.detail === "string" ? res.data.detail : "";
-    const msg = String(errObj?.message || res.data.message || detail || `HTTP ${res.status}`);
+    const msg = extractApiErrorMessage(res.data, res.status);
     if (isUnsupportedThinkingError(res.status, msg)) {
       unsupportedThinkingCache.add(cacheKey);
       body = stripThinkingFields(baseBody);
       resetStreamState();
-      res = await fetchSseOrJsonWithRetry({
-        url: endpoint,
-        headers,
-        body: JSON.stringify(body),
-        signal: params.signal,
-        onSseEvent: onResponsesSse,
-      });
+      res = await runResponsesRequest();
+    }
+  }
+
+  // Some Codex/Responses models return HTTP 200 with response.incomplete or empty output under
+  // reasoning effort; retry once cleanly without `reasoning` before surfacing an error.
+  if (
+    res.ok &&
+    res.streamed &&
+    !streamText.trim() &&
+    streamToolMap.size === 0 &&
+    !streamError &&
+    Boolean(body.reasoning) &&
+    !params.signal?.aborted
+  ) {
+    body = stripThinkingFields(baseBody);
+    resetStreamState();
+    res = await runResponsesRequest();
+    if (res.ok && (streamText.trim() || streamToolMap.size > 0)) {
+      unsupportedThinkingCache.add(cacheKey);
     }
   }
 
   const { ok, status, data, streamed } = res;
   if (!ok) {
-    const errObj = data.error as Record<string, unknown> | undefined;
-    const detail = typeof data.detail === "string" ? data.detail : "";
-    const msg = String(errObj?.message || data.message || detail || `HTTP ${status}`);
+    const msg = extractApiErrorMessage(data, status);
     throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   if (streamed) {
-    if (streamError && !streamText && streamToolMap.size === 0) {
+    if (streamError && !streamText.trim() && streamToolMap.size === 0) {
       throw new Error(formatFriendlyError(streamError));
     }
     const sortedEntries = [...streamToolMap.entries()].sort((a, b) => a[0] - b[0]);
@@ -2327,10 +2587,40 @@ async function callOpenAIResponses(params: {
         parseError: parsed.parseError,
       };
     });
+    if (!streamText.trim() && toolCalls.length === 0) {
+      logEvent({
+        level: "warn",
+        module: "llm",
+        event: "llm.empty_response",
+        ok: false,
+        msg: `Empty Responses SSE from ${params.providerId}/${params.model}${incompleteReason ? ` (${incompleteReason})` : ""}`,
+        data: {
+          provider: params.providerId,
+          model: params.model,
+          protocol: "openai-responses",
+          streamed: true,
+          sseEventCount,
+          seenEventTypes,
+          incompleteReason,
+          contentType: res.contentType,
+          rawPreview: res.rawPreview,
+        },
+      });
+      throw new Error(
+        incompleteReason
+          ? `模型响应未完成（${incompleteReason}），请调低思考等级或更换模型后重试`
+          : "模型返回了空响应，请检查当前模型是否被该订阅支持或稍后重试",
+      );
+    }
     const usage =
       streamUsage ??
       estimateFallbackUsage(fullSystemPrompt, params.messages, params.tools, streamText, toolCalls);
     return { text: streamText, toolCalls, usage };
+  }
+
+  if (hasEmbeddedApiError(data) || (typeof data.detail === "string" && data.detail.trim())) {
+    const msg = extractApiErrorMessage(data, status);
+    throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   const outputItems = Array.isArray(data.output) ? (data.output as Record<string, unknown>[]) : [];
@@ -2351,6 +2641,24 @@ async function callOpenAIResponses(params: {
         parseError: parsed.parseError,
       });
     }
+  }
+  if (!text.trim() && toolCalls.length === 0) {
+    logEvent({
+      level: "warn",
+      module: "llm",
+      event: "llm.empty_response",
+      ok: false,
+      msg: `Empty Responses JSON from ${params.providerId}/${params.model}`,
+      data: {
+        provider: params.providerId,
+        model: params.model,
+        protocol: "openai-responses",
+        streamed: false,
+        contentType: res.contentType,
+        rawPreview: res.rawPreview,
+      },
+    });
+    throw new Error("模型返回了空响应，请检查当前模型是否被该订阅支持或稍后重试");
   }
   if (text && params.onTextDelta) params.onTextDelta(text);
   const usage =
@@ -2433,6 +2741,7 @@ async function callAnthropic(params: {
   let streamCacheCreate = 0;
   let streamCacheRead = 0;
   let streamOutputTokens = 0;
+  let streamError: string | null = null;
   let notifiedToolStart = false;
 
   const mergeAnthropicUsageFields = (u: Record<string, unknown> | undefined) => {
@@ -2497,6 +2806,8 @@ async function callAnthropic(params: {
           }
         } else if (typ === "message_delta") {
           mergeAnthropicUsageFields(chunk.usage as Record<string, unknown> | undefined);
+        } else if (typ === "error" || hasEmbeddedApiError(chunk)) {
+          streamError = extractApiErrorMessage(chunk, 200);
         }
       }
     : undefined;
@@ -2535,6 +2846,7 @@ async function callAnthropic(params: {
       streamCacheCreate = 0;
       streamCacheRead = 0;
       streamOutputTokens = 0;
+      streamError = null;
       notifiedToolStart = false;
       res = await fetchSseOrJsonWithRetry({
         url: `${params.baseUrl}/messages`,
@@ -2559,6 +2871,7 @@ async function callAnthropic(params: {
       streamCacheCreate = 0;
       streamCacheRead = 0;
       streamOutputTokens = 0;
+      streamError = null;
       notifiedToolStart = false;
       res = await fetchSseOrJsonWithRetry({
         url: `${params.baseUrl}/messages`,
@@ -2578,6 +2891,9 @@ async function callAnthropic(params: {
   }
 
   if (streamed) {
+    if (streamError && !streamText.trim() && streamToolBlocks.size === 0) {
+      throw new Error(formatFriendlyError(streamError));
+    }
     const sorted = [...streamToolBlocks.entries()].sort((a, b) => a[0] - b[0]);
     const toolCalls: ToolCall[] = sorted.map(([, tb]) => {
       const parsed = parseToolArgs(tb.inputBuf);
@@ -3101,9 +3417,62 @@ export async function fetchProviderModels(
   const useOAuth = isProviderUsingOAuth(preset, creds);
   const authed = hasCredentialsAuth(preset, creds);
 
-  // ChatGPT OAuth (`openai-responses`) does not expose a standard `/v1/models` endpoint;
-  // sync OpenRouter's live OpenAI metadata and fall back to built-in GPT/Codex entries cleanly.
+  // ChatGPT OAuth (`openai-responses`): query live Codex subscription models endpoint first,
+  // retrying once on 401 refresh, and falling back cleanly to OpenRouter + built-in catalog.
   if (useOAuth && preset.id === "openai") {
+    try {
+      const fetchCodexModels = async (forceRefresh: boolean) => {
+        const oauth = await resolveOAuthRequestAuth("openai", { forceRefresh });
+        return fetch(
+          `${OPENAI_CODEX_MODELS_URL}?client_version=${encodeURIComponent(OPENAI_CODEX_CLIENT_VERSION)}`,
+          {
+            method: "GET",
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${oauth.bearerToken}`,
+              ...oauth.extraHeaders,
+            },
+            signal,
+          },
+        );
+      };
+      let codexResp = await fetchCodexModels(false);
+      if (codexResp.status === 401) {
+        codexResp = await fetchCodexModels(true);
+      }
+      if (codexResp.ok) {
+        const raw = (await codexResp.json().catch(() => ({}))) as {
+          models?: Array<{
+            slug?: string;
+            id?: string;
+            display_name?: string;
+            visibility?: string;
+            supported_in_api?: boolean;
+            input_modalities?: string[];
+          }>;
+        };
+        const codexList: ModelCatalogEntry[] = [];
+        for (const item of raw.models ?? []) {
+          const id = String(item?.slug ?? item?.id ?? "").trim();
+          if (!id || isExcludedCatalogModel(id)) continue;
+          if (item.visibility === "hide" || item.supported_in_api === false) continue;
+          const entry = inferModelCapabilities(preset.id, id);
+          if (typeof item.display_name === "string" && item.display_name.trim() && item.display_name.trim() !== id) {
+            entry.label = item.display_name.trim();
+          }
+          if (Array.isArray(item.input_modalities) && item.input_modalities.length > 0) {
+            entry.capabilities.vision = item.input_modalities.includes("image");
+          }
+          codexList.push(entry);
+        }
+        if (codexList.length > 0) {
+          setFetchedProviderModels(preset.id, codexList);
+          return codexList;
+        }
+      }
+    } catch {
+      // Fall through cleanly to OpenRouter / built-in OpenAI catalog
+    }
     const synced = await syncOpenRouterCatalog({
       force: opts?.forceOpenRouter ?? true,
       signal,
@@ -3111,11 +3480,24 @@ export async function fetchProviderModels(
     return synced.byProvider.openai ?? preset.catalogModels;
   }
 
-  // OpenRouter itself OR any built-in provider without auth yet: sync directly from OpenRouter's
-  // public live registry (or return builtin catalog for subscription-only providers).
+  // Gateways & Coding plans that publish a public unauthenticated `/models` catalog can fetch
+  // their exact real plan models even before an API key is pasted.
+  const hasPublicModelsEndpoint =
+    preset.id === "opencode" ||
+    preset.id === "kilo" ||
+    preset.id === "synthetic" ||
+    preset.id === "nanogpt" ||
+    preset.id === "chutes" ||
+    preset.id === "ollama_cloud" ||
+    preset.id === "requesty" ||
+    preset.id === "vercel_ai" ||
+    (preset.id === "qwen" && (creds.planId === "coding_cn" || creds.planId === "coding_intl"));
+
+  // OpenRouter itself OR any built-in provider without auth yet (and without a public `/models` endpoint):
+  // sync directly from OpenRouter's public live registry.
   if (
     preset.id === "openrouter" ||
-    (!authed && preset.id !== "custom" && preset.protocol !== "jev")
+    (!authed && !hasPublicModelsEndpoint && preset.id !== "custom" && preset.protocol !== "jev")
   ) {
     const synced = await syncOpenRouterCatalog({
       force: opts?.forceOpenRouter ?? true,
@@ -3261,6 +3643,7 @@ export async function fetchProviderModels(
             data?: Array<{
               id?: string;
               name?: string;
+              display_name?: string;
               created?: number;
               created_at?: string;
               capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } };
@@ -3268,21 +3651,23 @@ export async function fetchProviderModels(
             models?: Array<{
               id?: string;
               name?: string;
+              display_name?: string;
               created?: number;
               created_at?: string;
               capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } };
             }>;
-            error?: { message?: string };
+            error?: { message?: string } | string;
             message?: string;
           })
         : {};
     if (!resp.ok) {
-      throw new Error(dataObj.error?.message || dataObj.message || `HTTP ${resp.status}`);
+      throw new Error(extractApiErrorMessage(dataObj as Record<string, unknown>, resp.status));
     }
     const rawItems = Array.isArray(rawJson)
       ? (rawJson as Array<{
           id?: string;
           name?: string;
+          display_name?: string;
           created?: number;
           created_at?: string;
           capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } };
@@ -3293,6 +3678,9 @@ export async function fetchProviderModels(
       const id = String(item?.id ?? item?.name ?? "").trim();
       if (!id || isExcludedCatalogModel(id)) continue;
       const entry = inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at);
+      if (typeof item.display_name === "string" && item.display_name.trim() && item.display_name.trim() !== id) {
+        entry.label = item.display_name.trim();
+      }
       if (typeof item.capabilities?.supports?.vision === "boolean") {
         entry.capabilities.vision = item.capabilities.supports.vision;
       }

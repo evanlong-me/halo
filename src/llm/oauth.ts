@@ -27,6 +27,8 @@ export const OPENAI_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token";
 export const OPENAI_OAUTH_LOOPBACK_PORT = 1455;
 export const OPENAI_OAUTH_CALLBACK_PATH = "/auth/callback";
 export const OPENAI_CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses";
+export const OPENAI_CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models";
+export const OPENAI_CODEX_CLIENT_VERSION = "0.179.0";
 
 export const GITHUB_COPILOT_CLIENT_ID = "Iv1.b507a08c87ecfe98";
 export const GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code";
@@ -1090,8 +1092,9 @@ export async function resolveOAuthRequestAuth(
       bundle = await refreshOpenAiToken(bundle);
     }
     const extraHeaders: Record<string, string> = {
-      "OpenAI-Beta": "responses=experimental",
       originator: "codex_cli_rs",
+      version: OPENAI_CODEX_CLIENT_VERSION,
+      "User-Agent": `codex_cli_rs/${OPENAI_CODEX_CLIENT_VERSION}`,
     };
     if (bundle.accountId) {
       extraHeaders["chatgpt-account-id"] = bundle.accountId;
