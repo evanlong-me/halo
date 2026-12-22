@@ -33,7 +33,7 @@ export function SiteHeader() {
       <div
         className={`pointer-events-auto mx-auto flex h-12 max-w-[1160px] items-center justify-between gap-1.5 rounded-full px-3 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:h-13 sm:gap-2 sm:px-5 ${
           scrolled
-            ? "max-w-[780px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
+            ? "max-w-[900px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
             : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl"
         }`}
       >
@@ -61,7 +61,7 @@ export function SiteHeader() {
 
         <nav
           aria-label="Primary"
-          className={`hidden items-center gap-7 text-[14px] md:flex ${
+          className={`hidden items-center gap-6 text-[13.5px] md:flex ${
             onSky ? "text-white/85" : "text-ink-secondary"
           }`}
         >
@@ -86,7 +86,7 @@ export function SiteHeader() {
           <button
             type="button"
             onClick={() => scrollToElement("architecture")}
-            className={`transition-colors duration-150 ${
+            className={`whitespace-nowrap transition-colors duration-150 ${
               onSky ? "hover:text-white" : "hover:text-ink"
             }`}
           >
@@ -94,8 +94,17 @@ export function SiteHeader() {
           </button>
           <button
             type="button"
+            onClick={() => scrollToElement("local-first")}
+            className={`whitespace-nowrap transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
+          >
+            {dict.nav.localFirst}
+          </button>
+          <button
+            type="button"
             onClick={() => scrollToElement("models")}
-            className={`transition-colors duration-150 ${
+            className={`whitespace-nowrap transition-colors duration-150 ${
               onSky ? "hover:text-white" : "hover:text-ink"
             }`}
           >

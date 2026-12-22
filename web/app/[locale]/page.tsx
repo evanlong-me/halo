@@ -4,6 +4,7 @@ import { hasLocale } from "@/lib/i18n";
 import { BentoSection } from "../components/bento-section";
 import { HeroCountLine } from "../components/hero-count";
 import { HaloJsonLd } from "../components/json-ld";
+import { LocalFirstSection } from "../components/local-first-section";
 import { ModesStage } from "../components/modes-stage";
 import { ModelsSection } from "../components/models-section";
 import { ScenariosSection } from "../components/scenarios-section";
@@ -92,13 +93,16 @@ export default async function HomePage({
         {/* ================= ACT III: DUAL-MODE INTERACTIVE STUDIO ================= */}
         <ModesStage />
 
-        {/* ================= ACT IV: SUNLIT MEADOW & EVERYDAY EXPERIENCE ================= */}
+        {/* ================= ACT IV: SUNLIT MEADOW & NATIVE ARCHITECTURE ================= */}
         <BentoSection locale={locale} />
 
-        {/* ================= ACT V: MODEL CONNECTIONS ================= */}
+        {/* ================= ACT V: LOCAL-FIRST WORKSPACE, MEMORY & ECOSYSTEM ================= */}
+        <LocalFirstSection />
+
+        {/* ================= ACT VI: MODEL CONNECTIONS & SUBSCRIPTIONS ================= */}
         <ModelsSection />
 
-        {/* ================= ACT VI: SUNLIT WILDFLOWER CLOSING HORIZON ================= */}
+        {/* ================= ACT VII: SUNLIT WILDFLOWER CLOSING HORIZON ================= */}
         <section
           id="closing"
           data-halo-waypoint="closing"

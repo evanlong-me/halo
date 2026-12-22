@@ -3,6 +3,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { HALO_PROVIDERS } from "@/lib/halo-catalog";
 import {
+  PROVIDER_CHOICES,
   WORKFLOW_OPTIONS,
   type PreferredProvider,
   type WaitlistWorkflow,
@@ -90,9 +91,10 @@ export function WaitlistBar({
       label: dict.waitlist.workflows[key],
     }));
 
+    const allowedProviderIds = new Set<string>(PROVIDER_CHOICES);
     const providerOptions = [
       { value: "any" as PreferredProvider, label: dict.waitlist.providerAny },
-      ...HALO_PROVIDERS.map((p) => ({
+      ...HALO_PROVIDERS.filter((p) => allowedProviderIds.has(p.id)).map((p) => ({
         value: p.id as PreferredProvider,
         label: p.name,
       })),

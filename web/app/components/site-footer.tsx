@@ -111,6 +111,15 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <button
                     type="button"
+                    onClick={() => jumpToSection("local-first")}
+                    className="transition-colors duration-150 hover:text-ink"
+                  >
+                    {dict.nav.localFirst}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
                     onClick={() => jumpToSection("models")}
                     className="transition-colors duration-150 hover:text-ink"
                   >

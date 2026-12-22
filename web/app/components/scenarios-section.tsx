@@ -70,12 +70,12 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
         id: "recurring-replay",
         titleZh: "周期报销一键重跑",
         titleEn: "1-click monthly replay",
-        badgeZh: "一键复用",
-        badgeEn: "1-click replay",
+        badgeZh: "自动结晶技能",
+        badgeEn: "Auto SKILL.md",
         promptZh: "“复用上月申报轨迹，换上本月新数据再跑一遍并播报结果。”",
         promptEn: "“Replay last month's filing trajectory with new figures and speak the summary.”",
-        modeZh: "步骤 · 用量 · 播报",
-        modeEn: "Steps · Usage · Voice",
+        modeZh: "步骤 · 用量 · 结晶 SKILL.md",
+        modeEn: "Steps · Usage · Auto SKILL.md",
       },
     ],
   },
@@ -172,14 +172,14 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
     cards: [
       {
         id: "weekly",
-        titleZh: "纪要整理成周报",
-        titleEn: "Notes to weekly update",
-        badgeZh: "输入法直输",
-        badgeEn: "Current input",
-        promptZh: "“把零散会议记录整理成周报，排进 Notion 或飞书。”",
-        promptEn: "“Turn rough notes into a clean weekly update inside Notion.”",
-        modeZh: "用量清晰可见",
-        modeEn: "Clear usage",
+        titleZh: "只读检索 Obsidian 写周报",
+        titleEn: "Read-only Vault to weekly update",
+        badgeZh: "本地知识库",
+        badgeEn: "Local Vault",
+        promptZh: "“只读检索我的 Obsidian 笔记库，整理成周报排进 Notion 或飞书。”",
+        promptEn: "“Search my read-only Obsidian vault and draft a weekly update inside Notion.”",
+        modeZh: "零改动原文件 · 省 Token",
+        modeEn: "Strictly read-only · Low tokens",
       },
       {
         id: "mail",
@@ -194,14 +194,14 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
       },
       {
         id: "schedule",
-        titleZh: "方案节点自动建日程",
-        titleEn: "Deadlines to Calendar",
-        badgeZh: "跨应用",
-        badgeEn: "Cross-app",
-        promptZh: "“提炼方案里的三个截止节点，直接建进系统日历。”",
-        promptEn: "“Pull three deadlines from this doc and add them to Calendar.”",
-        modeZh: "一步到位",
-        modeEn: "1 step",
+        titleZh: "剪贴板报错与外语静默预备",
+        titleEn: "Quiet clipboard error & text prep",
+        badgeZh: "静默预算",
+        badgeEn: "Silence budget",
+        promptZh: "“刚复制一段报错堆栈，点开 Halo 已静默备好原因排查与修复建议。”",
+        promptEn: "“Copy a stack trace and open Halo—a quiet fix draft is already waiting.”",
+        modeZh: "冷却退避 · 绝不打扰",
+        modeEn: "Cooldown · Never noisy",
       },
     ],
   },
@@ -267,14 +267,14 @@ const SCENARIO_CATEGORIES: readonly ScenarioCategory[] = [
       },
       {
         id: "board",
-        titleZh: "屏幕圈画标注讲解",
-        titleEn: "Live on-screen markups",
-        badgeZh: "圈画批注",
-        badgeEn: "On-screen markup",
-        promptZh: "“直接在屏幕上把这几处差异圈出来，顺手标上说明。”",
-        promptEn: "“Circle the differences right on screen and write short callouts.”",
-        modeZh: "边圈边讲 · 不挡操作",
-        modeEn: "Annotated · Click-through",
+        titleZh: "压感曲线圈画与标注讲解",
+        titleEn: "Pressure-sensitive live markups",
+        badgeZh: "4D 压感笔触",
+        badgeEn: "4D brush",
+        promptZh: "“直接在屏幕或画布上用自然曲线圈出差异，顺手标上说明。”",
+        promptEn: "“Sketch curved circles right on screen or canvas with short callouts.”",
+        modeZh: "柔和收笔 · 不挡操作",
+        modeEn: "Soft lift · Click-through",
       },
       {
         id: "finance",
@@ -328,8 +328,8 @@ export function ScenariosSection() {
         </h2>
         <p className="mt-3.5 text-[15.5px] leading-[1.7] text-ink-secondary sm:text-[16px]">
           {isEn
-            ? "Tax forms, Mac apps, extra displays, and phone windows on your Mac."
-            : "报税填表、桌面软件、外接多屏，连手机窗口也能一起办。"}
+            ? "Tax forms, Mac apps, Obsidian vaults, extra displays, and phone windows on your Mac."
+            : "报税填表、桌面软件、Obsidian 笔记库、外接多屏，连手机窗口也能一起办。"}
         </p>
       </div>
 

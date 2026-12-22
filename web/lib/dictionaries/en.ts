@@ -2,21 +2,23 @@ import type { Dictionary } from "./zh.ts";
 
 export const en: Dictionary = {
   meta: {
-    defaultTitle: "Halo · Your Native Mac Desktop Assistant",
+    defaultTitle: "Halo · Local-First Native Mac Desktop Assistant",
     defaultDescription:
-      "Hold to speak or talk live—Halo sees your screen and handles it on macOS 14+. First 100 waitlist members get a never-expiring 50% voucher.",
-    ogAlt: "Halo native Mac desktop assistant",
+      "Built for macOS 14+. 5fps live video screen control, offline bilingual & dialect voice, local Markdown memory & Obsidian vault mounting, Skills & MCP auto-import, hardware-bound encrypted vault, and direct support for 20+ models and subscriptions.",
+    ogAlt: "Halo local-first native Mac desktop assistant",
   },
   nav: {
     modes: "How it works",
-    architecture: "Experience",
+    architecture: "Architecture",
+    localFirst: "Local-first",
     models: "Models",
     joinWaitlist: "Join waitlist",
     seedPass: "Early access active",
   },
   hero: {
     headline: "Your Mac, in one line",
-    subheadline: "Hold to speak or talk live—Halo sees your screen and handles it.",
+    subheadline:
+      "Local voice, local memory, and a hardware-encrypted vault. 5fps live screen awareness—hold to speak or talk live while Halo gets it done.",
     emailPlaceholder: "Enter email for beta access",
     submitLabel: "Join waitlist",
     submittingLabel: "Sending…",
@@ -24,55 +26,166 @@ export const en: Dictionary = {
     earlyBirdRemaining: (filled, remaining) =>
       `${filled} / 100 claimed · ${remaining} left`,
     earlyBirdFull: (total) => `First 100 claimed · ${total} waiting`,
-    platformNote: "macOS 14+ · Own keys",
+    platformNote: "macOS 14+ · Local-first · Direct",
   },
   modesSection: {
-    heading: "Two ways to talk, one assistant",
-    body: "Hold to speak a task, or talk live while Halo acts.",
+    heading: "Two ways to talk, one unified beat",
+    body: "Hold to speak a task, or talk live while Halo acts—eyes, voice, and hands share one synchronized rhythm.",
     controlTab: "Push to talk",
     realtimeTab: "Live call",
-    controlTitle: "Say it once, watch it happen",
-    controlDesc: "A visible cursor that acts smoothly with your current input method.",
+    controlTitle: "Say it once, watch it glide",
+    controlDesc: "The cursor starts moving before the tool call finishes streaming, typing cleanly with your input method.",
     controlPoints: [
-      "Visible cursor across web, Mac apps, displays & phone windows",
-      "Draws circles, arrows, and handwritten callouts right on screen",
-      "Speaks a brief summary and replays routine flows in 1 click",
+      "Token-level speculative cursor pre-move shaves latency off every step",
+      "Crosses web, Mac apps, displays & phone windows—plus curved pressure markups",
+      "Replays saved flows in 1 click and crystallizes repeated work into SKILL.md",
     ],
-    realtimeTitle: "Talk live while Halo sees and acts",
-    realtimeDesc: "One key to talk—works live with any connected model.",
+    realtimeTitle: "Eyes, voice, and hands in sync",
+    realtimeDesc: "Speaker-friendly full-duplex calls—works live with any connected model.",
     realtimePoints: [
-      "Sees your screen in real time with offline bilingual & dialect voice",
-      "Talks while acting—interrupt, steer, or stop anytime",
-      "Clicks, fills forms, and marks up the screen seamlessly",
+      "5fps SCStream live vision drops stale speech and clears old markups on window shifts",
+      "Offline bilingual & dialect ASR + WebRTC AEC3 echo cancellation—interrupt anytime",
+      "Clicks, forms, and sketching flow smoothly with a gentle ~64ms soft pen lift on steer",
     ],
-    guardCaption: "⎋ to stop · Move mouse to pause",
+    guardCaption: "⎋ to stop · Move mouse to pause · Pre-action visual guard",
   },
   bentoSection: {
-    heading: "Light, fast, always yours",
-    body: "Lives in your menu bar, out of the way.",
-    nativeTitle: "Acts, circles, and writes on screen",
+    heading: "Native craft, light and predictable",
+    body: "Lives in your menu bar with no browser extensions—every step is visible, interruptible, and reversible.",
+    nativeTitle: "5fps live video stream guards voice and hand",
     nativeDesc:
-      "No extensions—works across web, apps, displays, and phone windows, with direct on-screen markups.",
-    safetyTitle: "Local voice, quiet memory",
+      "No clunky discrete screenshots or blind clicks. A sub-millisecond visual pulse detects switches, popups, and page loads so Halo pauses before stale clicks and waits for motion to settle.",
+    safetyTitle: "Proactive help with a strict silence budget",
     safetyDesc:
-      "Offline bilingual & dialect voice; long-term memory and notes stay on your Mac.",
-    permissionsTitle: "4 permissions, kept on update",
+      "Surfaces 3 contextual actions in <30ms from frontmost app and clipboard state. Preps quiet drafts for copied errors or long foreign text—backed by cooldowns and auto-backoff.",
+    permissionsTitle: "4 permissions & a hardware-bound vault",
     permissionsDesc:
-      "No browser extensions; automatic updates keep every system permission intact.",
-    trajectoriesTitle: "Clear usage, 1-click replay",
+      "No browser extensions. API keys and OAuth tokens are encrypted locally with hardware-bound AES-256 + HMAC, and OTA updates preserve every macOS permission.",
+    trajectoriesTitle: "Dual-brain routing, clear usage, 1-click replay",
     trajectoriesDesc:
-      "Logs steps and usage so routine flows replay in one click.",
+      "Pair an optional fast decision model for visual checks and interrupt routing. Main and decision usage are tracked separately, with routine trajectories one click from replay.",
+  },
+  localFirstSection: {
+    heading: "Local-first, built to grow with you",
+    body: "No locked cloud account, no proprietary format. Your memory, notes, skills, and keys stay right on your Mac—readable and editable in any tool you already use.",
+    tabs: [
+      {
+        id: "memory",
+        tab: "Memory & soul",
+        title: "Plain Markdown memory that learns from corrections",
+        subtitle:
+          "Profile, preferences, active projects, and journals live in plain local files you can read or edit anytime. When you steer or take over the mouse, Halo distills it into a protected lesson.",
+        bullets: [
+          "Hybrid recency × importance × relevance recall without bloating prompts",
+          "Code-enforced protection locks keep pinned, manual, and lesson memories safe",
+          "Idle Merge-before-Delete distillation compresses history with snapshots & 1-click rollback",
+        ],
+        pathLabel: "Local layout",
+        tree: [
+          { path: "~/.halo/memory/PROFILE.md", note: "Name, role & communication style" },
+          { path: "~/.halo/memory/SOUL.md", note: "Tone, personality & boundaries" },
+          { path: "~/.halo/memory/MEMORY.md", note: "6 structured memory categories", badge: "Locked" },
+          { path: "~/.halo/memory/evolution.log.json", note: "Evolution log & 1-click rollback" },
+          { path: "~/.halo/archive/memory/", note: "Historical snapshots & lossless archive" },
+        ],
+        footerNote: "Plain Markdown · Easy to inspect, edit, and back up",
+      },
+      {
+        id: "knowledge",
+        tab: "Knowledge & vault",
+        title: "Built-in personal Wiki plus read-only Obsidian",
+        subtitle:
+          "Halo incrementally compiles research and long outputs into clean local topic notes, and mounts your existing Obsidian Vault or notes folder strictly read-only.",
+        bullets: [
+          "Maintains _index.md wiki links compatible with Obsidian or any Markdown editor",
+          "External vaults are strictly read-only—Halo retrieves context without modifying files",
+          "Zero prompt bloat: pulls only matching snippets on demand via fast local search",
+        ],
+        pathLabel: "Dual-track knowledge",
+        tree: [
+          { path: "~/.halo/knowledge/_index.md", note: "Human-readable wiki-link index" },
+          { path: "~/.halo/knowledge/notes/*.md", note: "Incrementally merged topic notes" },
+          { path: "~/.halo/knowledge/raw/", note: "Raw clips (soft-archived after 30d)" },
+          { path: "~/Documents/Obsidian Vault/", note: "External notes folder", badge: "Read-only" },
+        ],
+        footerNote: "Stays on local disk · Plays nice with Obsidian",
+      },
+      {
+        id: "ecosystem",
+        tab: "Skills & MCP",
+        title: "Open standards with 1-click migration",
+        subtitle:
+          "No need to rebuild your setup from scratch. Halo discovers existing Agent Skills automatically and imports MCP servers from Claude Desktop, Cursor, and more in one click.",
+        bullets: [
+          "Follows the open agentskills.io SKILL.md spec with progressive on-demand loading",
+          "Repeated workflows crystallize into ~/.halo/skills/auto-*/SKILL.md automatically",
+          "Full HTTP/SSE and persistent local stdio MCP support (npx / uvx / python)",
+        ],
+        pathLabel: "Discovery & import",
+        tree: [
+          { path: "~/.agents/skills/", note: "Universal open skills directory" },
+          { path: "~/.claude/skills/ · ~/.codex/skills/", note: "Auto-discovered skills", badge: "Reuse" },
+          { path: "Claude Desktop · Claude Code", note: "1-click import mcpServers" },
+          { path: "Cursor · Antigravity", note: "1-click import mcpServers", badge: "1-click" },
+          { path: "~/.halo/mcp.json", note: "Standard portable JSON config" },
+        ],
+        footerNote: "Open protocols · Configure once, reuse everywhere",
+      },
+      {
+        id: "voice",
+        tab: "Voice & vault",
+        title: "Audio never leaves your Mac; keys stay encrypted",
+        subtitle:
+          "On-device voice recognition and speech synthesis download only when you choose, powered by pure-Rust CoreAudio. Credentials sit in a hardware-bound encrypted local vault.",
+        bullets: [
+          "Qwen3-ASR 0.6B pure-C Accelerate engine: offline bilingual & dialect STT",
+          "Qwen3-TTS 1.7B MLX 24kHz synthesis with global & China mirror acceleration",
+          "AES-256-CBC + HMAC-SHA256 vault, direct APIs, and keyless local Ollama support",
+        ],
+        pathLabel: "Local privacy boundary",
+        tree: [
+          { path: "halo-qwen-asr (0.6B)", note: "Pure-C offline STT · audio stays local", badge: "Offline" },
+          { path: "Qwen3-TTS (1.7B MLX)", note: "24kHz lossless on-device voice" },
+          { path: "WebRTC AEC3 + CoreAudio", note: "Pure-Rust echo cancellation" },
+          { path: "HLV1 Vault (AES-256 + HMAC)", note: "Hardware-bound credential vault", badge: "Sealed" },
+          { path: "127.0.0.1:11434/v1", note: "Keyless Ollama / LM Studio endpoint" },
+        ],
+        footerNote: "No forced model downloads · Audio and keys stay local",
+      },
+    ],
+    pillars: [
+      {
+        index: "01",
+        title: "Zero vendor lock-in",
+        desc: "Memory, Wiki, skills, and config are all plain Markdown and JSON you can inspect, sync, or take anywhere.",
+      },
+      {
+        index: "02",
+        title: "Protected & reversible",
+        desc: "Important lessons and external notes are code-locked. Automatic distillations snapshot originals for 1-click rollback.",
+      },
+      {
+        index: "03",
+        title: "Direct & offline-ready",
+        desc: "No proxy server in the middle. Pair local Ollama with offline voice to keep sensitive work entirely on your Mac.",
+      },
+    ],
   },
   modelsSection: {
-    heading: "Direct to your models",
-    body: "Bring your own keys—every provider supports screen actions and live calls.",
+    heading: "20+ models, subscriptions & plans",
+    body: "More than raw API keys—connect ChatGPT / Copilot subscriptions, OpenCode-tier gateways, domestic Coding & Token Plans, or local Ollama directly.",
+    allGroup: "All",
     globalGroup: "Global",
-    chinaGroup: "China",
+    gatewayGroup: "Gateways",
+    chinaGroup: "China plans",
     localGroup: "Local",
     capabilitiesLabel: "Capabilities",
     modelChoiceLabel: "Model choice",
-    connectionLabel: "Connection",
-    privacyNote: "Keys stay on your Mac and connect directly.",
+    connectionLabel: "Auth & routing",
+    decisionNoteTitle: "Optional dedicated decision model slot",
+    decisionNoteBody:
+      "Mount a fast, low-cost sidecar model alongside your main brain (TypeSafe Jev, Gemini Decision, DeepSeek Flash, GPT-6 Luna, Claude Haiku, etc.) to handle post-action visual verification, interrupt intent, and lane routing—faster feel, fewer tokens.",
+    privacyNote: "Stored in a hardware-bound encrypted local vault. Connects directly—no proxy.",
   },
   closingSection: {
     heading: "Join priority beta",
@@ -124,6 +237,6 @@ export const en: Dictionary = {
     },
   },
   footer: {
-    note: "Halo · Your native desktop assistant for Mac.",
+    note: "Halo · Local-first native desktop assistant for Mac.",
   },
 };
