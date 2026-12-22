@@ -277,7 +277,7 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_drag",
     description:
-      "Drag the macOS mouse from (from_x, from_y) to (to_x, to_y). ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'image', or 'logical').",
+      "Drag the macOS mouse from (from_x, from_y) to (to_x, to_y) for UI dragging (sliders, window selection, drag-and-drop). For drawing/painting/sketching on a canvas app, ALWAYS prefer `mouse_sketch` instead so strokes curve naturally like a human hand. ALWAYS pass `coordinate_space` ('normalized' 0..1000, 'image', or 'logical').",
     parameters: {
       type: "object",
       properties: {
@@ -285,6 +285,19 @@ export const ALL_TOOLS: ToolSpec[] = [
         from_y: { type: "number" },
         to_x: { type: "number" },
         to_y: { type: "number" },
+        points: {
+          type: "array",
+          description:
+            "Optional intermediate curved waypoints [{x, y}] for a single smooth curved drag/lasso path instead of a straight line.",
+          items: {
+            type: "object",
+            properties: {
+              x: { type: "number" },
+              y: { type: "number" },
+            },
+            required: ["x", "y"],
+          },
+        },
         coordinate_space: {
           type: "string",
           enum: ["normalized", "logical", "image"],
@@ -307,6 +320,77 @@ export const ALL_TOOLS: ToolSpec[] = [
         },
       },
       required: ["from_x", "from_y", "to_x", "to_y", "coordinate_space"],
+    },
+  },
+  {
+    name: "mouse_sketch",
+    description:
+      "Draw organic, curved, human-paced brushstrokes directly inside a real canvas/whiteboard/painting app (PaintMoo, Excalidraw, Freeform, Kleki, Figma, Photoshop, Sketchbook, etc.) by holding the real mouse button along smooth Catmull-Rom splines with natural bend deceleration ('绕弯儿'), subtle hand-drawn contour ('勾勒感'), and thoughtful '边画边想' pauses at turns and between strokes. Pass 1 to 6 expressive curved strokes per beat (each with 4-14 waypoints tracing a continuous contour), then inspect the live canvas before layering the next phase.",
+    parameters: {
+      type: "object",
+      properties: {
+        strokes: {
+          type: "array",
+          description:
+            "1 to 6 continuous curved brushstrokes to sketch in this artistic beat. Each stroke contains ordered `points` along one flowing contour (e.g. horse ear -> arched neck -> flowing back -> curved rump).",
+          items: {
+            type: "object",
+            properties: {
+              points: {
+                type: "array",
+                description:
+                  "Ordered waypoints along ONE continuous curved stroke (4-16 points recommended for rich human curves).",
+                items: {
+                  type: "object",
+                  properties: {
+                    x: { type: "number" },
+                    y: { type: "number" },
+                    pause_ms: {
+                      type: "number",
+                      description:
+                        "Optional brief thinking hesitation (60-350ms) while keeping brush down at a key turn/inflection point.",
+                    },
+                  },
+                  required: ["x", "y"],
+                },
+              },
+            },
+            required: ["points"],
+          },
+        },
+        style: {
+          type: "string",
+          enum: ["sketch", "fluid", "precise"],
+          description:
+            "'sketch' (default): organic hand-drawn outlining with gentle wrist contour, visible bend slowdown, and brief thinking pauses; 'fluid': sweeping continuous oil/ink brushwork; 'precise': clean smooth curve with zero wobble.",
+        },
+        pace: {
+          type: "string",
+          enum: ["thoughtful", "delicate", "expressive"],
+          description:
+            "'thoughtful' (default): natural unhurried '边画边想、边画边绕弯儿' sketching rhythm; 'delicate': slower careful fine detail; 'expressive': bolder sweeping brush flow.",
+        },
+        coordinate_space: {
+          type: "string",
+          enum: ["normalized", "logical", "image"],
+          description:
+            "REQUIRED: 'normalized' for 0..1000 screen coordinates (preferred), 'image' for frame pixels, or 'logical' for macOS logical points.",
+        },
+        screen: {
+          type: "number",
+          description: "1-based display index when using coordinate_space='normalized' or 'image' (default 1)",
+        },
+        label: {
+          type: "string",
+          description: "Short 2-6 char label for this sketching beat (e.g. '勾勒马颈', '绕弯画背', '扫出鬃毛').",
+        },
+        wait_for_speech: {
+          type: "boolean",
+          description:
+            "Optional: defaults to false so voice narration flows naturally WHILE sketching. Set true only if speech must finish before touching the canvas.",
+        },
+      },
+      required: ["strokes", "coordinate_space"],
     },
   },
   {

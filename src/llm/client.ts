@@ -618,6 +618,38 @@ function parseRetryAfterMs(headerVal: string | null): number | null {
   return null;
 }
 
+const NON_RETRYABLE_QUOTA_RE =
+  /(?:monthly spending cap|spend cap|insufficient[_\s-]?quota|exceeded your current quota|billing[_\s-]?hard[_\s-]?limit|credit balance is too low|out of credits|account is not active|payment required)/i;
+
+/**
+ * Identifies HTTP 429/402/403 errors caused by hard billing/spending-cap/quota exhaustion
+ * where transient retries only waste 10-15s and hit the same cap again.
+ */
+export function isNonRetryableQuotaError(
+  status: number,
+  data: Record<string, unknown>,
+  rawText = "",
+): boolean {
+  if (status !== 429 && status !== 402 && status !== 403) return false;
+  const errObj = data.error as Record<string, unknown> | undefined;
+  const combined = [
+    typeof errObj?.message === "string" ? errObj.message : "",
+    typeof errObj?.type === "string" ? errObj.type : "",
+    typeof errObj?.code === "string" ? errObj.code : "",
+    typeof data.message === "string" ? data.message : "",
+    rawText.slice(0, 400),
+  ].join(" ");
+  return NON_RETRYABLE_QUOTA_RE.test(combined);
+}
+
+export function formatFriendlyHttpError(status: number, rawMessage: string): string {
+  const clean = rawMessage.trim() || `HTTP ${status}`;
+  if (NON_RETRYABLE_QUOTA_RE.test(clean)) {
+    return `当前模型 API 已触发消费上限或额度限流，请前往服务商控制台调高限额或切换其他模型后重试（${clean}）`;
+  }
+  return clean;
+}
+
 async function fetchJsonWithRetry(params: {
   url: string;
   headers: Record<string, string>;
@@ -669,7 +701,11 @@ async function fetchJsonWithRetry(params: {
         return { ok: true, status: resp.status, data };
       }
 
-      if (RETRYABLE_HTTP_STATUSES.has(resp.status) && attempt < MAX_TRANSIENT_RETRIES) {
+      if (
+        RETRYABLE_HTTP_STATUSES.has(resp.status) &&
+        !isNonRetryableQuotaError(resp.status, data, rawText) &&
+        attempt < MAX_TRANSIENT_RETRIES
+      ) {
         const retryAfter = parseRetryAfterMs(resp.headers.get("retry-after"));
         const backoffMs = retryAfter ?? (attempt === 0 ? 900 : 2_200);
         await sleepAbortable(backoffMs, params.signal);
@@ -778,13 +814,13 @@ export function resolveAdaptiveFirstByteTimeoutMs(params: {
   isLocal?: boolean;
 }): number | undefined {
   if (params.isLocal) return undefined;
-  const lowLatencyThinking =
-    params.thinkingLevel === "minimal" ||
-    params.thinkingLevel === "low";
-  if (params.liveVoiceMode) {
-    return lowLatencyThinking ? 12_000 : 24_000;
+  if (params.thinkingLevel === "minimal" || params.thinkingLevel === "low") {
+    return params.liveVoiceMode ? 12_000 : 22_000;
   }
-  return lowLatencyThinking ? 22_000 : 45_000;
+  if (params.thinkingLevel === "medium") {
+    return params.liveVoiceMode ? 45_000 : 60_000;
+  }
+  return params.liveVoiceMode ? 75_000 : 90_000;
 }
 
 async function fetchSseOrJsonWithRetry(params: {
@@ -864,7 +900,11 @@ async function fetchSseOrJsonWithRetry(params: {
             data = { message: rawText.trim().slice(0, 200) };
           }
         }
-        if (RETRYABLE_HTTP_STATUSES.has(resp.status) && attempt < MAX_TRANSIENT_RETRIES) {
+        if (
+          RETRYABLE_HTTP_STATUSES.has(resp.status) &&
+          !isNonRetryableQuotaError(resp.status, data, rawText) &&
+          attempt < MAX_TRANSIENT_RETRIES
+        ) {
           const retryAfter = parseRetryAfterMs(resp.headers.get("retry-after"));
           const backoffMs = retryAfter ?? (attempt === 0 ? 900 : 2_200);
           await sleepAbortable(backoffMs, params.signal);
@@ -1308,10 +1348,12 @@ export function formatGeminiContents(
 
 const unsupportedThinkingCache = new Set<string>();
 const downgradeMinimalThinkingCache = new Set<string>();
+const unsupportedIncludeThoughtsCache = new Set<string>();
 
 export function resetThinkingCompatibilityCachesForTest(): void {
   unsupportedThinkingCache.clear();
   downgradeMinimalThinkingCache.clear();
+  unsupportedIncludeThoughtsCache.clear();
 }
 
 function thinkingCacheKey(providerId: string, baseUrl: string, model: string): string {
@@ -1346,6 +1388,7 @@ export function buildThinkingPatch(params: {
   model: string;
   level: ThinkingLevel;
   downgradeMinimalToLow?: boolean;
+  includeThoughts?: boolean;
 }): Record<string, unknown> {
   const level = normalizeThinkingLevel(params.level);
   const effective: ThinkingLevel =
@@ -1353,6 +1396,7 @@ export function buildThinkingPatch(params: {
   const lowModel = params.model.trim().toLowerCase();
 
   if (params.protocol === "gemini") {
+    const streamThoughts = Boolean(params.includeThoughts && effective !== "minimal");
     if (lowModel.includes("2.5")) {
       const isPro = lowModel.includes("pro");
       const budget =
@@ -1367,7 +1411,10 @@ export function buildThinkingPatch(params: {
               : 24576;
       return {
         generationConfig: {
-          thinkingConfig: { thinkingBudget: budget },
+          thinkingConfig: {
+            thinkingBudget: budget,
+            ...(streamThoughts && budget > 0 ? { includeThoughts: true } : {}),
+          },
         },
       };
     }
@@ -1381,7 +1428,10 @@ export function buildThinkingPatch(params: {
             : "HIGH";
     return {
       generationConfig: {
-        thinkingConfig: { thinkingLevel },
+        thinkingConfig: {
+          thinkingLevel,
+          ...(streamThoughts ? { includeThoughts: true } : {}),
+        },
       },
     };
   }
@@ -1778,8 +1828,8 @@ async function callOpenAI(params: {
   const { ok, status, data, streamed } = res;
   if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = errObj?.message || data.message || `HTTP ${status}`;
-    throw new Error(String(msg));
+    const msg = String(errObj?.message || data.message || `HTTP ${status}`);
+    throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   if (streamed) {
@@ -2044,8 +2094,8 @@ async function callAnthropic(params: {
   const { ok, status, data, streamed } = res;
   if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = errObj?.message || `HTTP ${status}`;
-    throw new Error(String(msg));
+    const msg = String(errObj?.message || `HTTP ${status}`);
+    throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   if (streamed) {
@@ -2148,7 +2198,12 @@ async function callGemini(params: {
         params.apiKey.trim(),
       )}`;
 
-  const applyPatch = (downgrade = false): Record<string, unknown> => {
+  const wantThoughtHeartbeat =
+    wantStream &&
+    params.thinkingLevel !== "minimal" &&
+    !unsupportedIncludeThoughtsCache.has(cacheKey);
+
+  const applyPatch = (downgrade = false, includeThoughts = wantThoughtHeartbeat): Record<string, unknown> => {
     if (unsupportedThinkingCache.has(cacheKey)) return baseBody;
     return {
       ...baseBody,
@@ -2158,6 +2213,7 @@ async function callGemini(params: {
         model: cleanModel,
         level: params.thinkingLevel,
         downgradeMinimalToLow: downgrade || downgradeMinimalThinkingCache.has(cacheKey),
+        includeThoughts,
       }),
     };
   };
@@ -2205,7 +2261,7 @@ async function callGemini(params: {
       }
     : undefined;
 
-  let body = applyPatch(false);
+  let body = applyPatch(false, wantThoughtHeartbeat);
   let res = await fetchSseOrJsonWithRetry({
     url,
     headers: { "Content-Type": "application/json" },
@@ -2220,8 +2276,8 @@ async function callGemini(params: {
     const errObj = res.data.error as Record<string, unknown> | undefined;
     const msg = String(errObj?.message || `HTTP ${res.status}`);
     if (isUnsupportedThinkingError(res.status, msg)) {
-      if (params.thinkingLevel === "minimal") {
-        body = applyPatch(true);
+      if (wantThoughtHeartbeat) {
+        body = applyPatch(false, false);
         streamText = "";
         streamToolCalls.length = 0;
         streamUsage = undefined;
@@ -2231,6 +2287,27 @@ async function callGemini(params: {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal: params.signal,
+          firstByteTimeoutMs: params.firstByteTimeoutMs,
+          onFirstByteRetry: params.onFirstByteRetry,
+          onSseEvent: onGeminiSse,
+        });
+        if (res.ok) {
+          unsupportedIncludeThoughtsCache.add(cacheKey);
+        }
+      }
+      if (!res.ok && params.thinkingLevel === "minimal") {
+        body = applyPatch(true, false);
+        streamText = "";
+        streamToolCalls.length = 0;
+        streamUsage = undefined;
+        notifiedToolStart = false;
+        res = await fetchSseOrJsonWithRetry({
+          url,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: params.signal,
+          firstByteTimeoutMs: params.firstByteTimeoutMs,
+          onFirstByteRetry: params.onFirstByteRetry,
           onSseEvent: onGeminiSse,
         });
         if (res.ok) {
@@ -2252,6 +2329,8 @@ async function callGemini(params: {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
             signal: params.signal,
+            firstByteTimeoutMs: params.firstByteTimeoutMs,
+            onFirstByteRetry: params.onFirstByteRetry,
             onSseEvent: onGeminiSse,
           });
         }
@@ -2262,8 +2341,8 @@ async function callGemini(params: {
   const { ok, status, data, streamed } = res;
   if (!ok) {
     const errObj = data.error as Record<string, unknown> | undefined;
-    const msg = errObj?.message || `HTTP ${status}`;
-    throw new Error(String(msg));
+    const msg = String(errObj?.message || `HTTP ${status}`);
+    throw new Error(formatFriendlyHttpError(status, msg));
   }
 
   if (streamed) {

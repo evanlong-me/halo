@@ -28,6 +28,8 @@ import { buildAppAwareMemoryHint } from "./src/agent/knowledge";
 import {
   buildAnthropicCachedPayloadParts,
   callModel,
+  formatFriendlyHttpError,
+  isNonRetryableQuotaError,
   resetThinkingCompatibilityCachesForTest,
   resolveAdaptiveFirstByteTimeoutMs,
   tryParseCompleteToolArgsObject,
@@ -49,8 +51,10 @@ import {
   isForbiddenGuiShellCommand,
   isGuiStateMutationTool,
   isSubstantiveActionTool,
+  isVisibleDesktopActionTool,
   isVisualTeardownToolCall,
   openAgent,
+  parseSketchStrokesArg,
   parseSoftResetIntent,
   partitionToolCallBatch,
   resetFlowStateForTests,
@@ -6430,12 +6434,116 @@ test("Eye-Hand-Mouth LiveVisualSyncController detects external SCStream drift, t
 test("resolveAdaptiveFirstByteTimeoutMs enforces crisp TTFT watchdogs in live voice and relaxes for local/heavy thinking", () => {
   expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal" })).toBe(12_000);
   expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "low" })).toBe(12_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "medium" })).toBe(24_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "medium" })).toBe(45_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "high" })).toBe(75_000);
   expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "minimal" })).toBe(22_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "high" })).toBe(45_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "medium" })).toBe(60_000);
+  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "high" })).toBe(90_000);
   expect(
     resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal", isLocal: true }),
   ).toBeUndefined();
+});
+
+test("Gemini streaming thought heartbeat and non-retryable spending-cap quota detection", () => {
+  const patchMed = buildThinkingPatch({
+    protocol: "gemini",
+    providerId: "gemini",
+    model: "gemini-4-helium",
+    level: "medium",
+    includeThoughts: true,
+  }) as { generationConfig: { thinkingConfig: Record<string, unknown> } };
+  expect(patchMed.generationConfig.thinkingConfig.thinkingLevel).toBe("MEDIUM");
+  expect(patchMed.generationConfig.thinkingConfig.includeThoughts).toBe(true);
+
+  const patchMin = buildThinkingPatch({
+    protocol: "gemini",
+    providerId: "gemini",
+    model: "gemini-4-helium",
+    level: "minimal",
+    includeThoughts: true,
+  }) as { generationConfig: { thinkingConfig: Record<string, unknown> } };
+  expect(patchMin.generationConfig.thinkingConfig.thinkingLevel).toBe("MINIMAL");
+  expect(patchMin.generationConfig.thinkingConfig.includeThoughts).toBeUndefined();
+
+  expect(
+    isNonRetryableQuotaError(429, {
+      error: {
+        message:
+          "Your project is temporarily rate-limited to prevent exceeding its monthly spending cap.",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isNonRetryableQuotaError(429, { error: { message: "Too many requests, please slow down." } }),
+  ).toBe(false);
+  expect(
+    formatFriendlyHttpError(
+      429,
+      "Your project is temporarily rate-limited to prevent exceeding its monthly spending cap.",
+    ),
+  ).toContain("消费上限或额度限流");
+});
+
+test("mouse_sketch parses structured & shorthand curved strokes and flows alongside narration", () => {
+  const parsed = parseSketchStrokesArg([
+    {
+      points: [
+        { x: 320, y: 410 },
+        { x: 380, y: 310, pause_ms: 120 },
+        { x: 490, y: 340 },
+      ],
+    },
+    [
+      [490, 340],
+      [560, 420, 90],
+    ],
+  ]);
+  expect(parsed.length).toBe(2);
+  expect(parsed[0].length).toBe(3);
+  expect(parsed[0][1].pauseMs).toBe(120);
+  expect(parsed[1].length).toBe(2);
+  expect(parsed[1][1].pauseMs).toBe(90);
+
+  expect(isGuiStateMutationTool("mouse_sketch")).toBe(true);
+  expect(isVisibleDesktopActionTool("mouse_sketch")).toBe(true);
+  expect(TRAJECTORY_TOOLS.has("mouse_sketch")).toBe(true);
+
+  // Pure mouse_sketch beat flows concurrently with its own narration ("边画边说、边画边想")
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "speak_first",
+      toolCalls: [{ name: "mouse_sketch", arguments: { strokes: [] } }],
+      hasEnqueuedSpeechInThisStep: true,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+      priorBeatSpeechBusy: false,
+    }),
+  ).toBe("wait_audio_start_or_backlog");
+
+  // Still waits for prior beat's unfinished speech or mixed click+sketch turns
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "speak_first",
+      toolCalls: [{ name: "mouse_sketch", arguments: { strokes: [] } }],
+      hasEnqueuedSpeechInThisStep: true,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+      priorBeatSpeechBusy: true,
+    }),
+  ).toBe("wait_idle");
+  expect(
+    decidePreToolSpeechGate({
+      timingMode: "speak_first",
+      toolCalls: [
+        { name: "mouse_click", arguments: { x: 200, y: 200 } },
+        { name: "mouse_sketch", arguments: { strokes: [] } },
+      ],
+      hasEnqueuedSpeechInThisStep: true,
+      hasHeldVisualSpeechInThisStep: false,
+      priorOrCurrentSpeechBusy: true,
+      priorBeatSpeechBusy: false,
+    }),
+  ).toBe("wait_idle");
 });
 
 test("visual sync ignores transient overlays, prevents sticky frontmost spam, and deduplicates scene_shifted per baseline", async () => {

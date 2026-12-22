@@ -1024,9 +1024,10 @@ export interface LocalSpeechPipelineOptions {
   enqueueSink?: (turnGen: number, clause: string, voice: string, instruct: string) => Promise<boolean | void>;
 }
 
-/** Visual annotation tool (`annotate_screen`) whose accompanying narration can flow with on-screen drawing. */
+/** Visual drawing tools (`annotate_screen`, `mouse_sketch`) whose accompanying narration can flow while sketching. */
 export const VISUAL_COMPANION_TOOL_NAMES = new Set([
   "annotate_screen",
+  "mouse_sketch",
 ]);
 
 /**

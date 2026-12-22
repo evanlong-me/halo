@@ -456,11 +456,15 @@ export const Native = {
       | "move"
       | "drag"
       | "right_drag"
+      | "sketch"
       | "scroll";
     x: number;
     y: number;
     x2?: number;
     y2?: number;
+    strokes?: Array<Array<{ x: number; y: number; pauseMs?: number }>>;
+    sketchStyle?: "sketch" | "fluid" | "precise";
+    sketchPace?: "delicate" | "thoughtful" | "expressive";
     coordinateSpace?: "image" | "logical";
     imageWidth?: number;
     imageHeight?: number;

@@ -101,6 +101,7 @@ export const TRAJECTORY_TOOLS = new Set([
   "mouse_move",
   "mouse_click",
   "mouse_drag",
+  "mouse_sketch",
   "mouse_scroll",
   "keyboard_type",
   "keyboard_hotkey",

@@ -1259,14 +1259,29 @@ pub fn get_ui_tree(
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SketchWaypoint {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub pause_ms: Option<u64>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MouseActionPayload {
-    pub action: String, // click | double_click | triple_click | right_click | middle_click | move | drag | right_drag | scroll
+    pub action: String, // click | double_click | triple_click | right_click | middle_click | move | drag | right_drag | sketch | scroll
     pub x: f64,
     pub y: f64,
     pub x2: Option<f64>,
     pub y2: Option<f64>,
+    #[serde(default)]
+    pub strokes: Option<Vec<Vec<SketchWaypoint>>>,
+    #[serde(default)]
+    pub sketch_style: Option<String>, // "sketch" | "fluid" | "precise"
+    #[serde(default)]
+    pub sketch_pace: Option<String>, // "delicate" | "thoughtful" | "expressive"
     pub coordinate_space: Option<String>, // "image" | "logical"
     pub image_width: Option<f64>,
     pub image_height: Option<f64>,
@@ -1422,6 +1437,408 @@ pub fn compute_glide_duration_ms_with_speed(
 #[allow(dead_code)]
 pub fn compute_glide_duration_ms(from_x: f64, from_y: f64, to_x: f64, to_y: f64) -> u64 {
     compute_glide_duration_ms_with_speed(from_x, from_y, to_x, to_y, Some("balanced"))
+}
+
+/// A single time-stamped point along a human-paced curved canvas stroke.
+#[derive(Debug, Clone, Copy)]
+pub struct SketchTrajectorySample {
+    pub t_ms: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Complete planned kinematics for one continuous brush stroke on a real canvas.
+#[derive(Debug, Clone)]
+pub struct PlannedCanvasStroke {
+    pub samples: Vec<SketchTrajectorySample>,
+    pub total_ms: u64,
+    pub pre_aim_ms: u64,
+    pub post_think_ms: u64,
+    pub aim_offset: (f64, f64),
+}
+
+fn eval_centripetal_catmull_rom(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    p3: (f64, f64),
+    local_u: f64,
+) -> (f64, f64) {
+    let dist_alpha = |a: (f64, f64), b: (f64, f64)| -> f64 {
+        let d = (b.0 - a.0).hypot(b.1 - a.1);
+        d.max(1e-3).sqrt()
+    };
+    let t0 = 0.0_f64;
+    let t1 = t0 + dist_alpha(p0, p1);
+    let t2 = t1 + dist_alpha(p1, p2);
+    let t3 = t2 + dist_alpha(p2, p3);
+    let t = t1 + local_u.clamp(0.0, 1.0) * (t2 - t1);
+
+    let lerp_pt = |a: (f64, f64), b: (f64, f64), ta: f64, tb: f64| -> (f64, f64) {
+        let denom = (tb - ta).max(1e-6);
+        let w = (t - ta) / denom;
+        (a.0 + (b.0 - a.0) * w, a.1 + (b.1 - a.1) * w)
+    };
+
+    let a1 = lerp_pt(p0, p1, t0, t1);
+    let a2 = lerp_pt(p1, p2, t1, t2);
+    let a3 = lerp_pt(p2, p3, t2, t3);
+    let b1 = lerp_pt(a1, a2, t0, t2);
+    let b2 = lerp_pt(a2, a3, t1, t3);
+    lerp_pt(b1, b2, t1, t2)
+}
+
+/// Plans human-like curved canvas stroke trajectories with:
+/// - Centripetal Catmull-Rom spline interpolation (smooth "绕弯儿" curves through all waypoints),
+/// - Gentle normal-axis multi-harmonic wrist breath that tapers to 0 at start & end anchor points,
+/// - Two-Thirds Power Law curvature-modulated velocity (naturally slows down around bends),
+/// - Brief organic "边画边想" micro-hesitations at sharp bends and between strokes.
+pub fn plan_canvas_sketch_strokes(
+    raw_strokes: &[Vec<(f64, f64, Option<u64>)>],
+    style_opt: Option<&str>,
+    pace_opt: Option<&str>,
+    mouse_speed_opt: Option<&str>,
+) -> Vec<PlannedCanvasStroke> {
+    let style = match style_opt.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("fluid") | Some("oil") | Some("brush") => "fluid",
+        Some("precise") | Some("clean") | Some("smooth") => "precise",
+        _ => "sketch",
+    };
+    let pace = match pace_opt.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("delicate") | Some("careful") | Some("slow") => "delicate",
+        Some("expressive") | Some("fast") | Some("bold") => "expressive",
+        _ => "thoughtful",
+    };
+    let speed_mult = match mouse_speed_opt.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("fast") => 1.15,
+        Some("cinematic") | Some("slow") => 0.78,
+        _ => 1.0,
+    };
+    let base_px_per_sec = match pace {
+        "delicate" => 260.0,
+        "expressive" => 640.0,
+        _ => 410.0,
+    } * speed_mult;
+
+    let mut planned = Vec::with_capacity(raw_strokes.len());
+
+    for (stroke_idx, raw_pts) in raw_strokes.iter().enumerate() {
+        if raw_pts.is_empty() {
+            continue;
+        }
+        // Deduplicate near-identical consecutive points while preserving any explicit pause_ms.
+        let mut pts: Vec<(f64, f64, u64)> = Vec::with_capacity(raw_pts.len());
+        for &(x, y, pause_opt) in raw_pts {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let p_ms = pause_opt.unwrap_or(0).min(600);
+            if let Some(last) = pts.last_mut() {
+                if (x - last.0).hypot(y - last.1) < 1.0 {
+                    last.2 = last.2.max(p_ms);
+                    continue;
+                }
+            }
+            pts.push((x, y, p_ms));
+        }
+        if pts.is_empty() {
+            continue;
+        }
+        // Single-point brush dab fallback (tiny 3px tap stroke so paint apps register a dot)
+        if pts.len() == 1 {
+            let (x0, y0, _) = pts[0];
+            planned.push(PlannedCanvasStroke {
+                samples: vec![
+                    SketchTrajectorySample { t_ms: 0.0, x: x0, y: y0 },
+                    SketchTrajectorySample { t_ms: 60.0, x: x0 + 2.5, y: y0 + 1.2 },
+                    SketchTrajectorySample { t_ms: 110.0, x: x0 + 1.0, y: y0 + 2.2 },
+                ],
+                total_ms: 110,
+                pre_aim_ms: if style == "precise" { 40 } else { 85 },
+                post_think_ms: if style == "precise" { 50 } else { 150 },
+                aim_offset: (3.0, -3.0),
+            });
+            continue;
+        }
+
+        let seed = pts[0].0 * 0.037 + pts[0].1 * 0.053 + (stroke_idx as f64) * 1.91;
+
+        // If caller passed only 2 points in organic sketch/fluid mode, synthesize gentle interior
+        // wrist-bow control points so the stroke breathes like a hand-drawn contour rather than a ruler.
+        if pts.len() == 2 && style != "precise" {
+            let (x0, y0, p0_ms) = pts[0];
+            let (x1, y1, p1_ms) = pts[1];
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let dist = dx.hypot(dy);
+            if dist >= 22.0 {
+                let nx = -dy / dist;
+                let ny = dx / dist;
+                let dir_sign = if seed.sin() >= 0.0 { 1.0 } else { -1.0 };
+                let bow = (dist * if style == "sketch" { 0.048 } else { 0.056 }).clamp(2.5, 16.0);
+                let c1 = (
+                    x0 + dx * 0.34 + nx * bow * dir_sign,
+                    y0 + dy * 0.34 + ny * bow * dir_sign,
+                    0,
+                );
+                let c2_scale = if style == "sketch" { -0.42 } else { 0.65 };
+                let c2 = (
+                    x0 + dx * 0.68 + nx * bow * dir_sign * c2_scale,
+                    y0 + dy * 0.68 + ny * bow * dir_sign * c2_scale,
+                    0,
+                );
+                pts = vec![(x0, y0, p0_ms), c1, c2, (x1, y1, p1_ms)];
+            }
+        }
+
+        // 1. Evaluate dense centripetal Catmull-Rom polyline through all control points
+        let n = pts.len();
+        let phantom_start = (2.0 * pts[0].0 - pts[1].0, 2.0 * pts[0].1 - pts[1].1);
+        let phantom_end = (2.0 * pts[n - 1].0 - pts[n - 2].0, 2.0 * pts[n - 1].1 - pts[n - 2].1);
+
+        let mut poly: Vec<(f64, f64)> = Vec::new();
+        let mut explicit_pauses: Vec<f64> = Vec::new();
+
+        for seg in 0..(n - 1) {
+            let p0 = if seg == 0 {
+                phantom_start
+            } else {
+                (pts[seg - 1].0, pts[seg - 1].1)
+            };
+            let p1 = (pts[seg].0, pts[seg].1);
+            let p2 = (pts[seg + 1].0, pts[seg + 1].1);
+            let p3 = if seg + 2 < n {
+                (pts[seg + 2].0, pts[seg + 2].1)
+            } else {
+                phantom_end
+            };
+            let seg_len = (p2.0 - p1.0).hypot(p2.1 - p1.1);
+            let substeps = ((seg_len / 2.8).ceil() as usize).clamp(8, 72);
+            let start_k = if seg == 0 { 0 } else { 1 };
+            for k in start_k..=substeps {
+                let u = (k as f64) / (substeps as f64);
+                let pt = if k == 0 {
+                    p1
+                } else if k == substeps {
+                    p2
+                } else {
+                    eval_centripetal_catmull_rom(p0, p1, p2, p3, u)
+                };
+                poly.push(pt);
+                let pause_here = if k == 0 {
+                    pts[seg].2 as f64
+                } else if k == substeps {
+                    pts[seg + 1].2 as f64
+                } else {
+                    0.0
+                };
+                explicit_pauses.push(pause_here);
+            }
+        }
+
+        if poly.len() < 2 {
+            continue;
+        }
+
+        // 2. Compute cumulative arc length
+        let mut cum = Vec::with_capacity(poly.len());
+        cum.push(0.0_f64);
+        for i in 1..poly.len() {
+            let step = (poly[i].0 - poly[i - 1].0).hypot(poly[i].1 - poly[i - 1].1);
+            cum.push(cum[i - 1] + step);
+        }
+        let total_len = *cum.last().unwrap_or(&1.0);
+        if total_len < 1.0 {
+            continue;
+        }
+
+        // 3. Apply smooth normal-axis organic wrist contour (tapers to 0 at endpoints)
+        let wobble_amp = match style {
+            "sketch" => (total_len * 0.011).clamp(1.0, 2.8),
+            "fluid" => (total_len * 0.0045).clamp(0.35, 1.2),
+            _ => 0.0,
+        };
+        if wobble_amp > 0.05 && poly.len() > 4 {
+            let orig = poly.clone();
+            for i in 1..(poly.len() - 1) {
+                let u = (cum[i] / total_len).clamp(0.0, 1.0);
+                let env = (std::f64::consts::PI * u).sin();
+                let prev = orig[i.saturating_sub(2)];
+                let next = orig[(i + 2).min(orig.len() - 1)];
+                let tx = next.0 - prev.0;
+                let ty = next.1 - prev.1;
+                let tlen = tx.hypot(ty).max(1e-4);
+                let nx = -ty / tlen;
+                let ny = tx / tlen;
+                let wave = 0.58 * (2.0 * std::f64::consts::PI * 1.7 * u + seed).sin()
+                    + 0.28 * (2.0 * std::f64::consts::PI * 3.2 * u - seed * 0.7).cos()
+                    + 0.14 * (2.0 * std::f64::consts::PI * 5.3 * u + seed * 1.3).sin();
+                let offset = env * wobble_amp * wave;
+                poly[i] = (orig[i].0 + nx * offset, orig[i].1 + ny * offset);
+            }
+            // Recompute cumulative arc length after organic contour modulation
+            cum[0] = 0.0;
+            for i in 1..poly.len() {
+                let step = (poly[i].0 - poly[i - 1].0).hypot(poly[i].1 - poly[i - 1].1);
+                cum[i] = cum[i - 1] + step;
+            }
+        }
+        let total_arc = cum.last().copied().unwrap_or(1.0).max(1.0);
+
+        // 4. Two-Thirds Power Law curvature-modulated velocity + mid-bend thinking hesitations
+        let bend_gain = match style {
+            "sketch" => 82.0,
+            "fluid" => 58.0,
+            _ => 26.0,
+        };
+        let mut turning_angles = vec![0.0_f64; poly.len()];
+        let mut bend_pauses = explicit_pauses;
+        let mut last_bend_arc = -999.0_f64;
+        let allow_auto_bend_pause = style != "precise" && pace != "expressive";
+
+        for i in 1..(poly.len() - 1) {
+            // Find points ~12px before and ~12px after for robust local curvature estimation
+            let mut b = i - 1;
+            while b > 0 && (cum[i] - cum[b]) < 12.0 {
+                b -= 1;
+            }
+            let mut f = i + 1;
+            while f + 1 < poly.len() && (cum[f] - cum[i]) < 12.0 {
+                f += 1;
+            }
+            let v1x = poly[i].0 - poly[b].0;
+            let v1y = poly[i].1 - poly[b].1;
+            let v2x = poly[f].0 - poly[i].0;
+            let v2y = poly[f].1 - poly[i].1;
+            let l1 = v1x.hypot(v1y);
+            let l2 = v2x.hypot(v2y);
+            if l1 > 1.5 && l2 > 1.5 {
+                let cos_a = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+                let theta = cos_a.acos(); // 0 = straight, PI = U-turn
+                turning_angles[i] = theta;
+                // Natural "边画边想、过弯思考" pause right at pronounced turns
+                if allow_auto_bend_pause
+                    && theta >= 0.62
+                    && cum[i] > 18.0
+                    && (total_arc - cum[i]) > 18.0
+                    && (cum[i] - last_bend_arc) >= 68.0
+                {
+                    let extra = ((theta - 0.52) * 140.0).clamp(55.0, 145.0);
+                    // Spread gently across [i-1, i, i+1] so the brush breathes smoothly through the corner
+                    bend_pauses[i - 1] += extra * 0.22;
+                    bend_pauses[i] += extra * 0.56;
+                    bend_pauses[i + 1] += extra * 0.22;
+                    last_bend_arc = cum[i];
+                }
+            }
+        }
+
+        let mut samples = Vec::with_capacity(poly.len());
+        let mut t_acc_ms = 0.0_f64;
+        samples.push(SketchTrajectorySample {
+            t_ms: 0.0,
+            x: poly[0].0,
+            y: poly[0].1,
+        });
+
+        for i in 1..poly.len() {
+            let ds = (cum[i] - cum[i - 1]).max(0.0);
+            let u = (cum[i] / total_arc).clamp(0.0, 1.0);
+            let theta = turning_angles[i].max(turning_angles[i - 1] * 0.7);
+            let kappa = theta / 20.0; // radians per pixel over ~20px window
+            let curve_speed_factor = (1.0 + bend_gain * kappa).powf(-0.46).clamp(0.28, 1.0);
+            let start_ease = if u < 0.09 {
+                0.34 + 0.66 * (u / 0.09)
+            } else {
+                1.0
+            };
+            let end_ease = if u > 0.89 {
+                0.30 + 0.70 * ((1.0 - u) / 0.11)
+            } else {
+                1.0
+            };
+            let local_v = (base_px_per_sec * curve_speed_factor * start_ease * end_ease).max(65.0);
+            let dt_ms = (ds / local_v) * 1000.0 + bend_pauses[i];
+            t_acc_ms += dt_ms;
+            samples.push(SketchTrajectorySample {
+                t_ms: t_acc_ms,
+                x: poly[i].0,
+                y: poly[i].1,
+            });
+        }
+
+        // Ergonomic bounds so short flourishes remain visible and huge spirals never hang
+        let min_ms: f64 = if pace == "expressive" { 150.0 } else { 210.0 };
+        let max_ms: f64 = match pace {
+            "delicate" => 4800.0,
+            "expressive" => 2600.0,
+            _ => 3800.0,
+        };
+        if t_acc_ms > 0.0 && (t_acc_ms < min_ms || t_acc_ms > max_ms) {
+            let scale = t_acc_ms.clamp(min_ms, max_ms) / t_acc_ms;
+            for s in &mut samples {
+                s.t_ms *= scale;
+            }
+            t_acc_ms *= scale;
+        }
+
+        let pre_aim_ms = if style == "precise" {
+            45
+        } else {
+            match pace {
+                "delicate" => 140,
+                "expressive" => 65,
+                _ => 110,
+            }
+        };
+        let post_think_ms = if style == "precise" {
+            60
+        } else {
+            let jitter = (((seed * 7.3).sin() * 0.5 + 0.5) * 65.0).round() as u64;
+            match pace {
+                "delicate" => 210 + jitter,
+                "expressive" => 90 + jitter / 2,
+                _ => 170 + jitter,
+            }
+        };
+        let aim_mag = if style == "precise" { 0.0 } else { 6.5 };
+        let aim_angle = seed * 1.7;
+        let aim_offset = (aim_angle.cos() * aim_mag, aim_angle.sin() * aim_mag);
+
+        planned.push(PlannedCanvasStroke {
+            samples,
+            total_ms: t_acc_ms.round().max(110.0) as u64,
+            pre_aim_ms,
+            post_think_ms,
+            aim_offset,
+        });
+    }
+
+    planned
+}
+
+/// Evaluates a planned canvas stroke at elapsed timestamp `elapsed_ms` via piecewise linear interpolation.
+pub fn sample_planned_canvas_stroke(stroke: &PlannedCanvasStroke, elapsed_ms: f64) -> (f64, f64) {
+    let samples = &stroke.samples;
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    if elapsed_ms <= samples[0].t_ms || samples.len() == 1 {
+        return (samples[0].x, samples[0].y);
+    }
+    let last = samples[samples.len() - 1];
+    if elapsed_ms >= last.t_ms {
+        return (last.x, last.y);
+    }
+    let idx = samples.partition_point(|s| s.t_ms < elapsed_ms);
+    if idx == 0 {
+        return (samples[0].x, samples[0].y);
+    }
+    let a = samples[idx - 1];
+    let b = samples[idx];
+    let span = (b.t_ms - a.t_ms).max(1e-6);
+    let frac = ((elapsed_ms - a.t_ms) / span).clamp(0.0, 1.0);
+    (a.x + (b.x - a.x) * frac, a.y + (b.y - a.y) * frac)
 }
 
 /// Computes deliberate, distance-adaptive drag duration (in ms) so sliders, selections,
@@ -1769,8 +2186,129 @@ pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> 
                     return Ok(cancelled_result(lx, ly));
                 }
             }
-            "drag" | "right_drag" => {
+            "drag" | "right_drag" | "sketch" => {
                 let right_button = p.action == "right_drag";
+                let is_sketch_action = p.action == "sketch";
+                let raw_strokes_logical: Option<Vec<Vec<(f64, f64, Option<u64>)>>> =
+                    p.strokes.as_ref().map(|strokes| {
+                        let (main_lw, main_lh) = ffi::main_display_bounds();
+                        let origin_x = p.logical_origin_x.unwrap_or(0.0);
+                        let origin_y = p.logical_origin_y.unwrap_or(0.0);
+                        let lw = p.logical_width.unwrap_or(main_lw);
+                        let lh = p.logical_height.unwrap_or(main_lh);
+                        let iw = p.image_width.unwrap_or(lw);
+                        let ih = p.image_height.unwrap_or(lh);
+                        strokes
+                            .iter()
+                            .map(|st| {
+                                st.iter()
+                                    .map(|wp| {
+                                        if use_logical_direct {
+                                            (wp.x, wp.y, wp.pause_ms)
+                                        } else {
+                                            let (sx, sy) = scale_point(wp.x, wp.y, iw, ih, lw, lh);
+                                            (origin_x + sx, origin_y + sy, wp.pause_ms)
+                                        }
+                                    })
+                                    .collect()
+                            })
+                            .collect()
+                    });
+
+                let has_multi_point_strokes = raw_strokes_logical
+                    .as_ref()
+                    .is_some_and(|st| st.iter().any(|s| !s.is_empty()));
+
+                if is_sketch_action || has_multi_point_strokes {
+                    let lbl = p.label.as_deref().unwrap_or("勾勒");
+                    let input_strokes = raw_strokes_logical.unwrap_or_else(|| {
+                        let lx2 = lx2_opt.unwrap_or(lx);
+                        let ly2 = ly2_opt.unwrap_or(ly);
+                        vec![vec![(lx, ly, None), (lx2, ly2, None)]]
+                    });
+                    let planned = plan_canvas_sketch_strokes(
+                        &input_strokes,
+                        p.sketch_style.as_deref(),
+                        p.sketch_pace.as_deref(),
+                        speed_opt,
+                    );
+                    if planned.is_empty() {
+                        return Err("sketch requires at least one non-empty stroke".into());
+                    }
+                    let final_pt = planned
+                        .last()
+                        .and_then(|s| s.samples.last())
+                        .map(|s| (s.x, s.y))
+                        .unwrap_or((lx, ly));
+                    let completed = ffi::mouse_sketch_strokes(
+                        anchor_x,
+                        anchor_y,
+                        &planned,
+                        speed_opt,
+                        right_button,
+                        mod_flags,
+                        |px, py| {
+                            let _ = cursor_daemon::send_glide_step(
+                                px,
+                                py,
+                                Some(lbl),
+                                Some("crosshair"),
+                                false,
+                            );
+                        },
+                        |sx, sy| {
+                            let _ = cursor_daemon::send_with_shape_and_mirror(
+                                "drag_start",
+                                Some(sx),
+                                Some(sy),
+                                Some(lbl),
+                                Some("crosshair"),
+                                Some(false),
+                            );
+                        },
+                        |sx, sy| {
+                            let _ = cursor_daemon::send_with_shape_and_mirror(
+                                "drag_move",
+                                Some(sx),
+                                Some(sy),
+                                Some(lbl),
+                                Some("crosshair"),
+                                Some(false),
+                            );
+                        },
+                        |ex, ey| {
+                            let _ = cursor_daemon::send_with_shape_and_mirror(
+                                "drag_end",
+                                Some(ex),
+                                Some(ey),
+                                Some(lbl),
+                                Some("arrow"),
+                                Some(false),
+                            );
+                        },
+                        || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,
+                    );
+                    if !completed || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                        return Ok(cancelled_result(final_pt.0, final_pt.1));
+                    }
+                    ffi::start_hover_keep_alive(final_pt.0, final_pt.1, 12_000);
+                    return Ok(MouseActionResult {
+                        ok: true,
+                        logical_x: final_pt.0,
+                        logical_y: final_pt.1,
+                        window_app: None,
+                        window_was_inactive: None,
+                        activated_before_click: None,
+                        halo_occluded: None,
+                        hit_role: None,
+                        hit_title: None,
+                        hit_value: None,
+                        hit_enabled: None,
+                        hit_selected: None,
+                        action_ms: Some(action_t0.elapsed().as_millis() as u64),
+                    });
+                }
+
                 let lx2 = lx2_opt.unwrap_or(lx);
                 let ly2 = ly2_opt.unwrap_or(ly);
                 let lbl = p.label.as_deref().unwrap_or(if right_button { "右键拖拽" } else { "拖拽" });

@@ -1214,6 +1214,257 @@ mod mac {
         completed
     }
 
+    /// Executes one or more continuous, human-paced curved brush strokes on a real canvas/drawing
+    /// app (`PaintMoo`, `Excalidraw`, `Freeform`, `Figma`, `Photoshop`, etc.) at ~125Hz:
+    /// - Curved wrist-arc air approach + gentle pre-landing aim settle ("落笔前瞄一眼")
+    /// - Smooth centripetal Catmull-Rom curves with Two-Thirds Power Law bend slowdown ("绕弯儿")
+    /// - Brief organic thinking hesitations at sharp turns & between strokes ("边画边想")
+    /// - Guaranteed clean `MouseUp` release even if cancelled mid-stroke.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_sketch_strokes<A, S, D, E, C>(
+        anchor_x: f64,
+        anchor_y: f64,
+        strokes: &[crate::mac_tools::PlannedCanvasStroke],
+        speed_opt: Option<&str>,
+        right_button: bool,
+        modifiers: u64,
+        mut on_approach_step: A,
+        mut on_drag_start: S,
+        mut on_drag_step: D,
+        mut on_drag_end: E,
+        mut is_cancelled: C,
+    ) -> bool
+    where
+        A: FnMut(f64, f64),
+        S: FnMut(f64, f64),
+        D: FnMut(f64, f64),
+        E: FnMut(f64, f64),
+        C: FnMut() -> bool,
+    {
+        if strokes.is_empty() {
+            return true;
+        }
+        stop_hover_keep_alive();
+        let src = private_event_source();
+        let src_ptr = src.as_ref().map_or(ptr::null(), |s| s.0);
+
+        let (down_type, drag_type, up_type, btn) = if right_button {
+            (
+                kCGEventRightMouseDown,
+                kCGEventRightMouseDragged,
+                kCGEventRightMouseUp,
+                kCGMouseButtonRight,
+            )
+        } else {
+            (
+                kCGEventLeftMouseDown,
+                kCGEventLeftMouseDragged,
+                kCGEventLeftMouseUp,
+                kCGMouseButtonLeft,
+            )
+        };
+
+        let mut cur_x = anchor_x;
+        let mut cur_y = anchor_y;
+
+        for (stroke_idx, stroke) in strokes.iter().enumerate() {
+            if is_cancelled() {
+                on_drag_end(cur_x, cur_y);
+                return false;
+            }
+            let Some(first_sample) = stroke.samples.first() else {
+                continue;
+            };
+            let start_x = first_sample.x;
+            let start_y = first_sample.y;
+
+            let use_aim_hover =
+                stroke.pre_aim_ms >= 55 && stroke.aim_offset.0.hypot(stroke.aim_offset.1) >= 1.5;
+            let approach_x = if use_aim_hover {
+                start_x + stroke.aim_offset.0
+            } else {
+                start_x
+            };
+            let approach_y = if use_aim_hover {
+                start_y + stroke.aim_offset.1
+            } else {
+                start_y
+            };
+
+            let glide_ms = crate::mac_tools::compute_glide_duration_ms_with_speed(
+                cur_x,
+                cur_y,
+                approach_x,
+                approach_y,
+                speed_opt,
+            )
+            .max(if stroke_idx == 0 { 110 } else { 150 });
+
+            if !stream_real_pointer_glide(
+                src_ptr,
+                cur_x,
+                cur_y,
+                approach_x,
+                approach_y,
+                glide_ms,
+                &mut on_approach_step,
+                &mut is_cancelled,
+            ) {
+                on_drag_end(cur_x, cur_y);
+                return false;
+            }
+            cur_x = approach_x;
+            cur_y = approach_y;
+
+            // Gentle pre-landing hover/aim settle onto the exact stroke start ("落笔前瞄准")
+            if stroke.pre_aim_ms > 0 {
+                let aim_dur = Duration::from_millis(stroke.pre_aim_ms);
+                let aim_t0 = Instant::now();
+                const AIM_FRAME_MS: u64 = 10;
+                let mut aim_idx: u64 = 1;
+                loop {
+                    if is_cancelled() {
+                        on_drag_end(cur_x, cur_y);
+                        return false;
+                    }
+                    let target = Duration::from_millis(aim_idx.saturating_mul(AIM_FRAME_MS));
+                    let sleep_to = if target < aim_dur { target } else { aim_dur };
+                    let elapsed = aim_t0.elapsed();
+                    if sleep_to > elapsed {
+                        thread::sleep(sleep_to - elapsed);
+                    }
+                    if is_cancelled() {
+                        on_drag_end(cur_x, cur_y);
+                        return false;
+                    }
+                    let frac = (aim_t0.elapsed().as_secs_f64() / aim_dur.as_secs_f64()).clamp(0.0, 1.0);
+                    let u = crate::mac_tools::ease_in_out_natural(frac);
+                    let hx = approach_x + (start_x - approach_x) * u;
+                    let hy = approach_y + (start_y - approach_y) * u;
+                    warp_cursor(hx, hy);
+                    post_tagged_mouse_moved(src_ptr, hx, hy);
+                    on_approach_step(hx, hy);
+                    cur_x = hx;
+                    cur_y = hy;
+                    if frac >= 1.0 || sleep_to >= aim_dur {
+                        break;
+                    }
+                    aim_idx += 1;
+                }
+            }
+
+            let start_pt = CGPoint { x: start_x, y: start_y };
+            let mut last_pt = start_pt;
+            let mut stroke_completed = true;
+
+            unsafe {
+                warp_cursor(start_x, start_y);
+                post_tagged_mouse_moved(src_ptr, start_x, start_y);
+                thread::sleep(Duration::from_millis(12));
+                if is_cancelled() {
+                    on_drag_end(start_x, start_y);
+                    return false;
+                }
+                on_drag_start(start_x, start_y);
+                if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, start_pt, btn)) {
+                    tag_event(down.0);
+                    CGEventSetFlags(down.0, modifiers);
+                    CGEventPost(kCGHIDEventTap, down.0);
+                }
+                thread::sleep(Duration::from_millis(20));
+
+                const FRAME_MS: u64 = 8; // ~125Hz continuous curved brushstroke cadence
+                let total_dur = Duration::from_millis(stroke.total_ms.max(90));
+                let total_ms_f = stroke.total_ms.max(90) as f64;
+                let t0 = Instant::now();
+                let mut prev_x = start_x;
+                let mut prev_y = start_y;
+                let mut frame_idx: u64 = 1;
+
+                loop {
+                    if is_cancelled() {
+                        stroke_completed = false;
+                        break;
+                    }
+                    let target_t = Duration::from_millis(frame_idx.saturating_mul(FRAME_MS));
+                    let sleep_target = if target_t < total_dur { target_t } else { total_dur };
+                    let now_elapsed = t0.elapsed();
+                    if sleep_target > now_elapsed {
+                        thread::sleep(sleep_target - now_elapsed);
+                    }
+                    if is_cancelled() {
+                        stroke_completed = false;
+                        break;
+                    }
+                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let done = elapsed_ms >= total_ms_f || sleep_target >= total_dur;
+                    let (px, py) = if done {
+                        crate::mac_tools::sample_planned_canvas_stroke(stroke, total_ms_f + 1.0)
+                    } else {
+                        crate::mac_tools::sample_planned_canvas_stroke(stroke, elapsed_ms)
+                    };
+                    let dx = px - prev_x;
+                    let dy = py - prev_y;
+                    prev_x = px;
+                    prev_y = py;
+                    let pt = CGPoint { x: px, y: py };
+                    last_pt = pt;
+                    warp_cursor(px, py);
+                    if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, drag_type, pt, btn)) {
+                        tag_event(drag.0);
+                        CGEventSetFlags(drag.0, modifiers);
+                        let idx = dx.round() as i64;
+                        let idy = dy.round() as i64;
+                        if idx != 0 || idy != 0 {
+                            CGEventSetIntegerValueField(drag.0, kCGMouseEventDeltaX, idx);
+                            CGEventSetIntegerValueField(drag.0, kCGMouseEventDeltaY, idy);
+                        }
+                        CGEventPost(kCGHIDEventTap, drag.0);
+                    }
+                    on_drag_step(px, py);
+                    if done {
+                        break;
+                    }
+                    frame_idx += 1;
+                }
+
+                if stroke_completed {
+                    thread::sleep(Duration::from_millis(16));
+                }
+                // ALWAYS release mouse button cleanly even if cancelled mid-stroke!
+                if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, last_pt, btn)) {
+                    tag_event(up.0);
+                    CGEventSetFlags(up.0, modifiers);
+                    CGEventPost(kCGHIDEventTap, up.0);
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+
+            cur_x = last_pt.x;
+            cur_y = last_pt.y;
+            on_drag_end(cur_x, cur_y);
+
+            if !stroke_completed {
+                return false;
+            }
+
+            // Inter-stroke "抬笔看一眼 / 边画边想" viewing pause before gliding to the next contour
+            if stroke_idx + 1 < strokes.len() && stroke.post_think_ms > 0 {
+                let think_dur = Duration::from_millis(stroke.post_think_ms);
+                let think_t0 = Instant::now();
+                while think_t0.elapsed() < think_dur {
+                    if is_cancelled() {
+                        return false;
+                    }
+                    let rem = think_dur.saturating_sub(think_t0.elapsed());
+                    thread::sleep(rem.min(Duration::from_millis(16)));
+                }
+            }
+        }
+
+        true
+    }
+
     /// Posts a pure native macOS hardware mouse scroll-wheel event (`kCGScrollEventUnitLine`)
     /// directly via `CGEventPost(kCGHIDEventTap, ...)` at the real macOS cursor position.
     /// Zero synthetic trackpad touch/momentum phases and zero manual FixedPtDelta overrides —

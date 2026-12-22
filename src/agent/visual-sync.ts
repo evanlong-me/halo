@@ -38,6 +38,7 @@ export interface PreActionVisualGuardDecision {
 const COORDINATE_SENSITIVE_TOOLS = new Set([
   "mouse_click",
   "mouse_drag",
+  "mouse_sketch",
   "annotate_screen",
 ]);
 
@@ -46,6 +47,7 @@ const FOCUS_SENSITIVE_TOOLS = new Set([
   "keyboard_hotkey",
   "mouse_click",
   "mouse_drag",
+  "mouse_sketch",
   "annotate_screen",
 ]);
 

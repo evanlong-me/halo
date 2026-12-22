@@ -1065,6 +1065,8 @@ export function buildNaturalToolLeadIn(
       return "好，我翻一下页面";
     case "mouse_drag":
       return "好，我来拖动一下";
+    case "mouse_sketch":
+      return cleanLabel ? `来，我顺着这儿${cleanLabel}` : "来，我顺着画板勾勒几笔";
     case "open_app": {
       const app = typeof args.app === "string" ? args.app.trim() : "";
       return app ? `好，我先打开${app}` : "好，我先打开应用";
@@ -1090,6 +1092,8 @@ function friendlyToolStatus(name: string): string {
       return "移动光标…";
     case "mouse_drag":
       return "拖拽中…";
+    case "mouse_sketch":
+      return "画板勾勒…";
     case "mouse_scroll":
       return "滚动页面…";
     case "screen_sweep_sample":
@@ -1297,6 +1301,13 @@ const AGENT_RESEARCH_TOOLS_RULE =
 const SCREEN_DRAW_WRITE_RULE =
   "DIRECT ON-SCREEN DRAWING & WRITING (`annotate_screen`): You can draw hand-drawn shapes (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `bracket`, `check`, `cross`, `star`, `freehand`) and progressively write notes (`style: 'text'` or `text` param) directly on the user's screen—every stroke and character appears visibly with live cursor motion (never pops in). Set `keep_existing: true` to layer multiple marks or bullet notes together, and `style: 'clear'` to erase when done.";
 
+const CANVAS_SKETCHING_RULE = [
+  "HUMAN CANVAS SKETCHING (`mouse_sketch` — 边画边想、边画边绕弯儿):",
+  "- Whenever drawing, painting, or sketching inside a real canvas/whiteboard/painting app (PaintMoo, Excalidraw, Freeform, Kleki, Figma, Photoshop, Sketchbook, web canvases, etc.), ALWAYS use `mouse_sketch` instead of choppy straight-line `mouse_drag` segments.",
+  "- Draw like a real human artist: trace continuous curved contours with 4-14 ordered waypoints per stroke (e.g. arching smoothly around a horse's head -> neck -> back -> rump in one fluid bend rather than disconnected straight sticks), using `style: 'sketch'` (organic hand-drawn outlining with natural bend slowdown & corner thinking pauses) or `'fluid'` (sweeping oil/ink brushwork) and `pace: 'thoughtful'`.",
+  "- Work in natural '边画边想' artistic phases: draw 1-4 curved strokes per turn while briefly voicing your thought right alongside the brush (avoid `wait_for_speech: true` on `mouse_sketch` so voice and brushwork flow together), then observe the fresh live canvas frame, react naturally to proportion/flow, and layer the next curved contours.",
+].join("\n");
+
 const SILENT_VISUAL_COMMUNICATION_RULE = [
   "SILENT VISUAL MODE (自动播报语音已关闭):",
   "- Automatic voice TTS broadcast is currently OFF — the user will NOT hear any spoken audio.",
@@ -1369,6 +1380,7 @@ export function buildSystemPromptParts(
     liveVoiceMode ? "" : CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
     SCREEN_DRAW_WRITE_RULE,
+    CANVAS_SKETCHING_RULE,
     DIAGNOSTIC_LOG_RULE,
     BUILT_IN_CAPABILITY_DISCOVERY_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
@@ -1450,6 +1462,10 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "打开文件…";
     case "annotate_screen":
       return "屏幕标注…";
+    case "mouse_sketch": {
+      const lbl = String(args.label ?? "").trim();
+      return lbl ? `${lbl}…` : "画板勾勒…";
+    }
     case "clipboard_read":
       return "读取剪贴板…";
     case "clipboard_write":
@@ -1684,12 +1700,81 @@ export function shouldConfirmHumanTakeover(
   }
   return { confirm: false, nextStreak };
 }
-/** Ref-counter for active `annotate_screen` strokes so the JS takeover pollers never interrupt drawing. */
+export interface ParsedSketchPoint {
+  x: number;
+  y: number;
+  pauseMs?: number;
+}
+
+/**
+ * Parses a single stroke's waypoint list from either structured objects (`[{x, y, pause_ms?}]`)
+ * or shorthand coordinate pairs (`[[x, y], ...]`).
+ */
+export function parseSketchPointsList(raw: unknown): ParsedSketchPoint[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedSketchPoint[] = [];
+  for (const item of raw) {
+    if (out.length >= 48) break;
+    if (Array.isArray(item) && item.length >= 2) {
+      const x = Number(item[0]);
+      const y = Number(item[1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        const pauseRaw = item.length >= 3 ? Number(item[2]) : NaN;
+        const pauseMs =
+          Number.isFinite(pauseRaw) && pauseRaw > 0
+            ? Math.min(600, Math.round(pauseRaw))
+            : undefined;
+        out.push(pauseMs ? { x, y, pauseMs } : { x, y });
+      }
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const obj = item as Record<string, unknown>;
+      const x = Number(obj.x);
+      const y = Number(obj.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        const pauseRaw = Number(obj.pause_ms ?? obj.pauseMs);
+        const pauseMs =
+          Number.isFinite(pauseRaw) && pauseRaw > 0
+            ? Math.min(600, Math.round(pauseRaw))
+            : undefined;
+        out.push(pauseMs ? { x, y, pauseMs } : { x, y });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses `mouse_sketch.strokes` supporting both `{ points: [{x, y, pause_ms?}] }` objects
+ * and raw nested point arrays (`[[{x, y}], ...]` or `[[[x, y], ...], ...]`).
+ */
+export function parseSketchStrokesArg(raw: unknown): ParsedSketchPoint[][] {
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedSketchPoint[][] = [];
+  for (const entry of raw) {
+    if (out.length >= 12) break;
+    let pts: ParsedSketchPoint[] = [];
+    if (Array.isArray(entry)) {
+      pts = parseSketchPointsList(entry);
+    } else if (entry && typeof entry === "object") {
+      const obj = entry as Record<string, unknown>;
+      pts = parseSketchPointsList(obj.points ?? obj.path ?? obj.waypoints);
+    }
+    if (pts.length > 0) {
+      out.push(pts);
+    }
+  }
+  return out;
+}
+
+/** Ref-counter for active `annotate_screen` / `mouse_sketch` strokes so JS takeover pollers never falsely interrupt drawing. */
 let activeAnnotateScreenDepth = 0;
 const HUMAN_TAKEOVER_GUARDED_TOOLS = new Set([
   "mouse_move",
   "mouse_click",
   "mouse_drag",
+  "mouse_sketch",
   "mouse_scroll",
   "keyboard_type",
   "keyboard_hotkey",
@@ -2287,6 +2372,31 @@ async function executeToolBody(
         coordinateSpace: args.coordinate_space,
         screen: args.screen,
       });
+      // If caller provided curved intermediate waypoints on `mouse_drag`, route smoothly through curved path engine
+      const rawDragWaypoints = parseSketchPointsList(args.points);
+      let curvedStrokes: Array<Array<{ x: number; y: number; pauseMs?: number }>> | undefined;
+      if (rawDragWaypoints.length > 0) {
+        const merged = [
+          { x: fx, y: fy },
+          ...rawDragWaypoints,
+          { x: tx, y: ty },
+        ];
+        curvedStrokes = [
+          merged.map((pt) => {
+            const resolvedPt = resolveTargetCoords({
+              x: pt.x,
+              y: pt.y,
+              coordinateSpace: args.coordinate_space,
+              screen: args.screen,
+            });
+            return {
+              x: resolvedPt.coordinateSpace === "image" ? pt.x : resolvedPt.logicalX,
+              y: resolvedPt.coordinateSpace === "image" ? pt.y : resolvedPt.logicalY,
+              ...(pt.pauseMs ? { pauseMs: pt.pauseMs } : {}),
+            };
+          }),
+        ];
+      }
       const dragLabel = dragButton === "right" ? "右键拖拽" : "拖拽";
       const spatialToken = beginSpatialCursorAction(dragLabel);
       let res: Awaited<ReturnType<typeof Native.mouseAction>>;
@@ -2297,6 +2407,9 @@ async function executeToolBody(
           y: target.coordinateSpace === "image" ? fy : target.logicalY,
           x2: target.coordinateSpace === "image" ? tx : (target.logicalX2 ?? tx),
           y2: target.coordinateSpace === "image" ? ty : (target.logicalY2 ?? ty),
+          strokes: curvedStrokes,
+          sketchStyle: curvedStrokes ? "precise" : undefined,
+          sketchPace: curvedStrokes ? "thoughtful" : undefined,
           coordinateSpace: target.coordinateSpace === "image" ? "image" : "logical",
           imageWidth: target.coordinateSpace === "image" ? target.screenMeta?.imageWidth : undefined,
           imageHeight: target.coordinateSpace === "image" ? target.screenMeta?.imageHeight : undefined,
@@ -2327,6 +2440,143 @@ async function executeToolBody(
               logicalY: Math.round(target.logicalY),
               logicalX2: Math.round(target.logicalX2 ?? tx),
               logicalY2: Math.round(target.logicalY2 ?? ty),
+              app: lastFrontmostApp || undefined,
+            }
+          : undefined,
+      };
+    }
+
+    case "mouse_sketch": {
+      const parsedStrokes = parseSketchStrokesArg(args.strokes);
+      if (parsedStrokes.length === 0) {
+        return {
+          ok: false,
+          summary: "画板勾勒参数为空",
+          content: JSON.stringify({
+            ok: false,
+            error: "strokes must contain at least one stroke with points [{x, y}]",
+          }),
+        };
+      }
+      const rawStyle = typeof args.style === "string" ? args.style.trim().toLowerCase() : "sketch";
+      const sketchStyle: "sketch" | "fluid" | "precise" =
+        rawStyle === "fluid" ? "fluid" : rawStyle === "precise" ? "precise" : "sketch";
+      const rawPace = typeof args.pace === "string" ? args.pace.trim().toLowerCase() : "thoughtful";
+      const sketchPace: "delicate" | "thoughtful" | "expressive" =
+        rawPace === "delicate"
+          ? "delicate"
+          : rawPace === "expressive"
+            ? "expressive"
+            : "thoughtful";
+      const sketchLabel =
+        typeof args.label === "string" && args.label.trim()
+          ? args.label.trim().slice(0, 12)
+          : "勾勒笔触";
+
+      const firstRaw = parsedStrokes[0][0];
+      const lastRawStroke = parsedStrokes[parsedStrokes.length - 1];
+      const lastRaw = lastRawStroke[lastRawStroke.length - 1];
+      const anchorTarget = resolveTargetCoords({
+        x: firstRaw.x,
+        y: firstRaw.y,
+        x2: lastRaw.x,
+        y2: lastRaw.y,
+        coordinateSpace: args.coordinate_space,
+        screen: args.screen,
+      });
+
+      const resolvedStrokes = parsedStrokes.map((stroke) =>
+        stroke.map((pt) => {
+          const r = resolveTargetCoords({
+            x: pt.x,
+            y: pt.y,
+            coordinateSpace: args.coordinate_space,
+            screen: args.screen,
+          });
+          return {
+            x: r.coordinateSpace === "image" ? pt.x : r.logicalX,
+            y: r.coordinateSpace === "image" ? pt.y : r.logicalY,
+            ...(pt.pauseMs ? { pauseMs: pt.pauseMs } : {}),
+          };
+        }),
+      );
+
+      const spatialToken = beginSpatialCursorAction(sketchLabel);
+      activeAnnotateScreenDepth += 1;
+      let res: Awaited<ReturnType<typeof Native.mouseAction>>;
+      try {
+        res = await Native.mouseAction({
+          action: "sketch",
+          x: anchorTarget.coordinateSpace === "image" ? firstRaw.x : anchorTarget.logicalX,
+          y: anchorTarget.coordinateSpace === "image" ? firstRaw.y : anchorTarget.logicalY,
+          x2:
+            anchorTarget.coordinateSpace === "image"
+              ? lastRaw.x
+              : (anchorTarget.logicalX2 ?? anchorTarget.logicalX),
+          y2:
+            anchorTarget.coordinateSpace === "image"
+              ? lastRaw.y
+              : (anchorTarget.logicalY2 ?? anchorTarget.logicalY),
+          strokes: resolvedStrokes,
+          sketchStyle,
+          sketchPace,
+          coordinateSpace: anchorTarget.coordinateSpace === "image" ? "image" : "logical",
+          imageWidth:
+            anchorTarget.coordinateSpace === "image"
+              ? anchorTarget.screenMeta?.imageWidth
+              : undefined,
+          imageHeight:
+            anchorTarget.coordinateSpace === "image"
+              ? anchorTarget.screenMeta?.imageHeight
+              : undefined,
+          logicalOriginX:
+            anchorTarget.coordinateSpace === "image"
+              ? anchorTarget.screenMeta?.logicalOriginX
+              : undefined,
+          logicalOriginY:
+            anchorTarget.coordinateSpace === "image"
+              ? anchorTarget.screenMeta?.logicalOriginY
+              : undefined,
+          logicalWidth:
+            anchorTarget.coordinateSpace === "image"
+              ? anchorTarget.screenMeta?.logicalWidth
+              : undefined,
+          logicalHeight:
+            anchorTarget.coordinateSpace === "image"
+              ? anchorTarget.screenMeta?.logicalHeight
+              : undefined,
+          label: sketchLabel,
+          speed: s.mouseSpeed,
+        });
+      } finally {
+        activeAnnotateScreenDepth = Math.max(0, activeAnnotateScreenDepth - 1);
+        endSpatialCursorAction(spatialToken);
+      }
+
+      const strokeCount = resolvedStrokes.length;
+      const pointCount = resolvedStrokes.reduce((acc, st) => acc + st.length, 0);
+      return {
+        ok: res.ok,
+        summary: res.ok
+          ? `${sketchLabel}（${strokeCount} 笔曲线，${pointCount} 节点）`
+          : "已取消画板勾勒",
+        content: JSON.stringify({
+          ...res,
+          strokeCount,
+          pointCount,
+          style: sketchStyle,
+          pace: sketchPace,
+        }),
+        recordedStep: res.ok
+          ? {
+              kind: "drag",
+              label: sketchLabel,
+              tool: "mouse_sketch",
+              args: { style: sketchStyle, pace: sketchPace, strokeCount },
+              logicalX: Math.round(anchorTarget.logicalX),
+              logicalY: Math.round(anchorTarget.logicalY),
+              logicalX2: Math.round(anchorTarget.logicalX2 ?? anchorTarget.logicalX),
+              logicalY2: Math.round(anchorTarget.logicalY2 ?? anchorTarget.logicalY),
               app: lastFrontmostApp || undefined,
             }
           : undefined,
@@ -4794,6 +5044,7 @@ async function runLoop(
 const LIVE_GUI_MUTATION_TOOLS = new Set([
   "mouse_click",
   "mouse_drag",
+  "mouse_sketch",
   "mouse_scroll",
   "screen_sweep_sample",
   "keyboard_type",
@@ -4803,9 +5054,10 @@ const LIVE_GUI_MUTATION_TOOLS = new Set([
   "open_path",
 ]);
 
-/** Visual companion tool (`annotate_screen`) that draws/writes directly on screen. */
+/** Visual companion tools (`annotate_screen`, `mouse_sketch`) whose narration can flow alongside drawing. */
 const LIVE_VISUAL_COMPANION_TOOLS = new Set([
   "annotate_screen",
+  "mouse_sketch",
 ]);
 
 /** Desktop/app/navigation tools gated by speech pacing under `speak_first`. */
@@ -6612,6 +6864,7 @@ export async function startRealtimeSession(
           "keyboard_hotkey",
           "mouse_scroll",
           "mouse_drag",
+          "mouse_sketch",
           "open_app",
         ]);
         let stepSpokeFallbackBridge = false;

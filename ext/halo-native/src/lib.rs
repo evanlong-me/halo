@@ -938,6 +938,86 @@ mod tests {
     }
 
     #[test]
+    fn canvas_sketch_planner_curves_slows_at_bends_and_preserves_endpoints() {
+        // Multi-point curving horse-neck contour with a sharp bend
+        let curved_input = vec![vec![
+            (300.0, 420.0, None),
+            (340.0, 320.0, None),
+            (430.0, 290.0, Some(90)),
+            (520.0, 360.0, None),
+            (610.0, 330.0, None),
+        ]];
+        let planned_sketch = mac_tools::plan_canvas_sketch_strokes(
+            &curved_input,
+            Some("sketch"),
+            Some("thoughtful"),
+            Some("balanced"),
+        );
+        assert_eq!(planned_sketch.len(), 1);
+        let st = &planned_sketch[0];
+        assert!(st.samples.len() >= 40, "curved stroke should be densely sampled");
+
+        // Exact start and end anchor points are preserved (sin(pi*u) contour envelope = 0 at endpoints)
+        let first = st.samples.first().unwrap();
+        let last = st.samples.last().unwrap();
+        assert!((first.x - 300.0).abs() < 0.01 && (first.y - 420.0).abs() < 0.01);
+        assert!((last.x - 610.0).abs() < 0.01 && (last.y - 330.0).abs() < 0.01);
+
+        // Monotonic timestamps and smooth time interpolation
+        for w in st.samples.windows(2) {
+            assert!(w[1].t_ms >= w[0].t_ms);
+        }
+        let mid_pt = mac_tools::sample_planned_canvas_stroke(st, (st.total_ms as f64) * 0.5);
+        assert!(mid_pt.0 > 320.0 && mid_pt.0 < 590.0);
+
+        // Thoughtful sketching has genuine thinking pauses & slower pace than expressive
+        let planned_expressive = mac_tools::plan_canvas_sketch_strokes(
+            &curved_input,
+            Some("sketch"),
+            Some("expressive"),
+            Some("balanced"),
+        );
+        assert!(st.total_ms > planned_expressive[0].total_ms);
+        assert!(st.pre_aim_ms > planned_expressive[0].pre_aim_ms);
+        assert!(st.post_think_ms > planned_expressive[0].post_think_ms);
+
+        // 2-point stroke in "sketch" mode bows organically off the ruler line, while "precise" stays collinear
+        let two_pt = vec![vec![(200.0, 300.0, None), (500.0, 300.0, None)]];
+        let sketch_2pt = mac_tools::plan_canvas_sketch_strokes(&two_pt, Some("sketch"), Some("thoughtful"), None);
+        let precise_2pt = mac_tools::plan_canvas_sketch_strokes(&two_pt, Some("precise"), Some("thoughtful"), None);
+        let max_sketch_dev = sketch_2pt[0]
+            .samples
+            .iter()
+            .map(|s| (s.y - 300.0).abs())
+            .fold(0.0_f64, f64::max);
+        let max_precise_dev = precise_2pt[0]
+            .samples
+            .iter()
+            .map(|s| (s.y - 300.0).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(max_sketch_dev >= 2.0, "sketch 2-pt stroke should have subtle organic bow");
+        assert!(max_precise_dev < 0.05, "precise 2-pt stroke should stay strictly straight");
+
+        // Tight bend slows down relative to a straight stroke of similar length
+        let sharp_turn = vec![vec![
+            (200.0, 400.0, None),
+            (350.0, 400.0, None),
+            (280.0, 260.0, None),
+            (420.0, 260.0, None),
+        ]];
+        let straight_same_len = vec![vec![(200.0, 400.0, None), (650.0, 400.0, None)]];
+        let p_turn = mac_tools::plan_canvas_sketch_strokes(&sharp_turn, Some("sketch"), Some("thoughtful"), None);
+        let p_straight =
+            mac_tools::plan_canvas_sketch_strokes(&straight_same_len, Some("sketch"), Some("thoughtful"), None);
+        assert!(
+            p_turn[0].total_ms > p_straight[0].total_ms,
+            "sharp-bend contour ({}ms) should savor turns slower than straight line ({}ms)",
+            p_turn[0].total_ms,
+            p_straight[0].total_ms
+        );
+    }
+
+    #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
         // Near-zero move has zero glide; fast distance-adaptive glide scales smoothly across speed profiles
         assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
