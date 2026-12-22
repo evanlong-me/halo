@@ -1,6 +1,10 @@
 import { Storage, signal } from "nsh";
 import type { PttHotkeyConfig } from "../native";
 import {
+  evaluateDecisionModelEligibility,
+  MEDIA_OR_NON_DECISION_MODEL_RE,
+} from "./decision-eligibility";
+import {
   DEFAULT_DECISION_MIN_CONFIDENCE,
   DEFAULT_DECISION_MODEL_ID,
   DEFAULT_DECISION_PROVIDER_ID,
@@ -15,6 +19,11 @@ import {
 } from "./decision-types";
 
 export type { DecisionAdapterMode, DecisionSlotConfig } from "./decision-types";
+export {
+  evaluateDecisionModelEligibility,
+  isDedicatedDecisionModel,
+  MEDIA_OR_NON_DECISION_MODEL_RE,
+} from "./decision-eligibility";
 export {
   DEFAULT_DECISION_MIN_CONFIDENCE,
   DEFAULT_DECISION_MODEL_ID,
@@ -1149,15 +1158,22 @@ export function inferModelCapabilities(
     !low.includes("vl-max");
 
   const decisionOnly = isDecisionOnlyModel(providerId, clean);
+  const preset = PROVIDERS.find((p) => p.id === providerId);
+  const decEval = evaluateDecisionModelEligibility({
+    providerId,
+    protocol: preset?.protocol ?? "openai",
+    modelId: clean,
+  });
+  const isMediaOnly = MEDIA_OR_NON_DECISION_MODEL_RE.test(clean);
   return {
     id: clean,
     releasedAt: inferModelReleaseTimestamp(clean, apiCreated),
     capabilities: {
-      vision: decisionOnly ? false : isVision,
-      tools: !decisionOnly,
-      background: decisionOnly ? false : isBackground,
-      decision: true,
-      decisionVision: decisionOnly ? !low.includes("1.13") : isVision,
+      vision: decisionOnly || isMediaOnly ? false : isVision,
+      tools: !decisionOnly && !isMediaOnly,
+      background: decisionOnly || isMediaOnly ? false : isBackground,
+      decision: decEval.supported,
+      decisionVision: decisionOnly ? !low.includes("1.13") : !isMediaOnly && isVision,
     },
     source: "fetched",
   };
@@ -1214,6 +1230,14 @@ export function evaluateModelForRole(
   role: ModelRoleId,
 ): { supported: boolean; reason?: string } {
   if (role === "decision") {
+    const evalRes = evaluateDecisionModelEligibility({
+      providerId: preset.id,
+      protocol: preset.protocol,
+      modelId: entry.id,
+    });
+    if (!evalRes.supported) {
+      return { supported: false, reason: evalRes.reason ?? "不适合快速决策" };
+    }
     if (entry.capabilities.decision === false) {
       return { supported: false, reason: "不适合快速决策" };
     }
@@ -1353,10 +1377,20 @@ function sanitizeDecisionSlot(
   const providerKnown = Boolean(raw?.providerId && PROVIDERS.some((p) => p.id === raw.providerId));
   const providerId = providerKnown ? raw!.providerId! : fallback.providerId;
   const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
-  const model =
+  const candidateModel =
     providerKnown && typeof raw?.model === "string" && raw.model.trim()
       ? raw.model.trim()
-      : preset.defaultModel || fallback.model;
+      : "";
+  const candidateEligible = candidateModel
+    ? evaluateDecisionModelEligibility({
+        providerId: preset.id,
+        protocol: preset.protocol,
+        modelId: candidateModel,
+      }).supported
+    : false;
+  const model = candidateEligible
+    ? candidateModel
+    : preset.defaultDecisionModel || preset.defaultBackgroundModel || preset.defaultModel || fallback.model;
   return {
     enabled: typeof raw?.enabled === "boolean" ? raw.enabled : fallback.enabled,
     providerId: preset.id,

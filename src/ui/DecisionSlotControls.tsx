@@ -53,13 +53,16 @@ export function DecisionSlotControls() {
         <Text
           style={{
             ...TEXT_BASE,
+            flex: 1,
+            minWidth: 0,
             fontSize: 10.5,
+            numberOfLines: 1,
             color: theme().textFaint,
           }}
         >
           {dec().enabled
             ? describeDecisionAdapterMode(dec().adapterMode)
-            : "关闭时自动使用主力模型兜底 · 支持 Google / OpenAI / Jev / DeepSeek 等"}
+            : "关闭时自动使用主力模型兜底"}
         </Text>
         <PillToggle
           size="sm"

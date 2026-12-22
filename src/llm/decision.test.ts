@@ -11,10 +11,12 @@ import {
   resolveChoiceFromLetterOrText,
 } from "./decision-client";
 import {
+  evaluateDecisionModelEligibility,
   evaluateModelForRole,
   evaluateProviderForRole,
   getControlProvider,
   getDecisionProvider,
+  inferModelCapabilities,
   PROVIDERS,
   resolveDecisionAdapterMode,
   setDecisionSlotEnabled,
@@ -501,4 +503,82 @@ test("all mainstream providers resolve optimal decision adapters and isolate dec
   expect(
     resolveDecisionAdapterMode({ providerId: "anthropic", protocol: "anthropic", model: "claude-haiku-5-5" }),
   ).toBe("anthropic_enum");
+});
+
+test("decision model eligibility blocks image/media and heavy models while prioritizing native decision models", () => {
+  // Image / media generation models like Nano Banana must NEVER be eligible for decision slot
+  const nanoBanana = evaluateDecisionModelEligibility({
+    providerId: "gemini",
+    protocol: "gemini",
+    modelId: "nano-banana-pro-preview",
+  });
+  expect(nanoBanana.supported).toBe(false);
+  expect(nanoBanana.tier).toBe(0);
+
+  const fetchedNanoBanana = inferModelCapabilities("gemini", "nano-banana-pro-preview");
+  expect(fetchedNanoBanana.capabilities.decision).toBe(false);
+  expect(fetchedNanoBanana.capabilities.tools).toBe(false);
+
+  // Heavy flagship / reasoning models must be rejected from fast decision slot
+  expect(
+    evaluateDecisionModelEligibility({
+      providerId: "gemini",
+      protocol: "gemini",
+      modelId: "gemini-4-helium",
+    }).supported,
+  ).toBe(false);
+  expect(
+    evaluateDecisionModelEligibility({
+      providerId: "anthropic",
+      protocol: "anthropic",
+      modelId: "claude-opus-5-5",
+    }).supported,
+  ).toBe(false);
+  expect(
+    evaluateDecisionModelEligibility({
+      providerId: "deepseek",
+      protocol: "openai",
+      modelId: "deepseek-reasoner",
+    }).supported,
+  ).toBe(false);
+  expect(
+    evaluateDecisionModelEligibility({
+      providerId: "openai",
+      protocol: "openai",
+      modelId: "gpt-6.3-astra",
+    }).supported,
+  ).toBe(false);
+
+  // Dedicated native decision models rank Tier 2 (above Tier 1 fast lightweight models)
+  const geminiDec2 = evaluateDecisionModelEligibility({
+    providerId: "gemini",
+    protocol: "gemini",
+    modelId: "gemini-decision-2",
+  });
+  const openaiLuna = evaluateDecisionModelEligibility({
+    providerId: "openai",
+    protocol: "openai",
+    modelId: "gpt-6-luna",
+  });
+  const jev114 = evaluateDecisionModelEligibility({
+    providerId: "typesafe",
+    protocol: "jev",
+    modelId: "jev-1.14",
+  });
+  const geminiFlashLite = evaluateDecisionModelEligibility({
+    providerId: "gemini",
+    protocol: "gemini",
+    modelId: "gemini-2.5-flash-lite",
+  });
+  const deepseekChat = evaluateDecisionModelEligibility({
+    providerId: "deepseek",
+    protocol: "openai",
+    modelId: "deepseek-chat",
+  });
+
+  expect(geminiDec2).toEqual({ supported: true, tier: 2 });
+  expect(openaiLuna).toEqual({ supported: true, tier: 2 });
+  expect(jev114).toEqual({ supported: true, tier: 2 });
+  expect(geminiFlashLite).toEqual({ supported: true, tier: 1 });
+  expect(deepseekChat).toEqual({ supported: true, tier: 1 });
 });

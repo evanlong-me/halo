@@ -2455,7 +2455,11 @@ export async function callModel(params: {
 }
 
 const NON_CHAT_MODEL_RE =
-  /(embedding|whisper|tts-|dall-e|moderation|imagen|veo|babbage|davinci|\baqa\b|text-embedding|audio-preview|transcribe)/i;
+  /(?:embedding|whisper|tts(?:[-_.]|$)|dall-e|moderation|imagen|veo(?:[-_.]|$)|babbage|davinci|\baqa\b|text-embedding|audio-preview|transcribe|nano-banana|image-gen|image-preview|(?:^|[-_/])image(?:[-_.]|$)|lyria|chirp|seedream|seedance|wanx|cogview|cogvideo|flux|midjourney|rerank)/i;
+
+function isExcludedCatalogModel(modelId: string): boolean {
+  return NON_CHAT_MODEL_RE.test(modelId);
+}
 
 /**
  * Fetches available models from the provider's official `/models` endpoint and normalizes
@@ -2525,7 +2529,7 @@ export async function fetchProviderModels(
       const list: ModelCatalogEntry[] = [];
       for (const item of data.models ?? []) {
         const rawName = String(item.name ?? "").replace(/^models\//i, "").trim();
-        if (!rawName || NON_CHAT_MODEL_RE.test(rawName)) continue;
+        if (!rawName || isExcludedCatalogModel(rawName)) continue;
         const entry = inferModelCapabilities(
           preset.id,
           rawName,
@@ -2559,7 +2563,7 @@ export async function fetchProviderModels(
       const list: ModelCatalogEntry[] = [];
       for (const item of data.data ?? []) {
         const id = String(item.id ?? "").trim();
-        if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
+        if (!id || isExcludedCatalogModel(id)) continue;
         const entry = inferModelCapabilities(preset.id, id, undefined, item.created_at);
         list.push(entry);
       }
@@ -2586,7 +2590,7 @@ export async function fetchProviderModels(
     const list: ModelCatalogEntry[] = [];
     for (const item of data.data ?? []) {
       const id = String(item.id ?? "").trim();
-      if (!id || NON_CHAT_MODEL_RE.test(id)) continue;
+      if (!id || isExcludedCatalogModel(id)) continue;
       list.push(inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at));
     }
     setFetchedProviderModels(preset.id, list);

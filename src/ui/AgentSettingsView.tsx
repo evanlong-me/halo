@@ -4,6 +4,7 @@ import cpuIcon from "../../assets/icons/cpu.svg";
 import { playSfx } from "../agent/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../llm/client";
 import {
+  evaluateDecisionModelEligibility,
   evaluateModelForRole,
   evaluateProviderForRole,
   getActiveProvider,
@@ -52,12 +53,8 @@ export interface AgentSettingsViewProps {
 }
 
 const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
-  { id: "control", title: "主力模型", subtitle: "实时对话、看屏理解与桌面操作规划" },
-  {
-    id: "decision",
-    title: "快速决策",
-    subtitle: "支持 Google / OpenAI / Jev / OpenRouter / DeepSeek 等全主流云端决策模型",
-  },
+  { id: "control", title: "主力模型", subtitle: "实时对话、看屏理解与桌面操作" },
+  { id: "decision", title: "快速决策", subtitle: "高频状态校验与极速意图裁决" },
   { id: "background", title: "后台整理", subtitle: "自动整理记忆与个人知识库" },
 ];
 
@@ -206,11 +203,22 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
     const mapped = matched.map((entry) => {
       const evalRes = evaluateModelForRole(preset, entry, role);
-      return { entry, supported: evalRes.supported, reason: evalRes.reason };
+      const decisionTier =
+        role === "decision"
+          ? evaluateDecisionModelEligibility({
+              providerId: preset.id,
+              protocol: preset.protocol,
+              modelId: entry.id,
+            }).tier
+          : 0;
+      return { entry, supported: evalRes.supported, reason: evalRes.reason, decisionTier };
     });
 
     mapped.sort((a, b) => {
       if (a.supported !== b.supported) return a.supported ? -1 : 1;
+      if (role === "decision" && b.decisionTier !== a.decisionTier) {
+        return b.decisionTier - a.decisionTier;
+      }
       const ta = a.entry.releasedAt ?? inferModelReleaseTimestamp(a.entry.id);
       const tb = b.entry.releasedAt ?? inferModelReleaseTimestamp(b.entry.id);
       if (tb !== ta) return tb - ta;
@@ -622,12 +630,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             }}
                             hoverStyle={{ backgroundColor: theme().bgRowHover }}
                           >
-                            <View style={{ gap: 1, flexShrink: 0 }}>
+                            <View style={{ gap: 1, flex: 1, minWidth: 0 }}>
                               <Text
                                 style={{
                                   ...TEXT_BASE,
                                   fontSize: 12,
                                   fontWeight: "500",
+                                  numberOfLines: 1,
                                   color: theme().textPrimary,
                                 }}
                               >
@@ -637,6 +646,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                                 style={{
                                   ...TEXT_BASE,
                                   fontSize: 10,
+                                  numberOfLines: 1,
                                   color: theme().textFaint,
                                 }}
                               >
@@ -649,7 +659,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                                 flexDirection: "row",
                                 alignItems: "center",
                                 gap: 6,
-                                flex: 1,
+                                flexShrink: 0,
+                                maxWidth: "56%",
                                 justifyContent: "flex-end",
                                 minWidth: 0,
                               }}
