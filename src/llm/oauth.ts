@@ -745,9 +745,29 @@ async function refreshOpenAiToken(bundle: StoredOAuthTokenBundle): Promise<Store
       error_description?: string;
     };
     if (!resp.ok || !data.access_token) {
-      throw new Error(
-        data.error_description || data.error || `ChatGPT 令牌刷新失败 (HTTP ${resp.status})，请重新登录`,
-      );
+      const errCode = (data.error ?? "").toLowerCase();
+      const permanentRevoke =
+        resp.status === 401 ||
+        errCode === "invalid_grant" ||
+        errCode === "invalid_token" ||
+        errCode === "refresh_token_reused";
+      const errMsg = permanentRevoke
+        ? "ChatGPT 订阅登录已失效，请重新登录"
+        : data.error_description || data.error || `ChatGPT 令牌刷新失败 (HTTP ${resp.status})，请重新登录`;
+      if (permanentRevoke) {
+        tokenStore.delete("openai");
+        await adapters.keychainDelete(VAULT_KEYS.openai);
+        updateSnapshot("openai", {
+          status: "error",
+          connected: false,
+          accountLabel: undefined,
+          planLabel: undefined,
+          expiresAtMs: undefined,
+          deviceFlow: null,
+          error: errMsg,
+        });
+      }
+      throw new Error(errMsg);
     }
     const next = buildOpenAiBundleFromTokens({
       accessToken: data.access_token,
@@ -825,11 +845,26 @@ async function exchangeCopilotSessionToken(
     };
     if (!resp.ok || !data.token) {
       const rawMsg =
-        data.error_details?.message ||
-        data.message ||
-        (resp.status === 403
-          ? "当前 GitHub 账号尚未开通 Copilot 订阅"
-          : `Copilot 会话令牌获取失败 (HTTP ${resp.status})`);
+        resp.status === 401
+          ? "GitHub Copilot 登录已失效，请重新登录"
+          : data.error_details?.message ||
+            data.message ||
+            (resp.status === 403
+              ? "当前 GitHub 账号尚未开通 Copilot 订阅"
+              : `Copilot 会话令牌获取失败 (HTTP ${resp.status})`);
+      if (resp.status === 401) {
+        tokenStore.delete("github_copilot");
+        await adapters.keychainDelete(VAULT_KEYS.github_copilot);
+        updateSnapshot("github_copilot", {
+          status: "error",
+          connected: false,
+          accountLabel: undefined,
+          planLabel: undefined,
+          expiresAtMs: undefined,
+          deviceFlow: null,
+          error: rawMsg,
+        });
+      }
       throw new Error(rawMsg);
     }
 

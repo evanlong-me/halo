@@ -202,6 +202,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const selectPlanForActive = (planId: string) => {
     const pid = active().preset.id;
     setProviderPlan(pid, planId);
+    autoFetchedProviders.delete(pid);
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds);
     testResult.set(null);
@@ -393,7 +394,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     const customQuery = () => searchQuery().trim();
     const showCustomAdd = () => {
       const q = customQuery();
-      if (!q || currentPid() !== "custom") return false;
+      if (!q || currentPreset().protocol === "jev") return false;
+      if (q.includes(" ")) return false;
       return !modelRows().some((r) => r.entry.id.toLowerCase() === q.toLowerCase());
     };
 
@@ -575,7 +577,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 <If when={showCustomAdd()}>
                   <Button
                     onPress={() => {
-                      setModelSlot(role, { providerId: "custom", model: customQuery() });
+                      setModelSlot(role, { providerId: currentPid(), model: customQuery() });
                       playSfx("confirm");
                     }}
                     style={{

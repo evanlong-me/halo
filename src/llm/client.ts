@@ -656,6 +656,9 @@ export function formatFriendlyHttpError(status: number, rawMessage: string): str
   if (NON_RETRYABLE_QUOTA_RE.test(clean)) {
     return `当前模型 API 已触发消费上限或额度限流，请前往服务商控制台调高限额或切换其他模型后重试（${clean}）`;
   }
+  if (status === 401 && !/\b401\b|unauthorized/i.test(clean)) {
+    return `HTTP 401: ${clean}`;
+  }
   return clean;
 }
 
@@ -1489,6 +1492,9 @@ function isUnsupportedThinkingError(status: number, message: string): boolean {
   return (
     low.includes("reasoning_effort") ||
     low.includes("reasoning") ||
+    low.includes("effort") ||
+    low.includes("'minimal'") ||
+    low.includes('"minimal"') ||
     low.includes("thinking") ||
     low.includes("thinking_budget") ||
     low.includes("enable_thinking") ||
@@ -1917,7 +1923,8 @@ async function callOpenAI(params: {
 
   if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
     const errObj = res.data.error as Record<string, unknown> | undefined;
-    const msg = String(errObj?.message || res.data.message || `HTTP ${res.status}`);
+    const detail = typeof res.data.detail === "string" ? res.data.detail : "";
+    const msg = String(errObj?.message || res.data.message || detail || `HTTP ${res.status}`);
     if (isUnsupportedThinkingError(res.status, msg)) {
       if (params.thinkingLevel === "minimal" && body.reasoning_effort === "minimal") {
         body = applyPatch(true);
@@ -2282,7 +2289,8 @@ async function callOpenAIResponses(params: {
 
   if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
     const errObj = res.data.error as Record<string, unknown> | undefined;
-    const msg = String(errObj?.message || res.data.message || `HTTP ${res.status}`);
+    const detail = typeof res.data.detail === "string" ? res.data.detail : "";
+    const msg = String(errObj?.message || res.data.message || detail || `HTTP ${res.status}`);
     if (isUnsupportedThinkingError(res.status, msg)) {
       unsupportedThinkingCache.add(cacheKey);
       body = stripThinkingFields(baseBody);
@@ -3046,6 +3054,8 @@ export async function callModel(params: {
     const isAuthErr =
       rawMsg.includes("401") ||
       rawMsg.includes("unauthorized") ||
+      rawMsg.includes("token expired") ||
+      rawMsg.includes("invalid_token") ||
       rawMsg.includes("凭据无效") ||
       rawMsg.includes("登录已过期");
     if (useOAuth && isAuthErr && !params.signal?.aborted) {
@@ -3225,24 +3235,62 @@ export async function fetchProviderModels(
     }
 
     // OpenAI & OpenAI-compatible (including Copilot, OpenCode, Coding/Token Plans)
-    const headers: Record<string, string> = { ...extraHeaders };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const resp = await fetch(`${baseUrl}/models`, {
-      method: "GET",
-      headers,
-      signal: ctrl.signal,
-    });
-    const data = (await resp.json().catch(() => ({}))) as {
-      data?: Array<{ id?: string; created?: number; created_at?: string; capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } } }>;
-      error?: { message?: string };
-      message?: string;
+    const doFetchOpenAiModels = async (token: string, urlBase: string, hdrs: Record<string, string>) => {
+      const reqHeaders: Record<string, string> = { ...hdrs };
+      if (token) reqHeaders.Authorization = `Bearer ${token}`;
+      return fetch(`${urlBase}/models`, {
+        method: "GET",
+        headers: reqHeaders,
+        signal: ctrl.signal,
+      });
     };
-    if (!resp.ok) {
-      throw new Error(data.error?.message || data.message || `HTTP ${resp.status}`);
+    let resp = await doFetchOpenAiModels(apiKey, baseUrl, extraHeaders);
+    if (resp.status === 401 && useOAuth) {
+      const refreshed = await resolveOAuthRequestAuth(preset.id as OAuthProviderId, {
+        forceRefresh: true,
+      });
+      baseUrl = refreshed.baseUrl;
+      apiKey = refreshed.bearerToken;
+      extraHeaders = { ...extraHeaders, ...refreshed.extraHeaders };
+      resp = await doFetchOpenAiModels(apiKey, baseUrl, extraHeaders);
     }
+    const rawJson = (await resp.json().catch(() => ({}))) as unknown;
+    const dataObj =
+      rawJson && typeof rawJson === "object" && !Array.isArray(rawJson)
+        ? (rawJson as {
+            data?: Array<{
+              id?: string;
+              name?: string;
+              created?: number;
+              created_at?: string;
+              capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } };
+            }>;
+            models?: Array<{
+              id?: string;
+              name?: string;
+              created?: number;
+              created_at?: string;
+              capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } };
+            }>;
+            error?: { message?: string };
+            message?: string;
+          })
+        : {};
+    if (!resp.ok) {
+      throw new Error(dataObj.error?.message || dataObj.message || `HTTP ${resp.status}`);
+    }
+    const rawItems = Array.isArray(rawJson)
+      ? (rawJson as Array<{
+          id?: string;
+          name?: string;
+          created?: number;
+          created_at?: string;
+          capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } };
+        }>)
+      : (dataObj.data ?? dataObj.models ?? []);
     const list: ModelCatalogEntry[] = [];
-    for (const item of data.data ?? []) {
-      const id = String(item.id ?? "").trim();
+    for (const item of rawItems) {
+      const id = String(item?.id ?? item?.name ?? "").trim();
       if (!id || isExcludedCatalogModel(id)) continue;
       const entry = inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at);
       if (typeof item.capabilities?.supports?.vision === "boolean") {
