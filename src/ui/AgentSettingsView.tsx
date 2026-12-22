@@ -1,8 +1,20 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import cpuIcon from "../../assets/icons/cpu.svg";
 import { playSfx } from "../agent/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../llm/client";
+import {
+  cancelOAuthLogin,
+  codexLocalAuthAvailable,
+  importCodexLocalAuth,
+  loadOAuthSessions,
+  oauthSessions,
+  resolveOAuthRequestAuth,
+  signOutOAuthProvider,
+  startGitHubCopilotDeviceLogin,
+  startOpenAiOAuthLogin,
+  type OAuthProviderId,
+} from "../llm/oauth";
 import {
   evaluateDecisionModelEligibility,
   evaluateModelForRole,
@@ -12,11 +24,17 @@ import {
   getMergedCatalogForProvider,
   getProviderCreds,
   getProviderForRole,
+  getProviderPlan,
+  hasCredentialsAuth,
+  hasProviderAuth,
   inferModelReleaseTimestamp,
+  isProviderUsingOAuth,
   PROVIDERS,
+  resolveEffectiveKeyHint,
   setActiveProviderId,
   setModelSlot,
   setModelSlotThinkingLevel,
+  setProviderPlan,
   settings,
   syncOpenRouterCatalog,
   THINKING_LEVEL_OPTIONS,
@@ -25,6 +43,7 @@ import {
   type ModelRoleId,
   type ProviderPreset,
 } from "../llm/providers";
+import { Native } from "../native";
 import { DecisionSlotControls } from "./DecisionSlotControls";
 import {
   KnowledgeAndProactiveSettingsSection,
@@ -78,7 +97,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const pickerProviderId = signal<string>("openai");
   const searchQuery = signal<string>("");
   const fetchingModels = signal(false);
+  const oauthBusy = signal(false);
+  const copiedDeviceCode = signal(false);
   const autoFetchedProviders = new Set<string>();
+  void loadOAuthSessions();
 
   const maybeAutoFetchProvider = (providerId: string) => {
     // Always keep the unified public OpenRouter registry fresh (zero API key required, 6h cache)
@@ -91,7 +113,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     }
     if (autoFetchedProviders.has(providerId)) return;
     const { preset, creds } = getProviderCreds(providerId);
-    if (!creds.apiKey.trim()) return;
+    if (!hasCredentialsAuth(preset, creds) || providerId === "custom") return;
     autoFetchedProviders.add(providerId);
     void fetchProviderModels(preset, creds).catch(() => {
       autoFetchedProviders.delete(providerId);
@@ -101,11 +123,17 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const overseas = () => PROVIDERS.filter((p) => p.region === "overseas");
   const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
   const active = () => getActiveProvider();
-
-  const hasAuth = (providerId: string) => {
-    if (providerId === "custom") return true;
-    return Boolean(settings().providers[providerId]?.apiKey.trim());
+  const activePlan = () => getProviderPlan(active().preset, active().creds);
+  const activeUsesOAuth = () => isProviderUsingOAuth(active().preset, active().creds);
+  const activeOAuthSession = () => {
+    const id = active().preset.id;
+    if (id === "openai" || id === "github_copilot") {
+      return oauthSessions()[id];
+    }
+    return null;
   };
+
+  const hasAuth = (providerId: string) => hasProviderAuth(providerId);
 
   const toggleRolePicker = (role: ModelRoleId) => {
     if (expandedRole() === role) {
@@ -128,7 +156,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     try {
       const list = await fetchProviderModels(preset, creds, undefined, { forceOpenRouter: true });
       playSfx("done");
-      const viaOpenRouter = pid === "openrouter" || !creds.apiKey.trim();
+      const viaOpenRouter = pid === "openrouter" || !hasCredentialsAuth(preset, creds);
       testResult.set({
         ok: true,
         text: viaOpenRouter
@@ -151,6 +179,100 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds);
     testResult.set(null);
+    copiedDeviceCode.set(false);
+    playSfx("confirm");
+  };
+
+  const selectPlanForActive = (planId: string) => {
+    const pid = active().preset.id;
+    setProviderPlan(pid, planId);
+    const { preset, creds } = getActiveProvider();
+    warmUpProviderTls(preset, creds);
+    testResult.set(null);
+    playSfx("confirm");
+  };
+
+  const runOAuthSignIn = async (providerId: OAuthProviderId) => {
+    oauthBusy.set(true);
+    testResult.set(null);
+    copiedDeviceCode.set(false);
+    playSfx("send");
+    try {
+      const res =
+        providerId === "openai"
+          ? await startOpenAiOAuthLogin()
+          : await startGitHubCopilotDeviceLogin();
+      playSfx(res.ok ? "done" : "error");
+      testResult.set({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        autoFetchedProviders.delete(providerId);
+        maybeAutoFetchProvider(providerId);
+      }
+    } finally {
+      oauthBusy.set(false);
+    }
+  };
+
+  const runImportCodexAuth = async () => {
+    oauthBusy.set(true);
+    testResult.set(null);
+    playSfx("send");
+    try {
+      const res = await importCodexLocalAuth();
+      playSfx(res.ok ? "done" : "error");
+      testResult.set({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        autoFetchedProviders.delete("openai");
+        maybeAutoFetchProvider("openai");
+      }
+    } finally {
+      oauthBusy.set(false);
+    }
+  };
+
+  const runOAuthRefresh = async (providerId: OAuthProviderId) => {
+    oauthBusy.set(true);
+    testResult.set(null);
+    playSfx("send");
+    try {
+      await resolveOAuthRequestAuth(providerId, { forceRefresh: true });
+      const { preset, creds } = getProviderCreds(providerId);
+      const list = await fetchProviderModels(preset, creds).catch(() => []);
+      playSfx("done");
+      testResult.set({
+        ok: true,
+        text: list.length > 0 ? `令牌已刷新 · 已同步 ${list.length} 个模型` : "订阅令牌已刷新",
+      });
+    } catch (err) {
+      playSfx("error");
+      testResult.set({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      oauthBusy.set(false);
+    }
+  };
+
+  const runOAuthSignOut = async (providerId: OAuthProviderId) => {
+    await signOutOAuthProvider(providerId);
+    autoFetchedProviders.delete(providerId);
+    testResult.set({ ok: true, text: "已退出订阅账号" });
+    playSfx("confirm");
+  };
+
+  const copyAndOpenDeviceFlow = async (code: string, url: string) => {
+    try {
+      await Native.clipboardWrite(code);
+      copiedDeviceCode.set(true);
+    } catch {
+      // Clipboard best-effort
+    }
+    try {
+      await Native.openTarget({ url });
+    } catch {
+      openUrl(url);
+    }
     playSfx("confirm");
   };
 
@@ -179,7 +301,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     <ChoiceChip
       label={p().shortName}
       selected={() => settings().activeProviderId === p().id}
-      dotColor={() => (settings().providers[p().id]?.apiKey.trim() ? theme().emerald : null)}
+      dotColor={() => (hasAuth(p().id) ? theme().emerald : null)}
       onPress={() => selectProviderForCreds(p())}
     />
   );
@@ -784,12 +906,20 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 </View>
               </View>
 
-              {/* Section 2: Unified Provider Credentials */}
+              {/* Section 2: Unified Provider Credentials & Subscriptions */}
               <View>
                 <SettingsGroupHeader
                   title="服务商配置"
                   dotColor={hasAuth(active().preset.id) ? theme().emerald : theme().amber}
-                  right={hasAuth(active().preset.id) ? "已配置" : "未配置密钥"}
+                  right={
+                    hasAuth(active().preset.id)
+                      ? activeUsesOAuth()
+                        ? "已登录"
+                        : "已配置"
+                      : activeUsesOAuth()
+                        ? "未登录"
+                        : "未配置密钥"
+                  }
                 />
                 <View style={settingsCardStyle()}>
                   <View
@@ -824,6 +954,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     </View>
                   </View>
 
+                  {/* Selected Provider Header */}
                   <View
                     style={{
                       height: 38,
@@ -831,6 +962,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       alignItems: "center",
                       justifyContent: "space-between",
                       paddingHorizontal: 14,
+                      gap: 10,
                       borderBottomWidth: 1,
                       borderColor: theme().dividerSoft,
                     }}
@@ -840,62 +972,394 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         ...TEXT_BASE,
                         fontSize: 12,
                         fontWeight: "600",
+                        numberOfLines: 1,
                         color: theme().textPrimary,
                       }}
                     >
                       {active().preset.name}
                     </Text>
-                    <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                      实时对话与桌面操控共用
+                    <Text
+                      style={{
+                        ...TEXT_BASE,
+                        fontSize: 10.5,
+                        numberOfLines: 1,
+                        color: theme().textFaint,
+                      }}
+                    >
+                      {activeUsesOAuth()
+                        ? activeOAuthSession()?.connected
+                          ? [
+                              activeOAuthSession()?.planLabel,
+                              activeOAuthSession()?.accountLabel,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "订阅已连接"
+                          : active().preset.id === "openai"
+                            ? "Plus / Pro / Team 订阅"
+                            : "Copilot 订阅登录"
+                        : activePlan()?.subtitle ||
+                          (active().preset.id === "custom" ? "本地 / 兼容接口" : "按量付费")}
                     </Text>
                   </View>
 
-                  <View
-                    style={{
-                      minHeight: 42,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingHorizontal: 14,
-                      gap: 10,
-                      borderBottomWidth: 1,
-                      borderColor: theme().dividerSoft,
-                    }}
-                  >
-                    <Text
-                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                  {/* Progressive Disclosure: Mode / Plan Strip (only when provider has multiple plans) */}
+                  <If when={(active().preset.plans?.length ?? 0) > 1}>
+                    <View
+                      style={{
+                        minHeight: 40,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        paddingHorizontal: 14,
+                        paddingVertical: 7,
+                        gap: 10,
+                        borderBottomWidth: 1,
+                        borderColor: theme().dividerSoft,
+                      }}
                     >
-                      API 密钥
-                    </Text>
-                    <Input
-                      masked
-                      value={active().creds.apiKey}
-                      onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
-                      placeholder={active().preset.keyHint}
-                      style={inlineInputStyle()}
-                    />
-                  </View>
+                      <Text
+                        style={{
+                          ...TEXT_BASE,
+                          width: 68,
+                          fontSize: 11.5,
+                          color: theme().textMuted,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {active().preset.planLabel ?? "套餐线路"}
+                      </Text>
+                      <View
+                        style={{
+                          flex: 1,
+                          flexDirection: "row",
+                          flexWrap: "wrap",
+                          gap: 5,
+                        }}
+                      >
+                        <Each of={active().preset.plans ?? []} key={(pl) => pl.id}>
+                          {(pl) => (
+                            <ChoiceChip
+                              label={pl().label}
+                              selected={() => activePlan()?.id === pl().id}
+                              onPress={() => selectPlanForActive(pl().id)}
+                            />
+                          )}
+                        </Each>
+                      </View>
+                    </View>
+                  </If>
 
-                  <View
-                    style={{
-                      minHeight: 42,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingHorizontal: 14,
-                      gap: 10,
-                    }}
-                  >
-                    <Text
-                      style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
-                    >
-                      服务地址
-                    </Text>
-                    <Input
-                      value={active().creds.baseUrl}
-                      onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
-                      placeholder={active().preset.defaultBaseUrl}
-                      style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
-                    />
-                  </View>
+                  {/* Branch A: OAuth Subscription Sign-In (OpenAI ChatGPT / GitHub Copilot) */}
+                  <If when={activeUsesOAuth()}>
+                    <View>
+                      {/* Connected Account Row */}
+                      <If when={Boolean(activeOAuthSession()?.connected)}>
+                        <View
+                          style={{
+                            minHeight: 46,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            paddingHorizontal: 14,
+                            paddingVertical: 8,
+                            gap: 10,
+                          }}
+                        >
+                          <View
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 7,
+                            }}
+                          >
+                            <StatusDot color={theme().emerald} size={4} />
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 12,
+                                fontWeight: "500",
+                                numberOfLines: 1,
+                                color: theme().textPrimary,
+                              }}
+                            >
+                              {activeOAuthSession()?.accountLabel ?? "订阅已连接"}
+                            </Text>
+                            <If when={Boolean(activeOAuthSession()?.planLabel)}>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 10,
+                                  color: theme().textMuted,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {activeOAuthSession()?.planLabel ?? ""}
+                              </Text>
+                            </If>
+                          </View>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                            <UIButton
+                              label={oauthBusy() ? "刷新中…" : "刷新"}
+                              variant="ghost"
+                              size="sm"
+                              disabled={() => oauthBusy()}
+                              onPress={() =>
+                                void runOAuthRefresh(active().preset.id as OAuthProviderId)
+                              }
+                            />
+                            <UIButton
+                              label="退出"
+                              variant="ghost"
+                              size="sm"
+                              tone={() => "rose"}
+                              disabled={() => oauthBusy()}
+                              onPress={() =>
+                                void runOAuthSignOut(active().preset.id as OAuthProviderId)
+                              }
+                            />
+                          </View>
+                        </View>
+                      </If>
+
+                      {/* Device Code Flow Pending (GitHub Copilot) */}
+                      <If
+                        when={
+                          !activeOAuthSession()?.connected &&
+                          activeOAuthSession()?.status === "polling_device" &&
+                          Boolean(activeOAuthSession()?.deviceFlow)
+                        }
+                      >
+                        <View
+                          style={{
+                            paddingHorizontal: 14,
+                            paddingVertical: 11,
+                            gap: 8,
+                            backgroundColor: theme().bgSubtleSurface,
+                          }}
+                        >
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                            }}
+                          >
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                              <StatusDot color={theme().amber} size={4} pulse />
+                              <View
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 4,
+                                  borderRadius: THEME.radiusControl,
+                                  borderCurve: "continuous",
+                                  backgroundColor: theme().bgKeycap,
+                                  borderWidth: 0.5,
+                                  borderColor: theme().divider,
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    ...TEXT_BASE,
+                                    fontSize: 13,
+                                    fontWeight: "600",
+                                    letterSpacing: 1.4,
+                                    color: theme().textPrimary,
+                                  }}
+                                >
+                                  {activeOAuthSession()?.deviceFlow?.userCode ?? ""}
+                                </Text>
+                              </View>
+                            </View>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                              <UIButton
+                                label={copiedDeviceCode() ? "已复制 · 打开" : "复制并打开"}
+                                variant="primary"
+                                size="sm"
+                                onPress={() => {
+                                  const df = activeOAuthSession()?.deviceFlow;
+                                  if (df) void copyAndOpenDeviceFlow(df.userCode, df.verificationUri);
+                                }}
+                              />
+                              <UIButton
+                                label="取消"
+                                variant="ghost"
+                                size="sm"
+                                onPress={() => {
+                                  cancelOAuthLogin(active().preset.id as OAuthProviderId);
+                                  playSfx("confirm");
+                                }}
+                              />
+                            </View>
+                          </View>
+                          <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                            在 GitHub 页面输入上方配对码，完成授权后将自动连接
+                          </Text>
+                        </View>
+                      </If>
+
+                      {/* Browser PKCE / Exchanging Pending */}
+                      <If
+                        when={
+                          !activeOAuthSession()?.connected &&
+                          (activeOAuthSession()?.status === "authorizing" ||
+                            activeOAuthSession()?.status === "exchanging")
+                        }
+                      >
+                        <View
+                          style={{
+                            minHeight: 46,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            paddingHorizontal: 14,
+                            paddingVertical: 8,
+                            gap: 10,
+                            backgroundColor: theme().bgSubtleSurface,
+                          }}
+                        >
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                            <StatusDot color={theme().amber} size={4} pulse />
+                            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>
+                              {activeOAuthSession()?.status === "exchanging"
+                                ? "正在完成订阅授权…"
+                                : active().preset.id === "openai"
+                                  ? "请在浏览器中完成 ChatGPT 登录…"
+                                  : "正在获取 GitHub 授权码…"}
+                            </Text>
+                          </View>
+                          <UIButton
+                            label="取消"
+                            variant="ghost"
+                            size="sm"
+                            onPress={() => {
+                              cancelOAuthLogin(active().preset.id as OAuthProviderId);
+                              playSfx("confirm");
+                            }}
+                          />
+                        </View>
+                      </If>
+
+                      {/* Idle / Error Sign-In Action Row */}
+                      <If
+                        when={
+                          !activeOAuthSession()?.connected &&
+                          activeOAuthSession()?.status !== "authorizing" &&
+                          activeOAuthSession()?.status !== "polling_device" &&
+                          activeOAuthSession()?.status !== "exchanging"
+                        }
+                      >
+                        <View
+                          style={{
+                            minHeight: 48,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            paddingHorizontal: 14,
+                            paddingVertical: 9,
+                            gap: 10,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 11.5,
+                              numberOfLines: 2,
+                              color: activeOAuthSession()?.error ? theme().rose : theme().textMuted,
+                            }}
+                          >
+                            {activeOAuthSession()?.error ||
+                              (active().preset.id === "openai"
+                                ? "直接复用现有 ChatGPT 订阅额度，无需单独购买 API"
+                                : "通过 GitHub 设备授权连接现有 Copilot 订阅")}
+                          </Text>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                            <If
+                              when={
+                                active().preset.id === "openai" && codexLocalAuthAvailable()
+                              }
+                            >
+                              <UIButton
+                                label="导入 Codex"
+                                variant="secondary"
+                                size="sm"
+                                disabled={() => oauthBusy()}
+                                onPress={() => void runImportCodexAuth()}
+                              />
+                            </If>
+                            <UIButton
+                              label={
+                                active().preset.id === "openai"
+                                  ? "登录 ChatGPT"
+                                  : "登录 GitHub"
+                              }
+                              variant="primary"
+                              size="sm"
+                              disabled={() => oauthBusy()}
+                              onPress={() =>
+                                void runOAuthSignIn(active().preset.id as OAuthProviderId)
+                              }
+                            />
+                          </View>
+                        </View>
+                      </If>
+                    </View>
+                  </If>
+
+                  {/* Branch B: API Key & Plan Endpoint Inputs */}
+                  <If when={!activeUsesOAuth()}>
+                    <View>
+                      <View
+                        style={{
+                          minHeight: 42,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          paddingHorizontal: 14,
+                          gap: 10,
+                          borderBottomWidth: 1,
+                          borderColor: theme().dividerSoft,
+                        }}
+                      >
+                        <Text
+                          style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                        >
+                          API 密钥
+                        </Text>
+                        <Input
+                          masked
+                          value={active().creds.apiKey}
+                          onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
+                          placeholder={resolveEffectiveKeyHint(active().preset, active().creds)}
+                          style={inlineInputStyle()}
+                        />
+                      </View>
+
+                      <View
+                        style={{
+                          minHeight: 42,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          paddingHorizontal: 14,
+                          gap: 10,
+                        }}
+                      >
+                        <Text
+                          style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
+                        >
+                          服务地址
+                        </Text>
+                        <Input
+                          value={active().creds.baseUrl}
+                          onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
+                          placeholder={activePlan()?.baseUrl ?? active().preset.defaultBaseUrl}
+                          style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
+                        />
+                      </View>
+                    </View>
+                  </If>
                 </View>
               </View>
             </View>

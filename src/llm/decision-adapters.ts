@@ -19,7 +19,14 @@ import {
   type ParsedDecisionAnswer,
 } from "./decision-parsers";
 import type { DecisionRequest } from "./decision-types";
-import type { ProviderCredentials, ProviderPreset } from "./providers";
+import { resolveOAuthRequestAuth, type OAuthProviderId } from "./oauth";
+import {
+  isProviderUsingOAuth,
+  resolveEffectiveBaseUrl,
+  resolveEffectivePlanHeaders,
+  type ProviderCredentials,
+  type ProviderPreset,
+} from "./providers";
 
 export interface DecisionAdapterTarget {
   preset: ProviderPreset;
@@ -264,10 +271,17 @@ export async function callOpenAiLogprobsAdapter(
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const apiKey = target.creds.apiKey.trim();
+  let baseUrl = resolveEffectiveBaseUrl(target.preset, target.creds);
+  let apiKey = target.creds.apiKey.trim();
+  let extraHeaders = resolveEffectivePlanHeaders(target.preset, target.creds);
+  if (isProviderUsingOAuth(target.preset, target.creds)) {
+    const oauth = await resolveOAuthRequestAuth(target.preset.id as OAuthProviderId);
+    baseUrl = oauth.baseUrl;
+    apiKey = oauth.bearerToken;
+    extraHeaders = { ...extraHeaders, ...oauth.extraHeaders };
+  }
   const promptText = buildCompactDecisionPrompt(req);
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...extraHeaders };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
   const userContent = req.frameBase64?.trim()

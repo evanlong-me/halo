@@ -56,7 +56,7 @@ export function isDedicatedDecisionModel(providerId: string, modelId: string): b
  */
 export function evaluateDecisionModelEligibility(params: {
   providerId: string;
-  protocol: "jev" | "openai" | "gemini" | "anthropic";
+  protocol: "jev" | "openai" | "openai-responses" | "gemini" | "anthropic";
   modelId: string;
 }): DecisionEligibilityResult {
   const clean = params.modelId.trim();

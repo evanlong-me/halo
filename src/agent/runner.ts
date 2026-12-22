@@ -12,6 +12,8 @@ import {
 import {
   getControlProvider,
   getDecisionProvider,
+  hasCredentialsAuth,
+  isProviderUsingOAuth,
   settings,
 } from "../llm/providers";
 import { AsyncSlowBrainCoordinator } from "./async-brain";
@@ -5789,8 +5791,10 @@ export async function startRealtimeSession(
     liveTaskPlan.set([]);
   }
 
-  if (!creds.apiKey.trim() && preset.id !== "custom") {
-    const title = `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
+  if (!hasCredentialsAuth(preset, creds)) {
+    const title = isProviderUsingOAuth(preset, creds)
+      ? `请先在 Agent 设置中登录 ${preset.shortName} 订阅账号`
+      : `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`;
     voiceNotice.set({ ok: false, text: title });
     appendTimeline({
       kind: "system",
@@ -9203,15 +9207,18 @@ export async function startTask(
   const sessionId = session.id;
   const effectivePromptText = (opts?.executionPrompt ?? trimmed).trim();
 
-  if (!creds.apiKey.trim() && preset.id !== "custom") {
+  if (!hasCredentialsAuth(preset, creds)) {
+    const useOAuth = isProviderUsingOAuth(preset, creds);
     if (runId === activeRunId) {
       agentStatus.set("idle");
-      agentStatusText.set("请先配置模型密钥");
+      agentStatusText.set(useOAuth ? "请先登录订阅账号" : "请先配置模型密钥");
     }
     playSfx("error");
     appendTimeline({
       kind: "system",
-      title: `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`,
+      title: useOAuth
+        ? `请先在 Agent 设置中登录 ${preset.shortName} 订阅账号`
+        : `请先在 Agent 设置中配置 ${preset.shortName} 的 API Key`,
       ok: false,
     });
     return;

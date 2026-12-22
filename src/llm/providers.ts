@@ -18,6 +18,12 @@ import {
   type DecisionSlotConfig,
 } from "./decision-types";
 import {
+  DEFAULT_GITHUB_COPILOT_API_BASE,
+  isOAuthProviderConnected,
+  loadOAuthSessions,
+  OPENAI_CODEX_RESPONSES_URL,
+} from "./oauth";
+import {
   hydrateOpenRouterCatalogCache,
   lookupOpenRouterMetadata,
   openRouterCatalogState,
@@ -49,7 +55,8 @@ export {
   resolveDecisionAdapterMode,
 } from "./decision-types";
 
-export type ProtocolKind = "openai" | "anthropic" | "gemini" | "jev";
+export type ProtocolKind = "openai" | "openai-responses" | "anthropic" | "gemini" | "jev";
+export type ProviderAuthKind = "api_key" | "oauth";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type ModelRoleId = "control" | "decision" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
@@ -306,12 +313,26 @@ export function isSameHotkey(a: PttHotkeyConfig, b: PttHotkeyConfig): boolean {
   return a.mode === b.mode && a.keyCode === b.keyCode && a.modifiers === b.modifiers;
 }
 
+export interface ProviderPlanOption {
+  id: string;
+  label: string;
+  subtitle: string;
+  authKind: ProviderAuthKind;
+  baseUrl: string;
+  protocol?: ProtocolKind;
+  keyHint?: string;
+  extraHeaders?: Record<string, string>;
+}
+
 export interface ProviderPreset {
   id: string;
   name: string;
   shortName: string;
   region: ProviderRegion;
   protocol: ProtocolKind;
+  authKind?: ProviderAuthKind;
+  planLabel?: string;
+  plans?: ProviderPlanOption[];
   defaultBaseUrl: string;
   defaultModel: string;
   defaultBackgroundModel?: string;
@@ -653,6 +674,26 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "OpenAI",
     region: "overseas",
     protocol: "openai",
+    planLabel: "接入方式",
+    plans: [
+      {
+        id: "api",
+        label: "API 密钥",
+        subtitle: "按量付费",
+        authKind: "api_key",
+        baseUrl: "https://api.openai.com/v1",
+        protocol: "openai",
+        keyHint: "sk-...",
+      },
+      {
+        id: "chatgpt_oauth",
+        label: "ChatGPT 订阅",
+        subtitle: "Plus / Pro / Team 订阅",
+        authKind: "oauth",
+        baseUrl: OPENAI_CODEX_RESPONSES_URL,
+        protocol: "openai-responses",
+      },
+    ],
     defaultBaseUrl: "https://api.openai.com/v1",
     defaultModel: DEFAULT_CONTROL_MODEL_ID,
     defaultBackgroundModel: DEFAULT_BACKGROUND_MODEL_ID,
@@ -698,6 +739,144 @@ export const PROVIDERS: ProviderPreset[] = [
     ],
     supportsVision: true,
     keyHint: "sk-...",
+  },
+  {
+    id: "github_copilot",
+    name: "GitHub Copilot",
+    shortName: "Copilot",
+    region: "overseas",
+    protocol: "openai",
+    authKind: "oauth",
+    defaultBaseUrl: DEFAULT_GITHUB_COPILOT_API_BASE,
+    defaultModel: "gpt-6.2-sol",
+    defaultBackgroundModel: "gpt-6-luna",
+    defaultDecisionModel: "gpt-6-luna",
+    models: [
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gpt-6.1-terra",
+      "gpt-6-luna",
+      "gpt-4.1",
+      "gpt-4.1-mini",
+    ],
+    catalogModels: [
+      {
+        id: "gpt-6.3-astra",
+        releasedAt: utcDateMs(2026, 11, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6.2-sol",
+        releasedAt: utcDateMs(2026, 9, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6.1-terra",
+        releasedAt: utcDateMs(2026, 7, 1),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-6-luna",
+        releasedAt: utcDateMs(2026, 5, 1),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-4.1",
+        releasedAt: utcDateMs(2025, 4, 14),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "gpt-4.1-mini",
+        releasedAt: utcDateMs(2025, 4, 14),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+    ],
+    supportsVision: true,
+    keyHint: "",
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    shortName: "OpenCode",
+    region: "overseas",
+    protocol: "openai",
+    planLabel: "套餐线路",
+    plans: [
+      {
+        id: "go",
+        label: "Go 订阅",
+        subtitle: "OpenCode Go 包月",
+        authKind: "api_key",
+        baseUrl: "https://opencode.ai/zen/go/v1",
+        keyHint: "sk-...（OpenCode 密钥）",
+      },
+      {
+        id: "zen",
+        label: "Zen 按量",
+        subtitle: "OpenCode Console 余额",
+        authKind: "api_key",
+        baseUrl: "https://opencode.ai/inference/openai/v1",
+        keyHint: "sk-...（OpenCode 密钥）",
+      },
+    ],
+    defaultBaseUrl: "https://opencode.ai/zen/go/v1",
+    defaultModel: "glm-5.4",
+    defaultBackgroundModel: "deepseek-v4.1-flash",
+    defaultDecisionModel: "deepseek-v4.1-flash",
+    models: [
+      "deepseek-v4.1-flash",
+      "minimax-m4",
+      "glm-5.4",
+      "qwen4-max",
+      "kimi-k3.1-pro",
+      "qwen3.8-flash",
+    ],
+    catalogModels: [
+      {
+        id: "deepseek-v4.1-flash",
+        releasedAt: utcDateMs(2026, 12, 14),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "minimax-m4",
+        releasedAt: utcDateMs(2026, 12, 3),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "glm-5.4",
+        releasedAt: utcDateMs(2026, 12, 2),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen4-max",
+        releasedAt: utcDateMs(2026, 11, 15),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "kimi-k3.1-pro",
+        releasedAt: utcDateMs(2026, 10, 23),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen3.8-flash",
+        releasedAt: utcDateMs(2026, 8, 26),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+    ],
+    supportsVision: true,
+    keyHint: "sk-...（OpenCode 密钥）",
   },
   {
     id: "anthropic",
@@ -1013,6 +1192,41 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "千问",
     region: "domestic",
     protocol: "openai",
+    planLabel: "套餐线路",
+    plans: [
+      {
+        id: "payg",
+        label: "按量",
+        subtitle: "百炼按量付费",
+        authKind: "api_key",
+        baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        keyHint: "sk-...",
+      },
+      {
+        id: "coding_cn",
+        label: "Coding 国内",
+        subtitle: "百炼 Coding Plan 国内",
+        authKind: "api_key",
+        baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
+        keyHint: "sk-sp-...（Coding Plan 密钥）",
+      },
+      {
+        id: "coding_intl",
+        label: "Coding 国际",
+        subtitle: "百炼 Coding Plan 国际",
+        authKind: "api_key",
+        baseUrl: "https://coding-intl.dashscope.aliyuncs.com/v1",
+        keyHint: "sk-sp-...（Coding Plan 密钥）",
+      },
+      {
+        id: "token_plan",
+        label: "Token Plan",
+        subtitle: "百炼 Token Plan",
+        authKind: "api_key",
+        baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        keyHint: "sk-sp-...（Token Plan 密钥）",
+      },
+    ],
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     defaultModel: "qwen4-max",
     defaultBackgroundModel: "qwen3.8-flash",
@@ -1095,6 +1309,33 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "智谱 GLM",
     region: "domestic",
     protocol: "openai",
+    planLabel: "套餐线路",
+    plans: [
+      {
+        id: "payg",
+        label: "按量",
+        subtitle: "智谱按量付费",
+        authKind: "api_key",
+        baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        keyHint: "id.secret",
+      },
+      {
+        id: "coding_cn",
+        label: "Coding 国内",
+        subtitle: "GLM Coding Plan 国内",
+        authKind: "api_key",
+        baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
+        keyHint: "Coding Plan 密钥",
+      },
+      {
+        id: "coding_intl",
+        label: "Coding 海外",
+        subtitle: "Z.ai Coding Plan",
+        authKind: "api_key",
+        baseUrl: "https://api.z.ai/api/coding/paas/v4",
+        keyHint: "Z.ai Coding Plan 密钥",
+      },
+    ],
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
     defaultModel: "glm-5.4",
     defaultBackgroundModel: "glm-5.3-flash",
@@ -1147,6 +1388,41 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "Kimi",
     region: "domestic",
     protocol: "openai",
+    planLabel: "套餐线路",
+    plans: [
+      {
+        id: "payg",
+        label: "按量",
+        subtitle: "Moonshot 按量付费",
+        authKind: "api_key",
+        baseUrl: "https://api.moonshot.cn/v1",
+        keyHint: "sk-...",
+      },
+      {
+        id: "coding_cn",
+        label: "Coding 国内",
+        subtitle: "Kimi Code 订阅",
+        authKind: "api_key",
+        baseUrl: "https://api.kimi.com/coding/v1",
+        keyHint: "sk-kimi-...（Kimi Code 密钥）",
+        extraHeaders: {
+          "User-Agent": "claude-code/1.0",
+          "X-Client-Name": "claude-code",
+        },
+      },
+      {
+        id: "coding_intl",
+        label: "Coding 海外",
+        subtitle: "Kimi Code 国际",
+        authKind: "api_key",
+        baseUrl: "https://api.kimi.ai/coding/v1",
+        keyHint: "sk-kimi-...（Kimi Code 密钥）",
+        extraHeaders: {
+          "User-Agent": "claude-code/1.0",
+          "X-Client-Name": "claude-code",
+        },
+      },
+    ],
     defaultBaseUrl: "https://api.moonshot.cn/v1",
     defaultModel: "kimi-k3.1-pro",
     defaultBackgroundModel: "kimi-k3",
@@ -1187,6 +1463,25 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "豆包",
     region: "domestic",
     protocol: "openai",
+    planLabel: "套餐线路",
+    plans: [
+      {
+        id: "payg",
+        label: "按量",
+        subtitle: "火山方舟按量付费",
+        authKind: "api_key",
+        baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+        keyHint: "Ark API Key",
+      },
+      {
+        id: "coding",
+        label: "Coding Plan",
+        subtitle: "火山方舟 Coding Plan",
+        authKind: "api_key",
+        baseUrl: "https://ark.cn-beijing.volces.com/api/coding/v3",
+        keyHint: "Coding Plan API Key",
+      },
+    ],
     defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     defaultModel: "doubao-seed-2-1-pro-260915",
     defaultBackgroundModel: "doubao-seed-2-1-lite-260915",
@@ -1232,6 +1527,25 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "MiniMax",
     region: "domestic",
     protocol: "openai",
+    planLabel: "服务区域",
+    plans: [
+      {
+        id: "cn",
+        label: "国内版",
+        subtitle: "按量 / Token Plan 国内",
+        authKind: "api_key",
+        baseUrl: "https://api.minimaxi.com/v1",
+        keyHint: "eyJ... / sk-...",
+      },
+      {
+        id: "intl",
+        label: "国际版",
+        subtitle: "按量 / Coding Plan 国际",
+        authKind: "api_key",
+        baseUrl: "https://api.minimax.io/v1",
+        keyHint: "eyJ... / sk-...",
+      },
+    ],
     defaultBaseUrl: "https://api.minimaxi.com/v1",
     defaultModel: "MiniMax-M4",
     defaultBackgroundModel: "MiniMax-M3.1-Flash",
@@ -1288,6 +1602,97 @@ export interface ProviderCredentials {
   baseUrl: string;
   visionEnabled: boolean;
   thinkingLevel: ThinkingLevel;
+  /** Selected plan or auth mode ID when the provider exposes `preset.plans`. */
+  planId?: string;
+}
+
+export function getProviderPlan(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): ProviderPlanOption | undefined {
+  if (!preset.plans || preset.plans.length === 0) return undefined;
+  const targetId = creds?.planId?.trim();
+  if (targetId) {
+    const found = preset.plans.find((p) => p.id === targetId);
+    if (found) return found;
+  }
+  return preset.plans[0];
+}
+
+export function inferPlanIdFromBaseUrl(
+  preset: ProviderPreset,
+  rawBaseUrl: string | undefined,
+): string | undefined {
+  if (!preset.plans || preset.plans.length === 0) return undefined;
+  const clean = (rawBaseUrl ?? "").trim().replace(/\/+$/, "").toLowerCase();
+  if (clean) {
+    const hit = preset.plans.find(
+      (p) => p.baseUrl.trim().replace(/\/+$/, "").toLowerCase() === clean,
+    );
+    if (hit) return hit.id;
+  }
+  return preset.plans[0].id;
+}
+
+export function isProviderUsingOAuth(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): boolean {
+  if (preset.authKind === "oauth") return true;
+  const plan = getProviderPlan(preset, creds);
+  return plan?.authKind === "oauth";
+}
+
+export function resolveEffectiveProtocol(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): ProtocolKind {
+  const plan = getProviderPlan(preset, creds);
+  return plan?.protocol ?? preset.protocol;
+}
+
+export function resolveEffectiveBaseUrl(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): string {
+  const plan = getProviderPlan(preset, creds);
+  if (isProviderUsingOAuth(preset, creds)) {
+    return (plan?.baseUrl || preset.defaultBaseUrl).trim().replace(/\/+$/, "");
+  }
+  const raw = (creds?.baseUrl ?? "").trim();
+  return (raw || plan?.baseUrl || preset.defaultBaseUrl).trim().replace(/\/+$/, "");
+}
+
+export function resolveEffectiveKeyHint(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): string {
+  const plan = getProviderPlan(preset, creds);
+  return plan?.keyHint ?? preset.keyHint;
+}
+
+export function resolveEffectivePlanHeaders(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): Record<string, string> {
+  const plan = getProviderPlan(preset, creds);
+  return plan?.extraHeaders ? { ...plan.extraHeaders } : {};
+}
+
+export function hasCredentialsAuth(
+  preset: ProviderPreset,
+  creds?: Partial<ProviderCredentials>,
+): boolean {
+  if (preset.id === "custom") return true;
+  if (isProviderUsingOAuth(preset, creds)) {
+    return isOAuthProviderConnected(preset.id);
+  }
+  return Boolean(creds?.apiKey?.trim());
+}
+
+export function hasProviderAuth(providerId: string): boolean {
+  const { preset, creds } = getProviderCreds(providerId);
+  return hasCredentialsAuth(preset, creds);
 }
 
 export interface HaloSettings {
@@ -1585,6 +1990,7 @@ function buildDefaultSettings(): HaloSettings {
       baseUrl: p.defaultBaseUrl,
       visionEnabled: p.supportsVision,
       thinkingLevel: "minimal",
+      ...(p.plans?.[0]?.id ? { planId: p.plans[0].id } : {}),
     };
   }
   return {
@@ -1687,7 +2093,7 @@ function migrateLegacyModelSlots(
   const defaults = buildDefaultModelSlots();
   const activePreset = PROVIDERS.find((p) => p.id === activeId);
   const activeCreds = providers[activeId];
-  const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || activeId === "custom";
+  const hasActiveAuth = Boolean(activePreset && hasCredentialsAuth(activePreset, activeCreds));
 
   let control = defaults.control;
   if (activePreset && activePreset.protocol !== "jev" && hasActiveAuth && activeCreds?.model.trim()) {
@@ -1709,6 +2115,7 @@ function migrateLegacyModelSlots(
 
 export async function loadSettings(): Promise<void> {
   void hydrateOpenRouterCatalogCache();
+  void loadOAuthSessions();
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
@@ -1736,6 +2143,13 @@ export async function loadSettings(): Promise<void> {
               typeof creds.backgroundModel === "string" && creds.backgroundModel.trim()
                 ? creds.backgroundModel.trim()
                 : preset?.defaultBackgroundModel ?? "";
+            const resolvedPlanId =
+              preset?.plans && preset.plans.length > 0
+                ? typeof creds.planId === "string" &&
+                  preset.plans.some((pl) => pl.id === creds.planId)
+                  ? creds.planId
+                  : inferPlanIdFromBaseUrl(preset, migratedUrl)
+                : undefined;
             mergedProviders[id] = {
               ...mergedProviders[id],
               ...creds,
@@ -1744,6 +2158,7 @@ export async function loadSettings(): Promise<void> {
               baseUrl: migratedUrl,
               visionEnabled: isVisionModel(migratedModel, id),
               thinkingLevel: normalizeThinkingLevel(creds.thinkingLevel),
+              ...(resolvedPlanId ? { planId: resolvedPlanId } : {}),
             };
           }
         }
@@ -1754,7 +2169,7 @@ export async function loadSettings(): Promise<void> {
           (p) =>
             p.id !== "custom" &&
             p.protocol !== "jev" &&
-            Boolean(mergedProviders[p.id]?.apiKey.trim()),
+            hasCredentialsAuth(p, mergedProviders[p.id]),
         )?.id ?? defaults.activeProviderId;
       const fallbackActivePreset =
         PROVIDERS.find((p) => p.id === firstConfiguredProviderId) ?? PROVIDERS[0];
@@ -2011,6 +2426,7 @@ export function getProviderCreds(providerId: string): {
     baseUrl: preset.defaultBaseUrl,
     visionEnabled: preset.supportsVision,
     thinkingLevel: "minimal",
+    ...(preset.plans?.[0]?.id ? { planId: preset.plans[0].id } : {}),
   };
   return { preset, creds };
 }
@@ -2098,7 +2514,7 @@ export function getDecisionProvider(): {
     preset.defaultModel ||
     DEFAULT_DECISION_MODEL_ID
   ).trim();
-  const hasAuth = preset.id === "custom" || Boolean(creds.apiKey.trim());
+  const hasAuth = hasCredentialsAuth(preset, creds);
   const catalogEntry = getMergedCatalogForProvider(preset.id).find(
     (m) => m.id.toLowerCase() === model.toLowerCase(),
   );
@@ -2281,6 +2697,27 @@ function updateProviderCredentials(
 
 export function updateActiveCredentials(patch: Partial<ProviderCredentials>): void {
   updateProviderCredentials(settings().activeProviderId, patch);
+}
+
+export function setProviderPlan(providerId: string, planId: string): void {
+  const s = settings();
+  const preset = PROVIDERS.find((p) => p.id === providerId);
+  if (!preset?.plans || preset.plans.length === 0) return;
+  const target = preset.plans.find((p) => p.id === planId);
+  if (!target) return;
+
+  const current = s.providers[providerId] ?? getProviderCreds(providerId).creds;
+  const curBase = current.baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+  const matchesKnownPlan =
+    !curBase ||
+    curBase === preset.defaultBaseUrl.trim().replace(/\/+$/, "").toLowerCase() ||
+    preset.plans.some((p) => p.baseUrl.trim().replace(/\/+$/, "").toLowerCase() === curBase);
+
+  const patch: Partial<ProviderCredentials> = {
+    planId: target.id,
+    ...(matchesKnownPlan && target.authKind === "api_key" ? { baseUrl: target.baseUrl } : {}),
+  };
+  updateProviderCredentials(providerId, patch);
 }
 
 export function setActiveProviderId(id: string): void {

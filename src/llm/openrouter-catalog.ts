@@ -78,6 +78,8 @@ const NON_CHAT_EXTRA_RE =
 
 const PROVIDER_PROTOCOL_MAP: Record<string, ProtocolKind> = {
   openai: "openai",
+  github_copilot: "openai",
+  opencode: "openai",
   anthropic: "anthropic",
   gemini: "gemini",
   openrouter: "openai",

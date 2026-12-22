@@ -11,7 +11,7 @@
 
 import { Storage, signal } from "nsh";
 import { callModel } from "../llm/client";
-import { getBackgroundProvider, settings } from "../llm/providers";
+import { getBackgroundProvider, hasCredentialsAuth, settings } from "../llm/providers";
 import { Native } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 import { memoryProfile } from "./memory";
@@ -336,7 +336,7 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
   if (!canEmitAmbientKind(kind, now)) return;
 
   const { preset, creds } = getBackgroundProvider();
-  if (!creds.apiKey.trim() && preset.id !== "custom") return;
+  if (!hasCredentialsAuth(preset, creds)) return;
 
   prepInFlight = true;
   setCursorActivity({

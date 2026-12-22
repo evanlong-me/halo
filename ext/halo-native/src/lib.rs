@@ -5,6 +5,7 @@ mod cursor_daemon;
 mod ffi;
 mod mac_tools;
 mod mcp_stdio;
+mod oauth;
 mod permissions;
 mod ptt_daemon;
 mod security;
@@ -98,6 +99,20 @@ struct KeychainSetArgs {
 struct VerifyLicenseArgs {
     canonical: String,
     signature: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OAuthLoopbackStartArgs {
+    port: Option<u16>,
+    path: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OAuthLoopbackPollArgs {
+    session_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -725,6 +740,24 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             security::keychain_delete(&args.account)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "oauth_pkce_generate" => to_json(&oauth::generate_pkce_pair()),
+        "oauth_loopback_start" => {
+            let args: OAuthLoopbackStartArgs = parse_or_default(payload)?;
+            to_json(&oauth::start_loopback(
+                args.port.unwrap_or(1455),
+                args.path.as_deref().unwrap_or("/auth/callback"),
+                args.timeout_secs.unwrap_or(300),
+            ))
+        }
+        "oauth_loopback_poll" => {
+            let args: OAuthLoopbackPollArgs = parse_or_default(payload)?;
+            to_json(&oauth::poll_loopback(args.session_id))
+        }
+        "oauth_loopback_cancel" => {
+            oauth::cancel_loopback();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "oauth_read_codex_auth" => to_json(&oauth::read_codex_local_auth()),
         other => Err(format!("Unknown MacBridge action: {other}")),
     }
 }

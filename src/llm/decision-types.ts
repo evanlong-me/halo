@@ -56,7 +56,7 @@ export interface DecisionResult {
   latencyMs: number;
   providerId: string;
   model: string;
-  protocol: "jev" | "openai" | "gemini" | "anthropic";
+  protocol: "jev" | "openai" | "openai-responses" | "gemini" | "anthropic";
   /** Exact adapter mode actually executed (native Decisions API vs constrained fallback). */
   adapterMode: DecisionAdapterMode;
   /** Cloud token usage reported by (or estimated for) this decision call. */
@@ -111,7 +111,7 @@ export function isDecisionOnlyModel(providerId: string, modelId: string): boolea
  */
 export function resolveDecisionAdapterMode(params: {
   providerId: string;
-  protocol: "jev" | "openai" | "gemini" | "anthropic";
+  protocol: "jev" | "openai" | "openai-responses" | "gemini" | "anthropic";
   model: string;
 }): DecisionAdapterMode {
   const cleanModel = params.model.trim();

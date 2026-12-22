@@ -30,7 +30,12 @@ import {
   type DecisionRequest,
   type DecisionResult,
 } from "./decision-types";
-import type { ProviderCredentials, ProviderPreset } from "./providers";
+import {
+  hasCredentialsAuth,
+  isProviderUsingOAuth,
+  type ProviderCredentials,
+  type ProviderPreset,
+} from "./providers";
 
 export {
   buildCompactDecisionPrompt,
@@ -196,11 +201,13 @@ export async function testDecisionConnection(
   creds: ProviderCredentials,
   modelOverride?: string,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
-  if (!creds.apiKey.trim() && preset.id !== "custom") {
+  if (!hasCredentialsAuth(preset, creds)) {
     return {
       ok: false,
       latencyMs: 0,
-      message: `请先在下方服务商配置中填写 ${preset.shortName} 的 API Key`,
+      message: isProviderUsingOAuth(preset, creds)
+        ? `请先在下方服务商配置中登录 ${preset.shortName} 订阅账号`
+        : `请先在下方服务商配置中填写 ${preset.shortName} 的 API Key`,
     };
   }
   const effectiveModel =

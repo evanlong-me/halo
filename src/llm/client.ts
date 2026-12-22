@@ -1,9 +1,15 @@
 import { testDecisionConnection } from "./decision-client";
+import { resolveOAuthRequestAuth, type OAuthProviderId } from "./oauth";
 import {
+  hasCredentialsAuth,
   inferModelCapabilities,
   isDecisionOnlyModel,
   isLocalModelEndpoint,
+  isProviderUsingOAuth,
   normalizeThinkingLevel,
+  resolveEffectiveBaseUrl,
+  resolveEffectivePlanHeaders,
+  resolveEffectiveProtocol,
   setFetchedProviderModels,
   syncOpenRouterCatalog,
   type ModelCatalogEntry,
@@ -72,7 +78,7 @@ export function warmUpProviderTls(
   preset: ProviderPreset,
   creds: ProviderCredentials,
 ): void {
-  warmUpOrigin(normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl));
+  warmUpOrigin(resolveEffectiveBaseUrl(preset, creds));
 }
 
 const GEMINI_ALLOWED_TYPES = new Set([
@@ -330,7 +336,7 @@ export function formatFriendlyError(err: unknown): string {
     lower.includes("http 401") ||
     lower.includes("unauthorized")
   ) {
-    return "API 密钥无效或已过期，请在 Agent 设置中检查。";
+    return "API 密钥或订阅登录已过期，请在 Agent 设置中检查或重新登录。";
   }
   if (
     lower.includes("http 403") ||
@@ -424,7 +430,9 @@ export function extractOpenAITokenUsage(data: Record<string, unknown>): TokenUsa
   const rawInput = asNonNegInt(u.prompt_tokens ?? u.input_tokens);
   const outputTokens = asNonNegInt(u.completion_tokens ?? u.output_tokens);
   const details = u.prompt_tokens_details as Record<string, unknown> | undefined;
-  const inDetails = u.input_token_details as Record<string, unknown> | undefined;
+  const inDetails = (u.input_tokens_details ?? u.input_token_details) as
+    | Record<string, unknown>
+    | undefined;
   const rawCached = asNonNegInt(
     details?.cached_tokens ?? inDetails?.cached_tokens ?? u.prompt_cache_hit_tokens,
   );
@@ -1139,6 +1147,117 @@ export function formatOpenAIMessages(
 }
 
 /**
+ * Formats internal messages into OpenAI Responses API `input` items (`chatgpt.com/backend-api/codex/responses`
+ * and `/v1/responses`), preserving multi-tool calls, screenshots (`input_image`), and dynamic runtime context.
+ */
+export function formatOpenAIResponsesInput(
+  messages: ChatMessage[],
+  systemPromptDynamic?: string,
+): Record<string, unknown>[] {
+  const inputItems: Record<string, unknown>[] = [];
+  let pendingToolImages: Array<{ toolName: string; img: ImageAttachment }> = [];
+
+  const pushUserParts = (parts: Record<string, unknown>[]) => {
+    if (parts.length === 0) return;
+    const prev = inputItems[inputItems.length - 1];
+    if (prev && prev.type === "message" && prev.role === "user" && Array.isArray(prev.content)) {
+      prev.content = [...(prev.content as Record<string, unknown>[]), ...parts];
+      return;
+    }
+    inputItems.push({
+      type: "message",
+      role: "user",
+      content: parts,
+    });
+  };
+
+  const flushPendingToolImages = () => {
+    if (pendingToolImages.length === 0) return;
+    const parts: Record<string, unknown>[] = [];
+    for (const entry of pendingToolImages) {
+      const mime = detectImageMimeType(entry.img.base64, entry.img.mimeType);
+      parts.push({
+        type: "input_text",
+        text: entry.img.label
+          ? `[Tool ${entry.toolName}] ${entry.img.label}`
+          : `[Tool ${entry.toolName} screenshot]`,
+      });
+      parts.push({
+        type: "input_image",
+        image_url: `data:${mime};base64,${entry.img.base64}`,
+      });
+    }
+    pushUserParts(parts);
+    pendingToolImages = [];
+  };
+
+  for (const m of messages) {
+    if (m.role !== "tool") {
+      flushPendingToolImages();
+    }
+    if (m.role === "user") {
+      const parts: Record<string, unknown>[] = [];
+      if (m.text.trim() || !m.images || m.images.length === 0) {
+        parts.push({ type: "input_text", text: m.text || " " });
+      }
+      if (m.images && m.images.length > 0) {
+        for (const img of m.images) {
+          const mime = detectImageMimeType(img.base64, img.mimeType);
+          if (img.label) {
+            parts.push({ type: "input_text", text: img.label });
+          }
+          parts.push({
+            type: "input_image",
+            image_url: `data:${mime};base64,${img.base64}`,
+          });
+        }
+      }
+      pushUserParts(parts);
+    } else if (m.role === "assistant") {
+      const hasTools = Boolean(m.toolCalls && m.toolCalls.length > 0);
+      if (!m.text.trim() && !hasTools) continue;
+      if (m.text.trim()) {
+        inputItems.push({
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: m.text }],
+        });
+      }
+      if (hasTools && m.toolCalls) {
+        for (const tc of m.toolCalls) {
+          inputItems.push({
+            type: "function_call",
+            call_id: tc.id,
+            name: tc.name,
+            arguments: JSON.stringify(tc.arguments ?? {}),
+          });
+        }
+      }
+    } else if (m.role === "tool") {
+      inputItems.push({
+        type: "function_call_output",
+        call_id: m.toolCallId,
+        output: m.content || "",
+      });
+      if (m.images && m.images.length > 0) {
+        for (const img of m.images) {
+          pendingToolImages.push({ toolName: m.toolName, img });
+        }
+      }
+    }
+  }
+
+  flushPendingToolImages();
+
+  const dynTail = systemPromptDynamic?.trim() ?? "";
+  if (dynTail) {
+    pushUserParts([{ type: "input_text", text: `[Runtime Context]\n${dynTail}` }]);
+  }
+
+  return inputItems;
+}
+
+/**
  * Formats internal messages for Anthropic Messages API:
  * - Merges all contiguous `tool` results (and adjacent `user` turns) into ONE `role: "user"` message
  * - Ensures strict alternating `user`/`assistant` roles starting with `user`
@@ -1449,7 +1568,15 @@ export function buildThinkingPatch(params: {
     };
   }
 
-  // OpenAI-compatible protocol (OpenAI, Qwen, DeepSeek, Zhipu, Doubao, Kimi, MiniMax, Custom)
+  if (params.protocol === "openai-responses") {
+    return {
+      reasoning: {
+        effort: effective === "minimal" ? "low" : effective,
+      },
+    };
+  }
+
+  // OpenAI-compatible protocol (OpenAI, Copilot, OpenCode, Qwen, DeepSeek, Zhipu, Doubao, Kimi, MiniMax, Custom)
   if (params.providerId === "qwen") {
     if (effective === "minimal") {
       return { enable_thinking: false };
@@ -1496,6 +1623,7 @@ export function buildThinkingPatch(params: {
 function stripThinkingFields(body: Record<string, unknown>): Record<string, unknown> {
   const next = { ...body };
   delete next.reasoning_effort;
+  delete next.reasoning;
   delete next.thinking;
   delete next.enable_thinking;
   delete next.thinking_budget;
@@ -1577,6 +1705,7 @@ async function callOpenAI(params: {
   providerId: string;
   baseUrl: string;
   apiKey: string;
+  extraHeaders?: Record<string, string>;
   model: string;
   systemPrompt: string;
   systemPromptDynamic?: string;
@@ -1645,6 +1774,7 @@ async function callOpenAI(params: {
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...(params.extraHeaders ?? {}),
   };
   if (params.apiKey.trim()) {
     headers.Authorization = `Bearer ${params.apiKey.trim()}`;
@@ -1878,6 +2008,334 @@ async function callOpenAI(params: {
     extractOpenAITokenUsage(data) ??
     estimateFallbackUsage(params.systemPrompt, params.messages, params.tools, text, toolCalls);
 
+  return { text, toolCalls, usage };
+}
+
+/**
+ * Calls OpenAI Responses API (`chatgpt.com/backend-api/codex/responses` or `/v1/responses`),
+ * supporting ChatGPT OAuth subscriptions, vision inputs, parallel tool calling, and full SSE streaming.
+ */
+async function callOpenAIResponses(params: {
+  providerId: string;
+  baseUrl: string;
+  apiKey: string;
+  extraHeaders?: Record<string, string>;
+  model: string;
+  systemPrompt: string;
+  systemPromptDynamic?: string;
+  messages: ChatMessage[];
+  tools: ToolSpec[];
+  thinkingLevel: ThinkingLevel;
+  signal?: AbortSignal;
+  firstByteTimeoutMs?: number;
+  onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
+  onTextDelta?: (delta: string) => void;
+  onToolCallStart?: (toolName: string) => void;
+  onToolCallDelta?: (toolName: string, partialArgsJson: string, index: number) => void;
+  onToolCallReady?: (toolCall: ToolCall, index: number) => void;
+}): Promise<ModelResponse> {
+  const input = formatOpenAIResponsesInput(params.messages, params.systemPromptDynamic);
+  const fullSystemPrompt = params.systemPromptDynamic?.trim()
+    ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
+    : params.systemPrompt;
+  const cacheKey = thinkingCacheKey(`${params.providerId}:responses`, params.baseUrl, params.model);
+  const endpoint = params.baseUrl.endsWith("/responses")
+    ? params.baseUrl
+    : `${params.baseUrl}/responses`;
+
+  const baseBody: Record<string, unknown> = {
+    model: params.model,
+    instructions: params.systemPrompt.trim() || "You are Halo, a helpful macOS desktop AI assistant.",
+    input,
+    store: false,
+    stream: true,
+  };
+  if (params.tools.length > 0) {
+    baseBody.tools = params.tools.map((t) => ({
+      type: "function",
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }));
+    baseBody.tool_choice = "auto";
+    baseBody.parallel_tool_calls = true;
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    ...(params.extraHeaders ?? {}),
+  };
+  if (params.apiKey.trim()) {
+    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
+  }
+
+  let streamText = "";
+  const streamToolMap = new Map<number, { callId: string; itemId: string; name: string; argsBuf: string }>();
+  const itemIdToIndex = new Map<string, number>();
+  const emittedToolIndices = new Set<number>();
+  let streamUsage: TokenUsage | undefined;
+  let streamError: string | null = null;
+  let notifiedToolStart = false;
+  const streamBatchTs = Date.now();
+
+  const emitToolIfReady = (idx: number, force = false) => {
+    if (!params.onToolCallReady || emittedToolIndices.has(idx)) return;
+    const cur = streamToolMap.get(idx);
+    if (!cur) return;
+    const cleanName = cur.name.trim();
+    if (!cleanName) return;
+    if (!force) {
+      const completeArgs = tryParseCompleteToolArgsObject(cur.argsBuf);
+      if (!completeArgs) return;
+      const stableId = cur.callId || cur.itemId || `call_${streamBatchTs}_${idx}`;
+      cur.callId = stableId;
+      emittedToolIndices.add(idx);
+      params.onToolCallReady({ id: stableId, name: cleanName, arguments: completeArgs }, idx);
+      return;
+    }
+    const parsed = parseToolArgs(cur.argsBuf);
+    const stableId = cur.callId || cur.itemId || `call_${streamBatchTs}_${idx}`;
+    cur.callId = stableId;
+    emittedToolIndices.add(idx);
+    params.onToolCallReady(
+      {
+        id: stableId,
+        name: cleanName,
+        arguments: parsed.args,
+        parseError: parsed.parseError,
+      },
+      idx,
+    );
+  };
+
+  const resetStreamState = () => {
+    streamText = "";
+    streamToolMap.clear();
+    itemIdToIndex.clear();
+    emittedToolIndices.clear();
+    streamUsage = undefined;
+    streamError = null;
+    notifiedToolStart = false;
+  };
+
+  const onResponsesSse = (ev: string | null, chunk: Record<string, unknown>) => {
+    const type = String(chunk.type ?? ev ?? "");
+    if (type === "response.output_text.delta") {
+      const delta = typeof chunk.delta === "string" ? chunk.delta : "";
+      if (delta) {
+        streamText += delta;
+        params.onTextDelta?.(delta);
+      }
+      return;
+    }
+    if (type === "response.output_item.added") {
+      const item = chunk.item as Record<string, unknown> | undefined;
+      if (item?.type === "function_call") {
+        const idx =
+          typeof chunk.output_index === "number" ? chunk.output_index : streamToolMap.size;
+        const itemId = typeof item.id === "string" ? item.id : "";
+        const callId = typeof item.call_id === "string" && item.call_id ? item.call_id : itemId;
+        const name = typeof item.name === "string" ? item.name : "";
+        const argsBuf = typeof item.arguments === "string" ? item.arguments : "";
+        streamToolMap.set(idx, { callId, itemId, name, argsBuf });
+        if (itemId) itemIdToIndex.set(itemId, idx);
+        if (!notifiedToolStart) {
+          notifiedToolStart = true;
+          params.onToolCallStart?.(name.trim() || "tool");
+        }
+      }
+      return;
+    }
+    if (type === "response.function_call_arguments.delta") {
+      const itemId = typeof chunk.item_id === "string" ? chunk.item_id : "";
+      const idx =
+        typeof chunk.output_index === "number"
+          ? chunk.output_index
+          : (itemIdToIndex.get(itemId) ?? 0);
+      const cur = streamToolMap.get(idx) ?? {
+        callId: itemId,
+        itemId,
+        name: "",
+        argsBuf: "",
+      };
+      const delta = typeof chunk.delta === "string" ? chunk.delta : "";
+      if (delta) cur.argsBuf += delta;
+      streamToolMap.set(idx, cur);
+      if (itemId) itemIdToIndex.set(itemId, idx);
+      if (cur.argsBuf.length >= 2) {
+        if (cur.name.trim()) {
+          params.onToolCallDelta?.(cur.name.trim(), cur.argsBuf, idx);
+        }
+        emitToolIfReady(idx, false);
+      }
+      return;
+    }
+    if (type === "response.function_call_arguments.done") {
+      const itemId = typeof chunk.item_id === "string" ? chunk.item_id : "";
+      const idx =
+        typeof chunk.output_index === "number"
+          ? chunk.output_index
+          : (itemIdToIndex.get(itemId) ?? 0);
+      const cur = streamToolMap.get(idx);
+      if (cur) {
+        if (typeof chunk.arguments === "string" && chunk.arguments && !cur.argsBuf) {
+          cur.argsBuf = chunk.arguments;
+        }
+        if (typeof chunk.name === "string" && chunk.name && !cur.name) {
+          cur.name = chunk.name;
+        }
+        emitToolIfReady(idx, true);
+      }
+      return;
+    }
+    if (type === "response.output_item.done") {
+      const item = chunk.item as Record<string, unknown> | undefined;
+      if (item?.type === "function_call") {
+        const itemId = typeof item.id === "string" ? item.id : "";
+        const idx =
+          typeof chunk.output_index === "number"
+            ? chunk.output_index
+            : (itemIdToIndex.get(itemId) ?? streamToolMap.size);
+        const cur = streamToolMap.get(idx) ?? {
+          callId: typeof item.call_id === "string" ? item.call_id : itemId,
+          itemId,
+          name: typeof item.name === "string" ? item.name : "",
+          argsBuf: "",
+        };
+        if (typeof item.call_id === "string" && item.call_id) cur.callId = item.call_id;
+        if (typeof item.name === "string" && item.name) cur.name = item.name;
+        if (typeof item.arguments === "string" && item.arguments) cur.argsBuf = item.arguments;
+        streamToolMap.set(idx, cur);
+        if (itemId) itemIdToIndex.set(itemId, idx);
+        emitToolIfReady(idx, true);
+      } else if (item?.type === "message" && !streamText) {
+        const content = Array.isArray(item.content) ? item.content : [];
+        for (const part of content) {
+          if (part && typeof part === "object") {
+            const txt = (part as Record<string, unknown>).text;
+            if (typeof txt === "string" && txt) {
+              streamText += txt;
+              params.onTextDelta?.(txt);
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (type === "response.completed" || type === "response.done") {
+      const responseObj = chunk.response as Record<string, unknown> | undefined;
+      if (responseObj) {
+        const u = extractOpenAITokenUsage(responseObj);
+        if (u) streamUsage = mergeStreamTokenUsage(streamUsage, u);
+      }
+      const sortedKeys = [...streamToolMap.keys()].sort((a, b) => a - b);
+      for (const k of sortedKeys) {
+        emitToolIfReady(k, true);
+      }
+      return;
+    }
+    if (type === "response.failed" || type === "error") {
+      const errObj =
+        (chunk.error as Record<string, unknown> | undefined) ??
+        ((chunk.response as Record<string, unknown> | undefined)?.error as
+          | Record<string, unknown>
+          | undefined);
+      const msg = String(errObj?.message || chunk.message || "Responses stream failed");
+      streamError = msg;
+    }
+  };
+
+  let body: Record<string, unknown> = unsupportedThinkingCache.has(cacheKey)
+    ? baseBody
+    : {
+        ...baseBody,
+        ...buildThinkingPatch({
+          protocol: "openai-responses",
+          providerId: params.providerId,
+          model: params.model,
+          level: params.thinkingLevel,
+        }),
+      };
+
+  let res = await fetchSseOrJsonWithRetry({
+    url: endpoint,
+    headers,
+    body: JSON.stringify(body),
+    signal: params.signal,
+    firstByteTimeoutMs: params.firstByteTimeoutMs,
+    onFirstByteRetry: params.onFirstByteRetry,
+    onSseEvent: onResponsesSse,
+  });
+
+  if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
+    const errObj = res.data.error as Record<string, unknown> | undefined;
+    const msg = String(errObj?.message || res.data.message || `HTTP ${res.status}`);
+    if (isUnsupportedThinkingError(res.status, msg)) {
+      unsupportedThinkingCache.add(cacheKey);
+      body = stripThinkingFields(baseBody);
+      resetStreamState();
+      res = await fetchSseOrJsonWithRetry({
+        url: endpoint,
+        headers,
+        body: JSON.stringify(body),
+        signal: params.signal,
+        onSseEvent: onResponsesSse,
+      });
+    }
+  }
+
+  const { ok, status, data, streamed } = res;
+  if (!ok) {
+    const errObj = data.error as Record<string, unknown> | undefined;
+    const detail = typeof data.detail === "string" ? data.detail : "";
+    const msg = String(errObj?.message || data.message || detail || `HTTP ${status}`);
+    throw new Error(formatFriendlyHttpError(status, msg));
+  }
+
+  if (streamed) {
+    if (streamError && !streamText && streamToolMap.size === 0) {
+      throw new Error(formatFriendlyError(streamError));
+    }
+    const sortedEntries = [...streamToolMap.entries()].sort((a, b) => a[0] - b[0]);
+    const toolCalls: ToolCall[] = sortedEntries.map(([idx, tc]) => {
+      const parsed = parseToolArgs(tc.argsBuf);
+      return {
+        id: tc.callId || tc.itemId || `call_${streamBatchTs}_${idx}`,
+        name: tc.name.trim(),
+        arguments: parsed.args,
+        parseError: parsed.parseError,
+      };
+    });
+    const usage =
+      streamUsage ??
+      estimateFallbackUsage(fullSystemPrompt, params.messages, params.tools, streamText, toolCalls);
+    return { text: streamText, toolCalls, usage };
+  }
+
+  const outputItems = Array.isArray(data.output) ? (data.output as Record<string, unknown>[]) : [];
+  let text = typeof data.output_text === "string" ? data.output_text : "";
+  const toolCalls: ToolCall[] = [];
+  for (let i = 0; i < outputItems.length; i += 1) {
+    const item = outputItems[i];
+    if (item.type === "message" && Array.isArray(item.content)) {
+      for (const part of item.content as Record<string, unknown>[]) {
+        if (typeof part?.text === "string") text += part.text;
+      }
+    } else if (item.type === "function_call") {
+      const parsed = parseToolArgs(item.arguments);
+      toolCalls.push({
+        id: String(item.call_id || item.id || `call_${Date.now()}_${i}`),
+        name: String(item.name || "").trim(),
+        arguments: parsed.args,
+        parseError: parsed.parseError,
+      });
+    }
+  }
+  if (text && params.onTextDelta) params.onTextDelta(text);
+  const usage =
+    extractOpenAITokenUsage(data) ??
+    estimateFallbackUsage(fullSystemPrompt, params.messages, params.tools, text, toolCalls);
   return { text, toolCalls, usage };
 }
 
@@ -2440,18 +2898,25 @@ export async function callModel(params: {
   if (params.preset.protocol === "jev" || isDecisionOnlyModel(params.preset.id, model)) {
     throw new Error("该模型属于专用快速决策模型，请将其配置到「快速决策」槽位而非主力对话槽位");
   }
-  const baseUrl = normalizeBaseUrl(params.creds.baseUrl, params.preset.defaultBaseUrl);
+  const effectiveProtocol = resolveEffectiveProtocol(params.preset, params.creds);
+  const useOAuth = isProviderUsingOAuth(params.preset, params.creds);
+  const baseUrl = resolveEffectiveBaseUrl(params.preset, params.creds);
+  const planHeaders = resolveEffectivePlanHeaders(params.preset, params.creds);
   const thinkingLevel = normalizeThinkingLevel(
     params.thinkingLevelOverride ?? params.creds.thinkingLevel,
   );
   if (!model) {
     throw new Error("请先填写模型名称");
   }
-  if (!params.creds.apiKey.trim() && params.preset.id !== "custom") {
-    throw new Error(`请先配置 ${params.preset.shortName} 的 API Key`);
+  if (!hasCredentialsAuth(params.preset, params.creds)) {
+    throw new Error(
+      useOAuth
+        ? `请先在 Agent 设置中登录 ${params.preset.shortName} 订阅账号`
+        : `请先配置 ${params.preset.shortName} 的 API Key`,
+    );
   }
 
-  const isLocal = isLocalModelEndpoint({
+  const isLocal = !useOAuth && isLocalModelEndpoint({
     baseUrl,
     defaultBaseUrl: params.preset.defaultBaseUrl,
     providerId: params.preset.id,
@@ -2466,63 +2931,116 @@ export async function callModel(params: {
       isLocal,
     });
 
+  const executeOnce = async (forceRefreshOAuth: boolean): Promise<ModelResponse> => {
+    let runtimeBaseUrl = baseUrl;
+    let runtimeApiKey = params.creds.apiKey;
+    let runtimeHeaders: Record<string, string> = { ...planHeaders };
+
+    if (useOAuth) {
+      const oauth = await resolveOAuthRequestAuth(params.preset.id as OAuthProviderId, {
+        forceRefresh: forceRefreshOAuth,
+      });
+      runtimeBaseUrl = oauth.baseUrl;
+      runtimeApiKey = oauth.bearerToken;
+      runtimeHeaders = { ...runtimeHeaders, ...oauth.extraHeaders };
+    }
+
+    if (effectiveProtocol === "anthropic") {
+      return callAnthropic({
+        providerId: params.preset.id,
+        baseUrl: runtimeBaseUrl,
+        apiKey: runtimeApiKey,
+        model,
+        systemPrompt: params.systemPrompt,
+        systemPromptDynamic: params.systemPromptDynamic,
+        messages: params.messages,
+        tools: params.tools,
+        thinkingLevel,
+        signal: params.signal,
+        firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+        onFirstByteRetry: params.onFirstByteRetry,
+        onTextDelta: params.onTextDelta,
+        onToolCallStart: params.onToolCallStart,
+        onToolCallDelta: params.onToolCallDelta,
+        onToolCallReady: params.onToolCallReady,
+      });
+    }
+    if (effectiveProtocol === "gemini") {
+      return callGemini({
+        providerId: params.preset.id,
+        baseUrl: runtimeBaseUrl,
+        apiKey: runtimeApiKey,
+        model,
+        systemPrompt: params.systemPrompt,
+        systemPromptDynamic: params.systemPromptDynamic,
+        messages: params.messages,
+        tools: params.tools,
+        thinkingLevel,
+        signal: params.signal,
+        firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+        onFirstByteRetry: params.onFirstByteRetry,
+        onTextDelta: params.onTextDelta,
+        onToolCallStart: params.onToolCallStart,
+        onToolCallReady: params.onToolCallReady,
+      });
+    }
+    if (effectiveProtocol === "openai-responses") {
+      return callOpenAIResponses({
+        providerId: params.preset.id,
+        baseUrl: runtimeBaseUrl,
+        apiKey: runtimeApiKey,
+        extraHeaders: runtimeHeaders,
+        model,
+        systemPrompt: params.systemPrompt,
+        systemPromptDynamic: params.systemPromptDynamic,
+        messages: params.messages,
+        tools: params.tools,
+        thinkingLevel,
+        signal: params.signal,
+        firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+        onFirstByteRetry: params.onFirstByteRetry,
+        onTextDelta: params.onTextDelta,
+        onToolCallStart: params.onToolCallStart,
+        onToolCallDelta: params.onToolCallDelta,
+        onToolCallReady: params.onToolCallReady,
+      });
+    }
+    return callOpenAI({
+      providerId: params.preset.id,
+      baseUrl: runtimeBaseUrl,
+      apiKey: runtimeApiKey,
+      extraHeaders: runtimeHeaders,
+      model,
+      systemPrompt: params.systemPrompt,
+      systemPromptDynamic: params.systemPromptDynamic,
+      messages: params.messages,
+      tools: params.tools,
+      thinkingLevel,
+      signal: params.signal,
+      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
+      onFirstByteRetry: params.onFirstByteRetry,
+      onTextDelta: params.onTextDelta,
+      onToolCallStart: params.onToolCallStart,
+      onToolCallDelta: params.onToolCallDelta,
+      onToolCallReady: params.onToolCallReady,
+    });
+  };
+
   let res: ModelResponse;
-  if (params.preset.protocol === "anthropic") {
-    res = await callAnthropic({
-      providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      systemPromptDynamic: params.systemPromptDynamic,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
-      onFirstByteRetry: params.onFirstByteRetry,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-      onToolCallDelta: params.onToolCallDelta,
-      onToolCallReady: params.onToolCallReady,
-    });
-  } else if (params.preset.protocol === "gemini") {
-    res = await callGemini({
-      providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      systemPromptDynamic: params.systemPromptDynamic,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
-      onFirstByteRetry: params.onFirstByteRetry,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-      onToolCallReady: params.onToolCallReady,
-    });
-  } else {
-    res = await callOpenAI({
-      providerId: params.preset.id,
-      baseUrl,
-      apiKey: params.creds.apiKey,
-      model,
-      systemPrompt: params.systemPrompt,
-      systemPromptDynamic: params.systemPromptDynamic,
-      messages: params.messages,
-      tools: params.tools,
-      thinkingLevel,
-      signal: params.signal,
-      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
-      onFirstByteRetry: params.onFirstByteRetry,
-      onTextDelta: params.onTextDelta,
-      onToolCallStart: params.onToolCallStart,
-      onToolCallDelta: params.onToolCallDelta,
-      onToolCallReady: params.onToolCallReady,
-    });
+  try {
+    res = await executeOnce(false);
+  } catch (err) {
+    const rawMsg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+    const isAuthErr =
+      rawMsg.includes("401") ||
+      rawMsg.includes("unauthorized") ||
+      rawMsg.includes("凭据无效") ||
+      rawMsg.includes("登录已过期");
+    if (useOAuth && isAuthErr && !params.signal?.aborted) {
+      res = await executeOnce(true);
+    } else {
+      throw err;
+    }
   }
 
   if (isLocal && res.usage) {
@@ -2555,21 +3073,44 @@ export async function fetchProviderModels(
   signal?: AbortSignal,
   opts?: { forceOpenRouter?: boolean },
 ): Promise<ModelCatalogEntry[]> {
-  const baseUrl = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
-  const apiKey = creds.apiKey.trim();
+  let baseUrl = resolveEffectiveBaseUrl(preset, creds);
+  let apiKey = creds.apiKey.trim();
+  let extraHeaders: Record<string, string> = resolveEffectivePlanHeaders(preset, creds);
+  const useOAuth = isProviderUsingOAuth(preset, creds);
+  const authed = hasCredentialsAuth(preset, creds);
 
-  // OpenRouter itself OR any built-in provider without a key yet: sync directly from OpenRouter's
-  // public live registry so every provider stays dynamically up-to-date out of the box!
-  if (preset.id === "openrouter" || (!apiKey && preset.id !== "custom" && preset.protocol !== "jev")) {
+  // ChatGPT OAuth (`openai-responses`) does not expose a standard `/v1/models` endpoint;
+  // sync OpenRouter's live OpenAI metadata and fall back to built-in GPT/Codex entries cleanly.
+  if (useOAuth && preset.id === "openai") {
     const synced = await syncOpenRouterCatalog({
       force: opts?.forceOpenRouter ?? true,
       signal,
     });
-    const list = synced.byProvider[preset.id] ?? [];
+    return synced.byProvider.openai ?? preset.catalogModels;
+  }
+
+  // OpenRouter itself OR any built-in provider without auth yet: sync directly from OpenRouter's
+  // public live registry (or return builtin catalog for subscription-only providers).
+  if (
+    preset.id === "openrouter" ||
+    (!authed && preset.id !== "custom" && preset.protocol !== "jev")
+  ) {
+    const synced = await syncOpenRouterCatalog({
+      force: opts?.forceOpenRouter ?? true,
+      signal,
+    });
+    const list = synced.byProvider[preset.id] ?? preset.catalogModels;
     if (preset.id === "openrouter" && list.length > 0) {
       setFetchedProviderModels(preset.id, list);
     }
     return list;
+  }
+
+  if (useOAuth) {
+    const oauth = await resolveOAuthRequestAuth(preset.id as OAuthProviderId);
+    baseUrl = oauth.baseUrl;
+    apiKey = oauth.bearerToken;
+    extraHeaders = { ...extraHeaders, ...oauth.extraHeaders };
   }
 
   // Warm OpenRouter metadata in parallel (best-effort, non-blocking) so direct `/models` entries
@@ -2671,8 +3212,8 @@ export async function fetchProviderModels(
       return list;
     }
 
-    // OpenAI & OpenAI-compatible
-    const headers: Record<string, string> = {};
+    // OpenAI & OpenAI-compatible (including Copilot, OpenCode, Coding/Token Plans)
+    const headers: Record<string, string> = { ...extraHeaders };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const resp = await fetch(`${baseUrl}/models`, {
       method: "GET",
@@ -2680,7 +3221,7 @@ export async function fetchProviderModels(
       signal: ctrl.signal,
     });
     const data = (await resp.json().catch(() => ({}))) as {
-      data?: Array<{ id?: string; created?: number; created_at?: string }>;
+      data?: Array<{ id?: string; created?: number; created_at?: string; capabilities?: { supports?: { vision?: boolean; tool_calls?: boolean } } }>;
       error?: { message?: string };
       message?: string;
     };
@@ -2691,7 +3232,14 @@ export async function fetchProviderModels(
     for (const item of data.data ?? []) {
       const id = String(item.id ?? "").trim();
       if (!id || isExcludedCatalogModel(id)) continue;
-      list.push(inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at));
+      const entry = inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at);
+      if (typeof item.capabilities?.supports?.vision === "boolean") {
+        entry.capabilities.vision = item.capabilities.supports.vision;
+      }
+      if (typeof item.capabilities?.supports?.tool_calls === "boolean") {
+        entry.capabilities.tools = item.capabilities.supports.tool_calls;
+      }
+      list.push(entry);
     }
     setFetchedProviderModels(preset.id, list);
     return list;

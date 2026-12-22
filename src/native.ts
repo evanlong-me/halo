@@ -48,6 +48,39 @@ export interface VerifiedLicenseResult {
   expiresAt: number | null;
 }
 
+export interface OAuthPkcePair {
+  verifier: string;
+  challenge: string;
+  state: string;
+}
+
+export interface OAuthLoopbackStartResult {
+  ok: boolean;
+  sessionId: number;
+  port: number;
+  redirectUri: string;
+  error?: string | null;
+}
+
+export interface OAuthLoopbackPollResult {
+  status: "idle" | "waiting" | "done" | "error" | "cancelled";
+  sessionId: number;
+  code?: string | null;
+  state?: string | null;
+  error?: string | null;
+  errorDescription?: string | null;
+}
+
+export interface CodexLocalAuthResult {
+  exists: boolean;
+  path: string;
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  idToken?: string | null;
+  accountId?: string | null;
+  error?: string | null;
+}
+
 export interface CapturedScreen {
   screenIndex: number;
   label: string;
@@ -736,4 +769,11 @@ export const Native = {
     callBridge<{ ok: boolean }>("security_keychain_set", { account, value }),
   securityKeychainDelete: (account: string) =>
     callBridge<{ ok: boolean }>("security_keychain_delete", { account }),
+  oauthPkceGenerate: () => callBridge<OAuthPkcePair>("oauth_pkce_generate"),
+  oauthLoopbackStart: (args?: { port?: number; path?: string; timeoutSecs?: number }) =>
+    callBridge<OAuthLoopbackStartResult>("oauth_loopback_start", args ?? {}),
+  oauthLoopbackPoll: (sessionId?: number) =>
+    callBridge<OAuthLoopbackPollResult>("oauth_loopback_poll", { sessionId }),
+  oauthLoopbackCancel: () => callBridge<{ ok: boolean }>("oauth_loopback_cancel"),
+  oauthReadCodexAuth: () => callBridge<CodexLocalAuthResult>("oauth_read_codex_auth"),
 };
