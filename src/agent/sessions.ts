@@ -49,6 +49,12 @@ export interface SessionTokenUsage {
   calls: number;
   estimated: boolean;
   model?: string;
+  /** Subtotal of tokens consumed by the cloud Decision Model slot during this session. */
+  decisionTokens?: number;
+  /** Number of cloud Decision Model invocations during this session. */
+  decisionCalls?: number;
+  /** Cloud Decision Model identifier used in this session (when applicable). */
+  decisionModel?: string;
 }
 
 export type ActionSessionKind = "desktop" | "deep" | "realtime";
@@ -195,6 +201,12 @@ function sanitizeTokenUsage(raw: unknown): SessionTokenUsage | undefined {
   const totalTokens = Math.max(reportedTotal, inputTokens + outputTokens);
   const cachedTokens = Math.min(inputTokens, Math.max(0, Math.round(Number(obj.cachedTokens ?? 0) || 0)));
   const calls = Math.max(0, Math.round(Number(obj.calls ?? 0) || 0));
+  const decisionTokens = Math.max(0, Math.round(Number(obj.decisionTokens ?? 0) || 0));
+  const decisionCalls = Math.max(0, Math.round(Number(obj.decisionCalls ?? 0) || 0));
+  const decisionModel =
+    typeof obj.decisionModel === "string" && obj.decisionModel.trim()
+      ? obj.decisionModel.trim().slice(0, 80)
+      : undefined;
   if (totalTokens <= 0 && calls <= 0) return undefined;
   return {
     inputTokens,
@@ -204,6 +216,9 @@ function sanitizeTokenUsage(raw: unknown): SessionTokenUsage | undefined {
     calls: Math.max(1, calls),
     estimated: Boolean(obj.estimated),
     model,
+    ...(decisionTokens > 0 ? { decisionTokens } : {}),
+    ...(decisionCalls > 0 ? { decisionCalls } : {}),
+    ...(decisionModel ? { decisionModel } : {}),
   };
 }
 
@@ -579,6 +594,8 @@ export interface RecordTokenUsageOptions {
   providerId?: string | null;
   /** True for post-task background calls so they never overwrite the primary cloud model badge. */
   isBackground?: boolean;
+  /** True for cloud Decision Model calls so they accumulate into totalTokens AND decisionTokens. */
+  isDecision?: boolean;
 }
 
 export function recordSessionTokenUsage(
@@ -613,9 +630,17 @@ export function recordSessionTokenUsage(
     const nextOutput = (prev?.outputTokens ?? 0) + safeOutput;
     const nextTotal = Math.max((prev?.totalTokens ?? 0) + safeTotal, nextInput + nextOutput);
     const nextCached = Math.min(nextInput, (prev?.cachedTokens ?? 0) + safeCached);
-    const nextModel = opts?.isBackground
-      ? prev?.model || cleanModel
-      : cleanModel || prev?.model;
+    const nextModel =
+      opts?.isBackground || opts?.isDecision
+        ? prev?.model || cleanModel
+        : cleanModel || prev?.model;
+    const nextDecisionTokens =
+      (prev?.decisionTokens ?? 0) + (opts?.isDecision ? safeTotal : 0);
+    const nextDecisionCalls =
+      (prev?.decisionCalls ?? 0) + (opts?.isDecision ? 1 : 0);
+    const nextDecisionModel = opts?.isDecision
+      ? cleanModel || prev?.decisionModel
+      : prev?.decisionModel;
     return {
       ...s,
       updatedAt: Date.now(),
@@ -627,6 +652,9 @@ export function recordSessionTokenUsage(
         calls: prevCalls + 1,
         estimated: prevCalls === 0 ? Boolean(usage.estimated) : Boolean(prev?.estimated || usage.estimated),
         model: nextModel,
+        ...(nextDecisionTokens > 0 ? { decisionTokens: nextDecisionTokens } : {}),
+        ...(nextDecisionCalls > 0 ? { decisionCalls: nextDecisionCalls } : {}),
+        ...(nextDecisionModel ? { decisionModel: nextDecisionModel } : {}),
       },
     };
   });

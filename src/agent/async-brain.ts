@@ -14,6 +14,7 @@
 import { callModel, type ChatMessage } from "../llm/client";
 import type { ProviderCredentials, ProviderPreset, ThinkingLevel } from "../llm/providers";
 import { logEvent } from "./logger";
+import { recordSessionTokenUsage } from "./sessions";
 
 export interface AsyncPlanDirective {
   /** Concise multi-step guidance (<= 240 chars) injected into foreground steps. */
@@ -27,6 +28,7 @@ export interface AsyncPlanDirective {
 }
 
 export interface AsyncBrainTriggerInput {
+  sessionId?: string | null;
   preset: ProviderPreset;
   creds: ProviderCredentials;
   thinkingLevel: ThinkingLevel;
@@ -121,6 +123,14 @@ export class AsyncSlowBrainCoordinator {
       signal: ctrl.signal,
     })
       .then((res) => {
+        if (input.sessionId && res.usage) {
+          recordSessionTokenUsage(input.sessionId, res.usage, input.creds.model || input.preset.defaultModel, {
+            baseUrl: input.creds.baseUrl,
+            defaultBaseUrl: input.preset.defaultBaseUrl,
+            providerId: input.preset.id,
+            isBackground: true,
+          });
+        }
         if (ctrl.signal.aborted || this.inFlightAbort !== ctrl) return;
         const parsed = parseAsyncPlanJson(res.text);
         if (!parsed) return;

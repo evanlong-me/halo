@@ -3,6 +3,7 @@
  * Kept side-effect-free for fast unit testing and clean separation from HTTP transport.
  */
 
+import type { TokenUsage } from "./client";
 import type { DecisionChoice, DecisionRequest } from "./decision-types";
 
 const OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -11,6 +12,71 @@ export interface ParsedDecisionAnswer {
   choiceId: string;
   confidence: number;
   probabilities: Record<string, number>;
+  usage?: TokenUsage;
+}
+
+function asNonNegInt(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+/**
+ * Extracts normalized `TokenUsage` across Google Gemini Decisions, Gemini generateContent,
+ * OpenAI Decisions / Chat Completions, TypeSafe Jev, OpenRouter, and Anthropic responses,
+ * falling back to a conservative input-only estimate when a proxy omits usage telemetry.
+ */
+export function extractDecisionUsage(
+  data: Record<string, unknown>,
+  req: DecisionRequest,
+): TokenUsage {
+  const usage = (data.usage ?? data.usageMetadata) as Record<string, unknown> | undefined;
+  if (usage && typeof usage === "object") {
+    const inputDetails = (usage.input_tokens_details ?? usage.prompt_tokens_details) as
+      | Record<string, unknown>
+      | undefined;
+    const inputTokens =
+      asNonNegInt(usage.total_input_tokens) ||
+      asNonNegInt(usage.input_tokens) ||
+      asNonNegInt(usage.prompt_tokens) ||
+      asNonNegInt(usage.promptTokenCount);
+    const outputTokens =
+      asNonNegInt(usage.total_output_tokens) ||
+      asNonNegInt(usage.output_tokens) ||
+      asNonNegInt(usage.completion_tokens) ||
+      asNonNegInt(usage.candidatesTokenCount);
+    const cachedTokens =
+      asNonNegInt(usage.cached_tokens) ||
+      asNonNegInt(usage.cachedContentTokenCount) ||
+      asNonNegInt(usage.cache_read_input_tokens) ||
+      asNonNegInt(inputDetails?.cached_tokens);
+    const reportedTotal =
+      asNonNegInt(usage.total_tokens) || asNonNegInt(usage.totalTokenCount);
+    const totalTokens = Math.max(reportedTotal, inputTokens + outputTokens);
+    if (totalTokens > 0) {
+      return {
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        cachedTokens: Math.min(inputTokens, cachedTokens),
+        estimated: false,
+      };
+    }
+  }
+
+  // Fallback estimate when a gateway omits usage fields
+  const textChars =
+    req.stateText.length +
+    req.question.length +
+    req.choices.reduce((acc, c) => acc + c.id.length + c.label.length + 6, 0);
+  const imageTokens = req.frameBase64?.trim() ? 258 : 0;
+  const estInput = Math.max(16, Math.ceil(textChars / 2.6) + imageTokens);
+  return {
+    inputTokens: estInput,
+    outputTokens: 0,
+    totalTokens: estInput,
+    cachedTokens: 0,
+    estimated: true,
+  };
 }
 
 export function choiceLetters(choices: ReadonlyArray<DecisionChoice>): string[] {

@@ -10,6 +10,8 @@
  * single-token `logprobs`, Anthropic compact enum, and custom OpenAI-compatible gateways).
  */
 
+import type { TokenUsage } from "./client";
+
 export type DecisionAdapterMode =
   | "gemini_decisions"
   | "openai_decisions"
@@ -57,6 +59,8 @@ export interface DecisionResult {
   protocol: "jev" | "openai" | "gemini" | "anthropic";
   /** Exact adapter mode actually executed (native Decisions API vs constrained fallback). */
   adapterMode: DecisionAdapterMode;
+  /** Cloud token usage reported by (or estimated for) this decision call. */
+  usage?: TokenUsage;
   /** True if the request exceeded `timeoutMs`, aborted, or failed and fell back safely. */
   fallbackUsed: boolean;
   /** Diagnostic reason when `fallbackUsed` is true. */

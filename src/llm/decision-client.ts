@@ -164,6 +164,7 @@ export async function callDecisionModel(
       model: target.model,
       protocol: target.preset.protocol,
       adapterMode,
+      usage: parsed.usage,
       fallbackUsed: false,
     };
   } catch (err) {

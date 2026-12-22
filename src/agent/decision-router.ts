@@ -13,6 +13,7 @@ import type { DecisionResult } from "../llm/decision-types";
 import { getDecisionProvider } from "../llm/providers";
 import type { ScreenStreamPulse } from "../native";
 import { logEvent } from "./logger";
+import { recordSessionTokenUsage } from "./sessions";
 
 export type PostActionVisualVerdict =
   | "progress_ok"
@@ -61,11 +62,26 @@ function getReadyDecisionTarget() {
   return dec;
 }
 
+function recordDecisionUsage(
+  sessionId: string | null | undefined,
+  dec: NonNullable<ReturnType<typeof getReadyDecisionTarget>>,
+  res: DecisionResult,
+): void {
+  if (!sessionId || !res.usage || res.fallbackUsed) return;
+  recordSessionTokenUsage(sessionId, res.usage, res.model, {
+    baseUrl: dec.creds.baseUrl,
+    defaultBaseUrl: dec.preset.defaultBaseUrl,
+    providerId: dec.preset.id,
+    isDecision: true,
+  });
+}
+
 /**
  * Judges the visual outcome right after a desktop action completes using the 5fps visual
  * pulse summary and optional fresh video frame.
  */
 export async function judgePostActionVisualOutcome(params: {
+  sessionId?: string | null;
   goal: string;
   toolName: string;
   toolSummary: string;
@@ -107,6 +123,7 @@ export async function judgePostActionVisualOutcome(params: {
     "escalate_to_brain",
   );
 
+  recordDecisionUsage(params.sessionId, dec, res);
   const verdict = (res.choiceId as PostActionVisualVerdict) || "escalate_to_brain";
   const confident = !res.fallbackUsed && res.confidence >= dec.minConfidence;
 
@@ -143,6 +160,7 @@ export async function judgePostActionVisualOutcome(params: {
  * regexes didn't immediately lock an intent.
  */
 export async function judgeLiveInterruptIntent(params: {
+  sessionId?: string | null;
   utterance: string;
   activeGoal: string;
   hasPendingActionGuard?: boolean;
@@ -188,6 +206,7 @@ export async function judgeLiveInterruptIntent(params: {
     "uncertain",
   );
 
+  recordDecisionUsage(params.sessionId, dec, res);
   const kind = (res.choiceId as LiveInterruptDecisionKind) || "uncertain";
   const confident = !res.fallbackUsed && res.confidence >= dec.minConfidence;
 
@@ -223,6 +242,7 @@ export async function judgeLiveInterruptIntent(params: {
  *  - `brain_only`: deep reasoning / long writing / complex multi-file synthesis -> full control model
  */
 export async function judgeTurnExecutionLane(params: {
+  sessionId?: string | null;
   goal: string;
   frontmostApp?: string;
   signal?: AbortSignal;
@@ -254,6 +274,7 @@ export async function judgeTurnExecutionLane(params: {
     "brain_only",
   );
 
+  recordDecisionUsage(params.sessionId, dec, res);
   const lane = (res.choiceId as ExecutionLaneVerdict) || "brain_only";
   const confident = !res.fallbackUsed && res.confidence >= dec.minConfidence;
 

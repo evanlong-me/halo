@@ -1,6 +1,12 @@
 import { expect, test } from "nsh/test";
 import { AsyncSlowBrainCoordinator, parseAsyncPlanJson } from "../agent/async-brain";
 import {
+  agents,
+  createAgent,
+  deleteAgent,
+  recordSessionTokenUsage,
+} from "../agent/sessions";
+import {
   extractSpeculativeTargetPoint,
   SpeculativeCursorController,
   type SpeculativeCursorTarget,
@@ -11,6 +17,7 @@ import {
   resolveChoiceFromLetterOrText,
   testDecisionConnection,
 } from "./decision-client";
+import { extractDecisionUsage } from "./decision-parsers";
 import {
   evaluateDecisionModelEligibility,
   evaluateModelForRole,
@@ -605,4 +612,58 @@ test("decision model eligibility blocks image/media and heavy models while prior
   expect(jev114).toEqual({ supported: true, tier: 2 });
   expect(geminiFlashLite).toEqual({ supported: true, tier: 1 });
   expect(deepseekChat).toEqual({ supported: true, tier: 1 });
+});
+
+test("decision token usage is extracted across native protocols and accumulated into session token details", () => {
+  const req = {
+    stateText: "GOAL: open settings",
+    question: "Did it open?",
+    choices: CHOICES,
+  };
+
+  // Google Gemini Decisions API usage (`total_input_tokens`, `total_output_tokens: 0`)
+  const geminiUsage = extractDecisionUsage(
+    { usage: { total_input_tokens: 420, total_output_tokens: 0, cached_tokens: 120 } },
+    req,
+  );
+  expect(geminiUsage).toEqual({
+    inputTokens: 420,
+    outputTokens: 0,
+    totalTokens: 420,
+    cachedTokens: 120,
+    estimated: false,
+  });
+
+  // OpenAI / Jev Decisions API usage (`input_tokens`, `output_tokens`)
+  const jevUsage = extractDecisionUsage(
+    { usage: { input_tokens: 180, output_tokens: 0 } },
+    req,
+  );
+  expect(jevUsage.totalTokens).toBe(180);
+  expect(jevUsage.estimated).toBe(false);
+
+  // Accumulates into totalTokens AND tracks decisionTokens/decisionCalls without overwriting control model
+  const session = createAgent("测试决策 token 统计", "control");
+  try {
+    recordSessionTokenUsage(
+      session.id,
+      { inputTokens: 1000, outputTokens: 200, totalTokens: 1200, cachedTokens: 0, estimated: false },
+      "gemini-4-helium",
+      { providerId: "gemini" },
+    );
+    recordSessionTokenUsage(session.id, geminiUsage, "gemini-decision-2", {
+      providerId: "gemini",
+      isDecision: true,
+    });
+    const updated = agents().find((a) => a.id === session.id);
+    expect(updated?.tokenUsage?.totalTokens).toBe(1620);
+    expect(updated?.tokenUsage?.inputTokens).toBe(1420);
+    expect(updated?.tokenUsage?.calls).toBe(2);
+    expect(updated?.tokenUsage?.model).toBe("gemini-4-helium");
+    expect(updated?.tokenUsage?.decisionTokens).toBe(420);
+    expect(updated?.tokenUsage?.decisionCalls).toBe(1);
+    expect(updated?.tokenUsage?.decisionModel).toBe("gemini-decision-2");
+  } finally {
+    deleteAgent(session.id);
+  }
 });

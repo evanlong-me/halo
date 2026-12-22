@@ -3689,6 +3689,7 @@ async function runLoop(
               void (async () => {
                 const pulse = await Native.screenStreamPulse().catch(() => null);
                 const verdict = await judgePostActionVisualOutcome({
+                  sessionId,
                   goal: liveOriginalGoal || runSessionObj()?.prompt || "",
                   toolName: tc.name,
                   toolSummary: res.summary,
@@ -3820,6 +3821,7 @@ async function runLoop(
           : "";
       if (turnCount === 1 && getDecisionProvider().configured) {
         const laneDecision = await judgeTurnExecutionLane({
+          sessionId,
           goal: liveOriginalGoal || runSessionObj()?.prompt || "",
           frontmostApp: lastFrontmostApp,
           signal: signalRef,
@@ -3833,6 +3835,7 @@ async function runLoop(
             const firstImg =
               firstImgMsg && firstImgMsg.role !== "assistant" ? firstImgMsg.images?.[0] : undefined;
             asyncBrain.triggerBackgroundPlan({
+              sessionId,
               preset,
               creds,
               thinkingLevel: creds.thinkingLevel,
@@ -8273,6 +8276,7 @@ export async function startRealtimeSession(
       getDecisionProvider().configured
     ) {
       void judgeLiveInterruptIntent({
+        sessionId: callSessionId,
         utterance: cleanPrompt,
         activeGoal: liveVoiceOriginalGoal || liveOriginalGoal || agentStatusText() || "",
         hasPendingActionGuard: interruptCtx.hasPendingActionGuard,

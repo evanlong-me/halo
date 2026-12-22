@@ -13,6 +13,7 @@
 import {
   buildCompactDecisionPrompt,
   computeRestrictedSoftmaxFromLogprobs,
+  extractDecisionUsage,
   parseNativeDecisionResponse,
   resolveChoiceFromLetterOrText,
   type ParsedDecisionAnswer,
@@ -87,7 +88,8 @@ export async function callGeminiDecisionsNative(
     throw new Error(`Gemini Decisions HTTP ${resp.status}: ${errText.slice(0, 160)}`);
   }
   const data = (await resp.json()) as Record<string, unknown>;
-  return parseNativeDecisionResponse(req.choices, data);
+  const parsed = parseNativeDecisionResponse(req.choices, data);
+  return parsed ? { ...parsed, usage: extractDecisionUsage(data, req) } : null;
 }
 
 /**
@@ -173,14 +175,16 @@ export async function callGeminiEnumAdapter(
     }>;
   };
   const cand = data.candidates?.[0];
+  const usage = extractDecisionUsage(data as unknown as Record<string, unknown>, req);
   const topCands = cand?.logprobsResult?.topCandidates?.[0]?.candidates;
   if (Array.isArray(topCands) && topCands.length > 0) {
     const mapped = topCands.map((c) => ({ token: c.token, logprob: c.logProbability }));
     const fromLp = computeRestrictedSoftmaxFromLogprobs(req.choices, mapped);
-    if (fromLp) return fromLp;
+    if (fromLp) return { ...fromLp, usage };
   }
   const text = (cand?.content?.parts ?? []).map((p) => p.text ?? "").join("");
-  return resolveChoiceFromLetterOrText(req.choices, text);
+  const resolved = resolveChoiceFromLetterOrText(req.choices, text);
+  return resolved ? { ...resolved, usage } : null;
 }
 
 /**
@@ -244,7 +248,11 @@ export async function callOpenAiDecisionsNative(
   }
 
   const data = (await resp.json()) as Record<string, unknown>;
-  return { parsed: parseNativeDecisionResponse(req.choices, data), fellBackToChat: false };
+  const parsed = parseNativeDecisionResponse(req.choices, data);
+  return {
+    parsed: parsed ? { ...parsed, usage: extractDecisionUsage(data, req) } : null,
+    fellBackToChat: false,
+  };
 }
 
 /**
@@ -324,13 +332,15 @@ export async function callOpenAiLogprobsAdapter(
     }>;
   };
   const first = data.choices?.[0];
+  const usage = extractDecisionUsage(data as unknown as Record<string, unknown>, req);
   const topLogprobs = first?.logprobs?.content?.[0]?.top_logprobs;
   if (Array.isArray(topLogprobs) && topLogprobs.length > 0) {
     const fromLp = computeRestrictedSoftmaxFromLogprobs(req.choices, topLogprobs);
-    if (fromLp) return fromLp;
+    if (fromLp) return { ...fromLp, usage };
   }
   const text = String(first?.message?.content ?? "");
-  return resolveChoiceFromLetterOrText(req.choices, text);
+  const resolved = resolveChoiceFromLetterOrText(req.choices, text);
+  return resolved ? { ...resolved, usage } : null;
 }
 
 /**
@@ -389,7 +399,8 @@ export async function callJevDecisionsNative(
     throw new Error(`Jev HTTP ${resp.status}: ${errText.slice(0, 160)}`);
   }
   const data = (await resp.json()) as Record<string, unknown>;
-  return parseNativeDecisionResponse(req.choices, data);
+  const parsed = parseNativeDecisionResponse(req.choices, data);
+  return parsed ? { ...parsed, usage: extractDecisionUsage(data, req) } : null;
 }
 
 /**
@@ -451,7 +462,11 @@ export async function callOpenRouterDecisionsNative(
     throw new Error(`OpenRouter Decisions HTTP ${resp.status}: ${errText.slice(0, 160)}`);
   }
   const data = (await resp.json()) as Record<string, unknown>;
-  return { parsed: parseNativeDecisionResponse(req.choices, data), fellBackToChat: false };
+  const parsed = parseNativeDecisionResponse(req.choices, data);
+  return {
+    parsed: parsed ? { ...parsed, usage: extractDecisionUsage(data, req) } : null,
+    fellBackToChat: false,
+  };
 }
 
 /**
@@ -504,5 +519,8 @@ export async function callAnthropicEnumAdapter(
     .filter((b) => b.type === "text")
     .map((b) => b.text ?? "")
     .join("");
-  return resolveChoiceFromLetterOrText(req.choices, text);
+  const resolved = resolveChoiceFromLetterOrText(req.choices, text);
+  return resolved
+    ? { ...resolved, usage: extractDecisionUsage(data as unknown as Record<string, unknown>, req) }
+    : null;
 }

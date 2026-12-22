@@ -383,12 +383,18 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
   const a = props.session;
   const usage = () => getCloudSessionTokenUsage(a().tokenUsage);
   const preview = () => a().lastOutcome.slice(0, 140).trim().replace(/\s+/g, " ");
+  const hasPreview = () => Boolean(preview());
+  const previewOrPlaceholder = () =>
+    preview() || (a().stepCount > 0 ? "已记录可执行轨迹，点击查看详情" : "暂无执行摘要");
   const isBusy = () => agentStatus() === "running";
 
   return (
     <View
       style={{
         ...settingsCardStyle(),
+        height: 76,
+        minHeight: 76,
+        maxHeight: 76,
         flexDirection: "row",
         alignItems: "stretch",
       }}
@@ -402,15 +408,16 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
           flex: 1,
           minWidth: 0,
           paddingHorizontal: 13,
-          paddingVertical: 10,
-          gap: 4,
+          paddingVertical: 9,
+          gap: 3,
+          justifyContent: "space-between",
           borderRadius: 0,
           backgroundColor: "transparent",
           ...TRANSITION_FAST,
         }}
         hoverStyle={{ backgroundColor: theme().bgCardHover }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 18 }}>
           <Text
             style={{
               ...TEXT_BASE,
@@ -436,24 +443,26 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
           </Text>
         </View>
 
-        <If when={Boolean(preview())}>
-          <Text
-            style={{
-              ...TEXT_BASE,
-              fontSize: 11,
-              numberOfLines: 1,
-              color: theme().textSecondary,
-            }}
-          >
-            {preview()}
-          </Text>
-        </If>
+        <Text
+          style={{
+            ...TEXT_BASE,
+            fontSize: 11,
+            height: 16,
+            lineHeight: 16,
+            numberOfLines: 1,
+            color: hasPreview() ? theme().textSecondary : theme().textFaint,
+          }}
+        >
+          {previewOrPlaceholder()}
+        </Text>
 
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
-            flexWrap: "wrap",
+            flexWrap: "nowrap",
+            overflow: "hidden",
+            height: 16,
             gap: 8,
             paddingTop: 1,
           }}
@@ -597,10 +606,10 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
     }
     return typeof props.maxItems === "number" ? agents().slice(0, props.maxItems) : agents();
   };
-  const sectionLabel = () => (props.reusableOnly ? "常用流程" : "任务轨迹");
+  const sectionLabel = () => (props.reusableOnly ? "最近轨迹" : "任务轨迹");
   const summaryRight = () => {
     if (props.reusableOnly) {
-      return `${reusableCount()} 个流程`;
+      return `${reusableCount()} 条轨迹`;
     }
     return totalTokens() > 0
       ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
@@ -1169,6 +1178,26 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                   {formatTokenCount(breakdown()?.outputTokens ?? 0)}
                 </Text>
               </View>
+
+              <If when={(usage()?.decisionTokens ?? 0) > 0}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <StatusDot color={theme().amber} size={3.5} />
+                  <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                    含快速决策
+                  </Text>
+                  <Text
+                    style={{
+                      ...TEXT_BASE,
+                      fontSize: 11,
+                      fontWeight: "600",
+                      fontVariant: ["tabular-nums"],
+                      color: theme().textBody,
+                    }}
+                  >
+                    {`${formatTokenCount(usage()?.decisionTokens ?? 0)}${(usage()?.decisionCalls ?? 0) > 0 ? ` (${usage()?.decisionCalls}次)` : ""}`}
+                  </Text>
+                </View>
+              </If>
             </View>
           </View>
         </If>

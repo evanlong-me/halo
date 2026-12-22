@@ -520,8 +520,8 @@ test("opens an ephemeral execution card on quick prompt and returns cleanly to H
   await app.press("返回");
   await app.waitFor("快捷指令", { timeout: 3000 });
   expect(app.texts()).toContain("快捷指令");
-  // Unpromoted 0-step quick run must NOT pollute the Home "常用流程" section
-  expect(app.texts()).not.toContain("常用流程");
+  // Unpromoted 0-step quick run must NOT pollute the Home "最近轨迹" section
+  expect(app.texts()).not.toContain("最近轨迹");
 });
 
 test("rolling context compaction keeps tool pairs intact and detects overflow", () => {
@@ -1512,8 +1512,8 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
     storage: { "halo.agents.v1": JSON.stringify(seeded) },
   });
   await app.waitFor("打开 Safari 搜索 Halo", { timeout: 3000 });
-  expect(app.texts()).toContain("常用流程");
-  expect(app.texts()).toContain("1 个流程");
+  expect(app.texts()).toContain("最近轨迹");
+  expect(app.texts()).toContain("1 条轨迹");
   expect(app.texts()).toContain("1.6k tok");
   expect(app.texts()).toContain("3 步");
   expect(app.texts()).toContain("2.4s");
@@ -2229,7 +2229,7 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
 
   // Home prioritizes 快捷指令 first, then shows ONLY reusable desktop workflows (stepCount > 0) under "常用流程"
   expect(app.texts()).toContain("快捷指令");
-  expect(app.texts()).toContain("常用流程");
+  expect(app.texts()).toContain("最近轨迹");
   expect(app.texts()).toContain("最新任务一：打开 Safari");
   expect(app.texts()).toContain("较早任务四：整理微信文件");
   expect(app.texts()).not.toContain("最新任务二：实时语音聊天");
@@ -2341,7 +2341,7 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
   });
   await app.waitFor("批量轨迹 #1 - WeChat", { timeout: 5000 });
   // Home displays ONLY top 3 reusable desktop workflows (skipping 0-step #0 and #3)
-  expect(app.texts()).toContain("常用流程");
+  expect(app.texts()).toContain("最近轨迹");
   expect(app.texts()).not.toContain("批量轨迹 #0 - Safari");
   expect(app.texts()).toContain("批量轨迹 #1 - WeChat");
   expect(app.texts()).toContain("批量轨迹 #2 - Terminal");
