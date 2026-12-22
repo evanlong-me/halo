@@ -143,7 +143,14 @@ export function SmoothTabs<T extends string>({
       ro.observe(btn);
     }
     window.addEventListener("resize", measure);
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
     return () => {
+      cancelled = true;
       ro.disconnect();
       window.removeEventListener("resize", measure);
     };

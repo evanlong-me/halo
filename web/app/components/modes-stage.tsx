@@ -573,7 +573,7 @@ export function ModesStage() {
 
         {/* Interactive Sky Playground: Control (Act / Hand-Drawn Circle) & Realtime Voice */}
         <div className="flex flex-col justify-between lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-3 text-[13.5px] text-ink-muted">
+          <div className="flex items-center justify-between gap-3 text-[13.5px] text-ink-muted">
             <span className="inline-flex min-w-0 items-center gap-2 truncate">
               {isRealtime ? (
                 <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[#236c4e]" />

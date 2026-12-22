@@ -39,8 +39,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
         className="halo-meadow-feather-bento pointer-events-none absolute inset-0"
       />
 
-      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-16 sm:px-8 sm:py-28">
-        <div className="max-w-[580px]">
+      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-16 sm:px-8 sm:py-24">
+        <div className="max-w-[540px]">
           <h2
             data-halo-anchor="architecture"
             data-halo-anchor-align="right-top"
@@ -84,18 +84,18 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </p>
             </div>
 
-            <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-ink-secondary">
+            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[12.5px] text-ink-secondary">
               <span className="inline-flex items-center gap-1.5">
                 <ZapIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Live screen tracking" : "流畅实时看屏"}</span>
+                <span>{isEn ? "Live tracking" : "流畅看屏"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <RefreshIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
-                <span>{isEn ? "Steps aside on change" : "画面变了自动停手"}</span>
+                <span>{isEn ? "Auto-pauses on change" : "变了自动停"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <SparkleIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Natural hand-drawn marks" : "自然手绘圈注"}</span>
+                <span>{isEn ? "On-screen marks" : "手绘圈注"}</span>
               </span>
             </div>
           </article>
@@ -161,19 +161,10 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </p>
             </div>
 
-            <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px] text-ink-secondary">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
-                <span>{isEn ? "Instant suggestions" : "点开即得建议"}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
-                <span>{isEn ? "Auto-quiets if ignored" : "忽略自动安静"}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
-                <span>{isEn ? "Fades cleanly" : "过期自动收起"}</span>
-              </span>
+            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-ink-secondary">
+              <span>{isEn ? "Instant suggestions" : "点开即得建议"}</span>
+              <span className="text-ink-muted">·</span>
+              <span>{isEn ? "Auto-quiets if ignored" : "忽略自动安静"}</span>
             </div>
           </article>
 
@@ -214,8 +205,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </div>
               <p className="mt-2.5 text-[12.5px] text-ink-muted">
                 {isEn
-                  ? "Accessibility · Screen · Mic · Automation · Encrypted locally"
-                  : "辅助功能 · 录屏 · 麦克风 · 自动化 · 密钥本机加密"}
+                  ? "Accessibility · Screen · Mic · Automation"
+                  : "辅助功能 · 录屏 · 麦克风 · 自动化"}
               </p>
             </div>
           </article>

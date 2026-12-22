@@ -31,16 +31,16 @@ export function SiteHeader() {
   return (
     <header className="pointer-events-none fixed top-0 right-0 left-0 z-40 px-3 pt-3 sm:px-8 sm:pt-5">
       <div
-        className={`pointer-events-auto mx-auto flex h-12 max-w-[1160px] items-center justify-between gap-1.5 rounded-full px-3 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:h-13 sm:gap-2 sm:px-5 ${
+        className={`pointer-events-auto mx-auto flex h-12 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:h-13 sm:px-5 ${
           scrolled
-            ? "max-w-[900px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
+            ? "max-w-[820px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
             : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl"
         }`}
       >
         <button
           type="button"
           onClick={scrollToTop}
-          className="inline-flex items-center gap-1.5 pl-0.5 text-left outline-none transition-opacity duration-150 hover:opacity-85"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap pl-0.5 text-left outline-none transition-opacity duration-150 hover:opacity-85"
         >
           <span
             data-halo-logo-anchor
@@ -61,36 +61,27 @@ export function SiteHeader() {
 
         <nav
           aria-label="Primary"
-          className={`hidden items-center gap-6 text-[13.5px] md:flex ${
+          className={`hidden shrink-0 items-center gap-6 text-[13.5px] md:flex ${
             onSky ? "text-white/85" : "text-ink-secondary"
           }`}
         >
           <button
             type="button"
             onClick={() => scrollToElement("scenarios")}
-            className={`transition-colors duration-150 ${
-              onSky ? "hover:text-white" : "hover:text-ink"
-            }`}
-          >
-            {isEn ? "Scenarios" : "使用场景"}
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollToElement("modes")}
-            className={`transition-colors duration-150 ${
-              onSky ? "hover:text-white" : "hover:text-ink"
-            }`}
-          >
-            {dict.nav.modes}
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollToElement("architecture")}
             className={`whitespace-nowrap transition-colors duration-150 ${
               onSky ? "hover:text-white" : "hover:text-ink"
             }`}
           >
-            {dict.nav.architecture}
+            {isEn ? "Scenarios" : "场景"}
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("modes")}
+            className={`whitespace-nowrap transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
+          >
+            {isEn ? "Modes" : "体验"}
           </button>
           <button
             type="button"
@@ -114,17 +105,19 @@ export function SiteHeader() {
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <LocaleSwitcher tone={onSky ? "sky" : "light"} />
-          <button
-            type="button"
-            onClick={() => setDownloadDialogOpen(true)}
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-medium transition-colors duration-150 sm:h-8.5 sm:px-3.5 sm:text-[13px] ${
-              onSky
-                ? "bg-white/18 text-white ring-1 ring-white/30 hover:bg-white/26"
-                : "bg-ink/[0.06] text-ink hover:bg-ink/[0.11]"
-            }`}
-          >
-            <span>{isEn ? "Beta Download" : "内测下载"}</span>
-          </button>
+          {member ? (
+            <button
+              type="button"
+              onClick={() => setDownloadDialogOpen(true)}
+              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-medium transition-colors duration-150 sm:h-8.5 sm:px-3.5 sm:text-[13px] ${
+                onSky
+                  ? "bg-white/18 text-white ring-1 ring-white/30 hover:bg-white/26"
+                  : "bg-ink/[0.06] text-ink hover:bg-ink/[0.11]"
+              }`}
+            >
+              <span>{isEn ? "Beta Download" : "内测下载"}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={member?.betaEligible ? () => setDownloadDialogOpen(true) : focusWaitlist}

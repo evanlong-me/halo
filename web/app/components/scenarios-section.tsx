@@ -333,8 +333,8 @@ export function ScenariosSection() {
         </p>
       </div>
 
-      {/* Swipeable single-row underline tabs on mobile, full row on desktop */}
-      <div className="halo-no-scrollbar -mx-4 mt-8 overflow-x-auto px-4 sm:mx-0 sm:mt-9 sm:overflow-visible sm:px-0">
+      {/* Swipeable single-row underline tabs — never wraps so indicator stays aligned */}
+      <div className="halo-no-scrollbar -mx-4 mt-8 overflow-x-auto px-4 sm:mx-0 sm:mt-9 sm:px-0">
         <SmoothTabs
           items={SCENARIO_CATEGORIES.map((c) => ({
             id: c.id,
@@ -351,7 +351,7 @@ export function ScenariosSection() {
           }}
           ariaLabel={isEn ? "Everyday Halo scenarios" : "Halo 细分使用场景"}
           variant="underline"
-          className="flex-nowrap sm:flex-wrap"
+          className="flex-nowrap"
         />
       </div>
 
@@ -392,7 +392,7 @@ export function ScenariosSection() {
             className="halo-card-stagger group flex cursor-pointer flex-col justify-between rounded-2xl p-1 text-left transition-colors duration-200"
           >
             <div>
-              <div className="flex items-baseline justify-between gap-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink transition-colors duration-200 group-hover:text-[#236c4e]">
                   {isEn ? card.titleEn : card.titleZh}
                 </h3>
