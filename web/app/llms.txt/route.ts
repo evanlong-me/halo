@@ -18,7 +18,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   const body = isEn
     ? `# Halo · Local-First Native Mac Desktop Assistant
 
-> Local voice, local Markdown memory, Obsidian read-only vault mounting, hardware-bound encrypted credential vault, and 5fps live video screen control. Built for macOS 14+. Join the waitlist for priority beta access—first 100 receive a single-use, never-expiring 50% universal voucher by email.
+> Voice, memory, notes, and keys stay right on your Mac. Live screen awareness—hold to speak or talk live while Halo gets it done on macOS 14+. Join the waitlist for priority beta access; first 100 receive a single-use, never-expiring 50% universal voucher by email.
 
 Built by [Evan Long](https://evanlong.me/en).
 
@@ -30,23 +30,23 @@ Built by [Evan Long](https://evanlong.me/en).
 - [Privacy Policy](${SITE_URL}/en/privacy): Local-first desktop privacy and minimal waitlist data policy
 - [Sitemap](${SITE_URL}/sitemap.xml): Bilingual XML sitemap
 
-## Key Capabilities & Local-First Advantages
+## Key Features & Local-First Advantages
 
-- **5fps Live Video Sync (Eye-Hand-Mouth Aligned)**: Persistent macOS SCStream visual pipeline with sub-millisecond visual pulse, pre-action visual guard, motion-aware settling, token-level speculative cursor pre-move, and soft pen lift on interruption.
-- **On-Device Offline Voice & Full-Duplex AEC**: Qwen3-ASR 0.6B pure-C Accelerate engine for offline bilingual & dialect speech recognition, Qwen3-TTS 1.7B MLX 24kHz synthesis, and pure-Rust CoreAudio with WebRTC AEC3 echo cancellation so you can talk on speakers and interrupt anytime.
-- **Local Plain-Markdown Memory & Self-Evolution**: \`~/.halo/memory/\` stores PROFILE.md, SOUL.md, and structured MEMORY.md in plain text with code-enforced protection locks, correction learning, idle Merge-before-Delete distillation, and 1-click rollback.
-- **Built-in Personal Wiki + Read-Only Obsidian Vault**: Incrementally compiles local topic notes with \`_index.md\` wiki links and mounts existing Obsidian vaults strictly read-only with zero prompt bloat.
-- **Skills & MCP Open Ecosystem**: Follows the open \`agentskills.io\` \`SKILL.md\` standard (auto-discovering \`~/.agents/skills\`, \`~/.claude/skills\`, \`~/.codex/skills\`), auto-crystallizes repeated workflows, supports HTTP/SSE and local stdio MCP, and imports configs from Claude Desktop, Claude Code, Cursor, and Antigravity in one click.
-- **Hardware-Bound Encrypted Vault & Minimal Permissions**: API keys and OAuth tokens are encrypted locally via AES-256-CBC + HMAC-SHA256 bound to device hardware. Direct provider connections with zero proxy. Only 4 macOS permissions—preserved across OTA updates.
-- **Dual-Brain Decision Slot & Quiet Initiative**: Optional fast sidecar decision model (TypeSafe Jev, Gemini Decision, DeepSeek Flash, GPT-6 Luna, Claude Haiku) for visual checks and interrupt routing; restrained proactive help governed by a strict silence budget.
+- **Live Screen Awareness**: Watches the screen continuously so it stops outdated speech and waits for page loads or popups before clicking—no clunky snapshots or blind clicks.
+- **On-Device Offline Voice**: Optional on-demand offline voice understands English, Chinese, and common dialects right on your Mac, with built-in echo cancellation so you can speak on speakers and interrupt anytime.
+- **Readable Local Memory & Learning**: Preferences, ongoing context, and lessons from corrections stay in plain text on your Mac. Important entries are locked, and idle cleanups save backups you can undo.
+- **Personal Notes & Read-Only Obsidian Vault**: Compiles helpful research into local notes and mounts your existing Obsidian or notes folder strictly read-only.
+- **Skills & 1-Click Tool Import**: Automatically saves repeated flows as reusable skills and imports existing tools from Claude Desktop, Cursor, and Antigravity in one click.
+- **Encrypted Local Storage & Minimal Permissions**: Keys and sign-ins are encrypted right on your Mac and connect directly to providers. Only 4 macOS permissions—preserved across updates.
+- **Optional Fast Helper & Quiet Initiative**: Pair a lightweight helper model for snappier checks and lower bills; get 3 tailored suggestions on open and quiet drafts for copied errors or long foreign text without noisy popups.
 
-## Supported Models, Subscriptions & Gateways
+## Supported Models, Subscriptions & Plans
 
 ${providerLines}
 `
     : `# Halo · 本地优先的 Mac 桌面智能助手
 
-> 本地离线语音、纯 Markdown 记忆、Obsidian 只读知识库挂载、硬件绑定加密保险箱与 5fps 实时视频流操控。原生适配 macOS 14+。加入候补可优先获得 macOS 内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。
+> 录音、记忆、笔记和密钥全留在你自己的 Mac。实时看屏，按住说话或直接开聊，边看边办妥。原生适配 macOS 14+。加入候补可优先获得内测资格，前 100 位随邮件获赠一次性、永不过期的 50% 通用折扣券。
 
 由 [Evan Long](https://evanlong.me/zh) 构建。
 
@@ -60,15 +60,15 @@ ${providerLines}
 
 ## 核心特性与本地优先优势
 
-- **5fps 实时视频流协同（眼-手-嘴合一）**：基于持久化 macOS SCStream 实时视频流与 <0.1ms 零编码视觉脉搏，支持操作前防盲点校验、动态落稳、Token 级光标抢跑预移以及打断时约 64ms 柔和收笔抬手。
-- **本机离线语音与抗回声全双工**：内嵌 Qwen3-ASR 0.6B（纯 C + Apple Accelerate）中英与方言离线识别、Qwen3-TTS 1.7B MLX 24kHz 无损播报，以及纯 Rust CoreAudio + WebRTC AEC3 回声消除，外放也能随时插话打断。
-- **纯 Markdown 本地记忆与自进化**：记忆落盘于 \`~/.halo/memory/\`（PROFILE.md / SOUL.md / MEMORY.md），支持纠错沉淀、代码级保护锁、闲置无损蒸馏与一键回滚。
-- **内置个人 Wiki 与 Obsidian 只读挂载**：增量整理双链专题笔记，并支持只读挂载现有 Obsidian Vault 或文稿目录，零 Prompt 膨胀。
-- **Skills 与 MCP 开放生态一键互通**：兼容开放 \`SKILL.md\` 标准（自动识别 \`~/.agents/skills\`、\`~/.claude/skills\`、\`~/.codex/skills\`），常用流程自动结晶，支持远程 HTTP/SSE 与本机 stdio MCP，并一键导入 Claude Desktop、Claude Code、Cursor、Antigravity 配置。
-- **硬件绑定加密保险箱与免重授更新**：密钥与 OAuth 凭证经本机硬件绑定 AES-256-CBC + HMAC-SHA256 加密存储，直连官方服务商零中转；仅需 4 项系统权限，OTA 更新免重授。
-- **独立决策模型槽位与克制主动感知**：支持挂载 TypeSafe Jev、Gemini Decision、DeepSeek Flash 等快模型负责视觉校验与意图路由；点开瞬间感知上下文，严守静默预算不打扰。
+- **实时看屏，边看边做才稳**：画面切换、弹出新窗口或加载中会自动等一拍再动手，并立刻收住旧话与旧标注，告别盲点。
+- **本机离线语音与抗回声对讲**：按需下载后全在本机运行，中英混说与常见方言都能听懂；自带回声消除，外放不开耳机也能随时插话。
+- **纯文本本地记忆与纠错学习**：称呼、偏好与日常事项全以清晰文本留在本机；重要记忆与经验自动加锁保护，闲置整理前自动留备份、随时可撤回。
+- **个人知识库与 Obsidian 只读连接**：自动整理有用资料为本地专题笔记，并可只读连接你现有的 Obsidian 或文稿文件夹，只查不改。
+- **常用技能与工具一键搬家**：重复流程自动整理成可复用技能，自动识别已有技能，并一键导入 Claude Desktop、Cursor、Antigravity 中已配好的工具。
+- **本机加密保管与 4 项权限**：密钥与订阅凭证仅在你的 Mac 上加密存储，直连官方不中转；仅需 4 项系统权限，自动更新免重开。
+- **主副模型搭配与克制提醒**：可选搭轻快小模型帮忙盯画面、听插话，更快更省钱；点开给出 3 条贴心建议，复制报错或长外文时悄悄备好草稿，绝不刷屏打扰。
 
-## 支持的模型、订阅与套餐
+## 支持的模型与订阅
 
 ${providerLines}
 `;

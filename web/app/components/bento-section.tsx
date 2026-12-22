@@ -74,7 +74,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <EyeIcon className="h-3.5 w-3.5" />
                   <span>01</span>
                 </span>
-                <span className="text-ink-muted">{isEn ? "Live Visual Sync" : "实时视频流协同"}</span>
+                <span className="text-ink-muted">{isEn ? "Live vision" : "实时看屏"}</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.nativeTitle}
@@ -87,15 +87,15 @@ export function BentoSection({ locale }: { locale: Locale }) {
             <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-ink-secondary">
               <span className="inline-flex items-center gap-1.5">
                 <ZapIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "<0.1ms visual pulse" : "<0.1ms 零编码脉搏"}</span>
+                <span>{isEn ? "Live screen tracking" : "流畅实时看屏"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <RefreshIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
-                <span>{isEn ? "Pre-action guard" : "操作前防盲点校验"}</span>
+                <span>{isEn ? "Steps aside on change" : "画面变了自动停手"}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <SparkleIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "4D pressure sketching" : "4D 压感曲线批注"}</span>
+                <span>{isEn ? "Natural hand-drawn marks" : "自然手绘圈注"}</span>
               </span>
             </div>
           </article>
@@ -127,11 +127,11 @@ export function BentoSection({ locale }: { locale: Locale }) {
             </div>
 
             <div className="mt-7 flex flex-wrap items-center gap-2 font-mono text-[12px] text-ink-secondary">
-              <span className="text-ink">{isEn ? "Fast check" : "快决策校验"}</span>
+              <span className="text-ink">{isEn ? "Fast helper" : "快判搭档"}</span>
               <span className="text-ink-muted">→</span>
-              <span className="text-ink">{isEn ? "Replay" : "一键重跑"}</span>
+              <span className="text-ink">{isEn ? "1-click replay" : "一键重跑"}</span>
               <span className="text-ink-muted">→</span>
-              <span className="font-medium text-[#236c4e]">SKILL.md</span>
+              <span className="font-medium text-[#236c4e]">{isEn ? "Reusable skill" : "存为常用技能"}</span>
             </div>
           </article>
 
@@ -161,18 +161,18 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </p>
             </div>
 
-            <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[12px] text-ink">
-              <span>
-                {"<30ms"}{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "Context" : "感知"}</span>
+            <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px] text-ink-secondary">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
+                <span>{isEn ? "Instant suggestions" : "点开即得建议"}</span>
               </span>
-              <span>
-                {"2h→12h"}{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "Backoff" : "静默退避"}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
+                <span>{isEn ? "Auto-quiets if ignored" : "忽略自动安静"}</span>
               </span>
-              <span>
-                {"15m"}{" "}
-                <span className="font-sans text-ink-muted">{isEn ? "TTL" : "过期隐去"}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]/75" />
+                <span>{isEn ? "Fades cleanly" : "过期自动收起"}</span>
               </span>
             </div>
           </article>
@@ -193,7 +193,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                   <ShieldIcon className="h-3.5 w-3.5" />
                   <span>04</span>
                 </span>
-                <span className="font-mono text-ink-muted">4 / 4 · AES-256</span>
+                <span className="font-mono text-ink-muted">4 / 4</span>
               </div>
               <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                 {dict.bentoSection.permissionsTitle}
@@ -214,8 +214,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
               </div>
               <p className="mt-2.5 text-[12.5px] text-ink-muted">
                 {isEn
-                  ? "Accessibility · Screen · Mic · Automation · Hardware-bound HMAC vault"
-                  : "辅助功能 · 录屏 · 麦克风 · 自动化 · 硬件绑定加密保险箱"}
+                  ? "Accessibility · Screen · Mic · Automation · Encrypted locally"
+                  : "辅助功能 · 录屏 · 麦克风 · 自动化 · 密钥本机加密"}
               </p>
             </div>
           </article>

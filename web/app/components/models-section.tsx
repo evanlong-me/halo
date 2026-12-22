@@ -79,10 +79,10 @@ export function ModelsSection() {
   }, [activeId]);
 
   const badgeLabel = (provider: HaloProviderInfo) => {
-    if (provider.oauth) return isEn ? "OAuth" : "订阅";
+    if (provider.oauth) return isEn ? "Sign in" : "订阅";
     if (provider.region === "local") return isEn ? "Local" : "离线";
-    if (provider.id === "typesafe") return isEn ? "Decision" : "决策";
-    if (provider.region === "gateway") return isEn ? "Gateway" : "网关";
+    if (provider.id === "typesafe") return isEn ? "Helper" : "搭档";
+    if (provider.region === "gateway") return isEn ? "Plan" : "聚合";
     if (provider.region === "china") return isEn ? "Plan" : "套餐";
     return isEn ? "Direct" : "直连";
   };

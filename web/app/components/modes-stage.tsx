@@ -714,15 +714,15 @@ export function ModesStage() {
               <span>
                 {isRealtime
                   ? isEn
-                    ? "5fps live vision + offline voice + AEC3 · Works with every model"
-                    : "5fps 实时看屏 + 离线语音 + 回声消除 · 任意模型皆可通话"
+                    ? "Live screen + offline voice · Works with every model"
+                    : "实时看屏 + 离线语音 · 任意模型皆可通话"
                   : isCircle
                     ? isEn
-                      ? "Hand-drawn circle · Soft pen lift & click-through"
-                      : "手绘圆圈不挡点击 · 打断约 64ms 柔和收笔"
+                      ? "Hand-drawn circle · Click-through & fades gently"
+                      : "手绘圆圈不挡点击 · 打断顺滑收笔"
                     : isEn
-                      ? "Speculative cursor pre-move · Replay or crystallize to SKILL.md"
-                      : "光标抢跑预移 · 留存轨迹可重跑或结晶为 SKILL.md"}
+                      ? "Moves smoothly as it decides · Replay in 1 click anytime"
+                      : "边想边动快半拍 · 常用流程一键重跑"}
               </span>
             </span>
             <span className="font-mono">⎋</span>

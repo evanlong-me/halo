@@ -123,7 +123,7 @@ export function LocalFirstSection() {
                 key={row.path}
                 className="flex flex-col justify-between gap-1 rounded-xl bg-white/75 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-3"
               >
-                <span className="truncate font-mono text-[12.5px] font-medium text-ink">
+                <span className="font-medium text-ink">
                   {row.path}
                 </span>
                 <span className="flex shrink-0 items-center gap-2 text-[12.5px] text-ink-muted">
