@@ -17,7 +17,11 @@
 import { Native, type ScreenStreamPulse } from "../native";
 import { logEvent } from "./logger";
 
-export type VisualDriftKind = "app_switched" | "scene_shifted";
+export type VisualDriftKind =
+  | "app_switched"
+  | "scene_shifted"
+  | "mid_action_focus_steal"
+  | "mid_action_scene_jump";
 
 export interface VisualDriftEvent {
   kind: VisualDriftKind;
@@ -141,6 +145,79 @@ export function evaluateExternalVisualDrift(params: {
   return null;
 }
 
+const APP_SWITCHING_TOOLS = new Set([
+  "open_app",
+  "open_url",
+  "open_path",
+  "keyboard_hotkey",
+]);
+
+const LOCAL_CANVAS_OR_POINTER_TOOLS = new Set([
+  "mouse_sketch",
+  "mouse_drag",
+  "mouse_click",
+  "annotate_screen",
+]);
+
+/**
+ * Always-On Sight (`Look-While-Acting`) detector evaluated WHILE Halo's hand is actively moving,
+ * drawing, clicking, or typing (`selfActionInFlight === true`).
+ *
+ * Normal local screen evolution caused by Halo's own strokes or typing inside the target app is
+ * recognized as expected progress (`null`), whereas an unexpected app/popup stealing focus OR a
+ * massive whole-screen jump (`driftRatio >= 0.54`) during a local pointer/sketch stroke surfaces
+ * immediately so `HandMotorBus` can gracefully soft-lift and let the brain re-observe in real time.
+ */
+export function evaluateMidActionVisualAnomaly(params: {
+  pulse: ScreenStreamPulse;
+  expectedApp?: string;
+  activeToolName?: string | null;
+  sceneJumpThreshold?: number;
+}): VisualDriftEvent | null {
+  const { pulse } = params;
+  if (!pulse.running || pulse.seq <= 0) return null;
+  const tool = (params.activeToolName ?? "").trim();
+  if (!tool || APP_SWITCHING_TOOLS.has(tool)) return null;
+
+  const prevApp = (params.expectedApp ?? "").trim();
+  const currentApp = (pulse.frontmostApp ?? "").trim();
+  const overlayFlickerOnly =
+    isHaloSelfAppName(currentApp) ||
+    isTransientOverlayAppName(currentApp) ||
+    (isTransientOverlayAppName(prevApp) && pulse.driftRatio < 0.08);
+
+  const rawAppSwitched =
+    Boolean(prevApp) && Boolean(currentApp)
+      ? prevApp !== currentApp
+      : Boolean(pulse.frontmostChangedSinceBaseline);
+  const focusStolen = rawAppSwitched && !overlayFlickerOnly;
+
+  if (focusStolen) {
+    return {
+      kind: "mid_action_focus_steal",
+      seq: pulse.seq,
+      driftRatio: pulse.driftRatio,
+      prevApp,
+      currentApp,
+      summary: `执行 ${tool} 途中前台窗口意外切换为「${currentApp || "新窗口"}」（原为「${prevApp || "原窗口"}」）`,
+    };
+  }
+
+  const jumpThreshold = params.sceneJumpThreshold ?? 0.54;
+  if (LOCAL_CANVAS_OR_POINTER_TOOLS.has(tool) && pulse.driftRatio >= jumpThreshold) {
+    return {
+      kind: "mid_action_scene_jump",
+      seq: pulse.seq,
+      driftRatio: pulse.driftRatio,
+      prevApp,
+      currentApp,
+      summary: `执行 ${tool} 途中画面发生剧烈跳转（变化幅度约 ${Math.round(pulse.driftRatio * 100)}%）`,
+    };
+  }
+
+  return null;
+}
+
 /**
  * Pure deterministic Pre-Action Visual Guard evaluated in <0.1ms right before executing a
  * coordinate- or focus-sensitive GUI tool, preventing blind clicks/typing onto a screen that
@@ -245,6 +322,8 @@ export interface LiveVisualSyncControllerOptions {
   pulseProbe?: () => Promise<ScreenStreamPulse>;
   /** Fires when an external scene shift occurs while Halo is speaking/thinking. */
   onExternalSceneShift?: (event: VisualDriftEvent) => void;
+  /** Fires IMMEDIATELY if an unexpected focus steal or massive scene jump happens WHILE Halo's hand is acting (`Look-While-Acting`). */
+  onMidActionAnomaly?: (event: VisualDriftEvent) => void;
   /** Optional clear hook invoked when an external scene shift invalidates active on-screen annotations. */
   onClearStaleAnnotation?: (event: VisualDriftEvent) => void;
 }
@@ -258,12 +337,14 @@ export class LiveVisualSyncController {
   private readonly selfActionGraceMs: number;
   private readonly pulseProbe: () => Promise<ScreenStreamPulse>;
   private readonly onExternalSceneShift?: (event: VisualDriftEvent) => void;
+  private readonly onMidActionAnomaly?: (event: VisualDriftEvent) => void;
   private readonly onClearStaleAnnotation?: (event: VisualDriftEvent) => void;
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
   private stopped = false;
   private selfActionDepth = 0;
+  private activeSelfToolName: string | null = null;
   private lastSelfActionEndedAt = 0;
   private baselineApp = "";
   private baselineSeq = 0;
@@ -279,6 +360,7 @@ export class LiveVisualSyncController {
     this.selfActionGraceMs = Math.max(150, opts.selfActionGraceMs ?? 1200);
     this.pulseProbe = opts.pulseProbe ?? (() => Native.screenStreamPulse());
     this.onExternalSceneShift = opts.onExternalSceneShift;
+    this.onMidActionAnomaly = opts.onMidActionAnomaly;
     this.onClearStaleAnnotation = opts.onClearStaleAnnotation;
   }
 
@@ -314,12 +396,18 @@ export class LiveVisualSyncController {
     this.hasActiveAnnotation = active;
   }
 
-  beginSelfAction(): void {
+  beginSelfAction(toolName?: string): void {
     this.selfActionDepth += 1;
+    if (toolName?.trim()) {
+      this.activeSelfToolName = toolName.trim();
+    }
   }
 
   endSelfAction(opts?: { updatedFrontmostApp?: string }): void {
     this.selfActionDepth = Math.max(0, this.selfActionDepth - 1);
+    if (this.selfActionDepth === 0) {
+      this.activeSelfToolName = null;
+    }
     this.lastSelfActionEndedAt = Date.now();
     if (opts?.updatedFrontmostApp?.trim()) {
       this.baselineApp = opts.updatedFrontmostApp.trim();
@@ -345,6 +433,40 @@ export class LiveVisualSyncController {
       if (this.stopped || !pulse.running || pulse.seq <= this.lastHandledShiftSeq) {
         return null;
       }
+      // Always-On Sight (`Look-While-Acting`): even while Halo's hand is actively executing a tool,
+      // keep watching the 5fps SCStream pulse so unexpected focus steals or massive screen jumps
+      // trigger an immediate graceful hand soft-lift instead of blind continuation.
+      if (this.selfActionDepth > 0) {
+        const anomaly = evaluateMidActionVisualAnomaly({
+          pulse,
+          expectedApp: this.baselineApp,
+          activeToolName: this.activeSelfToolName,
+        });
+        if (!anomaly) return null;
+        this.lastHandledShiftSeq = anomaly.seq;
+        this.pendingShiftNote = anomaly.summary;
+        if (anomaly.currentApp && !isHaloSelfAppName(anomaly.currentApp)) {
+          this.baselineApp = anomaly.currentApp;
+        }
+        logEvent({
+          level: "debug",
+          module: "screen",
+          event: "screen.mid_action_anomaly",
+          ok: true,
+          msg: `Live SCStream detected mid-action anomaly: ${anomaly.summary}`,
+          data: {
+            kind: anomaly.kind,
+            tool: this.activeSelfToolName,
+            seq: anomaly.seq,
+            driftRatio: anomaly.driftRatio,
+            prevApp: anomaly.prevApp,
+            currentApp: anomaly.currentApp,
+          },
+        });
+        this.onMidActionAnomaly?.(anomaly);
+        return anomaly;
+      }
+
       const msSinceSelf =
         this.lastSelfActionEndedAt > 0 ? Date.now() - this.lastSelfActionEndedAt : 99_999;
       const drift = evaluateExternalVisualDrift({

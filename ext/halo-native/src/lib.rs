@@ -360,6 +360,10 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             mac_tools::cancel_active_execution();
             Ok(r#"{"ok":true}"#.to_string())
         }
+        "soft_finish_active_stroke" => {
+            mac_tools::soft_finish_active_input();
+            Ok(r#"{"ok":true}"#.to_string())
+        }
         "stop_capture_stream" => {
             mac_tools::stop_capture_stream();
             Ok(r#"{"ok":true}"#.to_string())
@@ -1015,6 +1019,84 @@ mod tests {
             p_turn[0].total_ms,
             p_straight[0].total_ms
         );
+    }
+
+    #[test]
+    fn canvas_sketch_4d_pressure_differentiates_light_medium_heavy_and_soft_lift_dispatches() {
+        let base_curve = vec![vec![
+            (200.0, 400.0, None, None),
+            (320.0, 320.0, None, None),
+            (460.0, 350.0, None, None),
+            (580.0, 300.0, None, None),
+        ]];
+        let light = mac_tools::plan_canvas_sketch_strokes_ex(
+            &base_curve,
+            Some("sketch"),
+            Some("thoughtful"),
+            Some("light"),
+            None,
+            None,
+        );
+        let medium = mac_tools::plan_canvas_sketch_strokes_ex(
+            &base_curve,
+            Some("sketch"),
+            Some("thoughtful"),
+            Some("medium"),
+            None,
+            None,
+        );
+        let heavy = mac_tools::plan_canvas_sketch_strokes_ex(
+            &base_curve,
+            Some("sketch"),
+            Some("thoughtful"),
+            Some("heavy"),
+            None,
+            None,
+        );
+
+        let (_, _, p_light_mid) =
+            mac_tools::sample_planned_canvas_stroke_4d(&light[0], (light[0].total_ms as f64) * 0.5);
+        let (_, _, p_med_mid) =
+            mac_tools::sample_planned_canvas_stroke_4d(&medium[0], (medium[0].total_ms as f64) * 0.5);
+        let (_, _, p_heavy_mid) =
+            mac_tools::sample_planned_canvas_stroke_4d(&heavy[0], (heavy[0].total_ms as f64) * 0.5);
+
+        assert!(p_light_mid < 0.42 && p_med_mid > p_light_mid + 0.15 && p_heavy_mid > p_med_mid + 0.15);
+        assert!(light[0].entry_dwell_ms < medium[0].entry_dwell_ms && medium[0].entry_dwell_ms < heavy[0].entry_dwell_ms);
+        assert!(light[0].total_ms < heavy[0].total_ms, "heavy brushwork should feel more deliberate than light sweep");
+
+        // Entry taper (轻入锋) & exit lift-off taper (轻提收锋) are lighter than mid-stroke body
+        let (_, _, p_entry) = mac_tools::sample_planned_canvas_stroke_4d(&medium[0], 0.0);
+        let (_, _, p_exit) =
+            mac_tools::sample_planned_canvas_stroke_4d(&medium[0], medium[0].total_ms as f64);
+        assert!(p_entry < p_med_mid && p_exit < p_med_mid);
+
+        // Explicit per-waypoint pressure curve (light -> heavy -> light) interpolates smoothly
+        let sculpted = vec![vec![
+            (200.0, 400.0, None, Some(0.20)),
+            (350.0, 340.0, None, Some(0.95)),
+            (500.0, 400.0, None, Some(0.18)),
+        ]];
+        let p_sculpted = mac_tools::plan_canvas_sketch_strokes_ex(
+            &sculpted,
+            Some("fluid"),
+            Some("thoughtful"),
+            Some("medium"),
+            None,
+            None,
+        );
+        let (_, _, ps_mid) = mac_tools::sample_planned_canvas_stroke_4d(
+            &p_sculpted[0],
+            (p_sculpted[0].total_ms as f64) * 0.5,
+        );
+        let (_, _, ps_end) = mac_tools::sample_planned_canvas_stroke_4d(
+            &p_sculpted[0],
+            p_sculpted[0].total_ms as f64,
+        );
+        assert!(ps_mid > 0.70 && ps_end < 0.25);
+
+        let soft_res = dispatch("soft_finish_active_stroke", "{}").unwrap();
+        assert!(soft_res.contains(r#""ok":true"#));
     }
 
     #[test]

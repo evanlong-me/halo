@@ -415,6 +415,7 @@ export const Native = {
   openSystemSettings: (url: string) => callBridge<{ ok: boolean }>("open_system_settings", { url }),
   revealAppInFinder: () => callBridge<{ ok: boolean }>("reveal_app_in_finder"),
   cancelActiveExecution: () => callBridge<{ ok: boolean }>("cancel_active_execution"),
+  softFinishActiveStroke: () => callBridge<{ ok: boolean }>("soft_finish_active_stroke"),
   stopCaptureStream: () => callBridge<{ ok: boolean }>("stop_capture_stream"),
   screenStreamPulse: () => callBridge<ScreenStreamPulse>("screen_stream_pulse"),
   screenStreamMarkBaseline: () => callBridge<{ ok: boolean }>("screen_stream_mark_baseline"),
@@ -462,9 +463,11 @@ export const Native = {
     y: number;
     x2?: number;
     y2?: number;
-    strokes?: Array<Array<{ x: number; y: number; pauseMs?: number }>>;
+    strokes?: Array<Array<{ x: number; y: number; pauseMs?: number; pressure?: number }>>;
     sketchStyle?: "sketch" | "fluid" | "precise";
     sketchPace?: "delicate" | "thoughtful" | "expressive";
+    sketchWeight?: "light" | "medium" | "heavy";
+    strokeWeights?: Array<"light" | "medium" | "heavy" | null>;
     coordinateSpace?: "image" | "logical";
     imageWidth?: number;
     imageHeight?: number;

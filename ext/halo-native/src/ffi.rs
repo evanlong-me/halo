@@ -81,10 +81,14 @@ mod mac {
     const kCGMouseEventClickState: u32 = 1;
     const kCGMouseEventDeltaX: u32 = 4;
     const kCGMouseEventDeltaY: u32 = 5;
+    const kCGTabletEventPointPressure: u32 = 18;
     const kCGEventTargetUnixProcessID: u32 = 40;
     const kCGEventSourceUserData: u32 = 42;
     const kCGEventWindowUnderMousePointerLegacy: u32 = 51;
     const kCGScrollEventUnitLine: u32 = 1;
+    const kCGMouseEventPressure: u32 = 87;
+    const kCGMouseEventSubtype: u32 = 89;
+    const kCGEventMouseSubtypeTabletPoint: i64 = 1;
     const kCGMouseEventWindowUnderMousePointer: u32 = 91;
     const kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent: u32 = 92;
 
@@ -256,6 +260,7 @@ mod mac {
         );
         fn CGEventSetFlags(event: CGEventRef, flags: u64);
         fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+        fn CGEventSetDoubleValueField(event: CGEventRef, field: u32, value: f64);
         fn CGEventPost(tap: u32, event: CGEventRef);
         fn CGEventPostToPid(pid: i32, event: CGEventRef);
 
@@ -1214,14 +1219,27 @@ mod mac {
         completed
     }
 
-    /// Executes one or more continuous, human-paced curved brush strokes on a real canvas/drawing
+    /// Attaches native macOS TabletPoint pressure fields (`[0.08, 1.0]`) onto a mouse event so
+    /// pressure-aware apps & web canvases (`PointerEvent.pressure`, Photoshop, Krita, PaintMoo,
+    /// Freeform, etc.) respond directly to Halo's light/medium/heavy brush force.
+    unsafe fn apply_native_pressure(ev: CGEventRef, pressure: f64) {
+        let p = pressure.clamp(0.05, 1.0);
+        unsafe {
+            CGEventSetIntegerValueField(ev, kCGMouseEventSubtype, kCGEventMouseSubtypeTabletPoint);
+            CGEventSetDoubleValueField(ev, kCGMouseEventPressure, p);
+            CGEventSetDoubleValueField(ev, kCGTabletEventPointPressure, p);
+        }
+    }
+
+    /// Executes one or more continuous, human-paced 4D curved brush strokes on a real canvas/drawing
     /// app (`PaintMoo`, `Excalidraw`, `Freeform`, `Figma`, `Photoshop`, etc.) at ~125Hz:
     /// - Curved wrist-arc air approach + gentle pre-landing aim settle ("落笔前瞄一眼")
     /// - Smooth centripetal Catmull-Rom curves with Two-Thirds Power Law bend slowdown ("绕弯儿")
-    /// - Brief organic thinking hesitations at sharp turns & between strokes ("边画边想")
+    /// - Native 4D macOS TabletPoint pressure + light/medium/heavy velocity-dwell coupling ("重笔轻笔")
+    /// - Graceful ~64ms soft-lift taper on `is_soft_finish()` (no abrupt mid-canvas freeze)
     /// - Guaranteed clean `MouseUp` release even if cancelled mid-stroke.
     #[allow(clippy::too_many_arguments)]
-    pub fn mouse_sketch_strokes<A, S, D, E, C>(
+    pub fn mouse_sketch_strokes<A, S, D, E, C, F>(
         anchor_x: f64,
         anchor_y: f64,
         strokes: &[crate::mac_tools::PlannedCanvasStroke],
@@ -1233,6 +1251,7 @@ mod mac {
         mut on_drag_step: D,
         mut on_drag_end: E,
         mut is_cancelled: C,
+        mut is_soft_finish: F,
     ) -> bool
     where
         A: FnMut(f64, f64),
@@ -1240,6 +1259,7 @@ mod mac {
         D: FnMut(f64, f64),
         E: FnMut(f64, f64),
         C: FnMut() -> bool,
+        F: FnMut() -> bool,
     {
         if strokes.is_empty() {
             return true;
@@ -1268,15 +1288,16 @@ mod mac {
         let mut cur_y = anchor_y;
 
         for (stroke_idx, stroke) in strokes.iter().enumerate() {
-            if is_cancelled() {
+            if is_cancelled() || is_soft_finish() {
                 on_drag_end(cur_x, cur_y);
-                return false;
+                return !is_cancelled();
             }
             let Some(first_sample) = stroke.samples.first() else {
                 continue;
             };
             let start_x = first_sample.x;
             let start_y = first_sample.y;
+            let start_pressure = first_sample.pressure;
 
             let use_aim_hover =
                 stroke.pre_aim_ms >= 55 && stroke.aim_offset.0.hypot(stroke.aim_offset.1) >= 1.5;
@@ -1308,10 +1329,10 @@ mod mac {
                 approach_y,
                 glide_ms,
                 &mut on_approach_step,
-                &mut is_cancelled,
+                &mut || is_cancelled() || is_soft_finish(),
             ) {
                 on_drag_end(cur_x, cur_y);
-                return false;
+                return !is_cancelled();
             }
             cur_x = approach_x;
             cur_y = approach_y;
@@ -1323,9 +1344,9 @@ mod mac {
                 const AIM_FRAME_MS: u64 = 10;
                 let mut aim_idx: u64 = 1;
                 loop {
-                    if is_cancelled() {
+                    if is_cancelled() || is_soft_finish() {
                         on_drag_end(cur_x, cur_y);
-                        return false;
+                        return !is_cancelled();
                     }
                     let target = Duration::from_millis(aim_idx.saturating_mul(AIM_FRAME_MS));
                     let sleep_to = if target < aim_dur { target } else { aim_dur };
@@ -1333,9 +1354,9 @@ mod mac {
                     if sleep_to > elapsed {
                         thread::sleep(sleep_to - elapsed);
                     }
-                    if is_cancelled() {
+                    if is_cancelled() || is_soft_finish() {
                         on_drag_end(cur_x, cur_y);
-                        return false;
+                        return !is_cancelled();
                     }
                     let frac = (aim_t0.elapsed().as_secs_f64() / aim_dur.as_secs_f64()).clamp(0.0, 1.0);
                     let u = crate::mac_tools::ease_in_out_natural(frac);
@@ -1356,35 +1377,43 @@ mod mac {
             let start_pt = CGPoint { x: start_x, y: start_y };
             let mut last_pt = start_pt;
             let mut stroke_completed = true;
+            let mut soft_lifted = false;
 
             unsafe {
                 warp_cursor(start_x, start_y);
                 post_tagged_mouse_moved(src_ptr, start_x, start_y);
-                thread::sleep(Duration::from_millis(12));
-                if is_cancelled() {
+                thread::sleep(Duration::from_millis(10));
+                if is_cancelled() || is_soft_finish() {
                     on_drag_end(start_x, start_y);
-                    return false;
+                    return !is_cancelled();
                 }
                 on_drag_start(start_x, start_y);
                 if let Some(down) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, down_type, start_pt, btn)) {
                     tag_event(down.0);
                     CGEventSetFlags(down.0, modifiers);
+                    apply_native_pressure(down.0, start_pressure);
                     CGEventPost(kCGHIDEventTap, down.0);
                 }
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(stroke.entry_dwell_ms.clamp(8, 65)));
 
-                const FRAME_MS: u64 = 8; // ~125Hz continuous curved brushstroke cadence
+                const FRAME_MS: u64 = 8; // ~125Hz continuous 4D curved brushstroke cadence
                 let total_dur = Duration::from_millis(stroke.total_ms.max(90));
                 let total_ms_f = stroke.total_ms.max(90) as f64;
                 let t0 = Instant::now();
                 let mut prev_x = start_x;
                 let mut prev_y = start_y;
                 let mut frame_idx: u64 = 1;
+                let mut soft_taper_remaining: u8 = 0;
 
                 loop {
                     if is_cancelled() {
                         stroke_completed = false;
                         break;
+                    }
+                    if soft_taper_remaining == 0 && is_soft_finish() {
+                        // Graceful 8-frame (~64ms) feather lift-off instead of abrupt freeze
+                        soft_taper_remaining = 8;
+                        soft_lifted = true;
                     }
                     let target_t = Duration::from_millis(frame_idx.saturating_mul(FRAME_MS));
                     let sleep_target = if target_t < total_dur { target_t } else { total_dur };
@@ -1398,10 +1427,16 @@ mod mac {
                     }
                     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let done = elapsed_ms >= total_ms_f || sleep_target >= total_dur;
-                    let (px, py) = if done {
-                        crate::mac_tools::sample_planned_canvas_stroke(stroke, total_ms_f + 1.0)
+                    let (px, py, base_p) = if done {
+                        crate::mac_tools::sample_planned_canvas_stroke_4d(stroke, total_ms_f + 1.0)
                     } else {
-                        crate::mac_tools::sample_planned_canvas_stroke(stroke, elapsed_ms)
+                        crate::mac_tools::sample_planned_canvas_stroke_4d(stroke, elapsed_ms)
+                    };
+                    let eff_p = if soft_taper_remaining > 0 {
+                        let frac = (soft_taper_remaining as f64) / 8.0;
+                        (base_p * frac).max(0.08)
+                    } else {
+                        base_p
                     };
                     let dx = px - prev_x;
                     let dy = py - prev_y;
@@ -1413,6 +1448,7 @@ mod mac {
                     if let Some(drag) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, drag_type, pt, btn)) {
                         tag_event(drag.0);
                         CGEventSetFlags(drag.0, modifiers);
+                        apply_native_pressure(drag.0, eff_p);
                         let idx = dx.round() as i64;
                         let idy = dy.round() as i64;
                         if idx != 0 || idy != 0 {
@@ -1422,22 +1458,29 @@ mod mac {
                         CGEventPost(kCGHIDEventTap, drag.0);
                     }
                     on_drag_step(px, py);
+                    if soft_taper_remaining > 0 {
+                        soft_taper_remaining -= 1;
+                        if soft_taper_remaining == 0 {
+                            break;
+                        }
+                    }
                     if done {
                         break;
                     }
                     frame_idx += 1;
                 }
 
-                if stroke_completed {
-                    thread::sleep(Duration::from_millis(16));
+                if stroke_completed && !soft_lifted {
+                    thread::sleep(Duration::from_millis(stroke.exit_dwell_ms.clamp(8, 50)));
                 }
-                // ALWAYS release mouse button cleanly even if cancelled mid-stroke!
+                // ALWAYS release mouse button cleanly even if cancelled or soft-lifted mid-stroke!
                 if let Some(up) = CfOwned::new(CGEventCreateMouseEvent(src_ptr, up_type, last_pt, btn)) {
                     tag_event(up.0);
                     CGEventSetFlags(up.0, modifiers);
+                    apply_native_pressure(up.0, 0.05);
                     CGEventPost(kCGHIDEventTap, up.0);
                 }
-                thread::sleep(Duration::from_millis(12));
+                thread::sleep(Duration::from_millis(10));
             }
 
             cur_x = last_pt.x;
@@ -1447,6 +1490,9 @@ mod mac {
             if !stroke_completed {
                 return false;
             }
+            if soft_lifted {
+                return true;
+            }
 
             // Inter-stroke "抬笔看一眼 / 边画边想" viewing pause before gliding to the next contour
             if stroke_idx + 1 < strokes.len() && stroke.post_think_ms > 0 {
@@ -1455,6 +1501,9 @@ mod mac {
                 while think_t0.elapsed() < think_dur {
                     if is_cancelled() {
                         return false;
+                    }
+                    if is_soft_finish() {
+                        return true;
                     }
                     let rem = think_dur.saturating_sub(think_t0.elapsed());
                     thread::sleep(rem.min(Duration::from_millis(16)));

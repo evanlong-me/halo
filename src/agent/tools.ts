@@ -325,17 +325,23 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "mouse_sketch",
     description:
-      "Draw organic, curved, human-paced brushstrokes directly inside a real canvas/whiteboard/painting app (PaintMoo, Excalidraw, Freeform, Kleki, Figma, Photoshop, Sketchbook, etc.) by holding the real mouse button along smooth Catmull-Rom splines with natural bend deceleration ('绕弯儿'), subtle hand-drawn contour ('勾勒感'), and thoughtful '边画边想' pauses at turns and between strokes. Pass 1 to 6 expressive curved strokes per beat (each with 4-14 waypoints tracing a continuous contour), then inspect the live canvas before layering the next phase.",
+      "Draw organic, curved, human-paced 4D brushstrokes (position, curvature, rhythm, and real light/medium/heavy brush pressure) directly inside any canvas/whiteboard/painting app (PaintMoo, Excalidraw, Freeform, Kleki, Figma, Photoshop, Sketchbook, etc.). Holds the real mouse with native macOS TabletPoint pressure + velocity-dwell coupling ('重笔轻笔'), Catmull-Rom bend slowdown ('绕弯儿'), and subtle hand-drawn contour ('勾勒感'). Keep each beat compact (1 to 3 expressive curved strokes) so live vision, brain, voice, and hand stay continuously co-scheduled instead of executing blindly.",
     parameters: {
       type: "object",
       properties: {
         strokes: {
           type: "array",
           description:
-            "1 to 6 continuous curved brushstrokes to sketch in this artistic beat. Each stroke contains ordered `points` along one flowing contour (e.g. horse ear -> arched neck -> flowing back -> curved rump).",
+            "1 to 4 continuous curved brushstrokes to sketch in this micro-beat. Each stroke contains ordered `points` along one flowing contour and optional per-stroke `weight` ('light' | 'medium' | 'heavy').",
           items: {
             type: "object",
             properties: {
+              weight: {
+                type: "string",
+                enum: ["light", "medium", "heavy"],
+                description:
+                  "Optional brush pressure weight for THIS stroke: 'light' (轻笔起稿/辅线/飞白), 'medium' (中笔常规轮廓), 'heavy' (重笔压实骨架/转折顿挫/厚涂).",
+              },
               points: {
                 type: "array",
                 description:
@@ -350,6 +356,11 @@ export const ALL_TOOLS: ToolSpec[] = [
                       description:
                         "Optional brief thinking hesitation (60-350ms) while keeping brush down at a key turn/inflection point.",
                     },
+                    pressure: {
+                      type: "number",
+                      description:
+                        "Optional explicit brush force at this waypoint in 0.1..1.0 (e.g. 0.25 light entry -> 0.90 heavy bend -> 0.20 feathery lift).",
+                    },
                   },
                   required: ["x", "y"],
                 },
@@ -357,6 +368,12 @@ export const ALL_TOOLS: ToolSpec[] = [
             },
             required: ["points"],
           },
+        },
+        weight: {
+          type: "string",
+          enum: ["light", "medium", "heavy"],
+          description:
+            "Default brush force for strokes that omit per-stroke `weight`: 'light' (轻笔起稿/轻描), 'medium' (中笔稳行, default), 'heavy' (重笔顿挫/压实).",
         },
         style: {
           type: "string",
@@ -382,7 +399,7 @@ export const ALL_TOOLS: ToolSpec[] = [
         },
         label: {
           type: "string",
-          description: "Short 2-6 char label for this sketching beat (e.g. '勾勒马颈', '绕弯画背', '扫出鬃毛').",
+          description: "Short 2-6 char label for this sketching beat (e.g. '轻笔起稿', '重笔勾马颈', '轻扫鬃毛').",
         },
         wait_for_speech: {
           type: "boolean",

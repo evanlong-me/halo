@@ -22,6 +22,7 @@ import {
   pruneEphemeralPayloads,
   sanitizeMessageHistory,
 } from "./src/agent/context";
+import { HandMotorBus, isSoftLiftCapableTool } from "./src/agent/hand-bus";
 import { InputGuard } from "./src/agent/input-guard";
 import { StreamingActionQueue } from "./src/agent/action-queue";
 import { buildAppAwareMemoryHint } from "./src/agent/knowledge";
@@ -62,6 +63,7 @@ import {
   isVisualTeardownToolCall,
   openAgent,
   parseSketchStrokesArg,
+  parseSketchStrokesDetailedArg,
   parseSoftResetIntent,
   partitionToolCallBatch,
   resetFlowStateForTests,
@@ -109,6 +111,7 @@ import {
 } from "./src/agent/sessions";
 import {
   evaluateExternalVisualDrift,
+  evaluateMidActionVisualAnomaly,
   evaluatePreActionVisualGuard,
   formatLiveVideoStreamTelemetry,
   isTransientOverlayAppName,
@@ -7183,4 +7186,159 @@ test("unified OpenRouter catalog sync maps all providers safely with real vision
   } finally {
     resetOpenRouterCatalogForTest();
   }
+});
+
+test("HandMotorBus dual-slot soft-lift, 4D brush pressure parsing, and Always-On Look-While-Acting visual anomaly detection", async () => {
+  // 1. 4D per-stroke weight and per-waypoint pressure parsing
+  const detailed = parseSketchStrokesDetailedArg([
+    {
+      weight: "light",
+      points: [
+        { x: 200, y: 300, pressure: 0.22 },
+        { x: 350, y: 260, pause_ms: 90, pressure: 0.35 },
+      ],
+    },
+    {
+      weight: "heavy",
+      points: [
+        { x: 350, y: 260, pressure: 0.92 },
+        { x: 520, y: 340, pressure: 0.85 },
+      ],
+    },
+  ]);
+  expect(detailed.length).toBe(2);
+  expect(detailed[0].weight).toBe("light");
+  expect(detailed[0].points[0].pressure).toBe(0.22);
+  expect(detailed[1].weight).toBe("heavy");
+  expect(detailed[1].points[0].pressure).toBe(0.92);
+  expect(isSoftLiftCapableTool("mouse_sketch")).toBe(true);
+  expect(isSoftLiftCapableTool("mouse_click")).toBe(false);
+
+  // 2. Always-On Sight (`evaluateMidActionVisualAnomaly`): normal local strokes do NOT false-alarm,
+  //    while unexpected focus steal or massive scene jump fires immediately MID-ACTION!
+  const normalDrawPulse = {
+    running: true,
+    seq: 40,
+    baselineSeq: 38,
+    frameAgeMs: 40,
+    quietMs: 80,
+    motionActive: true,
+    lastChangeRatio: 0.12,
+    driftRatio: 0.14,
+    frontmostApp: "Google Chrome",
+    frontmostPid: 100,
+    frontmostChangedSinceBaseline: false,
+    sceneShifted: false,
+  };
+  expect(
+    evaluateMidActionVisualAnomaly({
+      pulse: normalDrawPulse,
+      expectedApp: "Google Chrome",
+      activeToolName: "mouse_sketch",
+    }),
+  ).toBeNull();
+
+  const focusStealPulse = {
+    ...normalDrawPulse,
+    seq: 41,
+    frontmostApp: "System Settings",
+    frontmostChangedSinceBaseline: true,
+  };
+  expect(
+    evaluateMidActionVisualAnomaly({
+      pulse: focusStealPulse,
+      expectedApp: "Google Chrome",
+      activeToolName: "mouse_sketch",
+    })?.kind,
+  ).toBe("mid_action_focus_steal");
+
+  // Intentional app launcher (`open_app`) does NOT trigger focus-steal anomaly
+  expect(
+    evaluateMidActionVisualAnomaly({
+      pulse: focusStealPulse,
+      expectedApp: "Google Chrome",
+      activeToolName: "open_app",
+    }),
+  ).toBeNull();
+
+  const sceneJumpPulse = {
+    ...normalDrawPulse,
+    seq: 42,
+    driftRatio: 0.62,
+    sceneShifted: true,
+  };
+  expect(
+    evaluateMidActionVisualAnomaly({
+      pulse: sceneJumpPulse,
+      expectedApp: "Google Chrome",
+      activeToolName: "mouse_sketch",
+    })?.kind,
+  ).toBe("mid_action_scene_jump");
+
+  // 3. LiveVisualSyncController + HandMotorBus integration:
+  //    While Slot A is actively sketching, a mid-action anomaly triggers graceful soft-lift on Slot A
+  //    and silently supersedes stale queued Slot B strokes!
+  let softLiftCalls = 0;
+  let releaseSlotA!: () => void;
+  const handBus = new HandMotorBus({
+    softLiftSink: () => {
+      softLiftCalls += 1;
+    },
+  });
+
+  let anomalyCount = 0;
+  let currentPulse = normalDrawPulse;
+  const visualSync = new LiveVisualSyncController({
+    pulseProbe: async () => currentPulse,
+    onMidActionAnomaly: (ev) => {
+      anomalyCount += 1;
+      handBus.supersedeOlderBeats(2, { softLiftActive: true, reason: ev.summary });
+    },
+  });
+  visualSync.onFrameAnchored("Google Chrome", 38);
+  visualSync.beginSelfAction("mouse_sketch");
+
+  const slotAPromise = handBus.enqueue({
+    id: "stroke_1",
+    beatId: 1,
+    toolName: "mouse_sketch",
+    weight: "heavy",
+    softLiftCapable: true,
+    interruptible: true,
+    execute: () =>
+      new Promise<string>((resolve) => {
+        releaseSlotA = () => resolve("lifted_cleanly");
+      }),
+  });
+  const slotBPromise = handBus.enqueue({
+    id: "stroke_2",
+    beatId: 1,
+    toolName: "mouse_sketch",
+    weight: "light",
+    softLiftCapable: true,
+    interruptible: true,
+    execute: async () => "should_never_run",
+  });
+
+  // Normal drawing tick: eyes open, zero false alarms
+  await visualSync.tick();
+  expect(anomalyCount).toBe(0);
+  expect(softLiftCalls).toBe(0);
+  expect(handBus.formatTelemetry()).toContain("hand=active(mouse_sketch, weight=heavy");
+
+  // Sudden popup steals focus mid-stroke -> immediate soft-lift + Slot B superseded
+  currentPulse = focusStealPulse;
+  await visualSync.tick();
+  expect(anomalyCount).toBe(1);
+  expect(softLiftCalls).toBe(1);
+
+  const slotBRes = await slotBPromise;
+  expect(slotBRes.status).toBe("superseded");
+
+  releaseSlotA();
+  const slotARes = await slotAPromise;
+  expect(slotARes.status).toBe("executed");
+  expect(slotARes.softLifted).toBe(true);
+  visualSync.endSelfAction({ updatedFrontmostApp: "System Settings" });
+  visualSync.stop();
 });

@@ -86,6 +86,11 @@ import {
   type PlanStepStatus,
   type TaskPlanStep,
 } from "./context";
+import {
+  HandMotorBus,
+  isSoftLiftCapableTool,
+  type BrushWeight,
+} from "./hand-bus";
 import { InputGuard } from "./input-guard";
 import { StreamingActionQueue } from "./action-queue";
 import {
@@ -1302,10 +1307,10 @@ const SCREEN_DRAW_WRITE_RULE =
   "DIRECT ON-SCREEN DRAWING & WRITING (`annotate_screen`): You can draw hand-drawn shapes (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `bracket`, `check`, `cross`, `star`, `freehand`) and progressively write notes (`style: 'text'` or `text` param) directly on the user's screen—every stroke and character appears visibly with live cursor motion (never pops in). Set `keep_existing: true` to layer multiple marks or bullet notes together, and `style: 'clear'` to erase when done.";
 
 const CANVAS_SKETCHING_RULE = [
-  "HUMAN CANVAS SKETCHING (`mouse_sketch` — 边画边想、边画边绕弯儿):",
-  "- Whenever drawing, painting, or sketching inside a real canvas/whiteboard/painting app (PaintMoo, Excalidraw, Freeform, Kleki, Figma, Photoshop, Sketchbook, web canvases, etc.), ALWAYS use `mouse_sketch` instead of choppy straight-line `mouse_drag` segments.",
-  "- Draw like a real human artist: trace continuous curved contours with 4-14 ordered waypoints per stroke (e.g. arching smoothly around a horse's head -> neck -> back -> rump in one fluid bend rather than disconnected straight sticks), using `style: 'sketch'` (organic hand-drawn outlining with natural bend slowdown & corner thinking pauses) or `'fluid'` (sweeping oil/ink brushwork) and `pace: 'thoughtful'`.",
-  "- Work in natural '边画边想' artistic phases: draw 1-4 curved strokes per turn while briefly voicing your thought right alongside the brush (avoid `wait_for_speech: true` on `mouse_sketch` so voice and brushwork flow together), then observe the fresh live canvas frame, react naturally to proportion/flow, and layer the next curved contours.",
+  "ALWAYS-ON EYE-HAND-MOUTH CO-SCHEDULING & 4D BRUSHWORK (全时看屏、脑手随时调度、重笔轻笔意识):",
+  "- Across ALL desktop tasks (not only drawing), your eyes stay continuously live while your hands move—prefer crisp, reactive micro-beats (1-3 focused actions/strokes per beat) rather than blind giant batches, so your brain, voice, and hands can continuously react to the live screen and mid-task user guidance.",
+  "- Whenever drawing, painting, or sketching inside a real canvas/whiteboard/painting app (PaintMoo, Excalidraw, Freeform, Kleki, Figma, Photoshop, Sketchbook, etc.), ALWAYS use `mouse_sketch` with 4-14 ordered curved waypoints per stroke (never choppy straight-line `mouse_drag` sticks).",
+  "- Use conscious **light / medium / heavy** brushwork (`weight` per stroke and optional per-point `pressure` 0.1..1.0): lay light exploratory guides (`weight: 'light'`), flow confident contours (`weight: 'medium'`), anchor key structural bends/skeletons (`weight: 'heavy'`), and let voice flow right alongside the brush (keep `wait_for_speech` false on `mouse_sketch`).",
 ].join("\n");
 
 const SILENT_VISUAL_COMMUNICATION_RULE = [
@@ -1704,10 +1709,25 @@ export interface ParsedSketchPoint {
   x: number;
   y: number;
   pauseMs?: number;
+  pressure?: number;
+}
+
+export interface ParsedSketchStroke {
+  points: ParsedSketchPoint[];
+  weight?: BrushWeight;
+}
+
+function normalizeBrushWeight(raw: unknown): BrushWeight | undefined {
+  if (typeof raw !== "string") return undefined;
+  const low = raw.trim().toLowerCase();
+  if (low === "light" || low === "soft" || low === "thin") return "light";
+  if (low === "heavy" || low === "bold" || low === "strong" || low === "thick") return "heavy";
+  if (low === "medium" || low === "normal") return "medium";
+  return undefined;
 }
 
 /**
- * Parses a single stroke's waypoint list from either structured objects (`[{x, y, pause_ms?}]`)
+ * Parses a single stroke's waypoint list from either structured objects (`[{x, y, pause_ms?, pressure?}]`)
  * or shorthand coordinate pairs (`[[x, y], ...]`).
  */
 export function parseSketchPointsList(raw: unknown): ParsedSketchPoint[] {
@@ -1738,7 +1758,17 @@ export function parseSketchPointsList(raw: unknown): ParsedSketchPoint[] {
           Number.isFinite(pauseRaw) && pauseRaw > 0
             ? Math.min(600, Math.round(pauseRaw))
             : undefined;
-        out.push(pauseMs ? { x, y, pauseMs } : { x, y });
+        const pressureRaw = Number(obj.pressure ?? obj.force);
+        const pressure =
+          Number.isFinite(pressureRaw) && pressureRaw > 0
+            ? Math.max(0.08, Math.min(1.0, pressureRaw))
+            : undefined;
+        out.push({
+          x,
+          y,
+          ...(pauseMs ? { pauseMs } : {}),
+          ...(pressure !== undefined ? { pressure } : {}),
+        });
       }
     }
   }
@@ -1746,26 +1776,35 @@ export function parseSketchPointsList(raw: unknown): ParsedSketchPoint[] {
 }
 
 /**
- * Parses `mouse_sketch.strokes` supporting both `{ points: [{x, y, pause_ms?}] }` objects
- * and raw nested point arrays (`[[{x, y}], ...]` or `[[[x, y], ...], ...]`).
+ * Parses `mouse_sketch.strokes` supporting both `{ points: [{x, y, pause_ms?, pressure?}], weight? }`
+ * objects and raw nested point arrays, returning per-stroke metadata.
  */
-export function parseSketchStrokesArg(raw: unknown): ParsedSketchPoint[][] {
+export function parseSketchStrokesDetailedArg(raw: unknown): ParsedSketchStroke[] {
   if (!Array.isArray(raw)) return [];
-  const out: ParsedSketchPoint[][] = [];
+  const out: ParsedSketchStroke[] = [];
   for (const entry of raw) {
     if (out.length >= 12) break;
     let pts: ParsedSketchPoint[] = [];
+    let weight: BrushWeight | undefined;
     if (Array.isArray(entry)) {
       pts = parseSketchPointsList(entry);
     } else if (entry && typeof entry === "object") {
       const obj = entry as Record<string, unknown>;
       pts = parseSketchPointsList(obj.points ?? obj.path ?? obj.waypoints);
+      weight = normalizeBrushWeight(obj.weight ?? obj.brush_weight);
     }
     if (pts.length > 0) {
-      out.push(pts);
+      out.push(weight ? { points: pts, weight } : { points: pts });
     }
   }
   return out;
+}
+
+/**
+ * Backwards-compatible point-array view over `parseSketchStrokesDetailedArg`.
+ */
+export function parseSketchStrokesArg(raw: unknown): ParsedSketchPoint[][] {
+  return parseSketchStrokesDetailedArg(raw).map((s) => s.points);
 }
 
 /** Ref-counter for active `annotate_screen` / `mouse_sketch` strokes so JS takeover pollers never falsely interrupt drawing. */
@@ -2447,8 +2486,8 @@ async function executeToolBody(
     }
 
     case "mouse_sketch": {
-      const parsedStrokes = parseSketchStrokesArg(args.strokes);
-      if (parsedStrokes.length === 0) {
+      const detailedStrokes = parseSketchStrokesDetailedArg(args.strokes);
+      if (detailedStrokes.length === 0) {
         return {
           ok: false,
           summary: "画板勾勒参数为空",
@@ -2468,13 +2507,19 @@ async function executeToolBody(
           : rawPace === "expressive"
             ? "expressive"
             : "thoughtful";
+      const sketchWeight: BrushWeight = normalizeBrushWeight(args.weight) ?? "medium";
+      const strokeWeights = detailedStrokes.map((st) => st.weight ?? null);
       const sketchLabel =
         typeof args.label === "string" && args.label.trim()
           ? args.label.trim().slice(0, 12)
-          : "勾勒笔触";
+          : sketchWeight === "light"
+            ? "轻笔勾勒"
+            : sketchWeight === "heavy"
+              ? "重笔勾勒"
+              : "勾勒笔触";
 
-      const firstRaw = parsedStrokes[0][0];
-      const lastRawStroke = parsedStrokes[parsedStrokes.length - 1];
+      const firstRaw = detailedStrokes[0].points[0];
+      const lastRawStroke = detailedStrokes[detailedStrokes.length - 1].points;
       const lastRaw = lastRawStroke[lastRawStroke.length - 1];
       const anchorTarget = resolveTargetCoords({
         x: firstRaw.x,
@@ -2485,8 +2530,8 @@ async function executeToolBody(
         screen: args.screen,
       });
 
-      const resolvedStrokes = parsedStrokes.map((stroke) =>
-        stroke.map((pt) => {
+      const resolvedStrokes = detailedStrokes.map((stroke) =>
+        stroke.points.map((pt) => {
           const r = resolveTargetCoords({
             x: pt.x,
             y: pt.y,
@@ -2497,6 +2542,7 @@ async function executeToolBody(
             x: r.coordinateSpace === "image" ? pt.x : r.logicalX,
             y: r.coordinateSpace === "image" ? pt.y : r.logicalY,
             ...(pt.pauseMs ? { pauseMs: pt.pauseMs } : {}),
+            ...(pt.pressure !== undefined ? { pressure: pt.pressure } : {}),
           };
         }),
       );
@@ -2520,6 +2566,8 @@ async function executeToolBody(
           strokes: resolvedStrokes,
           sketchStyle,
           sketchPace,
+          sketchWeight,
+          strokeWeights: strokeWeights.some((w) => w !== null) ? strokeWeights : undefined,
           coordinateSpace: anchorTarget.coordinateSpace === "image" ? "image" : "logical",
           imageWidth:
             anchorTarget.coordinateSpace === "image"
@@ -2566,13 +2614,14 @@ async function executeToolBody(
           pointCount,
           style: sketchStyle,
           pace: sketchPace,
+          weight: sketchWeight,
         }),
         recordedStep: res.ok
           ? {
               kind: "drag",
               label: sketchLabel,
               tool: "mouse_sketch",
-              args: { style: sketchStyle, pace: sketchPace, strokeCount },
+              args: { style: sketchStyle, pace: sketchPace, weight: sketchWeight, strokeCount },
               logicalX: Math.round(anchorTarget.logicalX),
               logicalY: Math.round(anchorTarget.logicalY),
               logicalX2: Math.round(anchorTarget.logicalX2 ?? anchorTarget.logicalX),
@@ -3743,12 +3792,26 @@ async function runLoop(
   let controlSpeechScheduler: LiveSpeechBeatScheduler | null = null;
   let controlBeatSeq = 0;
   let activeControlBeatId = 0;
+  const controlHandBus = new HandMotorBus({
+    softLiftSink: () => Native.softFinishActiveStroke().catch(() => undefined),
+    hardAbortSink: () => Native.cancelActiveExecution().catch(() => undefined),
+  });
   const controlVisualSync = effectiveVision
     ? new LiveVisualSyncController({
         onExternalSceneShift: () => {
           const sched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
           if (sched && activeControlBeatId > 0) {
             sched.supersedeOlderBeats(activeControlBeatId, "visual_scene_shift");
+          }
+        },
+        onMidActionAnomaly: (anomaly) => {
+          controlHandBus.supersedeOlderBeats(activeControlBeatId + 1, {
+            softLiftActive: true,
+            reason: anomaly.summary,
+          });
+          const sched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
+          if (sched && activeControlBeatId > 0) {
+            sched.supersedeOlderBeats(activeControlBeatId + 1, "mid_action_anomaly");
           }
         },
         onClearStaleAnnotation: () => {
@@ -3926,9 +3989,46 @@ async function runLoop(
           }
         }
         const trackSelfVisual = Boolean(controlVisualSync && isVisibleDesktopActionTool(tc.name));
-        if (trackSelfVisual) controlVisualSync!.beginSelfAction();
+        if (trackSelfVisual) controlVisualSync!.beginSelfAction(tc.name);
         try {
-          const res = await executeTool(tc.name, tc.arguments, signalRef);
+          const runMotorAction = () => executeTool(tc.name, tc.arguments, signalRef);
+          let res: ToolExecOutcome;
+          if (isVisibleDesktopActionTool(tc.name)) {
+            const busOutcome = await controlHandBus.enqueue<ToolExecOutcome>({
+              id: tc.id,
+              beatId: activeControlBeatId,
+              toolName: tc.name,
+              label: typeof tc.arguments.label === "string" ? tc.arguments.label : undefined,
+              weight: normalizeBrushWeight(tc.arguments.weight),
+              softLiftCapable: isSoftLiftCapableTool(tc.name),
+              interruptible: true,
+              execute: runMotorAction,
+            });
+            if (busOutcome.status === "error") throw busOutcome.error;
+            if (busOutcome.status === "superseded" || busOutcome.status === "aborted") {
+              const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
+              return {
+                ok: false,
+                summary: "画面或指令已更新，已平滑收手并同步最新画面",
+                content: JSON.stringify({ ok: false, superseded: true }),
+                images: fresh?.images,
+              };
+            }
+            res = busOutcome.value!;
+            if (busOutcome.softLifted) {
+              const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
+              if (fresh) {
+                controlVisualSync?.onFrameAnchored(fresh.frontmostApp, fresh.streamSeq);
+              }
+              res = {
+                ...res,
+                summary: `${res.summary}（中途平滑收锋）`,
+                images: fresh?.images ?? res.images,
+              };
+            }
+          } else {
+            res = await runMotorAction();
+          }
           if (res.ok && isVisibleDesktopActionTool(tc.name)) {
             controlStepMutatedScreen = true;
             if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) controlStepLaunchedApp = true;
@@ -5762,6 +5862,7 @@ export async function startRealtimeSession(
   let activeStepAbort: AbortController | null = null;
   let activeSpeech: LocalSpeechPipeline | null = null;
   let activeTurnScheduler: LiveSpeechBeatScheduler | null = null;
+  let activeTurnHandBus: HandMotorBus | null = null;
   let activeSideAbort: AbortController | null = null;
   let activeSideSpeech: LocalSpeechPipeline | null = null;
   let activeSideTurnGen = 0;
@@ -6046,7 +6147,13 @@ export async function startRealtimeSession(
                 ? appendSessionPrompt(liveVoiceOriginalGoal, spokenText)
                 : spokenText;
               liveTurnSteers.push(spokenText);
-              void Native.cancelActiveExecution().catch(() => undefined);
+              const steerSoftLifted = activeTurnHandBus?.supersedeOlderBeats(Number.MAX_SAFE_INTEGER, {
+                softLiftActive: true,
+                reason: "user_voice_steer",
+              }).softLiftedActive;
+              if (!steerSoftLifted) {
+                void Native.cancelActiveExecution().catch(() => undefined);
+              }
               activeSpeech?.cancel();
               activeSpeech = null;
               activeStepAbort?.abort("steered");
@@ -6456,6 +6563,7 @@ export async function startRealtimeSession(
     };
 
     let turnSpeechScheduler: LiveSpeechBeatScheduler | null = null;
+    let turnHandBus: HandMotorBus | null = null;
     let turnVisualSync: LiveVisualSyncController | null = null;
     try {
       refreshLiveControlProvider();
@@ -6536,11 +6644,29 @@ export async function startRealtimeSession(
       activeTurnScheduler = turnSpeechSchedulerLocal;
       let turnBeatSeq = 0;
       let activeVoiceBeatId = 0;
+      const turnHandBusLocal = new HandMotorBus({
+        softLiftSink: () => Native.softFinishActiveStroke().catch(() => undefined),
+        hardAbortSink: () => Native.cancelActiveExecution().catch(() => undefined),
+      });
+      turnHandBus = turnHandBusLocal;
+      activeTurnHandBus = turnHandBusLocal;
       const turnVisualSyncLocal = effectiveVision
         ? new LiveVisualSyncController({
             onExternalSceneShift: () => {
               if (activeVoiceBeatId > 0) {
                 turnSpeechSchedulerLocal.supersedeOlderBeats(activeVoiceBeatId, "visual_scene_shift");
+              }
+            },
+            onMidActionAnomaly: (anomaly) => {
+              turnHandBusLocal.supersedeOlderBeats(activeVoiceBeatId + 1, {
+                softLiftActive: true,
+                reason: anomaly.summary,
+              });
+              if (activeVoiceBeatId > 0) {
+                turnSpeechSchedulerLocal.supersedeOlderBeats(
+                  activeVoiceBeatId + 1,
+                  "mid_action_anomaly",
+                );
               }
             },
             onClearStaleAnnotation: () => {
@@ -6616,9 +6742,48 @@ export async function startRealtimeSession(
             }
           }
           const trackSelfVisual = Boolean(turnVisualSyncLocal && isVisibleDesktopActionTool(tc.name));
-          if (trackSelfVisual) turnVisualSyncLocal!.beginSelfAction();
+          if (trackSelfVisual) turnVisualSyncLocal!.beginSelfAction(tc.name);
           try {
-            const res = await executeTool(tc.name, tc.arguments, turnAbort.signal);
+            const runVoiceMotor = () => executeTool(tc.name, tc.arguments, turnAbort.signal);
+            let res: ToolExecOutcome;
+            if (isVisibleDesktopActionTool(tc.name)) {
+              const busOutcome = await turnHandBusLocal.enqueue<ToolExecOutcome>({
+                id: tc.id,
+                beatId: activeVoiceBeatId,
+                toolName: tc.name,
+                label: typeof tc.arguments.label === "string" ? tc.arguments.label : undefined,
+                weight: normalizeBrushWeight(tc.arguments.weight),
+                softLiftCapable: isSoftLiftCapableTool(tc.name),
+                interruptible: true,
+                execute: runVoiceMotor,
+              });
+              if (busOutcome.status === "error") throw busOutcome.error;
+              if (busOutcome.status === "superseded" || busOutcome.status === "aborted") {
+                const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
+                return {
+                  ok: false,
+                  summary: "实时画面或语音指令已更新，已平滑收手并同步最新画面",
+                  content: JSON.stringify({ ok: false, superseded: true }),
+                  images: fresh?.images,
+                };
+              }
+              res = busOutcome.value!;
+              if (busOutcome.softLifted) {
+                const fresh = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 250 });
+                if (fresh) {
+                  if (fresh.frameHash) lastFedFrameHash = fresh.frameHash;
+                  if (fresh.frontmostApp) lastFedFrontmostApp = fresh.frontmostApp;
+                  turnVisualSyncLocal?.onFrameAnchored(fresh.frontmostApp, fresh.streamSeq);
+                }
+                res = {
+                  ...res,
+                  summary: `${res.summary}（中途平滑收锋）`,
+                  images: fresh?.images ?? res.images,
+                };
+              }
+            } else {
+              res = await runVoiceMotor();
+            }
             if (res.ok && isVisibleDesktopActionTool(tc.name)) {
               voiceStepMutatedScreen = true;
               if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) voiceStepLaunchedApp = true;
@@ -8001,6 +8166,12 @@ export async function startRealtimeSession(
       lastTurnCompletedApp = lastFrontmostApp;
       if (activeTurnRunId === myTurnRunId) {
         if (activeTurnAbort === turnAbort) activeTurnAbort = null;
+        if (turnHandBus && activeTurnHandBus === turnHandBus) {
+          if (turnAbort.signal.aborted || voiceTakeoverPaused) {
+            turnHandBus.hardAbort("turn_ended");
+          }
+          activeTurnHandBus = null;
+        }
         if (turnSpeechScheduler && activeTurnScheduler === turnSpeechScheduler) {
           if (turnAbort.signal.aborted || voiceTakeoverPaused) {
             turnSpeechScheduler.cancelAll();
@@ -8436,9 +8607,15 @@ export async function startRealtimeSession(
         playSfx("confirm");
         activeSpeech?.cancel();
         activeSpeech = null;
-        // Cancel any in-flight native drag/scroll/wait immediately so the new steering instruction
-        // takes effect on the very next frame without waiting for stale actions to finish.
-        void Native.cancelActiveExecution().catch(() => undefined);
+        // Gracefully feather-lift active brush strokes or cancel non-stroke actions so the new
+        // steering instruction takes effect on the very next frame without waiting for stale actions.
+        const steerSoftLifted = activeTurnHandBus?.supersedeOlderBeats(Number.MAX_SAFE_INTEGER, {
+          softLiftActive: true,
+          reason: "user_steer",
+        }).softLiftedActive;
+        if (!steerSoftLifted) {
+          void Native.cancelActiveExecution().catch(() => undefined);
+        }
         if (activeStepAbort) {
           activeStepAbort.abort("steered");
         }
