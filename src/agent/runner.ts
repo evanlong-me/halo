@@ -11,8 +11,16 @@ import {
 } from "../llm/client";
 import {
   getControlProvider,
+  getDecisionProvider,
   settings,
 } from "../llm/providers";
+import { AsyncSlowBrainCoordinator } from "./async-brain";
+import {
+  judgeLiveInterruptIntent,
+  judgePostActionVisualOutcome,
+  judgeTurnExecutionLane,
+} from "./decision-router";
+import { SpeculativeCursorController } from "./speculative-cursor";
 import {
   beginLocalPttPress,
   cancelLocalPttTurn,
@@ -3590,6 +3598,38 @@ async function runLoop(
     },
   });
 
+  const asyncBrain = new AsyncSlowBrainCoordinator();
+  let controlFastLane = false;
+
+  const triggerSpeculativeCursorPreMove = async (target: {
+    x: number;
+    y: number;
+    coordinateSpace: "normalized" | "logical" | "image";
+    screen?: number;
+  }) => {
+    const resolved = resolveTargetCoords({
+      x: target.x,
+      y: target.y,
+      coordinateSpace: target.coordinateSpace,
+      screen: target.screen,
+    });
+    const useLogical = resolved.coordinateSpace !== "image";
+    await Native.mouseAction({
+      action: "move",
+      x: resolved.coordinateSpace === "image" ? target.x : resolved.logicalX,
+      y: resolved.coordinateSpace === "image" ? target.y : resolved.logicalY,
+      coordinateSpace: useLogical ? "logical" : "image",
+      imageWidth: !useLogical ? resolved.screenMeta?.imageWidth : undefined,
+      imageHeight: !useLogical ? resolved.screenMeta?.imageHeight : undefined,
+      logicalOriginX: !useLogical ? resolved.screenMeta?.logicalOriginX : undefined,
+      logicalOriginY: !useLogical ? resolved.screenMeta?.logicalOriginY : undefined,
+      logicalWidth: !useLogical ? resolved.screenMeta?.logicalWidth : undefined,
+      logicalHeight: !useLogical ? resolved.screenMeta?.logicalHeight : undefined,
+      speed: settings().mouseSpeed,
+      skipAxProbe: true,
+    });
+  };
+
   try {
     while (true) {
       const controlTurnBeatId = ++controlBeatSeq;
@@ -3644,6 +3684,26 @@ async function runLoop(
             if (LIVE_APP_LAUNCH_TOOLS.has(tc.name)) controlStepLaunchedApp = true;
             if (tc.name === "annotate_screen") {
               controlVisualSync?.markAnnotationActive(!isVisualTeardownToolCall(tc.name, tc.arguments));
+            }
+            if (controlFastLane && !asyncBrain.isEscalated && getDecisionProvider().configured) {
+              void (async () => {
+                const pulse = await Native.screenStreamPulse().catch(() => null);
+                const verdict = await judgePostActionVisualOutcome({
+                  goal: liveOriginalGoal || runSessionObj()?.prompt || "",
+                  toolName: tc.name,
+                  toolSummary: res.summary,
+                  pulse,
+                  signal: signalRef,
+                });
+                if (!verdict) return;
+                if (verdict.verdict === "progress_ok") {
+                  asyncBrain.recordVisualStepOutcome("progress");
+                } else if (verdict.verdict === "stalled_retry") {
+                  asyncBrain.recordVisualStepOutcome("stalled");
+                } else {
+                  asyncBrain.recordVisualStepOutcome("escalate");
+                }
+              })();
             }
           }
           return res;
@@ -3758,11 +3818,40 @@ async function runLoop(
         turnCount >= maxTurns - 2
           ? "[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
           : "";
+      if (turnCount === 1 && getDecisionProvider().configured) {
+        const laneDecision = await judgeTurnExecutionLane({
+          goal: liveOriginalGoal || runSessionObj()?.prompt || "",
+          frontmostApp: lastFrontmostApp,
+          signal: signalRef,
+        });
+        if (laneDecision?.confident && laneDecision.lane !== "brain_only") {
+          controlFastLane = true;
+          if (laneDecision.lane === "async_dual") {
+            const firstImgMsg = liveMessages.find(
+              (m) => m.role !== "assistant" && m.images && m.images.length > 0,
+            );
+            const firstImg =
+              firstImgMsg && firstImgMsg.role !== "assistant" ? firstImgMsg.images?.[0] : undefined;
+            asyncBrain.triggerBackgroundPlan({
+              preset,
+              creds,
+              thinkingLevel: creds.thinkingLevel,
+              goal: liveOriginalGoal || runSessionObj()?.prompt || "",
+              frontmostApp: lastFrontmostApp,
+              frameBase64: firstImg?.base64,
+              frameMimeType: firstImg?.mimeType,
+              signal: signalRef,
+            });
+          }
+        }
+      }
+      const asyncDirectiveNote = asyncBrain.formatDirectiveForPrompt();
       const splitPrompt = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
         originalGoal: liveOriginalGoal,
         plan: liveTaskPlan(),
         extraDynamicSections: [
           ...promptParts.dynamicSections,
+          asyncDirectiveNote,
           wrapUpNote,
         ].filter(Boolean),
       });
@@ -3865,9 +3954,25 @@ async function runLoop(
         },
       });
 
+      const controlSpecCursor = new SpeculativeCursorController({
+        canPreMove: () =>
+          !signalRef.aborted &&
+          !controlStepAbort.signal.aborted &&
+          !takeoverPausedInRun &&
+          runId === activeRunId &&
+          !streamActionQueue.hasStreamedActions,
+        performPreMove: triggerSpeculativeCursorPreMove,
+      });
+
+      const onToolCallDelta = (toolName: string, partialArgsJson: string, index: number) => {
+        if (signalRef.aborted || controlStepAbort.signal.aborted || runId !== activeRunId) return;
+        controlSpecCursor.onToolCallDelta(toolName, partialArgsJson, index);
+      };
+
       const onToolCallReady = (tc: ToolCall) => {
         if (signalRef.aborted || controlStepAbort.signal.aborted || runId !== activeRunId) return;
         if (!llmFirstDeltaAt) llmFirstDeltaAt = Date.now();
+        controlSpecCursor.dispose();
         streamActionQueue.enqueueFromStream(tc);
       };
 
@@ -3879,12 +3984,19 @@ async function runLoop(
           systemPromptDynamic: splitPrompt.dynamicTail,
           messages: liveMessages,
           tools,
+          thinkingLevelOverride: asyncBrain.resolveForegroundThinkingLevel(
+            creds.thinkingLevel,
+            turnCount - 1,
+            controlFastLane,
+          ),
           signal: controlStepAbort.signal,
           onTextDelta,
           onToolCallStart,
+          onToolCallDelta,
           onToolCallReady,
         });
       } catch (callErr) {
+        controlSpecCursor.dispose();
         streamActionQueue.haltPending();
         if (streamFlushTimer) {
           clearTimeout(streamFlushTimer);
@@ -4648,6 +4760,7 @@ async function runLoop(
       ok: false,
     });
   } finally {
+    asyncBrain.reset();
     stopTakeoverWatcher();
     controlVisualSync?.stop();
     const activeControlScheduler = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
@@ -6640,6 +6753,40 @@ export async function startRealtimeSession(
           }
         };
 
+        const liveSpecCursor = new SpeculativeCursorController({
+          canPreMove: () =>
+            !stepAbort.signal.aborted &&
+            !turnAbort.signal.aborted &&
+            !voiceTakeoverPaused &&
+            activeTurnRunId === myTurnRunId &&
+            !isLocalSpeechBusy() &&
+            !speech.hasEnqueuedSpeech() &&
+            !voiceActionQueue.hasStreamedActions,
+          performPreMove: async (target) => {
+            const resolved = resolveTargetCoords({
+              x: target.x,
+              y: target.y,
+              coordinateSpace: target.coordinateSpace,
+              screen: target.screen,
+            });
+            const useLogical = resolved.coordinateSpace !== "image";
+            await Native.mouseAction({
+              action: "move",
+              x: resolved.coordinateSpace === "image" ? target.x : resolved.logicalX,
+              y: resolved.coordinateSpace === "image" ? target.y : resolved.logicalY,
+              coordinateSpace: useLogical ? "logical" : "image",
+              imageWidth: !useLogical ? resolved.screenMeta?.imageWidth : undefined,
+              imageHeight: !useLogical ? resolved.screenMeta?.imageHeight : undefined,
+              logicalOriginX: !useLogical ? resolved.screenMeta?.logicalOriginX : undefined,
+              logicalOriginY: !useLogical ? resolved.screenMeta?.logicalOriginY : undefined,
+              logicalWidth: !useLogical ? resolved.screenMeta?.logicalWidth : undefined,
+              logicalHeight: !useLogical ? resolved.screenMeta?.logicalHeight : undefined,
+              speed: settings().mouseSpeed,
+              skipAxProbe: true,
+            });
+          },
+        });
+
         try {
           response = await callModel({
             preset,
@@ -6698,14 +6845,20 @@ export async function startRealtimeSession(
                 keepDetached: turnUsedSpatialMouse,
               });
             },
+            onToolCallDelta: (toolName, partialArgsJson, index) => {
+              if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
+              liveSpecCursor.onToolCallDelta(toolName, partialArgsJson, index);
+            },
             onToolCallReady: (tc) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
               clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
+              liveSpecCursor.dispose();
               voiceActionQueue.enqueueFromStream(tc);
             },
           });
         } catch (callErr) {
+          liveSpecCursor.dispose();
           voiceActionQueue.haltPending();
           if (
             voiceTakeoverPaused ||
@@ -8113,6 +8266,43 @@ export async function startRealtimeSession(
         interruptedPivot: Boolean(lastInterruptedAssistantSnippet),
       });
     };
+
+    if (
+      initialIntent === "normal_interrupt" &&
+      interruptCtx.hasActiveTask &&
+      getDecisionProvider().configured
+    ) {
+      void judgeLiveInterruptIntent({
+        utterance: cleanPrompt,
+        activeGoal: liveVoiceOriginalGoal || liveOriginalGoal || agentStatusText() || "",
+        hasPendingActionGuard: interruptCtx.hasPendingActionGuard,
+        signal: sessionAbort.signal,
+      })
+        .then((decision) => {
+          if (sessionAbort.signal.aborted) return;
+          if (decision?.confident) {
+            if (decision.kind === "cancel") {
+              dispatchResolvedIntent("cancel");
+              return;
+            }
+            if (decision.kind === "steer") {
+              dispatchResolvedIntent("steer");
+              return;
+            }
+            if (decision.kind === "pivot") {
+              dispatchResolvedIntent("pivot");
+              return;
+            }
+          }
+          dispatchResolvedIntent(initialIntent);
+        })
+        .catch(() => {
+          if (!sessionAbort.signal.aborted) {
+            dispatchResolvedIntent(initialIntent);
+          }
+        });
+      return;
+    }
 
     dispatchResolvedIntent(initialIntent);
   };

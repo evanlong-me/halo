@@ -1,9 +1,28 @@
 import { Storage, signal } from "nsh";
 import type { PttHotkeyConfig } from "../native";
+import {
+  DEFAULT_DECISION_MIN_CONFIDENCE,
+  DEFAULT_DECISION_MODEL_ID,
+  DEFAULT_DECISION_PROVIDER_ID,
+  DEFAULT_DECISION_TIMEOUT_MS,
+  normalizeDecisionConfidence,
+  normalizeDecisionTimeoutMs,
+  type DecisionSlotConfig,
+} from "./decision-types";
 
-export type ProtocolKind = "openai" | "anthropic" | "gemini";
+export type { DecisionSlotConfig } from "./decision-types";
+export {
+  DEFAULT_DECISION_MIN_CONFIDENCE,
+  DEFAULT_DECISION_MODEL_ID,
+  DEFAULT_DECISION_PROVIDER_ID,
+  DEFAULT_DECISION_TIMEOUT_MS,
+  normalizeDecisionConfidence,
+  normalizeDecisionTimeoutMs,
+} from "./decision-types";
+
+export type ProtocolKind = "openai" | "anthropic" | "gemini" | "jev";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
-export type ModelRoleId = "control" | "background";
+export type ModelRoleId = "control" | "decision" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
 export type MouseSpeed = "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
@@ -12,6 +31,8 @@ export interface ModelCapabilities {
   vision: boolean;
   tools: boolean;
   background: boolean;
+  decision?: boolean;
+  decisionVision?: boolean;
 }
 
 export interface ModelCatalogEntry {
@@ -33,6 +54,7 @@ export interface ModelSlotSelection {
 
 export interface ModelSlotsConfig {
   control: ModelSlotSelection;
+  decision?: DecisionSlotConfig;
   background: ModelSlotSelection;
 }
 
@@ -41,6 +63,7 @@ export const DEFAULT_BACKGROUND_MODEL_ID = "gpt-6-luna";
 
 export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
   control: "low",
+  decision: "minimal",
   background: "medium",
 };
 
@@ -669,12 +692,50 @@ export const PROVIDERS: ProviderPreset[] = [
       {
         id: "gemini-2.5-flash-lite",
         releasedAt: utcDateMs(2025, 6, 17),
-        capabilities: { vision: true, tools: true, background: true },
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
         source: "builtin",
       },
     ],
     supportsVision: true,
     keyHint: "AIza...",
+  },
+  {
+    id: "typesafe",
+    name: "TypeSafe AI (Jev)",
+    shortName: "Jev",
+    region: "overseas",
+    protocol: "jev",
+    defaultBaseUrl: "https://api.typesafe.ai/v1",
+    defaultModel: DEFAULT_DECISION_MODEL_ID,
+    models: ["jev-1.14", "jev-1.13"],
+    catalogModels: [
+      {
+        id: "jev-1.14",
+        releasedAt: utcDateMs(2026, 9, 15),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: true,
+        },
+        source: "builtin",
+      },
+      {
+        id: "jev-1.13",
+        releasedAt: utcDateMs(2026, 5, 20),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: false,
+        },
+        source: "builtin",
+      },
+    ],
+    supportsVision: true,
+    keyHint: "ts_...",
   },
   {
     id: "qwen",
@@ -972,13 +1033,16 @@ export function inferModelCapabilities(
     low.includes("sonnet") ||
     !low.includes("vl-max");
 
+  const isJev = providerId === "typesafe" || /^jev[-_]/i.test(clean);
   return {
     id: clean,
     releasedAt: inferModelReleaseTimestamp(clean, apiCreated),
     capabilities: {
-      vision: isVision,
-      tools: true,
-      background: isBackground,
+      vision: isJev ? false : isVision,
+      tools: !isJev,
+      background: isJev ? false : isBackground,
+      decision: true,
+      decisionVision: isJev ? !low.includes("1.13") : isVision,
     },
     source: "fetched",
   };
@@ -1020,17 +1084,31 @@ export function getMergedCatalogForProvider(providerId: string): ModelCatalogEnt
 }
 
 export function evaluateProviderForRole(
-  _preset: ProviderPreset,
-  _role: ModelRoleId,
+  preset: ProviderPreset,
+  role: ModelRoleId,
 ): { supported: boolean; reason?: string } {
+  if (preset.protocol === "jev" && role !== "decision") {
+    return { supported: false, reason: "仅用于快速决策" };
+  }
   return { supported: true };
 }
 
 export function evaluateModelForRole(
-  _preset: ProviderPreset,
+  preset: ProviderPreset,
   entry: ModelCatalogEntry,
   role: ModelRoleId,
 ): { supported: boolean; reason?: string } {
+  if (role === "decision") {
+    if (entry.capabilities.decision === false) {
+      return { supported: false, reason: "不适合快速决策" };
+    }
+    return { supported: true };
+  }
+
+  if (preset.protocol === "jev") {
+    return { supported: false, reason: "仅用于快速决策" };
+  }
+
   if (role === "control") {
     if (!entry.capabilities.vision) {
       return { supported: false, reason: "无视觉能力" };
@@ -1048,6 +1126,16 @@ export function evaluateModelForRole(
   return { supported: true };
 }
 
+function buildDefaultDecisionSlot(): DecisionSlotConfig {
+  return {
+    enabled: false,
+    providerId: DEFAULT_DECISION_PROVIDER_ID,
+    model: DEFAULT_DECISION_MODEL_ID,
+    minConfidence: DEFAULT_DECISION_MIN_CONFIDENCE,
+    timeoutMs: DEFAULT_DECISION_TIMEOUT_MS,
+  };
+}
+
 function buildDefaultModelSlots(): ModelSlotsConfig {
   return {
     control: {
@@ -1055,6 +1143,7 @@ function buildDefaultModelSlots(): ModelSlotsConfig {
       model: DEFAULT_CONTROL_MODEL_ID,
       thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
     },
+    decision: buildDefaultDecisionSlot(),
     background: {
       providerId: "openai",
       model: DEFAULT_BACKGROUND_MODEL_ID,
@@ -1133,6 +1222,26 @@ function sanitizeSlot(
   return { providerId: preset.id, model, thinkingLevel };
 }
 
+function sanitizeDecisionSlot(
+  raw: Partial<DecisionSlotConfig> | undefined,
+  fallback: DecisionSlotConfig,
+): DecisionSlotConfig {
+  const providerKnown = Boolean(raw?.providerId && PROVIDERS.some((p) => p.id === raw.providerId));
+  const providerId = providerKnown ? raw!.providerId! : fallback.providerId;
+  const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+  const model =
+    providerKnown && typeof raw?.model === "string" && raw.model.trim()
+      ? raw.model.trim()
+      : preset.defaultModel || fallback.model;
+  return {
+    enabled: typeof raw?.enabled === "boolean" ? raw.enabled : fallback.enabled,
+    providerId: preset.id,
+    model,
+    minConfidence: normalizeDecisionConfidence(raw?.minConfidence ?? fallback.minConfidence),
+    timeoutMs: normalizeDecisionTimeoutMs(raw?.timeoutMs ?? fallback.timeoutMs),
+  };
+}
+
 function migrateLegacyModelSlots(
   activeId: string,
   providers: Record<string, ProviderCredentials>,
@@ -1143,12 +1252,12 @@ function migrateLegacyModelSlots(
   const hasActiveAuth = Boolean(activeCreds?.apiKey.trim()) || activeId === "custom";
 
   let control = defaults.control;
-  if (activePreset && hasActiveAuth && activeCreds?.model.trim()) {
+  if (activePreset && activePreset.protocol !== "jev" && hasActiveAuth && activeCreds?.model.trim()) {
     control = { providerId: activeId, model: activeCreds.model.trim() };
   }
 
   let background = defaults.background;
-  if (activePreset && hasActiveAuth) {
+  if (activePreset && activePreset.protocol !== "jev" && hasActiveAuth) {
     const bgModel =
       activeCreds?.backgroundModel.trim() ||
       activePreset.defaultBackgroundModel ||
@@ -1157,7 +1266,7 @@ function migrateLegacyModelSlots(
     background = { providerId: activeId, model: bgModel };
   }
 
-  return { control, background };
+  return { control, decision: buildDefaultDecisionSlot(), background };
 }
 
 export async function loadSettings(): Promise<void> {
@@ -1197,8 +1306,12 @@ export async function loadSettings(): Promise<void> {
       }
 
       const firstConfiguredProviderId =
-        PROVIDERS.find((p) => p.id !== "custom" && Boolean(mergedProviders[p.id]?.apiKey.trim()))?.id ??
-        defaults.activeProviderId;
+        PROVIDERS.find(
+          (p) =>
+            p.id !== "custom" &&
+            p.protocol !== "jev" &&
+            Boolean(mergedProviders[p.id]?.apiKey.trim()),
+        )?.id ?? defaults.activeProviderId;
       const fallbackActivePreset =
         PROVIDERS.find((p) => p.id === firstConfiguredProviderId) ?? PROVIDERS[0];
       const fallbackActiveCreds = mergedProviders[fallbackActivePreset.id];
@@ -1210,6 +1323,7 @@ export async function loadSettings(): Promise<void> {
                 model: fallbackActiveCreds.model.trim() || fallbackActivePreset.defaultModel,
                 thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
               },
+              decision: buildDefaultDecisionSlot(),
               background: {
                 providerId: fallbackActivePreset.id,
                 model:
@@ -1229,6 +1343,10 @@ export async function loadSettings(): Promise<void> {
             !PROVIDERS.some((p) => p.id === parsed.modelSlots?.control?.providerId),
         ) ||
         Boolean(
+          parsed.modelSlots?.decision?.providerId &&
+            !PROVIDERS.some((p) => p.id === parsed.modelSlots?.decision?.providerId),
+        ) ||
+        Boolean(
           parsed.modelSlots?.background?.providerId &&
             !PROVIDERS.some((p) => p.id === parsed.modelSlots?.background?.providerId),
         );
@@ -1241,6 +1359,10 @@ export async function loadSettings(): Promise<void> {
       const modelSlots: ModelSlotsConfig = parsed.modelSlots
         ? {
             control: sanitizeSlot(parsed.modelSlots.control, slotFallbacks.control, "control"),
+            decision: sanitizeDecisionSlot(
+              parsed.modelSlots.decision,
+              slotFallbacks.decision ?? buildDefaultDecisionSlot(),
+            ),
             background: sanitizeSlot(
               parsed.modelSlots.background,
               slotFallbacks.background,
@@ -1460,6 +1582,15 @@ export function getProviderForRole(role: ModelRoleId): {
   thinkingLevel: ThinkingLevel;
 } {
   const s = settings();
+  if (role === "decision") {
+    const dec = getDecisionProvider();
+    return {
+      preset: dec.preset,
+      creds: dec.creds,
+      model: dec.model,
+      thinkingLevel: "minimal",
+    };
+  }
   const slot = s.modelSlots?.[role];
   const fallbackPreset = PROVIDERS[0];
   const targetProviderId = slot?.providerId || s.activeProviderId || fallbackPreset.id;
@@ -1503,6 +1634,84 @@ export function getProviderForRole(role: ModelRoleId): {
   };
 }
 
+export function getDecisionProvider(): {
+  enabled: boolean;
+  configured: boolean;
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  model: string;
+  minConfidence: number;
+  timeoutMs: number;
+  supportsVision: boolean;
+} {
+  const s = settings();
+  const rawSlot = s.modelSlots?.decision ?? buildDefaultDecisionSlot();
+  const { preset, creds } = getProviderCreds(rawSlot.providerId || DEFAULT_DECISION_PROVIDER_ID);
+  const model = (rawSlot.model || preset.defaultModel || DEFAULT_DECISION_MODEL_ID).trim();
+  const hasAuth = preset.id === "custom" || Boolean(creds.apiKey.trim());
+  const catalogEntry = getMergedCatalogForProvider(preset.id).find(
+    (m) => m.id.toLowerCase() === model.toLowerCase(),
+  );
+  const supportsVision =
+    catalogEntry?.capabilities.decisionVision ??
+    (preset.protocol === "jev" ? !model.toLowerCase().includes("1.13") : isVisionModel(model));
+  return {
+    enabled: Boolean(rawSlot.enabled),
+    configured: Boolean(rawSlot.enabled && hasAuth && model),
+    preset,
+    creds: {
+      ...creds,
+      model,
+      visionEnabled: supportsVision,
+      thinkingLevel: "minimal",
+    },
+    model,
+    minConfidence: normalizeDecisionConfidence(rawSlot.minConfidence),
+    timeoutMs: normalizeDecisionTimeoutMs(rawSlot.timeoutMs),
+    supportsVision,
+  };
+}
+
+export function setDecisionSlotEnabled(enabled: boolean): void {
+  const s = settings();
+  const cur = s.modelSlots?.decision ?? buildDefaultDecisionSlot();
+  void saveSettings({
+    ...s,
+    modelSlots: {
+      ...s.modelSlots,
+      decision: {
+        ...cur,
+        enabled: Boolean(enabled),
+      },
+    },
+  });
+}
+
+export function setDecisionSlotOptions(patch: {
+  minConfidence?: number;
+  timeoutMs?: number;
+}): void {
+  const s = settings();
+  const cur = s.modelSlots?.decision ?? buildDefaultDecisionSlot();
+  void saveSettings({
+    ...s,
+    modelSlots: {
+      ...s.modelSlots,
+      decision: {
+        ...cur,
+        minConfidence:
+          patch.minConfidence !== undefined
+            ? normalizeDecisionConfidence(patch.minConfidence)
+            : cur.minConfidence,
+        timeoutMs:
+          patch.timeoutMs !== undefined
+            ? normalizeDecisionTimeoutMs(patch.timeoutMs)
+            : cur.timeoutMs,
+      },
+    },
+  });
+}
+
 export function getControlProvider(): {
   preset: ProviderPreset;
   creds: ProviderCredentials;
@@ -1529,6 +1738,33 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
   const cleanModel = selection.model.trim();
   if (!cleanModel) return;
 
+  if (role === "decision") {
+    const curDecision = s.modelSlots?.decision ?? buildDefaultDecisionSlot();
+    const curCreds = s.providers[preset.id] ?? getProviderCreds(preset.id).creds;
+    void saveSettings({
+      ...s,
+      modelSlots: {
+        ...s.modelSlots,
+        decision: {
+          ...curDecision,
+          enabled: true,
+          providerId: preset.id,
+          model: cleanModel,
+        },
+      },
+      // Never clobber a general provider's main control model when picking it as a decision slot;
+      // only mirror `creds.model` for dedicated `jev` providers.
+      providers:
+        preset.protocol === "jev"
+          ? {
+              ...s.providers,
+              [preset.id]: { ...curCreds, model: cleanModel },
+            }
+          : s.providers,
+    });
+    return;
+  }
+
   const thinkingLevel = normalizeThinkingLevel(
     selection.thinkingLevel ?? s.modelSlots?.[role]?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
   );
@@ -1552,6 +1788,7 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
 }
 
 export function setModelSlotThinkingLevel(role: ModelRoleId, thinkingLevel: ThinkingLevel): void {
+  if (role === "decision") return;
   const s = settings();
   const normalized = normalizeThinkingLevel(thinkingLevel);
   const currentSlot = s.modelSlots?.[role] ?? buildDefaultModelSlots()[role];

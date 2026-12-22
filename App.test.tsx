@@ -2783,6 +2783,7 @@ test("defaults modelSlots to 2 unified slots (control + background) with local d
     });
     expect(DEFAULT_SLOT_THINKING_LEVELS).toEqual({
       control: "low",
+      decision: "minimal",
       background: "medium",
     });
     expect(prev.localTtsVoice).toBe("Vivian");

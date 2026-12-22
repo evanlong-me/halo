@@ -7,6 +7,7 @@ import {
   evaluateModelForRole,
   evaluateProviderForRole,
   getActiveProvider,
+  getDecisionProvider,
   getMergedCatalogForProvider,
   getProviderCreds,
   getProviderForRole,
@@ -22,6 +23,7 @@ import {
   type ModelRoleId,
   type ProviderPreset,
 } from "../llm/providers";
+import { DecisionSlotControls } from "./DecisionSlotControls";
 import {
   KnowledgeAndProactiveSettingsSection,
   MemoryCompanionSettingsSection,
@@ -50,7 +52,12 @@ export interface AgentSettingsViewProps {
 }
 
 const ROLE_META: Array<{ id: ModelRoleId; title: string; subtitle: string }> = [
-  { id: "control", title: "主力模型", subtitle: "实时对话、看屏理解与桌面操作共用" },
+  { id: "control", title: "主力模型", subtitle: "实时对话、看屏理解与桌面操作规划" },
+  {
+    id: "decision",
+    title: "快速决策",
+    subtitle: "支持 Jev 及任意云端模型 · 高频状态校验与打断裁决",
+  },
   { id: "background", title: "后台整理", subtitle: "自动整理记忆与个人知识库" },
 ];
 
@@ -589,9 +596,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 <View style={settingsCardStyle()}>
                   <Each of={ROLE_META} key={(r) => r.id}>
                     {(roleMeta) => {
+                      const isDecisionRole = () => roleMeta().id === "decision";
                       const slot = () => getProviderForRole(roleMeta().id);
                       const isExpanded = () => expandedRole() === roleMeta().id;
                       const slotAuthed = () => hasAuth(slot().preset.id);
+                      const decisionEnabled = () => getDecisionProvider().enabled;
                       return (
                         <View>
                           <Button
@@ -646,7 +655,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                               }}
                             >
                               <StatusDot
-                                color={slotAuthed() ? theme().emerald : theme().amber}
+                                color={
+                                  isDecisionRole() && !decisionEnabled()
+                                    ? theme().textFaint
+                                    : slotAuthed()
+                                      ? theme().emerald
+                                      : theme().amber
+                                }
                                 size={3.5}
                               />
                               <Text
@@ -657,7 +672,9 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                                   color: theme().textSecondary,
                                 }}
                               >
-                                {`${slot().preset.shortName} · ${slot().model}`}
+                                {isDecisionRole() && !decisionEnabled()
+                                  ? `未启用 · ${slot().preset.shortName}`
+                                  : `${slot().preset.shortName} · ${slot().model}`}
                               </Text>
                               <Text
                                 style={{
@@ -671,45 +688,51 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             </View>
                           </Button>
 
-                          {/* Independent Thinking Level for this slot */}
-                          <View
-                            style={{
-                              minHeight: 34,
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              paddingHorizontal: 14,
-                              paddingVertical: 5,
-                              gap: 10,
-                              borderBottomWidth: 1,
-                              borderColor: theme().dividerSoft,
-                              backgroundColor: theme().bgCard,
-                            }}
-                          >
-                            <Text
+                          {/* Decision role has its own compact toggle/confidence/timeout bar;
+                              control & background slots keep independent Thinking Level chips. */}
+                          <If when={isDecisionRole()}>
+                            <DecisionSlotControls />
+                          </If>
+                          <If when={!isDecisionRole()}>
+                            <View
                               style={{
-                                ...TEXT_BASE,
-                                fontSize: 10.5,
-                                color: theme().textFaint,
+                                minHeight: 34,
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                paddingHorizontal: 14,
+                                paddingVertical: 5,
+                                gap: 10,
+                                borderBottomWidth: 1,
+                                borderColor: theme().dividerSoft,
+                                backgroundColor: theme().bgCard,
                               }}
                             >
-                              思考等级
-                            </Text>
-                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                              <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
-                                {(opt) => (
-                                  <ChoiceChip
-                                    label={opt().label}
-                                    selected={() => slot().thinkingLevel === opt().value}
-                                    onPress={() => {
-                                      setModelSlotThinkingLevel(roleMeta().id, opt().value);
-                                      playSfx("confirm");
-                                    }}
-                                  />
-                                )}
-                              </Each>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 10.5,
+                                  color: theme().textFaint,
+                                }}
+                              >
+                                思考等级
+                              </Text>
+                              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                                <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
+                                  {(opt) => (
+                                    <ChoiceChip
+                                      label={opt().label}
+                                      selected={() => slot().thinkingLevel === opt().value}
+                                      onPress={() => {
+                                        setModelSlotThinkingLevel(roleMeta().id, opt().value);
+                                        playSfx("confirm");
+                                      }}
+                                    />
+                                  )}
+                                </Each>
+                              </View>
                             </View>
-                          </View>
+                          </If>
 
                           <If when={isExpanded()}>{renderRolePicker(roleMeta().id)}</If>
                         </View>

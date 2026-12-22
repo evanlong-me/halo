@@ -1,3 +1,4 @@
+import { testDecisionConnection } from "./decision-client";
 import {
   inferModelCapabilities,
   isLocalModelEndpoint,
@@ -1535,6 +1536,7 @@ async function callOpenAI(params: {
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallDelta?: (toolName: string, partialArgsJson: string, index: number) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
   const apiMessages = formatOpenAIMessages(
@@ -1546,7 +1548,9 @@ async function callOpenAI(params: {
     ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
     : params.systemPrompt;
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
-  const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
+  const wantStream = Boolean(
+    params.onTextDelta || params.onToolCallReady || params.onToolCallDelta,
+  );
 
   const buildBaseBody = (): Record<string, unknown> => {
     const b: Record<string, unknown> = {
@@ -1666,6 +1670,9 @@ async function callOpenAI(params: {
                 params.onToolCallStart?.(cur.name.trim() || "tool");
               }
               if (cur.argsBuf.length >= 2) {
+                if (cur.name.trim()) {
+                  params.onToolCallDelta?.(cur.name.trim(), cur.argsBuf, idx);
+                }
                 emitOpenAIToolIfReady(idx, false);
               }
             }
@@ -1837,11 +1844,14 @@ async function callAnthropic(params: {
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallDelta?: (toolName: string, partialArgsJson: string, index: number) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
   const apiMessages = formatAnthropicMessages(params.messages);
   const cacheKey = thinkingCacheKey(params.providerId, params.baseUrl, params.model);
-  const wantStream = Boolean(params.onTextDelta || params.onToolCallReady);
+  const wantStream = Boolean(
+    params.onTextDelta || params.onToolCallReady || params.onToolCallDelta,
+  );
   const fullSystemPrompt = params.systemPromptDynamic?.trim()
     ? `${params.systemPrompt}\n\n${params.systemPromptDynamic.trim()}`
     : params.systemPrompt;
@@ -1932,7 +1942,12 @@ async function callAnthropic(params: {
             params.onTextDelta?.(delta.text);
           } else if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
             const cur = streamToolBlocks.get(idx);
-            if (cur) cur.inputBuf += delta.partial_json;
+            if (cur) {
+              cur.inputBuf += delta.partial_json;
+              if (cur.name.trim() && cur.inputBuf.length >= 2) {
+                params.onToolCallDelta?.(cur.name.trim(), cur.inputBuf, idx);
+              }
+            }
           }
         } else if (typ === "content_block_stop") {
           const idx = typeof chunk.index === "number" ? chunk.index : 0;
@@ -2337,8 +2352,12 @@ export async function callModel(params: {
   onFirstByteRetry?: (attempt: number, timeoutMs: number) => void;
   onTextDelta?: (delta: string) => void;
   onToolCallStart?: (toolName: string) => void;
+  onToolCallDelta?: (toolName: string, partialArgsJson: string, index: number) => void;
   onToolCallReady?: (toolCall: ToolCall, index: number) => void;
 }): Promise<ModelResponse> {
+  if (params.preset.protocol === "jev") {
+    throw new Error("Jev 属于快速决策模型，请将其配置到「快速决策」槽位而非主力对话槽位");
+  }
   const baseUrl = normalizeBaseUrl(params.creds.baseUrl, params.preset.defaultBaseUrl);
   const model = (params.creds.model || params.preset.defaultModel).trim();
   const thinkingLevel = normalizeThinkingLevel(
@@ -2383,6 +2402,7 @@ export async function callModel(params: {
       onFirstByteRetry: params.onFirstByteRetry,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
+      onToolCallDelta: params.onToolCallDelta,
       onToolCallReady: params.onToolCallReady,
     });
   } else if (params.preset.protocol === "gemini") {
@@ -2419,6 +2439,7 @@ export async function callModel(params: {
       onFirstByteRetry: params.onFirstByteRetry,
       onTextDelta: params.onTextDelta,
       onToolCallStart: params.onToolCallStart,
+      onToolCallDelta: params.onToolCallDelta,
       onToolCallReady: params.onToolCallReady,
     });
   }
@@ -2456,6 +2477,36 @@ export async function fetchProviderModels(
   const timer = setTimeout(() => ctrl.abort(), 15_000);
 
   try {
+    if (preset.protocol === "jev") {
+      try {
+        const resp = await fetch(`${baseUrl}/models`, {
+          method: "GET",
+          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+          signal: ctrl.signal,
+        });
+        if (resp.ok) {
+          const data = (await resp.json().catch(() => ({}))) as {
+            data?: Array<{ id?: string; created?: number; created_at?: string }>;
+          };
+          const list: ModelCatalogEntry[] = [];
+          for (const item of data.data ?? []) {
+            const id = String(item.id ?? "").trim();
+            if (!id) continue;
+            list.push(
+              inferModelCapabilities(preset.id, id, undefined, item.created ?? item.created_at),
+            );
+          }
+          if (list.length > 0) {
+            setFetchedProviderModels(preset.id, list);
+            return list;
+          }
+        }
+      } catch {
+        // Fall through to built-in Jev catalog when remote `/models` listing is unavailable.
+      }
+      return preset.catalogModels;
+    }
+
     if (preset.protocol === "gemini") {
       const url = `${baseUrl}/models?key=${encodeURIComponent(apiKey)}&pageSize=200`;
       const resp = await fetch(url, { method: "GET", signal: ctrl.signal });
@@ -2550,6 +2601,9 @@ export async function testConnection(
   creds: ProviderCredentials,
   modelOverride?: string,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  if (preset.protocol === "jev") {
+    return testDecisionConnection(preset, creds, modelOverride);
+  }
   const start = Date.now();
   const effectiveModel =
     modelOverride?.trim() ||
