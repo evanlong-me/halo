@@ -5,6 +5,7 @@ import {
   isLocalModelEndpoint,
   normalizeThinkingLevel,
   setFetchedProviderModels,
+  syncOpenRouterCatalog,
   type ModelCatalogEntry,
   type ProviderCredentials,
   type ProviderPreset,
@@ -2541,19 +2542,39 @@ function isExcludedCatalogModel(modelId: string): boolean {
 }
 
 /**
- * Fetches available models from the provider's official `/models` endpoint and normalizes
- * them into `ModelCatalogEntry` items with inferred capabilities.
+ * Fetches available models for a provider:
+ *  - For `openrouter`, or any non-custom provider without an API key yet, syncs from OpenRouter's
+ *    public real-time `/api/v1/models` registry (zero auth required, real vision/tools/timestamps).
+ *  - When an API key IS configured on a direct provider (`openai`, `anthropic`, `gemini`, `deepseek`,
+ *    etc.), fetches that provider's official `/models` endpoint AND enriches entries with live
+ *    OpenRouter capability metadata so direct API compatibility and vision accuracy are both 100%.
  */
 export async function fetchProviderModels(
   preset: ProviderPreset,
   creds: ProviderCredentials,
   signal?: AbortSignal,
+  opts?: { forceOpenRouter?: boolean },
 ): Promise<ModelCatalogEntry[]> {
   const baseUrl = normalizeBaseUrl(creds.baseUrl, preset.defaultBaseUrl);
   const apiKey = creds.apiKey.trim();
-  if (!apiKey && preset.id !== "custom") {
-    throw new Error(`请先填写 ${preset.shortName} 的 API 密钥`);
+
+  // OpenRouter itself OR any built-in provider without a key yet: sync directly from OpenRouter's
+  // public live registry so every provider stays dynamically up-to-date out of the box!
+  if (preset.id === "openrouter" || (!apiKey && preset.id !== "custom" && preset.protocol !== "jev")) {
+    const synced = await syncOpenRouterCatalog({
+      force: opts?.forceOpenRouter ?? true,
+      signal,
+    });
+    const list = synced.byProvider[preset.id] ?? [];
+    if (preset.id === "openrouter" && list.length > 0) {
+      setFetchedProviderModels(preset.id, list);
+    }
+    return list;
   }
+
+  // Warm OpenRouter metadata in parallel (best-effort, non-blocking) so direct `/models` entries
+  // immediately receive real vision/tools/timestamp metadata.
+  void syncOpenRouterCatalog({ force: Boolean(opts?.forceOpenRouter) }).catch(() => undefined);
 
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();

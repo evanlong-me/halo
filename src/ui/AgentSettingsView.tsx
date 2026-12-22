@@ -18,6 +18,7 @@ import {
   setModelSlot,
   setModelSlotThinkingLevel,
   settings,
+  syncOpenRouterCatalog,
   THINKING_LEVEL_OPTIONS,
   updateActiveCredentials,
   type ModelCatalogEntry,
@@ -80,6 +81,14 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const autoFetchedProviders = new Set<string>();
 
   const maybeAutoFetchProvider = (providerId: string) => {
+    // Always keep the unified public OpenRouter registry fresh (zero API key required, 6h cache)
+    // so every provider shows up-to-date models immediately when the picker opens.
+    if (!autoFetchedProviders.has("__openrouter_catalog__")) {
+      autoFetchedProviders.add("__openrouter_catalog__");
+      void syncOpenRouterCatalog().catch(() => {
+        autoFetchedProviders.delete("__openrouter_catalog__");
+      });
+    }
     if (autoFetchedProviders.has(providerId)) return;
     const { preset, creds } = getProviderCreds(providerId);
     if (!creds.apiKey.trim()) return;
@@ -117,11 +126,14 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     fetchingModels.set(true);
     testResult.set(null);
     try {
-      const list = await fetchProviderModels(preset, creds);
+      const list = await fetchProviderModels(preset, creds, undefined, { forceOpenRouter: true });
       playSfx("done");
+      const viaOpenRouter = pid === "openrouter" || !creds.apiKey.trim();
       testResult.set({
         ok: true,
-        text: `已同步 ${preset.shortName} 的 ${list.length} 个可用模型`,
+        text: viaOpenRouter
+          ? `已从 OpenRouter 同步 ${preset.shortName} 的 ${list.length} 个最新模型`
+          : `已同步 ${preset.shortName} 的 ${list.length} 个可用模型`,
       });
     } catch (err) {
       playSfx("error");
@@ -196,6 +208,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       ? merged.filter(
           (m) =>
             m.id.toLowerCase().includes(q) ||
+            (m.label?.toLowerCase().includes(q) ?? false) ||
             preset.shortName.toLowerCase().includes(q) ||
             preset.name.toLowerCase().includes(q),
         )
@@ -514,6 +527,24 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                           >
                             {row().entry.id}
                           </Text>
+                          <If
+                            when={
+                              Boolean(row().entry.label) &&
+                              row().entry.label!.toLowerCase() !== row().entry.id.toLowerCase()
+                            }
+                          >
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 10,
+                                numberOfLines: 1,
+                                color: theme().textFaint,
+                                flexShrink: 1,
+                              }}
+                            >
+                              {row().entry.label ?? ""}
+                            </Text>
+                          </If>
                         </View>
 
                         <If when={!row().supported && Boolean(row().reason)}>

@@ -34,10 +34,10 @@ const DEDICATED_GATEWAY_DECISION_RE =
   /(?:^|\/)(?:gemini-decision(?:-[\w.-]+)?|jev(?:-[\w.-]+)?|gpt-6-luna(?:-[\w.-]+)?|d1(?:-[\w.-]+)?|mammoth(?:-[\w.-]+)?|glide(?:-[\w.-]+)?)$/i;
 
 const HEAVY_OR_SLOW_MODEL_RE =
-  /(?:deep-research|reasoner|thinking|(?:^|[-_/])r1(?:[-_.]|$)|qwq|qvq|(?:^|[-_/])o[134](?:[-_.]|$)|codex|(?:^|[-_/])opus(?:[-_.]|$)|(?:^|[-_/])sonnet(?:[-_.]|$)|(?:^|[-_/])pro(?:[-_.]|$)|(?:^|[-_/])max(?:[-_.]|$)|(?:^|[-_/])ultra(?:[-_.]|$)|(?:^|[-_/])carbon(?:[-_.]|$)|(?:^|[-_/])neon(?:[-_.]|$)|(?:^|[-_/])helium(?:[-_.]|$)|(?:^|[-_/])astra(?:[-_.]|$)|(?:^|[-_/])sol(?:[-_.]|$)|(?:^|[-_/])terra(?:[-_.]|$)|(?:^|[-_/])fable(?:[-_.]|$)|ui-tars|vl-max)/i;
+  /(?:deep-research|reasoner|thinking|(?:^|[-_/])r1(?:[-_.]|$)|qwq|qvq|(?:^|[-_/])o[134](?:[-_.]|$)|codex|cyber|mythos|prime|deepseek-v4-pro|(?:^|[-_/])opus(?:[-_.]|$)|(?:^|[-_/])sonnet(?:[-_.]|$)|(?:^|[-_/])pro(?:[-_.]|$)|(?:^|[-_/])max(?:[-_.]|$)|(?:^|[-_/])ultra(?:[-_.]|$)|(?:^|[-_/])carbon(?:[-_.]|$)|(?:^|[-_/])neon(?:[-_.]|$)|(?:^|[-_/])helium(?:[-_.]|$)|(?:^|[-_/])astra(?:[-_.]|$)|(?:^|[-_/])sol(?:[-_.]|$)|(?:^|[-_/])terra(?:[-_.]|$)|(?:^|[-_/])fable(?:[-_.]|$)|ui-tars|vl-max)/i;
 
 const FAST_LIGHTWEIGHT_MODEL_RE =
-  /(?:flash-lite|flash|nano|mini|haiku|turbo|lite|fast|air|instant|micro|small|scout|deepseek-chat|minimax-text-01|glm-4-flash|qwen-turbo|gemini-4-hydrogen)/i;
+  /(?:flash-lite|flashx|flash|nano|mini|haiku|turbo|lite|fast|air|instant|micro|small|scout|deepseek-chat|minimax-text-01|glm-4-flash|qwen-turbo|gemini-4-hydrogen)/i;
 
 export function isDedicatedDecisionModel(providerId: string, modelId: string): boolean {
   const clean = modelId.trim();

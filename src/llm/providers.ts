@@ -17,6 +17,19 @@ import {
   type DecisionAdapterMode,
   type DecisionSlotConfig,
 } from "./decision-types";
+import {
+  hydrateOpenRouterCatalogCache,
+  lookupOpenRouterMetadata,
+  openRouterCatalogState,
+  syncOpenRouterCatalog,
+} from "./openrouter-catalog";
+
+export {
+  hydrateOpenRouterCatalogCache,
+  lookupOpenRouterMetadata,
+  openRouterCatalogState,
+  syncOpenRouterCatalog,
+} from "./openrouter-catalog";
 
 export type { DecisionAdapterMode, DecisionSlotConfig } from "./decision-types";
 export {
@@ -311,18 +324,48 @@ export interface ProviderPreset {
 
 export const TEXT_ONLY_MODELS = new Set([
   "deepseek-v4-pro",
+  "deepseek-v4-pro-0813",
   "deepseek-chat",
+  "deepseek-reasoner",
+  "deepseek/deepseek-v4-pro-0813",
+  "deepseek/deepseek-v4-pro",
+  "deepseek/deepseek-chat",
   "qwen-turbo",
+  "qwen3.7-max",
+  "qwen/qwen3.7-max",
+  "glm-5.3",
+  "glm-5.3-prime",
+  "glm-5.2",
+  "glm-5.1",
+  "glm-5",
+  "glm-4.7",
+  "glm-4.7-flash",
   "glm-4.6",
   "glm-4-flash",
+  "z-ai/glm-5.3",
+  "z-ai/glm-5.3-prime",
+  "z-ai/glm-5.2",
   "kimi-k2-turbo-preview",
   "doubao-1-5-lite",
+  "MiniMax-M2.7",
+  "MiniMax-M2.5",
   "MiniMax-Text-01",
+  "minimax/minimax-m2.7",
+  "minimax/minimax-m2.5",
 ]);
 
-export function isVisionModel(model: string): boolean {
+export function isVisionModel(model: string, providerId?: string): boolean {
   const clean = model.trim();
   if (!clean) return true;
+  // 1. Prefer live authoritative OpenRouter `input_modalities` metadata when available
+  const liveMeta = lookupOpenRouterMetadata(clean, providerId);
+  if (liveMeta) return liveMeta.vision;
+  // 2. Check provider-fetched catalog entry if available
+  if (providerId) {
+    const fetched = fetchedProviderModels()[providerId];
+    const hit = fetched?.find((m) => m.id.toLowerCase() === clean.toLowerCase());
+    if (hit) return hit.capabilities.vision;
+  }
   return !TEXT_ONLY_MODELS.has(clean);
 }
 
@@ -482,28 +525,37 @@ export function inferModelReleaseTimestamp(
     [/^gpt-3\.5\b/, utcDateMs(2023, 3, 1)],
 
     // Anthropic Claude
-    [/^claude-opus-5-5\b/, utcDateMs(2026, 10, 15)],
-    [/^claude-sonnet-5-5\b/, utcDateMs(2026, 10, 10)],
-    [/^claude-haiku-5-5\b/, utcDateMs(2026, 10, 5)],
-    [/^claude-fable-5-2\b/, utcDateMs(2026, 6, 1)],
-    [/^claude-.*5-5\b/, utcDateMs(2026, 10, 1)],
-    [/^claude-.*5-2\b/, utcDateMs(2026, 6, 1)],
+    [/^claude-opus-5[.-]6\b/, utcDateMs(2026, 12, 21)],
+    [/^claude-sonnet-5[.-]6\b/, utcDateMs(2026, 12, 21)],
+    [/^claude-fable-5[.-]2\b/, utcDateMs(2026, 11, 9)],
+    [/^claude-mythos-5[.-]2\b/, utcDateMs(2026, 11, 9)],
+    [/^claude-opus-5[.-]5\b/, utcDateMs(2026, 10, 15)],
+    [/^claude-sonnet-5[.-]5\b/, utcDateMs(2026, 10, 10)],
+    [/^claude-haiku-5[.-]5\b/, utcDateMs(2026, 10, 7)],
+    [/^claude-.*5[.-]6\b/, utcDateMs(2026, 12, 21)],
+    [/^claude-.*5[.-]5\b/, utcDateMs(2026, 10, 1)],
+    [/^claude-.*5[.-]2\b/, utcDateMs(2026, 6, 1)],
     [/^claude-.*5(?:\b|-)/, utcDateMs(2026, 4, 1)],
-    [/^claude-.*4-6\b/, utcDateMs(2026, 2, 1)],
-    [/^claude-.*4-5\b/, utcDateMs(2025, 10, 1)],
-    [/^claude-.*4-1\b/, utcDateMs(2025, 8, 5)],
+    [/^claude-.*4[.-]8\b/, utcDateMs(2026, 5, 28)],
+    [/^claude-.*4[.-]6\b/, utcDateMs(2026, 2, 1)],
+    [/^claude-.*4[.-]5\b/, utcDateMs(2025, 10, 1)],
+    [/^claude-.*4[.-]1\b/, utcDateMs(2025, 8, 5)],
     [/^claude-.*4(?:\b|-)/, utcDateMs(2025, 5, 22)],
-    [/^claude-3-7\b/, utcDateMs(2025, 2, 24)],
-    [/^claude-3-5-haiku\b/, utcDateMs(2024, 10, 22)],
-    [/^claude-3-5-sonnet\b/, utcDateMs(2024, 10, 22)],
+    [/^claude-3[.-]7\b/, utcDateMs(2025, 2, 24)],
+    [/^claude-3[.-]5-haiku\b/, utcDateMs(2024, 10, 22)],
+    [/^claude-3[.-]5-sonnet\b/, utcDateMs(2024, 10, 22)],
     [/^claude-3-/, utcDateMs(2024, 3, 4)],
 
     // Google Gemini
+    [/^gemini-(?:4-)?helium\b/, utcDateMs(2026, 12, 18)],
+    [/^gemini-4-neon\b/, utcDateMs(2026, 11, 18)],
+    [/^gemini-4-hydrogen\b/, utcDateMs(2026, 11, 12)],
     [/^gemini-4-carbon\b/, utcDateMs(2026, 11, 10)],
-    [/^gemini-4-neon\b/, utcDateMs(2026, 10, 20)],
-    [/^gemini-4-hydrogen\b/, utcDateMs(2026, 9, 15)],
+    [/^gemini-4-argon\b/, utcDateMs(2026, 10, 13)],
     [/^gemini-4(?:\b|-)/, utcDateMs(2026, 9, 1)],
-    [/^gemini-3\.8\b/, utcDateMs(2026, 6, 15)],
+    [/^gemini-3\.8\b/, utcDateMs(2026, 9, 2)],
+    [/^gemini-3\.7\b/, utcDateMs(2026, 8, 13)],
+    [/^gemini-3\.6\b/, utcDateMs(2026, 7, 21)],
     [/^gemini-3\.5\b/, utcDateMs(2026, 3, 1)],
     [/^gemini-3(?:\b|-|\.)/, utcDateMs(2025, 11, 18)],
     [/^gemini-2\.5-flash-lite\b/, utcDateMs(2025, 6, 17)],
@@ -512,7 +564,10 @@ export function inferModelReleaseTimestamp(
     [/^gemini-1\.5\b/, utcDateMs(2024, 5, 14)],
 
     // Qwen
-    [/^qwen3\.7\b/, utcDateMs(2026, 9, 1)],
+    [/^qwen4-35b\b/, utcDateMs(2026, 12, 3)],
+    [/^qwen4(?:\b|-|\.)/, utcDateMs(2026, 11, 15)],
+    [/^qwen3\.8\b/, utcDateMs(2026, 9, 23)],
+    [/^qwen3\.7\b/, utcDateMs(2026, 7, 27)],
     [/^qwen3\.6\b/, utcDateMs(2026, 6, 1)],
     [/^qwen3\.5\b/, utcDateMs(2026, 2, 1)],
     [/^qwen3-vl\b/, utcDateMs(2025, 10, 1)],
@@ -523,7 +578,9 @@ export function inferModelReleaseTimestamp(
     [/^qwen-turbo\b/, utcDateMs(2024, 9, 1)],
 
     // DeepSeek
-    [/^deepseek-v4-pro\b/, utcDateMs(2026, 8, 15)],
+    [/^deepseek-v4\.1-flash-1214\b/, utcDateMs(2026, 12, 14)],
+    [/^deepseek-v4\.1-flash\b|^deepseek-flash\b/, utcDateMs(2026, 12, 14)],
+    [/^deepseek-v4-pro\b/, utcDateMs(2026, 8, 13)],
     [/^deepseek-v4\b/, utcDateMs(2026, 8, 1)],
     [/^deepseek-v3\.2\b/, utcDateMs(2025, 12, 1)],
     [/^deepseek-v3\.1\b/, utcDateMs(2025, 8, 21)],
@@ -533,7 +590,11 @@ export function inferModelReleaseTimestamp(
     [/^deepseek-chat\b/, utcDateMs(2024, 12, 26)],
 
     // Zhipu GLM
-    [/^glm-5(?:\b|-|\.)/, utcDateMs(2026, 6, 1)],
+    [/^glm-5\.4\b/, utcDateMs(2026, 12, 2)],
+    [/^glm-5\.3\b/, utcDateMs(2026, 9, 21)],
+    [/^glm-5\.2\b/, utcDateMs(2026, 6, 16)],
+    [/^glm-5(?:\b|-|\.)/, utcDateMs(2026, 4, 1)],
+    [/^glm-4\.7\b/, utcDateMs(2026, 1, 19)],
     [/^glm-4\.6v\b/, utcDateMs(2025, 12, 8)],
     [/^glm-4\.6\b/, utcDateMs(2025, 9, 30)],
     [/^glm-4\.5\b/, utcDateMs(2025, 7, 28)],
@@ -541,15 +602,26 @@ export function inferModelReleaseTimestamp(
     [/^glm-4\b/, utcDateMs(2024, 6, 5)],
 
     // Kimi
+    [/^kimi-k3\.1\b/, utcDateMs(2026, 10, 23)],
+    [/^kimi-k3\b/, utcDateMs(2026, 7, 15)],
+    [/^kimi-k2\.7\b/, utcDateMs(2026, 6, 12)],
+    [/^kimi-k2\.6\b/, utcDateMs(2026, 4, 20)],
     [/^kimi-k2\.5\b/, utcDateMs(2026, 1, 27)],
     [/^kimi-k2\b/, utcDateMs(2025, 7, 11)],
 
     // Doubao
+    [/^doubao-seed-2-2\b/, utcDateMs(2026, 12, 15)],
+    [/^doubao-seed-2-1\b|^seed-2-1\b/, utcDateMs(2026, 9, 15)],
+    [/^doubao-seed-2-0\b|^seed-2\.0\b/, utcDateMs(2026, 3, 9)],
     [/^doubao-1-5-ui-tars\b/, utcDateMs(2025, 4, 15)],
     [/^doubao-1-5-vision-pro\b/, utcDateMs(2025, 1, 22)],
     [/^doubao-1-5-lite\b/, utcDateMs(2025, 1, 15)],
 
     // MiniMax
+    [/^minimax-m4\b/, utcDateMs(2026, 12, 3)],
+    [/^minimax-m3\.1\b/, utcDateMs(2026, 10, 19)],
+    [/^minimax-m3\b/, utcDateMs(2026, 5, 31)],
+    [/^minimax-m2\.7\b/, utcDateMs(2026, 3, 18)],
     [/^minimax-m2\.5\b/, utcDateMs(2026, 2, 12)],
     [/^minimax-m2\b/, utcDateMs(2025, 10, 27)],
     [/^minimax-m1\b/, utcDateMs(2025, 6, 16)],
@@ -634,32 +706,51 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "anthropic",
     defaultBaseUrl: "https://api.anthropic.com/v1",
-    defaultModel: "claude-sonnet-5-5",
+    defaultModel: "claude-sonnet-5-6",
     defaultBackgroundModel: "claude-haiku-5-5",
     defaultDecisionModel: "claude-haiku-5-5",
-    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    models: [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5",
+      "claude-opus-5-5",
+    ],
     catalogModels: [
       {
-        id: "claude-opus-5-5",
-        releasedAt: utcDateMs(2026, 10, 15),
+        id: "claude-opus-5-6",
+        releasedAt: utcDateMs(2026, 12, 21),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
-        id: "claude-sonnet-5-5",
-        releasedAt: utcDateMs(2026, 10, 10),
-        capabilities: { vision: true, tools: true, background: true },
-        source: "builtin",
-      },
-      {
-        id: "claude-haiku-5-5",
-        releasedAt: utcDateMs(2026, 10, 5),
+        id: "claude-sonnet-5-6",
+        releasedAt: utcDateMs(2026, 12, 21),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "claude-fable-5-2",
-        releasedAt: utcDateMs(2026, 6, 1),
+        releasedAt: utcDateMs(2026, 11, 9),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-haiku-5-5",
+        releasedAt: utcDateMs(2026, 10, 7),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-sonnet-5-5",
+        releasedAt: utcDateMs(2026, 9, 28),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "claude-opus-5-5",
+        releasedAt: utcDateMs(2026, 9, 21),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
@@ -674,13 +765,14 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "gemini",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    defaultModel: "gemini-4-hydrogen",
+    defaultModel: "gemini-helium",
     defaultBackgroundModel: "gemini-3.8-flash",
     defaultDecisionModel: "gemini-decision-2",
     models: [
-      "gemini-4-carbon",
+      "gemini-helium",
       "gemini-4-neon",
       "gemini-4-hydrogen",
+      "gemini-4-carbon",
       "gemini-decision-2",
       "gemini-decision-1",
       "gemini-3.8-flash",
@@ -688,20 +780,26 @@ export const PROVIDERS: ProviderPreset[] = [
     ],
     catalogModels: [
       {
-        id: "gemini-4-carbon",
-        releasedAt: utcDateMs(2026, 11, 10),
+        id: "gemini-helium",
+        releasedAt: utcDateMs(2026, 12, 18),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-4-neon",
-        releasedAt: utcDateMs(2026, 10, 20),
+        releasedAt: utcDateMs(2026, 11, 18),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "gemini-4-hydrogen",
-        releasedAt: utcDateMs(2026, 9, 15),
+        releasedAt: utcDateMs(2026, 11, 12),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "gemini-4-carbon",
+        releasedAt: utcDateMs(2026, 11, 10),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
@@ -731,7 +829,7 @@ export const PROVIDERS: ProviderPreset[] = [
       },
       {
         id: "gemini-3.8-flash",
-        releasedAt: utcDateMs(2026, 6, 15),
+        releasedAt: utcDateMs(2026, 9, 2),
         capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
         source: "builtin",
       },
@@ -752,18 +850,72 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "openai",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
-    defaultModel: "openai/gpt-6.1-terra",
+    defaultModel: "openai/gpt-6.3-astra",
     defaultBackgroundModel: "google/gemini-3.8-flash",
     defaultDecisionModel: "google/gemini-decision-2",
     models: [
+      "anthropic/claude-sonnet-5.6",
+      "google/gemini-helium",
+      "deepseek/deepseek-v4.1-flash-1214",
+      "openai/gpt-6.3-astra",
+      "qwen/qwen4-max",
+      "z-ai/glm-5.4",
+      "moonshotai/kimi-k3.1-pro",
+      "minimax/minimax-m4",
       "google/gemini-decision-2",
       "openai/gpt-6-luna",
       "typesafe/jev-latest",
-      "openai/gpt-6.1-terra",
       "google/gemini-3.8-flash",
-      "anthropic/claude-sonnet-5-5",
     ],
     catalogModels: [
+      {
+        id: "anthropic/claude-sonnet-5.6",
+        releasedAt: utcDateMs(2026, 12, 21),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "google/gemini-helium",
+        releasedAt: utcDateMs(2026, 12, 18),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "deepseek/deepseek-v4.1-flash-1214",
+        releasedAt: utcDateMs(2026, 12, 14),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "openai/gpt-6.3-astra",
+        releasedAt: utcDateMs(2026, 12, 11),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "minimax/minimax-m4",
+        releasedAt: utcDateMs(2026, 12, 3),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "z-ai/glm-5.4",
+        releasedAt: utcDateMs(2026, 12, 2),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen/qwen4-max",
+        releasedAt: utcDateMs(2026, 11, 15),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "moonshotai/kimi-k3.1-pro",
+        releasedAt: utcDateMs(2026, 10, 23),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
       {
         id: "google/gemini-decision-2",
         releasedAt: utcDateMs(2026, 10, 1),
@@ -790,26 +942,14 @@ export const PROVIDERS: ProviderPreset[] = [
       },
       {
         id: "openai/gpt-6-luna",
-        releasedAt: utcDateMs(2026, 5, 1),
+        releasedAt: utcDateMs(2026, 9, 22),
         capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
-        source: "builtin",
-      },
-      {
-        id: "openai/gpt-6.1-terra",
-        releasedAt: utcDateMs(2026, 7, 1),
-        capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "google/gemini-3.8-flash",
-        releasedAt: utcDateMs(2026, 6, 15),
+        releasedAt: utcDateMs(2026, 9, 2),
         capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
-        source: "builtin",
-      },
-      {
-        id: "anthropic/claude-sonnet-5-5",
-        releasedAt: utcDateMs(2026, 10, 10),
-        capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -874,14 +1014,26 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    defaultModel: "qwen3.6-plus",
-    defaultBackgroundModel: "qwen-turbo",
-    defaultDecisionModel: "qwen-turbo",
-    models: ["qwen3.7-max", "qwen3.6-plus", "qwen3-vl-max", "qwen-turbo"],
+    defaultModel: "qwen4-max",
+    defaultBackgroundModel: "qwen3.8-flash",
+    defaultDecisionModel: "qwen3.8-flash",
+    models: ["qwen4-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3.6-plus", "qwen-turbo"],
     catalogModels: [
       {
-        id: "qwen3.7-max",
-        releasedAt: utcDateMs(2026, 9, 1),
+        id: "qwen4-max",
+        releasedAt: utcDateMs(2026, 11, 15),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen3.8-flash",
+        releasedAt: utcDateMs(2026, 8, 26),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "qwen3.7-plus",
+        releasedAt: utcDateMs(2026, 6, 2),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
@@ -892,15 +1044,9 @@ export const PROVIDERS: ProviderPreset[] = [
         source: "builtin",
       },
       {
-        id: "qwen3-vl-max",
-        releasedAt: utcDateMs(2025, 10, 1),
-        capabilities: { vision: true, tools: true, background: false },
-        source: "builtin",
-      },
-      {
         id: "qwen-turbo",
         releasedAt: utcDateMs(2024, 9, 1),
-        capabilities: { vision: false, tools: true, background: true },
+        capabilities: { vision: false, tools: true, background: true, decision: true, decisionVision: false },
         source: "builtin",
       },
     ],
@@ -914,27 +1060,29 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-v4",
-    defaultBackgroundModel: "deepseek-chat",
-    defaultDecisionModel: "deepseek-chat",
-    models: ["deepseek-v4-pro", "deepseek-v4", "deepseek-chat"],
+    defaultModel: "deepseek-flash",
+    defaultBackgroundModel: "deepseek-flash",
+    defaultDecisionModel: "deepseek-flash",
+    models: ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"],
     catalogModels: [
       {
-        id: "deepseek-v4-pro",
-        releasedAt: utcDateMs(2026, 8, 15),
-        capabilities: { vision: false, tools: true, background: true },
+        id: "deepseek-flash",
+        label: "DeepSeek V4.1 Flash",
+        releasedAt: utcDateMs(2026, 12, 14),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
         source: "builtin",
       },
       {
-        id: "deepseek-v4",
-        releasedAt: utcDateMs(2026, 8, 1),
-        capabilities: { vision: true, tools: true, background: true },
+        id: "deepseek-v4-pro",
+        label: "DeepSeek V4 Pro",
+        releasedAt: utcDateMs(2026, 8, 13),
+        capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
       {
         id: "deepseek-chat",
         releasedAt: utcDateMs(2024, 12, 26),
-        capabilities: { vision: false, tools: true, background: true },
+        capabilities: { vision: false, tools: true, background: true, decision: true, decisionVision: false },
         source: "builtin",
       },
     ],
@@ -948,11 +1096,35 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    defaultModel: "glm-4.6v",
-    defaultBackgroundModel: "glm-4-flash",
-    defaultDecisionModel: "glm-4-flash",
-    models: ["glm-4.6v", "glm-4.6", "glm-4-flash"],
+    defaultModel: "glm-5.4",
+    defaultBackgroundModel: "glm-5.3-flash",
+    defaultDecisionModel: "glm-5.3-flash",
+    models: ["glm-5.4", "glm-5.3-flashx", "glm-5.3-flash", "glm-5v-turbo", "glm-4.6v", "glm-4-flash"],
     catalogModels: [
+      {
+        id: "glm-5.4",
+        releasedAt: utcDateMs(2026, 12, 2),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "glm-5.3-flashx",
+        releasedAt: utcDateMs(2026, 9, 18),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "glm-5.3-flash",
+        releasedAt: utcDateMs(2026, 8, 26),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "glm-5v-turbo",
+        releasedAt: utcDateMs(2026, 4, 1),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
       {
         id: "glm-4.6v",
         releasedAt: utcDateMs(2025, 12, 8),
@@ -960,15 +1132,9 @@ export const PROVIDERS: ProviderPreset[] = [
         source: "builtin",
       },
       {
-        id: "glm-4.6",
-        releasedAt: utcDateMs(2025, 9, 30),
-        capabilities: { vision: false, tools: true, background: true },
-        source: "builtin",
-      },
-      {
         id: "glm-4-flash",
         releasedAt: utcDateMs(2024, 8, 29),
-        capabilities: { vision: false, tools: true, background: true },
+        capabilities: { vision: false, tools: true, background: true, decision: true, decisionVision: false },
         source: "builtin",
       },
     ],
@@ -982,11 +1148,23 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.moonshot.cn/v1",
-    defaultModel: "kimi-k2.5",
-    defaultBackgroundModel: "kimi-k2-turbo-preview",
+    defaultModel: "kimi-k3.1-pro",
+    defaultBackgroundModel: "kimi-k3",
     defaultDecisionModel: "kimi-k2-turbo-preview",
-    models: ["kimi-k2.5", "kimi-k2-turbo-preview"],
+    models: ["kimi-k3.1-pro", "kimi-k3", "kimi-k2.5", "kimi-k2-turbo-preview"],
     catalogModels: [
+      {
+        id: "kimi-k3.1-pro",
+        releasedAt: utcDateMs(2026, 10, 23),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "kimi-k3",
+        releasedAt: utcDateMs(2026, 7, 15),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
       {
         id: "kimi-k2.5",
         releasedAt: utcDateMs(2026, 1, 27),
@@ -996,7 +1174,7 @@ export const PROVIDERS: ProviderPreset[] = [
       {
         id: "kimi-k2-turbo-preview",
         releasedAt: utcDateMs(2025, 7, 11),
-        capabilities: { vision: false, tools: true, background: true },
+        capabilities: { vision: false, tools: true, background: true, decision: true, decisionVision: false },
         source: "builtin",
       },
     ],
@@ -1010,27 +1188,38 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-    defaultModel: "doubao-1-5-ui-tars",
-    defaultBackgroundModel: "doubao-1-5-lite",
-    defaultDecisionModel: "doubao-1-5-lite",
-    models: ["doubao-1-5-ui-tars", "doubao-1-5-vision-pro", "doubao-1-5-lite"],
+    defaultModel: "doubao-seed-2-1-pro-260915",
+    defaultBackgroundModel: "doubao-seed-2-1-lite-260915",
+    defaultDecisionModel: "doubao-seed-2-1-lite-260915",
+    models: [
+      "doubao-seed-2-1-pro-260915",
+      "doubao-seed-2-1-lite-260915",
+      "doubao-seed-2-1-turbo-260628",
+      "doubao-1-5-vision-pro",
+    ],
     catalogModels: [
       {
-        id: "doubao-1-5-ui-tars",
-        releasedAt: utcDateMs(2025, 4, 15),
-        capabilities: { vision: true, tools: true, background: false },
+        id: "doubao-seed-2-1-pro-260915",
+        releasedAt: utcDateMs(2026, 9, 15),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "doubao-seed-2-1-lite-260915",
+        releasedAt: utcDateMs(2026, 9, 15),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "doubao-seed-2-1-turbo-260628",
+        releasedAt: utcDateMs(2026, 6, 28),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
         source: "builtin",
       },
       {
         id: "doubao-1-5-vision-pro",
         releasedAt: utcDateMs(2025, 1, 22),
         capabilities: { vision: true, tools: true, background: true },
-        source: "builtin",
-      },
-      {
-        id: "doubao-1-5-lite",
-        releasedAt: utcDateMs(2025, 1, 15),
-        capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
     ],
@@ -1044,20 +1233,32 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "domestic",
     protocol: "openai",
     defaultBaseUrl: "https://api.minimaxi.com/v1",
-    defaultModel: "MiniMax-M2.5",
-    defaultBackgroundModel: "MiniMax-Text-01",
-    defaultDecisionModel: "MiniMax-Text-01",
-    models: ["MiniMax-M2.5", "MiniMax-Text-01"],
+    defaultModel: "MiniMax-M4",
+    defaultBackgroundModel: "MiniMax-M3.1-Flash",
+    defaultDecisionModel: "MiniMax-M3.1-Flash",
+    models: ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.5"],
     catalogModels: [
       {
-        id: "MiniMax-M2.5",
-        releasedAt: utcDateMs(2026, 2, 12),
+        id: "MiniMax-M4",
+        releasedAt: utcDateMs(2026, 12, 3),
         capabilities: { vision: true, tools: true, background: true },
         source: "builtin",
       },
       {
-        id: "MiniMax-Text-01",
-        releasedAt: utcDateMs(2025, 1, 15),
+        id: "MiniMax-M3.1-Flash",
+        releasedAt: utcDateMs(2026, 10, 19),
+        capabilities: { vision: true, tools: true, background: true, decision: true, decisionVision: true },
+        source: "builtin",
+      },
+      {
+        id: "MiniMax-M3",
+        releasedAt: utcDateMs(2026, 5, 31),
+        capabilities: { vision: true, tools: true, background: true },
+        source: "builtin",
+      },
+      {
+        id: "MiniMax-M2.5",
+        releasedAt: utcDateMs(2026, 2, 12),
         capabilities: { vision: false, tools: true, background: true },
         source: "builtin",
       },
@@ -1143,18 +1344,23 @@ export function inferModelCapabilities(
 ): ModelCatalogEntry {
   const clean = modelId.trim();
   const low = clean.toLowerCase();
+  const liveMeta = lookupOpenRouterMetadata(clean, providerId);
 
   const isTextOnly =
-    TEXT_ONLY_MODELS.has(clean) ||
-    low.includes("deepseek-chat") ||
-    low.includes("deepseek-reasoner") ||
-    low.includes("text-01") ||
-    low.includes("qwen-turbo") ||
-    low.includes("glm-4-flash") ||
-    (providerId === "zhipu" && low === "glm-4.6") ||
-    low.includes("-lite");
+    liveMeta !== null
+      ? !liveMeta.vision
+      : TEXT_ONLY_MODELS.has(clean) ||
+        low.includes("deepseek-chat") ||
+        low.includes("deepseek-reasoner") ||
+        low.includes("deepseek-v4-pro") ||
+        low.includes("text-01") ||
+        low.includes("qwen-turbo") ||
+        low.includes("glm-4-flash") ||
+        (providerId === "zhipu" && low === "glm-4.6") ||
+        (low.includes("-lite") && !low.includes("seed-2") && !low.includes("gemini-"));
 
   const isVision = !isTextOnly;
+  const isTools = liveMeta ? liveMeta.tools : true;
   const isBackground =
     low.includes("mini") ||
     low.includes("flash") ||
@@ -1177,12 +1383,16 @@ export function inferModelCapabilities(
     modelId: clean,
   });
   const isMediaOnly = MEDIA_OR_NON_DECISION_MODEL_RE.test(clean);
+  const releasedAt =
+    liveMeta && liveMeta.createdMs > 0
+      ? liveMeta.createdMs
+      : inferModelReleaseTimestamp(clean, apiCreated);
   return {
     id: clean,
-    releasedAt: inferModelReleaseTimestamp(clean, apiCreated),
+    releasedAt,
     capabilities: {
       vision: decisionOnly || isMediaOnly ? false : isVision,
-      tools: !decisionOnly && !isMediaOnly,
+      tools: !decisionOnly && !isMediaOnly && isTools,
       background: decisionOnly || isMediaOnly ? false : isBackground,
       decision: decEval.supported,
       decisionVision: decisionOnly ? !low.includes("1.13") : !isMediaOnly && isVision,
@@ -1195,8 +1405,61 @@ export function getMergedCatalogForProvider(providerId: string): ModelCatalogEnt
   const preset = PROVIDERS.find((p) => p.id === providerId);
   const builtin = preset?.catalogModels ?? [];
   const fetched = fetchedProviderModels()[providerId] ?? [];
-  if (fetched.length === 0) return sortCatalogByReleaseDate(builtin);
+  const liveOpenRouter = openRouterCatalogState().byProvider[providerId] ?? [];
 
+  if (fetched.length === 0 && liveOpenRouter.length === 0) {
+    return sortCatalogByReleaseDate(builtin);
+  }
+
+  // When OpenRouter's live registry has synced for this provider, treat live data (direct `/models`
+  // enriched with OpenRouter metadata + OpenRouter mapped entries) as the dynamic source of truth,
+  // while preserving dedicated native decision-only models (`gemini-decision-*`, `jev-*`) and
+  // any built-in fallback IDs for providers whose direct APIs use custom date-pinned slugs (Doubao).
+  if (liveOpenRouter.length > 0) {
+    const byId = new Map<string, ModelCatalogEntry>();
+
+    // 1. Base layer: live OpenRouter entries mapped safely to this provider
+    for (const orItem of liveOpenRouter) {
+      byId.set(orItem.id.toLowerCase(), orItem);
+    }
+
+    // 2. Direct provider `/models` (fetched with user's API key): authoritative IDs, enriched with
+    //    real OpenRouter vision/tools/timestamp metadata where matched
+    for (const f of fetched) {
+      const key = f.id.toLowerCase();
+      const existing = byId.get(key);
+      if (existing) {
+        byId.set(key, {
+          ...f,
+          label: f.label ?? existing.label,
+          releasedAt:
+            f.releasedAt && f.releasedAt > 0 ? f.releasedAt : existing.releasedAt,
+          capabilities: {
+            ...f.capabilities,
+            vision: existing.capabilities.vision,
+            tools: existing.capabilities.tools,
+            decisionVision: existing.capabilities.decisionVision ?? f.capabilities.decisionVision,
+          },
+        });
+      } else {
+        byId.set(key, f);
+      }
+    }
+
+    // 3. Preserve dedicated native decision-only models (`gemini-decision-*`, `typesafe/jev-latest`)
+    //    and Ark date-pinned fallback slugs not present on OpenRouter's public chat list.
+    for (const b of builtin) {
+      const key = b.id.toLowerCase();
+      if (byId.has(key)) continue;
+      if (isDecisionOnlyModel(providerId, b.id) || providerId === "doubao") {
+        byId.set(key, b);
+      }
+    }
+
+    return sortCatalogByReleaseDate([...byId.values()]);
+  }
+
+  // Offline / pre-sync fallback: merge builtin + direct fetched
   const fetchedById = new Map<string, ModelCatalogEntry>();
   for (const item of fetched) {
     fetchedById.set(item.id.toLowerCase(), item);
@@ -1372,10 +1635,15 @@ function sanitizeSlot(
   const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
   // When a saved provider was removed (e.g. rolled back from `local_mlx`), NEVER keep its
   // foreign model ID (like `Qwen3.5-4B-MLX-4bit`) against the fallback cloud provider.
-  const model =
+  const rawModel =
     providerKnown && typeof raw?.model === "string" && raw.model.trim()
       ? raw.model.trim()
       : fallback.model;
+  // Auto-migrate deprecated `deepseek-v4` alias to official DeepSeek V4.1 Flash ID `deepseek-flash`
+  const model =
+    preset.id === "deepseek" && rawModel.toLowerCase() === "deepseek-v4"
+      ? "deepseek-flash"
+      : rawModel;
   const thinkingLevel = raw?.thinkingLevel
     ? normalizeThinkingLevel(raw.thinkingLevel)
     : (fallback.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role]);
@@ -1440,6 +1708,7 @@ function migrateLegacyModelSlots(
 }
 
 export async function loadSettings(): Promise<void> {
+  void hydrateOpenRouterCatalogCache();
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
@@ -1454,10 +1723,15 @@ export async function loadSettings(): Promise<void> {
               id === "minimax" && creds.baseUrl === "https://api.minimax.chat/v1"
                 ? "https://api.minimaxi.com/v1"
                 : creds.baseUrl || preset?.defaultBaseUrl || "";
-            const migratedModel =
+            const rawModel =
               typeof creds.model === "string" && creds.model.trim()
                 ? creds.model.trim()
                 : preset?.defaultModel ?? "";
+            // Auto-migrate deprecated `deepseek-v4` alias to official DeepSeek V4.1 Flash ID `deepseek-flash`
+            const migratedModel =
+              id === "deepseek" && rawModel.toLowerCase() === "deepseek-v4"
+                ? "deepseek-flash"
+                : rawModel;
             const migratedBg =
               typeof creds.backgroundModel === "string" && creds.backgroundModel.trim()
                 ? creds.backgroundModel.trim()
@@ -1468,7 +1742,7 @@ export async function loadSettings(): Promise<void> {
               model: migratedModel,
               backgroundModel: migratedBg,
               baseUrl: migratedUrl,
-              visionEnabled: isVisionModel(migratedModel),
+              visionEnabled: isVisionModel(migratedModel, id),
               thinkingLevel: normalizeThinkingLevel(creds.thinkingLevel),
             };
           }
@@ -1796,7 +2070,7 @@ export function getProviderForRole(role: ModelRoleId): {
     creds: {
       ...creds,
       model,
-      visionEnabled: isVisionModel(model),
+      visionEnabled: isVisionModel(model, preset.id),
       thinkingLevel: slotThinkingLevel,
     },
     model,
