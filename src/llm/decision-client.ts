@@ -17,6 +17,7 @@ import {
   callJevDecisionsNative,
   callOpenAiDecisionsNative,
   callOpenAiLogprobsAdapter,
+  callOpenRouterDecisionsNative,
   type DecisionAdapterTarget,
 } from "./decision-adapters";
 import type { ParsedDecisionAnswer } from "./decision-parsers";
@@ -132,6 +133,10 @@ export async function callDecisionModel(
       const nativeRes = await callOpenAiDecisionsNative(target, req, ctrl.signal);
       parsed = nativeRes.parsed;
       if (nativeRes.fellBackToChat) adapterMode = "openai_logprobs";
+    } else if (adapterMode === "openrouter_decisions") {
+      const nativeRes = await callOpenRouterDecisionsNative(target, req, ctrl.signal);
+      parsed = nativeRes.parsed;
+      if (nativeRes.fellBackToChat) adapterMode = "openai_logprobs";
     } else if (adapterMode === "anthropic_enum") {
       parsed = await callAnthropicEnumAdapter(target, req, ctrl.signal);
     } else {
@@ -190,10 +195,17 @@ export async function testDecisionConnection(
   creds: ProviderCredentials,
   modelOverride?: string,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  if (!creds.apiKey.trim() && preset.id !== "custom") {
+    return {
+      ok: false,
+      latencyMs: 0,
+      message: `请先在下方服务商配置中填写 ${preset.shortName} 的 API Key`,
+    };
+  }
   const effectiveModel =
     modelOverride?.trim() ||
-    creds.model.trim() ||
     preset.defaultDecisionModel ||
+    creds.model.trim() ||
     preset.defaultModel ||
     preset.catalogModels[0]?.id ||
     "";

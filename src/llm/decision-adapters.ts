@@ -334,7 +334,8 @@ export async function callOpenAiLogprobsAdapter(
 }
 
 /**
- * TypeSafe AI Jev native System One Decisions API (`POST /v1/decisions`).
+ * TypeSafe AI Jev native System One API (`POST /v1/systemone`).
+ * Uses official `instructions` + `criteria` map for Choice primitives.
  */
 export async function callJevDecisionsNative(
   target: DecisionAdapterTarget,
@@ -342,6 +343,7 @@ export async function callJevDecisionsNative(
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
   const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
+  const endpoint = baseUrl.endsWith("/systemone") ? baseUrl : `${baseUrl}/systemone`;
   const apiKey = target.creds.apiKey.trim();
   const hasImage = Boolean(req.frameBase64?.trim());
 
@@ -361,7 +363,12 @@ export async function callJevDecisionsNative(
       ]
     : req.stateText.trim();
 
-  const resp = await fetch(`${baseUrl}/decisions`, {
+  const criteria: Record<string, string> = {};
+  for (const c of req.choices) {
+    criteria[c.id] = c.label;
+  }
+
+  const resp = await fetch(endpoint, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -370,8 +377,8 @@ export async function callJevDecisionsNative(
       questions: {
         decision: {
           type: "choice",
-          question: req.question.trim(),
-          choices: req.choices.map((c) => ({ value: c.id, label: c.label })),
+          instructions: req.question.trim(),
+          criteria,
         },
       },
     }),
@@ -383,6 +390,68 @@ export async function callJevDecisionsNative(
   }
   const data = (await resp.json()) as Record<string, unknown>;
   return parseNativeDecisionResponse(req.choices, data);
+}
+
+/**
+ * OpenRouter unified Decisions endpoint (`POST /api/v1/decisions`) for routed decision models
+ * (`typesafe/jev-latest`, `google/gemini-decision-2`, `openai/gpt-6-luna`), with graceful
+ * fallback to `/chat/completions` logprobs if a route does not support `/decisions`.
+ */
+export async function callOpenRouterDecisionsNative(
+  target: DecisionAdapterTarget,
+  req: DecisionRequest,
+  signal: AbortSignal,
+): Promise<{ parsed: ParsedDecisionAnswer | null; fellBackToChat: boolean }> {
+  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
+  const apiKey = target.creds.apiKey.trim();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const criteria: Record<string, string> = {};
+  for (const c of req.choices) {
+    criteria[c.id] = c.label;
+  }
+
+  const statePayload = req.frameBase64?.trim()
+    ? [
+        { type: "text", text: req.stateText.trim() },
+        {
+          type: "image_url",
+          image_url: {
+            url: `data:${req.frameMimeType || "image/jpeg"};base64,${req.frameBase64}`,
+          },
+        },
+      ]
+    : req.stateText.trim();
+
+  const resp = await fetch(`${baseUrl}/decisions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: target.model,
+      state: statePayload,
+      input: statePayload,
+      questions: {
+        decision: {
+          type: "choice",
+          instructions: req.question.trim(),
+          criteria,
+        },
+      },
+    }),
+    signal,
+  });
+
+  if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+    const fallback = await callOpenAiLogprobsAdapter(target, req, signal);
+    return { parsed: fallback, fellBackToChat: true };
+  }
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`OpenRouter Decisions HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+  }
+  const data = (await resp.json()) as Record<string, unknown>;
+  return { parsed: parseNativeDecisionResponse(req.choices, data), fellBackToChat: false };
 }
 
 /**

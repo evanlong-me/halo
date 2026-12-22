@@ -758,7 +758,7 @@ export const PROVIDERS: ProviderPreset[] = [
     models: [
       "google/gemini-decision-2",
       "openai/gpt-6-luna",
-      "typesafe/jev-1.14",
+      "typesafe/jev-latest",
       "openai/gpt-6.1-terra",
       "google/gemini-3.8-flash",
       "anthropic/claude-sonnet-5-5",
@@ -777,8 +777,8 @@ export const PROVIDERS: ProviderPreset[] = [
         source: "builtin",
       },
       {
-        id: "typesafe/jev-1.14",
-        releasedAt: utcDateMs(2026, 9, 15),
+        id: "typesafe/jev-latest",
+        releasedAt: utcDateMs(2026, 10, 15),
         capabilities: {
           vision: false,
           tools: false,
@@ -823,13 +823,13 @@ export const PROVIDERS: ProviderPreset[] = [
     region: "overseas",
     protocol: "jev",
     defaultBaseUrl: "https://api.typesafe.ai/v1",
-    defaultModel: "jev-1.14",
-    defaultDecisionModel: "jev-1.14",
-    models: ["jev-1.14", "jev-1.13"],
+    defaultModel: "jev-latest",
+    defaultDecisionModel: "jev-latest",
+    models: ["jev-latest", "jev-1.16.0", "jev-1.14.0"],
     catalogModels: [
       {
-        id: "jev-1.14",
-        releasedAt: utcDateMs(2026, 9, 15),
+        id: "jev-latest",
+        releasedAt: utcDateMs(2026, 11, 1),
         capabilities: {
           vision: false,
           tools: false,
@@ -840,14 +840,26 @@ export const PROVIDERS: ProviderPreset[] = [
         source: "builtin",
       },
       {
-        id: "jev-1.13",
-        releasedAt: utcDateMs(2026, 5, 20),
+        id: "jev-1.16.0",
+        releasedAt: utcDateMs(2026, 10, 15),
         capabilities: {
           vision: false,
           tools: false,
           background: false,
           decision: true,
-          decisionVision: false,
+          decisionVision: true,
+        },
+        source: "builtin",
+      },
+      {
+        id: "jev-1.14.0",
+        releasedAt: utcDateMs(2026, 9, 15),
+        capabilities: {
+          vision: false,
+          tools: false,
+          background: false,
+          decision: true,
+          decisionVision: true,
         },
         source: "builtin",
       },

@@ -3,15 +3,16 @@
  * Extracted from `AgentSettingsView.tsx` to keep model slot UI modular and maintainable.
  */
 
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { playSfx } from "../agent/sfx";
+import { testDecisionConnection } from "../llm/decision-client";
 import {
   describeDecisionAdapterMode,
   getDecisionProvider,
   setDecisionSlotEnabled,
   setDecisionSlotOptions,
 } from "../llm/providers";
-import { ChoiceChip, PillToggle } from "./primitives";
+import { ChoiceChip, PillToggle, UIButton } from "./primitives";
 import { TEXT_BASE, theme } from "./theme";
 
 const CONFIDENCE_PRESETS: Array<{ value: number; label: string }> = [
@@ -28,6 +29,27 @@ const TIMEOUT_PRESETS: Array<{ value: number; label: string }> = [
 
 export function DecisionSlotControls() {
   const dec = () => getDecisionProvider();
+  const probing = signal(false);
+  const probeStatus = signal<{ ok: boolean; text: string } | null>(null);
+
+  const runDecisionProbe = async () => {
+    const target = dec();
+    probing.set(true);
+    probeStatus.set(null);
+    playSfx("send");
+    try {
+      const res = await testDecisionConnection(target.preset, target.creds, target.model);
+      playSfx(res.ok ? "done" : "error");
+      probeStatus.set({
+        ok: res.ok,
+        text: res.ok
+          ? `${target.preset.shortName} · ${res.latencyMs}ms · ${res.message}`
+          : res.message,
+      });
+    } finally {
+      probing.set(false);
+    }
+  };
 
   return (
     <View
@@ -40,14 +62,14 @@ export function DecisionSlotControls() {
         backgroundColor: theme().bgCard,
       }}
     >
-      {/* Row 1: Enable switch + protocol badge */}
+      {/* Row 1: Protocol badge + inline test button + enable switch */}
       <View
         style={{
           minHeight: 26,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 10,
+          gap: 8,
         }}
       >
         <Text
@@ -64,17 +86,42 @@ export function DecisionSlotControls() {
             ? describeDecisionAdapterMode(dec().adapterMode)
             : "关闭时自动使用主力模型兜底"}
         </Text>
-        <PillToggle
-          size="sm"
-          enabled={() => dec().enabled}
-          onLabel="已启用"
-          offLabel="未启用"
-          onPress={() => {
-            setDecisionSlotEnabled(!dec().enabled);
-            playSfx("confirm");
-          }}
-        />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <If when={dec().enabled}>
+            <UIButton
+              label={probing() ? "测速中…" : "测速"}
+              variant="secondary"
+              size="sm"
+              disabled={() => probing()}
+              onPress={() => void runDecisionProbe()}
+            />
+          </If>
+          <PillToggle
+            size="sm"
+            enabled={() => dec().enabled}
+            onLabel="已启用"
+            offLabel="未启用"
+            onPress={() => {
+              probeStatus.set(null);
+              setDecisionSlotEnabled(!dec().enabled);
+              playSfx("confirm");
+            }}
+          />
+        </View>
       </View>
+
+      <If when={Boolean(probeStatus())}>
+        <Text
+          style={{
+            ...TEXT_BASE,
+            fontSize: 10.5,
+            numberOfLines: 2,
+            color: probeStatus()?.ok ? theme().emerald : theme().rose,
+          }}
+        >
+          {probeStatus()?.text ?? ""}
+        </Text>
+      </If>
 
       {/* Row 2: Confidence threshold + hard timeout (shown only when enabled) */}
       <If when={dec().enabled}>

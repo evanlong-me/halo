@@ -904,7 +904,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           {testResult()?.text ?? ""}
         </Text>
         <UIButton
-          label={testing() ? "测试中…" : "测试连接"}
+          label={testing() ? "测试中…" : `测试 ${active().preset.shortName}`}
           variant="primary"
           size="md"
           disabled={() => testing()}

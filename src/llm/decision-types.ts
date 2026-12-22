@@ -14,6 +14,7 @@ export type DecisionAdapterMode =
   | "gemini_decisions"
   | "openai_decisions"
   | "jev_decisions"
+  | "openrouter_decisions"
   | "gemini_enum"
   | "openai_logprobs"
   | "anthropic_enum";
@@ -122,24 +123,34 @@ export function resolveDecisionAdapterMode(params: {
   if (params.providerId === "openai" && isOpenAiNativeDecisionModel(cleanModel)) {
     return "openai_decisions";
   }
+  if (
+    params.providerId === "openrouter" &&
+    (isJevDecisionModel(cleanModel) ||
+      isGeminiNativeDecisionModel(cleanModel) ||
+      isOpenAiNativeDecisionModel(cleanModel))
+  ) {
+    return "openrouter_decisions";
+  }
   return "openai_logprobs";
 }
 
 export function describeDecisionAdapterMode(mode: DecisionAdapterMode): string {
   switch (mode) {
     case "gemini_decisions":
-      return "Google Gemini Decisions 原生多模态决策 · 0 输出 Token";
+      return "Gemini Decisions 原生多模态 · 0 输出 Token";
     case "openai_decisions":
       return "OpenAI Decisions 原生决策 · 0 输出 Token";
     case "jev_decisions":
-      return "TypeSafe Jev 原生决策 · 0 输出 Token";
+      return "TypeSafe Jev (/v1/systemone) · 0 输出 Token";
+    case "openrouter_decisions":
+      return "OpenRouter Decisions 原生决策 · 0 输出 Token";
     case "gemini_enum":
-      return "Gemini 枚举 Logprobs 决策 · 极速无思考";
+      return "Gemini 枚举概率决策 · 极速无思考";
     case "anthropic_enum":
-      return "Anthropic 极速枚举决策 · 超时自动回退主力";
+      return "Anthropic 极速枚举决策";
     case "openai_logprobs":
     default:
-      return "单 Token Logprobs 限制性决策 · 全云端通用";
+      return "单 Token Logprobs 决策 · 全云端通用";
   }
 }
 

@@ -9,6 +9,7 @@ import {
   callDecisionModel,
   computeRestrictedSoftmaxFromLogprobs,
   resolveChoiceFromLetterOrText,
+  testDecisionConnection,
 } from "./decision-client";
 import {
   evaluateDecisionModelEligibility,
@@ -57,7 +58,7 @@ test("resolveChoiceFromLetterOrText parses leading letters, JSON objects, and di
   expect(resolveChoiceFromLetterOrText(CHOICES, "unrelated prose")).toBeNull();
 });
 
-test("callDecisionModel dispatches native Jev protocol with image danger-zone header and calibrated probabilities", async () => {
+test("callDecisionModel dispatches native Jev /v1/systemone protocol with instructions/criteria and image header", async () => {
   const originalFetch = globalThis.fetch;
   let capturedUrl = "";
   let capturedHeaders: Record<string, string> = {};
@@ -71,7 +72,9 @@ test("callDecisionModel dispatches native Jev protocol with image danger-zone he
       JSON.stringify({
         answers: {
           decision: {
-            value: "progress_ok",
+            type: "choice",
+            choice: "progress_ok",
+            confidence: 0.91,
             probabilities: {
               progress_ok: 0.91,
               stalled_retry: 0.06,
@@ -91,13 +94,13 @@ test("callDecisionModel dispatches native Jev protocol with image danger-zone he
         preset: typesafe,
         creds: {
           apiKey: "ts_test_key",
-          model: "jev-1.14",
+          model: "jev-latest",
           backgroundModel: "",
           baseUrl: typesafe.defaultBaseUrl,
           visionEnabled: true,
           thinkingLevel: "minimal",
         },
-        model: "jev-1.14",
+        model: "jev-latest",
       },
       {
         stateText: "GOAL: open settings",
@@ -107,13 +110,28 @@ test("callDecisionModel dispatches native Jev protocol with image danger-zone he
       },
     );
 
-    expect(capturedUrl).toBe("https://api.typesafe.ai/v1/decisions");
+    expect(capturedUrl).toBe("https://api.typesafe.ai/v1/systemone");
     expect(capturedHeaders["TypeSafe-Danger-Zone-Images"]).toBe("true");
-    expect(capturedBody.model).toBe("jev-1.14");
+    expect(capturedBody.model).toBe("jev-latest");
+    const q = (capturedBody.questions as Record<string, Record<string, unknown>>).decision;
+    expect(q.instructions).toBe("Did it open?");
+    expect((q.criteria as Record<string, string>).progress_ok).toBe("Action progressed cleanly");
     expect(res.fallbackUsed).toBe(false);
     expect(res.protocol).toBe("jev");
     expect(res.choiceId).toBe("progress_ok");
     expect(res.confidence).toBe(0.91);
+
+    // Missing API key returns friendly Chinese hint without firing network request
+    const missingKeyProbe = await testDecisionConnection(typesafe, {
+      apiKey: "",
+      model: "jev-latest",
+      backgroundModel: "",
+      baseUrl: typesafe.defaultBaseUrl,
+      visionEnabled: true,
+      thinkingLevel: "minimal",
+    });
+    expect(missingKeyProbe.ok).toBe(false);
+    expect(missingKeyProbe.message).toContain("API Key");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -499,6 +517,12 @@ test("all mainstream providers resolve optimal decision adapters and isolate dec
   ).toBe("jev_decisions");
   expect(
     resolveDecisionAdapterMode({ providerId: "openrouter", protocol: "openai", model: "google/gemini-decision-2" }),
+  ).toBe("openrouter_decisions");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "openrouter", protocol: "openai", model: "typesafe/jev-latest" }),
+  ).toBe("openrouter_decisions");
+  expect(
+    resolveDecisionAdapterMode({ providerId: "openrouter", protocol: "openai", model: "google/gemini-3.8-flash" }),
   ).toBe("openai_logprobs");
   expect(
     resolveDecisionAdapterMode({ providerId: "anthropic", protocol: "anthropic", model: "claude-haiku-5-5" }),
