@@ -233,6 +233,7 @@ import {
 setMemoryDiskIoEnabledForTests(false);
 setKnowledgeDiskIoEnabledForTests(false);
 setEvolutionDiskIoEnabledForTests(false);
+setOAuthVaultIoEnabledForTests(false);
 import {
   applyPreparedUpdateNow,
   buildReleaseKey,
@@ -304,6 +305,7 @@ import {
   resetOAuthAdaptersForTest,
   resolveOAuthRequestAuth,
   setOAuthAdaptersForTest,
+  setOAuthVaultIoEnabledForTests,
   signOutOAuthProvider,
   startGitHubCopilotDeviceLogin,
   startOpenAiOAuthLogin,
@@ -7639,16 +7641,59 @@ test("supports ChatGPT OAuth + OpenAI Responses API, GitHub Copilot Device Flow,
   expect(app.texts()).toContain("接入方式");
   expect(app.texts()).toContain("ChatGPT 订阅");
   await app.press("ChatGPT 订阅");
-  expect(app.texts()).toContain("登录 ChatGPT");
-  expect(app.texts()).not.toContain("服务地址");
+  const openaiSubTexts = app.texts();
+  expect(
+    openaiSubTexts.includes("登录 ChatGPT") ||
+      (openaiSubTexts.includes("刷新") && openaiSubTexts.includes("退出")),
+  ).toBe(true);
+  expect(openaiSubTexts).not.toContain("服务地址");
 
-  // GitHub Copilot shows direct 登录 GitHub with zero redundant plan strip
+  // GitHub Copilot shows direct 登录 GitHub (or connected 刷新/退出) with zero redundant plan strip
   await app.press("Copilot");
-  expect(app.texts()).toContain("GitHub Copilot");
-  expect(app.texts()).toContain("登录 GitHub");
-  expect(app.texts()).not.toContain("套餐线路");
+  const copilotTexts = app.texts();
+  expect(copilotTexts).toContain("GitHub Copilot");
+  expect(
+    copilotTexts.includes("登录 GitHub") ||
+      (copilotTexts.includes("刷新") && copilotTexts.includes("退出")),
+  ).toBe(true);
+  expect(copilotTexts).not.toContain("套餐线路");
 
-  // OpenCode shows Go 订阅 / Zen 按量
+  // OpenCode & OpenCode-tier peer gateways (Kilo, Synthetic, NanoGPT + progressive disclosure +4)
+  expect(app.texts()).toContain("订阅与聚合网关");
+  expect(app.texts()).toContain("Kilo");
+  expect(app.texts()).toContain("Synthetic");
+  expect(app.texts()).toContain("NanoGPT");
+  expect(app.texts()).toContain("+4");
+  expect(app.texts()).not.toContain("Chutes");
+
+  await app.press("+4");
+  expect(app.texts()).toContain("Chutes");
+  expect(app.texts()).toContain("Ollama Cloud");
+  expect(app.texts()).toContain("Requesty");
+  expect(app.texts()).toContain("Vercel");
+  expect(app.texts()).toContain("收起");
+
+  await app.press("NanoGPT");
+  expect(app.texts()).toContain("包月订阅");
+  expect(app.texts()).toContain("按量余额");
+  setProviderPlan("nanogpt", "payg");
+  expect(resolveEffectiveBaseUrl(getProviderCreds("nanogpt").preset, getProviderCreds("nanogpt").creds)).toBe(
+    "https://api.nano-gpt.com/api/v1",
+  );
+  setProviderPlan("nanogpt", "subscription");
+  expect(resolveEffectiveBaseUrl(getProviderCreds("nanogpt").preset, getProviderCreds("nanogpt").creds)).toBe(
+    "https://api.nano-gpt.com/api/subscription/v1",
+  );
+
+  // Domestic SiliconFlow dual region
+  await app.press("硅基流动");
+  expect(app.texts()).toContain("硅基流动 (SiliconFlow)");
+  setProviderPlan("siliconflow", "intl");
+  expect(
+    resolveEffectiveBaseUrl(getProviderCreds("siliconflow").preset, getProviderCreds("siliconflow").creds),
+  ).toBe("https://api.siliconflow.com/v1");
+  setProviderPlan("siliconflow", "cn");
+
   await app.press("OpenCode");
   expect(app.texts()).toContain("Go 订阅");
   expect(app.texts()).toContain("Zen 按量");

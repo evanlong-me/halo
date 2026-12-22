@@ -18,7 +18,11 @@ import {
   MEDIA_OR_NON_DECISION_MODEL_RE,
 } from "./decision-eligibility";
 import { isDecisionOnlyModel } from "./decision-types";
-import type { ModelCatalogEntry, ProtocolKind } from "./providers";
+import {
+  PROVIDER_BY_ID,
+  type ModelCatalogEntry,
+  type ProtocolKind,
+} from "./provider-registry";
 
 export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const OPENROUTER_CACHE_STORAGE_KEY = "halo.openrouter.catalog.v1";
@@ -76,22 +80,9 @@ const OPENROUTER_VARIANT_SUFFIX_RE =
 const NON_CHAT_EXTRA_RE =
   /(?:^|\/)(?:auto|bodybuilder|free|switchpoint|router)$|embedding|rerank|whisper|tts(?:[-_.]|$)|asr(?:[-_.]|$)|imagen|veo(?:[-_.]|$)|lyria|chirp|nano-banana|dall-e|moderation|seedream|seedance|wanx|cogview|cogvideo|flux|midjourney|sora|audio-preview|transcribe|babbage|davinci|safeguard|guard|shieldgemma/i;
 
-const PROVIDER_PROTOCOL_MAP: Record<string, ProtocolKind> = {
-  openai: "openai",
-  github_copilot: "openai",
-  opencode: "openai",
-  anthropic: "anthropic",
-  gemini: "gemini",
-  openrouter: "openai",
-  typesafe: "jev",
-  qwen: "openai",
-  deepseek: "openai",
-  zhipu: "openai",
-  kimi: "openai",
-  doubao: "openai",
-  minimax: "openai",
-  custom: "openai",
-};
+function resolveRegistryProtocol(providerId: string): ProtocolKind {
+  return PROVIDER_BY_ID.get(providerId)?.protocol ?? "openai";
+}
 
 /**
  * Parses and filters the raw OpenRouter `/api/v1/models` JSON payload into clean,
@@ -293,7 +284,7 @@ function buildCatalogEntryFromOpenRouter(
   item: OpenRouterSlimModel,
   labelOverride?: string,
 ): ModelCatalogEntry {
-  const protocol = PROVIDER_PROTOCOL_MAP[providerId] ?? "openai";
+  const protocol = resolveRegistryProtocol(providerId);
   const decisionOnly = isDecisionOnlyModel(providerId, modelId);
   const decEval = evaluateDecisionModelEligibility({
     providerId,
@@ -387,7 +378,8 @@ export function buildOpenRouterSyncState(
 }
 
 /**
- * Looks up real OpenRouter metadata (vision/tools/createdMs) for any `(providerId, modelId)` pair.
+ * Looks up real OpenRouter metadata (vision/tools/createdMs) for any `(providerId, modelId)` pair,
+ * normalizing common multi-vendor gateway prefixes (`hf:`, `Pro/`, `vendor/`).
  */
 export function lookupOpenRouterMetadata(
   modelId: string,
@@ -400,7 +392,21 @@ export function lookupOpenRouterMetadata(
     const exact = st.metaByProviderAndId[`${providerId.toLowerCase()}:${clean}`];
     if (exact) return exact;
   }
-  return st.metaByNormalizedId[clean] ?? null;
+  const direct = st.metaByNormalizedId[clean];
+  if (direct) return direct;
+  // Strip common gateway routing prefixes (e.g. `hf:zai-org/glm-5.4`, `pro/zai-org/glm-5.4`)
+  const strippedPrefix = clean.replace(/^(?:hf:|pro\/)/i, "");
+  if (strippedPrefix !== clean && st.metaByNormalizedId[strippedPrefix]) {
+    return st.metaByNormalizedId[strippedPrefix];
+  }
+  const lastSlash = strippedPrefix.lastIndexOf("/");
+  if (lastSlash >= 0) {
+    const tail = strippedPrefix.slice(lastSlash + 1);
+    if (tail && st.metaByNormalizedId[tail]) {
+      return st.metaByNormalizedId[tail];
+    }
+  }
+  return null;
 }
 
 /**

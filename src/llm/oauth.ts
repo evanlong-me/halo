@@ -141,6 +141,7 @@ function defaultAdapters(): OAuthAdapters {
       }
     },
     keychainGet: async (account) => {
+      if (!oauthVaultIoEnabled) return null;
       try {
         return (await Native.securityKeychainGet(account)).value ?? null;
       } catch {
@@ -148,6 +149,7 @@ function defaultAdapters(): OAuthAdapters {
       }
     },
     keychainSet: async (account, value) => {
+      if (!oauthVaultIoEnabled) return;
       try {
         await Native.securityKeychainSet(account, value);
       } catch {
@@ -155,6 +157,7 @@ function defaultAdapters(): OAuthAdapters {
       }
     },
     keychainDelete: async (account) => {
+      if (!oauthVaultIoEnabled) return;
       try {
         await Native.securityKeychainDelete(account);
       } catch {
@@ -171,13 +174,21 @@ function defaultAdapters(): OAuthAdapters {
         // Best-effort cancel
       }
     },
-    readCodexAuth: () => Native.oauthReadCodexAuth(),
+    readCodexAuth: () =>
+      oauthVaultIoEnabled
+        ? Native.oauthReadCodexAuth()
+        : Promise.resolve({ exists: false, path: "" }),
     nowMs: () => Date.now(),
     sleepMs: defaultSleep,
   };
 }
 
 let adapters: OAuthAdapters = defaultAdapters();
+let oauthVaultIoEnabled = true;
+
+export function setOAuthVaultIoEnabledForTests(enabled: boolean): void {
+  oauthVaultIoEnabled = enabled;
+}
 
 export function setOAuthAdaptersForTest(patch: Partial<OAuthAdapters>): void {
   adapters = { ...adapters, ...patch };

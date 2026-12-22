@@ -99,6 +99,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const fetchingModels = signal(false);
   const oauthBusy = signal(false);
   const copiedDeviceCode = signal(false);
+  const showAllGateways = signal(false);
   const autoFetchedProviders = new Set<string>();
   void loadOAuthSessions();
 
@@ -120,8 +121,16 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     });
   };
 
-  const overseas = () => PROVIDERS.filter((p) => p.region === "overseas");
-  const domestic = () => PROVIDERS.filter((p) => p.region !== "overseas");
+  const overseas = () => PROVIDERS.filter((p) => p.group === "overseas");
+  const allGateways = () => PROVIDERS.filter((p) => p.group === "gateway");
+  const visibleGateways = () => {
+    const list = allGateways();
+    if (showAllGateways()) return list;
+    const curId = settings().activeProviderId;
+    return list.filter((p) => p.featured || p.id === curId || hasAuth(p.id));
+  };
+  const hiddenGatewayCount = () => Math.max(0, allGateways().length - visibleGateways().length);
+  const domestic = () => PROVIDERS.filter((p) => p.group === "domestic");
   const active = () => getActiveProvider();
   const activePlan = () => getProviderPlan(active().preset, active().creds);
   const activeUsesOAuth = () => isProviderUsingOAuth(active().preset, active().creds);
@@ -944,6 +953,27 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
                     <View style={{ gap: 6 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                        订阅与聚合网关
+                      </Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        <Each of={visibleGateways()} key={(p) => p.id}>
+                          {(p) => renderProviderChip(p)}
+                        </Each>
+                        <If when={hiddenGatewayCount() > 0 || showAllGateways()}>
+                          <ChoiceChip
+                            label={showAllGateways() ? "收起" : `+${hiddenGatewayCount()}`}
+                            selected={() => false}
+                            onPress={() => {
+                              showAllGateways.set(!showAllGateways());
+                              playSfx("confirm");
+                            }}
+                          />
+                        </If>
+                      </View>
+                    </View>
+
+                    <View style={{ gap: 6 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
                         国内与自定义
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -998,7 +1028,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                             ? "Plus / Pro / Team 订阅"
                             : "Copilot 订阅登录"
                         : activePlan()?.subtitle ||
-                          (active().preset.id === "custom" ? "本地 / 兼容接口" : "按量付费")}
+                          (active().preset.id === "custom"
+                            ? "本地 / 兼容接口"
+                            : active().preset.isGateway
+                              ? "订阅 / 聚合网关"
+                              : "按量付费")}
                     </Text>
                   </View>
 
