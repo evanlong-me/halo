@@ -14,6 +14,7 @@ import {
   getDecisionProvider,
   hasCredentialsAuth,
   isProviderUsingOAuth,
+  resolveEffectiveBaseUrl,
   settings,
 } from "../llm/providers";
 import { AsyncSlowBrainCoordinator } from "./async-brain";
@@ -4142,7 +4143,7 @@ async function runLoop(
 
       if (compacted.usage) {
         recordSessionTokenUsage(sessionId, compacted.usage, activeModelName, {
-          baseUrl: creds.baseUrl,
+          baseUrl: resolveEffectiveBaseUrl(preset, creds),
           defaultBaseUrl: preset.defaultBaseUrl,
           providerId: preset.id,
         });
@@ -4405,7 +4406,7 @@ async function runLoop(
           });
           if (forced.usage) {
             recordSessionTokenUsage(sessionId, forced.usage, activeModelName, {
-              baseUrl: creds.baseUrl,
+              baseUrl: resolveEffectiveBaseUrl(preset, creds),
               defaultBaseUrl: preset.defaultBaseUrl,
               providerId: preset.id,
             });
@@ -4495,7 +4496,7 @@ async function runLoop(
 
       if (response.usage) {
         recordSessionTokenUsage(sessionId, response.usage, activeModelName, {
-          baseUrl: creds.baseUrl,
+          baseUrl: resolveEffectiveBaseUrl(preset, creds),
           defaultBaseUrl: preset.defaultBaseUrl,
           providerId: preset.id,
         });
@@ -6300,7 +6301,7 @@ export async function startRealtimeSession(
       if (pendingUsage.length > 0) {
         for (const item of pendingUsage.splice(0, pendingUsage.length)) {
           recordSessionTokenUsage(created.id, item.usage, item.model, {
-            baseUrl: creds.baseUrl,
+            baseUrl: resolveEffectiveBaseUrl(preset, creds),
             defaultBaseUrl: preset.defaultBaseUrl,
             providerId: preset.id,
           });
@@ -6900,7 +6901,7 @@ export async function startRealtimeSession(
         if (compacted.usage) {
           if (callSessionId) {
             recordSessionTokenUsage(callSessionId, compacted.usage, activeModelName, {
-              baseUrl: creds.baseUrl,
+              baseUrl: resolveEffectiveBaseUrl(preset, creds),
               defaultBaseUrl: preset.defaultBaseUrl,
               providerId: preset.id,
             });
@@ -7345,7 +7346,7 @@ export async function startRealtimeSession(
             if (forced.usage) {
               if (callSessionId) {
                 recordSessionTokenUsage(callSessionId, forced.usage, activeModelName, {
-                  baseUrl: creds.baseUrl,
+                  baseUrl: resolveEffectiveBaseUrl(preset, creds),
                   defaultBaseUrl: preset.defaultBaseUrl,
                   providerId: preset.id,
                 });
@@ -7440,7 +7441,7 @@ export async function startRealtimeSession(
         if (response.usage) {
           if (callSessionId) {
             recordSessionTokenUsage(callSessionId, response.usage, activeModelName, {
-              baseUrl: creds.baseUrl,
+              baseUrl: resolveEffectiveBaseUrl(preset, creds),
               defaultBaseUrl: preset.defaultBaseUrl,
               providerId: preset.id,
             });

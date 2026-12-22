@@ -31,35 +31,47 @@ import {
   DEFAULT_BACKGROUND_MODEL_ID,
   DEFAULT_CONTROL_MODEL_ID,
   getProviderPreset,
+  hasAuthoritativeFetchedCatalog,
+  hasPublicModelsEndpoint,
   PROVIDER_BY_ID,
   PROVIDERS,
+  resolveHeaderProfile,
+  resolveThinkingDialect,
   utcDateMs,
   type ModelCapabilities,
   type ModelCatalogEntry,
+  type ProtocolHeaderProfile,
   type ProtocolKind,
   type ProviderAuthKind,
   type ProviderGroup,
   type ProviderPlanOption,
   type ProviderPreset,
   type ProviderRegion,
+  type ThinkingDialect,
 } from "./provider-registry";
 
 export {
   DEFAULT_BACKGROUND_MODEL_ID,
   DEFAULT_CONTROL_MODEL_ID,
   getProviderPreset,
+  hasAuthoritativeFetchedCatalog,
+  hasPublicModelsEndpoint,
   PROVIDER_BY_ID,
   PROVIDERS,
+  resolveHeaderProfile,
+  resolveThinkingDialect,
 } from "./provider-registry";
 export type {
   ModelCapabilities,
   ModelCatalogEntry,
+  ProtocolHeaderProfile,
   ProtocolKind,
   ProviderAuthKind,
   ProviderGroup,
   ProviderPlanOption,
   ProviderPreset,
   ProviderRegion,
+  ThinkingDialect,
 } from "./provider-registry";
 
 export {
@@ -358,9 +370,12 @@ export function isVisionModel(model: string, providerId?: string): boolean {
   // 1. Prefer live authoritative OpenRouter `input_modalities` metadata when available
   const liveMeta = lookupOpenRouterMetadata(clean, providerId);
   if (liveMeta) return liveMeta.vision;
-  // 2. Check provider-fetched catalog entry if available
+  // 2. Check provider-fetched catalog entry if available (plan-scoped first, then provider-level)
   if (providerId) {
-    const fetched = fetchedProviderModels()[providerId];
+    const planId = settings().providers[providerId]?.planId;
+    const map = fetchedProviderModels();
+    const fetched =
+      (planId ? map[catalogCacheKey(providerId, planId)] : undefined) ?? map[providerId];
     const hit = fetched?.find((m) => m.id.toLowerCase() === clean.toLowerCase());
     if (hit) return hit.capabilities.vision;
   }
@@ -779,11 +794,35 @@ const STORAGE_KEY = "halo.settings.v1";
 
 export const fetchedProviderModels = signal<Record<string, ModelCatalogEntry[]>>({});
 
-export function setFetchedProviderModels(providerId: string, models: ModelCatalogEntry[]): void {
+export function catalogCacheKey(providerId: string, planId?: string): string {
+  const cleanPlan = planId?.trim();
+  return cleanPlan ? `${providerId}:${cleanPlan}` : providerId;
+}
+
+export function setFetchedProviderModels(
+  providerId: string,
+  models: ModelCatalogEntry[],
+  planId?: string,
+): void {
+  const key = catalogCacheKey(providerId, planId);
   fetchedProviderModels.update((prev) => ({
     ...prev,
-    [providerId]: models,
+    [key]: models,
+    // Keep bare providerId mirrored when no planId is supplied for backward compatibility
+    ...(!planId ? { [providerId]: models } : {}),
   }));
+}
+
+export function getFetchedModelsForProvider(
+  providerId: string,
+  planId?: string,
+): ModelCatalogEntry[] {
+  const map = fetchedProviderModels();
+  const effectivePlan = planId ?? settings().providers[providerId]?.planId;
+  if (effectivePlan && map[catalogCacheKey(providerId, effectivePlan)]) {
+    return map[catalogCacheKey(providerId, effectivePlan)]!;
+  }
+  return map[providerId] ?? [];
 }
 
 export function inferModelCapabilities(
@@ -827,9 +866,12 @@ export function inferModelCapabilities(
 
   const decisionOnly = isDecisionOnlyModel(providerId, clean);
   const preset = PROVIDERS.find((p) => p.id === providerId);
+  const effectiveProtocol = preset
+    ? resolveEffectiveProtocol(preset, settings().providers[providerId])
+    : "openai";
   const decEval = evaluateDecisionModelEligibility({
     providerId,
-    protocol: preset?.protocol ?? "openai",
+    protocol: effectiveProtocol,
     modelId: clean,
   });
   const isMediaOnly = MEDIA_OR_NON_DECISION_MODEL_RE.test(clean);
@@ -851,14 +893,51 @@ export function inferModelCapabilities(
   };
 }
 
-export function getMergedCatalogForProvider(providerId: string): ModelCatalogEntry[] {
+export function getMergedCatalogForProvider(
+  providerId: string,
+  planId?: string,
+): ModelCatalogEntry[] {
   const preset = PROVIDERS.find((p) => p.id === providerId);
+  const activePlanId = planId ?? settings().providers[providerId]?.planId;
   const builtin = preset?.catalogModels ?? [];
-  const fetched = fetchedProviderModels()[providerId] ?? [];
+  const fetched = getFetchedModelsForProvider(providerId, activePlanId);
   const liveOpenRouter = openRouterCatalogState().byProvider[providerId] ?? [];
 
   if (fetched.length === 0 && liveOpenRouter.length === 0) {
     return sortCatalogByReleaseDate(builtin);
+  }
+
+  // Authoritative plan/subscription/gateway catalog mode:
+  // When a subscription (`openai:chatgpt_oauth`, `github_copilot`), coding plan, or gateway has
+  // fetched its real live `/models` list, treat THAT list as authoritative (enriched with real
+  // OpenRouter vision/tools/release metadata) so users never see API-only models that the active
+  // subscription or plan will reject.
+  if (fetched.length > 0 && hasAuthoritativeFetchedCatalog(preset, activePlanId)) {
+    const orById = new Map<string, ModelCatalogEntry>();
+    for (const orItem of liveOpenRouter) {
+      orById.set(orItem.id.toLowerCase(), orItem);
+    }
+    const enriched = fetched.map((f) => {
+      const orHit = orById.get(f.id.toLowerCase());
+      const meta = lookupOpenRouterMetadata(f.id, providerId);
+      if (!orHit && !meta) return f;
+      return {
+        ...f,
+        label: f.label ?? orHit?.label,
+        releasedAt:
+          f.releasedAt && f.releasedAt > 0
+            ? f.releasedAt
+            : (orHit?.releasedAt ?? meta?.createdMs ?? f.releasedAt),
+        capabilities: {
+          ...f.capabilities,
+          vision: f.capabilities.vision ?? orHit?.capabilities.vision ?? meta?.vision ?? true,
+          tools: orHit?.capabilities.tools ?? meta?.tools ?? f.capabilities.tools,
+          decisionVision:
+            orHit?.capabilities.decisionVision ?? meta?.vision ?? f.capabilities.decisionVision,
+        },
+      };
+    });
+    return sortCatalogByReleaseDate(enriched);
   }
 
   // When OpenRouter's live registry has synced for this provider, treat live data (direct `/models`
@@ -953,11 +1032,16 @@ export function evaluateModelForRole(
   preset: ProviderPreset,
   entry: ModelCatalogEntry,
   role: ModelRoleId,
+  creds?: Partial<ProviderCredentials>,
 ): { supported: boolean; reason?: string } {
+  const effectiveProtocol = resolveEffectiveProtocol(
+    preset,
+    creds ?? settings().providers[preset.id],
+  );
   if (role === "decision") {
     const evalRes = evaluateDecisionModelEligibility({
       providerId: preset.id,
-      protocol: preset.protocol,
+      protocol: effectiveProtocol,
       modelId: entry.id,
     });
     if (!evalRes.supported) {
@@ -1104,10 +1188,12 @@ function sanitizeSlot(
 function sanitizeDecisionSlot(
   raw: Partial<DecisionSlotConfig> | undefined,
   fallback: DecisionSlotConfig,
+  providersMap?: Record<string, ProviderCredentials>,
 ): DecisionSlotConfig {
   const providerKnown = Boolean(raw?.providerId && PROVIDERS.some((p) => p.id === raw.providerId));
   const providerId = providerKnown ? raw!.providerId! : fallback.providerId;
   const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+  const effectiveProtocol = resolveEffectiveProtocol(preset, providersMap?.[preset.id]);
   const candidateModel =
     providerKnown && typeof raw?.model === "string" && raw.model.trim()
       ? raw.model.trim()
@@ -1115,7 +1201,7 @@ function sanitizeDecisionSlot(
   const candidateEligible = candidateModel
     ? evaluateDecisionModelEligibility({
         providerId: preset.id,
-        protocol: preset.protocol,
+        protocol: effectiveProtocol,
         modelId: candidateModel,
       }).supported
     : false;
@@ -1266,6 +1352,7 @@ export async function loadSettings(): Promise<void> {
             decision: sanitizeDecisionSlot(
               parsed.modelSlots.decision,
               slotFallbacks.decision ?? buildDefaultDecisionSlot(),
+              mergedProviders,
             ),
             background: sanitizeSlot(
               parsed.modelSlots.background,
@@ -1693,7 +1780,7 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
   const credPatch: Partial<ProviderCredentials> =
     role === "background"
       ? { backgroundModel: cleanModel }
-      : { model: cleanModel, visionEnabled: isVisionModel(cleanModel) };
+      : { model: cleanModel, visionEnabled: isVisionModel(cleanModel, preset.id) };
 
   void saveSettings({
     ...s,

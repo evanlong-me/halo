@@ -16,6 +16,17 @@ export type ProtocolKind = "openai" | "openai-responses" | "anthropic" | "gemini
 export type ProviderAuthKind = "api_key" | "oauth";
 export type ProviderRegion = "overseas" | "domestic" | "custom";
 export type ProviderGroup = "overseas" | "gateway" | "domestic";
+export type ProtocolHeaderProfile = "github_copilot" | "opencode";
+export type ThinkingDialect =
+  | "openai"
+  | "openai-responses"
+  | "anthropic"
+  | "gemini"
+  | "qwen"
+  | "deepseek"
+  | "kimi"
+  | "gateway"
+  | "custom";
 
 export interface ModelCapabilities {
   vision: boolean;
@@ -45,6 +56,10 @@ export interface ProviderPlanOption {
   protocol?: ProtocolKind;
   keyHint?: string;
   extraHeaders?: Record<string, string>;
+  /** Plan exposes a public unauthenticated `/models` endpoint. */
+  publicModelsEndpoint?: boolean;
+  /** Once live `/models` is fetched for this plan, treat it as authoritative instead of merging all OpenRouter models. */
+  authoritativeFetchedCatalog?: boolean;
 }
 
 export interface ProviderPreset {
@@ -58,6 +73,14 @@ export interface ProviderPreset {
   featured?: boolean;
   /** Marks heterogeneous multi-vendor subscription/aggregator gateways. */
   isGateway?: boolean;
+  /** Provider publishes an unauthenticated `/models` catalog usable before entering an API key. */
+  publicModelsEndpoint?: boolean;
+  /** Once live `/models` is fetched for this provider, treat it as authoritative (enriched with OpenRouter metadata). */
+  authoritativeFetchedCatalog?: boolean;
+  /** Declarative wire header hook (e.g. Copilot vision/initiator, OpenCode session/request). */
+  headerProfile?: ProtocolHeaderProfile;
+  /** Declarative reasoning/thinking parameter dialect (defaults cleanly from `isGateway` / `protocol`). */
+  thinkingDialect?: ThinkingDialect;
   protocol: ProtocolKind;
   authKind?: ProviderAuthKind;
   planLabel?: string;
@@ -143,6 +166,8 @@ interface GatewaySpec {
   region?: ProviderRegion;
   group?: ProviderGroup;
   featured?: boolean;
+  publicModelsEndpoint?: boolean;
+  headerProfile?: ProtocolHeaderProfile;
   defaultBaseUrl: string;
   defaultModel?: string;
   defaultBackgroundModel?: string;
@@ -168,6 +193,10 @@ function defineGatewayProvider(spec: GatewaySpec): ProviderPreset {
     group: spec.group ?? "gateway",
     featured: spec.featured,
     isGateway: true,
+    publicModelsEndpoint: spec.publicModelsEndpoint ?? true,
+    authoritativeFetchedCatalog: true,
+    headerProfile: spec.headerProfile,
+    thinkingDialect: "gateway",
     protocol: "openai",
     planLabel: spec.planLabel,
     plans: spec.plans,
@@ -208,6 +237,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "oauth",
         baseUrl: OPENAI_CODEX_RESPONSES_URL,
         protocol: "openai-responses",
+        authoritativeFetchedCatalog: true,
       },
     ],
     defaultBaseUrl: "https://api.openai.com/v1",
@@ -231,6 +261,10 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "Copilot",
     region: "overseas",
     group: "overseas",
+    isGateway: true,
+    authoritativeFetchedCatalog: true,
+    headerProfile: "github_copilot",
+    thinkingDialect: "gateway",
     protocol: "openai",
     authKind: "oauth",
     defaultBaseUrl: DEFAULT_GITHUB_COPILOT_API_BASE,
@@ -381,6 +415,7 @@ export const PROVIDERS: ProviderPreset[] = [
     name: "OpenCode",
     shortName: "OpenCode",
     featured: true,
+    headerProfile: "opencode",
     planLabel: "套餐线路",
     plans: [
       {
@@ -563,6 +598,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "千问",
     region: "domestic",
     group: "domestic",
+    thinkingDialect: "qwen",
     protocol: "openai",
     planLabel: "套餐线路",
     plans: [
@@ -581,6 +617,8 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
         keyHint: "sk-sp-...（Coding Plan 密钥）",
+        publicModelsEndpoint: true,
+        authoritativeFetchedCatalog: true,
       },
       {
         id: "coding_intl",
@@ -589,6 +627,8 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://coding-intl.dashscope.aliyuncs.com/v1",
         keyHint: "sk-sp-...（Coding Plan 密钥）",
+        publicModelsEndpoint: true,
+        authoritativeFetchedCatalog: true,
       },
       {
         id: "token_plan",
@@ -597,6 +637,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
         keyHint: "sk-sp-...（Token Plan 密钥）",
+        authoritativeFetchedCatalog: true,
       },
     ],
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -620,6 +661,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "DeepSeek",
     region: "domestic",
     group: "domestic",
+    thinkingDialect: "deepseek",
     protocol: "openai",
     defaultBaseUrl: "https://api.deepseek.com/v1",
     defaultModel: "deepseek-flash",
@@ -639,6 +681,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "智谱 GLM",
     region: "domestic",
     group: "domestic",
+    thinkingDialect: "deepseek",
     protocol: "openai",
     planLabel: "套餐线路",
     plans: [
@@ -657,6 +700,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
         keyHint: "Coding Plan 密钥",
+        authoritativeFetchedCatalog: true,
       },
       {
         id: "coding_intl",
@@ -665,6 +709,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://api.z.ai/api/coding/paas/v4",
         keyHint: "Z.ai Coding Plan 密钥",
+        authoritativeFetchedCatalog: true,
       },
     ],
     defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
@@ -688,6 +733,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "Kimi",
     region: "domestic",
     group: "domestic",
+    thinkingDialect: "kimi",
     protocol: "openai",
     planLabel: "套餐线路",
     plans: [
@@ -706,6 +752,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://api.kimi.com/coding/v1",
         keyHint: "sk-kimi-...（Kimi Code 密钥）",
+        authoritativeFetchedCatalog: true,
         extraHeaders: {
           "User-Agent": "claude-code/1.0",
           "X-Client-Name": "claude-code",
@@ -718,6 +765,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://api.kimi.ai/coding/v1",
         keyHint: "sk-kimi-...（Kimi Code 密钥）",
+        authoritativeFetchedCatalog: true,
         extraHeaders: {
           "User-Agent": "claude-code/1.0",
           "X-Client-Name": "claude-code",
@@ -745,6 +793,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "豆包",
     region: "domestic",
     group: "domestic",
+    thinkingDialect: "deepseek",
     protocol: "openai",
     planLabel: "套餐线路",
     plans: [
@@ -763,6 +812,7 @@ export const PROVIDERS: ProviderPreset[] = [
         authKind: "api_key",
         baseUrl: "https://ark.cn-beijing.volces.com/api/coding/v3",
         keyHint: "Coding Plan API Key",
+        authoritativeFetchedCatalog: true,
       },
     ],
     defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
@@ -784,6 +834,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "MiniMax",
     region: "domestic",
     group: "domestic",
+    thinkingDialect: "gateway",
     protocol: "openai",
     planLabel: "服务区域",
     plans: [
@@ -823,6 +874,7 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "硅基流动",
     region: "domestic",
     group: "domestic",
+    publicModelsEndpoint: false,
     planLabel: "服务区域",
     plans: [
       {
@@ -860,6 +912,8 @@ export const PROVIDERS: ProviderPreset[] = [
     shortName: "自定义",
     region: "custom",
     group: "domestic",
+    thinkingDialect: "custom",
+    authoritativeFetchedCatalog: true,
     protocol: "openai",
     defaultBaseUrl: "http://127.0.0.1:11434/v1",
     defaultModel: "",
@@ -875,4 +929,51 @@ export const PROVIDER_BY_ID: ReadonlyMap<string, ProviderPreset> = new Map(
 
 export function getProviderPreset(id: string): ProviderPreset | undefined {
   return PROVIDER_BY_ID.get(id);
+}
+
+export function resolveHeaderProfile(preset: ProviderPreset | undefined): ProtocolHeaderProfile | undefined {
+  return preset?.headerProfile;
+}
+
+export function resolveThinkingDialect(
+  providerId: string,
+  protocol: ProtocolKind,
+): ThinkingDialect {
+  if (protocol === "gemini") return "gemini";
+  if (protocol === "anthropic") return "anthropic";
+  if (protocol === "openai-responses") return "openai-responses";
+  const preset = PROVIDER_BY_ID.get(providerId);
+  if (preset?.thinkingDialect) return preset.thinkingDialect;
+  if (preset?.isGateway) return "gateway";
+  if (providerId === "custom") return "custom";
+  return "openai";
+}
+
+export function hasPublicModelsEndpoint(
+  preset: ProviderPreset,
+  planId?: string,
+): boolean {
+  const plan =
+    preset.plans && preset.plans.length > 0
+      ? (preset.plans.find((p) => p.id === planId?.trim()) ?? preset.plans[0])
+      : undefined;
+  if (typeof plan?.publicModelsEndpoint === "boolean") {
+    return plan.publicModelsEndpoint;
+  }
+  return Boolean(preset.publicModelsEndpoint);
+}
+
+export function hasAuthoritativeFetchedCatalog(
+  preset: ProviderPreset | undefined,
+  planId?: string,
+): boolean {
+  if (!preset) return false;
+  const plan =
+    preset.plans && preset.plans.length > 0
+      ? (preset.plans.find((p) => p.id === planId?.trim()) ?? preset.plans[0])
+      : undefined;
+  if (typeof plan?.authoritativeFetchedCatalog === "boolean") {
+    return plan.authoritativeFetchedCatalog;
+  }
+  return Boolean(preset.authoritativeFetchedCatalog);
 }

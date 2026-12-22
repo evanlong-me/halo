@@ -1,13 +1,10 @@
 /**
  * Provider-specific HTTP transport adapters for Halo's unified Decision Client.
  *
- * Each adapter is small, isolated, and returns a normalized `ParsedDecisionAnswer`:
- *  1. `callGeminiDecisionsNative`  -> Google `POST /v1beta/decisions` (`gemini-decision-2/1`)
- *  2. `callGeminiEnumAdapter`      -> Google `generateContent` (`text/x.enum` + `responseLogprobs`)
- *  3. `callOpenAiDecisionsNative`  -> OpenAI `POST /v1/decisions` (`gpt-6-luna`)
- *  4. `callOpenAiLogprobsAdapter`  -> OpenAI / DeepSeek / OpenRouter / Qwen / Doubao / Custom
- *  5. `callJevDecisionsNative`     -> TypeSafe AI `POST /v1/decisions` (`jev-1.14/1.13`)
- *  6. `callAnthropicEnumAdapter`   -> Anthropic `POST /v1/messages` compact single-letter choice
+ * Uses `resolveRuntimeTarget` and `withOAuth401Retry` from `runtime-auth.ts` and
+ * `readResponseStreamOrText` from `transport.ts` so every subscription/plan/gateway
+ * automatically inherits OAuth 401 refresh, plan headers, Copilot vision/OpenCode headers,
+ * and stream-safe SSE parsing with zero duplicated logic.
  */
 
 import {
@@ -19,25 +16,15 @@ import {
   type ParsedDecisionAnswer,
 } from "./decision-parsers";
 import type { DecisionRequest } from "./decision-types";
-import { resolveOAuthRequestAuth, type OAuthProviderId } from "./oauth";
-import {
-  isProviderUsingOAuth,
-  resolveEffectiveBaseUrl,
-  resolveEffectivePlanHeaders,
-  type ProviderCredentials,
-  type ProviderPreset,
-} from "./providers";
+import type { ProviderCredentials, ProviderPreset } from "./providers";
+import { resolveRuntimeTarget, withOAuth401Retry } from "./runtime-auth";
+import { readResponseStreamOrText } from "./transport";
 
 export interface DecisionAdapterTarget {
   preset: ProviderPreset;
   creds: ProviderCredentials;
   model: string;
   timeoutMs?: number;
-}
-
-function normalizeUrl(raw: string | undefined, fallback: string): string {
-  const clean = (raw ?? "").trim() || fallback.trim();
-  return clean.replace(/\/+$/, "");
 }
 
 /**
@@ -49,9 +36,7 @@ export async function callGeminiDecisionsNative(
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const apiKey = target.creds.apiKey.trim();
-
+  const runtime = await resolveRuntimeTarget(target.preset, target.creds, { model: target.model });
   const inputBlocks: Array<Record<string, unknown>> = [
     { type: "text", text: req.stateText.trim() },
   ];
@@ -81,11 +66,12 @@ export async function callGeminiDecisionsNative(
     },
   };
 
-  const resp = await fetch(`${baseUrl}/decisions`, {
+  const resp = await fetch(`${runtime.baseUrl}/decisions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
+      "x-goog-api-key": runtime.apiKey,
+      ...runtime.headers,
     },
     body: JSON.stringify(body),
     signal,
@@ -101,15 +87,15 @@ export async function callGeminiDecisionsNative(
 
 /**
  * Standard Google Gemini models (`gemini-3.8-flash`, `gemini-2.5-flash-lite`, etc.):
- * uses native `text/x.enum` + `responseSchema` + `responseLogprobs` with `thinkingBudget: 0`.
+ * uses native `text/x.enum` + `responseSchema` + `responseLogprobs`, falling back cleanly
+ * without `thinkingConfig`/`responseSchema` if a model rejects them with HTTP 400/422.
  */
 export async function callGeminiEnumAdapter(
   target: DecisionAdapterTarget,
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const apiKey = target.creds.apiKey.trim();
+  const runtime = await resolveRuntimeTarget(target.preset, target.creds, { model: target.model });
   const promptText = [
     `STATE:\n${req.stateText.trim()}`,
     `QUESTION:\n${req.question.trim()}`,
@@ -127,13 +113,19 @@ export async function callGeminiEnumAdapter(
     });
   }
 
-  const url = `${baseUrl}/models/${encodeURIComponent(target.model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const doPost = async (useEnumAndLogprobs: boolean) => {
+  const cleanModel = target.model.replace(/^models\//i, "").trim();
+  const lowModel = cleanModel.toLowerCase();
+  const thinkingConfig = lowModel.includes("2.5")
+    ? { thinkingBudget: 0 }
+    : { thinkingLevel: "MINIMAL" };
+
+  const url = `${runtime.baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(runtime.apiKey)}`;
+  const doPost = async (useEnumAndLogprobs: boolean, includeThinking: boolean) => {
     const generationConfig: Record<string, unknown> = useEnumAndLogprobs
       ? {
           temperature: 0,
           maxOutputTokens: 16,
-          thinkingConfig: { thinkingBudget: 0 },
+          ...(includeThinking ? { thinkingConfig } : {}),
           responseMimeType: "text/x.enum",
           responseSchema: {
             type: "STRING",
@@ -145,12 +137,11 @@ export async function callGeminiEnumAdapter(
       : {
           temperature: 0,
           maxOutputTokens: 16,
-          thinkingConfig: { thinkingBudget: 0 },
         };
 
     return fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...runtime.headers },
       body: JSON.stringify({
         systemInstruction: {
           parts: [{ text: "Return ONLY the exact matching option ID. No explanation." }],
@@ -162,9 +153,9 @@ export async function callGeminiEnumAdapter(
     });
   };
 
-  let resp = await doPost(true);
+  let resp = await doPost(true, true);
   if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
-    resp = await doPost(false);
+    resp = await doPost(false, false);
   }
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
@@ -203,10 +194,9 @@ export async function callOpenAiDecisionsNative(
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<{ parsed: ParsedDecisionAnswer | null; fellBackToChat: boolean }> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const apiKey = target.creds.apiKey.trim();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const runtime = await resolveRuntimeTarget(target.preset, target.creds, { model: target.model });
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...runtime.headers };
+  if (runtime.apiKey) headers.Authorization = `Bearer ${runtime.apiKey}`;
 
   const inputPayload = req.frameBase64?.trim()
     ? [
@@ -236,14 +226,13 @@ export async function callOpenAiDecisionsNative(
     ],
   };
 
-  const resp = await fetch(`${baseUrl}/decisions`, {
+  const resp = await fetch(`${runtime.baseUrl}/decisions`, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
     signal,
   });
 
-  // Third-party OpenAI-compatible proxies may only implement `/chat/completions`
   if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
     const fallback = await callOpenAiLogprobsAdapter(target, req, signal);
     return { parsed: fallback, fellBackToChat: true };
@@ -264,36 +253,18 @@ export async function callOpenAiDecisionsNative(
 
 /**
  * Universal OpenAI-compatible constrained single-token `logprobs` classifier.
- * Works across OpenAI, DeepSeek, OpenRouter, Qwen, Zhipu, Kimi, Doubao, MiniMax, and custom gateways.
+ * Works across OpenAI, Copilot (with automatic OAuth 401 refresh), OpenCode, gateways,
+ * DeepSeek, Qwen, Zhipu, Kimi, Doubao, MiniMax, and custom gateways.
  */
 export async function callOpenAiLogprobsAdapter(
   target: DecisionAdapterTarget,
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  let baseUrl = resolveEffectiveBaseUrl(target.preset, target.creds);
-  let apiKey = target.creds.apiKey.trim();
-  let extraHeaders = resolveEffectivePlanHeaders(target.preset, target.creds);
-  if (isProviderUsingOAuth(target.preset, target.creds)) {
-    const oauth = await resolveOAuthRequestAuth(target.preset.id as OAuthProviderId);
-    baseUrl = oauth.baseUrl;
-    apiKey = oauth.bearerToken;
-    extraHeaders = { ...extraHeaders, ...oauth.extraHeaders };
-  }
+  const hasImages = Boolean(req.frameBase64?.trim());
   const promptText = buildCompactDecisionPrompt(req);
-  const headers: Record<string, string> = { "Content-Type": "application/json", ...extraHeaders };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  if (target.preset.id === "github_copilot" && req.frameBase64?.trim()) {
-    headers["Copilot-Vision-Request"] = "true";
-  }
-  if (target.preset.id === "opencode") {
-    headers["x-opencode-session"] = headers["x-opencode-session"] || "ses_halo_decision";
-    headers["x-opencode-request"] =
-      headers["x-opencode-request"] || `req_halo_dec_${Date.now().toString(36)}`;
-    headers["x-opencode-client"] = headers["x-opencode-client"] || "cli";
-  }
 
-  const userContent = req.frameBase64?.trim()
+  const userContent = hasImages
     ? [
         { type: "text", text: promptText },
         {
@@ -306,164 +277,203 @@ export async function callOpenAiLogprobsAdapter(
       ]
     : promptText;
 
-  const basePayload: Record<string, unknown> = {
-    model: target.model,
-    messages: [
-      {
-        role: "system",
-        content:
-          "You are a fast, calibrated classifier. Output ONLY a single uppercase option letter (A, B, C, ...). Never explain.",
-      },
-      { role: "user", content: userContent },
-    ],
-    max_tokens: 2,
-    temperature: 0,
-    stream: false,
-  };
+  const baseMessages = [
+    {
+      role: "system",
+      content:
+        "You are a fast, calibrated classifier. Output ONLY a single uppercase option letter (A, B, C, ...). Never explain.",
+    },
+    { role: "user", content: userContent },
+  ];
 
-  const doPost = async (withLogprobs: boolean) => {
-    const payload = withLogprobs
-      ? {
-          ...basePayload,
-          logprobs: true,
-          top_logprobs: Math.min(8, Math.max(4, req.choices.length)),
-        }
-      : basePayload;
-    return fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal,
-    });
-  };
-
-  let resp = await doPost(true);
-  if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
-    resp = await doPost(false);
-  }
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => "");
-    throw new Error(`Decision OpenAI HTTP ${resp.status}: ${errText.slice(0, 160)}`);
-  }
-
-  const data = (await resp.json()) as {
-    choices?: Array<{
-      message?: { content?: string };
-      logprobs?: {
-        content?: Array<{ top_logprobs?: Array<{ token?: string; logprob?: number }> }>;
+  return withOAuth401Retry(
+    target.preset,
+    target.creds,
+    { model: target.model, hasImages, requestPrefix: "req_halo_dec", signal },
+    async (runtime) => {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...runtime.headers,
       };
-    }>;
-  };
-  const first = data.choices?.[0];
-  const usage = extractDecisionUsage(data as unknown as Record<string, unknown>, req);
-  const topLogprobs = first?.logprobs?.content?.[0]?.top_logprobs;
-  if (Array.isArray(topLogprobs) && topLogprobs.length > 0) {
-    const fromLp = computeRestrictedSoftmaxFromLogprobs(req.choices, topLogprobs);
-    if (fromLp) return { ...fromLp, usage };
-  }
-  const text = String(first?.message?.content ?? "");
-  const resolved = resolveChoiceFromLetterOrText(req.choices, text);
-  return resolved ? { ...resolved, usage } : null;
+      if (runtime.apiKey) headers.Authorization = `Bearer ${runtime.apiKey}`;
+
+      const doPost = async (variant: "full" | "no_logprobs" | "minimal") => {
+        const payload: Record<string, unknown> =
+          variant === "full"
+            ? {
+                model: target.model,
+                messages: baseMessages,
+                max_tokens: 2,
+                temperature: 0,
+                stream: false,
+                logprobs: true,
+                top_logprobs: Math.min(8, Math.max(4, req.choices.length)),
+              }
+            : variant === "no_logprobs"
+              ? {
+                  model: target.model,
+                  messages: baseMessages,
+                  max_tokens: 4,
+                  temperature: 0,
+                  stream: false,
+                }
+              : {
+                  model: target.model,
+                  messages: baseMessages,
+                  max_completion_tokens: 8,
+                  stream: false,
+                };
+        return fetch(`${runtime.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          signal,
+        });
+      };
+
+      let resp = await doPost("full");
+      if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+        resp = await doPost("no_logprobs");
+      }
+      if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+        resp = await doPost("minimal");
+      }
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        throw new Error(`Decision OpenAI HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+      }
+
+      const data = (await resp.json()) as {
+        choices?: Array<{
+          message?: { content?: string };
+          logprobs?: {
+            content?: Array<{ top_logprobs?: Array<{ token?: string; logprob?: number }> }>;
+          };
+        }>;
+      };
+      const first = data.choices?.[0];
+      const usage = extractDecisionUsage(data as unknown as Record<string, unknown>, req);
+      const topLogprobs = first?.logprobs?.content?.[0]?.top_logprobs;
+      if (Array.isArray(topLogprobs) && topLogprobs.length > 0) {
+        const fromLp = computeRestrictedSoftmaxFromLogprobs(req.choices, topLogprobs);
+        if (fromLp) return { ...fromLp, usage };
+      }
+      const text = String(first?.message?.content ?? "");
+      const resolved = resolveChoiceFromLetterOrText(req.choices, text);
+      return resolved ? { ...resolved, usage } : null;
+    },
+  );
 }
 
 /**
- * OpenAI Responses API (`chatgpt.com/backend-api/codex/responses`) compact single-letter
- * decision adapter for ChatGPT OAuth subscriptions.
+ * OpenAI Responses API (`chatgpt.com/backend-api/codex/responses` or `/v1/responses`)
+ * compact single-letter decision adapter with automatic OAuth 401 refresh and stream-safe SSE parsing.
  */
 export async function callOpenAiResponsesDecisionAdapter(
   target: DecisionAdapterTarget,
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  const oauth = await resolveOAuthRequestAuth(target.preset.id as OAuthProviderId);
-  const endpoint = oauth.baseUrl.endsWith("/responses")
-    ? oauth.baseUrl
-    : `${oauth.baseUrl}/responses`;
+  const hasImages = Boolean(req.frameBase64?.trim());
   const promptText = buildCompactDecisionPrompt(req);
   const parts: Record<string, unknown>[] = [{ type: "input_text", text: promptText }];
-  if (req.frameBase64?.trim()) {
+  if (hasImages) {
     parts.push({
       type: "input_image",
       image_url: `data:${req.frameMimeType || "image/jpeg"};base64,${req.frameBase64}`,
     });
   }
-  const resp = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-      Authorization: `Bearer ${oauth.bearerToken}`,
-      ...oauth.extraHeaders,
-    },
-    body: JSON.stringify({
-      model: target.model,
-      instructions:
-        "You are a fast, calibrated classifier. Output ONLY a single uppercase option letter (A, B, C, ...). Never explain.",
-      input: [{ type: "message", role: "user", content: parts }],
-      store: false,
-      stream: true,
-    }),
-    signal,
-  });
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => "");
-    throw new Error(`Decision Responses HTTP ${resp.status}: ${errText.slice(0, 160)}`);
-  }
-  const raw = await resp.text();
-  let text = "";
-  let usageObj: Record<string, unknown> | undefined;
-  const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
-  if (contentType.includes("text/event-stream") || raw.includes("data:")) {
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const obj = JSON.parse(payload) as Record<string, unknown>;
-        if (obj.type === "response.output_text.delta" && typeof obj.delta === "string") {
-          text += obj.delta;
-        } else if (obj.type === "response.output_text.done" && !text && typeof obj.text === "string") {
-          text = obj.text;
-        } else if (
-          obj.type === "response.content_part.done" &&
-          !text &&
-          obj.part &&
-          typeof obj.part === "object" &&
-          typeof (obj.part as Record<string, unknown>).text === "string"
-        ) {
-          text = String((obj.part as Record<string, unknown>).text);
-        } else if (
-          (obj.type === "response.completed" || obj.type === "response.done") &&
-          obj.response &&
-          typeof obj.response === "object"
-        ) {
-          usageObj = obj.response as Record<string, unknown>;
-          if (!text && Array.isArray(usageObj.output)) {
-            for (const item of usageObj.output as Record<string, unknown>[]) {
-              if (item?.type === "message" && Array.isArray(item.content)) {
-                for (const part of item.content as Record<string, unknown>[]) {
-                  if (typeof part?.text === "string") text += part.text;
+
+  return withOAuth401Retry(
+    target.preset,
+    target.creds,
+    { model: target.model, hasImages, requestPrefix: "req_halo_dec", signal },
+    async (runtime) => {
+      const endpoint = runtime.baseUrl.endsWith("/responses")
+        ? runtime.baseUrl
+        : `${runtime.baseUrl}/responses`;
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...runtime.headers,
+      };
+      if (runtime.apiKey) headers.Authorization = `Bearer ${runtime.apiKey}`;
+
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: target.model,
+          instructions:
+            "You are a fast, calibrated classifier. Output ONLY a single uppercase option letter (A, B, C, ...). Never explain.",
+          input: [{ type: "message", role: "user", content: parts }],
+          store: false,
+          stream: true,
+        }),
+        signal,
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        throw new Error(`Decision Responses HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+      }
+
+      let text = "";
+      let usageObj: Record<string, unknown> | undefined;
+      const bodyRes = await readResponseStreamOrText({
+        resp,
+        signal,
+        onSseEvent: (_ev, obj) => {
+          if (obj.type === "response.output_text.delta" && typeof obj.delta === "string") {
+            text += obj.delta;
+          } else if (obj.type === "response.output_text.done" && !text && typeof obj.text === "string") {
+            text = obj.text;
+          } else if (
+            obj.type === "response.content_part.done" &&
+            !text &&
+            obj.part &&
+            typeof obj.part === "object" &&
+            typeof (obj.part as Record<string, unknown>).text === "string"
+          ) {
+            text = String((obj.part as Record<string, unknown>).text);
+          } else if (
+            (obj.type === "response.completed" || obj.type === "response.done" || obj.type === "response.incomplete") &&
+            obj.response &&
+            typeof obj.response === "object"
+          ) {
+            usageObj = obj.response as Record<string, unknown>;
+            if (!text && Array.isArray(usageObj.output)) {
+              for (const item of usageObj.output as Record<string, unknown>[]) {
+                if (item?.type === "message" && Array.isArray(item.content)) {
+                  for (const part of item.content as Record<string, unknown>[]) {
+                    if (typeof part?.text === "string") text += part.text;
+                  }
                 }
               }
             }
           }
+        },
+      });
+
+      if (!bodyRes.streamed) {
+        usageObj = bodyRes.data;
+        if (typeof bodyRes.data.output_text === "string") {
+          text = bodyRes.data.output_text;
+        } else if (Array.isArray(bodyRes.data.output)) {
+          for (const item of bodyRes.data.output as Record<string, unknown>[]) {
+            if (item?.type === "message" && Array.isArray(item.content)) {
+              for (const part of item.content as Record<string, unknown>[]) {
+                if (typeof part?.text === "string") text += part.text;
+              }
+            }
+          }
         }
-      } catch {
-        // Ignore partial SSE chunk
       }
-    }
-  } else {
-    try {
-      const obj = JSON.parse(raw) as Record<string, unknown>;
-      usageObj = obj;
-      if (typeof obj.output_text === "string") text = obj.output_text;
-    } catch {
-      text = raw;
-    }
-  }
-  const usage = usageObj ? extractDecisionUsage(usageObj, req) : undefined;
-  const resolved = resolveChoiceFromLetterOrText(req.choices, text);
-  return resolved ? { ...resolved, usage } : null;
+
+      const usage = usageObj ? extractDecisionUsage(usageObj, req) : undefined;
+      const resolved = resolveChoiceFromLetterOrText(req.choices, text);
+      return resolved ? { ...resolved, usage } : null;
+    },
+  );
 }
 
 /**
@@ -475,13 +485,14 @@ export async function callJevDecisionsNative(
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const endpoint = baseUrl.endsWith("/systemone") ? baseUrl : `${baseUrl}/systemone`;
-  const apiKey = target.creds.apiKey.trim();
+  const runtime = await resolveRuntimeTarget(target.preset, target.creds, { model: target.model });
+  const endpoint = runtime.baseUrl.endsWith("/systemone")
+    ? runtime.baseUrl
+    : `${runtime.baseUrl}/systemone`;
   const hasImage = Boolean(req.frameBase64?.trim());
 
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...runtime.headers };
+  if (runtime.apiKey) headers.Authorization = `Bearer ${runtime.apiKey}`;
   if (hasImage) headers["TypeSafe-Danger-Zone-Images"] = "true";
 
   const statePayload = hasImage
@@ -536,10 +547,9 @@ export async function callOpenRouterDecisionsNative(
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<{ parsed: ParsedDecisionAnswer | null; fellBackToChat: boolean }> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const apiKey = target.creds.apiKey.trim();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const runtime = await resolveRuntimeTarget(target.preset, target.creds, { model: target.model });
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...runtime.headers };
+  if (runtime.apiKey) headers.Authorization = `Bearer ${runtime.apiKey}`;
 
   const criteria: Record<string, string> = {};
   for (const c of req.choices) {
@@ -558,7 +568,7 @@ export async function callOpenRouterDecisionsNative(
       ]
     : req.stateText.trim();
 
-  const resp = await fetch(`${baseUrl}/decisions`, {
+  const resp = await fetch(`${runtime.baseUrl}/decisions`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -600,8 +610,7 @@ export async function callAnthropicEnumAdapter(
   req: DecisionRequest,
   signal: AbortSignal,
 ): Promise<ParsedDecisionAnswer | null> {
-  const baseUrl = normalizeUrl(target.creds.baseUrl, target.preset.defaultBaseUrl);
-  const apiKey = target.creds.apiKey.trim();
+  const runtime = await resolveRuntimeTarget(target.preset, target.creds, { model: target.model });
   const promptText = buildCompactDecisionPrompt(req);
   const content: Array<Record<string, unknown>> = [{ type: "text", text: promptText }];
   if (req.frameBase64?.trim()) {
@@ -615,12 +624,13 @@ export async function callAnthropicEnumAdapter(
     });
   }
 
-  const resp = await fetch(`${baseUrl}/messages`, {
+  const resp = await fetch(`${runtime.baseUrl}/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-api-key": apiKey,
+      "x-api-key": runtime.apiKey,
       "anthropic-version": "2023-06-01",
+      ...runtime.headers,
     },
     body: JSON.stringify({
       model: target.model,

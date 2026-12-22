@@ -10,7 +10,7 @@
 
 import { callDecisionModel } from "../llm/decision-client";
 import type { DecisionResult } from "../llm/decision-types";
-import { getDecisionProvider } from "../llm/providers";
+import { getDecisionProvider, resolveEffectiveBaseUrl } from "../llm/providers";
 import type { ScreenStreamPulse } from "../native";
 import { logEvent } from "./logger";
 import { recordSessionTokenUsage } from "./sessions";
@@ -69,7 +69,7 @@ function recordDecisionUsage(
 ): void {
   if (!sessionId || !res.usage || res.fallbackUsed) return;
   recordSessionTokenUsage(sessionId, res.usage, res.model, {
-    baseUrl: dec.creds.baseUrl,
+    baseUrl: resolveEffectiveBaseUrl(dec.preset, dec.creds),
     defaultBaseUrl: dec.preset.defaultBaseUrl,
     providerId: dec.preset.id,
     isDecision: true,

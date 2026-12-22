@@ -201,6 +201,7 @@ export function resetOAuthAdaptersForTest(): void {
   tokenStore.clear();
   inflightRefresh.clear();
   hydrated = false;
+  hydratePromise = null;
   codexLocalAuthAvailable.set(false);
   oauthSessions.set(buildInitialSnapshots());
   adapters = defaultAdapters();
@@ -229,6 +230,7 @@ const tokenStore = new Map<OAuthProviderId, StoredOAuthTokenBundle>();
 const inflightRefresh = new Map<OAuthProviderId, Promise<StoredOAuthTokenBundle>>();
 const activeFlowControllers = new Map<OAuthProviderId, AbortController>();
 let hydrated = false;
+let hydratePromise: Promise<void> | null = null;
 
 export const oauthSessions = signal<Record<OAuthProviderId, OAuthSessionSnapshot>>(
   buildInitialSnapshots(),
@@ -401,55 +403,67 @@ export async function probeCodexLocalAuth(): Promise<boolean> {
 
 /**
  * Hydrates saved OAuth subscription bundles from Halo's hardware-bound encrypted vault.
- * Safe to call multiple times; runs once unless `force` is true.
+ * Safe to call concurrently: all callers await the same in-flight hydration promise so
+ * `resolveOAuthRequestAuth()` never races ahead of cold-start vault loading.
  */
 export async function loadOAuthSessions(force = false): Promise<void> {
   if (hydrated && !force) return;
-  hydrated = true;
+  if (hydratePromise && !force) return hydratePromise;
 
-  const ids: OAuthProviderId[] = ["openai", "github_copilot"];
-  await Promise.all(
-    ids.map(async (id) => {
-      try {
-        const raw = await adapters.keychainGet(VAULT_KEYS[id]);
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as Partial<StoredOAuthTokenBundle>;
-        if (!parsed || typeof parsed.accessToken !== "string" || !parsed.accessToken.trim()) {
-          return;
+  const task = (async () => {
+    const ids: OAuthProviderId[] = ["openai", "github_copilot"];
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const raw = await adapters.keychainGet(VAULT_KEYS[id]);
+          if (!raw) return;
+          const parsed = JSON.parse(raw) as Partial<StoredOAuthTokenBundle>;
+          if (!parsed || typeof parsed.accessToken !== "string" || !parsed.accessToken.trim()) {
+            return;
+          }
+          const bundle: StoredOAuthTokenBundle = {
+            providerId: id,
+            accessToken: parsed.accessToken.trim(),
+            refreshToken:
+              typeof parsed.refreshToken === "string" && parsed.refreshToken.trim()
+                ? parsed.refreshToken.trim()
+                : undefined,
+            idToken:
+              typeof parsed.idToken === "string" && parsed.idToken.trim()
+                ? parsed.idToken.trim()
+                : undefined,
+            expiresAtMs: typeof parsed.expiresAtMs === "number" ? parsed.expiresAtMs : undefined,
+            accountId: typeof parsed.accountId === "string" ? parsed.accountId : undefined,
+            accountLabel: typeof parsed.accountLabel === "string" ? parsed.accountLabel : undefined,
+            planLabel: typeof parsed.planLabel === "string" ? parsed.planLabel : undefined,
+            sessionToken:
+              typeof parsed.sessionToken === "string" && parsed.sessionToken.trim()
+                ? parsed.sessionToken.trim()
+                : undefined,
+            sessionExpiresAtMs:
+              typeof parsed.sessionExpiresAtMs === "number" ? parsed.sessionExpiresAtMs : undefined,
+            apiBaseUrl: typeof parsed.apiBaseUrl === "string" ? parsed.apiBaseUrl : undefined,
+            updatedAtMs: typeof parsed.updatedAtMs === "number" ? parsed.updatedAtMs : adapters.nowMs(),
+          };
+          tokenStore.set(id, bundle);
+          updateSnapshot(id, snapshotFromBundle(bundle));
+        } catch {
+          // Ignore malformed legacy vault records
         }
-        const bundle: StoredOAuthTokenBundle = {
-          providerId: id,
-          accessToken: parsed.accessToken.trim(),
-          refreshToken:
-            typeof parsed.refreshToken === "string" && parsed.refreshToken.trim()
-              ? parsed.refreshToken.trim()
-              : undefined,
-          idToken:
-            typeof parsed.idToken === "string" && parsed.idToken.trim()
-              ? parsed.idToken.trim()
-              : undefined,
-          expiresAtMs: typeof parsed.expiresAtMs === "number" ? parsed.expiresAtMs : undefined,
-          accountId: typeof parsed.accountId === "string" ? parsed.accountId : undefined,
-          accountLabel: typeof parsed.accountLabel === "string" ? parsed.accountLabel : undefined,
-          planLabel: typeof parsed.planLabel === "string" ? parsed.planLabel : undefined,
-          sessionToken:
-            typeof parsed.sessionToken === "string" && parsed.sessionToken.trim()
-              ? parsed.sessionToken.trim()
-              : undefined,
-          sessionExpiresAtMs:
-            typeof parsed.sessionExpiresAtMs === "number" ? parsed.sessionExpiresAtMs : undefined,
-          apiBaseUrl: typeof parsed.apiBaseUrl === "string" ? parsed.apiBaseUrl : undefined,
-          updatedAtMs: typeof parsed.updatedAtMs === "number" ? parsed.updatedAtMs : adapters.nowMs(),
-        };
-        tokenStore.set(id, bundle);
-        updateSnapshot(id, snapshotFromBundle(bundle));
-      } catch {
-        // Ignore malformed legacy vault records
-      }
-    }),
-  );
+      }),
+    );
+    hydrated = true;
+    void probeCodexLocalAuth();
+  })();
 
-  void probeCodexLocalAuth();
+  hydratePromise = task;
+  try {
+    await task;
+  } finally {
+    if (hydratePromise === task) {
+      hydratePromise = null;
+    }
+  }
 }
 
 export function cancelOAuthLogin(providerId: OAuthProviderId): void {
@@ -589,7 +603,7 @@ export async function startOpenAiOAuthLogin(): Promise<{
         authCode = polled.code;
         break;
       }
-      if (polled.status === "cancelled") {
+      if (polled.status === "cancelled" || polled.status === "idle") {
         return { ok: false, message: "已取消登录" };
       }
       if (polled.status === "error") {
@@ -1088,8 +1102,24 @@ export async function resolveOAuthRequestAuth(
     const expiring =
       Boolean(opts?.forceRefresh) ||
       (typeof bundle.expiresAtMs === "number" && bundle.expiresAtMs - now < 120_000);
-    if (expiring && bundle.refreshToken) {
-      bundle = await refreshOpenAiToken(bundle);
+    if (expiring) {
+      if (bundle.refreshToken) {
+        bundle = await refreshOpenAiToken(bundle);
+      } else if (opts?.forceRefresh) {
+        const errMsg = "ChatGPT 订阅登录已失效且缺少刷新令牌，请重新登录";
+        tokenStore.delete("openai");
+        await adapters.keychainDelete(VAULT_KEYS.openai);
+        updateSnapshot("openai", {
+          status: "error",
+          connected: false,
+          accountLabel: undefined,
+          planLabel: undefined,
+          expiresAtMs: undefined,
+          deviceFlow: null,
+          error: errMsg,
+        });
+        throw new Error(errMsg);
+      }
     }
     const extraHeaders: Record<string, string> = {
       originator: "codex_cli_rs",

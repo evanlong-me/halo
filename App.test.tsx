@@ -8036,3 +8036,225 @@ test("hardens Codex Responses fallbacks, Copilot vision & OpenCode session heade
     resetOAuthAdaptersForTest();
   }
 });
+
+test("regression: stream-sniffing handles empty Content-Type SSE, JSON fallback on streaming callers, concurrent OAuth hydration, plan-scoped catalogs, and history sanitization", async () => {
+  const {
+    callModel,
+    fetchProviderModels,
+    formatAnthropicMessages,
+    formatGeminiContents,
+    formatOpenAIMessages,
+    formatOpenAIResponsesInput,
+    formatFriendlyError,
+    resetThinkingCompatibilityCachesForTest,
+  } = await import("./src/llm/client");
+  const {
+    loadOAuthSessions,
+    resetOAuthAdaptersForTest,
+    resolveOAuthRequestAuth,
+    setOAuthAdaptersForTest,
+    setOAuthVaultIoEnabledForTests,
+  } = await import("./src/llm/oauth");
+  const {
+    buildOpenRouterSyncState,
+    openRouterCatalogState,
+    resetOpenRouterCatalogForTest,
+  } = await import("./src/llm/openrouter-catalog");
+  const {
+    getMergedCatalogForProvider,
+    getProviderCreds,
+    setProviderPlan,
+  } = await import("./src/llm/providers");
+
+  setOAuthVaultIoEnabledForTests(false);
+  resetOAuthAdaptersForTest();
+  resetThinkingCompatibilityCachesForTest();
+  resetOpenRouterCatalogForTest();
+
+  const b64u = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj), "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  const jwt = `${b64u({ alg: "RS256" })}.${b64u({
+    email: "evan@example.com",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    "https://api.openai.com/auth": {
+      chatgpt_account_id: "acct_stream_fix",
+      chatgpt_plan_type: "pro",
+    },
+  })}.sig`;
+
+  // 1. Concurrent loadOAuthSessions() callers must all await the same vault hydration
+  let releaseKeychain!: () => void;
+  const keychainGate = new Promise<void>((resolve) => {
+    releaseKeychain = resolve;
+  });
+  setOAuthAdaptersForTest({
+    keychainGet: async (account) => {
+      if (account === "llm_oauth_openai_v1") {
+        await keychainGate;
+        return JSON.stringify({
+          providerId: "openai",
+          accessToken: jwt,
+          refreshToken: "rt_concurrent",
+          accountId: "acct_stream_fix",
+          accountLabel: "ev***n@example.com",
+          planLabel: "Pro",
+          expiresAtMs: Date.now() + 3_600_000,
+          updatedAtMs: Date.now(),
+        });
+      }
+      return null;
+    },
+    keychainSet: async () => undefined,
+    keychainDelete: async () => undefined,
+    readCodexAuth: async () => ({ exists: false, path: "" }),
+  });
+
+  const firstHydrate = loadOAuthSessions();
+  const concurrentResolve = resolveOAuthRequestAuth("openai");
+  releaseKeychain();
+  await firstHydrate;
+  const resolvedAuth = await concurrentResolve;
+  expect(resolvedAuth.bearerToken).toBe(jwt);
+  expect(resolvedAuth.accountId).toBe("acct_stream_fix");
+
+  setProviderPlan("openai", "chatgpt_oauth");
+  const origFetch = globalThis.fetch;
+  try {
+    // 2. Empty/missing Content-Type SSE stream from Codex Responses MUST stream live without locking resp.body!
+    globalThis.fetch = (async () => {
+      const sseBody = [
+        `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", item_id: "msg_1", content_index: 0, delta: "你好呀，" })}\n\n`,
+        `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", item_id: "msg_1", content_index: 0, delta: "我在呢！" })}\n\n`,
+        // Second content part delivered only via output_text.done (must not be dropped!)
+        `event: response.output_text.done\ndata: ${JSON.stringify({ type: "response.output_text.done", item_id: "msg_1", content_index: 1, text: "有什么需要帮忙的？" })}\n\n`,
+        `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 80, output_tokens: 15, total_tokens: 95 } } })}\n\n`,
+      ].join("");
+      // Intentionally omit Content-Type header (reproduces the exact NSH/Codex production log bug!)
+      return new Response(sseBody, { status: 200 });
+    }) as typeof fetch;
+
+    const oa = getProviderCreds("openai");
+    const deltas: string[] = [];
+    const liveRes = await callModel({
+      preset: oa.preset,
+      creds: { ...oa.creds, model: "gpt-6.1-terra" },
+      systemPrompt: "You are Halo.",
+      messages: [{ role: "user", text: "你好啊。" }],
+      tools: [],
+      thinkingLevelOverride: "medium",
+      onTextDelta: (d) => deltas.push(d),
+    });
+    expect(liveRes.text).toBe("你好呀，我在呢！有什么需要帮忙的？");
+    expect(deltas.join("")).toBe("你好呀，我在呢！有什么需要帮忙的？");
+    expect(liveRes.usage?.outputTokens).toBe(15);
+
+    // 3. Streaming caller (`onTextDelta`) receiving non-SSE JSON response MUST read JSON cleanly without stream-lock failure!
+    const qwen = getProviderCreds("qwen");
+    let qwenAttempt = 0;
+    globalThis.fetch = (async (_u: string | URL | Request, init?: RequestInit) => {
+      qwenAttempt += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      // First attempt rejects Chinese thinking parameter -> auto-strip and retry
+      if (qwenAttempt === 1 && "enable_thinking" in body) {
+        return new Response(JSON.stringify({ error: { message: "当前模型不支持思考模式" } }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "非流式JSON兼容成功" } }],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const qwenDeltas: string[] = [];
+    const qwenRes = await callModel({
+      preset: qwen.preset,
+      creds: { ...qwen.creds, apiKey: "sk-qwen-test", model: "qwen4-max" },
+      systemPrompt: "You are Halo.",
+      messages: [{ role: "user", text: "hi" }],
+      tools: [],
+      thinkingLevelOverride: "minimal",
+      onTextDelta: (d) => qwenDeltas.push(d),
+    });
+    expect(qwenAttempt).toBe(2);
+    expect(qwenRes.text).toBe("非流式JSON兼容成功");
+    expect(qwenDeltas).toEqual(["非流式JSON兼容成功"]);
+
+    // 4. Plan-scoped authoritative catalog prevents API-only models from polluting ChatGPT OAuth picker
+    openRouterCatalogState.set(
+      buildOpenRouterSyncState([
+        { id: "openai/gpt-6.1-terra", name: "GPT-6.1 Terra", createdMs: Date.UTC(2026, 6, 1), vision: true, tools: true },
+        { id: "openai/o3-pro-api-only", name: "O3 Pro API Only", createdMs: Date.UTC(2026, 7, 1), vision: true, tools: true },
+      ]),
+    );
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            { slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", supported_in_api: true, input_modalities: ["text", "image"] },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+    await fetchProviderModels(oa.preset, oa.creds);
+    const oauthCatalogIds = getMergedCatalogForProvider("openai", "chatgpt_oauth").map((m) => m.id);
+    const apiCatalogIds = getMergedCatalogForProvider("openai", "api").map((m) => m.id);
+    expect(oauthCatalogIds).toEqual(["gpt-6.1-terra"]);
+    expect(apiCatalogIds).toContain("o3-pro-api-only");
+
+    // 5. Cross-protocol history sanitization removes orphaned tool messages & strips images for text-only models
+    const messyHistory = [
+      { role: "tool" as const, toolCallId: "orphan_1", toolName: "mouse_click", content: "stale" },
+      {
+        role: "user" as const,
+        text: "看看",
+        images: [{ base64: "iVBORw0KGgoAAAANSUhEUg==", mimeType: "image/png" }],
+      },
+      {
+        role: "assistant" as const,
+        text: "准备操作",
+        toolCalls: [
+          { id: "valid_call", name: "mouse_click", arguments: { x: 1, y: 2 } },
+          { id: "dropped_call", name: "key_press", arguments: { key: "enter" } },
+        ],
+      },
+      { role: "tool" as const, toolCallId: "valid_call", toolName: "mouse_click", content: "ok" },
+    ];
+    const oaFormatted = formatOpenAIMessages("sys", messyHistory, undefined, { allowImages: false });
+    expect(JSON.stringify(oaFormatted)).not.toContain("orphan_1");
+    expect(JSON.stringify(oaFormatted)).not.toContain("dropped_call");
+    expect(JSON.stringify(oaFormatted)).not.toContain("image_url");
+
+    const respFormatted = formatOpenAIResponsesInput(messyHistory, undefined, { allowImages: false });
+    expect(JSON.stringify(respFormatted)).not.toContain("orphan_1");
+    expect(JSON.stringify(respFormatted)).not.toContain("dropped_call");
+    expect(JSON.stringify(respFormatted)).not.toContain("input_image");
+
+    const anthFormatted = formatAnthropicMessages(messyHistory, { allowImages: false });
+    expect(JSON.stringify(anthFormatted)).not.toContain("orphan_1");
+    expect(JSON.stringify(anthFormatted)).not.toContain("dropped_call");
+    expect(JSON.stringify(anthFormatted)).not.toContain('"type":"image"');
+
+    const gemFormatted = formatGeminiContents(messyHistory, undefined, { allowImages: false });
+    expect(JSON.stringify(gemFormatted)).not.toContain("dropped_call");
+    expect(JSON.stringify(gemFormatted)).not.toContain("inlineData");
+
+    // 6. Friendly Chinese error messages for TLS & unsupported subscription models
+    expect(formatFriendlyError(new TypeError("Network request failed: A TLS error caused the secure connection to fail."))).toContain("TLS");
+    expect(formatFriendlyError(new Error("The model 'o3-pro' is not supported when using Codex with a ChatGPT account."))).toContain("不被该订阅支持");
+  } finally {
+    globalThis.fetch = origFetch;
+    setProviderPlan("openai", "api");
+    resetOpenRouterCatalogForTest();
+    resetThinkingCompatibilityCachesForTest();
+    resetOAuthAdaptersForTest();
+  }
+});

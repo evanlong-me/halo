@@ -12,7 +12,12 @@
  */
 
 import { callModel, type ChatMessage } from "../llm/client";
-import type { ProviderCredentials, ProviderPreset, ThinkingLevel } from "../llm/providers";
+import {
+  resolveEffectiveBaseUrl,
+  type ProviderCredentials,
+  type ProviderPreset,
+  type ThinkingLevel,
+} from "../llm/providers";
 import { logEvent } from "./logger";
 import { recordSessionTokenUsage } from "./sessions";
 
@@ -125,7 +130,7 @@ export class AsyncSlowBrainCoordinator {
       .then((res) => {
         if (input.sessionId && res.usage) {
           recordSessionTokenUsage(input.sessionId, res.usage, input.creds.model || input.preset.defaultModel, {
-            baseUrl: input.creds.baseUrl,
+            baseUrl: resolveEffectiveBaseUrl(input.preset, input.creds),
             defaultBaseUrl: input.preset.defaultBaseUrl,
             providerId: input.preset.id,
             isBackground: true,

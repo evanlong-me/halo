@@ -16,10 +16,12 @@ import {
   type OAuthProviderId,
 } from "../llm/oauth";
 import {
+  catalogCacheKey,
   evaluateDecisionModelEligibility,
   evaluateModelForRole,
   evaluateProviderForRole,
   getActiveProvider,
+  getControlProvider,
   getDecisionProvider,
   getMergedCatalogForProvider,
   getProviderCreds,
@@ -27,10 +29,12 @@ import {
   getProviderPlan,
   hasCredentialsAuth,
   hasProviderAuth,
+  hasPublicModelsEndpoint,
   inferModelReleaseTimestamp,
   isProviderUsingOAuth,
   PROVIDERS,
   resolveEffectiveKeyHint,
+  resolveEffectiveProtocol,
   setActiveProviderId,
   setModelSlot,
   setModelSlotThinkingLevel,
@@ -112,12 +116,16 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         autoFetchedProviders.delete("__openrouter_catalog__");
       });
     }
-    if (autoFetchedProviders.has(providerId)) return;
     const { preset, creds } = getProviderCreds(providerId);
-    if (!hasCredentialsAuth(preset, creds) || providerId === "custom") return;
-    autoFetchedProviders.add(providerId);
+    const cacheKey = catalogCacheKey(providerId, creds.planId);
+    if (autoFetchedProviders.has(cacheKey)) return;
+    const canFetchDirect =
+      providerId !== "custom" &&
+      (hasCredentialsAuth(preset, creds) || hasPublicModelsEndpoint(preset, creds.planId));
+    if (!canFetchDirect) return;
+    autoFetchedProviders.add(cacheKey);
     void fetchProviderModels(preset, creds).catch(() => {
-      autoFetchedProviders.delete(providerId);
+      autoFetchedProviders.delete(cacheKey);
     });
   };
 
@@ -172,7 +180,9 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     try {
       const list = await fetchProviderModels(preset, creds, undefined, { forceOpenRouter: true });
       playSfx("done");
-      const viaOpenRouter = pid === "openrouter" || !hasCredentialsAuth(preset, creds);
+      const viaOpenRouter =
+        pid === "openrouter" ||
+        (!hasCredentialsAuth(preset, creds) && !hasPublicModelsEndpoint(preset, creds.planId));
       testResult.set({
         ok: true,
         text: viaOpenRouter
@@ -199,12 +209,21 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     playSfx("confirm");
   };
 
+  const clearAutoFetchForProvider = (providerId: string) => {
+    for (const key of [...autoFetchedProviders]) {
+      if (key === providerId || key.startsWith(`${providerId}:`)) {
+        autoFetchedProviders.delete(key);
+      }
+    }
+  };
+
   const selectPlanForActive = (planId: string) => {
     const pid = active().preset.id;
     setProviderPlan(pid, planId);
-    autoFetchedProviders.delete(pid);
+    clearAutoFetchForProvider(pid);
     const { preset, creds } = getActiveProvider();
     warmUpProviderTls(preset, creds);
+    maybeAutoFetchProvider(pid);
     testResult.set(null);
     playSfx("confirm");
   };
@@ -222,7 +241,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       playSfx(res.ok ? "done" : "error");
       testResult.set({ ok: res.ok, text: res.message });
       if (res.ok) {
-        autoFetchedProviders.delete(providerId);
+        clearAutoFetchForProvider(providerId);
         maybeAutoFetchProvider(providerId);
       }
     } finally {
@@ -239,7 +258,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       playSfx(res.ok ? "done" : "error");
       testResult.set({ ok: res.ok, text: res.message });
       if (res.ok) {
-        autoFetchedProviders.delete("openai");
+        clearAutoFetchForProvider("openai");
         maybeAutoFetchProvider("openai");
       }
     } finally {
@@ -273,7 +292,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
   const runOAuthSignOut = async (providerId: OAuthProviderId) => {
     await signOutOAuthProvider(providerId);
-    autoFetchedProviders.delete(providerId);
+    clearAutoFetchForProvider(providerId);
     testResult.set({ ok: true, text: "已退出订阅账号" });
     playSfx("confirm");
   };
@@ -299,10 +318,15 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     playSfx("send");
     try {
       const { preset, creds } = active();
-      const res = await testConnection(preset, creds);
+      const ctrl = getControlProvider();
+      const modelToTest =
+        ctrl.preset.id === preset.id && ctrl.model.trim()
+          ? ctrl.model.trim()
+          : undefined;
+      const res = await testConnection(preset, creds, modelToTest);
       playSfx(res.ok ? "done" : "error");
       if (res.ok) {
-        autoFetchedProviders.delete(preset.id);
+        clearAutoFetchForProvider(preset.id);
         maybeAutoFetchProvider(preset.id);
       }
       testResult.set({
@@ -340,9 +364,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     providerId: string,
     role: ModelRoleId,
   ): Array<{ entry: ModelCatalogEntry; supported: boolean; reason?: string }> => {
-    const preset = PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+    const { preset, creds } = getProviderCreds(providerId);
+    const effectiveProtocol = resolveEffectiveProtocol(preset, creds);
     const q = searchQuery().trim().toLowerCase();
-    const merged = getMergedCatalogForProvider(providerId);
+    const merged = getMergedCatalogForProvider(providerId, creds.planId);
     const matched = q
       ? merged.filter(
           (m) =>
@@ -354,12 +379,12 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       : merged;
 
     const mapped = matched.map((entry) => {
-      const evalRes = evaluateModelForRole(preset, entry, role);
+      const evalRes = evaluateModelForRole(preset, entry, role, creds);
       const decisionTier =
         role === "decision"
           ? evaluateDecisionModelEligibility({
               providerId: preset.id,
-              protocol: preset.protocol,
+              protocol: effectiveProtocol,
               modelId: entry.id,
             }).tier
           : 0;

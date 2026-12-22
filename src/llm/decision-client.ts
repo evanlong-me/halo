@@ -52,6 +52,7 @@ function uniformFallbackResult(params: {
   fallbackChoiceId?: string;
   latencyMs: number;
   target: DecisionAdapterTarget;
+  effectiveProtocol: DecisionResult["protocol"];
   adapterMode: DecisionAdapterMode;
   reason: string;
 }): DecisionResult {
@@ -71,7 +72,7 @@ function uniformFallbackResult(params: {
     latencyMs: params.latencyMs,
     providerId: params.target.preset.id,
     model: params.target.model,
-    protocol: params.target.preset.protocol,
+    protocol: params.effectiveProtocol,
     adapterMode: params.adapterMode,
     fallbackUsed: true,
     fallbackReason: params.reason,
@@ -101,6 +102,7 @@ export async function callDecisionModel(
       fallbackChoiceId,
       latencyMs: 0,
       target,
+      effectiveProtocol,
       adapterMode,
       reason: "empty_choices",
     });
@@ -118,6 +120,7 @@ export async function callDecisionModel(
       fallbackChoiceId,
       latencyMs: 0,
       target,
+      effectiveProtocol,
       adapterMode,
       reason: "aborted",
     });
@@ -160,6 +163,7 @@ export async function callDecisionModel(
         fallbackChoiceId,
         latencyMs,
         target,
+        effectiveProtocol,
         adapterMode,
         reason: "unparseable_decision",
       });
@@ -189,6 +193,7 @@ export async function callDecisionModel(
       fallbackChoiceId,
       latencyMs,
       target,
+      effectiveProtocol,
       adapterMode,
       reason,
     });
