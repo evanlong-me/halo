@@ -4850,7 +4850,7 @@ pub fn run_shell(command: &str, cwd: Option<&str>, timeout_ms: u64) -> Result<Ex
     if let Some(dir) = cwd
         && !dir.trim().is_empty()
     {
-        cmd.current_dir(dir);
+        cmd.current_dir(crate::workspace_fs::expand_tilde(dir.trim()));
     }
     run_command_with_timeout(cmd, timeout_ms)
 }

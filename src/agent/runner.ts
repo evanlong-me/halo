@@ -10,6 +10,7 @@ import {
   type ToolCall,
 } from "../llm/client";
 import {
+  getBackgroundProvider,
   getControlProvider,
   getDecisionProvider,
   hasCredentialsAuth,
@@ -85,6 +86,7 @@ import {
   buildSplitSystemPrompt,
   compactConversationIfNeeded,
   isContextOverflowError,
+  refineCompactedSummaryAsync,
   sanitizeMessageHistory,
   type PlanStepStatus,
   type TaskPlanStep,
@@ -428,7 +430,81 @@ export function shouldAutoContinueUnfinishedPlan(
   };
 }
 
-const DEFAULT_LONG_TASK_TURN_CAP = 60;
+/**
+ * Builds concise, human-friendly spoken and on-screen alerts for unexpected task/session
+ * disconnects or failures (e.g. network drop, usage limit, auth failure, audio stream drop).
+ */
+export function buildAbnormalDisconnectNotice(errOrMsg: unknown): {
+  spoken: string;
+  visual: string;
+} {
+  const raw =
+    errOrMsg instanceof Error
+      ? errOrMsg.message
+      : typeof errOrMsg === "string"
+        ? errOrMsg
+        : String(errOrMsg ?? "");
+  const low = raw.toLowerCase();
+
+  if (
+    low.includes("usage limit") ||
+    low.includes("spending cap") ||
+    low.includes("rate-limit") ||
+    low.includes("rate limit") ||
+    low.includes("quota") ||
+    low.includes("429") ||
+    low.includes("额度")
+  ) {
+    return {
+      spoken: "当前模型额度或限流已到上限，任务先停在这儿，换个模型或稍后再继续。",
+      visual: "模型额度已达上限，任务已暂停（可切换模型或稍后继续）",
+    };
+  }
+  if (
+    low.includes("tls") ||
+    low.includes("network") ||
+    low.includes("timeout") ||
+    low.includes("timed out") ||
+    low.includes("failed to fetch") ||
+    low.includes("socket") ||
+    low.includes("dns") ||
+    low.includes("econn") ||
+    low.includes("代理") ||
+    low.includes("网络") ||
+    low.includes("超时")
+  ) {
+    return {
+      spoken: "网络突然断开了，任务先停在这儿，检查网络或代理设置后随时让我继续。",
+      visual: "网络连接异常断开，任务已暂停（可在设置 → 系统 → 网络与代理中排查）",
+    };
+  }
+  if (
+    low.includes("401") ||
+    low.includes("403") ||
+    low.includes("unauthorized") ||
+    low.includes("api key") ||
+    low.includes("apikey") ||
+    low.includes("invalid_api_key") ||
+    low.includes("登录") ||
+    low.includes("密钥")
+  ) {
+    return {
+      spoken: "模型授权或密钥校验没通过，任务先停在这儿，去设置里确认一下就行。",
+      visual: "模型授权或密钥异常，任务已暂停（请前往 Agent 设置检查）",
+    };
+  }
+  if (low.includes("语音流") || low.includes("语音启动") || low.includes("audio")) {
+    return {
+      spoken: "本地语音流异常断开了，我先帮你暂停，重新连上就能继续。",
+      visual: "本地语音流异常断开，请重新开启对话",
+    };
+  }
+  const shortDetail = raw.replace(/\s+/g, " ").trim().slice(0, 60);
+  return {
+    spoken: "刚才连接或模型出了点异常，任务先停在这儿，稍后可以让我继续。",
+    visual: shortDetail ? `异常断开：${shortDetail}` : "遇到异常已暂停，请稍后重试",
+  };
+}
 
 let activeRunId = 0;
 let currentAbort: AbortController | null = null;
@@ -1300,7 +1376,7 @@ const LONG_TASK_DISCIPLINE_RULE = [
   "- You receive a continuous, complete, unobstructed live video stream of the user's screen(s). Rely directly on your own vision to read text, inspect UI states, judge whether actions succeeded, and decide the next step.",
   "- Use `coordinate_space: 'normalized'` (0..1000, where 0=left/top and 1000=right/bottom) for mouse/annotation coordinates (or `'image'` / `'logical'` when appropriate). For multi-monitor setups, pass `screen` (1-based display index).",
   "- Use `screen_sweep_sample` when you want to scrub a timeline/slider (`mode: 'scrub'`), scroll-scan a long page (`mode: 'scroll'`), or probe multiple spots (`mode: 'probe'`) in one gesture.",
-  "- Track 3+ step tasks with `update_plan` (skip for simple 1-2 step tasks) and skip redundant `wait`/`capture_screen` when fresh post-action frames arrive automatically.",
+  "- Track 3+ step tasks with `update_plan` (skip for simple 1-2 step tasks). If a slow webpage, popup, or reply is still loading, call `wait` (auto-returns early as soon as the live screen stream settles with the fresh frame) instead of polling repeatedly.",
 ].join("\n");
 
 const AGENT_RESEARCH_TOOLS_RULE =
@@ -1360,9 +1436,9 @@ export function buildSystemPromptParts(
     "Act directly with macOS mouse/keyboard tools when asked to do something. To point out, explain, sketch, or write notes directly on screen without clicking, use `annotate_screen` (or inline `[POINT:x,y:label]`).";
 
   const obsHint = liveVoiceMode && visionEnabled
-    ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically when the user speaks and after actions. Call `capture_screen` only if a slow page or animation finishes loading later."
+    ? "LIVE VIDEO STREAM ACTIVE (REAL-TIME SCREEN WATCHING — ZERO SCREENSHOTS): You continuously watch the user's live macOS screen stream automatically when the user speaks and after every action or wait. Never try to take manual screenshots; if a slow page, popup, or reply is still loading, call `wait` (1000-4500ms) so Halo watches the live stream until the screen settles and feeds you the fresh frame automatically."
     : visionEnabled
-      ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically on each turn and after actions; call `capture_screen` only if you want an extra fresh frame."
+      ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically on each turn and after actions/waits; use `wait` if a slow page is still rendering."
       : "Vision is disabled; use keyboard, app, and shell tools.";
 
   const autoSpeakEnabled = settings().autoSpeakOutcome;
@@ -3424,17 +3500,58 @@ async function executeToolBody(
     }
 
     case "wait": {
-      const ms = Math.min(Math.max(Number(args.ms ?? 120), 50), 1500);
-      await sleepAbortable(ms, signalRef);
+      const ms = Math.min(Math.max(Number(args.ms ?? 400), 50), 6000);
+      const wantVisualSettle = args.until_settled !== false && ms >= 350;
+      const startedAt = Date.now();
+      let settled = false;
+      let screenUpdated = false;
+      if (wantVisualSettle) {
+        const baseline = await Native.screenStreamPulse().catch(() => null);
+        if (baseline?.running) {
+          const startSeq = baseline.seq;
+          const startApp = baseline.frontmostApp;
+          const deadline = startedAt + ms;
+          while (Date.now() < deadline && !signalRef?.aborted) {
+            const slice = Math.min(140, Math.max(40, deadline - Date.now()));
+            await sleepAbortable(slice, signalRef);
+            if (signalRef?.aborted) break;
+            const pulse = await Native.screenStreamPulse().catch(() => null);
+            if (!pulse?.running) break;
+            const changed =
+              pulse.seq > startSeq &&
+              (pulse.lastChangeRatio >= 0.015 ||
+                pulse.driftRatio >= 0.02 ||
+                pulse.frontmostChangedSinceBaseline ||
+                (Boolean(startApp) && Boolean(pulse.frontmostApp) && pulse.frontmostApp !== startApp));
+            if (changed) {
+              screenUpdated = true;
+            }
+            const elapsed = Date.now() - startedAt;
+            if (screenUpdated && !pulse.motionActive && pulse.quietMs >= 260 && elapsed >= 280) {
+              settled = true;
+              break;
+            }
+          }
+        } else {
+          await sleepAbortable(ms, signalRef);
+        }
+      } else {
+        await sleepAbortable(ms, signalRef);
+      }
+      const waitedMs = Math.max(1, Date.now() - startedAt);
       return {
         ok: true,
-        summary: `等待 ${ms}ms`,
-        content: JSON.stringify({ waitedMs: ms }),
+        summary: settled ? `画面已落稳 (${waitedMs}ms)` : `等待 ${waitedMs}ms`,
+        content: JSON.stringify({
+          waitedMs,
+          settled,
+          screenUpdated,
+        }),
         recordedStep: {
           kind: "wait",
-          label: `等待 ${ms}ms`,
+          label: `等待 ${waitedMs}ms`,
           tool: "wait",
-          args: { ms },
+          args: { ms: waitedMs },
         },
       };
     }
@@ -3643,7 +3760,7 @@ async function runLoop(
   }));
 
   const s = settings();
-  const { preset, creds } = getControlProvider();
+  let { preset, creds } = getControlProvider();
   const effectiveVision = creds.visionEnabled;
   let tools = getToolsForMode(effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
@@ -3660,7 +3777,6 @@ async function runLoop(
     liveOriginalGoal || runSessionObj()?.prompt || "",
     sessionId,
   );
-  const maxTurns = Math.max(DEFAULT_LONG_TASK_TURN_CAP, s.maxSteps || 20);
   controlInputGuard.reset(Date.now());
 
   const abortCtrl = new AbortController();
@@ -4110,23 +4226,14 @@ async function runLoop(
       turnCount += 1;
       const traceTurnId = createTurnId(traceRunId, turnCount);
       patchActiveLogContext({ turnId: traceTurnId, step: turnCount });
-      if (turnCount > maxTurns) {
-        const capSummary =
-          "任务已达到单次连续执行步数上限，为避免无限循环已自动暂停。可输入「继续」接着推进未完成步骤。";
-        agentStatus.set("paused");
-        agentStatusText.set("步骤较多已暂停，点击继续");
-        hideVirtualCursor();
-        flashCursorStatus("已暂停");
-        playSfx("stop");
-        appendTimeline({
-          kind: "system",
-          title: "已达单次长任务安全轮次上限",
-          detail: capSummary,
-        });
-        return;
-      }
 
-      // Always heal history before compaction/model call to guarantee valid tool_calls pairing
+      // Refresh control provider slot (model / thinkingLevel) so mid-task setting edits take effect immediately.
+      const latestCtrl = getControlProvider();
+      preset = latestCtrl.preset;
+      creds = latestCtrl.creds;
+
+      // Always heal history before compaction/model call to guarantee valid tool_calls pairing.
+      // Long tasks have NO hard step limit; rolling context compaction keeps memory & tokens bounded indefinitely.
       liveMessages = sanitizeMessageHistory(liveMessages);
 
       const compacted = await compactConversationIfNeeded({
@@ -4154,6 +4261,23 @@ async function runLoop(
       if (compacted.compacted) {
         liveMemorySummary = compacted.memorySummary;
         liveCompactedCount = compacted.compactedCount;
+        logEvent({
+          level: "info",
+          module: "session",
+          event: "context.compacted",
+          sessionId,
+          runId: traceRunId,
+          turnId: traceTurnId,
+          step: turnCount,
+          mode: traceMode,
+          ok: true,
+          msg: `Auto-compacted long-task context (${compacted.compactedCount} msgs archived)`,
+          data: {
+            compactedCount: compacted.compactedCount,
+            remainingMessages: liveMessages.length,
+            summaryChars: liveMemorySummary.length,
+          },
+        });
       }
 
       const currentSession = runSessionObj();
@@ -4168,10 +4292,7 @@ async function runLoop(
       );
       setCursorStatus(planCursorLabel, undefined, "spinner");
 
-      const wrapUpNote =
-        turnCount >= maxTurns - 2
-          ? "[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
-          : "";
+      const wrapUpNote = "";
       if (turnCount === 1 && getDecisionProvider().configured) {
         const laneDecision = await judgeTurnExecutionLane({
           sessionId,
@@ -4640,6 +4761,7 @@ async function runLoop(
       spokeInPreviousToolTurn = false;
       let ranGuiMutationInBatch = false;
       let ranAppLaunchInBatch = false;
+      let ranWaitInBatch = false;
       let capturedScreenAfterGuiMutation = false;
       let controlExecutedGuiCount = 0;
       let controlLastGuiToolName: string | undefined;
@@ -4910,6 +5032,8 @@ async function runLoop(
             }
           } else if (tc.name === "capture_screen" && result.ok && ranGuiMutationInBatch) {
             capturedScreenAfterGuiMutation = true;
+          } else if (tc.name === "wait") {
+            ranWaitInBatch = true;
           }
 
           if (isSubstantiveActionTool(tc.name)) {
@@ -5075,6 +5199,33 @@ async function runLoop(
             };
           }
         }
+      } else if (
+        ranWaitInBatch &&
+        effectiveVision &&
+        !signalRef.aborted &&
+        runId === activeRunId &&
+        liveMessages.length > 0
+      ) {
+        const freshFrame = await grabLiveSharedScreenFrame({ maxFrameAgeMs: 350 });
+        if (freshFrame && !signalRef.aborted && runId === activeRunId) {
+          controlVisualSync?.onFrameAnchored(freshFrame.frontmostApp, freshFrame.streamSeq);
+          const lastIdx = liveMessages.length - 1;
+          const lastMsg = liveMessages[lastIdx];
+          if (lastMsg && lastMsg.role === "tool") {
+            const shiftNote = controlVisualSync?.consumePendingShiftNote();
+            const streamNote = formatLiveVideoStreamTelemetry({
+              motionActive: freshFrame.motionActive,
+              quietMs: freshFrame.quietMs,
+              lastChangeRatio: freshFrame.lastChangeRatio,
+              externalShiftNote: shiftNote,
+            });
+            liveMessages[lastIdx] = {
+              ...lastMsg,
+              content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}`,
+              images: freshFrame.images,
+            };
+          }
+        }
       }
     }
   } catch (err) {
@@ -5085,6 +5236,7 @@ async function runLoop(
       return;
     }
     const msg = formatFriendlyError(err);
+    const disconnectAlert = buildAbnormalDisconnectNotice(err);
     logEvent({
       level: "error",
       module: "session",
@@ -5115,6 +5267,11 @@ async function runLoop(
       detail: msg,
       ok: false,
     });
+    if (settings().autoSpeakOutcome) {
+      void speakTextIfReady(disconnectAlert.spoken, true);
+    } else {
+      void showSilentVisualFallbackNote(disconnectAlert.visual, { holdSeconds: 9.0 });
+    }
   } finally {
     asyncBrain.reset();
     stopTakeoverWatcher();
@@ -5908,10 +6065,12 @@ export async function startRealtimeSession(
       try {
         const mayHaveFreshSpeech =
           settings().autoSpeakOutcome &&
-          (reason === "turn_completed" || reason === "side_reply_completed");
+          (reason === "turn_completed" ||
+            reason === "side_reply_completed" ||
+            reason === "turn_error");
         if (mayHaveFreshSpeech || isLocalSpeechBusy()) {
           await waitForLocalSpeechIdle(20_000, ac.signal, {
-            minGraceMs: mayHaveFreshSpeech ? 320 : 120,
+            minGraceMs: mayHaveFreshSpeech ? 420 : 120,
           });
         }
         if (ac.signal.aborted || sessionAbort.signal.aborted) return;
@@ -6317,9 +6476,9 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    // Batch-prune ONLY once >= 4 image messages accumulate (trimming back down to the latest 2):
-    // keeps the message prefix 100% immutable across consecutive 2-3 steps so Gemini/OpenAI/Anthropic
-    // implicit KV-cache stays hot instead of thrashing 8K+ uncached tokens every single step!
+    // Hysteresis batch-prune ONLY once >= 5 image messages accumulate (trimming back down to the latest 2):
+    // keeps the message prefix 100% immutable across consecutive 3-4 steps so OpenAI/Gemini/Anthropic
+    // implicit KV-cache stays hot instead of thrashing uncached vision tokens every turn.
     let totalImageMsgs = 0;
     for (let i = 0; i < liveConversation.length; i++) {
       const m = liveConversation[i];
@@ -6327,7 +6486,7 @@ export async function startRealtimeSession(
         totalImageMsgs += 1;
       }
     }
-    if (totalImageMsgs < 4) return;
+    if (totalImageMsgs < 5) return;
     let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
@@ -6570,6 +6729,7 @@ export async function startRealtimeSession(
     let turnSpeechScheduler: LiveSpeechBeatScheduler | null = null;
     let turnHandBus: HandMotorBus | null = null;
     let turnVisualSync: LiveVisualSyncController | null = null;
+    let turnErrored = false;
     try {
       refreshLiveControlProvider();
       if (turnOpts?.coalesceReplace && lastPushedUserMsgRef) {
@@ -6599,9 +6759,10 @@ export async function startRealtimeSession(
       lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
 
-      const maxSteps = Math.max(DEFAULT_LONG_TASK_TURN_CAP, settings().maxSteps || 20);
-      let completedCleanly = false;
       let liveThinkingLevel = thinkingLevel;
+      let compactionRefineSeq = 0;
+      let repeatedToolSig = "";
+      let repeatedToolStreak = 0;
       let cachedPromptParts = buildSystemPromptParts(
         effectiveVision,
         true,
@@ -6699,7 +6860,10 @@ export async function startRealtimeSession(
         });
       }
 
-      for (let step = 0; step < maxSteps; step++) {
+      // Unlimited long-task loop: never cuts off active tasks at a fixed step count;
+      // relies on rolling auto-compaction to keep context bounded indefinitely.
+      for (let step = 0; ; step++) {
+        if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) break;
         activeStepIndex = step;
         const stepBeatId = ++turnBeatSeq;
         activeVoiceBeatId = stepBeatId;
@@ -6914,11 +7078,65 @@ export async function startRealtimeSession(
         if (compacted.compacted) {
           liveVoiceMemorySummary = compacted.memorySummary;
           liveVoiceCompactedCount = compacted.compactedCount;
+          logEvent({
+            level: "info",
+            module: "session",
+            event: "context.compacted",
+            sessionId: callSessionId ?? traceSessionId,
+            runId: callRunId,
+            turnId: voiceTurnId,
+            step,
+            mode: liveTraceMode,
+            ok: true,
+            msg: `Auto-compacted live long-task context (${compacted.compactedCount} msgs archived)`,
+            data: {
+              compactedCount: compacted.compactedCount,
+              remainingMessages: liveConversation.length,
+              summaryChars: liveVoiceMemorySummary.length,
+            },
+          });
+          // Quietly refine the rolling summary with the background model slot (zero foreground stall!)
+          if (compacted.archivedTranscript) {
+            const bg = getBackgroundProvider();
+            if (hasCredentialsAuth(bg.preset, bg.creds)) {
+              const myRefineSeq = ++compactionRefineSeq;
+              const prevSummarySnapshot = liveVoiceMemorySummary;
+              void refineCompactedSummaryAsync({
+                preset: bg.preset,
+                creds: bg.creds,
+                originalGoal: liveVoiceOriginalGoal,
+                existingSummary: prevSummarySnapshot,
+                archivedTranscript: compacted.archivedTranscript,
+                signal: turnAbort.signal,
+              }).then((refined) => {
+                if (
+                  refined?.summary &&
+                  myRefineSeq === compactionRefineSeq &&
+                  !turnAbort.signal.aborted &&
+                  activeTurnRunId === myTurnRunId
+                ) {
+                  liveVoiceMemorySummary = refined.summary;
+                }
+                if (refined?.usage) {
+                  const bgModelName = (bg.creds.model || bg.preset.defaultBackgroundModel || bg.preset.defaultModel).trim();
+                  if (callSessionId) {
+                    recordSessionTokenUsage(callSessionId, refined.usage, bgModelName, {
+                      baseUrl: resolveEffectiveBaseUrl(bg.preset, bg.creds),
+                      defaultBaseUrl: bg.preset.defaultBaseUrl,
+                      providerId: bg.preset.id,
+                    });
+                  } else {
+                    pendingUsage.push({ usage: refined.usage, model: bgModelName });
+                  }
+                }
+              });
+            }
+          }
         }
 
-        const wrapUpNote =
-          step >= maxSteps - 2
-            ? "[System notice: you are approaching the safety turn ceiling for this run. Finish the remaining critical step or summarize clearly what is done and what remains.]"
+        const doomLoopNudge =
+          repeatedToolStreak >= 5
+            ? "[System hint: the last several identical actions did not change the screen or kept failing. Pause briefly, reassess the live screen, and try a different approach or ask the user if needed.]"
             : "";
         const liveSplitPrompt = buildSplitSystemPrompt(
           cachedPromptParts.staticPrefix,
@@ -6928,7 +7146,7 @@ export async function startRealtimeSession(
             plan: liveTaskPlan(),
             extraDynamicSections: [
               ...cachedPromptParts.dynamicSections,
-              wrapUpNote,
+              doomLoopNudge,
             ].filter(Boolean),
           },
         );
@@ -7535,7 +7753,7 @@ export async function startRealtimeSession(
 
         if (!hasToolCalls) {
           // If the user steered while the final reply was streaming, keep the turn alive to handle it!
-          if (liveTurnSteers.length > 0 && step < maxSteps - 1) {
+          if (liveTurnSteers.length > 0) {
             continue;
           }
           if (liveTaskPlan().some((st) => st.status === "in_progress")) {
@@ -7554,8 +7772,18 @@ export async function startRealtimeSession(
           ) {
             void showSilentVisualFallbackNote(cleanReply);
           }
-          completedCleanly = true;
           break;
+        }
+
+        // Track consecutive identical single-tool repeats without stopping legitimate long tasks
+        const stepToolSig = response.toolCalls
+          .map((tc) => `${tc.name}:${JSON.stringify(tc.arguments ?? {})}`)
+          .join("|");
+        if (stepToolSig && stepToolSig === repeatedToolSig) {
+          repeatedToolStreak += 1;
+        } else {
+          repeatedToolSig = stepToolSig;
+          repeatedToolStreak = 1;
         }
 
         // Universal human beat-advance: before running any visible desktop action on a new step
@@ -8034,6 +8262,9 @@ export async function startRealtimeSession(
               freshFrame.frontmostApp !== frontmostBeforeBatch;
             const effectivelyChanged =
               freshFrame.screenChanged || freshFrame.roiChanged || frontmostChanged;
+            if (effectivelyChanged) {
+              repeatedToolStreak = 0;
+            }
             voiceInputGuard.annotateLatestScreenChange(effectivelyChanged);
 
             const lastIdx = liveConversation.length - 1;
@@ -8123,14 +8354,11 @@ export async function startRealtimeSession(
         }
       }
 
-      if (!completedCleanly && !turnAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
-        const capNote = "这个任务步骤比较多，我已经先推进到这里了，你直接说「继续」我就接着往下做。";
-        appendTimeline({ kind: "system", title: "已达单次长任务安全轮次上限", detail: capNote, ok: true });
-        enqueueLiveSystemVoice(capNote);
-      }
     } catch (err) {
       if (!turnAbort.signal.aborted && !sessionAbort.signal.aborted && activeTurnRunId === myTurnRunId) {
+        turnErrored = true;
         const msg = formatFriendlyError(err);
+        const disconnectAlert = buildAbnormalDisconnectNotice(err);
         logEvent({
           level: "error",
           module: "session",
@@ -8151,9 +8379,15 @@ export async function startRealtimeSession(
             lastErrorSummary: msg.slice(0, 220),
           }));
         }
+        playSfx("error");
         appendTimeline({ kind: "system", title: "语音回复出错", detail: msg, ok: false });
         voiceNotice.set({ ok: false, text: msg });
         flashCursorStatus("语音回复出错");
+        if (settings().autoSpeakOutcome) {
+          enqueueLiveSystemVoice(disconnectAlert.spoken);
+        } else {
+          void showSilentVisualFallbackNote(disconnectAlert.visual, { holdSeconds: 9.0 });
+        }
       }
     } finally {
       stopVoiceTakeoverWatcher();
@@ -8217,7 +8451,7 @@ export async function startRealtimeSession(
             syncLiveCursorState("listening", { keepDetached: turnUsedSpatialMouse });
           }
           if (realtimeSessionMode() === "ptt" && !voiceTakeoverPaused) {
-            schedulePttAutoCloseIfIdle("turn_completed");
+            schedulePttAutoCloseIfIdle(turnErrored ? "turn_error" : "turn_completed");
           }
         }
         // Keep the simulated pointer stably parked for 4s after spatial actions (or until user
@@ -8799,6 +9033,16 @@ export async function startRealtimeSession(
           appendTimeline({ kind: "system", title, detail, ok });
           if (ok === false) {
             voiceNotice.set({ ok: false, text: detail || title });
+          }
+        },
+        onAbnormalDisconnect: (reason, detail) => {
+          const alert = buildAbnormalDisconnectNotice(detail ? `${reason}: ${detail}` : reason);
+          playSfx("error");
+          flashCursorStatus(reason);
+          if (settings().autoSpeakOutcome) {
+            void speakTextIfReady(alert.spoken, true);
+          } else {
+            void showSilentVisualFallbackNote(alert.visual, { holdSeconds: 9.0 });
           }
         },
         onSessionStopped: () => {

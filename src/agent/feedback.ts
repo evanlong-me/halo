@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { haloFetch } from "../llm/network";
 import { getBackgroundProvider, getControlProvider, settings } from "../llm/providers";
 import { Native } from "../native";
 import {
@@ -150,7 +151,7 @@ function clearReceiptAutoCloseTimer(): void {
 
 const defaultAdapters: FeedbackAdapters = {
   endpoint: DEFAULT_FEEDBACK_ENDPOINT,
-  fetchImpl: (...args) => fetch(...args),
+  fetchImpl: (...args) => haloFetch(...args),
   readSystemVersionPlist: async () => {
     const res = await Native.fsReadText("/System/Library/CoreServices/SystemVersion.plist", 8192);
     return res.ok && res.exists ? res.content : "";

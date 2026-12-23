@@ -9,6 +9,7 @@
 
 import { logEvent } from "../agent/logger";
 import { testDecisionConnection } from "./decision-client";
+import { haloFetch } from "./network";
 import {
   formatAnthropicMessages,
   formatGeminiContents,
@@ -114,7 +115,7 @@ function warmUpOrigin(rawUrl: string): void {
     warmedOrigins.add(origin);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
-    void fetch(`${origin}/`, { method: "HEAD", signal: ctrl.signal })
+    void haloFetch(`${origin}/`, { method: "HEAD", signal: ctrl.signal })
       .catch(() => undefined)
       .finally(() => clearTimeout(timer));
   } catch {
@@ -2161,7 +2162,7 @@ export async function fetchProviderModels(
         creds,
         { signal },
         async (target) => {
-          const resp = await fetch(
+          const resp = await haloFetch(
             `${OPENAI_CODEX_MODELS_URL}?client_version=${encodeURIComponent(OPENAI_CODEX_CLIENT_VERSION)}`,
             {
               method: "GET",
@@ -2274,7 +2275,7 @@ export async function fetchProviderModels(
 
     if (effectiveProtocol === "jev") {
       try {
-        const resp = await fetch(`${baseUrl}/models`, {
+        const resp = await haloFetch(`${baseUrl}/models`, {
           method: "GET",
           headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
           signal: ctrl.signal,
@@ -2304,7 +2305,7 @@ export async function fetchProviderModels(
 
     if (effectiveProtocol === "gemini") {
       const url = `${baseUrl}/models?key=${encodeURIComponent(apiKey)}&pageSize=200`;
-      const resp = await fetch(url, { method: "GET", headers: extraHeaders, signal: ctrl.signal });
+      const resp = await haloFetch(url, { method: "GET", headers: extraHeaders, signal: ctrl.signal });
       const data = (await resp.json().catch(() => ({}))) as {
         models?: Array<{
           name?: string;
@@ -2366,7 +2367,7 @@ export async function fetchProviderModels(
     const doFetchOpenAiModels = async (token: string, urlBase: string, hdrs: Record<string, string>) => {
       const reqHeaders: Record<string, string> = { Accept: "application/json", ...hdrs };
       if (token) reqHeaders.Authorization = `Bearer ${token}`;
-      return fetch(`${urlBase}/models`, {
+      return haloFetch(`${urlBase}/models`, {
         method: "GET",
         headers: reqHeaders,
         signal: ctrl.signal,

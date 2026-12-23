@@ -1,5 +1,5 @@
 import { Storage, signal } from "nsh";
-import type { PttHotkeyConfig } from "../native";
+import { Native, type NetworkProxyConfig, type NetworkProxyMode, type PttHotkeyConfig } from "../native";
 import {
   evaluateDecisionModelEligibility,
   MEDIA_OR_NON_DECISION_MODEL_RE,
@@ -755,6 +755,14 @@ export function hasProviderAuth(providerId: string): boolean {
   return hasCredentialsAuth(preset, creds);
 }
 
+export type { NetworkProxyConfig, NetworkProxyMode };
+
+export const DEFAULT_NETWORK_CONFIG: NetworkProxyConfig = {
+  mode: "system",
+  proxyUrl: "",
+  noProxy: "localhost, 127.0.0.1, ::1, *.local",
+};
+
 export interface HaloSettings {
   activeProviderId: string;
   providers: Record<string, ProviderCredentials>;
@@ -775,6 +783,7 @@ export interface HaloSettings {
   mouseTakeoverOptInMigrated?: boolean;
   mouseTakeoverSmartPauseMigrated?: boolean;
   soundEffectsEnabled: boolean;
+  network: NetworkProxyConfig;
   webSearchPreset: WebSearchPresetId;
   webSearchApiKey: string;
   webSearchEndpoint: string;
@@ -1142,6 +1151,7 @@ function buildDefaultSettings(): HaloSettings {
     mouseTakeoverOptInMigrated: true,
     mouseTakeoverSmartPauseMigrated: true,
     soundEffectsEnabled: true,
+    network: { ...DEFAULT_NETWORK_CONFIG },
     webSearchPreset: "auto",
     webSearchApiKey: "",
     webSearchEndpoint: "",
@@ -1473,6 +1483,21 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.soundEffectsEnabled === "boolean"
             ? parsed.soundEffectsEnabled
             : defaults.soundEffectsEnabled,
+        network:
+          parsed.network && typeof parsed.network === "object"
+            ? {
+                mode:
+                  parsed.network.mode === "direct" || parsed.network.mode === "custom"
+                    ? parsed.network.mode
+                    : "system",
+                proxyUrl:
+                  typeof parsed.network.proxyUrl === "string" ? parsed.network.proxyUrl.trim() : "",
+                noProxy:
+                  typeof parsed.network.noProxy === "string"
+                    ? parsed.network.noProxy.trim()
+                    : DEFAULT_NETWORK_CONFIG.noProxy,
+              }
+            : { ...DEFAULT_NETWORK_CONFIG },
         webSearchPreset:
           parsed.webSearchPreset === "exa" ||
           parsed.webSearchPreset === "tavily" ||
@@ -1935,4 +1960,19 @@ export function setKnowledgeExternalDirs(knowledgeExternalDirs: string[]): void 
 export function setAutoEvolutionEnabled(autoEvolutionEnabled: boolean): void {
   const s = settings();
   void saveSettings({ ...s, autoEvolutionEnabled });
+}
+
+export function setNetworkConfig(patch: Partial<NetworkProxyConfig>): void {
+  const s = settings();
+  const prev = s.network ?? DEFAULT_NETWORK_CONFIG;
+  const next: NetworkProxyConfig = {
+    mode:
+      patch.mode === "direct" || patch.mode === "custom" || patch.mode === "system"
+        ? patch.mode
+        : prev.mode,
+    proxyUrl: typeof patch.proxyUrl === "string" ? patch.proxyUrl.trim() : prev.proxyUrl,
+    noProxy: typeof patch.noProxy === "string" ? patch.noProxy.trim() : prev.noProxy,
+  };
+  void saveSettings({ ...s, network: next });
+  void Native.setNetworkConfig(next).catch(() => undefined);
 }

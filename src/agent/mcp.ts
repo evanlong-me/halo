@@ -11,6 +11,7 @@
 
 import { Storage, signal } from "nsh";
 import type { ToolSpec } from "../llm/client";
+import { haloFetch } from "../llm/network";
 import { saveSettings, settings } from "../llm/providers";
 import { Native, type ImportedMcpSource, type NativeMcpToolInfo } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
@@ -484,7 +485,7 @@ async function httpMcpRequest(
       headers["Mcp-Session-Id"] = sid;
     }
 
-    const resp = await fetch(url, {
+    const resp = await haloFetch(url, {
       method: "POST",
       headers,
       body: JSON.stringify({

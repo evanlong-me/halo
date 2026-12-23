@@ -45,7 +45,6 @@ import {
   DEFAULT_WINDOW_TOGGLE_HOTKEY,
   formatHotkeySymbol,
   isSameHotkey,
-  saveSettings,
   setAutoSpeakOutcome,
   setLiveToggleEnabled,
   setLiveToggleHotkey,
@@ -59,7 +58,7 @@ import {
   settings,
 } from "../llm/providers";
 import type { LocalModelId, PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget, VoiceModelState } from "../native";
-import { UpdateSettingsSection } from "./AssistantSettingsSections";
+import { NetworkSettingsSection, UpdateSettingsSection } from "./AssistantSettingsSections";
 import {
   DownloadProgressBar,
   footerBarStyle,
@@ -910,6 +909,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   </View>
                 </View>
               </If>
+
+              <NetworkSettingsSection />
 
               <UpdateSettingsSection />
 

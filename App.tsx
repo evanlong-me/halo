@@ -201,6 +201,7 @@ function HaloApp() {
   }
 
   void loadSettings().then(() => {
+    void Native.setNetworkConfig(settings().network).catch(() => undefined);
     const ctrl = getControlProvider();
     warmUpProviderTls(ctrl.preset, ctrl.creds);
     syncSfxEnabled(settings().soundEffectsEnabled);

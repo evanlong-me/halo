@@ -16,6 +16,7 @@ import {
   type ParsedDecisionAnswer,
 } from "./decision-parsers";
 import type { DecisionRequest } from "./decision-types";
+import { haloFetch } from "./network";
 import type { ProviderCredentials, ProviderPreset } from "./providers";
 import { resolveRuntimeTarget, withOAuth401Retry } from "./runtime-auth";
 import { readResponseStreamOrText } from "./transport";
@@ -66,7 +67,7 @@ export async function callGeminiDecisionsNative(
     },
   };
 
-  const resp = await fetch(`${runtime.baseUrl}/decisions`, {
+  const resp = await haloFetch(`${runtime.baseUrl}/decisions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -139,7 +140,7 @@ export async function callGeminiEnumAdapter(
           maxOutputTokens: 16,
         };
 
-    return fetch(url, {
+    return haloFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...runtime.headers },
       body: JSON.stringify({
@@ -226,7 +227,7 @@ export async function callOpenAiDecisionsNative(
     ],
   };
 
-  const resp = await fetch(`${runtime.baseUrl}/decisions`, {
+  const resp = await haloFetch(`${runtime.baseUrl}/decisions`, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -323,7 +324,7 @@ export async function callOpenAiLogprobsAdapter(
                   max_completion_tokens: 8,
                   stream: false,
                 };
-        return fetch(`${runtime.baseUrl}/chat/completions`, {
+        return haloFetch(`${runtime.baseUrl}/chat/completions`, {
           method: "POST",
           headers,
           body: JSON.stringify(payload),
@@ -399,7 +400,7 @@ export async function callOpenAiResponsesDecisionAdapter(
       };
       if (runtime.apiKey) headers.Authorization = `Bearer ${runtime.apiKey}`;
 
-      const resp = await fetch(endpoint, {
+      const resp = await haloFetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -568,7 +569,7 @@ export async function callOpenRouterDecisionsNative(
       ]
     : req.stateText.trim();
 
-  const resp = await fetch(`${runtime.baseUrl}/decisions`, {
+  const resp = await haloFetch(`${runtime.baseUrl}/decisions`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -624,7 +625,7 @@ export async function callAnthropicEnumAdapter(
     });
   }
 
-  const resp = await fetch(`${runtime.baseUrl}/messages`, {
+  const resp = await haloFetch(`${runtime.baseUrl}/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

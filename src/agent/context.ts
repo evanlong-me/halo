@@ -16,19 +16,21 @@ export interface TaskPlanStep {
   status: PlanStepStatus;
 }
 
-export const COMPACT_TOKEN_THRESHOLD = 48_000;
-export const COMPACT_MESSAGE_THRESHOLD = 38;
+export const COMPACT_TOKEN_THRESHOLD = 42_000;
+export const COMPACT_MESSAGE_THRESHOLD = 36;
 export const RECENT_KEEP_TARGET = 12;
 export const FORCE_KEEP_TARGET = 4;
 
 const MAX_RAW_IMAGES = 2;
+/** Hysteresis high-water mark so KV prompt cache stays immutable for 3-4 turns between trims. */
+const IMAGE_PRUNE_HIGH_WATER = 5;
 const FORCE_MAX_RAW_IMAGES = 1;
 const RECENT_VERBATIM_TOOLS = 4;
 const RECENT_TOOL_CHAR_CAP = 12_000;
 const AGED_TOOL_CHAR_LIMIT = 1_600;
 const FORCE_RECENT_TOOL_CHAR_CAP = 3_000;
 const FORCE_AGED_TOOL_CHAR_LIMIT = 700;
-const SUMMARY_MAX_CHARS = 5_000;
+const SUMMARY_MAX_CHARS = 5_600;
 
 /** Heuristic token estimator tuned for mixed CJK + ASCII + JSON + vision payloads. */
 export function estimateTextTokens(text: string): number {
@@ -154,8 +156,9 @@ function truncateMiddle(text: string, maxChars: number): string {
 }
 
 /**
- * Tier 1: Prunes older heavy image blobs (keeping latest 2 raw, or 1 when aggressive) and bounds
- * verbose tool outputs without altering message ordering or tool pairs.
+ * Tier 1: Prunes older heavy image blobs and oversized tool outputs with hysteresis so the
+ * prompt prefix stays byte-identical across consecutive turns (preserving provider KV-cache
+ * hit rates during long multi-step tasks) while still preventing unbounded payload growth.
  */
 export function pruneEphemeralPayloads(
   messages: ChatMessage[],
@@ -167,6 +170,17 @@ export function pruneEphemeralPayloads(
   const recentCharCap = aggressive ? FORCE_RECENT_TOOL_CHAR_CAP : RECENT_TOOL_CHAR_CAP;
   const agedCharCap = aggressive ? FORCE_AGED_TOOL_CHAR_LIMIT : AGED_TOOL_CHAR_LIMIT;
 
+  // Hysteresis check: only trim images when aggressive OR when accumulated image count crosses
+  // `IMAGE_PRUNE_HIGH_WATER`. This avoids mutating earlier turns on every single step.
+  let totalImageMsgs = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "assistant" && m.images && m.images.length > 0) {
+      totalImageMsgs += 1;
+    }
+  }
+  const shouldPruneImages = aggressive || totalImageMsgs >= IMAGE_PRUNE_HIGH_WATER;
+
   let imageMsgsSeen = 0;
   let toolMsgsSeen = 0;
   const cloned = [...messages];
@@ -176,7 +190,7 @@ export function pruneEphemeralPayloads(
     if (m.role === "user") {
       if (m.images && m.images.length > 0) {
         imageMsgsSeen += 1;
-        if (imageMsgsSeen > maxImages) {
+        if (shouldPruneImages && imageMsgsSeen > maxImages) {
           cloned[i] = {
             role: "user",
             text: m.text.includes("[older screenshot omitted]")
@@ -192,7 +206,7 @@ export function pruneEphemeralPayloads(
 
       if (m.images && m.images.length > 0) {
         imageMsgsSeen += 1;
-        if (imageMsgsSeen > maxImages) {
+        if (shouldPruneImages && imageMsgsSeen > maxImages) {
           nextImages = undefined;
         }
       }
@@ -276,30 +290,81 @@ function serializeTurnsForSummary(messages: ChatMessage[]): string {
   return lines.join("\n");
 }
 
-/** Deterministic local extractive summary fallback (zero API calls, never fails). */
+/**
+ * Deterministic structured local extractive checkpoint (zero API calls, 0ms latency, never fails).
+ * Preserves user directives, key URLs/file paths/errors, active plan progress, and recent milestones
+ * across arbitrary numbers of rolling compactions in unlimited-length tasks.
+ */
 export function buildLocalFallbackSummary(
   existingSummary: string,
   archivedMessages: ChatMessage[],
+  opts?: { originalGoal?: string; plan?: TaskPlanStep[] },
 ): string {
   const sections: string[] = [];
-  if (existingSummary.trim()) {
-    sections.push(truncateMiddle(existingSummary.trim(), 2_200));
+  const goal = opts?.originalGoal?.trim();
+  if (goal && !existingSummary.includes(goal.slice(0, 60))) {
+    sections.push(`核心目标: ${goal.slice(0, 320)}`);
   }
-  const bulletLines: string[] = [];
+  if (existingSummary.trim()) {
+    sections.push(truncateMiddle(existingSummary.trim(), 2_400));
+  }
+
+  const userDirectives: string[] = [];
+  const keyEntities = new Set<string>();
+  const actionTrail: string[] = [];
+
+  const extractEntities = (raw: string) => {
+    const urlMatches = raw.match(/https?:\/\/[^\s"'<>)\]]{6,140}/g);
+    if (urlMatches) {
+      for (const u of urlMatches.slice(0, 4)) keyEntities.add(u);
+    }
+    const pathMatches = raw.match(/(?:~\/|\/Users\/|\/Applications\/|\/tmp\/)[^\s"'<>)\]]{3,100}/g);
+    if (pathMatches) {
+      for (const p of pathMatches.slice(0, 4)) keyEntities.add(p);
+    }
+  };
+
   for (const m of archivedMessages) {
     if (m.role === "user") {
-      const clean = m.text.replace(/^User request:\s*/i, "").split("\n")[0].trim();
-      if (clean && !clean.startsWith("[长任务上下文续接]")) {
-        bulletLines.push(`- 用户要求: ${clean.slice(0, 180)}`);
+      const firstLine = m.text
+        .replace(/^(?:User request|User says \(voice\)):\s*/i, "")
+        .split("\n")[0]
+        .trim();
+      if (firstLine && !firstLine.startsWith("[长任务上下文续接]")) {
+        userDirectives.push(`- ${firstLine.slice(0, 200)}`);
+        extractEntities(m.text);
       }
-    } else if (m.role === "assistant" && m.text.trim()) {
-      bulletLines.push(`- 助手进展: ${m.text.trim().slice(0, 180)}`);
+    } else if (m.role === "assistant") {
+      if (m.text.trim()) {
+        actionTrail.push(`- 助手: ${m.text.trim().replace(/\s+/g, " ").slice(0, 160)}`);
+      }
+      if (m.toolCalls && m.toolCalls.length > 0) {
+        const names = m.toolCalls.map((tc) => tc.name).join(", ");
+        actionTrail.push(`- 动作: ${names}`);
+      }
     } else if (m.role === "tool") {
-      bulletLines.push(`- 工具 ${m.toolName}: ${m.content.slice(0, 140)}`);
+      extractEntities(m.content);
+      const compactContent = m.content
+        .replace(/\[Live screen frame:[^\]]*\]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (compactContent) {
+        actionTrail.push(`- ${m.toolName}: ${compactContent.slice(0, 150)}`);
+      }
     }
   }
-  if (bulletLines.length > 0) {
-    sections.push(`新增阶段记录:\n${bulletLines.slice(-18).join("\n")}`);
+
+  if (userDirectives.length > 0) {
+    sections.push(`阶段用户指令:\n${userDirectives.slice(-6).join("\n")}`);
+  }
+  if (keyEntities.size > 0) {
+    sections.push(`关键路径与链接:\n${Array.from(keyEntities).slice(-10).map((e) => `- ${e}`).join("\n")}`);
+  }
+  if (opts?.plan && opts.plan.length > 0) {
+    sections.push(`计划进度快照:\n${formatTaskPlanMarkdown(opts.plan)}`);
+  }
+  if (actionTrail.length > 0) {
+    sections.push(`新增阶段记录:\n${actionTrail.slice(-18).join("\n")}`);
   }
   return truncateMiddle(sections.join("\n\n"), SUMMARY_MAX_CHARS);
 }
@@ -422,7 +487,79 @@ export interface CompactResult {
   messages: ChatMessage[];
   memorySummary: string;
   compactedCount: number;
+  archivedTranscript?: string;
   usage?: TokenUsage;
+}
+
+/**
+ * Non-blocking LLM semantic refinement for a rolling memory checkpoint.
+ * Used in real-time voice mode so the foreground loop continues with 0ms delay via deterministic
+ * local compaction while the background model quietly upgrades the checkpoint quality.
+ */
+export async function refineCompactedSummaryAsync(params: {
+  preset: ProviderPreset;
+  creds: ProviderCredentials;
+  originalGoal?: string;
+  existingSummary: string;
+  archivedTranscript: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{ summary: string; usage?: TokenUsage } | null> {
+  const compactionPrompt = [
+    "You are the rolling memory compactor for Halo (a macOS desktop automation Agent).",
+    "Merge the ORIGINAL GOAL, EXISTING MEMORY (if any), and NEW TURNS TO ARCHIVE into a single concise, high-signal structured checkpoint in Chinese (preserve exact file paths, app names, URLs, numbers, commands, error messages, and identifiers verbatim).",
+    "Output ONLY these 4 concise sections (no preamble):",
+    "1. 用户核心目标与约束（务必保留全部子要求与中途修改）",
+    "2. 已完成操作与关键事实",
+    "3. 当前桌面/任务状态与关键实体（路径、应用、变量、数据）",
+    "4. 尚未完成的子目标与下一步线索",
+  ].join("\n");
+
+  const userInput = [
+    params.originalGoal?.trim() ? `### ORIGINAL GOAL\n${params.originalGoal.trim()}` : "",
+    params.existingSummary.trim()
+      ? `### EXISTING MEMORY\n${params.existingSummary.trim()}`
+      : "### EXISTING MEMORY\n(None yet)",
+    `### NEW TURNS TO ARCHIVE\n${truncateMiddle(params.archivedTranscript, 14_000)}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  let compactTimeout: ReturnType<typeof setTimeout> | null = null;
+  let compactCtrl: AbortController | null = null;
+  let onParentAbort: (() => void) | null = null;
+  try {
+    let effectiveSignal = params.signal;
+    const timeoutMs = params.timeoutMs ?? 12_000;
+    if (timeoutMs > 0) {
+      compactCtrl = new AbortController();
+      if (params.signal?.aborted) {
+        compactCtrl.abort(params.signal.reason);
+      } else if (params.signal) {
+        onParentAbort = () => compactCtrl?.abort(params.signal?.reason);
+        params.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
+      compactTimeout = setTimeout(() => compactCtrl?.abort("compaction_timeout"), timeoutMs);
+      effectiveSignal = compactCtrl.signal;
+    }
+
+    const res = await callModel({
+      preset: params.preset,
+      creds: params.creds,
+      systemPrompt: compactionPrompt,
+      messages: [{ role: "user", text: userInput }],
+      tools: [],
+      thinkingLevelOverride: "minimal",
+      signal: effectiveSignal,
+    });
+    const clean = truncateMiddle(res.text.trim(), SUMMARY_MAX_CHARS);
+    return clean ? { summary: clean, usage: res.usage } : null;
+  } catch {
+    return null;
+  } finally {
+    if (compactTimeout) clearTimeout(compactTimeout);
+    if (onParentAbort) params.signal?.removeEventListener("abort", onParentAbort);
+  }
 }
 
 /**
@@ -545,7 +682,10 @@ export async function compactConversationIfNeeded(params: {
   }
 
   if (!nextSummary) {
-    nextSummary = buildLocalFallbackSummary(params.existingSummary, toArchive);
+    nextSummary = buildLocalFallbackSummary(params.existingSummary, toArchive, {
+      originalGoal: params.originalGoal,
+      plan: params.plan,
+    });
   }
 
   // Ensure the post-compaction tail ALWAYS begins with a `user` turn so Anthropic and Gemini
@@ -566,6 +706,7 @@ export async function compactConversationIfNeeded(params: {
     messages: normalizedTail,
     memorySummary: nextSummary,
     compactedCount: params.compactedCount + toArchive.length,
+    archivedTranscript: transcript,
     usage: compactUsage,
   };
 }

@@ -12,6 +12,7 @@
  *    retrying hard billing/spending-cap exhaustion (`isNonRetryableQuotaError`).
  */
 
+import { haloFetch } from "./network";
 import type { ThinkingLevel } from "./providers";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
@@ -539,7 +540,7 @@ export async function fetchJsonWithRetry(params: {
     }, timeoutMs);
 
     try {
-      const resp = await fetch(params.url, {
+      const resp = await haloFetch(params.url, {
         method: "POST",
         headers: params.headers,
         body: params.body,
@@ -647,7 +648,7 @@ export async function fetchSseOrJsonWithRetry(params: {
     };
 
     try {
-      const resp = await fetch(params.url, {
+      const resp = await haloFetch(params.url, {
         method: "POST",
         headers: {
           Accept: "text/event-stream, application/json",

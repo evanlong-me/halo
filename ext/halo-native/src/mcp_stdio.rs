@@ -326,6 +326,7 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .env("PATH", &enriched_path);
+    crate::network::apply_to_subprocess(&mut cmd);
 
     if let Some(cwd) = cfg.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         cmd.current_dir(crate::workspace_fs::expand_tilde(cwd));

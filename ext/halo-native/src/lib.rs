@@ -5,6 +5,7 @@ mod cursor_daemon;
 mod ffi;
 mod mac_tools;
 mod mcp_stdio;
+mod network;
 mod oauth;
 mod permissions;
 mod ptt_daemon;
@@ -588,6 +589,27 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             let args: SfxToggleArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
             sfx_daemon::set_enabled(args.enabled);
+            Ok(r#"{"ok":true}"#.to_string())
+        }
+        "network_set_config" => {
+            let args: network::NetworkConfig = parse_or_default(payload)?;
+            to_json(&network::set_network_config(args))
+        }
+        "network_get_system_proxy" => network::get_system_proxy_json(),
+        "http_request_start" => {
+            let args: network::HttpRequestStartArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            network::http_request_start(args)
+        }
+        "http_request_poll" => {
+            let args: network::HttpRequestPollArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            network::http_request_poll(args)
+        }
+        "http_request_abort" => {
+            let args: network::HttpRequestAbortArgs =
+                serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
+            network::http_request_abort(args.request_id);
             Ok(r#"{"ok":true}"#.to_string())
         }
         "clipboard_read" => {

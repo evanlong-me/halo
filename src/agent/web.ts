@@ -8,6 +8,7 @@
  * Also supports optional upgrades: Exa API Key, Tavily (1,000 free/mo), Bocha (中文优化), custom SearXNG, or direct builtin.
  */
 
+import { haloFetch } from "../llm/network";
 import { settings, type WebSearchPresetId } from "../llm/providers";
 
 export interface WebSearchResultItem {
@@ -325,7 +326,7 @@ async function fetchWithTimeout(
     if (!headers.has("Accept-Language")) {
       headers.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
     }
-    return await fetch(url, {
+    return await haloFetch(url, {
       ...init,
       headers,
       signal: ctrl.signal,

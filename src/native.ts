@@ -48,6 +48,46 @@ export interface VerifiedLicenseResult {
   expiresAt: number | null;
 }
 
+export type NetworkProxyMode = "system" | "direct" | "custom";
+
+export interface NetworkProxyConfig {
+  mode: NetworkProxyMode;
+  proxyUrl: string;
+  noProxy: string;
+}
+
+export interface SystemProxyInfo {
+  httpEnabled: boolean;
+  httpProxy: string;
+  httpPort: number;
+  httpsEnabled: boolean;
+  httpsProxy: string;
+  httpsPort: number;
+  socksEnabled: boolean;
+  socksProxy: string;
+  socksPort: number;
+  pacEnabled: boolean;
+  pacUrl: string;
+  suggestedProxyUrl: string;
+  summary: string;
+}
+
+export interface NativeHttpStartResult {
+  ok: boolean;
+  requestId?: number;
+  error?: string;
+}
+
+export interface NativeHttpPollResult {
+  ok: boolean;
+  ready?: boolean;
+  status?: number;
+  headers?: Record<string, string>;
+  chunkBase64?: string;
+  done?: boolean;
+  error?: string;
+}
+
 export interface OAuthPkcePair {
   verifier: string;
   challenge: string;
@@ -776,4 +816,25 @@ export const Native = {
     callBridge<OAuthLoopbackPollResult>("oauth_loopback_poll", { sessionId }),
   oauthLoopbackCancel: () => callBridge<{ ok: boolean }>("oauth_loopback_cancel"),
   oauthReadCodexAuth: () => callBridge<CodexLocalAuthResult>("oauth_read_codex_auth"),
+  setNetworkConfig: (cfg: NetworkProxyConfig) =>
+    callBridge<NetworkProxyConfig>("network_set_config", {
+      mode: cfg.mode,
+      proxyUrl: cfg.proxyUrl,
+      noProxy: cfg.noProxy,
+    }),
+  getSystemProxy: () => callBridge<SystemProxyInfo>("network_get_system_proxy"),
+  httpRequestStart: (args: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    bodyBase64?: string;
+    timeoutMs?: number;
+    proxyMode?: NetworkProxyMode;
+    proxyUrl?: string;
+    noProxy?: string;
+  }) => callBridge<NativeHttpStartResult>("http_request_start", args),
+  httpRequestPoll: (requestId: number, waitMs = 400) =>
+    callBridge<NativeHttpPollResult>("http_request_poll", { requestId, waitMs }),
+  httpRequestAbort: (requestId: number) =>
+    callBridge<{ ok: boolean }>("http_request_abort", { requestId }),
 };

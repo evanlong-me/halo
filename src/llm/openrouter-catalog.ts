@@ -18,6 +18,7 @@ import {
   MEDIA_OR_NON_DECISION_MODEL_RE,
 } from "./decision-eligibility";
 import { isDecisionOnlyModel } from "./decision-types";
+import { haloFetch } from "./network";
 import {
   PROVIDER_BY_ID,
   type ModelCatalogEntry,
@@ -458,7 +459,7 @@ export async function syncOpenRouterCatalog(opts?: {
     opts?.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => ctrl.abort(), 15_000);
     try {
-      const resp = await fetch(OPENROUTER_MODELS_URL, {
+      const resp = await haloFetch(OPENROUTER_MODELS_URL, {
         method: "GET",
         headers: { Accept: "application/json" },
         signal: ctrl.signal,

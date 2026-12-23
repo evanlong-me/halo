@@ -74,13 +74,22 @@ import {
 } from "../agent/updater";
 import { WEB_SEARCH_PRESETS } from "../agent/web";
 import {
+  inspectSystemProxy,
+  testNetworkConnectivity,
+  validateProxyUrl,
+} from "../llm/network";
+import {
+  DEFAULT_NETWORK_CONFIG,
   saveSettings,
   setAutoEvolutionEnabled,
   setKnowledgeEnabled,
   setKnowledgeExternalDirs,
+  setNetworkConfig,
   settings,
+  type NetworkProxyMode,
   type WebSearchPresetId,
 } from "../llm/providers";
+import type { SystemProxyInfo } from "../native";
 import {
   ChoiceChip,
   DownloadProgressBar,
@@ -257,6 +266,199 @@ export function UpdateSettingsSection() {
             }}
           />
         </View>
+      </View>
+    </View>
+  );
+}
+
+const NETWORK_MODE_OPTIONS: Array<{ id: NetworkProxyMode; label: string }> = [
+  { id: "system", label: "跟随系统" },
+  { id: "direct", label: "直连" },
+  { id: "custom", label: "自定义代理" },
+];
+
+export function NetworkSettingsSection() {
+  const sysProxy = signal<SystemProxyInfo | null>(null);
+  const testing = signal(false);
+  const testStatus = signal<{ ok: boolean; text: string } | null>(null);
+
+  const refreshSystemProxy = () => {
+    void inspectSystemProxy().then((info) => {
+      if (info) sysProxy.set(info);
+    });
+  };
+  refreshSystemProxy();
+
+  const net = () => settings().network ?? DEFAULT_NETWORK_CONFIG;
+  const modeLabel = () => {
+    const m = net().mode;
+    if (m === "direct") return "直连";
+    if (m === "custom") return "自定义代理";
+    return "跟随系统";
+  };
+  const customValidation = () => {
+    if (net().mode !== "custom") return null;
+    if (!net().proxyUrl.trim()) return "请填写如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891";
+    const check = validateProxyUrl(net().proxyUrl);
+    return check.ok ? null : (check.error ?? "代理地址格式有误");
+  };
+
+  const runProbe = async () => {
+    testing.set(true);
+    testStatus.set(null);
+    playSfx("send");
+    refreshSystemProxy();
+    try {
+      const res = await testNetworkConnectivity(net());
+      playSfx(res.ok ? "done" : "error");
+      testStatus.set({ ok: res.ok, text: res.message });
+    } finally {
+      testing.set(false);
+    }
+  };
+
+  return (
+    <View>
+      <SettingsGroupHeader
+        title="网络与代理"
+        icon={linkIcon}
+        right={modeLabel()}
+        dotColor={
+          testStatus()
+            ? testStatus()?.ok
+              ? theme().emerald
+              : theme().rose
+            : customValidation()
+              ? theme().amber
+              : undefined
+        }
+      />
+      <View style={settingsCardStyle()}>
+        <View
+          style={{
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            gap: 8,
+            borderBottomWidth: net().mode === "custom" ? 1 : 0,
+            borderColor: theme().dividerSoft,
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
+              <Each of={NETWORK_MODE_OPTIONS} key={(opt) => opt.id}>
+                {(opt) => (
+                  <ChoiceChip
+                    label={opt().label}
+                    selected={() => net().mode === opt().id}
+                    onPress={() => {
+                      setNetworkConfig({ mode: opt().id });
+                      testStatus.set(null);
+                      playSfx("confirm");
+                    }}
+                  />
+                )}
+              </Each>
+            </View>
+            <UIButton
+              label={testing() ? "检测中…" : "检测连接"}
+              variant="secondary"
+              size="md"
+              disabled={() => testing()}
+              onPress={() => void runProbe()}
+            />
+          </View>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().textFaint }}>
+              {sysProxy()
+                ? `macOS 系统代理：${sysProxy()!.summary}`
+                : "对模型请求、联网搜索、OAuth、离线语音下载与 MCP 全部生效"}
+            </Text>
+            <If
+              when={
+                net().mode === "custom" &&
+                Boolean(sysProxy()?.suggestedProxyUrl) &&
+                net().proxyUrl !== sysProxy()?.suggestedProxyUrl
+              }
+            >
+              <UIButton
+                label="填入系统代理"
+                variant="ghost"
+                size="sm"
+                onPress={() => {
+                  const suggested = sysProxy()?.suggestedProxyUrl;
+                  if (suggested) {
+                    setNetworkConfig({ proxyUrl: suggested });
+                    testStatus.set(null);
+                    playSfx("confirm");
+                  }
+                }}
+              />
+            </If>
+          </View>
+
+          <If when={Boolean(testStatus())}>
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                color: testStatus()?.ok ? theme().emerald : theme().rose,
+              }}
+            >
+              {testStatus()?.text ?? ""}
+            </Text>
+          </If>
+        </View>
+
+        <If when={net().mode === "custom"}>
+          <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
+            <View style={{ gap: 4 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                代理地址（HTTP / HTTPS / SOCKS5）
+              </Text>
+              <Input
+                value={net().proxyUrl}
+                placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                onChange={({ value }) => {
+                  setNetworkConfig({ proxyUrl: value });
+                  testStatus.set(null);
+                }}
+                style={inputBoxStyle()}
+              />
+              <If when={Boolean(customValidation())}>
+                <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().amber }}>
+                  {customValidation() ?? ""}
+                </Text>
+              </If>
+            </View>
+
+            <View style={{ gap: 4 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                不走代理的地址（绕过列表）
+              </Text>
+              <Input
+                value={net().noProxy}
+                placeholder="localhost, 127.0.0.1, ::1, *.local"
+                onChange={({ value }) => setNetworkConfig({ noProxy: value })}
+                style={inputBoxStyle()}
+              />
+            </View>
+          </View>
+        </If>
       </View>
     </View>
   );

@@ -19,6 +19,8 @@ import {
   type OAuthPkcePair,
 } from "../native";
 
+import { haloFetch } from "./network";
+
 export type OAuthProviderId = "openai" | "github_copilot";
 
 export const OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -134,7 +136,7 @@ function defaultSleep(ms: number, abortSignal?: AbortSignal): Promise<void> {
 
 function defaultAdapters(): OAuthAdapters {
   return {
-    fetchFn: fetch,
+    fetchFn: haloFetch,
     openExternalUrl: async (url: string) => {
       try {
         await Native.openTarget({ url });

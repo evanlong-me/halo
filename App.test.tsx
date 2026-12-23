@@ -3076,14 +3076,15 @@ test("StreamingSpeechChunker handles split code fences across deltas and hides i
   expect(joined.includes("这就看清楚了")).toBe(true);
 });
 
-test("live screen-share mode keeps capture_screen available for instant fresh frames and autoSpeakOutcome defaults to enabled", () => {
+test("live screen-share mode omits capture_screen for pure real-time screen watching and autoSpeakOutcome defaults to enabled", () => {
   const normalVisionTools = getToolsForMode(true).map((t) => t.name);
   const liveSharedTools = getToolsForMode(true, { liveScreenShare: true });
   const liveNames = liveSharedTools.map((t) => t.name);
 
   expect(normalVisionTools.includes("capture_screen")).toBe(true);
-  expect(liveNames.includes("capture_screen")).toBe(true);
-  expect(liveSharedTools.find((t) => t.name === "capture_screen")?.description).toContain("real-time");
+  expect(liveNames.includes("capture_screen")).toBe(false);
+  expect(liveNames.includes("wait")).toBe(true);
+  expect(liveSharedTools.find((t) => t.name === "wait")?.description).toContain("live screen stream");
   expect(liveNames.includes("mouse_click")).toBe(true);
   expect(liveNames.includes("keyboard_type")).toBe(true);
   expect(liveNames.includes("get_ui_tree")).toBe(false);
@@ -8257,4 +8258,93 @@ test("regression: stream-sniffing handles empty Content-Type SSE, JSON fallback 
     resetThinkingCompatibilityCachesForTest();
     resetOAuthAdaptersForTest();
   }
+});
+
+test("abnormal disconnect notice, network proxy validation/bypass, and hysteresis long-task compaction work end-to-end", async () => {
+  const { buildAbnormalDisconnectNotice } = await import("./src/agent/runner");
+  const { validateProxyUrl, shouldBypassProxy } = await import("./src/llm/network");
+  const { pruneEphemeralPayloads, buildLocalFallbackSummary } = await import("./src/agent/context");
+  const { setNetworkConfig, DEFAULT_NETWORK_CONFIG } = await import("./src/llm/providers");
+
+  // 1. Disconnect voice & silent visual notices
+  const quotaAlert = buildAbnormalDisconnectNotice(new Error("The usage limit has been reached"));
+  expect(quotaAlert.spoken).toContain("额度");
+  expect(quotaAlert.visual).toContain("额度");
+
+  const netAlert = buildAbnormalDisconnectNotice(
+    new TypeError("Network request failed: A TLS error caused the secure connection to fail."),
+  );
+  expect(netAlert.spoken).toContain("网络");
+  expect(netAlert.visual).toContain("网络");
+
+  const authAlert = buildAbnormalDisconnectNotice(new Error("HTTP 401 unauthorized api key"));
+  expect(authAlert.spoken).toContain("授权");
+  expect(authAlert.visual).toContain("设置");
+
+  const voiceAlert = buildAbnormalDisconnectNotice("本地语音流中断: audio pipe closed");
+  expect(voiceAlert.spoken).toContain("语音流");
+  expect(voiceAlert.visual).toContain("语音流");
+
+  // 2. Network proxy URL validation & bypass matching
+  expect(validateProxyUrl("http://127.0.0.1:7890").ok).toBe(true);
+  expect(validateProxyUrl("socks5://127.0.0.1:7891").scheme).toBe("socks5");
+  expect(validateProxyUrl("127.0.0.1:7890").normalized).toBe("http://127.0.0.1:7890");
+  expect(validateProxyUrl("ftp://127.0.0.1:21").ok).toBe(false);
+  expect(validateProxyUrl("http://127.0.0.1").ok).toBe(false);
+  expect(validateProxyUrl("").ok).toBe(false);
+
+  expect(shouldBypassProxy("http://localhost:1455/auth", "localhost, 127.0.0.1")).toBe(true);
+  expect(shouldBypassProxy("https://printer.local/api", "localhost, *.local")).toBe(true);
+  expect(shouldBypassProxy("https://api.openai.com/v1/responses", "localhost, 127.0.0.1, *.local")).toBe(false);
+  expect(shouldBypassProxy("https://corp.internal/v1", "*.internal")).toBe(true);
+
+  // Settings persistence update
+  const prevNet = settings().network;
+  try {
+    setNetworkConfig({ mode: "custom", proxyUrl: "http://127.0.0.1:7890" });
+    expect(settings().network.mode).toBe("custom");
+    expect(settings().network.proxyUrl).toBe("http://127.0.0.1:7890");
+    setNetworkConfig({ mode: "direct" });
+    expect(settings().network.mode).toBe("direct");
+  } finally {
+    setNetworkConfig(prevNet ?? DEFAULT_NETWORK_CONFIG);
+  }
+
+  // 3. Hysteresis image pruning keeps prefix stable under 5 images, trims back to 2 at >= 5
+  const img = [{ base64: "AAAA", mimeType: "image/jpeg" }];
+  const fourImgMsgs = Array.from({ length: 4 }, (_, i) => ({
+    role: "user" as const,
+    text: `step ${i}`,
+    images: img,
+  }));
+  const keptAllFour = pruneEphemeralPayloads(fourImgMsgs);
+  expect(keptAllFour.filter((m) => m.role === "user" && m.images?.length).length).toBe(4);
+
+  const fiveImgMsgs = [
+    ...fourImgMsgs,
+    { role: "user" as const, text: "step 4", images: img },
+  ];
+  const trimmedToTwo = pruneEphemeralPayloads(fiveImgMsgs);
+  expect(trimmedToTwo.filter((m) => m.role === "user" && m.images?.length).length).toBe(2);
+
+  // 4. Structured local rolling summary preserves goal, entities, and plan
+  const summary = buildLocalFallbackSummary(
+    "",
+    [
+      { role: "user", text: "User says (voice): 帮我核查 https://console.cloud.google.com/billing 并导出到 ~/Desktop/report.md" },
+      { role: "assistant", text: "好的，我先打开结算页", toolCalls: [{ id: "c1", name: "open_url", arguments: { url: "https://console.cloud.google.com/billing" } }] },
+      { role: "tool", toolCallId: "c1", toolName: "open_url", content: '{"ok":true}' },
+    ],
+    {
+      originalGoal: "核查赠金并导出报告",
+      plan: [
+        { title: "打开结算页", status: "done" },
+        { title: "核对赠金记录", status: "in_progress" },
+      ],
+    },
+  );
+  expect(summary).toContain("核查赠金并导出报告");
+  expect(summary).toContain("https://console.cloud.google.com/billing");
+  expect(summary).toContain("~/Desktop/report.md");
+  expect(summary).toContain("[>] 核对赠金记录");
 });

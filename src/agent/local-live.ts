@@ -1625,6 +1625,7 @@ export interface LocalLiveCallbacks {
   onBargeIn?: (reason?: "speech_barge_in" | "user_speech_start" | "ptt_press") => void;
   onPttIdleWithoutTurn?: (reason: "short_audio" | "cancelled" | "noise_or_empty" | "asr_error") => void;
   onSystemNote?: (title: string, detail?: string, ok?: boolean) => void;
+  onAbnormalDisconnect?: (reason: string, detail?: string) => void;
   onSessionStopped?: () => void;
 }
 
@@ -2480,11 +2481,9 @@ export async function startLocalLiveSession(params: {
         }
       } catch (err) {
         if (!state.stopped) {
-          params.callbacks.onSystemNote?.(
-            "本地语音流中断",
-            err instanceof Error ? err.message : String(err),
-            false,
-          );
+          const detail = err instanceof Error ? err.message : String(err);
+          params.callbacks.onSystemNote?.("本地语音流中断", detail, false);
+          params.callbacks.onAbnormalDisconnect?.("本地语音流中断", detail);
         }
       } finally {
         if (activeSession?.id === sessionId) {
@@ -2496,11 +2495,9 @@ export async function startLocalLiveSession(params: {
     return true;
   } catch (err) {
     if (!state.stopped) {
-      params.callbacks.onSystemNote?.(
-        "本地语音启动失败",
-        err instanceof Error ? err.message : String(err),
-        false,
-      );
+      const detail = err instanceof Error ? err.message : String(err);
+      params.callbacks.onSystemNote?.("本地语音启动失败", detail, false);
+      params.callbacks.onAbnormalDisconnect?.("本地语音启动失败", detail);
     }
     if (activeSession?.id === sessionId) {
       await stopLocalLiveSession();

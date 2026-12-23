@@ -803,7 +803,9 @@ fn rank_mirrors_by_speed(mirrors: &'static [MirrorHost], probe_file: &'static st
         .map(|mirror| {
             std::thread::spawn(move || {
                 let url = format!("{}/{probe_file}", mirror.base_url);
-                let out = Command::new("/usr/bin/curl")
+                let mut cmd = Command::new("/usr/bin/curl");
+                crate::network::apply_to_curl(&mut cmd);
+                let out = cmd
                     .args([
                         "-sL",
                         "--connect-timeout",
@@ -855,7 +857,9 @@ fn select_fastest_pypi_mirror() -> (&'static str, &'static str) {
         .map(|(label, base)| {
             std::thread::spawn(move || {
                 let probe = format!("{base}mlx-audio/");
-                let out = Command::new("/usr/bin/curl")
+                let mut cmd = Command::new("/usr/bin/curl");
+                crate::network::apply_to_curl(&mut cmd);
+                let out = cmd
                     .args([
                         "-sI",
                         "-L",
@@ -917,7 +921,9 @@ pub fn parse_content_range_total(headers: &str) -> Option<u64> {
 /// Probes exact byte length and Range (`206 Partial Content`) support via a 1-byte `GET -r 0-0`
 /// request — works reliably on ModelScope, HF-Mirror, and HuggingFace (even when HEAD omits Content-Length).
 fn probe_remote_length(url: &str) -> Option<(u64, bool)> {
-    let out = Command::new("/usr/bin/curl")
+    let mut cmd = Command::new("/usr/bin/curl");
+    crate::network::apply_to_curl(&mut cmd);
+    let out = cmd
         .args([
             "-sL",
             "-D",
@@ -1187,6 +1193,7 @@ fn download_chunked_parallel(
                 let range_str = format!("{}-{}", start + resume_offset, end);
 
                 let mut cmd = Command::new("/usr/bin/curl");
+                crate::network::apply_to_curl(&mut cmd);
                 cmd.args([
                     "-fL",
                     "-sS",
@@ -1358,7 +1365,9 @@ fn download_single_stream(
     let final_path = dir.join(spec.name);
     let part_path = part_path_for(dir, spec.name);
 
-    let mut child = Command::new("/usr/bin/curl")
+    let mut cmd = Command::new("/usr/bin/curl");
+    crate::network::apply_to_curl(&mut cmd);
+    let mut child = cmd
         .args([
             "-fL",
             "-sS",

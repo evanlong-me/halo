@@ -6,6 +6,7 @@ import {
   type RuntimeIntegrityReport,
   type VerifiedLicenseResult,
 } from "../native";
+import { haloFetch } from "../llm/network";
 import { logEvent } from "./logger";
 
 export const DEFAULT_HALO_AUTH_BASE_URL = "https://halo.evanlong.me";
@@ -89,7 +90,7 @@ export interface AccountAdapters {
 function defaultAdapters(): AccountAdapters {
   return {
     baseUrl: DEFAULT_HALO_AUTH_BASE_URL,
-    fetchFn: fetch,
+    fetchFn: haloFetch,
     getDeviceIdentity: () => Native.securityDeviceIdentity(),
     checkRuntimeIntegrity: () => Native.securityRuntimeIntegrity(),
     verifyLicense: (canonical, signature) => Native.securityVerifyLicense(canonical, signature),

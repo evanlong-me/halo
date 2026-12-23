@@ -825,11 +825,16 @@ export const ALL_TOOLS: ToolSpec[] = [
   {
     name: "wait",
     description:
-      "Wait briefly (50 - 1500ms). AVOID calling this tool unless a genuinely slow page load or transition is still incomplete; Halo executes clicks, drags, and typing synchronously with visible motion already.",
+      "Wait briefly (50 - 6000ms) only when a genuinely slow webpage, popup, reply, or animation is still loading. Halo continuously watches the live screen stream and returns early as soon as visual updates finish settling, automatically delivering the fresh live frame.",
     parameters: {
       type: "object",
       properties: {
-        ms: { type: "number", description: "Duration in milliseconds (50 - 1500)" },
+        ms: { type: "number", description: "Maximum wait duration in milliseconds (50 - 6000)" },
+        until_settled: {
+          type: "boolean",
+          description:
+            "When true (default for waits >= 350ms with vision), watches Halo's live screen stream and returns early once screen updates finish settling.",
+        },
       },
       required: ["ms"],
     },
@@ -892,16 +897,11 @@ export function getToolsForMode(
       ...mcpTools,
     ];
   }
+  // In bidirectional real-time screen-share mode, SCStream continuously watches the screen and
+  // pushes live frames automatically on user turns, actions, and `wait` — omit `capture_screen`
+  // completely so the model never falls back to manual screenshot polling.
   const core = opts?.liveScreenShare
-    ? baseTools.map((t) =>
-        t.name === "capture_screen"
-          ? {
-              ...t,
-              description:
-                "Grab an immediate guaranteed-fresh real-time screen frame from Halo's live screen stream. Live frames are already pushed automatically when the user speaks, when the screen changes, and after actions—call this only when you want an instant fresh check (e.g. after a slow webpage or animation finishes loading).",
-            }
-          : t,
-      )
+    ? baseTools.filter((t) => t.name !== "capture_screen")
     : baseTools;
   return [...core, ...mcpTools];
 }
