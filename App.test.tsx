@@ -528,6 +528,15 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("Coral");
 
   await app.press("系统");
+  expect(app.texts()).toContain("网络与代理");
+  expect(app.texts()).toContain("跟随系统");
+  expect(app.texts()).toContain("直连");
+  expect(app.texts()).toContain("自定义代理");
+  expect(app.texts()).toContain("检测连接");
+  await app.press("自定义代理");
+  expect(app.texts()).toContain("代理地址（HTTP / HTTPS / SOCKS5）");
+  expect(app.texts()).toContain("不走代理的地址（绕过列表）");
+  await app.press("跟随系统");
   expect(app.texts()).toContain("版本更新");
   expect(app.texts()).toContain("系统权限");
   expect(app.texts()).toContain("管理权限");
