@@ -123,10 +123,10 @@ export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = 
 };
 
 export const THINKING_LEVEL_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
-  { value: "minimal", label: "最低" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
+  { value: "minimal", label: "极速" },
+  { value: "low", label: "轻度" },
+  { value: "medium", label: "均衡" },
+  { value: "high", label: "深度" },
 ];
 
 export function normalizeThinkingLevel(raw: unknown): ThinkingLevel {

@@ -400,13 +400,14 @@ test("opens Agent settings and App settings as separate views and switches provi
   // 1. Agent Settings (model / memory / capabilities)
   await app.press("Agent");
   expect(app.texts()).toContain("Agent 设置");
-  expect(app.texts()).toContain("模型分配");
-  expect(app.texts()).toContain("主力模型");
-  expect(app.texts()).toContain("后台整理");
-  expect(app.texts()).toContain("思考等级");
+  expect(app.texts()).toContain("模型分工");
+  expect(app.texts()).toContain("主脑");
+  expect(app.texts()).toContain("快速决策");
+  expect(app.texts()).toContain("记忆整理");
+  expect(app.texts()).toContain("思考深度");
   expect(app.texts()).not.toContain("操控思考");
-  expect(app.texts()).toContain("最低");
-  expect(app.texts()).toContain("服务商配置");
+  expect(app.texts()).toContain("极速");
+  expect(app.texts()).toContain("账号与接口配置");
   expect(app.texts()).toContain("OpenAI · gpt-6.1-terra");
   expect(app.texts()).toContain("OpenAI · gpt-6-luna");
   expect(app.texts()).not.toContain("支持实时对话");
@@ -417,8 +418,10 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).not.toContain("操作音效");
   expect(app.texts()).not.toContain("最大步数");
   expect(app.texts()).not.toContain("快捷指令");
-  expect(app.texts()).toContain("海外");
-  expect(app.texts()).toContain("国内与自定义");
+  expect(app.texts()).toContain("账号订阅与海外官方");
+  expect(app.texts()).toContain("订阅与聚合网关");
+  expect(app.texts()).toContain("国内官方");
+  expect(app.texts()).toContain("自定义接口");
   expect(app.texts()).toContain("OpenAI");
   expect(app.texts()).toContain("Claude");
   expect(app.texts()).toContain("Gemini");
@@ -429,13 +432,12 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("豆包");
   expect(app.texts()).toContain("MiniMax");
 
-  // Expand 主力模型 two-pane picker: all providers support unified live voice + desktop control
-  await app.press("主力模型");
+  // Expand 主脑 two-pane picker: all providers support unified live voice + desktop control
+  await app.press("OpenAI · gpt-6.1-terra");
   expect(app.texts()).toContain("刷新模型");
   await app.press("Claude >> nth=0");
   await app.press("claude-sonnet-5-5");
   expect(app.texts()).toContain("Claude · claude-sonnet-5-5");
-  await app.press("主力模型");
 
   await app.press("Claude");
   expect(app.texts()).toContain("Anthropic (Claude)");
@@ -448,6 +450,15 @@ test("opens Agent settings and App settings as separate views and switches provi
 
   await app.press("DeepSeek");
   expect(app.texts()).not.toContain("deepseek-flash");
+
+  // Verify Custom API form exposes complete URL + Key + Model Name + quick presets and accurate readiness
+  await app.press("自定义接口");
+  expect(app.texts()).toContain("待填写接口");
+  expect(app.texts()).toContain("本地 Ollama");
+  expect(app.texts()).toContain("接口地址");
+  expect(app.texts()).toContain("API 密钥");
+  expect(app.texts()).toContain("模型名称");
+  expect(app.texts()).toContain("拉取列表");
 
   await app.press("OpenAI");
 

@@ -145,22 +145,22 @@ export function resolveDecisionAdapterMode(params: {
 export function describeDecisionAdapterMode(mode: DecisionAdapterMode): string {
   switch (mode) {
     case "gemini_decisions":
-      return "Gemini Decisions 原生多模态 · 0 输出 Token";
+      return "原生极速判断 · 超低消耗";
     case "openai_decisions":
-      return "OpenAI Decisions 原生决策 · 0 输出 Token";
+      return "原生极速判断 · 超低消耗";
     case "jev_decisions":
-      return "TypeSafe Jev (/v1/systemone) · 0 输出 Token";
+      return "专用极速判断 · 超低消耗";
     case "openrouter_decisions":
-      return "OpenRouter Decisions 原生决策 · 0 输出 Token";
+      return "原生极速判断 · 超低消耗";
     case "gemini_enum":
-      return "Gemini 枚举概率决策 · 极速无思考";
+      return "轻量快速判断 · 低延迟";
     case "anthropic_enum":
-      return "Anthropic 极速枚举决策";
+      return "轻量快速判断 · 低延迟";
     case "openai_responses_enum":
-      return "ChatGPT 订阅极速枚举决策";
+      return "订阅极速判断 · 低延迟";
     case "openai_logprobs":
     default:
-      return "单 Token Logprobs 决策 · 全云端通用";
+      return "轻量快速判断 · 低延迟";
   }
 }
 

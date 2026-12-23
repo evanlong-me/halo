@@ -1,6 +1,7 @@
 /**
- * Dedicated settings controls for Halo's unified cloud Decision Model slot (`decision`).
- * Extracted from `AgentSettingsView.tsx` to keep model slot UI modular and maintainable.
+ * Dedicated settings controls for Halo's optional cloud Decision Model slot (`decision`).
+ * Keeps everyday defaults clean (collapsible advanced tuning) while exposing real latency
+ * testing, confidence presets, and timeout bounds.
  */
 
 import { signal, Text, View } from "nsh";
@@ -9,27 +10,27 @@ import { testDecisionConnection } from "../llm/decision-client";
 import {
   describeDecisionAdapterMode,
   getDecisionProvider,
-  setDecisionSlotEnabled,
   setDecisionSlotOptions,
 } from "../llm/providers";
-import { ChoiceChip, PillToggle, UIButton } from "./primitives";
+import { ChoiceChip, UIButton } from "./primitives";
 import { TEXT_BASE, theme } from "./theme";
 
 const CONFIDENCE_PRESETS: Array<{ value: number; label: string }> = [
-  { value: 0.7, label: "敏捷 70%" },
-  { value: 0.78, label: "均衡 78%" },
-  { value: 0.88, label: "稳健 88%" },
+  { value: 0.7, label: "更快" },
+  { value: 0.78, label: "均衡" },
+  { value: 0.88, label: "更稳" },
 ];
 
 const TIMEOUT_PRESETS: Array<{ value: number; label: string }> = [
   { value: 450, label: "450ms" },
   { value: 650, label: "650ms" },
-  { value: 1000, label: "1000ms" },
+  { value: 1000, label: "1 秒" },
 ];
 
 export function DecisionSlotControls() {
   const dec = () => getDecisionProvider();
   const probing = signal(false);
+  const showAdvanced = signal(false);
   const probeStatus = signal<{ ok: boolean; text: string } | null>(null);
 
   const runDecisionProbe = async () => {
@@ -55,17 +56,17 @@ export function DecisionSlotControls() {
     <View
       style={{
         paddingHorizontal: 14,
-        paddingVertical: 7,
-        gap: 6,
-        borderBottomWidth: 1,
+        paddingVertical: 8,
+        gap: 7,
+        borderTopWidth: 1,
         borderColor: theme().dividerSoft,
-        backgroundColor: theme().bgCard,
+        backgroundColor: theme().bgSubtleSurface,
       }}
     >
-      {/* Row 1: Protocol badge + inline test button + enable switch */}
+      {/* Row 1: Plain-language status + quick latency probe + collapsible advanced tuning */}
       <View
         style={{
-          minHeight: 26,
+          minHeight: 24,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
@@ -79,31 +80,25 @@ export function DecisionSlotControls() {
             minWidth: 0,
             fontSize: 10.5,
             numberOfLines: 1,
-            color: theme().textFaint,
+            color: theme().textMuted,
           }}
         >
-          {dec().enabled
-            ? describeDecisionAdapterMode(dec().adapterMode)
-            : "关闭时自动使用主力模型兜底"}
+          {describeDecisionAdapterMode(dec().adapterMode)}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          <If when={dec().enabled}>
-            <UIButton
-              label={probing() ? "测速中…" : "测速"}
-              variant="secondary"
-              size="sm"
-              disabled={() => probing()}
-              onPress={() => void runDecisionProbe()}
-            />
-          </If>
-          <PillToggle
+          <UIButton
+            label={probing() ? "测速中…" : "测速"}
+            variant="secondary"
             size="sm"
-            enabled={() => dec().enabled}
-            onLabel="已启用"
-            offLabel="未启用"
+            disabled={() => probing()}
+            onPress={() => void runDecisionProbe()}
+          />
+          <UIButton
+            label={showAdvanced() ? "收起微调" : "参数微调"}
+            variant="ghost"
+            size="sm"
             onPress={() => {
-              probeStatus.set(null);
-              setDecisionSlotEnabled(!dec().enabled);
+              showAdvanced.set(!showAdvanced());
               playSfx("confirm");
             }}
           />
@@ -123,9 +118,16 @@ export function DecisionSlotControls() {
         </Text>
       </If>
 
-      {/* Row 2: Confidence threshold + hard timeout (shown only when enabled) */}
-      <If when={dec().enabled}>
-        <View style={{ gap: 6 }}>
+      {/* Row 2: Optional advanced tuning (collapsed by default for clean first impression) */}
+      <If when={showAdvanced()}>
+        <View
+          style={{
+            gap: 7,
+            paddingTop: 6,
+            borderTopWidth: 0.5,
+            borderColor: theme().dividerSoft,
+          }}
+        >
           <View
             style={{
               flexDirection: "row",
@@ -134,8 +136,8 @@ export function DecisionSlotControls() {
               gap: 8,
             }}
           >
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-              放行置信度
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+              判断风格
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
               <Each of={CONFIDENCE_PRESETS} key={(opt) => String(opt.value)}>
@@ -161,8 +163,8 @@ export function DecisionSlotControls() {
               gap: 8,
             }}
           >
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-              决策超时上限
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+              最长等待
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
               <Each of={TIMEOUT_PRESETS} key={(opt) => String(opt.value)}>

@@ -567,16 +567,23 @@ export function MemoryCompanionSettingsSection() {
       <View style={settingsCardStyle()}>
         <View
           style={{
-            minHeight: 44,
+            minHeight: 48,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
+            paddingVertical: 8,
+            gap: 10,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>记住我的偏好</Text>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>记住我的偏好</Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              对话时自动参考你的称呼、常用习惯与近期重点
+            </Text>
+          </View>
           <PillToggle
             enabled={() => settings().memoryEnabled}
             onPress={() => {
@@ -588,18 +595,25 @@ export function MemoryCompanionSettingsSection() {
 
         <View
           style={{
-            minHeight: 44,
+            minHeight: 48,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
+            paddingVertical: 8,
+            gap: 10,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-            自动学习与整理记忆
-          </Text>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              自动学习与整理记忆
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              交流后在后台悄悄提炼长期偏好，不打扰对话，可随时撤回
+            </Text>
+          </View>
           <PillToggle
             enabled={() => settings().autoEvolutionEnabled && settings().memoryAutoExtract}
             onPress={() => {
@@ -859,18 +873,25 @@ export function KnowledgeAndProactiveSettingsSection() {
         <View style={settingsCardStyle()}>
           <View
             style={{
-              minHeight: 44,
+              minHeight: 48,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 14,
+              paddingVertical: 8,
+              gap: 10,
               borderBottomWidth: 1,
               borderColor: theme().dividerSoft,
             }}
           >
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              启用个人知识库
-            </Text>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                启用个人知识库
+              </Text>
+              <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                沉淀资料笔记，或只读关联 Obsidian 等本地 Markdown 目录
+              </Text>
+            </View>
             <PillToggle
               enabled={() => settings().knowledgeEnabled}
               onPress={() => {
