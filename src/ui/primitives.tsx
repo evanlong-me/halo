@@ -1,4 +1,4 @@
-import { cleanup, Image, signal, Text, View, type ImageAsset } from "nsh";
+import { cleanup, effect, Image, signal, Text, View, type ImageAsset } from "nsh";
 import { Button } from "nsh/base";
 import chevronLeftIcon from "../../assets/icons/chevron-left.svg";
 import { playSfx } from "../agent/sfx";
@@ -513,7 +513,7 @@ export function ChoiceChip(props: {
         backgroundColor: props.selected() ? theme().bgPillActive : "transparent",
         borderWidth: 0.5,
         borderColor: props.selected() ? theme().borderWindow : theme().dividerSoft,
-        ...TRANSITION_FAST,
+        ...TRANSITION_SMOOTH,
       }}
       hoverStyle={{
         backgroundColor: props.selected() ? theme().bgPillActive : theme().bgRowHover,
@@ -650,6 +650,10 @@ export function SegmentedControl<T extends string>(props: {
   options: SegmentedOption<T>[];
   value: () => T;
   onChange: (value: T) => void;
+  size?: "md" | "sm";
+  pill?: boolean;
+  width?: number;
+  silent?: boolean;
 }) {
   const innerWidth = signal(0);
   const canAnimate = signal(false);
@@ -657,6 +661,12 @@ export function SegmentedControl<T extends string>(props: {
   cleanup(() => {
     if (readyTimer) clearTimeout(readyTimer);
   });
+
+  const isSm = () => props.size === "sm";
+  const height = () => (isSm() ? 26 : THEME.segmentHeight);
+  const innerHeight = () => height() - 5;
+  const outerRadius = () => (props.pill ? 999 : isSm() ? THEME.radiusControl + 1 : THEME.radiusRow + 1);
+  const innerRadius = () => (props.pill ? 999 : isSm() ? THEME.radiusControl - 1 : THEME.radiusControl);
 
   const count = () => Math.max(1, props.options.length);
   const activeIndex = () => {
@@ -668,11 +678,13 @@ export function SegmentedControl<T extends string>(props: {
   return (
     <View
       style={{
-        height: THEME.segmentHeight,
+        height: height(),
+        width: props.width,
+        flexShrink: props.width ? 0 : undefined,
         flexDirection: "row",
         alignItems: "center",
         padding: 2,
-        borderRadius: THEME.radiusRow + 1,
+        borderRadius: outerRadius(),
         borderCurve: "continuous",
         backgroundColor: theme().bgSubtleSurface,
         borderWidth: 0.5,
@@ -693,7 +705,7 @@ export function SegmentedControl<T extends string>(props: {
         }}
         style={{
           flex: 1,
-          height: THEME.segmentHeight - 5,
+          height: innerHeight(),
           flexDirection: "row",
           alignItems: "center",
           position: "relative",
@@ -706,7 +718,7 @@ export function SegmentedControl<T extends string>(props: {
             bottom: 0,
             left: 0,
             width: thumbWidth(),
-            borderRadius: THEME.radiusControl,
+            borderRadius: innerRadius(),
             borderCurve: "continuous",
             backgroundColor: theme().bgPillActive,
             borderWidth: 0.5,
@@ -715,8 +727,8 @@ export function SegmentedControl<T extends string>(props: {
             pointerEvents: "none",
             transform: [{ translateX: activeIndex() * thumbWidth() }],
             transitionProperty: canAnimate() ? "transform" : "none",
-            transitionDuration: "180ms",
-            transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
+            transitionDuration: "200ms",
+            transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         />
 
@@ -728,32 +740,38 @@ export function SegmentedControl<T extends string>(props: {
               <Button
                 onPress={() => {
                   if (!selected()) {
-                    playSfx("confirm");
+                    if (!props.silent) playSfx("confirm");
                     props.onChange(opt().value);
                   }
                 }}
                 style={{
                   flex: 1,
-                  height: THEME.segmentHeight - 5,
-                  borderRadius: THEME.radiusControl,
+                  height: innerHeight(),
+                  paddingHorizontal: isSm() ? 7 : 8,
+                  borderRadius: innerRadius(),
                   borderCurve: "continuous",
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: 5,
+                  gap: 4,
                   backgroundColor: fallbackActive() ? theme().bgPillActive : "transparent",
                   borderWidth: fallbackActive() ? 0.5 : 0,
                   borderColor: fallbackActive() ? theme().borderWindow : "transparent",
+                  ...TRANSITION_FAST,
+                }}
+                hoverStyle={{
+                  backgroundColor: selected() ? "transparent" : theme().bgRowHover,
                 }}
               >
                 <Text
                   style={{
                     ...TEXT_BASE,
-                    fontSize: 11.5,
-                    fontWeight: "500",
+                    fontSize: isSm() ? 10.5 : 11.5,
+                    fontWeight: selected() ? "600" : "400",
                     color: selected() ? theme().textPrimary : theme().textMuted,
+                    numberOfLines: 1,
                     transitionProperty: "color",
-                    transitionDuration: "160ms",
+                    transitionDuration: "180ms",
                     transitionTimingFunction: "ease-out",
                   }}
                 >
@@ -767,6 +785,76 @@ export function SegmentedControl<T extends string>(props: {
           }}
         </Each>
       </View>
+    </View>
+  );
+}
+
+/**
+ * Smooth directional fade + slide wrapper for tab content panes and top-level view switches.
+ * Triggers a light 200ms ease-out glide whenever `activeKey()` changes, while keeping initial
+ * mount and test renders instantaneous (opacity 1, offset 0).
+ */
+export function SmoothTabTransition<T extends string>(props: {
+  activeKey: () => T;
+  order?: readonly T[];
+  distance?: number;
+  flex?: number;
+  gap?: number;
+  children?: Parameters<typeof View>[0]["children"];
+}) {
+  const opacity = signal(1);
+  const offsetX = signal(0);
+  const animating = signal(false);
+  let initialized = false;
+  let lastKey: T | null = null;
+  let frameTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (frameTimer) clearTimeout(frameTimer);
+  });
+
+  effect(() => {
+    const next = props.activeKey();
+    if (!initialized) {
+      initialized = true;
+      lastKey = next;
+      return;
+    }
+    if (next === lastKey) return;
+    const prev = lastKey;
+    lastKey = next;
+
+    const order = props.order;
+    const prevIdx = order && prev ? order.indexOf(prev) : -1;
+    const nextIdx = order ? order.indexOf(next) : -1;
+    const dir = prevIdx >= 0 && nextIdx >= 0 ? (nextIdx >= prevIdx ? 1 : -1) : 1;
+    const dist = props.distance ?? 10;
+
+    if (frameTimer) clearTimeout(frameTimer);
+    animating.set(false);
+    offsetX.set(dir * dist);
+    opacity.set(0.35);
+    frameTimer = setTimeout(() => {
+      frameTimer = null;
+      animating.set(true);
+      offsetX.set(0);
+      opacity.set(1);
+    }, 16);
+  });
+
+  return (
+    <View
+      style={{
+        flex: props.flex,
+        gap: props.gap,
+        opacity: opacity(),
+        transform: [{ translateX: offsetX() }],
+        transitionProperty: animating() ? "opacity, transform" : "none",
+        transitionDuration: "200ms",
+        transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+      }}
+    >
+      {props.children}
     </View>
   );
 }

@@ -78,6 +78,7 @@ import {
   HairlineProgress,
   Keycap,
   SectionTitle,
+  SegmentedControl,
   settingsCardStyle,
   StatusDot,
   SvgIcon,
@@ -443,79 +444,18 @@ export function MainView(props: MainViewProps) {
           </If>
         </View>
 
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            padding: 2,
-            borderRadius: 999,
-            borderCurve: "continuous",
-            backgroundColor: theme().bgSubtleSurface,
-            borderWidth: 0.5,
-            borderColor: theme().divider,
-            flexShrink: 0,
-            gap: 2,
-          }}
-        >
-          <Button
-            onPress={() => switchInteractionMode("execution")}
-            style={{
-              height: 22,
-              paddingHorizontal: 8,
-              borderRadius: 999,
-              borderCurve: "continuous",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: !isVoiceInteractionMode() ? theme().bgPillActive : "transparent",
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{
-              backgroundColor: !isVoiceInteractionMode()
-                ? theme().bgPillActive
-                : theme().bgRowHover,
-            }}
-          >
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10.5,
-                fontWeight: !isVoiceInteractionMode() ? "600" : "400",
-                color: !isVoiceInteractionMode() ? theme().textPrimary : theme().textMuted,
-              }}
-            >
-              执行
-            </Text>
-          </Button>
-          <Button
-            onPress={() => switchInteractionMode("voice")}
-            style={{
-              height: 22,
-              paddingHorizontal: 8,
-              borderRadius: 999,
-              borderCurve: "continuous",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: isVoiceInteractionMode() ? theme().bgPillActive : "transparent",
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{
-              backgroundColor: isVoiceInteractionMode()
-                ? theme().bgPillActive
-                : theme().bgRowHover,
-            }}
-          >
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10.5,
-                fontWeight: isVoiceInteractionMode() ? "600" : "400",
-                color: isVoiceInteractionMode() ? theme().textPrimary : theme().textMuted,
-              }}
-            >
-              语音
-            </Text>
-          </Button>
-        </View>
+        <SegmentedControl<InteractionMode>
+          size="sm"
+          pill
+          width={92}
+          silent
+          value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
+          onChange={(nextMode) => switchInteractionMode(nextMode)}
+          options={[
+            { value: "execution", label: "执行" },
+            { value: "voice", label: "语音" },
+          ]}
+        />
 
         <If when={agentStatus() === "running"}>
           <UIButton label="停止" variant="danger" size="md" onPress={stopTask} />

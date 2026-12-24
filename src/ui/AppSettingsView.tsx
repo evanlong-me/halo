@@ -72,6 +72,7 @@ import {
   SegmentedControl,
   settingsCardStyle,
   SettingsGroupHeader,
+  SmoothTabTransition,
   StatusDot,
   UIButton,
 } from "./primitives";
@@ -499,24 +500,18 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                 : "SenseVoice 极速（228 MB）：30–80ms 边说边转（未下载时自动回退 Qwen3）"}
             </Text>
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <ChoiceChip
-              label="SenseVoice 极速"
-              selected={() => settings().localAsrEngine !== "qwen"}
-              onPress={() => {
-                setLocalAsrEngine("sensevoice");
-                playSfx("confirm");
-              }}
-            />
-            <ChoiceChip
-              label="Qwen3 多语言"
-              selected={() => settings().localAsrEngine === "qwen"}
-              onPress={() => {
-                setLocalAsrEngine("qwen");
-                playSfx("confirm");
-              }}
-            />
-          </View>
+          <SegmentedControl<"sensevoice" | "qwen">
+            size="sm"
+            width={212}
+            value={() => (settings().localAsrEngine === "qwen" ? "qwen" : "sensevoice")}
+            onChange={(engine) => {
+              setLocalAsrEngine(engine);
+            }}
+            options={[
+              { value: "sensevoice", label: "SenseVoice 极速" },
+              { value: "qwen", label: "Qwen3 多语言" },
+            ]}
+          />
         </View>
 
         <View
@@ -542,25 +537,21 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                 : "执行模式（默认）：极速执行，不等待语音播报"}
             </Text>
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <ChoiceChip
-              label="执行模式"
-              selected={() => !isVoiceInteractionMode()}
-              onPress={() => {
-                setInteractionMode("execution");
+          <SegmentedControl<"execution" | "voice">
+            size="sm"
+            width={164}
+            value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
+            onChange={(mode) => {
+              setInteractionMode(mode);
+              if (mode === "execution") {
                 stopVoiceAll();
-                playSfx("confirm");
-              }}
-            />
-            <ChoiceChip
-              label="语音模式"
-              selected={() => isVoiceInteractionMode()}
-              onPress={() => {
-                setInteractionMode("voice");
-                playSfx("confirm");
-              }}
-            />
-          </View>
+              }
+            }}
+            options={[
+              { value: "execution", label: "执行模式" },
+              { value: "voice", label: "语音模式" },
+            ]}
+          />
         </View>
 
         <View
@@ -757,7 +748,12 @@ export function AppSettingsView(props: AppSettingsViewProps) {
       </View>
 
       <Scroll style={{ flex: 1 }}>
-        <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 16 }}>
+        <View style={{ paddingHorizontal: 14, paddingVertical: 14 }}>
+          <SmoothTabTransition<AppSettingsTab>
+            activeKey={props.activeTab}
+            order={["controls", "audio", "system"]}
+            gap={16}
+          >
           {/* Tab 1: Controls */}
           <If when={props.activeTab() === "controls"}>
             <View style={{ gap: 16 }}>
@@ -1072,6 +1068,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
             </View>
           </If>
+          </SmoothTabTransition>
         </View>
       </Scroll>
 

@@ -1,5 +1,6 @@
 import { setColorScheme } from "nsh";
 import { expect, open, test } from "nsh/test";
+import { Native } from "./src/native";
 import {
   accountState,
   initAccountSession,
@@ -77,6 +78,7 @@ import {
   shouldPersistTaskAsAction,
   shouldReturnHomeOnWake,
   resolveScreenAnnotationStyle,
+  showSilentVisualFallbackNote,
   startTask,
   upsertWorkingMemoryEcho,
   type WorkingMemoryEcho,
@@ -8569,4 +8571,56 @@ test("abnormal disconnect notice, network proxy validation/bypass, and hysteresi
   expect(summary).toContain("https://console.cloud.google.com/billing");
   expect(summary).toContain("~/Desktop/report.md");
   expect(summary).toContain("[>] 核对赠金记录");
+});
+
+test("cursor status syncs cleanly after silent visual note and tabs switch smoothly across App & Settings", async () => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests((payload) => {
+    dispatched.push(payload as unknown as Record<string, unknown>);
+  });
+  const origAnnotate = Native.annotateScreen;
+  const prevAutoSpeak = settings().autoSpeakOutcome;
+  try {
+    setAutoSpeakOutcome(false);
+    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async () => ({
+      ok: true,
+      logicalX: 400,
+      logicalY: 300,
+      endX: 460,
+      endY: 300,
+      style: "text",
+      drawnMs: 120,
+      cancelled: false,
+    });
+    const ok = await showSilentVisualFallbackNote("已完成操作");
+    expect(ok).toBe(true);
+    // After silent visual note finishes writing, cursor coordinator MUST flush a clean `hide`
+    // so the cursor HUD never stays stuck on "写字中".
+    expect(dispatched.some((p) => p.cmd === "hide")).toBe(true);
+  } finally {
+    setAutoSpeakOutcome(prevAutoSpeak);
+    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = origAnnotate;
+    setCursorDispatchSinkForTests(null);
+    resetCursorCoordinatorForTests();
+  }
+
+  // Smooth SegmentedControl & SmoothTabTransition switches across Main / App Settings / Agent Settings
+  const app = await open("./App.tsx");
+  await app.waitFor("执行", { timeout: 3000 });
+  await app.press("语音");
+  await app.waitFor("语音", { timeout: 1500 });
+  await app.press("执行");
+  await app.press("软件设置");
+  await app.waitFor("操控", { timeout: 3000 });
+  await app.press("语音");
+  await app.waitFor("语音识别引擎", { timeout: 3000 });
+  await app.press("系统");
+  await app.waitFor("版本更新", { timeout: 3000 });
+  await app.press("Agent 设置");
+  await app.waitFor("模型分工", { timeout: 3000 });
+  await app.press("记忆");
+  await app.waitFor("能力", { timeout: 3000 });
+  await app.press("能力");
+  await app.waitFor("联网搜索", { timeout: 3000 });
 });

@@ -3213,7 +3213,7 @@ fn run_progressive_screen_writing(
         0,
         0,
         |px, py| {
-            let _ = cursor_daemon::send_glide_step(px, py, Some("写字中"), Some("ibeam"), false);
+            let _ = cursor_daemon::send_glide_step(px, py, Some("写字中…"), Some("ibeam"), false);
         },
         |_, _| {},
         || INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen,

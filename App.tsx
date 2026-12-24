@@ -102,6 +102,7 @@ import { MainView } from "./src/ui/MainView";
 import { ActionGuardWindow } from "./src/ui/ActionGuardWindow";
 import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
 import { PermissionsView } from "./src/ui/PermissionsView";
+import { SmoothTabTransition } from "./src/ui/primitives";
 import { TrajectoriesView } from "./src/ui/TrajectoriesView";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
 
@@ -642,6 +643,12 @@ function HaloApp() {
           <AccountGateView />
         </If>
         <If when={!authGateActive()}>
+          <SmoothTabTransition<ActiveTab>
+            activeKey={activeTab}
+            order={["main", "trajectories", "permissions", "agent-settings", "app-settings"]}
+            distance={8}
+            flex={1}
+          >
           <If when={activeTab() === "main"}>
             <MainView
               permissions={permissions}
@@ -717,6 +724,7 @@ function HaloApp() {
               onBack={() => activeTab.set("main")}
             />
           </If>
+          </SmoothTabTransition>
         </If>
       </View>
     </Window>

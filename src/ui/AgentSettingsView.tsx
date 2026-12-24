@@ -50,6 +50,7 @@ import {
   type ModelRoleId,
   type ProviderCredentials,
   type ProviderPreset,
+  type ThinkingLevel,
 } from "../llm/providers";
 import { Native } from "../native";
 import { DecisionSlotControls } from "./DecisionSlotControls";
@@ -67,6 +68,7 @@ import {
   SegmentedControl,
   settingsCardStyle,
   SettingsGroupHeader,
+  SmoothTabTransition,
   StatusDot,
   UIButton,
 } from "./primitives";
@@ -1042,7 +1044,12 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
       </View>
 
       <Scroll style={{ flex: 1 }}>
-        <View style={{ paddingHorizontal: 14, paddingVertical: 14, gap: 16 }}>
+        <View style={{ paddingHorizontal: 14, paddingVertical: 14 }}>
+          <SmoothTabTransition<AgentSettingsTab>
+            activeKey={props.activeTab}
+            order={["model", "memory", "capabilities"]}
+            gap={16}
+          >
           <If when={props.activeTab() === "model"}>
             <View style={{ gap: 16 }}>
               {/* Section 1: Three Clear Role Cards (主脑 · 决策 · 记忆整理) */}
@@ -1114,20 +1121,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         执行模式高频操作步（建议极速）
                       </Text>
                     </View>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                      <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
-                        {(opt) => (
-                          <ChoiceChip
-                            label={opt().label}
-                            selected={() => controlSlot().fastThinkingLevel === opt().value}
-                            onPress={() => {
-                              setControlFastThinkingLevel(opt().value);
-                              playSfx("confirm");
-                            }}
-                          />
-                        )}
-                      </Each>
-                    </View>
+                    <SegmentedControl<ThinkingLevel>
+                      size="sm"
+                      width={196}
+                      value={() => controlSlot().fastThinkingLevel}
+                      onChange={(lvl) => setControlFastThinkingLevel(lvl)}
+                      options={THINKING_LEVEL_OPTIONS}
+                    />
                   </View>
 
                   <View
@@ -1151,20 +1151,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         复杂推理、卡顿纠偏与语音模式
                       </Text>
                     </View>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                      <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
-                        {(opt) => (
-                          <ChoiceChip
-                            label={opt().label}
-                            selected={() => controlSlot().thinkingLevel === opt().value}
-                            onPress={() => {
-                              setModelSlotThinkingLevel("control", opt().value);
-                              playSfx("confirm");
-                            }}
-                          />
-                        )}
-                      </Each>
-                    </View>
+                    <SegmentedControl<ThinkingLevel>
+                      size="sm"
+                      width={196}
+                      value={() => controlSlot().thinkingLevel}
+                      onChange={(lvl) => setModelSlotThinkingLevel("control", lvl)}
+                      options={THINKING_LEVEL_OPTIONS}
+                    />
                   </View>
 
                   <If when={!isProviderReady(controlSlot().preset.id)}>
@@ -1362,20 +1355,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                     <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
                       思考深度
                     </Text>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                      <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
-                        {(opt) => (
-                          <ChoiceChip
-                            label={opt().label}
-                            selected={() => backgroundSlot().thinkingLevel === opt().value}
-                            onPress={() => {
-                              setModelSlotThinkingLevel("background", opt().value);
-                              playSfx("confirm");
-                            }}
-                          />
-                        )}
-                      </Each>
-                    </View>
+                    <SegmentedControl<ThinkingLevel>
+                      size="sm"
+                      width={196}
+                      value={() => backgroundSlot().thinkingLevel}
+                      onChange={(lvl) => setModelSlotThinkingLevel("background", lvl)}
+                      options={THINKING_LEVEL_OPTIONS}
+                    />
                   </View>
 
                   <If when={!isProviderReady(backgroundSlot().preset.id)}>
@@ -2104,6 +2090,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
               <SkillsAndMcpSettingsSection />
             </View>
           </If>
+          </SmoothTabTransition>
         </View>
       </Scroll>
 

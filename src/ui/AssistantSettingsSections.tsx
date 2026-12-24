@@ -96,6 +96,7 @@ import {
   IconButton,
   inputBoxStyle,
   PillToggle,
+  SegmentedControl,
   settingsCardStyle,
   SettingsGroupHeader,
   StatusDot,
@@ -351,20 +352,19 @@ export function NetworkSettingsSection() {
               gap: 8,
             }}
           >
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, flex: 1 }}>
-              <Each of={NETWORK_MODE_OPTIONS} key={(opt) => opt.id}>
-                {(opt) => (
-                  <ChoiceChip
-                    label={opt().label}
-                    selected={() => net().mode === opt().id}
-                    onPress={() => {
-                      setNetworkConfig({ mode: opt().id });
-                      testStatus.set(null);
-                      playSfx("confirm");
-                    }}
-                  />
-                )}
-              </Each>
+            <View style={{ flex: 1 }}>
+              <SegmentedControl<NetworkProxyMode>
+                size="sm"
+                value={() => net().mode}
+                onChange={(mode) => {
+                  setNetworkConfig({ mode });
+                  testStatus.set(null);
+                }}
+                options={NETWORK_MODE_OPTIONS.map((opt) => ({
+                  value: opt.id,
+                  label: opt.label,
+                }))}
+              />
             </View>
             <UIButton
               label={testing() ? "检测中…" : "检测连接"}
@@ -1306,17 +1306,16 @@ export function SkillsAndMcpSettingsSection() {
                   gap: 8,
                 }}
               >
-                <View style={{ flexDirection: "row", gap: 6 }}>
-                  <Each of={transportOptions} key={(t) => t}>
-                    {(t) => (
-                      <ChoiceChip
-                        label={t() === "http" ? "在线地址" : "本地命令"}
-                        selected={() => newMcpTransport() === t()}
-                        onPress={() => newMcpTransport.set(t())}
-                      />
-                    )}
-                  </Each>
-                </View>
+                <SegmentedControl<McpTransport>
+                  size="sm"
+                  width={168}
+                  value={() => newMcpTransport()}
+                  onChange={(t) => newMcpTransport.set(t)}
+                  options={transportOptions.map((t) => ({
+                    value: t,
+                    label: t === "http" ? "在线地址" : "本地命令",
+                  }))}
+                />
                 <Input
                   value={newMcpName()}
                   placeholder="名称"

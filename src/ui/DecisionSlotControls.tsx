@@ -12,7 +12,7 @@ import {
   getDecisionProvider,
   setDecisionSlotOptions,
 } from "../llm/providers";
-import { ChoiceChip, UIButton } from "./primitives";
+import { SegmentedControl, UIButton } from "./primitives";
 import { TEXT_BASE, theme } from "./theme";
 
 const CONFIDENCE_PRESETS: Array<{ value: number; label: string }> = [
@@ -139,20 +139,23 @@ export function DecisionSlotControls() {
             <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
               判断风格
             </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-              <Each of={CONFIDENCE_PRESETS} key={(opt) => String(opt.value)}>
-                {(opt) => (
-                  <ChoiceChip
-                    label={opt().label}
-                    selected={() => Math.abs(dec().minConfidence - opt().value) < 0.02}
-                    onPress={() => {
-                      setDecisionSlotOptions({ minConfidence: opt().value });
-                      playSfx("confirm");
-                    }}
-                  />
-                )}
-              </Each>
-            </View>
+            <SegmentedControl<string>
+              size="sm"
+              width={168}
+              value={() => {
+                const match = CONFIDENCE_PRESETS.find(
+                  (opt) => Math.abs(dec().minConfidence - opt.value) < 0.02,
+                );
+                return String(match?.value ?? 0.78);
+              }}
+              onChange={(val) => {
+                setDecisionSlotOptions({ minConfidence: Number(val) });
+              }}
+              options={CONFIDENCE_PRESETS.map((opt) => ({
+                value: String(opt.value),
+                label: opt.label,
+              }))}
+            />
           </View>
 
           <View
@@ -166,20 +169,18 @@ export function DecisionSlotControls() {
             <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
               最长等待
             </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-              <Each of={TIMEOUT_PRESETS} key={(opt) => String(opt.value)}>
-                {(opt) => (
-                  <ChoiceChip
-                    label={opt().label}
-                    selected={() => dec().timeoutMs === opt().value}
-                    onPress={() => {
-                      setDecisionSlotOptions({ timeoutMs: opt().value });
-                      playSfx("confirm");
-                    }}
-                  />
-                )}
-              </Each>
-            </View>
+            <SegmentedControl<string>
+              size="sm"
+              width={168}
+              value={() => String(dec().timeoutMs)}
+              onChange={(val) => {
+                setDecisionSlotOptions({ timeoutMs: Number(val) });
+              }}
+              options={TIMEOUT_PRESETS.map((opt) => ({
+                value: String(opt.value),
+                label: opt.label,
+              }))}
+            />
           </View>
         </View>
       </If>

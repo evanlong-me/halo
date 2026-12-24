@@ -1033,6 +1033,7 @@ function triggerCursorPointFromTag(
   const screenMeta = explicitScreen ?? lastCaptureScreens[0] ?? lastCaptureMeta;
   // Trace the hand-drawn arrow/annotation frame-by-frame with the real macOS mouse cursor
   setCursorCircleHoldActive(true);
+  const pointToken = beginSpatialCursorAction("屏幕标注…");
   void Native.annotateScreen({
     x: globalPt.x,
     y: globalPt.y,
@@ -1046,9 +1047,13 @@ function triggerCursorPointFromTag(
     logicalOriginY: screenMeta?.logicalOriginY,
     logicalWidth: screenMeta?.logicalWidth,
     logicalHeight: screenMeta?.logicalHeight,
-  }).catch(() => {
-    circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.2, "arrow");
-  });
+  })
+    .catch(() => {
+      circleVirtualCursorAt(globalPt.x, globalPt.y, label, 76, 44, 5.2, "arrow");
+    })
+    .finally(() => {
+      endSpatialCursorAction(pointToken);
+    });
   if (sessionId) {
     appendRecordedStep(sessionId, {
       kind: "annotate",
@@ -1069,6 +1074,7 @@ function hideVirtualCursor(): void {
 }
 
 function clearVirtualCursorCircleOnly(): void {
+  lastAnnotateScreenAt = 0;
   setCursorCircleHoldActive(false);
   dispatchCursorCommand({ cmd: "clear_circle" });
 }
@@ -1968,6 +1974,7 @@ export function parseSketchStrokesArg(raw: unknown): ParsedSketchPoint[][] {
 
 /** Ref-counter for active `annotate_screen` / `mouse_sketch` strokes so JS takeover pollers never falsely interrupt drawing. */
 let activeAnnotateScreenDepth = 0;
+let lastAnnotateScreenAt = 0;
 const HUMAN_TAKEOVER_GUARDED_TOOLS = new Set([
   "mouse_move",
   "mouse_click",
@@ -3259,7 +3266,10 @@ async function executeToolBody(
       const color = validColors.has(colorRaw)
         ? (colorRaw as "coral" | "amber" | "emerald" | "sky" | "rose" | "violet" | "ink")
         : undefined;
-      const keepExisting = Boolean(args.keep_existing);
+      const keepExisting =
+        typeof args.keep_existing === "boolean"
+          ? args.keep_existing
+          : lastAnnotateScreenAt > 0 && Date.now() - lastAnnotateScreenAt < 4500;
       const fontSize =
         typeof args.font_size === "number" && Number.isFinite(args.font_size)
           ? Math.max(13, Math.min(34, args.font_size))
@@ -3267,12 +3277,13 @@ async function executeToolBody(
       const holdSeconds =
         typeof args.hold_seconds === "number" && Number.isFinite(args.hold_seconds)
           ? Math.max(1.2, Math.min(30, args.hold_seconds))
-          : 6.8;
+          : 5.5;
       const text = typeof args.text === "string" ? args.text.trim() : "";
       const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
 
       // Fast path: clear all drawings & written notes on screen
       if (requestedStyleRaw === "clear" || requestedStyleRaw === "erase") {
+        lastAnnotateScreenAt = 0;
         await Native.annotateScreen({ x: 0, y: 0, style: "clear" });
         setCursorCircleHoldActive(false);
         return {
@@ -3398,6 +3409,7 @@ async function executeToolBody(
           }),
         };
       }
+      lastAnnotateScreenAt = Date.now();
       setCursorCircleHoldActive(true);
       const summaryText =
         style === "text"
@@ -5868,6 +5880,7 @@ export async function showSilentVisualFallbackNote(
   const y = Math.round(Math.max(minY, Math.min(maxY, rawY)));
   const holdSeconds = Math.max(2.5, Math.min(20, opts?.holdSeconds ?? 7.5));
 
+  const spatialToken = beginSpatialCursorAction("写字中…");
   try {
     const res = await Native.annotateScreen({
       x,
@@ -5881,12 +5894,15 @@ export async function showSilentVisualFallbackNote(
       keepExisting: false,
     });
     if (res?.ok !== false) {
+      lastAnnotateScreenAt = Date.now();
       setCursorCircleHoldActive(true);
       return true;
     }
     return false;
   } catch {
     return false;
+  } finally {
+    endSpatialCursorAction(spatialToken);
   }
 }
 
