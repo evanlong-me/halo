@@ -1426,8 +1426,9 @@ pub fn sample_natural_arc_point(
 }
 
 /// Computes fast distance-adaptive continuous pointer glide duration (in ms) honoring
-/// the configured speed profile (`"fast"`, `"balanced"`, `"cinematic"`).
-/// Preserves the 120Hz natural wrist-arc curve while cutting typical travel latency to ~105-180ms.
+/// the configured speed profile (`"instant"`, `"fast"`, `"balanced"`, `"cinematic"`).
+/// `"instant"` (Execution Mode) warps immediately (0ms glide) for sub-30ms clicks while Voice Mode
+/// preserves the 120Hz natural wrist-arc curve.
 pub fn compute_glide_duration_ms_with_speed(
     from_x: f64,
     from_y: f64,
@@ -1435,6 +1436,12 @@ pub fn compute_glide_duration_ms_with_speed(
     to_y: f64,
     speed: Option<&str>,
 ) -> u64 {
+    if matches!(
+        speed.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("instant") | Some("execution")
+    ) {
+        return 0;
+    }
     let dist = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
     if dist < 4.0 {
         return 0;
@@ -2136,6 +2143,25 @@ pub fn should_use_transient_paste(clean_text: &str, is_secure_field: bool) -> bo
     let char_count = clean_text.chars().count();
     let newline_count = clean_text.chars().filter(|&c| c == '\n').count();
     char_count > 120 || newline_count >= 2 || (char_count > 32 && newline_count >= 1)
+}
+
+pub fn should_use_transient_paste_for_speed(
+    clean_text: &str,
+    is_secure_field: bool,
+    speed: Option<&str>,
+) -> bool {
+    if is_secure_field || clean_text.is_empty() {
+        return false;
+    }
+    if matches!(
+        speed.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("instant") | Some("execution")
+    ) {
+        return clean_text.chars().count() >= 6
+            || clean_text.contains('\n')
+            || !clean_text.is_ascii();
+    }
+    should_use_transient_paste(clean_text, is_secure_field)
 }
 
 pub fn mouse_action(p: MouseActionPayload) -> Result<MouseActionResult, String> {
@@ -4573,7 +4599,11 @@ pub fn keyboard_type(
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (use_active_ime, speed);
+        let _ = use_active_ime;
+        let is_instant = matches!(
+            speed.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("instant") | Some("execution")
+        );
         if !ffi::is_accessibility_trusted() {
             return Err("Accessibility permission is not granted".into());
         }
@@ -4604,17 +4634,19 @@ pub fn keyboard_type(
         }
 
         // Pure CGEvent / transient pasteboard routing with zero AX element probing:
-        //  1) Long or multiline formatted text -> lossless multi-UTI transient NSPasteboard + ⌘V.
-        //  2) Short/medium text -> direct CGEvent keystrokes / Unicode CJK input.
+        //  1) Long/multiline text (or >=6 chars / CJK in instant Execution Mode) -> lossless transient NSPasteboard + ⌘V.
+        //  2) Short text -> direct CGEvent keystrokes / Unicode CJK input.
         let is_secure = false;
         let mut pasted_ok = false;
-        if total > 0 && should_use_transient_paste(&clean_text, is_secure) {
+        if total > 0 && should_use_transient_paste_for_speed(&clean_text, is_secure, speed) {
             if let Some(_pb_guard) = ffi::TransientPasteboardGuard::begin(&clean_text) {
-                if sleep_cancellable(16, my_gen) {
+                let pre_paste_ms = if is_instant { 8 } else { 16 };
+                let post_paste_ms = if is_instant { 85 } else { 140 };
+                if sleep_cancellable(pre_paste_ms, my_gen) {
                     let _ = crate::sfx_daemon::play("key");
                     ffi::keyboard_hotkey(0x09, ffi::kCGEventFlagMaskCommand);
                     // Wait for target app (including Electron/Chromium) to read pasteboard before RAII restore
-                    let _ = sleep_cancellable(140, my_gen);
+                    let _ = sleep_cancellable(post_paste_ms, my_gen);
                     pasted_ok = true;
                 } else {
                     return Ok(KeyboardTypeResult {
@@ -4627,7 +4659,9 @@ pub fn keyboard_type(
         }
 
         if total > 0 && !pasted_ok {
-            let burst_size = if total <= 60 {
+            let burst_size = if is_instant {
+                4
+            } else if total <= 60 {
                 1
             } else if total <= 160 {
                 2
@@ -4654,8 +4688,12 @@ pub fn keyboard_type(
                 let mut has_surrogate = false;
                 for (offset, &ch) in chars[i..end].iter().enumerate() {
                     let idx = i + offset;
-                    // Deterministic organic press-hold variance (4..=10ms) to avoid robotic uniform timing
-                    let hold_ms = 4 + (((idx.wrapping_mul(31) ^ (ch as usize)) % 7) as u64);
+                    let hold_ms = if is_instant {
+                        2
+                    } else {
+                        // Deterministic organic press-hold variance (4..=10ms) to avoid robotic uniform timing
+                        4 + (((idx.wrapping_mul(31) ^ (ch as usize)) % 7) as u64)
+                    };
                     if ch == '\n' {
                         // Safe Shift+Return newline so chat apps don't prematurely send mid-paragraph
                         ffi::keyboard_type_unicode_char_ex('\n', 0x24, true, hold_ms);
@@ -4681,7 +4719,9 @@ pub fn keyboard_type(
                     last_sfx = Instant::now();
                 }
 
-                let base_delay = if total <= 60 {
+                let base_delay = if is_instant {
+                    2
+                } else if total <= 60 {
                     compute_typing_delay_ms(total, last_ch, i).clamp(6, 16)
                 } else {
                     8
@@ -4707,8 +4747,9 @@ pub fn keyboard_type(
         }
 
         if press_enter {
-            // Allow autocomplete / IME / Electron input buffers 50ms to settle before submitting
-            if !sleep_cancellable(50, my_gen) {
+            // Allow autocomplete / IME / Electron input buffers to settle before submitting
+            let enter_settle_ms = if is_instant { 24 } else { 50 };
+            if !sleep_cancellable(enter_settle_ms, my_gen) {
                 return Ok(KeyboardTypeResult {
                     ok: false,
                     focused_role,
@@ -5207,5 +5248,25 @@ mod takeover_tests {
             false,
         );
         assert!(dwell_release.moved);
+    }
+
+    #[test]
+    fn instant_execution_speed_warps_and_pastes_fast() {
+        assert_eq!(
+            compute_glide_duration_ms_with_speed(100.0, 100.0, 1200.0, 760.0, Some("instant")),
+            0
+        );
+        assert_eq!(
+            compute_glide_duration_ms_with_speed(100.0, 100.0, 1200.0, 760.0, Some("execution")),
+            0
+        );
+        assert!(
+            compute_glide_duration_ms_with_speed(100.0, 100.0, 1200.0, 760.0, Some("fast")) >= 72
+        );
+        assert!(should_use_transient_paste_for_speed("hello world", false, Some("instant")));
+        assert!(should_use_transient_paste_for_speed("你好", false, Some("instant")));
+        assert!(!should_use_transient_paste_for_speed("abc", false, Some("instant")));
+        assert!(!should_use_transient_paste_for_speed("hello world", false, Some("fast")));
+        assert!(!should_use_transient_paste_for_speed("hello world", true, Some("instant")));
     }
 }

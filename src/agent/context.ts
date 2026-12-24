@@ -21,9 +21,9 @@ export const COMPACT_MESSAGE_THRESHOLD = 36;
 export const RECENT_KEEP_TARGET = 12;
 export const FORCE_KEEP_TARGET = 4;
 
-const MAX_RAW_IMAGES = 2;
-/** Hysteresis high-water mark so KV prompt cache stays immutable for 3-4 turns between trims. */
-const IMAGE_PRUNE_HIGH_WATER = 5;
+const MAX_RAW_IMAGES = 3;
+/** Hysteresis high-water mark so KV prompt cache stays immutable across 10+ consecutive turns between trims. */
+export const IMAGE_PRUNE_HIGH_WATER = 12;
 const FORCE_MAX_RAW_IMAGES = 1;
 const RECENT_VERBATIM_TOOLS = 4;
 const RECENT_TOOL_CHAR_CAP = 12_000;

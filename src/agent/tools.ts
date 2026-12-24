@@ -1,6 +1,6 @@
 import type { ToolSpec } from "../llm/client";
 import { getActiveMcpToolSpecs } from "./mcp";
-import { settings } from "../llm/providers";
+import { isVoiceInteractionMode, settings } from "../llm/providers";
 
 export const ALL_TOOLS: ToolSpec[] = [
   {
@@ -877,20 +877,38 @@ const MEMORY_TOOL_NAMES = new Set([
 ]);
 const KNOWLEDGE_TOOL_NAMES = new Set(["kb_search", "kb_read", "kb_save"]);
 
+function stripWaitForSpeechParam(tool: ToolSpec): ToolSpec {
+  const params = tool.parameters;
+  if (!params?.properties || !("wait_for_speech" in params.properties)) {
+    return tool;
+  }
+  const { wait_for_speech: _omitted, ...restProps } = params.properties;
+  return {
+    ...tool,
+    parameters: {
+      ...params,
+      type: "object",
+      properties: restProps,
+    },
+  };
+}
+
 export function getToolsForMode(
   visionEnabled: boolean,
-  opts?: { liveScreenShare?: boolean; liveVoiceMode?: boolean },
+  opts?: { liveScreenShare?: boolean; liveVoiceMode?: boolean; executionMode?: boolean },
 ): ToolSpec[] {
   const s = settings();
   const mcpTools = getActiveMcpToolSpecs();
   const includeVoiceSessionTools = Boolean(opts?.liveVoiceMode || opts?.liveScreenShare);
+  const executionMode = opts?.executionMode ?? !isVoiceInteractionMode(s);
   const baseTools = ALL_TOOLS.filter((t) => {
     if (!includeVoiceSessionTools && t.name === "end_voice_session") return false;
+    if (executionMode && t.name === "wait_for_speech") return false;
     if (!s.memoryEnabled && MEMORY_TOOL_NAMES.has(t.name)) return false;
     if (!s.knowledgeEnabled && KNOWLEDGE_TOOL_NAMES.has(t.name)) return false;
     if (!s.skillsEnabled && t.name === "load_skill") return false;
     return true;
-  });
+  }).map((t) => (executionMode ? stripWaitForSpeechParam(t) : t));
   if (!visionEnabled) {
     return [
       ...baseTools.filter((t) => t.name !== "capture_screen" && t.name !== "screen_sweep_sample"),

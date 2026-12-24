@@ -15,14 +15,13 @@ import {
   getDecisionProvider,
   hasCredentialsAuth,
   isProviderUsingOAuth,
+  isVoiceInteractionMode,
   resolveEffectiveBaseUrl,
   settings,
+  type MouseSpeed,
 } from "../llm/providers";
-import { AsyncSlowBrainCoordinator } from "./async-brain";
 import {
   judgeLiveInterruptIntent,
-  judgePostActionVisualOutcome,
-  judgeTurnExecutionLane,
 } from "./decision-router";
 import { SpeculativeCursorController } from "./speculative-cursor";
 import {
@@ -85,6 +84,7 @@ import {
   buildEffectiveSystemPrompt,
   buildSplitSystemPrompt,
   compactConversationIfNeeded,
+  IMAGE_PRUNE_HIGH_WATER,
   isContextOverflowError,
   refineCompactedSummaryAsync,
   sanitizeMessageHistory,
@@ -1392,12 +1392,22 @@ const CANVAS_SKETCHING_RULE = [
   "- Use conscious **light / medium / heavy** brushwork (`weight` per stroke and optional per-point `pressure` 0.1..1.0): lay light exploratory guides (`weight: 'light'`), flow confident contours (`weight: 'medium'`), anchor key structural bends/skeletons (`weight: 'heavy'`), and let voice flow right alongside the brush (keep `wait_for_speech` false on `mouse_sketch`).",
 ].join("\n");
 
-const SILENT_VISUAL_COMMUNICATION_RULE = [
-  "SILENT VISUAL MODE (自动播报语音已关闭):",
-  "- Automatic voice TTS broadcast is currently OFF — the user will NOT hear any spoken audio.",
-  "- Whenever you need to convey information, explain, guide, answer a question, confirm a status, or present a result to the user on screen, proactively fall back to `annotate_screen` — draw shapes (`circle`, `box`, `arrow`, `underline`, `highlight`, `check`, `cross`, `freehand`) and/or write concise notes directly on screen (`style: 'text'` or `text` beside a shape, using `keep_existing: true` to layer notes) in a clean non-occluding spot near the target.",
-  "- Keep text crisp, scannable, and self-contained without assuming the user can hear voice playback.",
+const EXECUTION_MODE_RULE = [
+  "EXECUTION MODE (默认极速执行模式 — 无语音播报等待):",
+  "- Act directly, decisively, and fast: emit tool calls immediately without pre-action filler prose.",
+  "- NEVER call `annotate_screen` unless the user explicitly asks to point out, circle, highlight, draw, or write on screen. Final answers appear directly in Halo's UI card.",
+  "- When multiple deterministic sequential actions are safe (e.g. click an input field then type, or hotkey combos), batch them cleanly in one turn to eliminate extra round-trips.",
+  "- Keep the final completion message to 1 crisp sentence.",
 ].join("\n");
+
+/**
+ * Resolves the native action speed for pointer/keyboard tools:
+ * - Execution Mode (`!isVoiceInteractionMode()`): `"instant"` (0ms warp + fast transient paste)
+ * - Voice Mode (`isVoiceInteractionMode()`): user's smooth 120Hz glide speed (`settings().mouseSpeed`)
+ */
+export function resolveEffectiveActionSpeed(): MouseSpeed {
+  return isVoiceInteractionMode() ? settings().mouseSpeed : "instant";
+}
 
 const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
@@ -1441,32 +1451,35 @@ export function buildSystemPromptParts(
       ? "LIVE VIDEO STREAM ACTIVE: Complete full-screen frames arrive automatically on each turn and after actions/waits; use `wait` if a slow page is still rendering."
       : "Vision is disabled; use keyboard, app, and shell tools.";
 
-  const autoSpeakEnabled = settings().autoSpeakOutcome;
+  const voiceModeEnabled = isVoiceInteractionMode();
   const liveRules = liveVoiceMode
-    ? [
-        "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
-        autoSpeakEnabled
-          ? "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural, expressive spoken beat (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Speak only for what you are doing right now (never pre-narrate future steps in advance), keep tone warm and continuous with what you just said, never read coordinates aloud, skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence."
-          : "- Keep actions crisp and coordinate-free; communicate key status visually on screen since automatic voice playback is off.",
-        "- When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
-        "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
-        "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
-        SPOKEN_OUTPUT_NOTE,
-      ]
-        .filter(Boolean)
-        .join("\n")
+    ? voiceModeEnabled
+      ? [
+          "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
+          "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural, expressive spoken beat (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Speak only for what you are doing right now (never pre-narrate future steps in advance), keep tone warm and continuous with what you just said, never read coordinates aloud, skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence.",
+          "- When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
+          "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
+          "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
+          SPOKEN_OUTPUT_NOTE,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : [
+          "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user says goodbye or signals they are done (e.g. 「没事了」「先这样」「拜拜」「关闭对话」), call `end_voice_session` right away.",
+          "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
+        ].join("\n")
     : "";
 
   const staticPrefix = [
     "You are Halo, a macOS personal desktop assistant.",
     skillsSection,
     modeDesc,
-    liveVoiceMode ? "" : CONCISE_FINAL_REPLY_RULE,
+    liveVoiceMode && voiceModeEnabled ? "" : CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
     SCREEN_DRAW_WRITE_RULE,
     CANVAS_SKETCHING_RULE,
     DIAGNOSTIC_LOG_RULE,
-    BUILT_IN_CAPABILITY_DISCOVERY_RULE,
+    voiceModeEnabled ? BUILT_IN_CAPABILITY_DISCOVERY_RULE : "",
     PURE_MOUSE_KEYBOARD_RULE,
     MID_RUN_STEER_CANCEL_RULE,
     LONG_TASK_DISCIPLINE_RULE,
@@ -1478,7 +1491,7 @@ export function buildSystemPromptParts(
     .join("\n\n");
 
   const dynamicSections = [
-    !autoSpeakEnabled ? SILENT_VISUAL_COMMUNICATION_RULE : "",
+    !voiceModeEnabled ? EXECUTION_MODE_RULE : "",
     memorySection,
     knowledgeSection,
     workingEchoSection,
@@ -2346,7 +2359,7 @@ async function executeToolBody(
           logicalWidth: !useLogical ? target.screenMeta?.logicalWidth : undefined,
           logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
           label: cursorLabel,
-          speed: s.mouseSpeed,
+          speed: resolveEffectiveActionSpeed(),
           skipAxProbe: true,
         });
       } finally {
@@ -2426,7 +2439,7 @@ async function executeToolBody(
           logicalHeight: !useLogical ? target.screenMeta?.logicalHeight : undefined,
           label: cursorLabel,
           modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
-          speed: s.mouseSpeed,
+          speed: resolveEffectiveActionSpeed(),
           skipAxProbe: true,
         });
       } finally {
@@ -2537,7 +2550,7 @@ async function executeToolBody(
           logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
           label: dragLabel,
           modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
-          speed: s.mouseSpeed,
+          speed: resolveEffectiveActionSpeed(),
         });
       } finally {
         endSpatialCursorAction(spatialToken);
@@ -2747,7 +2760,7 @@ async function executeToolBody(
           logicalWidth: target.coordinateSpace === "image" ? target.screenMeta?.logicalWidth : undefined,
           logicalHeight: target.coordinateSpace === "image" ? target.screenMeta?.logicalHeight : undefined,
           label: scrollDirLabel,
-          speed: s.mouseSpeed,
+          speed: resolveEffectiveActionSpeed(),
         });
       } finally {
         endSpatialCursorAction(spatialToken);
@@ -2885,6 +2898,7 @@ async function executeToolBody(
       try {
         res = await Native.keyboardType(text, pressEnter, {
           useActiveIme: true,
+          speed: resolveEffectiveActionSpeed(),
         });
       } finally {
         endSpatialCursorAction(spatialToken);
@@ -3765,6 +3779,7 @@ async function runLoop(
   let tools = getToolsForMode(effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
   let lastContextVersion = workspaceContextVersion();
+  let lastControlVoiceMode = isVoiceInteractionMode();
   let promptParts = buildSystemPromptParts(
     effectiveVision,
     false,
@@ -4026,12 +4041,10 @@ async function runLoop(
       provider: preset.id,
       model: activeModelName,
       visionEnabled: effectiveVision,
+      interactionMode: settings().interactionMode,
       promptPreview: (liveOriginalGoal || runSessionObj()?.prompt || "").slice(0, 140),
     },
   });
-
-  const asyncBrain = new AsyncSlowBrainCoordinator();
-  let controlFastLane = false;
 
   const triggerSpeculativeCursorPreMove = async (target: {
     x: number;
@@ -4057,7 +4070,7 @@ async function runLoop(
       logicalOriginY: !useLogical ? resolved.screenMeta?.logicalOriginY : undefined,
       logicalWidth: !useLogical ? resolved.screenMeta?.logicalWidth : undefined,
       logicalHeight: !useLogical ? resolved.screenMeta?.logicalHeight : undefined,
-      speed: settings().mouseSpeed,
+      speed: resolveEffectiveActionSpeed(),
       skipAxProbe: true,
     });
   };
@@ -4154,27 +4167,6 @@ async function runLoop(
             if (tc.name === "annotate_screen") {
               controlVisualSync?.markAnnotationActive(!isVisualTeardownToolCall(tc.name, tc.arguments));
             }
-            if (controlFastLane && !asyncBrain.isEscalated && getDecisionProvider().configured) {
-              void (async () => {
-                const pulse = await Native.screenStreamPulse().catch(() => null);
-                const verdict = await judgePostActionVisualOutcome({
-                  sessionId,
-                  goal: liveOriginalGoal || runSessionObj()?.prompt || "",
-                  toolName: tc.name,
-                  toolSummary: res.summary,
-                  pulse,
-                  signal: signalRef,
-                });
-                if (!verdict) return;
-                if (verdict.verdict === "progress_ok") {
-                  asyncBrain.recordVisualStepOutcome("progress");
-                } else if (verdict.verdict === "stalled_retry") {
-                  asyncBrain.recordVisualStepOutcome("stalled");
-                } else {
-                  asyncBrain.recordVisualStepOutcome("escalate");
-                }
-              })();
-            }
           }
           return res;
         } finally {
@@ -4191,10 +4183,12 @@ async function runLoop(
         return;
       }
 
-      // Hot-refresh Skills / MCP tools / Agent prompt if an event-driven workspace update arrived
+      // Hot-refresh Skills / MCP tools / Agent prompt if workspace or Execution/Voice mode updated
       const curCtxVer = workspaceContextVersion();
-      if (curCtxVer !== lastContextVersion) {
+      const curControlVoiceMode = isVoiceInteractionMode();
+      if (curCtxVer !== lastContextVersion || curControlVoiceMode !== lastControlVoiceMode) {
         lastContextVersion = curCtxVer;
+        lastControlVoiceMode = curControlVoiceMode;
         tools = getToolsForMode(effectiveVision);
         promptParts = buildSystemPromptParts(
           effectiveVision,
@@ -4293,42 +4287,12 @@ async function runLoop(
       setCursorStatus(planCursorLabel, undefined, "spinner");
 
       const wrapUpNote = "";
-      if (turnCount === 1 && getDecisionProvider().configured) {
-        const laneDecision = await judgeTurnExecutionLane({
-          sessionId,
-          goal: liveOriginalGoal || runSessionObj()?.prompt || "",
-          frontmostApp: lastFrontmostApp,
-          signal: signalRef,
-        });
-        if (laneDecision?.confident && laneDecision.lane !== "brain_only") {
-          controlFastLane = true;
-          if (laneDecision.lane === "async_dual") {
-            const firstImgMsg = liveMessages.find(
-              (m) => m.role !== "assistant" && m.images && m.images.length > 0,
-            );
-            const firstImg =
-              firstImgMsg && firstImgMsg.role !== "assistant" ? firstImgMsg.images?.[0] : undefined;
-            asyncBrain.triggerBackgroundPlan({
-              sessionId,
-              preset,
-              creds,
-              thinkingLevel: creds.thinkingLevel,
-              goal: liveOriginalGoal || runSessionObj()?.prompt || "",
-              frontmostApp: lastFrontmostApp,
-              frameBase64: firstImg?.base64,
-              frameMimeType: firstImg?.mimeType,
-              signal: signalRef,
-            });
-          }
-        }
-      }
-      const asyncDirectiveNote = asyncBrain.formatDirectiveForPrompt();
+      const controlExecutionMode = !isVoiceInteractionMode();
       const splitPrompt = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
         originalGoal: liveOriginalGoal,
         plan: liveTaskPlan(),
         extraDynamicSections: [
           ...promptParts.dynamicSections,
-          asyncDirectiveNote,
           wrapUpNote,
         ].filter(Boolean),
       });
@@ -4404,16 +4368,18 @@ async function runLoop(
             return false;
           }
           if (assessToolRisk(tc.name, tc.arguments).requiresConfirmation) return false;
-          const activeCtrlSched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
-          if (
-            (spokeInPreviousToolTurn ||
-              outcomeSpeaking() ||
-              isLocalSpeechBusy() ||
-              Boolean(activeCtrlSched?.hasPendingWork())) &&
-            (isVisibleDesktopActionTool(tc.name) ||
-              isVisualTeardownToolCall(tc.name, tc.arguments))
-          ) {
-            return false;
+          if (!controlExecutionMode) {
+            const activeCtrlSched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
+            if (
+              (spokeInPreviousToolTurn ||
+                outcomeSpeaking() ||
+                isLocalSpeechBusy() ||
+                Boolean(activeCtrlSched?.hasPendingWork())) &&
+              (isVisibleDesktopActionTool(tc.name) ||
+                isVisualTeardownToolCall(tc.name, tc.arguments))
+            ) {
+              return false;
+            }
           }
           return true;
         },
@@ -4461,11 +4427,7 @@ async function runLoop(
           systemPromptDynamic: splitPrompt.dynamicTail,
           messages: liveMessages,
           tools,
-          thinkingLevelOverride: asyncBrain.resolveForegroundThinkingLevel(
-            creds.thinkingLevel,
-            turnCount - 1,
-            controlFastLane,
-          ),
+          thinkingLevelOverride: creds.thinkingLevel,
           signal: controlStepAbort.signal,
           onTextDelta,
           onToolCallStart,
@@ -4713,7 +4675,7 @@ async function runLoop(
             setCursorCircleHoldActive(true);
             refreshVirtualCursorCircleHold(5.6);
           }
-          if (settings().autoSpeakOutcome) {
+          if (isVoiceInteractionMode()) {
             handoffToSpeech = true;
             const spokenText = extractSpokenSummary(displayText) || displayText;
             speakControlBeat(spokenText, {
@@ -4723,13 +4685,6 @@ async function runLoop(
               contextHint: lastUserText,
               allowSystemFallback: forceSpeakOutcome,
             });
-          } else if (!lastAnnotatedTarget && !pointedToTarget) {
-            const mainState = Window.get("main")?.state();
-            const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
-            if (forceSpeakOutcome || !mainVisibleAndFocused) {
-              const fallbackNote = extractSpokenSummary(displayText) || displayText;
-              void showSilentVisualFallbackNote(fallbackNote);
-            }
           }
         }
         if (runId === activeRunId) {
@@ -4958,20 +4913,19 @@ async function runLoop(
               }
               agentStatusText.set(friendlyToolStatus(tc.name));
             });
-            // Control Mode speech-action sync:
-            // Whenever voice narration is active or queued (including explicit `wait_for_speech`
-            // or visual teardown), let speech finish and settle calmly before committing visible
-            // desktop actions so mouth and hand stay neatly aligned.
+            // Control Mode speech-action sync (Voice Mode only; Execution Mode fires with 0ms speech barrier):
             const activeCtrlSched = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
             const controlSpeechActive =
-              Boolean(activeCtrlSched?.hasPendingWork()) ||
-              isLocalSpeechBusy() ||
-              spokeInPreviousToolTurn ||
-              outcomeSpeaking();
+              !controlExecutionMode &&
+              (Boolean(activeCtrlSched?.hasPendingWork()) ||
+                isLocalSpeechBusy() ||
+                spokeInPreviousToolTurn ||
+                outcomeSpeaking());
             if (
-              isVisualTeardownToolCall(tc.name, tc.arguments) ||
-              tc.arguments?.wait_for_speech === true ||
-              (isVisibleDesktopActionTool(tc.name) && controlSpeechActive)
+              !controlExecutionMode &&
+              (isVisualTeardownToolCall(tc.name, tc.arguments) ||
+                tc.arguments?.wait_for_speech === true ||
+                (isVisibleDesktopActionTool(tc.name) && controlSpeechActive))
             ) {
               if (controlSpeechScheduler) {
                 await waitForLocalSpeechIdle(180_000, signalRef, {
@@ -5144,7 +5098,13 @@ async function runLoop(
         setCursorStatus("同步画面…", undefined, "spinner");
         const freshFrame = await grabLiveSharedScreenFrame({
           requireFreshAfterAction: true,
-          freshWaitBudgetMs: ranAppLaunchInBatch ? 780 : 380,
+          freshWaitBudgetMs: ranAppLaunchInBatch
+            ? controlExecutionMode
+              ? 520
+              : 780
+            : controlExecutionMode
+              ? 220
+              : 380,
         });
         if (freshFrame) {
           controlVisualSync?.onFrameAnchored(freshFrame.frontmostApp, freshFrame.streamSeq);
@@ -5273,7 +5233,6 @@ async function runLoop(
       void showSilentVisualFallbackNote(disconnectAlert.visual, { holdSeconds: 9.0 });
     }
   } finally {
-    asyncBrain.reset();
     stopTakeoverWatcher();
     controlVisualSync?.stop();
     const activeControlScheduler = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
@@ -5366,7 +5325,11 @@ export function decidePreToolSpeechGate(input: {
   hasHeldVisualSpeechInThisStep: boolean;
   priorOrCurrentSpeechBusy: boolean;
   priorBeatSpeechBusy?: boolean;
+  executionMode?: boolean;
 }): PreToolSpeechGate {
+  if (input.executionMode) {
+    return "none";
+  }
   if (!input.priorOrCurrentSpeechBusy || input.toolCalls.length === 0) {
     return "none";
   }
@@ -5426,27 +5389,32 @@ export function decidePreToolSpeechGate(input: {
 }
 
 /**
- * Determines whether a streamed tool call in Live Voice Mode may start executing mid-SSE
+ * Determines whether a streamed tool call in Live/PTT sessions may start executing mid-SSE
  * before the cloud LLM finishes its turn and before `decidePreToolSpeechGate` runs.
  *
- * All visible desktop actions (`mouse_*`, `keyboard_*`, `open_*`, `screen_sweep_sample`,
- * `annotate_screen`) MUST wait until cloud thinking/streaming has settled and active speech
- * has landed cleanly so hands never jump ahead of the mouth.
+ * - In **Execution Mode** (`executionMode: true`): visible desktop actions stream-execute
+ *   immediately as soon as their SSE arguments complete (zero wait for speech or `[DONE]`).
+ * - In **Voice Mode** (`executionMode: false`): all visible desktop actions (`mouse_*`,
+ *   `keyboard_*`, `open_*`, `screen_sweep_sample`, `annotate_screen`) MUST wait until cloud
+ *   thinking/streaming settles and active speech lands cleanly so hands never jump ahead of the mouth.
  */
 export function canStreamExecuteVoiceTool(input: {
   toolCall: { name: string; arguments?: Record<string, unknown> };
   sawReadOnlyInStream: boolean;
   hasLiveTurnSteers: boolean;
   requiresConfirmation: boolean;
+  executionMode?: boolean;
 }): boolean {
   if (input.sawReadOnlyInStream) return false;
   if (isConcurrentSafeTool(input.toolCall.name)) return false;
   if (input.toolCall.name === "end_voice_session") return false;
   if (input.requiresConfirmation) return false;
-  if (isVisibleDesktopActionTool(input.toolCall.name)) return false;
-  if (isVisualTeardownToolCall(input.toolCall.name, input.toolCall.arguments)) return false;
+  if (!input.executionMode) {
+    if (isVisibleDesktopActionTool(input.toolCall.name)) return false;
+    if (isVisualTeardownToolCall(input.toolCall.name, input.toolCall.arguments)) return false;
+    if (input.toolCall.arguments?.wait_for_speech === true) return false;
+  }
   if (input.hasLiveTurnSteers) return false;
-  if (input.toolCall.arguments?.wait_for_speech === true) return false;
   return true;
 }
 
@@ -5768,13 +5736,14 @@ async function grabLiveSharedScreenFrame(opts?: {
   requireFreshAfterAction?: boolean;
   freshWaitBudgetMs?: number;
   maxFrameAgeMs?: number;
-  /** Live multi-step voice mode uses crisp 1440px / 0.78 JPEG (~35% faster upload & vision prefill). */
+  /** Retained for call-site compatibility; full crisp 1920px / 0.84 clarity is ALWAYS preserved. */
   liveVoiceFast?: boolean;
 }): Promise<LiveSharedScreenFrame | null> {
   const { preset, creds } = getControlProvider();
   if (!creds.visionEnabled) return null;
-  const maxWidth = opts?.liveVoiceFast ? 1440 : 1920;
-  const quality = opts?.liveVoiceFast ? 0.78 : 0.84;
+  // Always keep full sharpest visible resolution across Execution Mode and Voice Mode.
+  const maxWidth = 1920;
+  const quality = 0.84;
   const maxFrameAgeMs = opts?.requireFreshAfterAction
     ? undefined
     : (opts?.maxFrameAgeMs ?? 400);
@@ -6334,7 +6303,7 @@ export async function startRealtimeSession(
           systemPrompt: sidePrompt,
           messages: [sideUserMsg],
           tools: [],
-          thinkingLevelOverride: "minimal",
+          thinkingLevelOverride: creds.thinkingLevel,
           signal: sideAbort.signal,
           onTextDelta: (delta) => {
             if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;
@@ -6390,9 +6359,6 @@ export async function startRealtimeSession(
         }
         if (cleanReply) {
           liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
-          if (!settings().autoSpeakOutcome && !sideRequestedEndSession) {
-            void showSilentVisualFallbackNote(cleanReply, { holdSeconds: 6.0 });
-          }
         }
         if (sideRequestedEndSession) {
           await waitForLocalSpeechIdle(10_000, sideAbort.signal, { minGraceMs: 260 });
@@ -6476,9 +6442,9 @@ export async function startRealtimeSession(
   };
 
   const pruneOldScreenImages = () => {
-    // Hysteresis batch-prune ONLY once >= 5 image messages accumulate (trimming back down to the latest 2):
-    // keeps the message prefix 100% immutable across consecutive 3-4 steps so OpenAI/Gemini/Anthropic
-    // implicit KV-cache stays hot instead of thrashing uncached vision tokens every turn.
+    // Hysteresis batch-prune ONLY once >= IMAGE_PRUNE_HIGH_WATER image messages accumulate
+    // (trimming back down to the latest 3): keeps the message prefix 100% immutable across
+    // 10+ consecutive steps so cloud Prefix KV-Cache stays hot with full-res frames.
     let totalImageMsgs = 0;
     for (let i = 0; i < liveConversation.length; i++) {
       const m = liveConversation[i];
@@ -6486,12 +6452,12 @@ export async function startRealtimeSession(
         totalImageMsgs += 1;
       }
     }
-    if (totalImageMsgs < 5) return;
+    if (totalImageMsgs < IMAGE_PRUNE_HIGH_WATER) return;
     let keptCount = 0;
     for (let i = liveConversation.length - 1; i >= 0; i--) {
       const m = liveConversation[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        if (keptCount < 2) {
+        if (keptCount < 3) {
           keptCount += 1;
         } else {
           liveConversation[i] = { ...m, images: undefined };
@@ -7325,6 +7291,7 @@ export async function startRealtimeSession(
         // Only allows non-visible bookkeeping tools to overlap SSE streaming; all visible desktop
         // actions wait until cloud thinking settles and `decidePreToolSpeechGate` confirms speech
         // has landed cleanly so hands never jump ahead of the mouth.
+        const stepExecutionMode = !isVoiceInteractionMode();
         let voiceStreamSawReadOnly = false;
         const voiceActionQueue = new StreamingActionQueue<ToolExecOutcome>({
           signal: stepAbort.signal,
@@ -7338,6 +7305,7 @@ export async function startRealtimeSession(
               sawReadOnlyInStream: voiceStreamSawReadOnly,
               hasLiveTurnSteers: liveTurnSteers.length > 0,
               requiresConfirmation: assessToolRisk(tc.name, tc.arguments).requiresConfirmation,
+              executionMode: stepExecutionMode,
             });
           },
           executor: async (tc) => {
@@ -7403,8 +7371,7 @@ export async function startRealtimeSession(
             !turnAbort.signal.aborted &&
             !voiceTakeoverPaused &&
             activeTurnRunId === myTurnRunId &&
-            !isLocalSpeechBusy() &&
-            !speech.hasEnqueuedSpeech() &&
+            (stepExecutionMode || (!isLocalSpeechBusy() && !speech.hasEnqueuedSpeech())) &&
             !voiceActionQueue.hasStreamedActions,
           performPreMove: async (target) => {
             const resolved = resolveTargetCoords({
@@ -7425,7 +7392,7 @@ export async function startRealtimeSession(
               logicalOriginY: !useLogical ? resolved.screenMeta?.logicalOriginY : undefined,
               logicalWidth: !useLogical ? resolved.screenMeta?.logicalWidth : undefined,
               logicalHeight: !useLogical ? resolved.screenMeta?.logicalHeight : undefined,
-              speed: settings().mouseSpeed,
+              speed: resolveEffectiveActionSpeed(),
               skipAxProbe: true,
             });
           },
@@ -7761,17 +7728,6 @@ export async function startRealtimeSession(
               prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
             );
           }
-          // When "自动播报语音" is off and the model didn't already draw/write on screen in this turn,
-          // automatically degrade final communication to a clean on-screen visual note!
-          if (
-            !settings().autoSpeakOutcome &&
-            cleanReply &&
-            !turnUsedAnnotateScreen &&
-            !turnAbort.signal.aborted &&
-            activeTurnRunId === myTurnRunId
-          ) {
-            void showSilentVisualFallbackNote(cleanReply);
-          }
           break;
         }
 
@@ -7807,6 +7763,7 @@ export async function startRealtimeSession(
           hasHeldVisualSpeechInThisStep: speech.hasHeldVisualSpeech(),
           priorOrCurrentSpeechBusy: priorOrCurrentSpeechActive,
           priorBeatSpeechBusy,
+          executionMode: stepExecutionMode,
         });
         if (
           preToolGate === "wait_idle" &&
@@ -7994,10 +7951,9 @@ export async function startRealtimeSession(
               }
               outcome = settled.value!;
             } else {
-              // Inter-tool speech beat gate: whenever an earlier visual tool in THIS batch already
-              // started speaking, wait for that beat to finish cleanly before drawing the next
-              // annotation, updating/hiding the board, or (in speak_first/visual_first) acting!
+              // Inter-tool speech beat gate (Voice Mode only; Execution Mode fires with 0ms wait)
               if (
+                !stepExecutionMode &&
                 spokeToolTextInBatch &&
                 (LIVE_VISUAL_COMPANION_TOOLS.has(tc.name) ||
                   isVisualTeardownToolCall(tc.name, tc.arguments) ||
@@ -8218,7 +8174,13 @@ export async function startRealtimeSession(
           });
           const freshFrame = await grabLiveSharedScreenFrame({
             requireFreshAfterAction: true,
-            freshWaitBudgetMs: ranAppLaunchTool ? 780 : 380,
+            freshWaitBudgetMs: ranAppLaunchTool
+              ? stepExecutionMode
+                ? 520
+                : 780
+              : stepExecutionMode
+                ? 220
+                : 380,
             liveVoiceFast: true,
           });
           if (freshFrame?.frameHash) lastFedFrameHash = freshFrame.frameHash;
@@ -8669,7 +8631,7 @@ export async function startRealtimeSession(
             systemPrompt: guardPrompt,
             messages: [{ role: "user", text: spokenText }],
             tools: [],
-            thinkingLevelOverride: "minimal",
+            thinkingLevelOverride: creds.thinkingLevel,
             signal: sideAbort.signal,
             onTextDelta: (delta) => {
               if (sideAbort.signal.aborted || sideReplySeq !== mySideId) return;

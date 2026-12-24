@@ -45,7 +45,8 @@ import {
   DEFAULT_WINDOW_TOGGLE_HOTKEY,
   formatHotkeySymbol,
   isSameHotkey,
-  setAutoSpeakOutcome,
+  isVoiceInteractionMode,
+  setInteractionMode,
   setLiveToggleEnabled,
   setLiveToggleHotkey,
   setLocalTtsVoice,
@@ -60,6 +61,7 @@ import {
 import type { LocalModelId, PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget, VoiceModelState } from "../native";
 import { NetworkSettingsSection, UpdateSettingsSection } from "./AssistantSettingsSections";
 import {
+  ChoiceChip,
   DownloadProgressBar,
   footerBarStyle,
   IconButton,
@@ -453,34 +455,46 @@ export function AppSettingsView(props: AppSettingsViewProps) {
 
         <View
           style={{
-            minHeight: 46,
+            minHeight: 50,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
             paddingHorizontal: 14,
+            paddingVertical: 8,
+            gap: 10,
             borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
-          <View style={{ gap: 1 }}>
+          <View style={{ gap: 1, flex: 1, minWidth: 0 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              自动播报语音
+              交互模式
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              开启后自动语音播报；关闭时静默改用屏幕标注或文字呈现
+              {isVoiceInteractionMode()
+                ? "语音模式：边说边做、等待语音播报自然衔接"
+                : "执行模式（默认）：极速执行，不等待语音播报"}
             </Text>
           </View>
-          <PillToggle
-            enabled={() => settings().autoSpeakOutcome}
-            onPress={() => {
-              const next = !settings().autoSpeakOutcome;
-              setAutoSpeakOutcome(next);
-              if (!next) {
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <ChoiceChip
+              label="执行模式"
+              selected={() => !isVoiceInteractionMode()}
+              onPress={() => {
+                setInteractionMode("execution");
                 stopVoiceAll();
-              }
-              playSfx("confirm");
-            }}
-          />
+                playSfx("confirm");
+              }}
+            />
+            <ChoiceChip
+              label="语音模式"
+              selected={() => isVoiceInteractionMode()}
+              onPress={() => {
+                setInteractionMode("voice");
+                playSfx("confirm");
+              }}
+            />
+          </View>
         </View>
 
         <View

@@ -55,6 +55,7 @@ import {
   getVoiceReadinessSummary,
   isLocalVoiceReady,
   outcomeSpeaking,
+  stopVoiceAll,
   toggleSpeakOutcome,
   voiceNotice,
   voiceStatus,
@@ -63,7 +64,10 @@ import {
   formatHotkeySymbol,
   getControlProvider,
   hasCredentialsAuth,
+  isVoiceInteractionMode,
+  setInteractionMode,
   settings,
+  type InteractionMode,
 } from "../llm/providers";
 import type { PermissionItem } from "../native";
 import type { AgentSettingsTab } from "./AgentSettingsView";
@@ -223,10 +227,29 @@ export function MainView(props: MainViewProps) {
   const hasKey = () => hasControlKey();
   const footerModelSummary = () => {
     const modelName = controlSlot().model || controlSlot().preset.shortName;
+    if (!isVoiceInteractionMode()) {
+      return `${modelName} · 执行模式`;
+    }
     const voicePart = isLocalVoiceReady()
       ? getVoiceDialectProfile(settings().localTtsVoice).label
       : "未下载语音包";
-    return `${modelName} · ${voicePart}`;
+    return `${modelName} · 语音 · ${voicePart}`;
+  };
+  const switchInteractionMode = (nextMode: InteractionMode) => {
+    if (settings().interactionMode === nextMode) return;
+    setInteractionMode(nextMode);
+    if (nextMode === "execution") {
+      stopVoiceAll();
+      voiceNotice.set(null);
+    } else if (!isLocalVoiceReady()) {
+      voiceNotice.set({
+        ok: false,
+        text: "语音模式需下载离线语音包，可前往软件设置下载",
+      });
+    } else {
+      voiceNotice.set(null);
+    }
+    playSfx("confirm");
   };
   const currentSession = () => activeAgent();
 
@@ -399,6 +422,80 @@ export function MainView(props: MainViewProps) {
               {headerStatus().detail}
             </Text>
           </If>
+        </View>
+
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            padding: 2,
+            borderRadius: 999,
+            borderCurve: "continuous",
+            backgroundColor: theme().bgSubtleSurface,
+            borderWidth: 0.5,
+            borderColor: theme().divider,
+            flexShrink: 0,
+            gap: 2,
+          }}
+        >
+          <Button
+            onPress={() => switchInteractionMode("execution")}
+            style={{
+              height: 22,
+              paddingHorizontal: 8,
+              borderRadius: 999,
+              borderCurve: "continuous",
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: !isVoiceInteractionMode() ? theme().bgPillActive : "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{
+              backgroundColor: !isVoiceInteractionMode()
+                ? theme().bgPillActive
+                : theme().bgRowHover,
+            }}
+          >
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontWeight: !isVoiceInteractionMode() ? "600" : "400",
+                color: !isVoiceInteractionMode() ? theme().textPrimary : theme().textMuted,
+              }}
+            >
+              执行
+            </Text>
+          </Button>
+          <Button
+            onPress={() => switchInteractionMode("voice")}
+            style={{
+              height: 22,
+              paddingHorizontal: 8,
+              borderRadius: 999,
+              borderCurve: "continuous",
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: isVoiceInteractionMode() ? theme().bgPillActive : "transparent",
+              ...TRANSITION_FAST,
+            }}
+            hoverStyle={{
+              backgroundColor: isVoiceInteractionMode()
+                ? theme().bgPillActive
+                : theme().bgRowHover,
+            }}
+          >
+            <Text
+              style={{
+                ...TEXT_BASE,
+                fontSize: 10.5,
+                fontWeight: isVoiceInteractionMode() ? "600" : "400",
+                color: isVoiceInteractionMode() ? theme().textPrimary : theme().textMuted,
+              }}
+            >
+              语音
+            </Text>
+          </Button>
         </View>
 
         <If when={agentStatus() === "running"}>
@@ -1279,7 +1376,11 @@ export function MainView(props: MainViewProps) {
           hoverStyle={{ backgroundColor: theme().bgRowHover }}
         >
           <StatusDot
-            color={hasKey() && isLocalVoiceReady() ? theme().emerald : theme().amber}
+            color={
+              hasKey() && (!isVoiceInteractionMode() || isLocalVoiceReady())
+                ? theme().emerald
+                : theme().amber
+            }
             size={3.5}
             pulse={agentStatus() === "running" || voiceReadiness().downloading}
           />

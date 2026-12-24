@@ -101,7 +101,8 @@ export {
 
 export type ModelRoleId = "control" | "decision" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
-export type MouseSpeed = "fast" | "balanced" | "cinematic";
+export type InteractionMode = "execution" | "voice";
+export type MouseSpeed = "instant" | "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
 
 export interface ModelSlotSelection {
@@ -769,6 +770,10 @@ export interface HaloSettings {
   modelSlots: ModelSlotsConfig;
   localTtsVoice: string;
   localDialectStyleEnabled: boolean;
+  /** Primary operating mode: `"execution"` (default fast desktop execution, no TTS wait) vs `"voice"` (eye-hand-mouth spoken narration). */
+  interactionMode: InteractionMode;
+  interactionModeMigrated?: boolean;
+  /** Backwards-compatible mirror of `interactionMode === "voice"`. */
   autoSpeakOutcome: boolean;
   pttEnabled: boolean;
   pttHotkey: PttHotkeyConfig;
@@ -1137,7 +1142,9 @@ function buildDefaultSettings(): HaloSettings {
     modelSlots: buildDefaultModelSlots(),
     localTtsVoice: "Vivian",
     localDialectStyleEnabled: true,
-    autoSpeakOutcome: true,
+    interactionMode: "execution",
+    interactionModeMigrated: true,
+    autoSpeakOutcome: false,
     pttEnabled: true,
     pttHotkey: { ...DEFAULT_PTT_HOTKEY },
     liveToggleEnabled: true,
@@ -1376,6 +1383,10 @@ export async function loadSettings(): Promise<void> {
         typeof parsed.localTtsVoice === "string" && parsed.localTtsVoice.trim()
           ? parsed.localTtsVoice.trim()
           : defaults.localTtsVoice;
+      const interactionMode: InteractionMode =
+        parsed.interactionMode === "voice" || parsed.interactionMode === "execution"
+          ? parsed.interactionMode
+          : "execution";
 
       settings.set({
         activeProviderId,
@@ -1386,10 +1397,9 @@ export async function loadSettings(): Promise<void> {
           typeof parsed.localDialectStyleEnabled === "boolean"
             ? parsed.localDialectStyleEnabled
             : defaults.localDialectStyleEnabled,
-        autoSpeakOutcome:
-          typeof parsed.autoSpeakOutcome === "boolean"
-            ? parsed.autoSpeakOutcome
-            : defaults.autoSpeakOutcome,
+        interactionMode,
+        interactionModeMigrated: true,
+        autoSpeakOutcome: interactionMode === "voice",
         pttEnabled:
           typeof parsed.pttEnabled === "boolean" ? parsed.pttEnabled : defaults.pttEnabled,
         pttHotkey:
@@ -1895,9 +1905,22 @@ export function setLocalDialectStyleEnabled(localDialectStyleEnabled: boolean): 
   void saveSettings({ ...s, localDialectStyleEnabled });
 }
 
-export function setAutoSpeakOutcome(autoSpeakOutcome: boolean): void {
+export function isVoiceInteractionMode(s: HaloSettings = settings()): boolean {
+  return s.interactionMode === "voice";
+}
+
+export function setInteractionMode(interactionMode: InteractionMode): void {
   const s = settings();
-  void saveSettings({ ...s, autoSpeakOutcome });
+  void saveSettings({
+    ...s,
+    interactionMode,
+    interactionModeMigrated: true,
+    autoSpeakOutcome: interactionMode === "voice",
+  });
+}
+
+export function setAutoSpeakOutcome(autoSpeakOutcome: boolean): void {
+  setInteractionMode(autoSpeakOutcome ? "voice" : "execution");
 }
 
 export function setPttHotkey(pttHotkey: PttHotkeyConfig): void {

@@ -341,6 +341,7 @@ import {
   saveSettings,
   setAutoSpeakOutcome,
   setFetchedProviderModels,
+  setInteractionMode,
   setModelSlot,
   setModelSlotThinkingLevel,
   setMouseTakeoverGuard,
@@ -510,7 +511,9 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("Vivian");
   expect(app.texts()).toContain("试听");
   expect(app.texts()).not.toContain("方言口语协同");
-  expect(app.texts()).toContain("自动播报语音");
+  expect(app.texts()).toContain("交互模式");
+  expect(app.texts()).toContain("执行模式");
+  expect(app.texts()).toContain("语音模式");
   expect(app.texts()).toContain("操作音效");
   expect(app.texts()).toContain("离线语音包");
   expect(app.texts()).toContain("语音识别");
@@ -608,12 +611,17 @@ test("rolling context compaction keeps tool pairs intact and detects overflow", 
     { role: "user", text: "再来一步", images: [{ base64: "EEE", mimeType: "image/jpeg" }] },
   ];
 
-  // Prune keeps latest 2 screenshots raw and drops older ones for fast vision upload/prefill
+  // Prune keeps prefix immutable below IMAGE_PRUNE_HIGH_WATER (12), and trims aggressively when forced
   const pruned = pruneEphemeralPayloads(msgs);
   const imgCount = pruned.filter(
     (m) => (m.role === "user" || m.role === "tool") && m.images && m.images.length > 0,
   ).length;
-  expect(imgCount).toBe(2);
+  expect(imgCount).toBe(5);
+  const aggressivePruned = pruneEphemeralPayloads(msgs, { aggressive: true });
+  const aggressiveImgCount = aggressivePruned.filter(
+    (m) => (m.role === "user" || m.role === "tool") && m.images && m.images.length > 0,
+  ).length;
+  expect(aggressiveImgCount).toBe(1);
 
   // Split never starts on a tool message
   const split = findSafeSplitIndex(msgs, 3);
@@ -2982,7 +2990,18 @@ test("isLiveActionCancelIntent matches short stop/cancel commands and ignores lo
   expect(isLiveActionCancelIntent("stop the background music app")).toBe(false);
 });
 
+async function withVoiceMode(fn: () => Promise<void> | void): Promise<void> {
+  const prev = settings().interactionMode;
+  setInteractionMode("voice");
+  try {
+    await fn();
+  } finally {
+    setInteractionMode(prev);
+  }
+}
+
 test("Full-Duplex LocalSpeechPipeline allows fluent speech while operating tools and blocks premature completion claims", async () => {
+  await withVoiceMode(async () => {
   expect(isPrematureCompletionClaim("已经帮你打开设置了！")).toBe(true);
   expect(isPrematureCompletionClaim("搞定了，已经切到深色模式。")).toBe(true);
   expect(isPrematureCompletionClaim("All done, switched to dark mode.")).toBe(true);
@@ -3045,6 +3064,7 @@ test("Full-Duplex LocalSpeechPipeline allows fluent speech while operating tools
   await step2Final.finish(false);
   expect(spoken.length).toBe(4);
   expect(spoken[3]).toEqual({ turnGen: 501, clause: "搞定了，已经给你切到深色模式啦！" });
+  });
 });
 
 test("shouldAutoContinueUnfinishedPlan keeps long tasks running on narrative pauses while respecting user questions", () => {
@@ -3096,7 +3116,7 @@ test("StreamingSpeechChunker handles split code fences across deltas and hides i
   expect(joined.includes("这就看清楚了")).toBe(true);
 });
 
-test("live screen-share mode omits capture_screen for pure real-time screen watching and autoSpeakOutcome defaults to enabled", () => {
+test("live screen-share mode omits capture_screen for pure real-time screen watching and defaults to execution mode", () => {
   const normalVisionTools = getToolsForMode(true).map((t) => t.name);
   const liveSharedTools = getToolsForMode(true, { liveScreenShare: true });
   const liveNames = liveSharedTools.map((t) => t.name);
@@ -3109,7 +3129,17 @@ test("live screen-share mode omits capture_screen for pure real-time screen watc
   expect(liveNames.includes("keyboard_type")).toBe(true);
   expect(liveNames.includes("get_ui_tree")).toBe(false);
   expect(getToolsForMode(false, { liveScreenShare: true }).some((t) => t.name === "capture_screen")).toBe(false);
-  expect(settings().autoSpeakOutcome).toBe(true);
+  expect(settings().interactionMode).toBe("execution");
+  expect(settings().autoSpeakOutcome).toBe(false);
+  // Execution Mode omits wait_for_speech tool and strips wait_for_speech arg from desktop tools
+  expect(liveNames.includes("wait_for_speech")).toBe(false);
+  const clickProps = (liveSharedTools.find((t) => t.name === "mouse_click")?.parameters as { properties?: Record<string, unknown> })?.properties;
+  expect(clickProps && "wait_for_speech" in clickProps).toBe(false);
+  // Voice Mode retains wait_for_speech tool and parameter
+  const voiceTools = getToolsForMode(true, { liveScreenShare: true, executionMode: false });
+  expect(voiceTools.some((t) => t.name === "wait_for_speech")).toBe(true);
+  const voiceClickProps = (voiceTools.find((t) => t.name === "mouse_click")?.parameters as { properties?: Record<string, unknown> })?.properties;
+  expect(voiceClickProps && "wait_for_speech" in voiceClickProps).toBe(true);
 });
 
 test("parseVoiceToneTag/parsePointTag preserve Markdown newlines and extractSpokenSummary stays concise without stopping on '如下：'", () => {
@@ -3192,6 +3222,7 @@ test("buildLiveCursorPayload always tracks the real macOS system cursor across a
 });
 
 test("live interruption pivot detection, noise transcript filtering, speech sync, and long-dialog OpenAI hygiene", async () => {
+  await withVoiceMode(async () => {
   // 1. Topic pivot vs pure cancel vs minor refinement
   expect(isLivePivotOrInterruptIntent("先别弄这个了，帮我看看日历")).toBe(true);
   expect(isLivePivotOrInterruptIntent("换个话题，我想问一下明天的天气")).toBe(true);
@@ -3257,9 +3288,11 @@ test("live interruption pivot detection, noise transcript filtering, speech sync
   expect(oai.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
   expect(String(oai[1].content)).toContain("第一句");
   expect(String(oai[1].content)).toContain("第二句补充");
+  });
 });
 
 test("full-duplex talk-while-acting speaks freely across tool steps while holding premature completion claims and supporting step-paced waitForLocalSpeechIdle", async () => {
+  await withVoiceMode(async () => {
   expect(isCriticalMidActionSpeech("这里需要你先扫码登录一下。")).toBe(true);
   expect(isCriticalMidActionSpeech("没找到目标按钮，请问要点哪一个？")).toBe(true);
   expect(isCriticalMidActionSpeech("我再帮你点开设置看看。")).toBe(false);
@@ -3309,6 +3342,7 @@ test("full-duplex talk-while-acting speaks freely across tool steps while holdin
   });
   expect(drained).toBe(true);
   expect(checks).toBeGreaterThanOrEqual(3);
+  });
 });
 
 test("single-step GUI guard blocks blind multi-step UI mutations while allowing non-UI prep and observations", () => {
@@ -4576,6 +4610,7 @@ test("Real macOS cursor companion HUD tracks speaking/listening seamlessly and e
 });
 
 test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/rejected and exposes probe & wait_for_speech schemas", async () => {
+  await withVoiceMode(async () => {
   let speakingStarted = 0;
   const dropped = new LocalSpeechPipeline({
     turnGen: 777,
@@ -4648,9 +4683,11 @@ test("LocalSpeechPipeline skips onSpeakingStart when TTS enqueue is dropped/reje
     directive: null,
     spokenText: "这条命令只会清理缓存目录，确认要继续吗？",
   });
+  });
 });
 
 test("three-state LocalSpeechPipeline handles act_first buffering, pure Q&A release, speak_first override, and turn-locked pace instruct", async () => {
+  await withVoiceMode(async () => {
   // 1. Tag parser cleanly strips [TIMING:...] without touching spoken prose
   expect(parseTimingTag("[TIMING:speak_first] 大家好，这一步演示结束后再停录屏。")).toEqual({
     cleanText: "大家好，这一步演示结束后再停录屏。",
@@ -4732,9 +4769,11 @@ test("three-state LocalSpeechPipeline handles act_first buffering, pure Q&A rele
   await pExplicit.finish(true);
   expect(pExplicit.getEffectiveTimingMode()).toBe("speak_first");
   expect(explicitClauses.join("")).toBe("这一段讲完之后，我们再停止录屏。");
+  });
 });
 
 test("multi-style progressive on-screen drawing/writing, tool spoken_text playback, and visual speech sync", async () => {
+  await withVoiceMode(async () => {
   // 1. Multi-style screen annotation trajectory selection (including new shapes & progressive writing)
   expect(resolveScreenAnnotationStyle("auto", 310, 48, "B站搜索框")).toBe("underline");
   expect(resolveScreenAnnotationStyle(undefined, 120, 340, "侧边栏")).toBe("bracket");
@@ -4892,6 +4931,7 @@ test("multi-style progressive on-screen drawing/writing, tool spoken_text playba
     setCursorDispatchSinkForTests(null);
     resetCursorCoordinatorForTests();
   }
+  });
 });
 
 test("desktop beta account enforces top-100 eligibility, strict 1-device lock, and anti-tamper gate", async () => {
@@ -5713,17 +5753,25 @@ test("formatProtectedWindowsNotice surfaces NSWindowSharingNone windows (e.g. We
   expect(notice).toContain("standalone window");
 });
 
-test("turning off autoSpeakOutcome silences LocalSpeechPipeline and enables silent on-screen visual fallback guidance", async () => {
+test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execution streaming/instant speed, and voice mode restores eye-hand-mouth narration", async () => {
   const { LocalSpeechPipeline } = await import("./src/agent/local-live");
-  const { buildSystemPromptParts, formatSilentVisualFallbackText } = await import("./src/agent/runner");
-  const { setAutoSpeakOutcome, settings } = await import("./src/llm/providers");
+  const {
+    buildSystemPromptParts,
+    canStreamExecuteVoiceTool,
+    decidePreToolSpeechGate,
+    formatSilentVisualFallbackText,
+    resolveEffectiveActionSpeed,
+  } = await import("./src/agent/runner");
+  const { setInteractionMode, settings } = await import("./src/llm/providers");
 
-  const prev = settings().autoSpeakOutcome;
+  const prevMode = settings().interactionMode;
   try {
-    setAutoSpeakOutcome(false);
+    setInteractionMode("execution");
+    expect(settings().interactionMode).toBe("execution");
     expect(settings().autoSpeakOutcome).toBe(false);
+    expect(resolveEffectiveActionSpeed()).toBe("instant");
 
-    // 1. LocalSpeechPipeline must still emit display text, yet enqueue ZERO TTS clauses
+    // 1. LocalSpeechPipeline must still emit display text, yet enqueue ZERO TTS clauses in execution mode
     const enqueued: string[] = [];
     const displayed: string[] = [];
     const pipe = new LocalSpeechPipeline({
@@ -5745,22 +5793,47 @@ test("turning off autoSpeakOutcome silences LocalSpeechPipeline and enables sile
     expect(immediateSpoke).toBe(false);
     expect(enqueued).toEqual([]);
 
-    // 2. System prompt injects SILENT VISUAL MODE guidance instructing annotate_screen fallback
-    const silentPrompt = buildSystemPromptParts(true, true, "帮我看看这里");
-    expect(silentPrompt.dynamicSections.join("\n")).toContain("SILENT VISUAL MODE");
-    expect(silentPrompt.dynamicSections.join("\n")).toContain("annotate_screen");
+    // 2. Execution Mode unlocks immediate SSE streaming for visible desktop actions and bypasses speech gates
+    expect(
+      canStreamExecuteVoiceTool({
+        toolCall: { name: "mouse_click", arguments: { x: 500, y: 500 } },
+        sawReadOnlyInStream: false,
+        hasLiveTurnSteers: false,
+        requiresConfirmation: false,
+        executionMode: true,
+      }),
+    ).toBe(true);
+    expect(
+      decidePreToolSpeechGate({
+        timingMode: "speak_first",
+        toolCalls: [{ name: "mouse_click", arguments: { x: 500, y: 500 } }],
+        hasEnqueuedSpeechInThisStep: true,
+        hasHeldVisualSpeechInThisStep: false,
+        priorOrCurrentSpeechBusy: true,
+        executionMode: true,
+      }),
+    ).toBe("none");
 
-    // 3. Re-enabling autoSpeakOutcome removes the silent-mode prompt block
-    setAutoSpeakOutcome(true);
-    const loudPrompt = buildSystemPromptParts(true, true, "帮我看看这里");
-    expect(loudPrompt.dynamicSections.join("\n")).not.toContain("SILENT VISUAL MODE");
+    // 3. System prompt injects EXECUTION MODE (no LIVE VOICE narration or forced annotate_screen fallback)
+    const execPrompt = buildSystemPromptParts(true, true, "帮我打开设置");
+    expect(execPrompt.dynamicSections.join("\n")).toContain("EXECUTION MODE");
+    expect(execPrompt.staticPrefix).not.toContain("LIVE VOICE (知行合一)");
 
-    // 4. Visual fallback text formatter strips tags/markdown cleanly
+    // 4. Switching to Voice Mode restores LIVE VOICE narration and smooth mouse speed
+    setInteractionMode("voice");
+    expect(settings().interactionMode).toBe("voice");
+    expect(settings().autoSpeakOutcome).toBe(true);
+    expect(resolveEffectiveActionSpeed()).toBe(settings().mouseSpeed);
+    const voicePrompt = buildSystemPromptParts(true, true, "帮我看看这里");
+    expect(voicePrompt.dynamicSections.join("\n")).not.toContain("EXECUTION MODE");
+    expect(voicePrompt.staticPrefix).toContain("LIVE VOICE (知行合一)");
+
+    // 5. Visual fallback text formatter strips tags/markdown cleanly
     expect(formatSilentVisualFallbackText("[TONE:warm] **已完成**：点击了右上角按钮。")).toBe(
       "已完成：点击了右上角按钮。",
     );
   } finally {
-    setAutoSpeakOutcome(prev);
+    setInteractionMode(prevMode);
   }
 });
 
@@ -6130,6 +6203,7 @@ test("StreamingSpeechChunker avoids hanging connector fragments and resolveBeatC
 });
 
 test("LiveSpeechBeatScheduler keeps shallow lookahead buffer, naturally drops stale beats while finishing active clause, and preserves must-deliver + continuity", async () => {
+  await withVoiceMode(async () => {
   let audioState: LocalAudioTelemetrySnapshot = {
     speaking: false,
     ttsInFlight: false,
@@ -6233,9 +6307,11 @@ test("LiveSpeechBeatScheduler keeps shallow lookahead buffer, naturally drops st
   expect(dispatched.some((d) => d.clause.includes("三点纪要都写好了"))).toBe(true);
 
   scheduler.cancelAll();
+  });
 });
 
 test("LiveSpeechBeatScheduler protects critical mid-action questions while dropping stale filler on silent action advance", async () => {
+  await withVoiceMode(async () => {
   let audioState: LocalAudioTelemetrySnapshot = {
     speaking: false,
     ttsInFlight: false,
@@ -6279,9 +6355,11 @@ test("LiveSpeechBeatScheduler protects critical mid-action questions while dropp
   expect(dispatched).toEqual(["我先打开这个文档看一下。", "这里需要你先扫码登录一下？"]);
 
   scheduler.cancelAll();
+  });
 });
 
 test("Eye-Hand-Mouth LiveVisualSyncController detects external SCStream drift, triggers speech soft-supersede, clears stale annotations, and guards blind actions", async () => {
+  await withVoiceMode(async () => {
   // 1. Suppresses self-caused edits while catching external app switch & major scene shift
   expect(
     evaluateExternalVisualDrift({
@@ -6486,6 +6564,7 @@ test("Eye-Hand-Mouth LiveVisualSyncController detects external SCStream drift, t
 
   visualSync.stop();
   scheduler.cancelAll();
+  });
 });
 
 test("resolveAdaptiveFirstByteTimeoutMs enforces crisp TTFT watchdogs in live voice and relaxes for local/heavy thinking", () => {
@@ -6723,9 +6802,9 @@ test("rollback cleanly removes local_mlx and migrates saved local_mlx slots back
       }),
     },
   });
-  await app.waitFor("qwen3.6-plus · Vivian", { timeout: 3000 });
+  await app.waitFor("qwen3.6-plus · 执行模式", { timeout: 3000 });
   expect(app.texts()).not.toContain("Qwen3.5-4B-MLX-4bit");
-  expect(app.texts()).toContain("qwen3.6-plus · Vivian");
+  expect(app.texts()).toContain("qwen3.6-plus · 执行模式");
 });
 
 test("shouldConfirmHumanTakeover requires sustained movement or deliberate drag/large sweep to prevent false pauses", () => {
@@ -6782,6 +6861,7 @@ test("shouldConfirmHumanTakeover requires sustained movement or deliberate drag/
 });
 
 test("non-droppable live voice narration preserves all queued clauses across beats while still dropping stale synthetic fillers", async () => {
+  await withVoiceMode(async () => {
   let audioState: LocalAudioTelemetrySnapshot = {
     speaking: false,
     ttsInFlight: false,
@@ -6903,6 +6983,7 @@ test("non-droppable live voice narration preserves all queued clauses across bea
   ).toBeNull();
 
   scheduler.disposeWhenIdle();
+  });
 });
 
 test("settled thought-speech-action rhythm blocks mid-stream desktop jump-ahead, bridges post-dispatch IPC gaps, and confirms quiet settle before acting", async () => {
@@ -8330,22 +8411,22 @@ test("abnormal disconnect notice, network proxy validation/bypass, and hysteresi
     setNetworkConfig(prevNet ?? DEFAULT_NETWORK_CONFIG);
   }
 
-  // 3. Hysteresis image pruning keeps prefix stable under 5 images, trims back to 2 at >= 5
+  // 3. Hysteresis image pruning keeps prefix stable under 12 images (hot KV-cache), trims back to 3 at >= 12
   const img = [{ base64: "AAAA", mimeType: "image/jpeg" }];
-  const fourImgMsgs = Array.from({ length: 4 }, (_, i) => ({
+  const elevenImgMsgs = Array.from({ length: 11 }, (_, i) => ({
     role: "user" as const,
     text: `step ${i}`,
     images: img,
   }));
-  const keptAllFour = pruneEphemeralPayloads(fourImgMsgs);
-  expect(keptAllFour.filter((m) => m.role === "user" && m.images?.length).length).toBe(4);
+  const keptAllEleven = pruneEphemeralPayloads(elevenImgMsgs);
+  expect(keptAllEleven.filter((m) => m.role === "user" && m.images?.length).length).toBe(11);
 
-  const fiveImgMsgs = [
-    ...fourImgMsgs,
-    { role: "user" as const, text: "step 4", images: img },
+  const twelveImgMsgs = [
+    ...elevenImgMsgs,
+    { role: "user" as const, text: "step 11", images: img },
   ];
-  const trimmedToTwo = pruneEphemeralPayloads(fiveImgMsgs);
-  expect(trimmedToTwo.filter((m) => m.role === "user" && m.images?.length).length).toBe(2);
+  const trimmedToThree = pruneEphemeralPayloads(twelveImgMsgs);
+  expect(trimmedToThree.filter((m) => m.role === "user" && m.images?.length).length).toBe(3);
 
   // 4. Structured local rolling summary preserves goal, entities, and plan
   const summary = buildLocalFallbackSummary(

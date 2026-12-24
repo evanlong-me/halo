@@ -552,7 +552,7 @@ export const Native = {
     dy?: number;
     label?: string;
     modifiers?: string[];
-    speed?: "fast" | "balanced" | "cinematic";
+    speed?: "instant" | "fast" | "balanced" | "cinematic";
     skipAxProbe?: boolean;
   }) => callBridge<MouseActionResult>("mouse_action", args),
   annotateScreen: (args: {
@@ -584,7 +584,7 @@ export const Native = {
     keepExisting?: boolean;
     fontSize?: number;
     holdSeconds?: number;
-    speed?: "fast" | "balanced" | "cinematic";
+    speed?: "instant" | "fast" | "balanced" | "cinematic";
     logicalOriginX?: number;
     logicalOriginY?: number;
     logicalWidth?: number;
@@ -735,7 +735,7 @@ export const Native = {
   keyboardType: (
     text: string,
     pressEnter = false,
-    opts?: { useActiveIme?: boolean; speed?: "fast" | "balanced" | "cinematic" },
+    opts?: { useActiveIme?: boolean; speed?: "instant" | "fast" | "balanced" | "cinematic" },
   ) =>
     callBridge<KeyboardTypeResult>("keyboard_type", {
       text,
