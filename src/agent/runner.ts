@@ -22,7 +22,13 @@ import {
 } from "../llm/providers";
 import {
   judgeLiveInterruptIntent,
+  judgePostActionVisualOutcome,
+  judgeTurnExecutionLane,
 } from "./decision-router";
+import {
+  classifyExecutionPromptLane,
+  DualSpeedExecutionController,
+} from "./dual-speed";
 import { SpeculativeCursorController } from "./speculative-cursor";
 import {
   beginLocalPttPress,
@@ -127,7 +133,10 @@ import {
   type RecordedStep,
   type TimelineItem,
 } from "./sessions";
-import { getToolsForMode } from "./tools";
+import {
+  getToolsForMode,
+  type ExecutionToolsetGroup,
+} from "./tools";
 import { workspaceContextVersion } from "./live-sync";
 import { executeMcpTool, isMcpToolName } from "./mcp";
 import {
@@ -1200,6 +1209,8 @@ function friendlyToolStatus(name: string): string {
       return "处理剪贴板…";
     case "update_plan":
       return "更新计划…";
+    case "enable_toolset":
+      return "展开工具…";
     case "load_skill":
       return "加载技能…";
     case "logs_query":
@@ -1393,11 +1404,12 @@ const CANVAS_SKETCHING_RULE = [
 ].join("\n");
 
 const EXECUTION_MODE_RULE = [
-  "EXECUTION MODE (默认极速执行模式 — 无语音播报等待):",
-  "- Act directly, decisively, and fast: emit tool calls immediately without pre-action filler prose.",
-  "- NEVER call `annotate_screen` unless the user explicitly asks to point out, circle, highlight, draw, or write on screen. Final answers appear directly in Halo's UI card.",
-  "- When multiple deterministic sequential actions are safe (e.g. click an input field then type, or hotkey combos), batch them cleanly in one turn to eliminate extra round-trips.",
-  "- Keep the final completion message to 1 crisp sentence.",
+  "EXECUTION MODE (双速极速执行模式 — 无语音播报):",
+  "- Act directly and decisively with tool calls; zero pre-action chatter or filler prose.",
+  "- You watch a live full-resolution screen stream (`normalized` 0..1000). Batch deterministic adjacent actions in the SAME turn whenever safe (e.g. click + type, hotkey chains, or circling 2-3 highlights with `annotate_screen` + `keep_existing: true`) to minimize cloud round-trips.",
+  "- NEVER call `annotate_screen` unless the user explicitly asks to circle, highlight, point out, draw, or write on screen.",
+  "- If you need web search, shell/clipboard, canvas drawing, memory/knowledge, diagnostics, or MCP tools not currently listed, call `enable_toolset` once to unlock them.",
+  "- Finish with 1 crisp sentence.",
 ].join("\n");
 
 /**
@@ -1452,34 +1464,56 @@ export function buildSystemPromptParts(
       : "Vision is disabled; use keyboard, app, and shell tools.";
 
   const voiceModeEnabled = isVoiceInteractionMode();
+  if (!voiceModeEnabled) {
+    // Lean, MiniSkydive-style immutable Message 0 for Execution Mode:
+    // Bakes compact session-stable memory directly into `staticPrefix` and leaves `dynamicSections`
+    // EMPTY so `messages` stays 100% pure append-only (maximizing Prefix KV-Cache hit rate from Step 2).
+    const compactMemory = memorySection.length > 1200
+      ? `${memorySection.slice(0, 1180).trimEnd()}\n…`
+      : memorySection;
+    const liveFarewellNote = liveVoiceMode
+      ? "On interruption, immediately adopt the user's new instruction. When the user says goodbye (「没事了」「拜拜」「关闭对话」), call `end_voice_session`."
+      : "";
+    const execStaticPrefix = [
+      "You are Halo, a fast macOS desktop AI agent.",
+      EXECUTION_MODE_RULE,
+      PURE_MOUSE_KEYBOARD_RULE,
+      MID_RUN_STEER_CANCEL_RULE,
+      obsHint,
+      liveFarewellNote,
+      compactMemory,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return {
+      staticPrefix: execStaticPrefix,
+      dynamicSections: [],
+    };
+  }
+
   const liveRules = liveVoiceMode
-    ? voiceModeEnabled
-      ? [
-          "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
-          "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural, expressive spoken beat (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Speak only for what you are doing right now (never pre-narrate future steps in advance), keep tone warm and continuous with what you just said, never read coordinates aloud, skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence.",
-          "- When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
-          "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
-          "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
-          SPOKEN_OUTPUT_NOTE,
-        ]
-          .filter(Boolean)
-          .join("\n")
-      : [
-          "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user says goodbye or signals they are done (e.g. 「没事了」「先这样」「拜拜」「关闭对话」), call `end_voice_session` right away.",
-          "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
-        ].join("\n")
+    ? [
+        "LIVE VOICE (知行合一): Converse naturally in real-time voice while seeing, drawing/writing on screen, and operating macOS together.",
+        "- TALK WHILE ACTING (CRITICAL): NEVER stay silent across all tool-call turns and dump a long summary only at the very end. Whenever you start a visible desktop action, switch phases in a multi-step task, or invoke a slow tool (such as MCP image generation, web search, shell command, or typing), output ONE short, natural, expressive spoken beat (6-18 Chinese chars, e.g. 「好，我先点进输入框打字」「我先帮你生成这张图，稍等几秒」「图好了，我粘贴发过去」) IN THE SAME RESPONSE alongside your tool call(s) so speech plays while the cursor moves or the tool runs. Speak only for what you are doing right now (never pre-narrate future steps in advance), keep tone warm and continuous with what you just said, never read coordinates aloud, skip narrating trivial back-to-back micro-clicks if you just spoke, and keep the final wrap-up to one crisp sentence.",
+        "- When drawing/writing on screen with `annotate_screen`, reveal one clear beat at a time so speech and visual motion feel effortless and synchronized.",
+        "- INTERRUPTION & FAREWELL: On interruption (`[被用户打断]` / `User interrupted`), immediately drop the cut-off thought and follow the user's new intent. When the user naturally wraps up, says goodbye, or signals they are done (e.g. 「没事了」「先这样」「好了」「拜拜」「关闭对话」「退下」), say a brief warm farewell and call `end_voice_session` in the same turn so the voice call closes automatically.",
+        "- Advance multi-step plans smoothly until visibly completed; never give manual click instructions when you can act directly.",
+        SPOKEN_OUTPUT_NOTE,
+      ]
+        .filter(Boolean)
+        .join("\n")
     : "";
 
   const staticPrefix = [
     "You are Halo, a macOS personal desktop assistant.",
     skillsSection,
     modeDesc,
-    liveVoiceMode && voiceModeEnabled ? "" : CONCISE_FINAL_REPLY_RULE,
+    liveVoiceMode ? "" : CONCISE_FINAL_REPLY_RULE,
     AGENT_RESEARCH_TOOLS_RULE,
     SCREEN_DRAW_WRITE_RULE,
     CANVAS_SKETCHING_RULE,
     DIAGNOSTIC_LOG_RULE,
-    voiceModeEnabled ? BUILT_IN_CAPABILITY_DISCOVERY_RULE : "",
+    BUILT_IN_CAPABILITY_DISCOVERY_RULE,
     PURE_MOUSE_KEYBOARD_RULE,
     MID_RUN_STEER_CANCEL_RULE,
     LONG_TASK_DISCIPLINE_RULE,
@@ -1491,7 +1525,6 @@ export function buildSystemPromptParts(
     .join("\n\n");
 
   const dynamicSections = [
-    !voiceModeEnabled ? EXECUTION_MODE_RULE : "",
     memorySection,
     knowledgeSection,
     workingEchoSection,
@@ -1713,6 +1746,40 @@ interface ToolExecOutcome {
   };
   spokenText?: string;
   guiTrace?: GuiActionTraceMeta;
+}
+
+let activeUnlockedToolGroups: Set<ExecutionToolsetGroup> | null = null;
+let activeToolsetChangedFlag = false;
+
+const VALID_EXECUTION_TOOLSET_GROUPS: ReadonlyArray<ExecutionToolsetGroup> = [
+  "web",
+  "shell",
+  "drawing",
+  "memory",
+  "diagnostics",
+  "mcp",
+];
+
+function unlockExecutionToolGroups(rawGroups: unknown): ExecutionToolsetGroup[] {
+  const arr = Array.isArray(rawGroups) ? rawGroups : typeof rawGroups === "string" ? [rawGroups] : [];
+  const added: ExecutionToolsetGroup[] = [];
+  for (const raw of arr) {
+    const g = String(raw ?? "").trim().toLowerCase();
+    if (g === "all") {
+      for (const item of VALID_EXECUTION_TOOLSET_GROUPS) {
+        activeUnlockedToolGroups?.add(item);
+        added.push(item);
+      }
+    } else if ((VALID_EXECUTION_TOOLSET_GROUPS as readonly string[]).includes(g)) {
+      const typed = g as ExecutionToolsetGroup;
+      activeUnlockedToolGroups?.add(typed);
+      added.push(typed);
+    }
+  }
+  if (added.length > 0) {
+    activeToolsetChangedFlag = true;
+  }
+  return [...new Set(added)];
 }
 
 async function executeTool(
@@ -1978,6 +2045,19 @@ async function executeToolBody(
   }
 
   switch (name) {
+    case "enable_toolset": {
+      const unlocked = unlockExecutionToolGroups(args.groups);
+      return {
+        ok: unlocked.length > 0,
+        summary: unlocked.length > 0 ? `已展开工具组: ${unlocked.join(", ")}` : "未指定有效工具组",
+        content: JSON.stringify({
+          ok: unlocked.length > 0,
+          unlockedGroups: unlocked,
+          hint: "Requested tools are now enabled and available on your very next step.",
+        }),
+      };
+    }
+
     case "update_plan": {
       const steps = normalizePlanSteps(args.steps);
       if (steps.length === 0) {
@@ -3776,20 +3856,34 @@ async function runLoop(
   const s = settings();
   let { preset, creds } = getControlProvider();
   const effectiveVision = creds.visionEnabled;
-  let tools = getToolsForMode(effectiveVision);
   const runSessionObj = () => findAgentById(sessionId) ?? activeAgent();
-  let lastContextVersion = workspaceContextVersion();
+  const initialGoalText = liveOriginalGoal || runSessionObj()?.prompt || "";
+  const runUnlockedGroups = new Set<ExecutionToolsetGroup>();
+  activeUnlockedToolGroups = runUnlockedGroups;
+  activeToolsetChangedFlag = false;
+  const buildControlTools = (voiceMode: boolean) =>
+    getToolsForMode(effectiveVision, {
+      executionMode: !voiceMode,
+      slimExecutionTools: !voiceMode,
+      promptHint: liveOriginalGoal || runSessionObj()?.prompt || "",
+      extraToolGroups: runUnlockedGroups,
+    });
   let lastControlVoiceMode = isVoiceInteractionMode();
+  let tools = buildControlTools(lastControlVoiceMode);
+  const controlDualSpeed = new DualSpeedExecutionController({
+    initialLane: classifyExecutionPromptLane(initialGoalText),
+  });
+  let lastContextVersion = workspaceContextVersion();
   let promptParts = buildSystemPromptParts(
     effectiveVision,
     false,
-    liveOriginalGoal || runSessionObj()?.prompt || "",
+    initialGoalText,
     sessionId,
   );
   let baseSystemPrompt = buildSystemPrompt(
     effectiveVision,
     false,
-    liveOriginalGoal || runSessionObj()?.prompt || "",
+    initialGoalText,
     sessionId,
   );
   controlInputGuard.reset(Date.now());
@@ -4183,13 +4277,18 @@ async function runLoop(
         return;
       }
 
-      // Hot-refresh Skills / MCP tools / Agent prompt if workspace or Execution/Voice mode updated
+      // Hot-refresh Skills / MCP tools / Agent prompt if workspace, Execution/Voice mode, or unlocked toolsets updated
       const curCtxVer = workspaceContextVersion();
       const curControlVoiceMode = isVoiceInteractionMode();
-      if (curCtxVer !== lastContextVersion || curControlVoiceMode !== lastControlVoiceMode) {
+      if (
+        curCtxVer !== lastContextVersion ||
+        curControlVoiceMode !== lastControlVoiceMode ||
+        activeToolsetChangedFlag
+      ) {
         lastContextVersion = curCtxVer;
         lastControlVoiceMode = curControlVoiceMode;
-        tools = getToolsForMode(effectiveVision);
+        activeToolsetChangedFlag = false;
+        tools = buildControlTools(curControlVoiceMode);
         promptParts = buildSystemPromptParts(
           effectiveVision,
           false,
@@ -4286,14 +4385,33 @@ async function runLoop(
       );
       setCursorStatus(planCursorLabel, undefined, "spinner");
 
-      const wrapUpNote = "";
       const controlExecutionMode = !isVoiceInteractionMode();
+      if (turnCount === 1 && controlExecutionMode && getDecisionProvider().configured) {
+        const laneDecision = await judgeTurnExecutionLane({
+          sessionId,
+          goal: liveOriginalGoal || runSessionObj()?.prompt || "",
+          frontmostApp: lastFrontmostApp,
+          signal: signalRef,
+        }).catch(() => null);
+        if (laneDecision?.confident) {
+          controlDualSpeed.applyDecisionLaneVerdict(laneDecision.lane);
+        }
+      }
+      const controlSpeedChoice = controlDualSpeed.resolveThinkingLevel({
+        executionMode: controlExecutionMode,
+        fastThinkingLevel: latestCtrl.fastThinkingLevel,
+        deepThinkingLevel: latestCtrl.thinkingLevel,
+      });
+      const controlEscalationNote = controlDualSpeed.consumeEscalationNote();
+      const controlPromptCacheKey = `halo:${sessionId}:${controlExecutionMode ? "exec" : "voice"}`;
+      // In Execution Mode, avoid repeating `originalGoal` inside a moving trailing `[Runtime Context]`
+      // so normal steps have `dynamicTail === ""` -> 100% pure append-only Prefix KV-Cache reuse!
       const splitPrompt = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
-        originalGoal: liveOriginalGoal,
+        originalGoal: controlExecutionMode ? "" : liveOriginalGoal,
         plan: liveTaskPlan(),
         extraDynamicSections: [
           ...promptParts.dynamicSections,
-          wrapUpNote,
+          controlEscalationNote,
         ].filter(Boolean),
       });
 
@@ -4424,10 +4542,11 @@ async function runLoop(
           preset,
           creds,
           systemPrompt: splitPrompt.staticPrefix,
-          systemPromptDynamic: splitPrompt.dynamicTail,
+          systemPromptDynamic: splitPrompt.dynamicTail || undefined,
+          promptCacheKey: controlPromptCacheKey,
           messages: liveMessages,
           tools,
-          thinkingLevelOverride: creds.thinkingLevel,
+          thinkingLevelOverride: controlSpeedChoice.level,
           signal: controlStepAbort.signal,
           onTextDelta,
           onToolCallStart,
@@ -4563,7 +4682,8 @@ async function runLoop(
         data: {
           provider: preset.id,
           model: activeModelName,
-          thinkingLevel: creds.thinkingLevel,
+          thinkingLevel: controlSpeedChoice.level,
+          speedLane: controlSpeedChoice.lane,
           ...(llmFirstDeltaAt ? { ttftMs: llmFirstDeltaAt - llmStartedAt } : {}),
           ...(response.usage
             ? {
@@ -5111,6 +5231,30 @@ async function runLoop(
         }
         const postChanged = Boolean(freshFrame?.screenChanged || freshFrame?.roiChanged);
         controlInputGuard.annotateLatestScreenChange(postChanged);
+        controlDualSpeed.recordStepOutcome({
+          ranGuiMutation: true,
+          screenChanged: postChanged,
+          hadToolError: !controlBatchGuiOk,
+          toolSignature: response.toolCalls
+            .map((tc) => `${tc.name}:${JSON.stringify(tc.arguments ?? {})}`)
+            .join("|"),
+        });
+        if (controlExecutionMode && getDecisionProvider().configured && !signalRef.aborted) {
+          void (async () => {
+            const pulse = await Native.screenStreamPulse().catch(() => null);
+            const verdict = await judgePostActionVisualOutcome({
+              sessionId,
+              goal: liveOriginalGoal || runSessionObj()?.prompt || "",
+              toolName: controlLastGuiToolName || "gui_action",
+              toolSummary: controlBatchGuiTrace?.label || controlLastGuiToolName || "desktop action",
+              pulse,
+              signal: signalRef,
+            }).catch(() => null);
+            if (verdict?.confident) {
+              controlDualSpeed.applyDecisionVisualVerdict(verdict.verdict);
+            }
+          })();
+        }
         if (controlBatchGuiTrace) {
           recordGuiTraceAsync(
             buildGuiTraceEntry({
@@ -5186,6 +5330,14 @@ async function runLoop(
             };
           }
         }
+      } else {
+        controlDualSpeed.recordStepOutcome({
+          ranGuiMutation: false,
+          hadToolError: runHadToolFailure,
+          toolSignature: response.toolCalls
+            .map((tc) => `${tc.name}:${JSON.stringify(tc.arguments ?? {})}`)
+            .join("|"),
+        });
       }
     }
   } catch (err) {
@@ -5227,12 +5379,16 @@ async function runLoop(
       detail: msg,
       ok: false,
     });
-    if (settings().autoSpeakOutcome) {
+    if (isVoiceInteractionMode()) {
       void speakTextIfReady(disconnectAlert.spoken, true);
     } else {
-      void showSilentVisualFallbackNote(disconnectAlert.visual, { holdSeconds: 9.0 });
+      voiceNotice.set({ ok: false, text: disconnectAlert.visual });
     }
   } finally {
+    if (activeUnlockedToolGroups === runUnlockedGroups) {
+      activeUnlockedToolGroups = null;
+      activeToolsetChangedFlag = false;
+    }
     stopTakeoverWatcher();
     controlVisualSync?.stop();
     const activeControlScheduler = controlSpeechScheduler as LiveSpeechBeatScheduler | null;
@@ -5910,7 +6066,7 @@ export async function startRealtimeSession(
 ): Promise<void> {
   if (realtimeLiveActive() || realtimeLiveConnecting()) return;
 
-  let { preset, creds, model: activeModelName, thinkingLevel } = getControlProvider();
+  let { preset, creds, model: activeModelName, thinkingLevel, fastThinkingLevel } = getControlProvider();
   warmUpProviderTls(preset, creds);
   voiceNotice.set(null);
   if (agentStatus() !== "running") {
@@ -5940,14 +6096,22 @@ export async function startRealtimeSession(
     creds = latest.creds;
     activeModelName = latest.model;
     thinkingLevel = latest.thinkingLevel;
+    fastThinkingLevel = latest.fastThinkingLevel;
     effectiveVision = latest.creds.visionEnabled;
   };
+  const liveUnlockedGroups = new Set<ExecutionToolsetGroup>();
+  const buildLiveTools = (goalHint: string, voiceMode: boolean) =>
+    getToolsForMode(effectiveVision, {
+      liveScreenShare: effectiveVision,
+      liveVoiceMode: true,
+      executionMode: !voiceMode,
+      slimExecutionTools: !voiceMode,
+      promptHint: goalHint,
+      extraToolGroups: liveUnlockedGroups,
+    });
   // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
   // omit `capture_screen` so the model never wastes a round-trip taking manual screenshots.
-  let tools = getToolsForMode(effectiveVision, {
-    liveScreenShare: effectiveVision,
-    liveVoiceMode: true,
-  });
+  let tools = buildLiveTools("", isVoiceInteractionMode());
   let lastLiveToolsContextVersion = workspaceContextVersion();
   const callStartedAt = Date.now();
   markUserInteraction(callStartedAt);
@@ -6117,8 +6281,8 @@ export async function startRealtimeSession(
   const enqueueLiveSystemVoice = (text: string) => {
     const clean = text.trim();
     if (!clean || sessionAbort.signal.aborted) return;
-    if (!settings().autoSpeakOutcome) {
-      void showSilentVisualFallbackNote(clean, { holdSeconds: 5.5 });
+    if (!isVoiceInteractionMode()) {
+      flashCursorStatus(clean.slice(0, 14));
       return;
     }
     const voice = settings().localTtsVoice || "Vivian";
@@ -6128,12 +6292,8 @@ export async function startRealtimeSession(
   const speakShortAck = (text: string) => {
     const clean = text.trim();
     if (!clean || sessionAbort.signal.aborted) return;
-    if (!settings().autoSpeakOutcome) {
-      if (clean.length <= 12) {
-        flashCursorStatus(clean);
-      } else {
-        void showSilentVisualFallbackNote(clean, { holdSeconds: 5.0 });
-      }
+    if (!isVoiceInteractionMode()) {
+      flashCursorStatus(clean.slice(0, 14));
       return;
     }
     const ackGen = nextLocalTurnGen();
@@ -6715,15 +6875,39 @@ export async function startRealtimeSession(
         : turnOpts?.interruptedPivot || interruptedSnippet
           ? `User interrupted you and switched direction (voice): ${spokenText}`
           : `User says (voice): ${spokenText}`;
-      const obsRes = await captureLiveSharedScreenMessage(promptPrefix, {
-        maxFrameAgeMs: 300,
+      const turnGoalHint = liveVoiceOriginalGoal || spokenText;
+      const turnInitialExecMode = !isVoiceInteractionMode();
+      const turnDualSpeed = new DualSpeedExecutionController({
+        initialLane: classifyExecutionPromptLane(turnGoalHint),
       });
+      activeUnlockedToolGroups = liveUnlockedGroups;
+      activeToolsetChangedFlag = false;
+      // Run Turn-1 Decision Model lane routing IN PARALLEL with SCStream frame grab (0ms extra stall!)
+      const [obsRes, turnLaneDecision] = await Promise.all([
+        captureLiveSharedScreenMessage(promptPrefix, {
+          maxFrameAgeMs: 300,
+        }),
+        turnInitialExecMode && getDecisionProvider().configured
+          ? judgeTurnExecutionLane({
+              sessionId: callSessionId ?? traceSessionId,
+              goal: turnGoalHint,
+              frontmostApp: lastFrontmostApp,
+              signal: turnAbort.signal,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (turnLaneDecision?.confident) {
+        turnDualSpeed.applyDecisionLaneVerdict(turnLaneDecision.lane);
+      }
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
       if (obsRes.frontmostApp) lastFedFrontmostApp = obsRes.frontmostApp;
       liveConversation.push(obsRes.msg);
       lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
+
+      tools = buildLiveTools(turnGoalHint, !turnInitialExecMode);
+      lastLiveToolsContextVersion = workspaceContextVersion();
 
       let liveThinkingLevel = thinkingLevel;
       let compactionRefineSeq = 0;
@@ -6946,21 +7130,20 @@ export async function startRealtimeSession(
         refreshLiveControlProvider();
         liveThinkingLevel = thinkingLevel;
 
-        // Hot-refresh live voice Skills / MCP tools / Agent prompt when workspace, vision, or auto-speak toggles
+        // Hot-refresh live Skills / MCP tools / Agent prompt when workspace, vision, mode, or unlocked toolsets change
         const curLiveCtxVer = workspaceContextVersion();
         const curAutoSpeak = settings().autoSpeakOutcome;
         if (
           curLiveCtxVer !== cachedPromptContextVersion ||
           curAutoSpeak !== cachedAutoSpeakOutcome ||
-          effectiveVision !== prevVision
+          effectiveVision !== prevVision ||
+          activeToolsetChangedFlag
         ) {
           cachedPromptContextVersion = curLiveCtxVer;
           cachedAutoSpeakOutcome = curAutoSpeak;
           lastLiveToolsContextVersion = curLiveCtxVer;
-          tools = getToolsForMode(effectiveVision, {
-            liveScreenShare: effectiveVision,
-            liveVoiceMode: true,
-          });
+          activeToolsetChangedFlag = false;
+          tools = buildLiveTools(liveVoiceOriginalGoal || spokenText, curAutoSpeak);
           cachedPromptParts = buildSystemPromptParts(
             effectiveVision,
             true,
@@ -7100,18 +7283,31 @@ export async function startRealtimeSession(
           }
         }
 
+        const stepExecutionMode = !isVoiceInteractionMode();
+        const stepSpeedChoice = turnDualSpeed.resolveThinkingLevel({
+          executionMode: stepExecutionMode,
+          fastThinkingLevel,
+          deepThinkingLevel: thinkingLevel,
+        });
+        liveThinkingLevel = stepSpeedChoice.level;
+        const stepEscalationNote = turnDualSpeed.consumeEscalationNote();
+        const livePromptCacheKey = `halo:${callSessionId ?? traceSessionId}:${stepExecutionMode ? "exec" : "voice"}`;
+
         const doomLoopNudge =
           repeatedToolStreak >= 5
             ? "[System hint: the last several identical actions did not change the screen or kept failing. Pause briefly, reassess the live screen, and try a different approach or ask the user if needed.]"
             : "";
+        // In Execution Mode, avoid repeating `originalGoal` in the moving trailing `[Runtime Context]`
+        // so normal fast steps keep `dynamicTail === ""` and hit 100% Append-Only Prefix KV-Cache!
         const liveSplitPrompt = buildSplitSystemPrompt(
           cachedPromptParts.staticPrefix,
           liveVoiceMemorySummary,
           {
-            originalGoal: liveVoiceOriginalGoal,
+            originalGoal: stepExecutionMode ? "" : liveVoiceOriginalGoal,
             plan: liveTaskPlan(),
             extraDynamicSections: [
               ...cachedPromptParts.dynamicSections,
+              stepEscalationNote,
               doomLoopNudge,
             ].filter(Boolean),
           },
@@ -7291,7 +7487,6 @@ export async function startRealtimeSession(
         // Only allows non-visible bookkeeping tools to overlap SSE streaming; all visible desktop
         // actions wait until cloud thinking settles and `decidePreToolSpeechGate` confirms speech
         // has landed cleanly so hands never jump ahead of the mouth.
-        const stepExecutionMode = !isVoiceInteractionMode();
         let voiceStreamSawReadOnly = false;
         const voiceActionQueue = new StreamingActionQueue<ToolExecOutcome>({
           signal: stepAbort.signal,
@@ -7403,11 +7598,12 @@ export async function startRealtimeSession(
             preset,
             creds,
             systemPrompt: liveSplitPrompt.staticPrefix,
-            systemPromptDynamic: liveSplitPrompt.dynamicTail,
+            systemPromptDynamic: liveSplitPrompt.dynamicTail || undefined,
+            promptCacheKey: livePromptCacheKey,
             messages: liveConversation,
             tools,
             thinkingLevelOverride: liveThinkingLevel,
-            liveVoiceMode: true,
+            liveVoiceMode: !stepExecutionMode,
             signal: stepAbort.signal,
             onFirstByteRetry: (attempt, timeoutMs) => {
               if (stepAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
@@ -7652,6 +7848,7 @@ export async function startRealtimeSession(
             provider: preset.id,
             model: activeModelName,
             thinkingLevel: liveThinkingLevel,
+            speedLane: stepSpeedChoice.lane,
             ...(liveLlmFirstDeltaAt ? { ttftMs: liveLlmFirstDeltaAt - liveLlmStartedAt } : {}),
             ...(response.usage
               ? {
@@ -8228,6 +8425,28 @@ export async function startRealtimeSession(
               repeatedToolStreak = 0;
             }
             voiceInputGuard.annotateLatestScreenChange(effectivelyChanged);
+            turnDualSpeed.recordStepOutcome({
+              ranGuiMutation: true,
+              screenChanged: effectivelyChanged,
+              hadToolError: !batchGuiOk,
+              toolSignature: stepToolSig,
+            });
+            if (stepExecutionMode && getDecisionProvider().configured && !turnAbort.signal.aborted) {
+              void (async () => {
+                const pulse = await Native.screenStreamPulse().catch(() => null);
+                const verdict = await judgePostActionVisualOutcome({
+                  sessionId: callSessionId ?? traceSessionId,
+                  goal: liveVoiceOriginalGoal || spokenText,
+                  toolName: batchGuiTrace?.tool || "gui_action",
+                  toolSummary: batchGuiTrace?.label || batchGuiTrace?.tool || "desktop action",
+                  pulse,
+                  signal: turnAbort.signal,
+                }).catch(() => null);
+                if (verdict?.confident) {
+                  turnDualSpeed.applyDecisionVisualVerdict(verdict.verdict);
+                }
+              })();
+            }
 
             const lastIdx = liveConversation.length - 1;
             const lastMsg = liveConversation[lastIdx];
@@ -8280,6 +8499,11 @@ export async function startRealtimeSession(
               !turnAbort.signal.aborted &&
               activeTurnRunId === myTurnRunId
             ) {
+              turnDualSpeed.recordStepOutcome({
+                ranGuiMutation: false,
+                hadToolError: !batchGuiOk,
+                toolSignature: stepToolSig,
+              });
               if (deltaFrame.frameHash) lastFedFrameHash = deltaFrame.frameHash;
               if (deltaFrame.frontmostApp) lastFedFrontmostApp = deltaFrame.frontmostApp;
               turnVisualSyncLocal?.onFrameAnchored(deltaFrame.frontmostApp, deltaFrame.streamSeq);
@@ -8345,13 +8569,15 @@ export async function startRealtimeSession(
         appendTimeline({ kind: "system", title: "语音回复出错", detail: msg, ok: false });
         voiceNotice.set({ ok: false, text: msg });
         flashCursorStatus("语音回复出错");
-        if (settings().autoSpeakOutcome) {
+        if (isVoiceInteractionMode()) {
           enqueueLiveSystemVoice(disconnectAlert.spoken);
-        } else {
-          void showSilentVisualFallbackNote(disconnectAlert.visual, { holdSeconds: 9.0 });
         }
       }
     } finally {
+      if (activeUnlockedToolGroups === liveUnlockedGroups) {
+        activeUnlockedToolGroups = null;
+        activeToolsetChangedFlag = false;
+      }
       stopVoiceTakeoverWatcher();
       turnVisualSync?.stop();
       sessionAbort.signal.removeEventListener("abort", onSessionAbort);
@@ -9001,10 +9227,10 @@ export async function startRealtimeSession(
           const alert = buildAbnormalDisconnectNotice(detail ? `${reason}: ${detail}` : reason);
           playSfx("error");
           flashCursorStatus(reason);
-          if (settings().autoSpeakOutcome) {
+          if (isVoiceInteractionMode()) {
             void speakTextIfReady(alert.spoken, true);
           } else {
-            void showSilentVisualFallbackNote(alert.visual, { holdSeconds: 9.0 });
+            voiceNotice.set({ ok: false, text: alert.visual });
           }
         },
         onSessionStopped: () => {

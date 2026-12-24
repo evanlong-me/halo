@@ -303,6 +303,7 @@ const unsupportedThinkingCache = new Set<string>();
 const downgradeMinimalThinkingCache = new Set<string>();
 const unsupportedIncludeThoughtsCache = new Set<string>();
 const unsupportedStreamOptionsCache = new Set<string>();
+const unsupportedPromptCacheKeyCache = new Set<string>();
 const unsupportedAnthropicCacheControl = new Set<string>();
 
 export function resetThinkingCompatibilityCachesForTest(): void {
@@ -310,6 +311,7 @@ export function resetThinkingCompatibilityCachesForTest(): void {
   downgradeMinimalThinkingCache.clear();
   unsupportedIncludeThoughtsCache.clear();
   unsupportedStreamOptionsCache.clear();
+  unsupportedPromptCacheKeyCache.clear();
   unsupportedAnthropicCacheControl.clear();
 }
 
@@ -552,6 +554,7 @@ interface ProtocolCallParams {
   allowImages: boolean;
   systemPrompt: string;
   systemPromptDynamic?: string;
+  promptCacheKey?: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
   thinkingLevel: ThinkingLevel;
@@ -580,10 +583,19 @@ async function callOpenAI(params: ProtocolCallParams): Promise<ModelResponse> {
     params.onTextDelta || params.onToolCallReady || params.onToolCallDelta,
   );
 
+  const canUsePromptCacheKey = Boolean(
+    params.promptCacheKey &&
+      target.providerId === "openai" &&
+      !unsupportedPromptCacheKeyCache.has(cacheKey),
+  );
+
   const buildBaseBody = (): Record<string, unknown> => {
     const b: Record<string, unknown> = {
       model: params.model,
       messages: apiMessages,
+      ...(canUsePromptCacheKey && !unsupportedPromptCacheKeyCache.has(cacheKey)
+        ? { prompt_cache_key: params.promptCacheKey }
+        : {}),
       ...(wantStream
         ? unsupportedStreamOptionsCache.has(cacheKey)
           ? { stream: true }
@@ -781,6 +793,18 @@ async function callOpenAI(params: ProtocolCallParams): Promise<ModelResponse> {
   for (let compatRetry = 0; compatRetry < 3 && !res.ok; compatRetry += 1) {
     const errMsg = extractApiErrorMessage(res.data, res.status);
     if (
+      (res.status === 400 || res.status === 422) &&
+      !unsupportedPromptCacheKeyCache.has(cacheKey) &&
+      /prompt_cache_key/i.test(errMsg)
+    ) {
+      unsupportedPromptCacheKeyCache.add(cacheKey);
+      baseBody = buildBaseBody();
+      body = applyPatch(false);
+      resetStreamState();
+      res = await runRequest();
+      continue;
+    }
+    if (
       wantStream &&
       (res.status === 400 || res.status === 422) &&
       !unsupportedStreamOptionsCache.has(cacheKey) &&
@@ -956,6 +980,11 @@ async function callOpenAIResponses(params: ProtocolCallParams): Promise<ModelRes
     input,
     store: false,
     stream: true,
+    ...(params.promptCacheKey &&
+    target.providerId === "openai" &&
+    !unsupportedPromptCacheKeyCache.has(cacheKey)
+      ? { prompt_cache_key: params.promptCacheKey }
+      : {}),
   };
   if (params.tools.length > 0) {
     baseBody.tools = params.tools.map((t) => ({
@@ -2034,6 +2063,8 @@ export async function callModel(params: {
   systemPrompt: string;
   /** Optional dynamic tail kept separate from the stable KV-cached prefix (Anthropic cache_control + OpenAI/Gemini prefix reuse). */
   systemPromptDynamic?: string;
+  /** Optional stable session routing key for OpenAI / Responses API Prefix KV-Cache affinity. */
+  promptCacheKey?: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
   signal?: AbortSignal;
@@ -2102,6 +2133,7 @@ export async function callModel(params: {
         allowImages,
         systemPrompt: params.systemPrompt,
         systemPromptDynamic: params.systemPromptDynamic,
+        promptCacheKey: params.promptCacheKey,
         messages: params.messages,
         tools: params.tools,
         thinkingLevel,

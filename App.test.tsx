@@ -2841,6 +2841,7 @@ test("defaults modelSlots to 2 unified slots (control + background) with local d
       providerId: "openai",
       model: "gpt-6.1-terra",
       thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
+      fastThinkingLevel: "minimal",
     });
     expect(prev.modelSlots.background).toEqual({
       providerId: "openai",
@@ -5814,21 +5815,95 @@ test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execut
       }),
     ).toBe("none");
 
-    // 3. System prompt injects EXECUTION MODE (no LIVE VOICE narration or forced annotate_screen fallback)
+    // 3. System prompt injects EXECUTION MODE directly into immutable staticPrefix with EMPTY dynamicSections (pure append-only KV-cache)
     const execPrompt = buildSystemPromptParts(true, true, "帮我打开设置");
-    expect(execPrompt.dynamicSections.join("\n")).toContain("EXECUTION MODE");
+    expect(execPrompt.staticPrefix).toContain("EXECUTION MODE");
     expect(execPrompt.staticPrefix).not.toContain("LIVE VOICE (知行合一)");
+    expect(execPrompt.dynamicSections).toEqual([]);
 
-    // 4. Switching to Voice Mode restores LIVE VOICE narration and smooth mouse speed
+    // 4. Dual-speed panel-configurable fastThinkingLevel + Decision Model escalation + slim Execution Mode toolsets
+    const { classifyExecutionPromptLane, DualSpeedExecutionController } = await import("./src/agent/dual-speed");
+    const { getToolsForMode, inferExecutionToolGroups } = await import("./src/agent/tools");
+    const { getControlProvider, setControlFastThinkingLevel } = await import("./src/llm/providers");
+    const prevFastLevel = getControlProvider().fastThinkingLevel;
+    try {
+      setControlFastThinkingLevel("minimal");
+      expect(getControlProvider().fastThinkingLevel).toBe("minimal");
+      expect(classifyExecutionPromptLane("打开DeepSeek GitHub仓库并点开论文")).toBe("fast");
+      expect(classifyExecutionPromptLane("详细分析一下这个项目的架构设计方案")).toBe("deep");
+
+      const ctrl = new DualSpeedExecutionController({ initialLane: "fast" });
+      expect(
+        ctrl.resolveThinkingLevel({
+          executionMode: true,
+          fastThinkingLevel: "minimal",
+          deepThinkingLevel: "medium",
+        }),
+      ).toEqual({ level: "minimal", lane: "fast" });
+
+      // Decision Model unexpected popup / stall escalates transparently to panel's deepThinkingLevel
+      ctrl.applyDecisionVisualVerdict("unexpected_popup");
+      expect(
+        ctrl.resolveThinkingLevel({
+          executionMode: true,
+          fastThinkingLevel: "minimal",
+          deepThinkingLevel: "medium",
+        }),
+      ).toEqual({ level: "medium", lane: "deep" });
+      expect(ctrl.consumeEscalationNote()).toContain("意外弹窗");
+
+      // Progress returns cleanly to fast lane
+      ctrl.applyDecisionVisualVerdict("progress_ok");
+      ctrl.recordStepOutcome({
+        ranGuiMutation: true,
+        screenChanged: true,
+        hadToolError: false,
+        toolSignature: "mouse_click:1",
+      });
+      expect(
+        ctrl.resolveThinkingLevel({
+          executionMode: true,
+          fastThinkingLevel: "minimal",
+          deepThinkingLevel: "medium",
+        }),
+      ).toEqual({ level: "minimal", lane: "fast" });
+
+      // Slim Execution Mode toolset drops unused heavy tool groups & expands on demand
+      const slimPlain = getToolsForMode(true, {
+        liveScreenShare: true,
+        executionMode: true,
+        slimExecutionTools: true,
+        promptHint: "点开右上角的设置按钮",
+      });
+      expect(slimPlain.some((t) => t.name === "mouse_click")).toBe(true);
+      expect(slimPlain.some((t) => t.name === "enable_toolset")).toBe(true);
+      expect(slimPlain.some((t) => t.name === "web_search")).toBe(false);
+      expect(slimPlain.some((t) => t.name === "memory_save")).toBe(false);
+      expect(slimPlain.length).toBeLessThanOrEqual(15);
+
+      expect(inferExecutionToolGroups("打开DeepSeek GitHub仓库看论文")).toContain("web");
+      const slimWeb = getToolsForMode(true, {
+        liveScreenShare: true,
+        executionMode: true,
+        slimExecutionTools: true,
+        promptHint: "打开DeepSeek GitHub仓库看论文",
+      });
+      expect(slimWeb.some((t) => t.name === "web_search")).toBe(true);
+      expect(slimWeb.some((t) => t.name === "web_fetch")).toBe(true);
+    } finally {
+      setControlFastThinkingLevel(prevFastLevel);
+    }
+
+    // 5. Switching to Voice Mode restores LIVE VOICE narration and smooth mouse speed
     setInteractionMode("voice");
     expect(settings().interactionMode).toBe("voice");
     expect(settings().autoSpeakOutcome).toBe(true);
     expect(resolveEffectiveActionSpeed()).toBe(settings().mouseSpeed);
     const voicePrompt = buildSystemPromptParts(true, true, "帮我看看这里");
-    expect(voicePrompt.dynamicSections.join("\n")).not.toContain("EXECUTION MODE");
+    expect(voicePrompt.staticPrefix).not.toContain("EXECUTION MODE");
     expect(voicePrompt.staticPrefix).toContain("LIVE VOICE (知行合一)");
 
-    // 5. Visual fallback text formatter strips tags/markdown cleanly
+    // 6. Visual fallback text formatter strips tags/markdown cleanly
     expect(formatSilentVisualFallbackText("[TONE:warm] **已完成**：点击了右上角按钮。")).toBe(
       "已完成：点击了右上角按钮。",
     );

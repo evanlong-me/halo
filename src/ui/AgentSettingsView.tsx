@@ -37,6 +37,7 @@ import {
   resolveEffectiveKeyHint,
   resolveEffectiveProtocol,
   setActiveProviderId,
+  setControlFastThinkingLevel,
   setDecisionSlotEnabled,
   setModelSlot,
   setModelSlotThinkingLevel,
@@ -1105,9 +1106,51 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       borderColor: theme().dividerSoft,
                     }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                      思考深度
-                    </Text>
+                    <View style={{ gap: 1 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                        执行步思考
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
+                        执行模式高频操作步（建议极速）
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                      <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
+                        {(opt) => (
+                          <ChoiceChip
+                            label={opt().label}
+                            selected={() => controlSlot().fastThinkingLevel === opt().value}
+                            onPress={() => {
+                              setControlFastThinkingLevel(opt().value);
+                              playSfx("confirm");
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </View>
+
+                  <View
+                    style={{
+                      minHeight: 36,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      paddingVertical: 6,
+                      gap: 10,
+                      borderTopWidth: 1,
+                      borderColor: theme().dividerSoft,
+                    }}
+                  >
+                    <View style={{ gap: 1 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                        思考深度
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
+                        复杂推理、卡顿纠偏与语音模式
+                      </Text>
+                    </View>
                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
                       <Each of={THINKING_LEVEL_OPTIONS} key={(opt) => opt.value}>
                         {(opt) => (
@@ -1189,8 +1232,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         }}
                       >
                         {decisionState().enabled
-                          ? "毫秒级判断意图与界面状态，降低响应延迟"
-                          : "不开启也可以，默认由主脑自动完成判断"}
+                          ? "执行模式毫秒级分流快慢脑、验收界面进度与判断插话"
+                          : "不开启也可以，默认由主脑自动完成快慢切换"}
                       </Text>
                     </View>
                     <PillToggle

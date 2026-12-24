@@ -109,6 +109,8 @@ export interface ModelSlotSelection {
   providerId: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
+  /** Execution Mode fast-action burst thinking level (System 1, configurable in Agent Settings panel). */
+  fastThinkingLevel?: ThinkingLevel;
 }
 
 export interface ModelSlotsConfig {
@@ -116,6 +118,8 @@ export interface ModelSlotsConfig {
   decision?: DecisionSlotConfig;
   background: ModelSlotSelection;
 }
+
+export const DEFAULT_CONTROL_FAST_THINKING_LEVEL: ThinkingLevel = "minimal";
 
 export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
   control: "low",
@@ -1113,6 +1117,7 @@ function buildDefaultModelSlots(): ModelSlotsConfig {
       providerId: "openai",
       model: DEFAULT_CONTROL_MODEL_ID,
       thinkingLevel: DEFAULT_SLOT_THINKING_LEVELS.control,
+      fastThinkingLevel: DEFAULT_CONTROL_FAST_THINKING_LEVEL,
     },
     decision: buildDefaultDecisionSlot(),
     background: {
@@ -1199,6 +1204,12 @@ function sanitizeSlot(
   const thinkingLevel = raw?.thinkingLevel
     ? normalizeThinkingLevel(raw.thinkingLevel)
     : (fallback.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role]);
+  if (role === "control") {
+    const fastThinkingLevel = raw?.fastThinkingLevel
+      ? normalizeThinkingLevel(raw.fastThinkingLevel)
+      : (fallback.fastThinkingLevel ?? DEFAULT_CONTROL_FAST_THINKING_LEVEL);
+    return { providerId: preset.id, model, thinkingLevel, fastThinkingLevel };
+  }
   return { providerId: preset.id, model, thinkingLevel };
 }
 
@@ -1607,6 +1618,7 @@ export function getProviderForRole(role: ModelRoleId): {
   creds: ProviderCredentials;
   model: string;
   thinkingLevel: ThinkingLevel;
+  fastThinkingLevel: ThinkingLevel;
 } {
   const s = settings();
   if (role === "decision") {
@@ -1616,6 +1628,7 @@ export function getProviderForRole(role: ModelRoleId): {
       creds: dec.creds,
       model: dec.model,
       thinkingLevel: "minimal",
+      fastThinkingLevel: "minimal",
     };
   }
   const slot = s.modelSlots?.[role];
@@ -1624,6 +1637,9 @@ export function getProviderForRole(role: ModelRoleId): {
   const { preset, creds } = getProviderCreds(targetProviderId);
   const slotThinkingLevel = normalizeThinkingLevel(
     slot?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
+  );
+  const slotFastThinkingLevel = normalizeThinkingLevel(
+    slot?.fastThinkingLevel ?? DEFAULT_CONTROL_FAST_THINKING_LEVEL,
   );
 
   if (role === "background") {
@@ -1644,6 +1660,7 @@ export function getProviderForRole(role: ModelRoleId): {
       },
       model,
       thinkingLevel: slotThinkingLevel,
+      fastThinkingLevel: slotThinkingLevel,
     };
   }
 
@@ -1658,6 +1675,7 @@ export function getProviderForRole(role: ModelRoleId): {
     },
     model,
     thinkingLevel: slotThinkingLevel,
+    fastThinkingLevel: slotFastThinkingLevel,
   };
 }
 
@@ -1760,6 +1778,7 @@ export function getControlProvider(): {
   creds: ProviderCredentials;
   model: string;
   thinkingLevel: ThinkingLevel;
+  fastThinkingLevel: ThinkingLevel;
 } {
   return getProviderForRole("control");
 }
@@ -1842,6 +1861,22 @@ export function setModelSlotThinkingLevel(role: ModelRoleId, thinkingLevel: Thin
       [role]: {
         ...currentSlot,
         thinkingLevel: normalized,
+      },
+    },
+  });
+}
+
+export function setControlFastThinkingLevel(fastThinkingLevel: ThinkingLevel): void {
+  const s = settings();
+  const normalized = normalizeThinkingLevel(fastThinkingLevel);
+  const currentSlot = s.modelSlots?.control ?? buildDefaultModelSlots().control;
+  void saveSettings({
+    ...s,
+    modelSlots: {
+      ...s.modelSlots,
+      control: {
+        ...currentSlot,
+        fastThinkingLevel: normalized,
       },
     },
   });
