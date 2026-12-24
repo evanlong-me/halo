@@ -22,9 +22,9 @@ const CONFIDENCE_PRESETS: Array<{ value: number; label: string }> = [
 ];
 
 const TIMEOUT_PRESETS: Array<{ value: number; label: string }> = [
-  { value: 450, label: "450ms" },
-  { value: 650, label: "650ms" },
-  { value: 1000, label: "1 秒" },
+  { value: 450, label: "450 ms" },
+  { value: 650, label: "650 ms" },
+  { value: 1000, label: "1 s" },
 ];
 
 export function DecisionSlotControls() {

@@ -245,7 +245,7 @@ export function MainView(props: MainViewProps) {
     } else if (!isLocalVoiceReady()) {
       voiceNotice.set({
         ok: false,
-        text: "语音模式需下载离线语音包，可前往软件设置下载",
+        text: "语音模式需先下载离线语音包",
       });
     } else {
       voiceNotice.set(null);
@@ -699,7 +699,7 @@ export function MainView(props: MainViewProps) {
                       marginTop: 2,
                     }}
                   >
-                    说「没事了 / 拜拜」自动结束对话 · 遇到问题可直接跟 Halo 说「提交反馈」
+                    说「拜拜」结束对话 · 说「提交反馈」反馈问题
                   </Text>
                 </If>
               </View>

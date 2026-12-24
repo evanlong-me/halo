@@ -164,7 +164,7 @@ export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> =
     modelTag: "SenseVoice-Small-int8",
     required: false,
     badgeLabel: "推荐 · 可选",
-    summary: "约 228 MB，30–80ms 出字，支持按住说话实时上屏（中/英/日/韩/粤）",
+    summary: "228 MB · 30–80 ms 出字 · 边说边转",
   },
   asr: {
     id: "asr",
@@ -172,7 +172,7 @@ export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> =
     modelTag: "Qwen3-ASR-0.6B",
     required: false,
     badgeLabel: "可选",
-    summary: "约 1.75 GB，普通话、22 种方言与复杂中英混说（按需下载）",
+    summary: "1.75 GB · 22 种方言与中英混说",
   },
   tts: {
     id: "tts",
@@ -180,7 +180,7 @@ export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> =
     modelTag: "Qwen3-TTS-1.7B-8bit",
     required: false,
     badgeLabel: "语音模式可选",
-    summary: "约 2.87 GB，仅语音模式播报需要，执行模式完全不需要",
+    summary: "2.87 GB · 仅语音模式播报使用",
   },
 };
 
@@ -256,10 +256,10 @@ export function getVoiceReadinessSummary(
       hasError: false,
       missingBytes: 0,
       headline: voiceMode
-        ? "语音模式离线包已就绪"
+        ? "离线语音包已就绪"
         : asrFast.status === "ready"
-          ? "极速语音识别已就绪（SenseVoice）"
-          : "语音识别已就绪（Qwen3-ASR）",
+          ? "极速识别已就绪 · SenseVoice"
+          : "语音识别已就绪 · Qwen3-ASR",
       actionLabel: "查看",
     };
   }
@@ -280,12 +280,12 @@ export function getVoiceReadinessSummary(
   }
 
   const headline = !voiceMode
-    ? "按住说话可选装 SenseVoice 极速识别（约 228 MB，文字直发无需下载）"
+    ? "按住说话可下载极速识别 · 228 MB"
     : !asrReady && !ttsReady
-      ? "语音模式需要下载语音识别（推荐 228 MB）与语音播报包"
+      ? "语音模式需下载识别与播报包"
       : !asrReady
-        ? "语音模式还差语音识别包（推荐 228 MB SenseVoice）"
-        : "语音模式还差「语音播报」离线包（执行模式无需下载）";
+        ? "语音模式还差识别包 · 228 MB"
+        : "语音模式还差语音播报包";
 
   return {
     ready: false,

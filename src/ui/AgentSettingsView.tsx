@@ -1057,7 +1057,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                 <SettingsGroupHeader
                   title="模型分工"
                   icon={cpuIcon}
-                  right="配好「主脑」即可直接用"
+                  right="配好主脑即可使用"
                 />
 
                 {/* Card 1: 主脑 (Primary Brain — Required) */}
@@ -1094,7 +1094,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                           numberOfLines: 1,
                         }}
                       >
-                        负责看屏幕、对话理解与操作电脑
+                        看屏幕 · 理解对话 · 操作电脑
                       </Text>
                     </View>
                     {renderModelSelectPill("control", controlSlot)}
@@ -1118,7 +1118,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         执行步思考
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                        执行模式高频操作步（建议极速）
+                        常规操作步 · 建议极速
                       </Text>
                     </View>
                     <SegmentedControl<ThinkingLevel>
@@ -1148,7 +1148,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         思考深度
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                        复杂推理、卡顿纠偏与语音模式
+                        复杂推理 · 纠偏与语音模式
                       </Text>
                     </View>
                     <SegmentedControl<ThinkingLevel>
@@ -1175,7 +1175,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       }}
                     >
                       <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-                        {`${controlSlot().preset.shortName} 尚未完成接入，请先在下方登录或填写密钥`}
+                        {`${controlSlot().preset.shortName} 未配置 · 请在下方登录或填写密钥`}
                       </Text>
                       <UIButton
                         label="去配置"
@@ -1225,8 +1225,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                         }}
                       >
                         {decisionState().enabled
-                          ? "执行模式毫秒级分流快慢脑、验收界面进度与判断插话"
-                          : "不开启也可以，默认由主脑自动完成快慢切换"}
+                          ? "快速分流快慢脑 · 校验界面进度"
+                          : "可选加速 · 默认由主脑自动切换"}
                       </Text>
                     </View>
                     <PillToggle
@@ -1280,7 +1280,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                           }}
                         >
                           <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-                            {`${decisionSlot().preset.shortName} 未配置，当前将自动回退给主脑`}
+                            {`${decisionSlot().preset.shortName} 未配置 · 自动回退主脑`}
                           </Text>
                           <UIButton
                             label="去配置"
@@ -1333,7 +1333,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                           numberOfLines: 1,
                         }}
                       >
-                        后台提炼长期记忆与知识笔记，建议选便宜快速的模型
+                        后台提炼记忆与笔记 · 建议轻量模型
                       </Text>
                     </View>
                     {renderModelSelectPill("background", backgroundSlot)}
@@ -1379,7 +1379,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       }}
                     >
                       <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-                        {`${backgroundSlot().preset.shortName} 未配置，记忆整理暂未生效`}
+                        {`${backgroundSlot().preset.shortName} 未配置 · 暂未生效`}
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                         <If when={isProviderReady(controlSlot().preset.id)}>

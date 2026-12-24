@@ -108,10 +108,10 @@ export function UpdateSettingsSection() {
   const ver = () => getCurrentVersionSummary();
   const st = () => updateState();
   const pushHint = () => {
-    if (!settings().autoUpdateEnabled) return "已关闭自动检查与后台下载";
-    if (st().pushStatus === "connected") return "已连接更新服务 · 有新版本将自动后台下载";
-    if (st().pushStatus === "connecting") return "正在连接更新服务…";
-    return "有新版本时自动检测并在后台下载，准备好后提示安装";
+    if (!settings().autoUpdateEnabled) return "已关闭自动检查与下载";
+    if (st().pushStatus === "connected") return "已连接 · 新版本后台静默下载";
+    if (st().pushStatus === "connecting") return "连接更新服务中…";
+    return "自动检测新版本 · 后台下载就绪后提示";
   };
 
   return (
@@ -299,7 +299,7 @@ export function NetworkSettingsSection() {
   };
   const customValidation = () => {
     if (net().mode !== "custom") return null;
-    if (!net().proxyUrl.trim()) return "请填写如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891";
+    if (!net().proxyUrl.trim()) return "请填写代理地址 · 如 http://127.0.0.1:7890";
     const check = validateProxyUrl(net().proxyUrl);
     return check.ok ? null : (check.error ?? "代理地址格式有误");
   };
@@ -385,8 +385,8 @@ export function NetworkSettingsSection() {
           >
             <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().textFaint }}>
               {sysProxy()
-                ? `macOS 系统代理：${sysProxy()!.summary}`
-                : "对模型请求、联网搜索、OAuth、离线语音下载与 MCP 全部生效"}
+                ? `系统代理 · ${sysProxy()!.summary}`
+                : "对模型、搜索、离线语音与扩展工具生效"}
             </Text>
             <If
               when={
@@ -581,7 +581,7 @@ export function MemoryCompanionSettingsSection() {
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>记住我的偏好</Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              对话时自动参考你的称呼、常用习惯与近期重点
+              对话时参考称呼、习惯与近期重点
             </Text>
           </View>
           <PillToggle
@@ -611,7 +611,7 @@ export function MemoryCompanionSettingsSection() {
               自动学习与整理记忆
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              交流后在后台悄悄提炼长期偏好，不打扰对话，可随时撤回
+              后台提炼长期偏好 · 可随时撤回
             </Text>
           </View>
           <PillToggle
@@ -639,7 +639,7 @@ export function MemoryCompanionSettingsSection() {
               <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>称呼</Text>
               <Input
                 value={memoryProfile().preferredName}
-                placeholder="例如 小林"
+                placeholder="如：小林"
                 onChange={({ value }) => void updateMemoryProfile({ preferredName: value })}
                 style={inputBoxStyle()}
               />
@@ -650,7 +650,7 @@ export function MemoryCompanionSettingsSection() {
               </Text>
               <Input
                 value={memoryProfile().currentFocus}
-                placeholder="例如 准备季度汇报"
+                placeholder="如：准备季度汇报"
                 onChange={({ value }) => void updateMemoryProfile({ currentFocus: value })}
                 style={inputBoxStyle()}
               />
@@ -660,7 +660,7 @@ export function MemoryCompanionSettingsSection() {
             <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>常用偏好</Text>
             <Input
               value={memoryProfile().preferences}
-              placeholder="例如 回答直接给结论，表达简洁"
+              placeholder="如：结论先行，表达简洁"
               onChange={({ value }) => void updateMemoryProfile({ preferences: value })}
               style={inputBoxStyle()}
             />
@@ -889,7 +889,7 @@ export function KnowledgeAndProactiveSettingsSection() {
                 启用个人知识库
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                沉淀资料笔记，或只读关联 Obsidian 等本地 Markdown 目录
+                沉淀笔记 · 支持只读关联本地 Markdown 目录
               </Text>
             </View>
             <PillToggle
@@ -925,7 +925,7 @@ export function KnowledgeAndProactiveSettingsSection() {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Input
                 value={newDirDraft()}
-                placeholder="添加本地笔记文件夹（仅读取，不修改原文件）"
+                placeholder="添加本地笔记目录（只读）"
                 onChange={({ value }) => newDirDraft.set(value)}
                 onSubmit={handleAddExternalDir}
                 style={{ ...inputBoxStyle(), flex: 1 }}
@@ -1325,7 +1325,7 @@ export function SkillsAndMcpSettingsSection() {
                 <If when={newMcpTransport() === "http"}>
                   <Input
                     value={newMcpUrl()}
-                    placeholder="输入工具服务地址（以 https:// 开头）"
+                    placeholder="服务地址（https:// 开头）"
                     onChange={({ value }) => newMcpUrl.set(value)}
                     style={inputBoxStyle()}
                   />
@@ -1340,7 +1340,7 @@ export function SkillsAndMcpSettingsSection() {
                     />
                     <Input
                       value={newMcpArgs()}
-                      placeholder="参数（空格分隔）"
+                      placeholder="启动参数（空格分隔）"
                       onChange={({ value }) => newMcpArgs.set(value)}
                       style={{ ...inputBoxStyle(), flex: 2 }}
                     />

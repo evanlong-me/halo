@@ -305,11 +305,11 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}>
                 {isVoiceInteractionMode()
-                  ? "下载极速识别与语音播报即可开启完整语音模式"
-                  : "下载 228 MB 极速流式识别即可按住说话（其余均为可选）"}
+                  ? "下载识别与播报包，开启语音模式"
+                  : "下载极速识别包 · 开启按住说话"}
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                {`本地运行零隐私外传 · 预计约 ${formatBytes(voiceReadiness().missingBytes)}`}
+                {`本地运行 · 约 ${formatBytes(voiceReadiness().missingBytes)}`}
               </Text>
             </View>
             <UIButton
@@ -382,7 +382,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
               {isTtsReady()
                 ? getVoiceDialectProfile(settings().localTtsVoice).dialectLabel
-                : "需先下载 Qwen3-TTS-1.7B-8bit"}
+                : "需先下载语音播报包"}
             </Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -496,8 +496,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
               {settings().localAsrEngine === "qwen"
-                ? "Qwen3-ASR（1.75 GB）：多方言与专业英文高精度"
-                : "SenseVoice 极速（228 MB）：30–80ms 边说边转（未下载时自动回退 Qwen3）"}
+                ? "1.75 GB · 方言与中英混说高精度"
+                : "228 MB · 30–80 ms 极速流式识别"}
             </Text>
           </View>
           <SegmentedControl<"sensevoice" | "qwen">
@@ -533,8 +533,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
               {isVoiceInteractionMode()
-                ? "语音模式：边说边做、等待语音播报自然衔接"
-                : "执行模式（默认）：极速执行，不等待语音播报"}
+                ? "边说边做 · 等待播报自然衔接"
+                : "极速执行 · 跳过语音播报"}
             </Text>
           </View>
           <SegmentedControl<"execution" | "voice">
@@ -568,7 +568,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               操作音效
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              按键确认与状态切换时播放轻提示音
+              确认与状态切换轻提示音
             </Text>
           </View>
           <PillToggle
@@ -836,7 +836,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                         >
                           {voiceReadiness().downloading
                             ? `离线语音包下载中 ${Math.round(voiceReadiness().progress * 100)}%`
-                            : "实时对话与按住说话需先下载离线语音包"}
+                            : "按住说话与实时对话需离线语音包"}
                         </Text>
                       </View>
                       <UIButton
@@ -873,7 +873,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                         手动接管自动暂停
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        执行长任务时移动鼠标自动暂停并保留当前进度，避免抢光标
+                        任务中移动鼠标即暂停 · 保留当前进度
                       </Text>
                     </View>
                     <PillToggle
@@ -979,7 +979,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           color: theme().textFaint,
                         }}
                       >
-                        退出登录不会解除本机硬件绑定；如需换机请联系管理员后台重置。
+                        退出不解绑本机 · 换机请联系管理员
                       </Text>
                     </View>
                   </View>
@@ -1048,10 +1048,10 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   >
                     <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
-                        直接提交问题反馈
+                        提交问题反馈
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        也可在对话中直接让 Halo 反馈问题，自动附带脱敏日志
+                        对话中也可直接反馈 · 自动附带脱敏日志
                       </Text>
                     </View>
                     <UIButton

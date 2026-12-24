@@ -238,7 +238,7 @@ export function FeedbackPromptWindow() {
             {/* Multiline Description Field */}
             <View style={{ flex: 1, gap: 4, minHeight: 118 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                详细描述（支持直接编辑修改）
+                详细描述
               </Text>
               <Input
                 multiline
@@ -260,7 +260,7 @@ export function FeedbackPromptWindow() {
             <Input
               value={draft()?.contact ?? ""}
               onChange={({ value }) => updatePendingFeedbackDraft({ contact: value })}
-              placeholder="联系方式（选填，邮箱或微信，方便跟进）"
+              placeholder="联系方式（选填 · 邮箱或微信）"
               style={{ ...inputBoxStyle(), fontSize: 11.5 }}
             />
 
@@ -290,7 +290,7 @@ export function FeedbackPromptWindow() {
                     numberOfLines: 1,
                   }}
                 >
-                  {draft()?.includeLogs ? "附带自动脱敏诊断日志" : "仅提交文字与环境摘要"}
+                  {draft()?.includeLogs ? "附带脱敏诊断日志" : "仅提交文字与环境摘要"}
                 </Text>
                 <Text
                   style={{
@@ -302,8 +302,8 @@ export function FeedbackPromptWindow() {
                   }}
                 >
                   {draft()?.includeLogs
-                    ? `共 ${draft()?.logEntries.length ?? 0} 条日志 · 约 ${formatKb(draft()?.estimatedBytes ?? 0)}（已自动脱敏）`
-                    : "不会上传本地运行日志"}
+                    ? `${draft()?.logEntries.length ?? 0} 条日志 · 约 ${formatKb(draft()?.estimatedBytes ?? 0)} · 已自动脱敏`
+                    : "不上传本地日志"}
                 </Text>
               </View>
               <PillToggle

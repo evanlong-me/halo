@@ -93,10 +93,10 @@ export function AccountGateView() {
 
             <Text style={{ ...TEXT_BASE, fontSize: 12, lineHeight: 18, color: theme().textMuted }}>
               {isIntegrityBlocked()
-                ? state().error || "请从官网重新下载未修改的官方安装包，并关闭调试或注入工具后重试。"
+                ? state().error || "请从官网重新下载官方安装包，并关闭调试工具后重试"
                 : isOtpStep()
                   ? `验证码已发送至 ${state().pendingEmail}`
-                  : "输入内测报名邮箱以激活，每账号仅绑定当前这台 Mac。"}
+                  : "输入内测邮箱激活 · 每账号绑定当前 Mac"}
             </Text>
           </View>
 

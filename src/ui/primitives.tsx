@@ -757,10 +757,6 @@ export function SegmentedControl<T extends string>(props: {
                   backgroundColor: fallbackActive() ? theme().bgPillActive : "transparent",
                   borderWidth: fallbackActive() ? 0.5 : 0,
                   borderColor: fallbackActive() ? theme().borderWindow : "transparent",
-                  ...TRANSITION_FAST,
-                }}
-                hoverStyle={{
-                  backgroundColor: selected() ? "transparent" : theme().bgRowHover,
                 }}
               >
                 <Text
