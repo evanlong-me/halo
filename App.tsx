@@ -72,6 +72,7 @@ import {
   updateState,
 } from "./src/agent/updater";
 import {
+  isAsrReady,
   isLocalVoiceReady,
   outcomeSpeaking,
   refreshVoiceStatus,
@@ -87,6 +88,7 @@ import {
   hotkeyConfigToGlobalShortcutString,
   isProviderUsingOAuth,
   isSameHotkey,
+  isVoiceInteractionMode,
   loadSettings,
   settings,
 } from "./src/llm/providers";
@@ -206,7 +208,11 @@ function HaloApp() {
     warmUpProviderTls(ctrl.preset, ctrl.creds);
     syncSfxEnabled(settings().soundEffectsEnabled);
     void refreshVoiceStatus().then((st) => {
-      if (st.asr.status === "ready" || st.tts.status === "ready") {
+      if (
+        st.asrFast?.status === "ready" ||
+        st.asr.status === "ready" ||
+        st.tts.status === "ready"
+      ) {
         void Native.voicePrewarm().catch(() => undefined);
       }
     });
@@ -247,7 +253,14 @@ function HaloApp() {
     if (!isLocalVoiceReady()) {
       openAppSettings("audio");
       showMainWindow();
-      voiceNotice.set({ ok: false, text: "请先下载必需的离线语音包（语音识别与播报）" });
+      voiceNotice.set({
+        ok: false,
+        text: isVoiceInteractionMode()
+          ? isAsrReady()
+            ? "语音模式需下载「语音播报」离线包，或切回执行模式直接使用"
+            : "语音模式需下载离线语音识别与播报包"
+          : "请先下载「极速流式识别」离线包（仅约 228 MB）以开启语音下令",
+      });
       playSfx("error");
       return false;
     }

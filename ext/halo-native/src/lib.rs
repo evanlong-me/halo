@@ -169,6 +169,7 @@ struct StreamMicBargeInArgs {
 struct VoiceTranscribePcmArgs {
     base64_pcm: String,
     sample_rate: Option<u32>,
+    engine: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -506,6 +507,7 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
             to_json(&voice::transcribe_pcm_base64(
                 &args.base64_pcm,
                 args.sample_rate.unwrap_or(16_000),
+                args.engine.as_deref(),
             )?)
         }
         "voice_tts_enqueue" => {

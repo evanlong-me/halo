@@ -515,8 +515,10 @@ test("opens Agent settings and App settings as separate views and switches provi
   expect(app.texts()).toContain("执行模式");
   expect(app.texts()).toContain("语音模式");
   expect(app.texts()).toContain("操作音效");
-  expect(app.texts()).toContain("离线语音包");
-  expect(app.texts()).toContain("语音识别");
+  expect(app.texts()).toContain("离线语音包（按需可选）");
+  expect(app.texts()).toContain("极速流式识别");
+  expect(app.texts()).toContain("SenseVoice-Small-int8");
+  expect(app.texts()).toContain("多语言高精度识别");
   expect(app.texts()).toContain("语音播报");
   expect(app.texts()).toContain("Qwen3-ASR-0.6B");
   expect(app.texts()).toContain("Qwen3-TTS-1.7B-8bit");
@@ -5201,14 +5203,20 @@ test("serialized native cursor transport strictly orders hide after in-flight mo
   }
 });
 
-test("voice readiness summary exposes required model tags and guides missing, downloading, error, and ready states", () => {
+test("voice readiness summary exposes optional SenseVoice/Qwen3/TTS packs and adapts cleanly to Execution vs Voice mode", () => {
+  expect(LOCAL_VOICE_MODEL_META.asr_fast.modelTag).toBe("SenseVoice-Small-int8");
+  expect(LOCAL_VOICE_MODEL_META.asr_fast.required).toBe(false);
   expect(LOCAL_VOICE_MODEL_META.asr.modelTag).toBe("Qwen3-ASR-0.6B");
-  expect(LOCAL_VOICE_MODEL_META.asr.required).toBe(true);
+  expect(LOCAL_VOICE_MODEL_META.asr.required).toBe(false);
   expect(LOCAL_VOICE_MODEL_META.tts.modelTag).toBe("Qwen3-TTS-1.7B-8bit");
-  expect(LOCAL_VOICE_MODEL_META.tts.required).toBe(true);
-  expect(Object.keys(LOCAL_VOICE_MODEL_META)).toEqual(["asr", "tts"]);
+  expect(LOCAL_VOICE_MODEL_META.tts.required).toBe(false);
+  expect(Object.keys(LOCAL_VOICE_MODEL_META)).toEqual(["asr_fast", "asr", "tts"]);
 
-  const baseModel = (id: "asr" | "tts", status: "not_downloaded" | "downloading" | "ready" | "error", progress = 0) => ({
+  const baseModel = (
+    id: "asr_fast" | "asr" | "tts",
+    status: "not_downloaded" | "downloading" | "ready" | "error",
+    progress = 0,
+  ) => ({
     id,
     name: LOCAL_VOICE_MODEL_META[id].title,
     status,
@@ -5221,55 +5229,91 @@ test("voice readiness summary exposes required model tags and guides missing, do
     error: status === "error" ? "网络中断" : null,
   });
 
-  const bothMissing = getVoiceReadinessSummary({
-    asr: baseModel("asr", "not_downloaded"),
-    tts: baseModel("tts", "not_downloaded"),
-    recording: false,
-    speaking: false,
-    voices: [],
-  });
+  // Execution mode: ready as soon as ANY ASR pack (SenseVoice or Qwen3) is ready; TTS is optional!
+  const execReadyWithSenseVoice = getVoiceReadinessSummary(
+    {
+      asrFast: baseModel("asr_fast", "ready", 1),
+      asr: baseModel("asr", "not_downloaded"),
+      tts: baseModel("tts", "not_downloaded"),
+      recording: false,
+      speaking: false,
+      voices: [],
+    },
+    { voiceMode: false },
+  );
+  expect(execReadyWithSenseVoice.ready).toBe(true);
+  expect(execReadyWithSenseVoice.readyRequiredCount).toBe(1);
+
+  // Voice mode: requires 1 ASR + TTS
+  const bothMissing = getVoiceReadinessSummary(
+    {
+      asrFast: baseModel("asr_fast", "not_downloaded"),
+      asr: baseModel("asr", "not_downloaded"),
+      tts: baseModel("tts", "not_downloaded"),
+      recording: false,
+      speaking: false,
+      voices: [],
+    },
+    { voiceMode: true },
+  );
   expect(bothMissing.ready).toBe(false);
   expect(bothMissing.readyRequiredCount).toBe(0);
   expect(bothMissing.actionLabel).toBe("去下载");
 
-  const oneMissing = getVoiceReadinessSummary({
-    asr: baseModel("asr", "ready", 1),
-    tts: baseModel("tts", "not_downloaded"),
-    recording: false,
-    speaking: false,
-    voices: [],
-  });
+  const oneMissing = getVoiceReadinessSummary(
+    {
+      asrFast: baseModel("asr_fast", "not_downloaded"),
+      asr: baseModel("asr", "ready", 1),
+      tts: baseModel("tts", "not_downloaded"),
+      recording: false,
+      speaking: false,
+      voices: [],
+    },
+    { voiceMode: true },
+  );
   expect(oneMissing.ready).toBe(false);
   expect(oneMissing.readyRequiredCount).toBe(1);
   expect(oneMissing.headline).toContain("语音播报");
 
-  const downloading = getVoiceReadinessSummary({
-    asr: baseModel("asr", "downloading", 0.4),
-    tts: baseModel("tts", "downloading", 0.2),
-    recording: false,
-    speaking: false,
-    voices: [],
-  });
+  const downloading = getVoiceReadinessSummary(
+    {
+      asrFast: baseModel("asr_fast", "not_downloaded"),
+      asr: baseModel("asr", "downloading", 0.4),
+      tts: baseModel("tts", "downloading", 0.2),
+      recording: false,
+      speaking: false,
+      voices: [],
+    },
+    { voiceMode: true },
+  );
   expect(downloading.downloading).toBe(true);
   expect(Math.round(downloading.progress * 100)).toBe(30);
 
-  const errored = getVoiceReadinessSummary({
-    asr: baseModel("asr", "error"),
-    tts: baseModel("tts", "ready", 1),
-    recording: false,
-    speaking: false,
-    voices: [],
-  });
+  const errored = getVoiceReadinessSummary(
+    {
+      asrFast: baseModel("asr_fast", "not_downloaded"),
+      asr: baseModel("asr", "error"),
+      tts: baseModel("tts", "ready", 1),
+      recording: false,
+      speaking: false,
+      voices: [],
+    },
+    { voiceMode: true },
+  );
   expect(errored.hasError).toBe(true);
   expect(errored.actionLabel).toBe("去重试");
 
-  const ready = getVoiceReadinessSummary({
-    asr: baseModel("asr", "ready", 1),
-    tts: baseModel("tts", "ready", 1),
-    recording: false,
-    speaking: false,
-    voices: [],
-  });
+  const ready = getVoiceReadinessSummary(
+    {
+      asrFast: baseModel("asr_fast", "ready", 1),
+      asr: baseModel("asr", "not_downloaded"),
+      tts: baseModel("tts", "ready", 1),
+      recording: false,
+      speaking: false,
+      voices: [],
+    },
+    { voiceMode: true },
+  );
   expect(ready.ready).toBe(true);
   expect(ready.readyRequiredCount).toBe(2);
 });
@@ -5868,7 +5912,7 @@ test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execut
         }),
       ).toEqual({ level: "minimal", lane: "fast" });
 
-      // Slim Execution Mode toolset drops unused heavy tool groups & expands on demand
+      // Slim Execution Mode toolset keeps full visual/4D tools (annotate_screen, mouse_sketch, sweep) while dropping unused heavy groups
       const slimPlain = getToolsForMode(true, {
         liveScreenShare: true,
         executionMode: true,
@@ -5876,10 +5920,12 @@ test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execut
         promptHint: "点开右上角的设置按钮",
       });
       expect(slimPlain.some((t) => t.name === "mouse_click")).toBe(true);
+      expect(slimPlain.some((t) => t.name === "annotate_screen")).toBe(true);
+      expect(slimPlain.some((t) => t.name === "mouse_sketch")).toBe(true);
       expect(slimPlain.some((t) => t.name === "enable_toolset")).toBe(true);
       expect(slimPlain.some((t) => t.name === "web_search")).toBe(false);
       expect(slimPlain.some((t) => t.name === "memory_save")).toBe(false);
-      expect(slimPlain.length).toBeLessThanOrEqual(15);
+      expect(slimPlain.length).toBeLessThanOrEqual(17);
 
       expect(inferExecutionToolGroups("打开DeepSeek GitHub仓库看论文")).toContain("web");
       const slimWeb = getToolsForMode(true, {

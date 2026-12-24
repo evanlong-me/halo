@@ -1404,12 +1404,12 @@ const CANVAS_SKETCHING_RULE = [
 ].join("\n");
 
 const EXECUTION_MODE_RULE = [
-  "EXECUTION MODE (双速极速执行模式 — 无语音播报):",
+  "EXECUTION MODE (双速极速执行模式 — 视觉直达，无语音播报等待):",
   "- Act directly and decisively with tool calls; zero pre-action chatter or filler prose.",
-  "- You watch a live full-resolution screen stream (`normalized` 0..1000). Batch deterministic adjacent actions in the SAME turn whenever safe (e.g. click + type, hotkey chains, or circling 2-3 highlights with `annotate_screen` + `keep_existing: true`) to minimize cloud round-trips.",
-  "- NEVER call `annotate_screen` unless the user explicitly asks to circle, highlight, point out, draw, or write on screen.",
-  "- If you need web search, shell/clipboard, canvas drawing, memory/knowledge, diagnostics, or MCP tools not currently listed, call `enable_toolset` once to unlock them.",
-  "- Finish with 1 crisp sentence.",
+  "- You watch a live full-resolution screen stream (`normalized` 0..1000). Batch deterministic adjacent actions in the SAME turn whenever safe (e.g. click + type, hotkey chains, or circling/underlining 2-3 highlights with `annotate_screen` + `keep_existing: true`) to minimize cloud round-trips.",
+  "- FULL VISUAL & 4D CAPABILITIES ALWAYS ACTIVE: Use `annotate_screen` (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `check`, `text`, `keep_existing: true`) to circle, underline, point out, or write concise visual notes directly on screen whenever explaining, answering a screen question, or highlighting targets; use `mouse_sketch` with 4D `light`/`medium`/`heavy` brushwork (`weight` / `pressure`) whenever sketching or drawing on any canvas/whiteboard.",
+  "- If you need web search, shell/clipboard, memory/knowledge, diagnostics, or MCP tools not currently listed, call `enable_toolset` once to unlock them.",
+  "- Finish with 1 crisp, clear summary sentence (displayed in Halo's panel & on-screen note).",
 ].join("\n");
 
 /**
@@ -4805,6 +4805,13 @@ async function runLoop(
               contextHint: lastUserText,
               allowSystemFallback: forceSpeakOutcome,
             });
+          } else if (!lastAnnotatedTarget && !pointedToTarget) {
+            const mainState = Window.get("main")?.state();
+            const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
+            if (!mainVisibleAndFocused) {
+              const visualNote = extractSpokenSummary(displayText) || displayText;
+              void showSilentVisualFallbackNote(visualNote);
+            }
           }
         }
         if (runId === activeRunId) {
@@ -7924,6 +7931,21 @@ export async function startRealtimeSession(
             liveTaskPlan.update((prev) =>
               prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
             );
+          }
+          // In Execution Mode, when Halo finishes with a text answer and didn't already draw/annotate
+          // on screen, display a crisp non-blocking visual note on screen whenever the main panel is hidden.
+          if (
+            !isVoiceInteractionMode() &&
+            cleanReply &&
+            !turnUsedAnnotateScreen &&
+            !turnAbort.signal.aborted &&
+            activeTurnRunId === myTurnRunId
+          ) {
+            const mainState = Window.get("main")?.state();
+            const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
+            if (!mainVisibleAndFocused) {
+              void showSilentVisualFallbackNote(cleanReply);
+            }
           }
           break;
         }

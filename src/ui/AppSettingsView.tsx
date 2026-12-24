@@ -49,6 +49,7 @@ import {
   setInteractionMode,
   setLiveToggleEnabled,
   setLiveToggleHotkey,
+  setLocalAsrEngine,
   setLocalTtsVoice,
   setMouseTakeoverGuard,
   setPttEnabled,
@@ -204,7 +205,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   color: meta.required && !isReady() ? theme().amber : theme().textFaint,
                 }}
               >
-                {meta.required ? "必需" : "可选"}
+                {meta.badgeLabel}
               </Text>
             </View>
             <Text
@@ -267,19 +268,21 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const renderOfflinePacksSection = () => (
     <View>
       <SettingsGroupHeader
-        title="离线语音包"
+        title="离线语音包（按需可选）"
         icon={downloadIcon}
         dotColor={
           isLocalVoiceReady()
             ? theme().emerald
             : voiceReadiness().hasError
               ? theme().rose
-              : theme().amber
+              : theme().textFaint
         }
         right={
           isLocalVoiceReady()
-            ? "必需 2/2 · 已就绪"
-            : `必需 ${voiceReadiness().readyRequiredCount}/2`
+            ? isVoiceInteractionMode()
+              ? "语音模式已就绪"
+              : "语音输入已就绪"
+            : "可选下载"
         }
       />
       <View style={settingsCardStyle()}>
@@ -300,14 +303,16 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           >
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}>
-                实时对话需先下载语音识别与播报
+                {isVoiceInteractionMode()
+                  ? "下载极速识别与语音播报即可开启完整语音模式"
+                  : "下载 228 MB 极速流式识别即可按住说话（其余均为可选）"}
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                {`本地运行零隐私外传 · 剩余约 ${formatBytes(voiceReadiness().missingBytes)}`}
+                {`本地运行零隐私外传 · 预计约 ${formatBytes(voiceReadiness().missingBytes)}`}
               </Text>
             </View>
             <UIButton
-              label="一键下载必需"
+              label={isVoiceInteractionMode() ? "一键下载" : "下载极速识别"}
               variant="primary"
               size="md"
               onPress={() => {
@@ -318,6 +323,24 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           </View>
         </If>
 
+        {renderOfflineModelRow({
+          id: "asr_fast",
+          state: () =>
+            voiceStatus().asrFast ?? {
+              id: "asr_fast",
+              name: "极速流式识别",
+              status: "not_downloaded",
+              downloadedBytes: 0,
+              totalBytes: 239_315_000,
+              progress: 0,
+              speedBytesPerSec: 0,
+              sourceLabel: "",
+              currentFile: "",
+              error: null,
+            },
+          fallbackTotalBytes: 239_315_000,
+          borderedBottom: true,
+        })}
         {renderOfflineModelRow({
           id: "asr",
           state: () => voiceStatus().asr,
@@ -449,6 +472,49 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               size="md"
               disabled={() => !isTtsReady()}
               onPress={() => void previewLocalVoice(settings().localTtsVoice)}
+            />
+          </View>
+        </View>
+
+        <View
+          style={{
+            minHeight: 50,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            gap: 10,
+            borderBottomWidth: 1,
+            borderColor: theme().dividerSoft,
+          }}
+        >
+          <View style={{ gap: 1, flex: 1, minWidth: 0 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              语音识别引擎
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+              {settings().localAsrEngine === "qwen"
+                ? "Qwen3-ASR（1.75 GB）：多方言与专业英文高精度"
+                : "SenseVoice 极速（228 MB）：30–80ms 边说边转（未下载时自动回退 Qwen3）"}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <ChoiceChip
+              label="SenseVoice 极速"
+              selected={() => settings().localAsrEngine !== "qwen"}
+              onPress={() => {
+                setLocalAsrEngine("sensevoice");
+                playSfx("confirm");
+              }}
+            />
+            <ChoiceChip
+              label="Qwen3 多语言"
+              selected={() => settings().localAsrEngine === "qwen"}
+              onPress={() => {
+                setLocalAsrEngine("qwen");
+                playSfx("confirm");
+              }}
             />
           </View>
         </View>

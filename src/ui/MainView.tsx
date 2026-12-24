@@ -275,6 +275,25 @@ export function MainView(props: MainViewProps) {
     return null;
   };
 
+  const executionFeatureTags = (): string[] => {
+    const items = liveTimeline();
+    const tags: string[] = [];
+    const add = (label: string) => {
+      if (!tags.includes(label)) tags.push(label);
+    };
+    for (const item of items) {
+      const t = item.title;
+      if (item.kind === "assistant" && t.trim()) add("文字");
+      if (item.kind === "tool") {
+        if (/(?:circle|圈|标注)/.test(t)) add("画圈");
+        if (/(?:line|underline|arrow|highlight|box|划线|画线|下划线|箭头|高亮)/.test(t)) add("画线");
+        if (/(?:勾勒|笔触|轻笔|重笔)/.test(t)) add("4D 笔触");
+        if (/(?:写字)/.test(t)) add("屏幕文字");
+      }
+    }
+    return tags.slice(0, 4);
+  };
+
   const submitVoicePrompt = (text: string) => {
     const val = text.trim();
     if (!val) return;
@@ -569,11 +588,7 @@ export function MainView(props: MainViewProps) {
       <Scroll style={{ flex: 1 }}>
         <If when={currentSession() === null}>
           <View style={{ paddingBottom: 14 }}>
-            <If
-              when={
-                (realtimeLiveActive() || realtimeLiveConnecting()) && liveTimeline().length > 0
-              }
-            >
+            <If when={liveTimeline().length > 0}>
               <View
                 style={{
                   marginHorizontal: 12,
@@ -597,8 +612,12 @@ export function MainView(props: MainViewProps) {
                     gap: 8,
                   }}
                 >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <StatusDot color={theme().emerald} size={3.5} pulse />
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                    <StatusDot
+                      color={theme().emerald}
+                      size={3.5}
+                      pulse={realtimeLiveActive() || realtimeLiveConnecting() || agentStatus() === "running"}
+                    />
                     <Text
                       style={{
                         ...TEXT_BASE,
@@ -607,36 +626,84 @@ export function MainView(props: MainViewProps) {
                         color: theme().textMuted,
                       }}
                     >
-                      实时对话与同步操控
+                      {realtimeLiveActive() || realtimeLiveConnecting()
+                        ? isVoiceInteractionMode()
+                          ? "实时对话与同步操控"
+                          : "极速执行中"
+                        : "执行结果与视觉呈现"}
                     </Text>
+                    <Each of={executionFeatureTags()} key={(tag) => tag}>
+                      {(tag) => (
+                        <View
+                          style={{
+                            paddingHorizontal: 5,
+                            paddingVertical: 1,
+                            borderRadius: 4,
+                            borderCurve: "continuous",
+                            backgroundColor: theme().bgPillSubtle,
+                            borderWidth: 0.5,
+                            borderColor: theme().dividerSoft,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              ...TEXT_BASE,
+                              fontSize: 9.5,
+                              color: theme().textSecondary,
+                            }}
+                          >
+                            {tag()}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
                   </View>
-                  <If
-                    when={Boolean(
-                      [...liveTimeline()].reverse().find((i) => i.kind === "assistant")?.title,
-                    )}
-                  >
-                    <UIButton
-                      label={outcomeSpeaking() || voiceStatus().speaking ? "停止播报" : "播报"}
-                      icon={volumeIcon}
-                      variant="secondary"
-                      size="sm"
-                      tone={() =>
-                        outcomeSpeaking() || voiceStatus().speaking ? "emerald" : "default"
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    <If
+                      when={Boolean(
+                        [...liveTimeline()].reverse().find((i) => i.kind === "assistant")?.title,
+                      )}
+                    >
+                      <UIButton
+                        label={outcomeSpeaking() || voiceStatus().speaking ? "停止播报" : "播报"}
+                        icon={volumeIcon}
+                        variant="secondary"
+                        size="sm"
+                        tone={() =>
+                          outcomeSpeaking() || voiceStatus().speaking ? "emerald" : "default"
+                        }
+                        onPress={() => {
+                          const latestReply =
+                            [...liveTimeline()]
+                              .reverse()
+                              .find((i) => i.kind === "assistant")
+                              ?.title?.trim() ?? "";
+                          if (!latestReply) return;
+                          playSfx("confirm");
+                          void toggleSpeakOutcome(extractSpokenSummary(latestReply) || latestReply);
+                        }}
+                      />
+                    </If>
+                    <If
+                      when={
+                        !realtimeLiveActive() &&
+                        !realtimeLiveConnecting() &&
+                        agentStatus() !== "running"
                       }
-                      onPress={() => {
-                        const latestReply =
-                          [...liveTimeline()]
-                            .reverse()
-                            .find((i) => i.kind === "assistant")
-                            ?.title?.trim() ?? "";
-                        if (!latestReply) return;
-                        playSfx("confirm");
-                        void toggleSpeakOutcome(extractSpokenSummary(latestReply) || latestReply);
-                      }}
-                    />
-                  </If>
+                    >
+                      <UIButton
+                        label="清除"
+                        variant="ghost"
+                        size="sm"
+                        onPress={() => {
+                          playSfx("back");
+                          liveTimeline.set([]);
+                        }}
+                      />
+                    </If>
+                  </View>
                 </View>
-                <Each of={liveTimeline().slice(-4)} key={(item) => item.id}>
+                <Each of={liveTimeline().slice(-6)} key={(item) => item.id}>
                   {(item) => (
                     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
                       <Text

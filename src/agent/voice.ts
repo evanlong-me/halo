@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import { settings } from "../llm/providers";
+import { isVoiceInteractionMode, settings } from "../llm/providers";
 import {
   Native,
   type CapturedScreen,
@@ -9,7 +9,21 @@ import {
 } from "../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
 
+const DEFAULT_ASR_FAST_STATE: VoiceModelState = {
+  id: "asr_fast",
+  name: "极速流式识别",
+  status: "not_downloaded",
+  downloadedBytes: 0,
+  totalBytes: 239_200_000,
+  progress: 0,
+  speedBytesPerSec: 0,
+  sourceLabel: "",
+  currentFile: "",
+  error: null,
+};
+
 const DEFAULT_VOICE_STATUS: VoiceStatusResult = {
+  asrFast: DEFAULT_ASR_FAST_STATE,
   asr: {
     id: "asr",
     name: "语音识别",
@@ -80,12 +94,13 @@ function stopDownloadPolling(): void {
 function applyVoiceStatus(next: VoiceStatusResult): void {
   const normalized: VoiceStatusResult = {
     ...next,
+    asrFast: next.asrFast ?? DEFAULT_ASR_FAST_STATE,
     voices: Array.isArray(next.voices) ? next.voices : [],
   };
   if (JSON.stringify(normalized) !== JSON.stringify(voiceStatus())) {
     voiceStatus.set(normalized);
   }
-  const activeDownloads = [normalized.asr, normalized.tts].filter(
+  const activeDownloads = [normalized.asrFast, normalized.asr, normalized.tts].filter(
     (m): m is VoiceModelState => Boolean(m && m.status === "downloading"),
   );
   if (activeDownloads.length > 0) {
@@ -138,23 +153,34 @@ export interface LocalVoiceModelMeta {
   title: string;
   modelTag: string;
   required: boolean;
+  badgeLabel: string;
   summary: string;
 }
 
 export const LOCAL_VOICE_MODEL_META: Record<LocalModelId, LocalVoiceModelMeta> = {
+  asr_fast: {
+    id: "asr_fast",
+    title: "极速流式识别",
+    modelTag: "SenseVoice-Small-int8",
+    required: false,
+    badgeLabel: "推荐 · 可选",
+    summary: "约 228 MB，30–80ms 出字，支持按住说话实时上屏（中/英/日/韩/粤）",
+  },
   asr: {
     id: "asr",
-    title: "语音识别",
+    title: "多语言高精度识别",
     modelTag: "Qwen3-ASR-0.6B",
-    required: true,
-    summary: "普通话、22 种方言与中英混说",
+    required: false,
+    badgeLabel: "可选",
+    summary: "约 1.75 GB，普通话、22 种方言与复杂中英混说（按需下载）",
   },
   tts: {
     id: "tts",
     title: "语音播报",
     modelTag: "Qwen3-TTS-1.7B-8bit",
-    required: true,
-    summary: "自然口语与多方言发声",
+    required: false,
+    badgeLabel: "语音模式可选",
+    summary: "约 2.87 GB，仅语音模式播报需要，执行模式完全不需要",
   },
 };
 
@@ -171,31 +197,44 @@ export interface VoiceReadinessSummary {
   actionLabel: string;
 }
 
-export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus()): VoiceReadinessSummary {
-  const required = [status.asr, status.tts];
-  const allModels = [status.asr, status.tts].filter(
+export function getVoiceReadinessSummary(
+  status: VoiceStatusResult = voiceStatus(),
+  opts?: { voiceMode?: boolean },
+): VoiceReadinessSummary {
+  const voiceMode = opts?.voiceMode ?? isVoiceInteractionMode();
+  const asrFast = status.asrFast ?? DEFAULT_ASR_FAST_STATE;
+  const asrReady = asrFast.status === "ready" || status.asr.status === "ready";
+  const ttsReady = status.tts.status === "ready";
+  const totalRequiredCount = voiceMode ? 2 : 1;
+  const readyRequiredCount = voiceMode
+    ? (asrReady ? 1 : 0) + (ttsReady ? 1 : 0)
+    : asrReady
+      ? 1
+      : 0;
+  const allModels = [asrFast, status.asr, status.tts].filter(
     (m): m is VoiceModelState => Boolean(m),
   );
-  const readyRequiredCount = required.filter((m) => m.status === "ready").length;
   const activeDownloads = allModels.filter((m) => m.status === "downloading");
   const downloading = activeDownloads.length > 0;
   const progress = downloading
     ? activeDownloads.reduce((sum, m) => sum + Math.max(0, Math.min(1, m.progress)), 0) /
       activeDownloads.length
-    : readyRequiredCount / 2;
+    : readyRequiredCount / totalRequiredCount;
   const indeterminate =
     downloading &&
     activeDownloads.every((m) => m.progress <= 0 || m.currentFile.startsWith("正在"));
-  const hasError = required.some((m) => m.status === "error");
-  const missingBytes = required
-    .filter((m) => m.status !== "ready")
-    .reduce((sum, m) => sum + Math.max(0, m.totalBytes), 0);
+  const relevantModels = voiceMode ? [asrFast, status.asr, status.tts] : [asrFast, status.asr];
+  const hasError = !asrReady && relevantModels.some((m) => m.status === "error")
+    || (voiceMode && !ttsReady && status.tts.status === "error");
+  const missingAsrBytes = asrReady ? 0 : Math.max(0, asrFast.totalBytes);
+  const missingTtsBytes = voiceMode && !ttsReady ? Math.max(0, status.tts.totalBytes) : 0;
+  const missingBytes = missingAsrBytes + missingTtsBytes;
 
   if (downloading) {
     return {
-      ready: readyRequiredCount === 2,
+      ready: readyRequiredCount === totalRequiredCount,
       readyRequiredCount,
-      totalRequiredCount: 2,
+      totalRequiredCount,
       downloading: true,
       indeterminate,
       progress,
@@ -206,17 +245,21 @@ export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus
     };
   }
 
-  if (readyRequiredCount === 2) {
+  if (readyRequiredCount === totalRequiredCount) {
     return {
       ready: true,
-      readyRequiredCount: 2,
-      totalRequiredCount: 2,
+      readyRequiredCount,
+      totalRequiredCount,
       downloading: false,
       indeterminate: false,
       progress: 1,
       hasError: false,
       missingBytes: 0,
-      headline: "离线语音包已就绪",
+      headline: voiceMode
+        ? "语音模式离线包已就绪"
+        : asrFast.status === "ready"
+          ? "极速语音识别已就绪（SenseVoice）"
+          : "语音识别已就绪（Qwen3-ASR）",
       actionLabel: "查看",
     };
   }
@@ -225,7 +268,7 @@ export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus
     return {
       ready: false,
       readyRequiredCount,
-      totalRequiredCount: 2,
+      totalRequiredCount,
       downloading: false,
       indeterminate: false,
       progress: 0,
@@ -236,17 +279,18 @@ export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus
     };
   }
 
-  const headline =
-    status.asr.status !== "ready" && status.tts.status !== "ready"
-      ? "尚未下载离线语音包（语音识别与播报）"
-      : status.asr.status !== "ready"
-        ? "还差「语音识别」离线包未下载"
-        : "还差「语音播报」离线包未下载";
+  const headline = !voiceMode
+    ? "按住说话可选装 SenseVoice 极速识别（约 228 MB，文字直发无需下载）"
+    : !asrReady && !ttsReady
+      ? "语音模式需要下载语音识别（推荐 228 MB）与语音播报包"
+      : !asrReady
+        ? "语音模式还差语音识别包（推荐 228 MB SenseVoice）"
+        : "语音模式还差「语音播报」离线包（执行模式无需下载）";
 
   return {
     ready: false,
     readyRequiredCount,
-    totalRequiredCount: 2,
+    totalRequiredCount,
     downloading: false,
     indeterminate: false,
     progress: 0,
@@ -260,11 +304,13 @@ export function getVoiceReadinessSummary(status: VoiceStatusResult = voiceStatus
 export async function downloadRequiredVoiceModels(): Promise<void> {
   voiceNotice.set(null);
   const cur = voiceStatus();
+  const asrFast = cur.asrFast ?? DEFAULT_ASR_FAST_STATE;
+  const hasAnyAsr = asrFast.status === "ready" || cur.asr.status === "ready";
   const targets: LocalModelId[] = [];
-  if (cur.asr.status !== "ready" && cur.asr.status !== "downloading") {
-    targets.push("asr");
+  if (!hasAnyAsr && asrFast.status !== "downloading" && cur.asr.status !== "downloading") {
+    targets.push("asr_fast");
   }
-  if (cur.tts.status !== "ready" && cur.tts.status !== "downloading") {
+  if (isVoiceInteractionMode() && cur.tts.status !== "ready" && cur.tts.status !== "downloading") {
     targets.push("tts");
   }
   if (targets.length === 0) return;
@@ -273,8 +319,16 @@ export async function downloadRequiredVoiceModels(): Promise<void> {
   }
 }
 
-export function isAsrReady(): boolean {
+export function isFastSenseVoiceReady(): boolean {
+  return (voiceStatus().asrFast ?? DEFAULT_ASR_FAST_STATE).status === "ready";
+}
+
+export function isQwenAsrReady(): boolean {
   return voiceStatus().asr.status === "ready";
+}
+
+export function isAsrReady(): boolean {
+  return isFastSenseVoiceReady() || isQwenAsrReady();
 }
 
 export function isTtsReady(): boolean {
@@ -282,7 +336,7 @@ export function isTtsReady(): boolean {
 }
 
 export function isLocalVoiceReady(): boolean {
-  return isAsrReady() && isTtsReady();
+  return isVoiceInteractionMode() ? isAsrReady() && isTtsReady() : isAsrReady();
 }
 
 export async function downloadVoiceModel(model: LocalModelId): Promise<void> {

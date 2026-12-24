@@ -12,6 +12,7 @@ import { logEvent } from "./logger";
 import {
   buildContinuityVoiceInstruct,
   hasStrongMoodShift,
+  isFastSenseVoiceReady,
   isLocalVoiceReady,
   isPrematureCompletionClaim,
   refreshVoiceStatus,
@@ -2163,7 +2164,8 @@ export async function startLocalLiveSession(params: {
           const asrStartedAt = Date.now();
           const audioMs = Math.round((pcm16k.byteLength / (16000 * 2)) * 1000);
           const b64 = bytesToBase64(pcm16k);
-          const res = await Native.voiceTranscribePcm(b64, 16000);
+          const preferredEngine = settings().localAsrEngine ?? "sensevoice";
+          const res = await Native.voiceTranscribePcm(b64, 16000, preferredEngine);
           const asrMs = Date.now() - asrStartedAt;
           const text = (res.text ?? "").trim();
           if (state.stopped || activeSession?.id !== sessionId) return;
@@ -2177,8 +2179,9 @@ export async function startLocalLiveSession(params: {
             durationMs: asrMs,
             msg: isNoise
               ? `ASR ignored (${text ? "noise" : "empty"}, ${audioMs}ms audio)`
-              : `ASR transcribed ${text.length} chars (${asrMs}ms)`,
+              : `ASR(${res.engine || preferredEngine}) transcribed ${text.length} chars (${asrMs}ms)`,
             data: {
+              engine: res.engine || preferredEngine,
               audioMs,
               chars: text.length,
               ...(text ? { textPreview: text.slice(0, 100) } : {}),
@@ -2297,6 +2300,8 @@ export async function startLocalLiveSession(params: {
     // Run full-duplex polling loop asynchronously so callers resolve as soon as the mic is live
     void (async () => {
       let consecutivePollFailures = 0;
+      let lastPttPartialAt = 0;
+      let pttPartialInFlight = false;
       try {
         while (!state.stopped && activeSession?.id === sessionId) {
           await new Promise((r) => setTimeout(r, 30));
@@ -2376,7 +2381,46 @@ export async function startLocalLiveSession(params: {
           if (state.mode === "ptt") {
             if (state.pttHolding && rawChunks.length > 0) {
               state.pttChunks.push(...rawChunks);
-              if (!params.isExecutingTools?.()) {
+              const nowMs = Date.now();
+              const bufferedBytes = state.pttChunks.reduce((sum, c) => sum + c.byteLength, 0);
+              // Real-time streaming partial preview (~40ms) during PTT hold when fast SenseVoice is active
+              if (
+                !pttPartialInFlight &&
+                bufferedBytes >= 16_000 &&
+                nowMs - lastPttPartialAt >= 420 &&
+                isFastSenseVoiceReady() &&
+                settings().localAsrEngine === "sensevoice"
+              ) {
+                pttPartialInFlight = true;
+                lastPttPartialAt = nowMs;
+                const snapshotPcm = concatBytes(state.pttChunks);
+                const partialB64 = bytesToBase64(snapshotPcm);
+                void Native.voiceTranscribePcm(partialB64, 16000, "sensevoice")
+                  .then((partialRes) => {
+                    if (
+                      state.stopped ||
+                      !state.pttHolding ||
+                      activeSession?.id !== sessionId
+                    ) {
+                      return;
+                    }
+                    const partialText = (partialRes?.text ?? "").trim();
+                    if (partialText && !isLikelyNoiseTranscript(partialText)) {
+                      const compact =
+                        partialText.length > 18
+                          ? `…${partialText.slice(-17)}`
+                          : partialText;
+                      realtimeLiveStatus.set(`聆听：${partialText}`);
+                      if (!params.isExecutingTools?.()) {
+                        syncLiveCursorState("ptt_hold", { label: compact });
+                      }
+                    }
+                  })
+                  .catch(() => undefined)
+                  .finally(() => {
+                    pttPartialInFlight = false;
+                  });
+              } else if (!params.isExecutingTools?.() && !pttPartialInFlight && lastPttPartialAt === 0) {
                 syncLiveCursorState("ptt_hold");
               }
             }

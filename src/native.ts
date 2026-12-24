@@ -326,9 +326,10 @@ export interface VoiceModelState {
   error: string | null;
 }
 
-export type LocalModelId = "asr" | "tts";
+export type LocalModelId = "asr_fast" | "asr" | "tts";
 
 export interface VoiceStatusResult {
+  asrFast?: VoiceModelState;
   asr: VoiceModelState;
   tts: VoiceModelState;
   recording: boolean;
@@ -339,6 +340,7 @@ export interface VoiceStatusResult {
 export interface TranscribeResult {
   ok: boolean;
   text: string;
+  engine?: string;
 }
 
 export type VoiceHotkeyTarget = "ptt" | "live_toggle" | "window_toggle" | "stop_back";
@@ -693,8 +695,16 @@ export const Native = {
   voiceDeleteModel: (model: LocalModelId) =>
     callBridge<VoiceStatusResult>("voice_delete_model", { model }),
   voicePrewarm: () => callBridge<{ ok: boolean }>("voice_prewarm"),
-  voiceTranscribePcm: (base64Pcm: string, sampleRate = 16000) =>
-    callBridge<TranscribeResult>("voice_transcribe_pcm", { base64Pcm, sampleRate }),
+  voiceTranscribePcm: (
+    base64Pcm: string,
+    sampleRate = 16000,
+    engine?: "auto" | "sensevoice" | "qwen",
+  ) =>
+    callBridge<TranscribeResult>("voice_transcribe_pcm", {
+      base64Pcm,
+      sampleRate,
+      ...(engine ? { engine } : {}),
+    }),
   voiceTtsEnqueue: (turnGen: number, text: string, voice?: string, instruct?: string) =>
     callBridge<{ ok: boolean; accepted?: boolean }>("voice_tts_enqueue", {
       turnGen,

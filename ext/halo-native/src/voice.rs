@@ -26,6 +26,7 @@ use std::os::unix::fs::PermissionsExt;
 const QWEN_ASR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-qwen-asr"));
 
 const QWEN_TTS_SCRIPT: &str = include_str!("../helper/halo_qwen_tts.py");
+const SENSEVOICE_ASR_SCRIPT: &str = include_str!("../helper/halo_sensevoice_asr.py");
 
 /// Number of concurrent HTTP Range streams for large weight files (>= 8 MB).
 const PARALLEL_CHUNKS: usize = 8;
@@ -43,6 +44,30 @@ struct ModelFileSpec {
     approx_bytes: u64,
     min_valid_bytes: u64,
 }
+
+const SENSEVOICE_MIRRORS: &[MirrorHost] = &[
+    MirrorHost {
+        label: "国内加速镜像",
+        base_url: "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
+    },
+    MirrorHost {
+        label: "海外节点",
+        base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
+    },
+];
+
+const SENSEVOICE_FILES: &[ModelFileSpec] = &[
+    ModelFileSpec {
+        name: "tokens.txt",
+        approx_bytes: 315_000,
+        min_valid_bytes: 50_000,
+    },
+    ModelFileSpec {
+        name: "model.int8.onnx",
+        approx_bytes: 239_000_000,
+        min_valid_bytes: 150_000_000,
+    },
+];
 
 const ASR_MIRRORS: &[MirrorHost] = &[
     MirrorHost {
@@ -197,6 +222,7 @@ pub struct VoiceModelState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceStatusResult {
+    pub asr_fast: VoiceModelState,
     pub asr: VoiceModelState,
     pub tts: VoiceModelState,
     pub recording: bool,
@@ -207,7 +233,7 @@ pub struct VoiceStatusResult {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceModelArgs {
-    pub model: String, // "asr" | "tts"
+    pub model: String, // "asr_fast" | "asr" | "tts"
 }
 
 #[derive(Debug, Deserialize)]
@@ -224,6 +250,8 @@ pub struct VoiceSpeakArgs {
 pub struct TranscribeResult {
     pub ok: bool,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 struct ActiveDownload {
@@ -310,10 +338,12 @@ static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::n
 static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
 static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
 static ASR_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
+static SENSEVOICE_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
 static TTS_CANCEL_STDIN: OnceLock<Mutex<Option<Arc<Mutex<ChildStdin>>>>> = OnceLock::new();
 static TTS_TURN_ROUTER: OnceLock<Mutex<TtsTurnRouter>> = OnceLock::new();
 static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 static ASR_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
+static SENSEVOICE_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 static SPEAK_GEN: AtomicU64 = AtomicU64::new(0);
 static TTS_REQ_SEQ: AtomicU64 = AtomicU64::new(0);
 static CURRENT_TTS_TURN: AtomicU64 = AtomicU64::new(0);
@@ -356,6 +386,10 @@ fn tts_daemon_slot() -> &'static Mutex<Option<WarmTtsDaemon>> {
 
 fn asr_daemon_slot() -> &'static Mutex<Option<WarmAsrDaemon>> {
     ASR_DAEMON.get_or_init(|| Mutex::new(None))
+}
+
+fn sensevoice_daemon_slot() -> &'static Mutex<Option<WarmAsrDaemon>> {
+    SENSEVOICE_DAEMON.get_or_init(|| Mutex::new(None))
 }
 
 fn tts_cancel_stdin_slot() -> &'static Mutex<Option<Arc<Mutex<ChildStdin>>>> {
@@ -453,8 +487,13 @@ fn tts_venv_marker() -> PathBuf {
     tts_venv_dir().join(".mlx_audio_ready")
 }
 
+fn sensevoice_venv_marker() -> PathBuf {
+    tts_venv_dir().join(".sensevoice_ready")
+}
+
 fn model_dir(which: &str) -> Result<PathBuf, String> {
     let sub = match which {
+        "asr_fast" => "models/sensevoice-small-int8",
         "asr" => "models/qwen3-asr-0.6b",
         "tts" => "models/qwen3-tts-1.7b-customvoice-8bit",
         other => return Err(format!("Unknown voice model id: {other}")),
@@ -466,7 +505,8 @@ fn model_specs(
     which: &str,
 ) -> Result<(&'static str, &'static [ModelFileSpec], &'static [MirrorHost]), String> {
     match which {
-        "asr" => Ok(("语音识别", ASR_FILES, ASR_MIRRORS)),
+        "asr_fast" => Ok(("极速语音识别", SENSEVOICE_FILES, SENSEVOICE_MIRRORS)),
+        "asr" => Ok(("多语言高精度识别", ASR_FILES, ASR_MIRRORS)),
         "tts" => Ok(("语音播报", TTS_FILES, TTS_MIRRORS)),
         other => Err(format!("Unknown voice model id: {other}")),
     }
@@ -494,6 +534,9 @@ pub fn is_model_ready(which: &str) -> bool {
     }
     if which == "tts" {
         return tts_venv_python().exists() && tts_venv_marker().exists();
+    }
+    if which == "asr_fast" {
+        return tts_venv_python().exists() && sensevoice_venv_marker().exists();
     }
     true
 }
@@ -698,7 +741,28 @@ pub fn prewarm_asr_async() {
     }
 }
 
+pub fn prewarm_sensevoice_async() {
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) || !is_model_ready("asr_fast") {
+            return;
+        }
+        if SENSEVOICE_PREWARM_STARTED
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        std::thread::spawn(|| {
+            if let Ok(mut slot) = sensevoice_daemon_slot().lock() {
+                let _ = ensure_warm_sensevoice_daemon(&mut slot);
+            }
+        });
+    }
+}
+
 pub fn prewarm_voice_engines_async() {
+    prewarm_sensevoice_async();
     prewarm_asr_async();
     prewarm_tts_async();
 }
@@ -706,8 +770,12 @@ pub fn prewarm_voice_engines_async() {
 pub fn get_status() -> VoiceStatusResult {
     let recording = false;
     let speaking = refresh_speaking_state();
+    let asr_fast = model_state("asr_fast");
     let asr = model_state("asr");
     let tts = model_state("tts");
+    if asr_fast.status == "ready" {
+        prewarm_sensevoice_async();
+    }
     if asr.status == "ready" {
         prewarm_asr_async();
     }
@@ -715,6 +783,7 @@ pub fn get_status() -> VoiceStatusResult {
         prewarm_tts_async();
     }
     VoiceStatusResult {
+        asr_fast,
         asr,
         tts,
         recording,
@@ -771,6 +840,21 @@ fn ensure_tts_script() -> Result<PathBuf, String> {
     if needs_write {
         fs::write(&script_path, QWEN_TTS_SCRIPT)
             .map_err(|e| format!("write halo_qwen_tts.py failed: {e}"))?;
+    }
+    Ok(script_path)
+}
+
+fn ensure_sensevoice_script() -> Result<PathBuf, String> {
+    let base = app_support_dir();
+    fs::create_dir_all(&base).map_err(|e| format!("create helper dir failed: {e}"))?;
+    let script_path = base.join("halo_sensevoice_asr.py");
+    let needs_write = match fs::read_to_string(&script_path) {
+        Ok(existing) => existing != SENSEVOICE_ASR_SCRIPT,
+        Err(_) => true,
+    };
+    if needs_write {
+        fs::write(&script_path, SENSEVOICE_ASR_SCRIPT)
+            .map_err(|e| format!("write halo_sensevoice_asr.py failed: {e}"))?;
     }
     Ok(script_path)
 }
@@ -1089,6 +1173,125 @@ fn setup_tts_mlx_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), St
     }
 
     fs::write(tts_venv_marker(), "ok").map_err(|e| format!("保存语音环境状态失败: {e}"))?;
+    Ok(())
+}
+
+fn setup_sensevoice_runtime(which: &str, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    if tts_venv_python().exists() && sensevoice_venv_marker().exists() {
+        return Ok(());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消下载".to_string());
+    }
+
+    let (pypi_label, pypi_url) = select_fastest_pypi_mirror();
+    let is_china_mirror = pypi_url.contains("aliyun") || pypi_url.contains("tsinghua");
+
+    if let Ok(mut map) = downloads_map().lock()
+        && let Some(dl) = map.get_mut(which)
+    {
+        dl.source_label = pypi_label.to_string();
+        dl.speed_bytes_per_sec = 0;
+        dl.current_file = "正在准备极速识别引擎…".to_string();
+    }
+
+    let venv = tts_venv_dir();
+    let uv = find_executable(&[
+        "~/.local/bin/uv",
+        "/opt/homebrew/bin/uv",
+        "/usr/local/bin/uv",
+    ]);
+    let local_py = find_executable(&[
+        "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+        "/opt/homebrew/opt/python@3.12/bin/python3.12",
+        "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
+    ]);
+
+    if let Some(uv_bin) = uv {
+        if !tts_venv_python().exists() {
+            let mut venv_cmd = Command::new(&uv_bin);
+            venv_cmd.arg("venv");
+            if let Some(ref py) = local_py {
+                venv_cmd.arg("--python").arg(py);
+            } else {
+                venv_cmd.args(["--python", "3.12"]);
+                if is_china_mirror {
+                    venv_cmd.env(
+                        "UV_PYTHON_INSTALL_MIRROR",
+                        "https://registry.npmmirror.com/-/binary/python-build-standalone",
+                    );
+                }
+            }
+            let st_venv = venv_cmd
+                .arg(&venv)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .status()
+                .map_err(|e| format!("准备本地识别环境失败: {e}"))?;
+            if !st_venv.success() {
+                return Err("准备本地识别环境失败".to_string());
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消下载".to_string());
+        }
+        let st_pip = Command::new(&uv_bin)
+            .args(["pip", "install", "--python"])
+            .arg(tts_venv_python())
+            .args(["--index-url", pypi_url, "sherpa-onnx", "numpy"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("安装 SenseVoice 组件失败: {e}"))?;
+        if !st_pip.status.success() {
+            let st_retry = Command::new(&uv_bin)
+                .args(["pip", "install", "--python"])
+                .arg(tts_venv_python())
+                .args(["sherpa-onnx", "numpy"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("安装 SenseVoice 组件失败: {e}"))?;
+            if !st_retry.status.success() {
+                let err = String::from_utf8_lossy(&st_retry.stderr);
+                return Err(format!(
+                    "安装 SenseVoice 组件失败: {}",
+                    err.lines().last().unwrap_or("unknown").trim()
+                ));
+            }
+        }
+    } else {
+        if !tts_venv_python().exists() {
+            let py = local_py
+                .ok_or_else(|| "未检测到本地 Python 运行环境，请重试或使用 Qwen3-ASR 识别".to_string())?;
+            let st_venv = Command::new(&py)
+                .args(["-m", "venv"])
+                .arg(&venv)
+                .status()
+                .map_err(|e| format!("准备本地识别环境失败: {e}"))?;
+            if !st_venv.success() {
+                return Err("准备本地识别环境失败".to_string());
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消下载".to_string());
+        }
+        let st_pip = Command::new(tts_venv_python())
+            .args(["-m", "pip", "install", "--quiet", "-i", pypi_url, "sherpa-onnx", "numpy"])
+            .output()
+            .map_err(|e| format!("安装 SenseVoice 组件失败: {e}"))?;
+        if !st_pip.status.success() {
+            let err = String::from_utf8_lossy(&st_pip.stderr);
+            return Err(format!(
+                "安装 SenseVoice 组件失败: {}",
+                err.lines().last().unwrap_or("unknown").trim()
+            ));
+        }
+    }
+
+    fs::write(sensevoice_venv_marker(), "ok")
+        .map_err(|e| format!("保存极速识别环境状态失败: {e}"))?;
     Ok(())
 }
 
@@ -1532,7 +1735,7 @@ fn download_file_accelerated(
 }
 
 pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
-    if which != "asr" && which != "tts" {
+    if which != "asr_fast" && which != "asr" && which != "tts" {
         return Err(format!("未知模型: {which}"));
     }
     if is_model_ready(which) {
@@ -1620,6 +1823,10 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
             if let Err(err) = setup_tts_mlx_runtime(&which_owned, &cancel) {
                 failed = Some(err);
             }
+        } else if failed.is_none() && which_owned == "asr_fast" {
+            if let Err(err) = setup_sensevoice_runtime(&which_owned, &cancel) {
+                failed = Some(err);
+            }
         }
 
         if let Ok(mut map) = downloads_map().lock()
@@ -1639,6 +1846,12 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
         if which_owned == "tts" && is_model_ready("tts") {
             TTS_PREWARM_STARTED.store(false, Ordering::SeqCst);
             prewarm_tts_async();
+        } else if which_owned == "asr_fast" && is_model_ready("asr_fast") {
+            SENSEVOICE_PREWARM_STARTED.store(false, Ordering::SeqCst);
+            prewarm_sensevoice_async();
+        } else if which_owned == "asr" && is_model_ready("asr") {
+            ASR_PREWARM_STARTED.store(false, Ordering::SeqCst);
+            prewarm_asr_async();
         }
     });
 
@@ -1686,6 +1899,18 @@ fn shutdown_asr_daemon() {
     }
 }
 
+fn shutdown_sensevoice_daemon() {
+    SENSEVOICE_PREWARM_STARTED.store(false, Ordering::SeqCst);
+    if let Ok(mut slot) = sensevoice_daemon_slot().lock()
+        && let Some(mut d) = slot.take()
+    {
+        let _ = d.stdin.write_all(b"QUIT\n");
+        let _ = d.stdin.flush();
+        let _ = d.child.kill();
+        let _ = d.child.wait();
+    }
+}
+
 pub fn delete_model(which: &str) -> Result<VoiceStatusResult, String> {
     let _ = cancel_download(which);
     if which == "tts" {
@@ -1693,6 +1918,8 @@ pub fn delete_model(which: &str) -> Result<VoiceStatusResult, String> {
         shutdown_tts_daemon();
     } else if which == "asr" {
         shutdown_asr_daemon();
+    } else if which == "asr_fast" {
+        shutdown_sensevoice_daemon();
     }
     let dir = model_dir(which)?;
     if dir.exists() {
@@ -1889,10 +2116,131 @@ fn resample_pcm16_to_16k(pcm_bytes: &[u8], src_sr: u32) -> Vec<u8> {
     out
 }
 
-pub fn transcribe_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<TranscribeResult, String> {
+#[cfg(target_os = "macos")]
+fn ensure_warm_sensevoice_daemon(
+    slot: &mut Option<WarmAsrDaemon>,
+) -> Result<&mut WarmAsrDaemon, String> {
+    let alive = slot
+        .as_mut()
+        .is_some_and(|d| matches!(d.child.try_wait(), Ok(None)));
+    if !alive {
+        *slot = None;
+    }
+    if slot.is_none() {
+        let py = tts_venv_python();
+        if !py.exists() || !sensevoice_venv_marker().exists() {
+            return Err("极速语音识别环境未就绪，请先下载 SenseVoice 离线包".to_string());
+        }
+        let dir = model_dir("asr_fast")?;
+        if !is_model_ready("asr_fast") {
+            return Err("请先下载极速语音识别包（SenseVoice-Small）".to_string());
+        }
+        let script = ensure_sensevoice_script()?;
+        let threads = detect_asr_pcore_threads().min(4);
+        let mut child = Command::new(&py)
+            .arg(&script)
+            .arg(&dir)
+            .arg(threads.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动 SenseVoice 常驻进程失败: {e}"))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法连接 SenseVoice stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法连接 SenseVoice stdout".to_string())?;
+        let mut reader = BufReader::new(stdout);
+        let mut ready_line = String::new();
+        reader
+            .read_line(&mut ready_line)
+            .map_err(|e| format!("等待 SenseVoice 加载失败: {e}"))?;
+        if ready_line.trim() != "READY" {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("SenseVoice 加载失败: {}", ready_line.trim()));
+        }
+        *slot = Some(WarmAsrDaemon {
+            child,
+            stdin,
+            stdout: reader,
+        });
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
+#[cfg(target_os = "macos")]
+fn run_pcm_on_daemon(
+    slot: &mut Option<WarmAsrDaemon>,
+    pcm_16k: &[u8],
+    ensure_fn: fn(&mut Option<WarmAsrDaemon>) -> Result<&mut WarmAsrDaemon, String>,
+    engine_label: &str,
+) -> Result<TranscribeResult, String> {
+    for attempt in 0..2 {
+        let daemon = ensure_fn(slot)?;
+        let header = format!("PCM {}\n", pcm_16k.len());
+        let write_ok = daemon
+            .stdin
+            .write_all(header.as_bytes())
+            .and_then(|_| daemon.stdin.write_all(pcm_16k))
+            .and_then(|_| daemon.stdin.flush());
+        if write_ok.is_err() {
+            *slot = None;
+            if attempt == 0 {
+                continue;
+            }
+            return Err(format!("发送音频到 {engine_label} 失败"));
+        }
+
+        let mut resp_line = String::new();
+        match daemon.stdout.read_line(&mut resp_line) {
+            Ok(0) | Err(_) => {
+                *slot = None;
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(format!("读取 {engine_label} 识别结果失败"));
+            }
+            Ok(_) => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(resp_line.trim()).unwrap_or_default();
+                if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    let text = parsed
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    return Ok(TranscribeResult {
+                        ok: true,
+                        text,
+                        engine: Some(engine_label.to_string()),
+                    });
+                }
+                let err = parsed
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("语音识别失败");
+                return Err(err.to_string());
+            }
+        }
+    }
+    Err(format!("{engine_label} 识别失败"))
+}
+
+pub fn transcribe_pcm_base64(
+    base64_pcm: &str,
+    sample_rate: u32,
+    preferred_engine: Option<&str>,
+) -> Result<TranscribeResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (base64_pcm, sample_rate);
+        let _ = (base64_pcm, sample_rate, preferred_engine);
         return Err("本地语音识别仅支持 macOS".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -1906,59 +2254,35 @@ pub fn transcribe_pcm_base64(base64_pcm: &str, sample_rate: u32) -> Result<Trans
             return Ok(TranscribeResult {
                 ok: true,
                 text: String::new(),
+                engine: None,
             });
         }
 
-        let mut slot = asr_daemon_slot()
-            .lock()
-            .map_err(|_| "asr daemon lock poisoned".to_string())?;
+        let pref = preferred_engine.unwrap_or("auto").trim().to_ascii_lowercase();
+        let sv_ready = is_model_ready("asr_fast");
+        let qwen_ready = is_model_ready("asr");
 
-        for attempt in 0..2 {
-            let daemon = ensure_warm_asr_daemon(&mut slot)?;
-            let header = format!("PCM {}\n", pcm_16k.len());
-            let write_ok = daemon
-                .stdin
-                .write_all(header.as_bytes())
-                .and_then(|_| daemon.stdin.write_all(&pcm_16k))
-                .and_then(|_| daemon.stdin.flush());
-            if write_ok.is_err() {
-                *slot = None;
-                if attempt == 0 {
-                    continue;
-                }
-                return Err("发送音频到 Qwen3-ASR 失败".to_string());
-            }
+        let use_sensevoice = match pref.as_str() {
+            "qwen" => !qwen_ready && sv_ready,
+            "sensevoice" => sv_ready,
+            _ => sv_ready,
+        };
 
-            let mut resp_line = String::new();
-            match daemon.stdout.read_line(&mut resp_line) {
-                Ok(0) | Err(_) => {
-                    *slot = None;
-                    if attempt == 0 {
-                        continue;
-                    }
-                    return Err("读取 Qwen3-ASR 识别结果失败".to_string());
-                }
-                Ok(_) => {
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(resp_line.trim()).unwrap_or_default();
-                    if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                        let text = parsed
-                            .get("text")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        return Ok(TranscribeResult { ok: true, text });
-                    }
-                    let err = parsed
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Qwen3-ASR 识别失败");
-                    return Err(err.to_string());
-                }
-            }
+        if use_sensevoice {
+            let mut slot = sensevoice_daemon_slot()
+                .lock()
+                .map_err(|_| "sensevoice daemon lock poisoned".to_string())?;
+            return run_pcm_on_daemon(&mut slot, &pcm_16k, ensure_warm_sensevoice_daemon, "sensevoice");
         }
-        Err("Qwen3-ASR 识别失败".to_string())
+
+        if qwen_ready {
+            let mut slot = asr_daemon_slot()
+                .lock()
+                .map_err(|_| "asr daemon lock poisoned".to_string())?;
+            return run_pcm_on_daemon(&mut slot, &pcm_16k, ensure_warm_asr_daemon, "qwen");
+        }
+
+        Err("请先在「软件设置 → 语音」下载极速语音识别包（SenseVoice 228MB）或 Qwen3-ASR 识别包".to_string())
     }
 }
 
@@ -2372,7 +2696,24 @@ pub fn stream_audio_stop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{trim_pcm16_silence, TtsTurnRouter};
+    use super::{get_status, model_specs, transcribe_pcm_base64, trim_pcm16_silence, TtsTurnRouter};
+
+    #[test]
+    fn asr_fast_model_specs_and_status_exposed() {
+        let (_, specs, mirrors) = model_specs("asr_fast").expect("asr_fast specs exist");
+        assert!(specs.iter().any(|f| f.name == "model.int8.onnx"));
+        assert!(specs.iter().any(|f| f.name == "tokens.txt"));
+        assert!(!mirrors.is_empty());
+        let status = get_status();
+        assert_eq!(status.asr_fast.id, "asr_fast");
+        assert_eq!(status.asr.id, "asr");
+        assert_eq!(status.tts.id, "tts");
+        // Short PCM (< 200ms) returns empty without requiring any downloaded model
+        let res = transcribe_pcm_base64("", 16_000, Some("sensevoice"))
+            .expect("empty pcm should succeed with empty text");
+        assert!(res.text.is_empty());
+        assert_eq!(res.engine, None);
+    }
 
     #[test]
     fn trim_pcm16_silence_strips_dead_air_while_preserving_breath_margins() {

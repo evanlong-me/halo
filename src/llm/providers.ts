@@ -102,6 +102,7 @@ export {
 export type ModelRoleId = "control" | "decision" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
 export type InteractionMode = "execution" | "voice";
+export type LocalAsrEngine = "sensevoice" | "qwen";
 export type MouseSpeed = "instant" | "fast" | "balanced" | "cinematic";
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
 
@@ -773,6 +774,7 @@ export interface HaloSettings {
   providers: Record<string, ProviderCredentials>;
   modelSlots: ModelSlotsConfig;
   localTtsVoice: string;
+  localAsrEngine: LocalAsrEngine;
   localDialectStyleEnabled: boolean;
   /** Primary operating mode: `"execution"` (default fast desktop execution, no TTS wait) vs `"voice"` (eye-hand-mouth spoken narration). */
   interactionMode: InteractionMode;
@@ -1146,6 +1148,7 @@ function buildDefaultSettings(): HaloSettings {
     providers,
     modelSlots: buildDefaultModelSlots(),
     localTtsVoice: "Vivian",
+    localAsrEngine: "sensevoice",
     localDialectStyleEnabled: true,
     interactionMode: "execution",
     interactionModeMigrated: true,
@@ -1404,6 +1407,10 @@ export async function loadSettings(): Promise<void> {
         providers: mergedProviders,
         modelSlots,
         localTtsVoice,
+        localAsrEngine:
+          parsed.localAsrEngine === "qwen" || parsed.localAsrEngine === "sensevoice"
+            ? parsed.localAsrEngine
+            : defaults.localAsrEngine,
         localDialectStyleEnabled:
           typeof parsed.localDialectStyleEnabled === "boolean"
             ? parsed.localDialectStyleEnabled
@@ -1933,6 +1940,11 @@ export function setLocalTtsVoice(localTtsVoice: string): void {
   const clean = localTtsVoice.trim();
   if (!clean) return;
   void saveSettings({ ...s, localTtsVoice: clean });
+}
+
+export function setLocalAsrEngine(localAsrEngine: LocalAsrEngine): void {
+  const s = settings();
+  void saveSettings({ ...s, localAsrEngine });
 }
 
 export function setLocalDialectStyleEnabled(localDialectStyleEnabled: boolean): void {
