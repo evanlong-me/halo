@@ -1,5 +1,6 @@
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import chevronDownIcon from "../../assets/icons/chevron-down.svg";
 import cpuIcon from "../../assets/icons/cpu.svg";
 import { playSfx } from "../agent/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../llm/client";
@@ -70,6 +71,7 @@ import {
   SettingsGroupHeader,
   SmoothTabTransition,
   StatusDot,
+  SvgIcon,
   UIButton,
 } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
@@ -1004,9 +1006,16 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         >
           {labelText()}
         </Text>
-        <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textMuted }}>
-          {expanded() ? "▴" : "▾"}
-        </Text>
+        <View
+          style={{
+            transform: [{ rotate: expanded() ? "180deg" : "0deg" }],
+            transitionProperty: "transform",
+            transitionDuration: "180ms",
+            transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
+          <SvgIcon src={chevronDownIcon} size={12} color={theme().textMuted} />
+        </View>
       </Button>
     );
   };
@@ -1122,8 +1131,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       </Text>
                     </View>
                     <SegmentedControl<ThinkingLevel>
-                      size="sm"
-                      width={196}
+                      size="md"
+                      width={204}
                       value={() => controlSlot().fastThinkingLevel}
                       onChange={(lvl) => setControlFastThinkingLevel(lvl)}
                       options={THINKING_LEVEL_OPTIONS}
@@ -1152,8 +1161,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       </Text>
                     </View>
                     <SegmentedControl<ThinkingLevel>
-                      size="sm"
-                      width={196}
+                      size="md"
+                      width={204}
                       value={() => controlSlot().thinkingLevel}
                       onChange={(lvl) => setModelSlotThinkingLevel("control", lvl)}
                       options={THINKING_LEVEL_OPTIONS}
@@ -1356,8 +1365,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
                       思考深度
                     </Text>
                     <SegmentedControl<ThinkingLevel>
-                      size="sm"
-                      width={196}
+                      size="md"
+                      width={204}
                       value={() => backgroundSlot().thinkingLevel}
                       onChange={(lvl) => setModelSlotThinkingLevel("background", lvl)}
                       options={THINKING_LEVEL_OPTIONS}

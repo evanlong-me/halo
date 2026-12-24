@@ -354,7 +354,7 @@ export function NetworkSettingsSection() {
           >
             <View style={{ flex: 1 }}>
               <SegmentedControl<NetworkProxyMode>
-                size="sm"
+                size="md"
                 value={() => net().mode}
                 onChange={(mode) => {
                   setNetworkConfig({ mode });
@@ -1307,8 +1307,8 @@ export function SkillsAndMcpSettingsSection() {
                 }}
               >
                 <SegmentedControl<McpTransport>
-                  size="sm"
-                  width={168}
+                  size="md"
+                  width={176}
                   value={() => newMcpTransport()}
                   onChange={(t) => newMcpTransport.set(t)}
                   options={transportOptions.map((t) => ({

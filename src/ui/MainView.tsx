@@ -445,9 +445,9 @@ export function MainView(props: MainViewProps) {
         </View>
 
         <SegmentedControl<InteractionMode>
-          size="sm"
+          size="md"
           pill
-          width={92}
+          width={96}
           silent
           value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
           onChange={(nextMode) => switchInteractionMode(nextMode)}

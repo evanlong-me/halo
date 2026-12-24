@@ -942,9 +942,19 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
     if (!font) {
         font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     }
+    // Neutral/monochrome strokes use Halo's frosted dark glass pill; colored strokes auto-balance text contrast
+    BOOL isNeutralInk = (fabs(inkR - inkG) < 0.06 && fabs(inkG - inkB) < 0.06);
+    CGFloat fillR = isNeutralInk ? 0.09 : inkR;
+    CGFloat fillG = isNeutralInk ? 0.10 : inkG;
+    CGFloat fillB = isNeutralInk ? 0.13 : inkB;
+    CGFloat fillA = (isNeutralInk ? 0.90 : 0.94) * ha;
+    CGFloat lum = 0.299 * fillR + 0.587 * fillG + 0.114 * fillB;
+    NSColor *textColor = (lum > 0.62)
+        ? [NSColor colorWithCalibratedRed:0.08 green:0.09 blue:0.11 alpha:0.96 * ha]
+        : [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:0.98 * ha];
     NSDictionary *attrs = @{
         NSFontAttributeName: font,
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:0.98 * ha],
+        NSForegroundColorAttributeName: textColor,
     };
     NSSize textSz = [text sizeWithAttributes:attrs];
     CGFloat padX = 11.0;
@@ -971,13 +981,13 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
         [NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:0.20 * ha].CGColor
     );
     CGContextAddPath(ctx, pill);
-    CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, 0.94 * ha);
+    CGContextSetRGBFillColor(ctx, fillR, fillG, fillB, fillA);
     CGContextFillPath(ctx);
     CGContextRestoreGState(ctx);
 
     CGContextSaveGState(ctx);
     CGContextAddPath(ctx, pill);
-    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.24 * ha);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, (isNeutralInk ? 0.16 : 0.24) * ha);
     CGContextSetLineWidth(ctx, 0.9);
     CGContextStrokePath(ctx);
     CGContextRestoreGState(ctx);
@@ -1226,17 +1236,19 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
         CGContextRestoreGState(ctx);
         CGPathRelease(cardPath);
 
-        // Hand-drawn ink accent bar along left edge
-        CGRect barRect = CGRectMake(lx + 6.0, ly + 9.0, 3.5, fmax(10.0, cardH - 18.0));
-        CGPathRef barPath = CGPathCreateWithRoundedRect(barRect, 1.75, 1.75, NULL);
+        // Minimalist short centered white accent bar along left edge
+        CGFloat barH = fmin(16.0, fmax(10.0, cardH * 0.38));
+        CGFloat barW = 2.5;
+        CGRect barRect = CGRectMake(lx + 8.0, ly + (cardH - barH) * 0.5, barW, barH);
+        CGPathRef barPath = CGPathCreateWithRoundedRect(barRect, barW * 0.5, barW * 0.5, NULL);
         CGContextSaveGState(ctx);
         CGContextAddPath(ctx, barPath);
-        CGContextSetRGBFillColor(ctx, note.inkR, note.inkG, note.inkB, 0.96 * noteAlpha);
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.88 * noteAlpha);
         CGContextFillPath(ctx);
         CGContextRestoreGState(ctx);
         CGPathRelease(barPath);
 
-        // Render progressive text with colored active nib block at the end while writing
+        // Render progressive text with crisp monochrome active nib block while writing
         NSRect textRect = NSMakeRect(lx + padLeft, ly + padY, cardW - padLeft - padRight, cardH - padY * 2.0 + 4.0);
         if (note.writingActive) {
             NSMutableAttributedString *attrStr = [[NSMutableAttributedString alloc] initWithString:shown attributes:attrs];
@@ -1244,7 +1256,7 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
             NSDictionary *caretAttrs = @{
                 NSFontAttributeName: font,
                 NSParagraphStyleAttributeName: para,
-                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:note.inkR green:note.inkG blue:note.inkB alpha:pulse * noteAlpha],
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:pulse * 0.90 * noteAlpha],
             };
             [attrStr appendAttributedString:[[NSAttributedString alloc] initWithString:@"▍" attributes:caretAttrs]];
             [attrStr drawInRect:textRect];
@@ -2311,7 +2323,7 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
         if (badgeText) {
             badgeAttrs = @{
                 NSFontAttributeName: sCachedBadgeFont,
-                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:0.42 blue:0.22 alpha:0.96 * la],
+                NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:inkR green:inkG blue:inkB alpha:0.90 * la],
                 NSParagraphStyleAttributeName: sSingleLineStyle,
             };
             badgeSz = [badgeText sizeWithAttributes:badgeAttrs];
@@ -2372,7 +2384,7 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
                 CGFloat caretH = fmax(10.5, baseSz.height - 2.5);
                 CGRect caretRect = CGRectMake(caretX, anchorY - caretH * 0.5, 1.2, caretH);
                 CGContextSaveGState(ctx);
-                CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, caretBlink * la);
+                CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, caretBlink * la);
                 CGContextFillRect(ctx, caretRect);
                 CGContextRestoreGState(ctx);
                 tailEndX = caretX + 3.0;
@@ -2429,10 +2441,10 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
             CGPathRef badgePath = CGPathCreateWithRoundedRect(badgeRect, badgeH * 0.5, badgeH * 0.5, NULL);
             CGContextSaveGState(ctx);
             CGContextAddPath(ctx, badgePath);
-            CGContextSetRGBFillColor(ctx, 1.0, 0.40, 0.22, lerpF(0.13, 0.20, dm) * la);
+            CGContextSetRGBFillColor(ctx, inkR, inkG, inkB, lerpF(0.10, 0.16, dm) * la);
             CGContextFillPath(ctx);
             CGContextAddPath(ctx, badgePath);
-            CGContextSetRGBStrokeColor(ctx, 1.0, 0.40, 0.22, lerpF(0.32, 0.44, dm) * la);
+            CGContextSetRGBStrokeColor(ctx, inkR, inkG, inkB, lerpF(0.22, 0.30, dm) * la);
             CGContextSetLineWidth(ctx, 0.75);
             CGContextStrokePath(ctx);
             CGContextRestoreGState(ctx);

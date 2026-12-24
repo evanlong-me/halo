@@ -663,10 +663,10 @@ export function SegmentedControl<T extends string>(props: {
   });
 
   const isSm = () => props.size === "sm";
-  const height = () => (isSm() ? 26 : THEME.segmentHeight);
+  const height = () => (isSm() ? THEME.controlHeightSm : THEME.segmentHeight);
   const innerHeight = () => height() - 5;
-  const outerRadius = () => (props.pill ? 999 : isSm() ? THEME.radiusControl + 1 : THEME.radiusRow + 1);
-  const innerRadius = () => (props.pill ? 999 : isSm() ? THEME.radiusControl - 1 : THEME.radiusControl);
+  const outerRadius = () => (props.pill ? 999 : THEME.radiusControl);
+  const innerRadius = () => (props.pill ? 999 : THEME.radiusControl - 2);
 
   const count = () => Math.max(1, props.options.length);
   const activeIndex = () => {

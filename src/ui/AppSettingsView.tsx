@@ -1,5 +1,6 @@
 import { Scroll, Text, View } from "nsh";
 import { Select } from "nsh/base";
+import chevronsUpDownIcon from "../../assets/icons/chevrons-up-down.svg";
 import downloadIcon from "../../assets/icons/download.svg";
 import keyboardIcon from "../../assets/icons/keyboard.svg";
 import shieldIcon from "../../assets/icons/shield.svg";
@@ -74,6 +75,7 @@ import {
   SettingsGroupHeader,
   SmoothTabTransition,
   StatusDot,
+  SvgIcon,
   UIButton,
 } from "./primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "./theme";
@@ -457,9 +459,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   >
                     {getVoiceDialectProfile(settings().localTtsVoice).label}
                   </Text>
-                  <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>
-                    ▾
-                  </Text>
+                  <SvgIcon src={chevronsUpDownIcon} size={11.5} color={theme().textMuted} />
                 </View>
               }
             />
@@ -501,8 +501,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             </Text>
           </View>
           <SegmentedControl<"sensevoice" | "qwen">
-            size="sm"
-            width={212}
+            size="md"
+            width={220}
             value={() => (settings().localAsrEngine === "qwen" ? "qwen" : "sensevoice")}
             onChange={(engine) => {
               setLocalAsrEngine(engine);
@@ -538,8 +538,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             </Text>
           </View>
           <SegmentedControl<"execution" | "voice">
-            size="sm"
-            width={164}
+            size="md"
+            width={172}
             value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
             onChange={(mode) => {
               setInteractionMode(mode);
