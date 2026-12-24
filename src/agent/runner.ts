@@ -3274,11 +3274,14 @@ async function executeToolBody(
         typeof args.font_size === "number" && Number.isFinite(args.font_size)
           ? Math.max(13, Math.min(34, args.font_size))
           : undefined;
-      const holdSeconds =
-        typeof args.hold_seconds === "number" && Number.isFinite(args.hold_seconds)
-          ? Math.max(1.2, Math.min(30, args.hold_seconds))
-          : 5.5;
       const text = typeof args.text === "string" ? args.text.trim() : "";
+      const explicitHoldSeconds =
+        typeof args.hold_seconds === "number" && Number.isFinite(args.hold_seconds)
+          ? Math.max(1.2, Math.min(60, args.hold_seconds))
+          : undefined;
+      const holdSeconds =
+        explicitHoldSeconds ??
+        (text ? computeAdaptiveNoteHoldSeconds(text, splitScreenNoteCards(text).length) : 5.5);
       const spokenText = typeof args.spoken_text === "string" ? args.spoken_text.trim() : "";
 
       // Fast path: clear all drawings & written notes on screen
@@ -4821,8 +4824,7 @@ async function runLoop(
             const mainState = Window.get("main")?.state();
             const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
             if (!mainVisibleAndFocused) {
-              const visualNote = extractSpokenSummary(displayText) || displayText;
-              void showSilentVisualFallbackNote(visualNote);
+              void showSilentVisualFallbackNote(displayText);
             }
           }
         }
@@ -5820,87 +5822,286 @@ export function formatProtectedWindowsNotice(
   return `[SCREEN-CAPTURE PROTECTED WINDOW: ${items.join("; ")} — physically ON SCREEN, but hidden from macOS ScreenCaptureKit via NSWindowSharingNone. Pixels visible inside that rectangle belong to windows BEHIND it; DO NOT click them thinking they belong to the protected app!${wechatTip}]`;
 }
 
+function weightedScreenNoteLen(s: string): number {
+  let w = 0;
+  for (const ch of s) {
+    if (/\s/.test(ch)) {
+      w += 0.35;
+    } else if (ch.charCodeAt(0) <= 0x7f) {
+      w += 0.55;
+    } else {
+      w += 1.0;
+    }
+  }
+  return w;
+}
+
+function splitLongScreenNoteSegment(segment: string, maxWeighted: number): string[] {
+  const trimmed = segment.trim();
+  if (!trimmed) return [];
+  if (weightedScreenNoteLen(trimmed) <= maxWeighted) return [trimmed];
+
+  const chars = Array.from(trimmed);
+  const out: string[] = [];
+  let start = 0;
+
+  while (start < chars.length) {
+    let acc = 0;
+    let idx = start;
+    let lastSentenceBreak = -1;
+    let lastClauseBreak = -1;
+
+    while (idx < chars.length) {
+      const ch = chars[idx];
+      const w = /\s/.test(ch) ? 0.35 : ch.charCodeAt(0) <= 0x7f ? 0.55 : 1.0;
+      if (acc + w > maxWeighted && idx > start) break;
+      acc += w;
+      idx += 1;
+      const nextCh = chars[idx] ?? "";
+      const isSentence =
+        /[。！？!?；;]/.test(ch) ||
+        (ch === "." && (!nextCh || /\s/.test(nextCh) || !/[0-9A-Za-z]/.test(nextCh)));
+      const isClause = /[，,、：:\s]/.test(ch);
+      if (acc >= maxWeighted * 0.35) {
+        if (isSentence) lastSentenceBreak = idx;
+        else if (isClause) lastClauseBreak = idx;
+      }
+    }
+
+    const cut =
+      idx >= chars.length
+        ? chars.length
+        : lastSentenceBreak > start
+          ? lastSentenceBreak
+          : lastClauseBreak > start
+            ? lastClauseBreak
+            : Math.max(start + 1, idx);
+
+    const chunk = chars.slice(start, cut).join("").trim();
+    if (chunk) out.push(chunk);
+    start = cut;
+    while (start < chars.length && /\s/.test(chars[start])) start += 1;
+  }
+
+  return out;
+}
+
 /**
- * Formats a concise, readable on-screen visual note from assistant text when
- * "自动播报语音" (`autoSpeakOutcome`) is turned off.
+ * Strips control tags & Markdown formatting cleanly for on-screen glass notes.
+ * When `maxChars` is omitted, preserves the full readable text without truncation.
  */
-export function formatSilentVisualFallbackText(rawText: string, maxChars = 140): string {
+export function formatSilentVisualFallbackText(rawText: string, maxChars?: number): string {
   const stripped = parseVoiceToneTag(parseTimingTag(parsePointTag(rawText).spokenText).cleanText)
     .cleanText
     .replace(/```[\s\S]*?```/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[`*_#>]+/g, "")
     .replace(/\r\n/g, "\n")
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
-    .slice(0, 4)
     .join("\n")
     .trim();
   if (!stripped) return "";
-  if (stripped.length <= maxChars) return stripped;
+  if (typeof maxChars !== "number" || !Number.isFinite(maxChars) || stripped.length <= maxChars) {
+    return stripped;
+  }
   return `${stripped.slice(0, Math.max(24, maxChars - 1)).trimEnd()}…`;
 }
 
 /**
+ * Splits long assistant text into multiple comfortable, non-truncated on-screen glass cards
+ * along paragraph, bullet-line, and sentence boundaries.
+ */
+export function splitScreenNoteCards(
+  rawText: string,
+  opts?: { maxWeightedChars?: number; maxLines?: number; maxCards?: number },
+): string[] {
+  const cleaned = formatSilentVisualFallbackText(rawText);
+  if (!cleaned) return [];
+  const budget = Math.max(60, Math.min(260, opts?.maxWeightedChars ?? 135));
+  const maxLines = Math.max(2, Math.min(12, opts?.maxLines ?? 5));
+  const maxCards = Math.max(1, Math.min(12, opts?.maxCards ?? 8));
+
+  const pieces: string[] = [];
+  for (const line of cleaned.split("\n")) {
+    pieces.push(...splitLongScreenNoteSegment(line, budget));
+  }
+  if (pieces.length === 0) return [];
+
+  const cards: string[] = [];
+  let curLines: string[] = [];
+  let curWeight = 0;
+
+  for (const piece of pieces) {
+    const pw = weightedScreenNoteLen(piece);
+    if (curLines.length > 0 && (curLines.length >= maxLines || curWeight + pw + 2 > budget)) {
+      cards.push(curLines.join("\n"));
+      curLines = [];
+      curWeight = 0;
+    }
+    curLines.push(piece);
+    curWeight += pw + 2;
+  }
+  if (curLines.length > 0) {
+    cards.push(curLines.join("\n"));
+  }
+
+  // Merge tiny orphan trailing card into previous card when comfortable
+  if (cards.length >= 2) {
+    const lastW = weightedScreenNoteLen(cards[cards.length - 1]);
+    const prevW = weightedScreenNoteLen(cards[cards.length - 2]);
+    const prevLines = cards[cards.length - 2].split("\n").length;
+    if (lastW < 16 && prevW + lastW <= budget * 1.24 && prevLines < maxLines + 1) {
+      const tail = cards.pop()!;
+      cards[cards.length - 1] = `${cards[cards.length - 1]}\n${tail}`;
+    }
+  }
+
+  if (cards.length > maxCards) {
+    const tail = cards.splice(maxCards - 1).join("\n");
+    cards.push(tail);
+  }
+
+  return cards;
+}
+
+/**
+ * Computes comfortable human reading hold time (seconds) based on total text length & card count.
+ * Scales generously (8s..45s), complemented by native hover-to-pause in `halo-cursor`.
+ */
+export function computeAdaptiveNoteHoldSeconds(rawText: string, cardCount = 1): number {
+  let units = 0;
+  for (const ch of rawText) {
+    if (/\s/.test(ch)) units += 0.2;
+    else if (ch.charCodeAt(0) <= 0x7f) units += 0.45;
+    else units += 1.0;
+  }
+  const extraCards = Math.max(0, cardCount - 1);
+  return Math.max(8, Math.min(45, Math.round((5.5 + units / 6.5 + extraCards * 1.8) * 10) / 10));
+}
+
+function estimateFallbackNoteCardHeight(cardText: string, noteW: number, fontSize: number): number {
+  const innerW = Math.max(100, noteW - 32);
+  const lineH = fontSize * 1.44;
+  let totalLines = 0;
+  for (const rawLine of cardText.split("\n")) {
+    if (!rawLine) {
+      totalLines += 1;
+      continue;
+    }
+    let colPx = 0;
+    let linesHere = 1;
+    for (const ch of rawLine) {
+      const adv = ch.charCodeAt(0) <= 0x7f ? fontSize * 0.56 : fontSize * 1.0;
+      if (colPx + adv > innerW) {
+        colPx = adv;
+        linesHere += 1;
+      } else {
+        colPx += adv;
+      }
+    }
+    totalLines += linesHere;
+  }
+  return Math.max(1, totalLines) * lineH + 34;
+}
+
+/**
  * Automatic visual fallback when "自动播报语音" is disabled:
- * renders concise text directly on screen via `Native.annotateScreen` (`style: "text"`)
- * in a clean, clamped position instead of playing TTS audio.
+ * renders full readable text directly on screen via `Native.annotateScreen` (`style: "text"`)
+ * across one or more frosted-glass cards with adaptive reading hold time (and hover-to-pause).
  */
 export async function showSilentVisualFallbackNote(
   rawText: string,
   opts?: { anchorX?: number; anchorY?: number; holdSeconds?: number },
 ): Promise<boolean> {
   if (settings().autoSpeakOutcome) return false;
-  const note = formatSilentVisualFallbackText(rawText);
-  if (!note) return false;
+  const cards = splitScreenNoteCards(rawText);
+  if (cards.length === 0) return false;
   const activeScreen = lastCaptureScreens[0] ?? lastCaptureMeta;
   const originX = activeScreen?.logicalOriginX ?? 0;
   const originY = activeScreen?.logicalOriginY ?? 0;
   const dispW = Math.max(640, activeScreen?.logicalWidth ?? 1440);
   const dispH = Math.max(480, activeScreen?.logicalHeight ?? 900);
-  const noteW = Math.min(420, Math.max(260, Math.round(dispW * 0.28)));
-  const minX = originX + 48;
-  const maxX = Math.max(minX, originX + dispW - noteW - 48);
-  const minY = originY + 64;
-  const maxY = Math.max(minY, originY + dispH - 180);
+  const noteW = Math.min(420, Math.max(280, Math.round(dispW * 0.28)));
+  const fontSize = 17;
+  const gap = 12;
+  const minX = originX + 36;
+  const maxX = Math.max(minX, originX + dispW - noteW - 36);
+  const minY = originY + 56;
+  const maxY = Math.max(minY + 120, originY + dispH - 56);
 
   const rawX =
     typeof opts?.anchorX === "number" && Number.isFinite(opts.anchorX)
       ? opts.anchorX
       : lastCursorPos
         ? lastCursorPos.x + 28
-        : originX + dispW * 0.56;
+        : originX + dispW * 0.58;
   const rawY =
     typeof opts?.anchorY === "number" && Number.isFinite(opts.anchorY)
       ? opts.anchorY
-      : lastCursorPos
-        ? lastCursorPos.y - 36
-        : originY + dispH * 0.22;
-  const x = Math.round(Math.max(minX, Math.min(maxX, rawX)));
-  const y = Math.round(Math.max(minY, Math.min(maxY, rawY)));
-  const holdSeconds = Math.max(2.5, Math.min(20, opts?.holdSeconds ?? 7.5));
+      : cards.length > 1
+        ? originY + Math.max(72, dispH * 0.14)
+        : lastCursorPos
+          ? lastCursorPos.y - 36
+          : originY + dispH * 0.22;
+  const baseX = Math.round(Math.max(minX, Math.min(maxX, rawX)));
+  const baseY = Math.round(Math.max(minY, Math.min(maxY - 90, rawY)));
+  const preferLeft = baseX + noteW * 0.5 > originX + dispW * 0.5;
+  const holdSeconds =
+    typeof opts?.holdSeconds === "number" && Number.isFinite(opts.holdSeconds)
+      ? Math.max(2.5, Math.min(60, opts.holdSeconds))
+      : computeAdaptiveNoteHoldSeconds(cards.join("\n"), cards.length);
 
   const spatialToken = beginSpatialCursorAction("写字中…");
+  let curX = baseX;
+  let curY = baseY;
+  let colIdx = 0;
+  let anyShown = false;
   try {
-    const res = await Native.annotateScreen({
-      x,
-      y,
-      style: "text",
-      text: note,
-      width: noteW,
-      color: "ink",
-      fontSize: 17,
-      holdSeconds,
-      keepExisting: false,
-    });
-    if (res?.ok !== false) {
+    for (let i = 0; i < cards.length; i += 1) {
+      const cardText = cards[i];
+      const estH = estimateFallbackNoteCardHeight(cardText, noteW, fontSize);
+      if (i > 0 && curY + estH > maxY) {
+        colIdx += 1;
+        const shift = (noteW + gap) * colIdx;
+        if (preferLeft) {
+          curX = baseX - shift >= minX ? Math.round(baseX - shift) : Math.round(Math.min(maxX, baseX + noteW + gap));
+        } else {
+          curX = baseX + shift <= maxX ? Math.round(baseX + shift) : Math.round(Math.max(minX, baseX - noteW - gap));
+        }
+        curY = baseY;
+      }
+
+      const res = await Native.annotateScreen({
+        x: curX,
+        y: Math.round(curY),
+        style: "text",
+        text: cardText,
+        width: noteW,
+        color: "ink",
+        fontSize,
+        holdSeconds,
+        keepExisting: i > 0,
+        logicalOriginX: originX,
+        logicalOriginY: originY,
+        logicalWidth: dispW,
+        logicalHeight: dispH,
+      });
+      if (res?.ok === false || res?.cancelled) {
+        break;
+      }
+      anyShown = true;
+      curY += estH + gap;
+    }
+    if (anyShown) {
       lastAnnotateScreenAt = Date.now();
       setCursorCircleHoldActive(true);
       return true;
     }
     return false;
   } catch {
-    return false;
+    return anyShown;
   } finally {
     endSpatialCursorAction(spatialToken);
   }

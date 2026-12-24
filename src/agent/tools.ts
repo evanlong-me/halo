@@ -653,7 +653,7 @@ export const ALL_TOOLS: ToolSpec[] = [
         text: {
           type: "string",
           description:
-            "Text to write progressively character-by-character directly on screen (for `style: 'text'`, or as a companion written note beside a drawn shape).",
+            "Text to write progressively character-by-character directly on screen in frosted glass cards (for `style: 'text'`, or as a companion written note beside a drawn shape). Long text automatically splits across multiple non-overlapping glass cards.",
         },
         label: { type: "string", description: "Optional short caption pill beside a drawn shape" },
         color: {
@@ -671,7 +671,7 @@ export const ALL_TOOLS: ToolSpec[] = [
         },
         hold_seconds: {
           type: "number",
-          description: "How long the drawing/note stays visible before gently fading (default 6.8s, max 30s).",
+          description: "How long the drawing/note stays visible before gently fading (text notes automatically scale with reading length up to 45s and pause while hovered; max 60s).",
         },
         coordinate_space: {
           type: "string",

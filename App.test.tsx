@@ -79,6 +79,8 @@ import {
   shouldReturnHomeOnWake,
   resolveScreenAnnotationStyle,
   showSilentVisualFallbackNote,
+  splitScreenNoteCards,
+  computeAdaptiveNoteHoldSeconds,
   startTask,
   upsertWorkingMemoryEcho,
   type WorkingMemoryEcho,
@@ -5951,10 +5953,23 @@ test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execut
     expect(voicePrompt.staticPrefix).not.toContain("EXECUTION MODE");
     expect(voicePrompt.staticPrefix).toContain("LIVE VOICE (知行合一)");
 
-    // 6. Visual fallback text formatter strips tags/markdown cleanly
+    // 6. Visual fallback text formatter strips tags/markdown cleanly & splits long notes across multiple cards without truncation
     expect(formatSilentVisualFallbackText("[TONE:warm] **已完成**：点击了右上角按钮。")).toBe(
       "已完成：点击了右上角按钮。",
     );
+    const longVisualReply = [
+      "第一部分：我已经检查完当前仓库的所有配置文件、依赖版本与原生桥接模块，基础校验全部通过。",
+      "第二部分：接下来会把屏幕上的文字卡片升级成与主面板一致的原生毛玻璃浮窗，去掉左侧竖条并消除末尾裁切。",
+      "第三部分：当内容较多时会自动按段落和句读拆成多张互不重叠的卡片，完整展示每一句话，不再截断成省略号。",
+      "第四部分：卡片停留时间会随字数自动延长，鼠标悬停在任意卡片上会立刻暂停倒计时，并可随时点击右上角关闭按钮。",
+    ].join("\n");
+    const splitCards = splitScreenNoteCards(longVisualReply, { maxWeightedChars: 100, maxLines: 3 });
+    expect(splitCards.length).toBeGreaterThanOrEqual(2);
+    expect(splitCards.join("\n")).toContain("第一部分");
+    expect(splitCards.join("\n")).toContain("第四部分");
+    expect(splitCards.join("\n")).not.toContain("…");
+    expect(computeAdaptiveNoteHoldSeconds("已完成操作", 1)).toBeGreaterThanOrEqual(8);
+    expect(computeAdaptiveNoteHoldSeconds(longVisualReply, splitCards.length)).toBeGreaterThanOrEqual(20);
   } finally {
     setInteractionMode(prevMode);
   }
@@ -8583,18 +8598,46 @@ test("cursor status syncs cleanly after silent visual note and tabs switch smoot
   const prevAutoSpeak = settings().autoSpeakOutcome;
   try {
     setAutoSpeakOutcome(false);
-    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async () => ({
-      ok: true,
-      logicalX: 400,
-      logicalY: 300,
-      endX: 460,
-      endY: 300,
-      style: "text",
-      drawnMs: 120,
-      cancelled: false,
-    });
+    const annotateCalls: Array<{ text?: string; keepExisting?: boolean; holdSeconds?: number }> = [];
+    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async (args) => {
+      annotateCalls.push({
+        text: args.text,
+        keepExisting: args.keepExisting,
+        holdSeconds: args.holdSeconds,
+      });
+      return {
+        ok: true,
+        logicalX: args.x,
+        logicalY: args.y,
+        endX: args.x + 60,
+        endY: args.y,
+        style: "text",
+        drawnMs: 120,
+        cancelled: false,
+      };
+    };
     const ok = await showSilentVisualFallbackNote("已完成操作");
     expect(ok).toBe(true);
+    expect(annotateCalls.length).toBe(1);
+    expect(annotateCalls[0].keepExisting).toBe(false);
+    expect((annotateCalls[0].holdSeconds ?? 0) >= 8).toBe(true);
+
+    // Long reply MUST split across multiple non-truncated cards (`keepExisting: true` for cards 2..N)
+    annotateCalls.length = 0;
+    const multiOk = await showSilentVisualFallbackNote(
+      [
+        "第一点：我们已经排查了整个项目的前端组件、路由结构以及原生扩展接口，定位到了全部问题所在。",
+        "第二点：新的屏幕文字框采用了与 Halo 主面板完全一致的原生毛玻璃效果，彻底移除了左侧竖条并且不再截断末尾文字。",
+        "第三点：当要展示的说明比较长时，系统会自动把文字拆分成多个干净的毛玻璃框排布在屏幕上，确保所有信息都能完整看到。",
+        "第四点：停留时间会根据总字数自动拉长，阅读时把鼠标移到文字框上就会自动暂停倒计时，看完也可以直接点右上角关闭。",
+      ].join("\n"),
+    );
+    expect(multiOk).toBe(true);
+    expect(annotateCalls.length).toBeGreaterThanOrEqual(2);
+    expect(annotateCalls[0].keepExisting).toBe(false);
+    expect(annotateCalls.slice(1).every((c) => c.keepExisting === true)).toBe(true);
+    expect(annotateCalls.map((c) => c.text ?? "").join("\n")).toContain("第四点");
+    expect((annotateCalls[0].holdSeconds ?? 0) >= 20).toBe(true);
     // After silent visual note finishes writing, cursor coordinator MUST flush a clean `hide`
     // so the cursor HUD never stays stuck on "写字中".
     expect(dispatched.some((p) => p.cmd === "hide")).toBe(true);
