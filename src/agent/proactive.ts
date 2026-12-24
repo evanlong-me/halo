@@ -13,7 +13,12 @@ import { Storage, signal } from "nsh";
 import { callModel } from "../llm/client";
 import { getBackgroundProvider, hasCredentialsAuth, settings } from "../llm/providers";
 import { Native } from "../native";
-import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "./cursor-status";
+import {
+  clearCursorActivity,
+  CURSOR_PRIORITY,
+  flashCursorStatus,
+  setCursorActivity,
+} from "./cursor-status";
 import { memoryProfile } from "./memory";
 
 export interface PullSuggestion {
@@ -53,12 +58,14 @@ const BACKOFF_COOLDOWN_MS = 12 * 60 * 60 * 1000; // 12 hours after 2 consecutive
 const AMBIENT_CARD_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const POLL_INTERVAL_MS = 12_000;
 const LATE_NIGHT_ACTIVE_MS = 2.5 * 60 * 60 * 1000; // 2.5 hours continuous late-night work
+const LATE_NIGHT_RECENT_INTERACTION_MS = 45 * 60 * 1000; // require recent user activity within 45m
+const SILENT_PREP_TIMEOUT_MS = 12_000;
 
 const DEV_APP_RE =
   /\b(code|cursor|xcode|terminal|iterm|warp|ghostty|zed|intellij|webstorm|pycharm|antigravity|windsurf)\b/i;
 const BROWSER_APP_RE = /\b(safari|chrome|arc|edge|firefox|brave|dia|zen)\b/i;
 const ERROR_CLIPBOARD_RE =
-  /(traceback \(most recent call last\)|uncaught\s+\w*error|typeerror:|syntaxerror:|referenceerror:|panic:|fatal error|exit code [1-9]|command failed|error\[e\d+\]|exception in thread|\bat\s+\S+:\d+:\d+)/i;
+  /(traceback \(most recent call last\)|uncaught\s+\w*error|typeerror:|syntaxerror:|referenceerror:|panic:|panicked at|fatal error|exit code [1-9]|command failed|error\[e\d+\]|error ts\d+:|exception in thread|goroutine \d+|econnrefused|enotfound|\berr_[a-z0-9_]+\b|500 internal server error|502 bad gateway|\bat\s+\S+:\d+:\d+)/i;
 const URL_ONLY_RE = /^https?:\/\/\S{8,500}$/i;
 
 export const pullSuggestions = signal<PullSuggestion[]>(DEFAULT_QUICK_PROMPTS);
@@ -110,6 +117,7 @@ export function buildContextualSuggestions(ctx: {
   clipboardText?: string;
   currentFocus?: string;
   hour?: number;
+  activeAmbientKind?: AmbientCardKind | null;
 }): PullSuggestion[] {
   const out: PullSuggestion[] = [];
   const seen = new Set<string>();
@@ -122,8 +130,10 @@ export function buildContextualSuggestions(ctx: {
   const clip = (ctx.clipboardText ?? "").trim();
   const app = (ctx.frontmostApp ?? "").trim();
   const focus = (ctx.currentFocus ?? "").trim();
+  const ambientKind = ctx.activeAmbientKind ?? null;
 
-  if (isLikelyErrorClipboard(clip)) {
+  // Avoid duplicating the exact clipboard CTA when L2 already surfaced a richer AI ambient card above
+  if (isLikelyErrorClipboard(clip) && ambientKind !== "clipboard_error") {
     push({
       label: "排查剪贴板里的报错并给出修复方案",
       hint: "排错",
@@ -135,13 +145,13 @@ export function buildContextualSuggestions(ctx: {
       hint: "阅读",
       prompt: `请使用 web_fetch 读取这个网页，提炼核心要点给我，并用 kb_save 沉淀到知识库：${clip}`,
     });
-  } else if (isLikelyEnglishLongText(clip)) {
+  } else if (isLikelyEnglishLongText(clip) && ambientKind !== "clipboard_text") {
     push({
       label: "整理剪贴板英文内容为自然中文要点",
       hint: "翻译",
       prompt: `请把我剪贴板里的这段英文整理成简洁自然的中文要点：\n\n${clip.slice(0, 3000)}`,
     });
-  } else if (clip.length >= 260 && clip.length <= 8000) {
+  } else if (clip.length >= 260 && clip.length <= 8000 && ambientKind !== "clipboard_text") {
     push({
       label: "提炼剪贴板里的长文本核心要点",
       hint: "提炼",
@@ -270,6 +280,7 @@ export async function refreshPullSuggestions(): Promise<PullSuggestion[]> {
       clipboardText: clip?.text,
       currentFocus: settings().memoryEnabled ? memoryProfile().currentFocus : "",
       hour: new Date().getHours(),
+      activeAmbientKind: ambientCard()?.kind ?? null,
     });
     pullSuggestions.set(suggestions);
     return suggestions;
@@ -288,12 +299,13 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
   const now = Date.now();
   const hour = new Date(now).getHours();
 
-  // 1. Gentle late-night fatigue awareness (23:00 - 04:00, continuous activity > 2.5h)
+  // 1. Gentle late-night fatigue awareness (23:00 - 04:00, continuous activity > 2.5h & active recently)
   if (hour >= 23 || hour < 4) {
     if (lateNightStartAt === null) {
       lateNightStartAt = now;
     } else if (
       now - lateNightStartAt >= LATE_NIGHT_ACTIVE_MS &&
+      now - lastUserInteractionAt <= LATE_NIGHT_RECENT_INTERACTION_MS &&
       canEmitAmbientKind("late_night", now)
     ) {
       const name = settings().memoryEnabled ? memoryProfile().preferredName.trim() : "";
@@ -346,6 +358,8 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
     priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
     isWork: true,
   });
+  const prepAbort = new AbortController();
+  const prepTimer = setTimeout(() => prepAbort.abort("proactive_timeout"), SILENT_PREP_TIMEOUT_MS);
   try {
     const prompt = isErr
       ? `用户刚复制了一段报错信息。请用 1~2 句极其精炼的中文点出最可能的原因与首要排查动作（不超过 80 字，不要寒暄）：\n\n${clipText.slice(0, 1800)}`
@@ -357,6 +371,8 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
       systemPrompt: "你是 Halo 的静默分忧预备引擎，输出极短、直接、有帮助的中文摘要。",
       messages: [{ role: "user", text: prompt }],
       tools: [],
+      thinkingLevelOverride: "minimal",
+      signal: prepAbort.signal,
     });
     const draft = res.text.trim().replace(/\s+/g, " ").slice(0, 110);
     if (!draft) return;
@@ -380,9 +396,13 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
       },
     };
     persistBudget();
+    // Brief, non-intrusive cursor whisper so the user knows Halo finished preparing the insight
+    // even while the main panel is hidden.
+    flashCursorStatus(isErr ? "已备好报错排查 · 唤起查看" : "已备好英文要点 · 唤起查看", 2400);
   } catch {
     // Silent prep must never bother the user
   } finally {
+    clearTimeout(prepTimer);
     prepInFlight = false;
     clearCursorActivity("bg_proactive");
   }
@@ -390,6 +410,15 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
 
 export function startProactiveMonitor(isBusy: () => boolean): void {
   if (monitorTimer) return;
+  // Seed initial clipboard fingerprint so stale pre-launch clipboard content never triggers an immediate LLM call.
+  void Native.clipboardRead()
+    .then((res) => {
+      const fp = fingerprintText(res?.text?.trim() ?? "");
+      if (fp && !lastClipboardFingerprint) {
+        lastClipboardFingerprint = fp;
+      }
+    })
+    .catch(() => undefined);
   monitorTimer = setInterval(() => {
     void runSilentAmbientTick(isBusy);
   }, POLL_INTERVAL_MS);

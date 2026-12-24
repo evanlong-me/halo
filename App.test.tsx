@@ -2065,6 +2065,18 @@ test("generates zero-LLM L1 contextual suggestions and enforces L2 silence budge
   expect(errSuggestions[1].hint).toBe("开发");
   expect(errSuggestions[2].hint).toBe("近况");
 
+  // When L2 already surfaced an AI ambient error card above, L1 avoids duplicating the same clipboard CTA
+  const dedupedSuggestions = buildContextualSuggestions({
+    frontmostApp: "Cursor",
+    clipboardText: "error TS2322: Type 'number' is not assignable to type 'string'",
+    currentFocus: "优化 Halo Agent",
+    hour: 14,
+    activeAmbientKind: "clipboard_error",
+  });
+  expect(dedupedSuggestions.length).toBe(3);
+  expect(dedupedSuggestions.some((s) => s.hint === "排错")).toBe(false);
+  expect(dedupedSuggestions[0].hint).toBe("开发");
+
   const urlSuggestions = buildContextualSuggestions({
     frontmostApp: "Safari",
     clipboardText: "https://example.com/articles/llm-wiki-architecture",
