@@ -48,6 +48,7 @@ import {
   handleRealtimePttPress,
   handleRealtimePttRelease,
   isRealtimeActivelyBusy,
+  loadContinuousConversation,
   openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
@@ -241,6 +242,7 @@ function HaloApp() {
   });
   void loadAgents();
   void loadMemoryStore();
+  void loadContinuousConversation();
   void refreshPermissions();
 
   const ensureVoiceEntryReady = (): boolean => {

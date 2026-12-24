@@ -751,6 +751,195 @@ export function buildReplayPrompt(session: AgentSession): string {
   ].join("\n");
 }
 
+export interface MatchedTrajectory {
+  session: AgentSession;
+  score: number;
+  apps: string[];
+}
+
+const TRAJECTORY_EN_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "into",
+  "onto",
+  "your",
+  "please",
+  "help",
+  "can",
+  "you",
+  "just",
+  "now",
+]);
+
+const TRAJECTORY_CN_FILLER_RE =
+  /(?:请帮我|麻烦帮我|帮我|给我|请你|麻烦|一下|一下子|现在|刚才|然后|可以|能不能|顺便|再帮我)/g;
+
+function tokenizeTrajectoryText(raw: string): Set<string> {
+  const out = new Set<string>();
+  const cleaned = raw.trim().toLowerCase().replace(TRAJECTORY_CN_FILLER_RE, " ");
+  if (!cleaned) return out;
+
+  // 1. ASCII / alphanumeric tokens (app names, domains, commands, English keywords)
+  const asciiMatches = cleaned.match(/[a-z0-9][a-z0-9._-]{1,}/g);
+  if (asciiMatches) {
+    for (const tok of asciiMatches) {
+      if (!TRAJECTORY_EN_STOPWORDS.has(tok)) {
+        out.add(tok);
+      }
+    }
+  }
+
+  // 2. CJK overlapping 2-char bigrams (plus exact 2-char words) for resilient Chinese similarity
+  const cjkRuns = cleaned.match(/[\u4e00-\u9fff]{2,}/g);
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      if (run.length <= 4) out.add(run);
+      for (let i = 0; i <= run.length - 2; i += 1) {
+        out.add(run.slice(i, i + 2));
+      }
+    }
+  }
+
+  return out;
+}
+
+function collectTrajectoryApps(session: AgentSession): string[] {
+  const seen = new Set<string>();
+  const apps: string[] = [];
+  for (const step of session.recordedSteps) {
+    const app = step.app?.trim();
+    if (!app) continue;
+    const key = app.toLowerCase();
+    if (key === "halo" || key === "desktop" || seen.has(key)) continue;
+    seen.add(key);
+    apps.push(app);
+  }
+  return apps;
+}
+
+/**
+ * Zero-latency (<1ms) local matcher that retrieves the most similar proven desktop action
+ * trajectories so Halo can automatically reuse learned semantic paths on similar future tasks.
+ */
+export function matchReusableTrajectories(
+  query: string,
+  list: readonly AgentSession[],
+  opts?: { currentApp?: string; limit?: number; excludeSessionId?: string | null },
+): MatchedTrajectory[] {
+  const cleanQuery = query.trim();
+  if (!cleanQuery || list.length === 0) return [];
+  const queryTokens = tokenizeTrajectoryText(cleanQuery);
+  if (queryTokens.size === 0) return [];
+
+  const queryLower = cleanQuery.toLowerCase();
+  const currentAppNorm = (opts?.currentApp ?? "").trim().toLowerCase();
+  const limit = Math.max(1, Math.min(4, opts?.limit ?? 2));
+  const excludeId = opts?.excludeSessionId ?? null;
+
+  const scored: MatchedTrajectory[] = [];
+  for (const session of list) {
+    if (excludeId && session.id === excludeId) continue;
+    if (!session.recordedSteps || session.recordedSteps.length < 2) continue;
+
+    const apps = collectTrajectoryApps(session);
+    const candSource = [
+      session.prompt,
+      session.title,
+      apps.join(" "),
+      session.recordedSteps
+        .slice(0, 12)
+        .map((s) => s.label)
+        .join(" "),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const candTokens = tokenizeTrajectoryText(candSource);
+    if (candTokens.size === 0) continue;
+
+    let overlap = 0;
+    for (const tok of queryTokens) {
+      if (candTokens.has(tok)) overlap += 1;
+    }
+    if (overlap === 0) continue;
+
+    const minOverlapNeeded = queryTokens.size <= 3 ? 1 : 2;
+    if (overlap < minOverlapNeeded) continue;
+
+    const queryRecall = overlap / queryTokens.size;
+    const unionSize = queryTokens.size + candTokens.size - overlap;
+    const jaccard = unionSize > 0 ? overlap / unionSize : 0;
+    let score = queryRecall * 0.65 + jaccard * 0.35;
+
+    const appMatchesCurrent =
+      Boolean(currentAppNorm) &&
+      currentAppNorm !== "halo" &&
+      apps.some((a) => a.toLowerCase() === currentAppNorm);
+    const appMentionedInQuery = apps.some((a) => {
+      const al = a.toLowerCase();
+      return al.length >= 2 && queryLower.includes(al);
+    });
+    if (appMatchesCurrent || appMentionedInQuery) {
+      score += 0.14;
+    }
+
+    score += Math.min(0.1, (session.replayCount ?? 0) * 0.04);
+    score += session.hadUserCorrection ? -0.05 : 0.03;
+    if (session.lastErrorSummary) {
+      score -= 0.1;
+    }
+
+    if (score >= 0.30) {
+      scored.push({ session, score, apps });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (Math.abs(b.score - a.score) > 0.02) return b.score - a.score;
+    const rc = (b.session.replayCount ?? 0) - (a.session.replayCount ?? 0);
+    if (rc !== 0) return rc;
+    return b.session.updatedAt - a.session.updatedAt;
+  });
+
+  return scored.slice(0, limit);
+}
+
+/**
+ * Formats matched historical desktop trajectories into a compact, coordinate-free playbook hint
+ * so Halo can naturally reuse proven paths while adapting live to the current screen.
+ */
+export function buildTrajectoryHintSection(matches: readonly MatchedTrajectory[]): string {
+  if (matches.length === 0) return "";
+  const lines = matches.map(({ session, apps }) => {
+    const demand = (session.title || session.prompt || "历史操作").trim().slice(0, 40);
+    const appTag = apps.length > 0 ? `${apps.slice(0, 2).join("/")}, ` : "";
+    const stepSummary = session.recordedSteps
+      .slice(0, 10)
+      .map((s, idx) => `${idx + 1}. ${s.label}${formatSemanticStepNote(s)}`)
+      .join(" → ");
+    const more =
+      session.recordedSteps.length > 10 ? ` …(共${session.recordedSteps.length}步)` : "";
+    return `- 「${demand}」(${appTag}${session.recordedSteps.length}步): ${stepSummary}${more}`;
+  });
+
+  return [
+    "## Reusable Past Action Trajectories (Reference Only)",
+    "You have previously completed similar desktop tasks. If the current request matches, reuse these proven semantic steps (always observe the live screen freshly and adapt to current UI; never rely on old coordinates):",
+    ...lines,
+  ].join("\n");
+}
+
+export function buildTrajectoryHintForPrompt(
+  query: string,
+  opts?: { currentApp?: string; limit?: number; excludeSessionId?: string | null },
+): string {
+  return buildTrajectoryHintSection(matchReusableTrajectories(query, agents(), opts));
+}
+
 export function formatRelativeTime(ts: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return "刚刚";

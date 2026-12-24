@@ -8667,3 +8667,130 @@ test("cursor status syncs cleanly after silent visual note and tabs switch smoot
   await app.press("能力");
   await app.waitFor("联网搜索", { timeout: 3000 });
 });
+
+test("single continuous conversation never resets on trajectory operations & local matcher reuses similar trajectories", async () => {
+  const { Storage } = await import("nsh");
+  const {
+    backToAgentsHome,
+    getContinuousConversationSnapshot,
+    loadContinuousConversation,
+    removeAllAgents,
+    resetFlowStateForTests,
+    resetWorkingContext,
+  } = await import("./src/agent/runner");
+  const {
+    buildTrajectoryHintSection,
+    matchReusableTrajectories,
+  } = await import("./src/agent/sessions");
+
+  // 1. Hydrating single continuous conversation from Storage restores messages + rolling summary
+  //    and trajectory lifecycle actions (Home / Delete All / soft reset) NEVER wipe conversation memory.
+  resetFlowStateForTests();
+  const prevStored = await Storage.getItem("halo.conversation.v1").catch(() => null);
+  try {
+    await Storage.setItem(
+      "halo.conversation.v1",
+      JSON.stringify({
+        version: 1,
+        updatedAt: Date.now(),
+        memorySummary: "刚才一起排查了 Cloudflare Workers 的配置。",
+        compactedCount: 4,
+        messages: [
+          { role: "user", text: "[14:20 · Cursor] User says (voice): 帮我看下这个报错" },
+          { role: "assistant", text: "这是一个类型不匹配报错，需要把返回值改成 string。" },
+        ],
+      }),
+    );
+    await loadContinuousConversation();
+    const loaded = getContinuousConversationSnapshot();
+    expect(loaded.messageCount).toBe(2);
+    expect(loaded.memorySummary).toContain("Cloudflare Workers");
+    expect(loaded.compactedCount).toBe(4);
+
+    // Navigating Home, deleting trajectory cards, or resetting active run must NEVER wipe the single conversation
+    backToAgentsHome();
+    removeAllAgents();
+    resetWorkingContext({ silent: true });
+    const afterOps = getContinuousConversationSnapshot();
+    expect(afterOps.messageCount).toBe(2);
+    expect(afterOps.memorySummary).toContain("Cloudflare Workers");
+  } finally {
+    if (prevStored != null) {
+      await Storage.setItem("halo.conversation.v1", prevStored).catch(() => undefined);
+    } else {
+      await Storage.removeItem("halo.conversation.v1").catch(() => undefined);
+    }
+    resetFlowStateForTests();
+  }
+
+  // 2. Zero-latency local trajectory matcher retrieves similar proven multi-step workflows
+  //    without hardcoded coordinates and ignores unrelated queries or trivial 1-step items.
+  const now = Date.now();
+  const sampleTrajectories: import("./src/agent/sessions").AgentSession[] = [
+    {
+      id: "traj_wechat_msg",
+      title: "打开微信给张三发早安",
+      prompt: "打开微信给张三发早安",
+      mode: "control",
+      actionKind: "desktop",
+      createdAt: now - 3600_000,
+      updatedAt: now - 3600_000,
+      stepCount: 4,
+      replayCount: 2,
+      lastOutcome: "已发送消息",
+      recordedSteps: [
+        { id: "1", kind: "open", label: "打开微信", tool: "open_app", args: { app: "WeChat" }, app: "WeChat", timestamp: now },
+        { id: "2", kind: "click", label: "点击搜索框", tool: "mouse_click", args: {}, logicalX: 120, logicalY: 80, app: "WeChat", timestamp: now },
+        { id: "3", kind: "type", label: "输入联系人名字", tool: "keyboard_type", args: { text: "张三", press_enter: true }, app: "WeChat", timestamp: now },
+        { id: "4", kind: "type", label: "输入消息并发送", tool: "keyboard_type", args: { text: "早安", press_enter: true }, app: "WeChat", timestamp: now },
+      ],
+    },
+    {
+      id: "traj_screenshots",
+      title: "整理桌面上的截屏文件",
+      prompt: "帮我整理桌面上的截屏文件放到文件夹里",
+      mode: "control",
+      actionKind: "desktop",
+      createdAt: now - 7200_000,
+      updatedAt: now - 7200_000,
+      stepCount: 3,
+      lastOutcome: "已整理 12 张截屏",
+      recordedSteps: [
+        { id: "1", kind: "open", label: "打开访达桌面", tool: "open_app", args: { app: "Finder" }, app: "Finder", timestamp: now },
+        { id: "2", kind: "hotkey", label: "新建截屏文件夹", tool: "keyboard_hotkey", args: { keys: ["command", "shift", "n"] }, app: "Finder", timestamp: now },
+        { id: "3", kind: "drag", label: "拖入截屏文件", tool: "mouse_drag", args: {}, app: "Finder", timestamp: now },
+      ],
+    },
+    {
+      id: "traj_single_step",
+      title: "打开计算器",
+      prompt: "打开计算器",
+      mode: "control",
+      actionKind: "desktop",
+      createdAt: now - 1000,
+      updatedAt: now - 1000,
+      stepCount: 1,
+      lastOutcome: "已打开",
+      recordedSteps: [
+        { id: "1", kind: "open", label: "打开计算器", tool: "open_app", args: { app: "Calculator" }, app: "Calculator", timestamp: now },
+      ],
+    },
+  ];
+
+  const wechatMatches = matchReusableTrajectories("帮我打开微信给李四发消息", sampleTrajectories, {
+    currentApp: "WeChat",
+  });
+  expect(wechatMatches.length).toBeGreaterThanOrEqual(1);
+  expect(wechatMatches[0].session.id).toBe("traj_wechat_msg");
+
+  const hint = buildTrajectoryHintSection(wechatMatches);
+  expect(hint).toContain("Reusable Past Action Trajectories");
+  expect(hint).toContain("打开微信给张三发早安");
+  expect(hint).toContain("点击搜索框");
+  expect(hint).not.toContain("120");
+
+  // Unrelated question returns ZERO matches (no prompt bloat)
+  expect(matchReusableTrajectories("今天北京天气怎么样", sampleTrajectories)).toEqual([]);
+  // Trivial 1-step item is skipped
+  expect(matchReusableTrajectories("打开计算器", sampleTrajectories)).toEqual([]);
+});

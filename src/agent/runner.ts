@@ -1,4 +1,4 @@
-import { batch, signal } from "nsh";
+import { batch, signal, Storage } from "nsh";
 import { Window } from "nsh/desktop";
 import {
   callModel,
@@ -114,6 +114,7 @@ import {
   agents,
   appendSessionPrompt,
   buildReplayPrompt,
+  buildTrajectoryHintForPrompt,
   clearAllAgents,
   clearEphemeralAgent,
   closeActiveAgent,
@@ -560,7 +561,16 @@ let recentTaskEchoes: WorkingMemoryEcho[] = [];
 let lastRealtimeCallPrompt = "";
 let lastRealtimeCallOutcome = "";
 
-/** Task-scoped live execution & rolling memory state (preserved across pause/resume & rapid follow-ups). */
+const CONVERSATION_STORAGE_KEY = "halo.conversation.v1";
+const CONVERSATION_MAX_PERSISTED_MSGS = 24;
+const CONVERSATION_MAX_TOOL_CHARS = 1200;
+
+/**
+ * Single continuous conversation state shared across ALL interaction modes
+ * (Panel text, Push-to-Talk, and Live Voice). Never reset by PTT auto-close,
+ * app switches, idle timeouts, or trajectory browsing/deletion — kept lean
+ * forever via Halo's 3-tier rolling compaction + image pruning.
+ */
 let liveMessages: ChatMessage[] = [];
 let liveMemorySummary = "";
 let liveCompactedCount = 0;
@@ -570,6 +580,120 @@ let lastFailedTaskPrompt = "";
 let liveCorrectionNotes: string[] = [];
 let liveHadUserCorrection = false;
 let liveRealtimeTranscriptBuffer: Array<{ role: "user" | "assistant"; text: string }> = [];
+let persistConvTimer: ReturnType<typeof setTimeout> | null = null;
+let conversationPersistenceSuppressed = false;
+
+function formatTurnContextAnchor(appName?: string, nowMs = Date.now()): string {
+  const d = new Date(nowMs);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const cleanApp = (appName ?? "").trim();
+  const appPart =
+    cleanApp && cleanApp.toLowerCase() !== "halo" && cleanApp.toLowerCase() !== "desktop"
+      ? ` · ${cleanApp}`
+      : "";
+  return `[${hh}:${mm}${appPart}]`;
+}
+
+function serializeConversationForStorage(): string {
+  const sanitized = sanitizeMessageHistory(liveMessages);
+  // Keep recent tail without heavy base64 images so disk state stays tiny (<35KB)
+  const tail = sanitized.slice(-CONVERSATION_MAX_PERSISTED_MSGS).map((m): ChatMessage => {
+    if (m.role === "user") {
+      return { role: "user", text: m.text.slice(0, 4000) };
+    }
+    if (m.role === "assistant") {
+      return {
+        role: "assistant",
+        text: m.text.slice(0, 4000),
+        toolCalls: m.toolCalls,
+      };
+    }
+    return {
+      role: "tool",
+      toolCallId: m.toolCallId,
+      toolName: m.toolName,
+      content: m.content.slice(0, CONVERSATION_MAX_TOOL_CHARS),
+    };
+  });
+  const cleanedTail = sanitizeMessageHistory(tail);
+  return JSON.stringify({
+    version: 1,
+    updatedAt: Date.now(),
+    memorySummary: liveMemorySummary.slice(0, 6000),
+    compactedCount: liveCompactedCount,
+    messages: cleanedTail,
+  });
+}
+
+function schedulePersistContinuousConversation(): void {
+  if (conversationPersistenceSuppressed) return;
+  if (persistConvTimer) clearTimeout(persistConvTimer);
+  persistConvTimer = setTimeout(() => {
+    persistConvTimer = null;
+    if (conversationPersistenceSuppressed) return;
+    try {
+      const payload = serializeConversationForStorage();
+      void Storage.setItem(CONVERSATION_STORAGE_KEY, payload).catch(() => undefined);
+    } catch {
+      // Non-fatal persistence failure
+    }
+  }, 350);
+}
+
+/**
+ * Hydrates Halo's single continuous conversation (rolling summary + recent text turns)
+ * from local Storage on startup so restarts never wipe ongoing context.
+ */
+export async function loadContinuousConversation(): Promise<void> {
+  try {
+    const raw = await Storage.getItem(CONVERSATION_STORAGE_KEY);
+    if (!raw) return;
+    // Never clobber an already active conversation created before async load resolved
+    if (liveMessages.length > 0 || liveMemorySummary.trim().length > 0) return;
+    const parsed = JSON.parse(raw) as {
+      version?: number;
+      memorySummary?: unknown;
+      compactedCount?: unknown;
+      messages?: unknown;
+    };
+    if (!parsed || typeof parsed !== "object") return;
+    const loadedSummary = typeof parsed.memorySummary === "string" ? parsed.memorySummary : "";
+    const loadedCompacted =
+      typeof parsed.compactedCount === "number" && Number.isFinite(parsed.compactedCount)
+        ? Math.max(0, Math.floor(parsed.compactedCount))
+        : 0;
+    const rawMsgs = Array.isArray(parsed.messages) ? (parsed.messages as ChatMessage[]) : [];
+    const validMsgs = sanitizeMessageHistory(
+      rawMsgs.filter(
+        (m): m is ChatMessage =>
+          Boolean(m && typeof m === "object") &&
+          ((m.role === "user" && typeof m.text === "string") ||
+            (m.role === "assistant" && typeof m.text === "string") ||
+            (m.role === "tool" && typeof m.toolCallId === "string" && typeof m.content === "string")),
+      ),
+    );
+    liveMessages = validMsgs;
+    liveMemorySummary = loadedSummary;
+    liveCompactedCount = loadedCompacted;
+  } catch {
+    // Corrupted or unavailable storage — start cleanly
+  }
+}
+
+export function getContinuousConversationSnapshot(): {
+  messageCount: number;
+  memorySummary: string;
+  compactedCount: number;
+  messages: ChatMessage[];
+} {
+  return {
+    messageCount: liveMessages.length,
+    memorySummary: liveMemorySummary,
+    compactedCount: liveCompactedCount,
+    messages: [...liveMessages],
+  };
+}
 
 function getLiveContextSession() {
   return findAgentById(liveContextSessionId);
@@ -579,16 +703,16 @@ function recordTaskEcho(entry: WorkingMemoryEcho): void {
   recentTaskEchoes = upsertWorkingMemoryEcho(recentTaskEchoes, entry);
 }
 
-function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
-  liveMessages = [];
-  liveMemorySummary = "";
-  liveCompactedCount = 0;
-  liveOriginalGoal = "";
+/**
+ * Resets per-run transient buffers (steers, active plan, correction flags) while PRESERVING
+ * the single continuous conversation (`liveMessages`, `liveMemorySummary`, `liveCompactedCount`).
+ */
+function resetRunTransientState(opts?: { clearVisualCache?: boolean }): void {
   livePendingSteers = [];
   liveCorrectionNotes = [];
   liveHadUserCorrection = false;
   liveTaskPlan.set([]);
-  if (opts?.clearVisualCache !== false) {
+  if (opts?.clearVisualCache) {
     lastCaptureMeta = null;
     lastCaptureScreens = [];
     lastCompositeLayout = null;
@@ -596,6 +720,14 @@ function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
     lastCursorPos = null;
     lastFailedTaskPrompt = "";
   }
+}
+
+function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): void {
+  liveMessages = [];
+  liveMemorySummary = "";
+  liveCompactedCount = 0;
+  liveOriginalGoal = "";
+  resetRunTransientState({ clearVisualCache: opts?.clearVisualCache !== false });
 }
 
 export function shouldWakeToHome(activeTab: string, nowMs = Date.now()): boolean {
@@ -612,6 +744,11 @@ export function shouldWakeToHome(activeTab: string, nowMs = Date.now()): boolean
 }
 
 export function resetFlowStateForTests(): void {
+  conversationPersistenceSuppressed = true;
+  if (persistConvTimer) {
+    clearTimeout(persistConvTimer);
+    persistConvTimer = null;
+  }
   liveContextSessionId = null;
   lastCompletedAt = 0;
   lastCompletedApp = "";
@@ -1454,11 +1591,14 @@ export function buildSystemPromptParts(
   const memorySection = buildMemoryPromptSection(userPromptHint);
   const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
   const skillsSection = buildSkillsPromptSection();
-  const workingEchoSection = buildWorkingMemoryEchoSection(
-    recentTaskEchoes,
-    Date.now(),
-    excludeEchoSessionId,
-  );
+  const trajectoryHintSection = buildTrajectoryHintForPrompt(userPromptHint, {
+    currentApp: lastFrontmostApp,
+    excludeSessionId: excludeEchoSessionId,
+  });
+  const workingEchoSection =
+    liveMessages.length === 0
+      ? buildWorkingMemoryEchoSection(recentTaskEchoes, Date.now(), excludeEchoSessionId)
+      : "";
 
   const modeDesc =
     "Act directly with macOS mouse/keyboard tools when asked to do something. To point out, explain, sketch, or write notes directly on screen without clicking, use `annotate_screen` (or inline `[POINT:x,y:label]`).";
@@ -1533,6 +1673,7 @@ export function buildSystemPromptParts(
   const dynamicSections = [
     memorySection,
     knowledgeSection,
+    trajectoryHintSection,
     workingEchoSection,
   ].filter(Boolean);
 
@@ -4369,6 +4510,7 @@ async function runLoop(
       if (compacted.compacted) {
         liveMemorySummary = compacted.memorySummary;
         liveCompactedCount = compacted.compactedCount;
+        schedulePersistContinuousConversation();
         logEvent({
           level: "info",
           module: "session",
@@ -4418,7 +4560,7 @@ async function runLoop(
         deepThinkingLevel: latestCtrl.thinkingLevel,
       });
       const controlEscalationNote = controlDualSpeed.consumeEscalationNote();
-      const controlPromptCacheKey = `halo:${sessionId}:${controlExecutionMode ? "exec" : "voice"}`;
+      const controlPromptCacheKey = `halo:continuous:${controlExecutionMode ? "exec" : "voice"}`;
       // In Execution Mode, avoid repeating `originalGoal` inside a moving trailing `[Runtime Context]`
       // so normal steps have `dynamicTail === ""` -> 100% pure append-only Prefix KV-Cache reuse!
       const splitPrompt = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
@@ -4635,6 +4777,7 @@ async function runLoop(
           liveMessages = forced.messages;
           liveMemorySummary = forced.memorySummary;
           liveCompactedCount = forced.compactedCount;
+          schedulePersistContinuousConversation();
           setCursorStatus(buildPlanProgressLabel("思考中…"));
           const retrySplit = buildSplitSystemPrompt(promptParts.staticPrefix, liveMemorySummary, {
             originalGoal: liveOriginalGoal,
@@ -4742,6 +4885,9 @@ async function runLoop(
         text: displayText || response.text,
         toolCalls: response.toolCalls.length > 0 ? response.toolCalls : undefined,
       });
+      if (response.toolCalls.length === 0) {
+        schedulePersistContinuousConversation();
+      }
 
       if (parsedPoint.x !== null && parsedPoint.y !== null) {
         pointedToTarget = triggerCursorPointFromTag(parsedPoint, undefined, sessionId);
@@ -6372,9 +6518,8 @@ export async function startRealtimeSession(
   let lastTurnCompletedAt = 0;
   let lastTurnCompletedApp = "";
   let turnIntentMerged = false;
-  let liveConversation: ChatMessage[] = [];
-  let liveVoiceMemorySummary = "";
-  let liveVoiceCompactedCount = 0;
+  // Shares Halo's single continuous conversation (`liveMessages`, `liveMemorySummary`, `liveCompactedCount`)
+  // across Panel text, Push-to-Talk, and Live Voice so PTT auto-close NEVER drops context.
   let liveVoiceOriginalGoal = "";
   let pausedVoiceTask: { goal: string; plan: TaskPlanStep[]; pausedAt: number } | null = null;
   let activeTurnAbort: AbortController | null = null;
@@ -6830,21 +6975,21 @@ export async function startRealtimeSession(
     // (trimming back down to the latest 3): keeps the message prefix 100% immutable across
     // 10+ consecutive steps so cloud Prefix KV-Cache stays hot with full-res frames.
     let totalImageMsgs = 0;
-    for (let i = 0; i < liveConversation.length; i++) {
-      const m = liveConversation[i];
+    for (let i = 0; i < liveMessages.length; i++) {
+      const m = liveMessages[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
         totalImageMsgs += 1;
       }
     }
     if (totalImageMsgs < IMAGE_PRUNE_HIGH_WATER) return;
     let keptCount = 0;
-    for (let i = liveConversation.length - 1; i >= 0; i--) {
-      const m = liveConversation[i];
+    for (let i = liveMessages.length - 1; i >= 0; i--) {
+      const m = liveMessages[i];
       if (m.role !== "assistant" && m.images && m.images.length > 0) {
         if (keptCount < 3) {
           keptCount += 1;
         } else {
-          liveConversation[i] = { ...m, images: undefined };
+          liveMessages[i] = { ...m, images: undefined };
         }
       }
     }
@@ -6996,7 +7141,7 @@ export async function startRealtimeSession(
           reason: "Paused automatically because the user moved the physical mouse to take over.",
         });
       }
-      liveConversation = sanitizeMessageHistory(liveConversation);
+      liveMessages = sanitizeMessageHistory(liveMessages);
       pausedVoiceTask = {
         goal: liveVoiceOriginalGoal || spokenText,
         plan: liveTaskPlan().map((s) => ({ ...s })),
@@ -7067,7 +7212,7 @@ export async function startRealtimeSession(
 
     const pushMissingToolPlaceholders = (remaining: ToolCall[], payload: Record<string, unknown>) => {
       for (const rem of remaining) {
-        liveConversation.push({
+        liveMessages.push({
           role: "tool",
           toolCallId: rem.id,
           toolName: rem.name || "unknown",
@@ -7083,24 +7228,32 @@ export async function startRealtimeSession(
     try {
       refreshLiveControlProvider();
       if (turnOpts?.coalesceReplace && lastPushedUserMsgRef) {
-        const dupIdx = liveConversation.lastIndexOf(lastPushedUserMsgRef);
+        const dupIdx = liveMessages.lastIndexOf(lastPushedUserMsgRef);
         if (dupIdx >= 0) {
-          liveConversation.splice(dupIdx, 1);
+          liveMessages.splice(dupIdx, 1);
         }
         lastPushedUserMsgRef = null;
       }
       const interruptedSnippet = lastInterruptedAssistantSnippet;
       lastInterruptedAssistantSnippet = null;
       if (interruptedSnippet || turnOpts?.interruptedPivot) {
-        liveConversation = annotateInterruptedAssistantHistory(liveConversation, interruptedSnippet);
+        liveMessages = annotateInterruptedAssistantHistory(liveMessages, interruptedSnippet);
       }
-      const promptPrefix = resumingPausedVoiceTask && pausedSnapshot
-        ? `[恢复执行] 用户刚刚手动接管操作并已忙完，现在说「${spokenText}」要求继续原任务「${pausedSnapshot.goal}」。请结合当前最新屏幕状态与未完成计划接着往下做，不要重复已完成的步骤。`
-        : turnOpts?.interruptedPivot || interruptedSnippet
-          ? `User interrupted you and switched direction (voice): ${spokenText}`
-          : `User says (voice): ${spokenText}`;
+      const turnAnchor = formatTurnContextAnchor(lastFrontmostApp);
       const turnGoalHint = liveVoiceOriginalGoal || spokenText;
       const turnInitialExecMode = !isVoiceInteractionMode();
+      const execTrajectoryHint = turnInitialExecMode
+        ? buildTrajectoryHintForPrompt(turnGoalHint, {
+            currentApp: lastFrontmostApp,
+            excludeSessionId: callSessionId,
+          })
+        : "";
+      const promptBody = resumingPausedVoiceTask && pausedSnapshot
+        ? `[恢复执行] 用户刚刚手动接管操作并已忙完，现在说「${spokenText}」要求继续原任务「${pausedSnapshot.goal}」。请结合当前最新屏幕状态与未完成计划接着往下做，不要重复已完成的步骤。`
+        : turnOpts?.interruptedPivot || interruptedSnippet
+          ? `${turnAnchor} User interrupted you and switched direction (voice): ${spokenText}`
+          : `${turnAnchor} User says (voice): ${spokenText}`;
+      const promptPrefix = execTrajectoryHint ? `${promptBody}\n\n${execTrajectoryHint}` : promptBody;
       const turnDualSpeed = new DualSpeedExecutionController({
         initialLane: classifyExecutionPromptLane(turnGoalHint),
       });
@@ -7126,7 +7279,7 @@ export async function startRealtimeSession(
       if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
       if (obsRes.frameHash) lastFedFrameHash = obsRes.frameHash;
       if (obsRes.frontmostApp) lastFedFrontmostApp = obsRes.frontmostApp;
-      liveConversation.push(obsRes.msg);
+      liveMessages.push(obsRes.msg);
       lastPushedUserMsgRef = obsRes.msg;
       pruneOldScreenImages();
 
@@ -7403,7 +7556,7 @@ export async function startRealtimeSession(
           if (steerObs.frameHash) lastFedFrameHash = steerObs.frameHash;
           if (steerObs.frontmostApp) lastFedFrontmostApp = steerObs.frontmostApp;
           turnVisualSyncLocal?.onFrameAnchored(steerObs.frontmostApp || lastFrontmostApp, steerObs.streamSeq);
-          liveConversation.push(steerObs.msg);
+          liveMessages.push(steerObs.msg);
           pruneOldScreenImages();
           cachedPromptParts = buildSystemPromptParts(
             effectiveVision,
@@ -7421,15 +7574,15 @@ export async function startRealtimeSession(
 
         // Full Agent long-task context hygiene: heal tool pairs + zero-latency local rolling compaction
         // in real-time voice mode (eliminates 5-7s synchronous LLM compaction stalls & cache thrashing!).
-        liveConversation = sanitizeMessageHistory(liveConversation);
+        liveMessages = sanitizeMessageHistory(liveMessages);
         const baseSystemPrompt = cachedBaseSystemPrompt;
         const compacted = await compactConversationIfNeeded({
           preset,
           creds,
           baseSystemPrompt,
-          messages: liveConversation,
-          existingSummary: liveVoiceMemorySummary,
-          compactedCount: liveVoiceCompactedCount,
+          messages: liveMessages,
+          existingSummary: liveMemorySummary,
+          compactedCount: liveCompactedCount,
           originalGoal: liveVoiceOriginalGoal,
           plan: liveTaskPlan(),
           signal: turnAbort.signal,
@@ -7447,10 +7600,11 @@ export async function startRealtimeSession(
           }
         }
         if (turnAbort.signal.aborted || activeTurnRunId !== myTurnRunId) return;
-        liveConversation = compacted.messages;
+        liveMessages = compacted.messages;
         if (compacted.compacted) {
-          liveVoiceMemorySummary = compacted.memorySummary;
-          liveVoiceCompactedCount = compacted.compactedCount;
+          liveMemorySummary = compacted.memorySummary;
+          liveCompactedCount = compacted.compactedCount;
+          schedulePersistContinuousConversation();
           logEvent({
             level: "info",
             module: "session",
@@ -7464,8 +7618,8 @@ export async function startRealtimeSession(
             msg: `Auto-compacted live long-task context (${compacted.compactedCount} msgs archived)`,
             data: {
               compactedCount: compacted.compactedCount,
-              remainingMessages: liveConversation.length,
-              summaryChars: liveVoiceMemorySummary.length,
+              remainingMessages: liveMessages.length,
+              summaryChars: liveMemorySummary.length,
             },
           });
           // Quietly refine the rolling summary with the background model slot (zero foreground stall!)
@@ -7473,7 +7627,7 @@ export async function startRealtimeSession(
             const bg = getBackgroundProvider();
             if (hasCredentialsAuth(bg.preset, bg.creds)) {
               const myRefineSeq = ++compactionRefineSeq;
-              const prevSummarySnapshot = liveVoiceMemorySummary;
+              const prevSummarySnapshot = liveMemorySummary;
               void refineCompactedSummaryAsync({
                 preset: bg.preset,
                 creds: bg.creds,
@@ -7488,7 +7642,8 @@ export async function startRealtimeSession(
                   !turnAbort.signal.aborted &&
                   activeTurnRunId === myTurnRunId
                 ) {
-                  liveVoiceMemorySummary = refined.summary;
+                  liveMemorySummary = refined.summary;
+                  schedulePersistContinuousConversation();
                 }
                 if (refined?.usage) {
                   const bgModelName = (bg.creds.model || bg.preset.defaultBackgroundModel || bg.preset.defaultModel).trim();
@@ -7515,7 +7670,7 @@ export async function startRealtimeSession(
         });
         liveThinkingLevel = stepSpeedChoice.level;
         const stepEscalationNote = turnDualSpeed.consumeEscalationNote();
-        const livePromptCacheKey = `halo:${callSessionId ?? traceSessionId}:${stepExecutionMode ? "exec" : "voice"}`;
+        const livePromptCacheKey = `halo:continuous:${stepExecutionMode ? "exec" : "voice"}`;
 
         const doomLoopNudge =
           repeatedToolStreak >= 5
@@ -7525,7 +7680,7 @@ export async function startRealtimeSession(
         // so normal fast steps keep `dynamicTail === ""` and hit 100% Append-Only Prefix KV-Cache!
         const liveSplitPrompt = buildSplitSystemPrompt(
           cachedPromptParts.staticPrefix,
-          liveVoiceMemorySummary,
+          liveMemorySummary,
           {
             originalGoal: stepExecutionMode ? "" : liveVoiceOriginalGoal,
             plan: liveTaskPlan(),
@@ -7824,7 +7979,7 @@ export async function startRealtimeSession(
             systemPrompt: liveSplitPrompt.staticPrefix,
             systemPromptDynamic: liveSplitPrompt.dynamicTail || undefined,
             promptCacheKey: livePromptCacheKey,
-            messages: liveConversation,
+            messages: liveMessages,
             tools,
             thinkingLevelOverride: liveThinkingLevel,
             liveVoiceMode: !stepExecutionMode,
@@ -7939,9 +8094,9 @@ export async function startRealtimeSession(
               preset,
               creds,
               baseSystemPrompt,
-              messages: liveConversation,
-              existingSummary: liveVoiceMemorySummary,
-              compactedCount: liveVoiceCompactedCount,
+              messages: liveMessages,
+              existingSummary: liveMemorySummary,
+              compactedCount: liveCompactedCount,
               originalGoal: liveVoiceOriginalGoal,
               plan: liveTaskPlan(),
               signal: stepAbort.signal,
@@ -7965,9 +8120,10 @@ export async function startRealtimeSession(
               if (activeSpeech === speech) activeSpeech = null;
               continue;
             }
-            liveConversation = forced.messages;
-            liveVoiceMemorySummary = forced.memorySummary;
-            liveVoiceCompactedCount = forced.compactedCount;
+            liveMessages = forced.messages;
+            liveMemorySummary = forced.memorySummary;
+            liveCompactedCount = forced.compactedCount;
+            schedulePersistContinuousConversation();
             syncLiveCursorState("thinking", {
               label: buildPlanProgressLabel("思考中…"),
               keepDetached: turnUsedSpatialMouse,
@@ -7979,7 +8135,7 @@ export async function startRealtimeSession(
             activeSpeech = speech;
             const retryVoiceSplit = buildSplitSystemPrompt(
               cachedPromptParts.staticPrefix,
-              liveVoiceMemorySummary,
+              liveMemorySummary,
               {
                 originalGoal: liveVoiceOriginalGoal,
                 plan: liveTaskPlan(),
@@ -7991,7 +8147,7 @@ export async function startRealtimeSession(
               creds,
               systemPrompt: retryVoiceSplit.staticPrefix,
               systemPromptDynamic: retryVoiceSplit.dynamicTail,
-              messages: liveConversation,
+              messages: liveMessages,
               tools,
               thinkingLevelOverride: liveThinkingLevel,
               signal: stepAbort.signal,
@@ -8137,7 +8293,10 @@ export async function startRealtimeSession(
         if (streamingAssistantId) {
           beatRecord.timelineId = streamingAssistantId;
         }
-        liveConversation.push(assistantConvMsg);
+        liveMessages.push(assistantConvMsg);
+        if (!hasToolCalls) {
+          schedulePersistContinuousConversation();
+        }
 
         if (!hasToolCalls) {
           // If the user steered while the final reply was streaming, keep the turn alive to handle it!
@@ -8316,7 +8475,7 @@ export async function startRealtimeSession(
                     detail: errMsg,
                     ok: false,
                   });
-                  liveConversation.push({
+                  liveMessages.push({
                     role: "tool",
                     toolCallId: tc.id,
                     toolName: tc.name,
@@ -8329,7 +8488,7 @@ export async function startRealtimeSession(
                   title: outcome.summary,
                   ok: outcome.ok,
                 });
-                liveConversation.push({
+                liveMessages.push({
                   role: "tool",
                   toolCallId: tc.id,
                   toolName: tc.name,
@@ -8353,7 +8512,7 @@ export async function startRealtimeSession(
           const voiceStreamedPromise = voiceActionQueue.getPromise(tc.id);
 
           if (!tc.name || tc.parseError) {
-            liveConversation.push({
+            liveMessages.push({
               role: "tool",
               toolCallId: tc.id,
               toolName: tc.name || "unknown",
@@ -8537,7 +8696,7 @@ export async function startRealtimeSession(
               setSessionDuration(callSessionId, getLiveSessionDurationMs());
             }
 
-            liveConversation.push({
+            liveMessages.push({
               role: "tool",
               toolCallId: tc.id,
               toolName: tc.name,
@@ -8562,7 +8721,7 @@ export async function startRealtimeSession(
               detail: errMsg,
               ok: false,
             });
-            liveConversation.push({
+            liveMessages.push({
               role: "tool",
               toolCallId: tc.id,
               toolName: tc.name,
@@ -8652,7 +8811,7 @@ export async function startRealtimeSession(
             freshFrame &&
             !turnAbort.signal.aborted &&
             activeTurnRunId === myTurnRunId &&
-            liveConversation.length > 0
+            liveMessages.length > 0
           ) {
             const frontmostChanged =
               Boolean(freshFrame.frontmostApp) &&
@@ -8687,8 +8846,8 @@ export async function startRealtimeSession(
               })();
             }
 
-            const lastIdx = liveConversation.length - 1;
-            const lastMsg = liveConversation[lastIdx];
+            const lastIdx = liveMessages.length - 1;
+            const lastMsg = liveMessages[lastIdx];
             if (lastMsg && lastMsg.role === "tool") {
               const voiceRuntimeNote = voiceInputGuard.formatTemporalContext({
                 frontmostApp: freshFrame.frontmostApp || lastFrontmostApp,
@@ -8706,7 +8865,7 @@ export async function startRealtimeSession(
                 lastChangeRatio: freshFrame.lastChangeRatio,
                 externalShiftNote: shiftNote,
               });
-              liveConversation[lastIdx] = {
+              liveMessages[lastIdx] = {
                 ...lastMsg,
                 content: `${lastMsg.content}\n[Live screen frame: ${freshFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}\n${voiceRuntimeNote}`,
                 images: freshFrame.images,
@@ -8719,10 +8878,10 @@ export async function startRealtimeSession(
           effectiveVision &&
           !turnAbort.signal.aborted &&
           activeTurnRunId === myTurnRunId &&
-          liveConversation.length > 0
+          liveMessages.length > 0
         ) {
-          const lastIdx = liveConversation.length - 1;
-          const lastMsg = liveConversation[lastIdx];
+          const lastIdx = liveMessages.length - 1;
+          const lastMsg = liveMessages[lastIdx];
           const batchAlreadyHasImage =
             lastMsg?.role === "tool" && Array.isArray(lastMsg.images) && lastMsg.images.length > 0;
           if (lastMsg && lastMsg.role === "tool" && !batchAlreadyHasImage) {
@@ -8753,7 +8912,7 @@ export async function startRealtimeSession(
                 lastChangeRatio: deltaFrame.lastChangeRatio,
                 externalShiftNote: shiftNote,
               });
-              liveConversation[lastIdx] = {
+              liveMessages[lastIdx] = {
                 ...lastMsg,
                 content: `${lastMsg.content}\n[Live screen frame: ${deltaFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}`,
                 images: deltaFrame.images,
@@ -8925,7 +9084,7 @@ export async function startRealtimeSession(
       : prevChain;
     turnExecutionChain = gate.then(() => {
       if (activeTurnRunId !== myTurnRunId) return;
-      liveConversation = sanitizeMessageHistory(liveConversation);
+      liveMessages = sanitizeMessageHistory(liveMessages);
       return runVoiceTurn(effectiveSpoken, myTurnRunId, opts);
     });
   };
@@ -8981,7 +9140,7 @@ export async function startRealtimeSession(
     const partial = estimateInterruptedExcerpt();
     if (partial) {
       lastInterruptedAssistantSnippet = partial;
-      liveConversation = annotateInterruptedAssistantHistory(liveConversation, partial);
+      liveMessages = annotateInterruptedAssistantHistory(liveMessages, partial);
     }
     lastSpokenTurnState = null;
     activeSpeech?.cancel();
@@ -9186,9 +9345,7 @@ export async function startRealtimeSession(
       turnExecutionChain = turnExecutionChain
         .catch(() => undefined)
         .then(() => {
-          liveConversation = [];
-          liveVoiceMemorySummary = "";
-          liveVoiceCompactedCount = 0;
+          // Single continuous conversation: cancel only the active task & plan, never wipe conversation history
           liveVoiceOriginalGoal = "";
           lastPushedUserMsgRef = null;
           lastFedFrameHash = null;
@@ -9441,7 +9598,7 @@ export async function startRealtimeSession(
           const partial = estimateInterruptedExcerpt();
           if (partial) {
             lastInterruptedAssistantSnippet = partial;
-            liveConversation = annotateInterruptedAssistantHistory(liveConversation, partial);
+            liveMessages = annotateInterruptedAssistantHistory(liveMessages, partial);
           }
           lastSpokenTurnState = null;
           cancelPendingPttAutoClose();
@@ -9607,6 +9764,7 @@ export async function stopRealtimeLiveCall(opts?: { silentSfx?: boolean }): Prom
       const flushed = liveRealtimeTranscriptBuffer.splice(0, liveRealtimeTranscriptBuffer.length);
       scheduleRealtimeCallEvolution({ transcriptTurns: flushed });
     }
+    schedulePersistContinuousConversation();
     if (wasActive && !opts?.silentSfx) {
       playSfx("call_end");
     }
@@ -9734,7 +9892,8 @@ export function resetWorkingContext(opts?: {
   }
   clearEphemeralAgent();
   closeActiveAgent();
-  resetLiveSessionMemory({ clearVisualCache: true });
+  resetRunTransientState({ clearVisualCache: false });
+  liveOriginalGoal = "";
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
@@ -9821,7 +9980,7 @@ export async function startTask(
       }
       return;
     }
-    resetLiveSessionMemory({ clearVisualCache: true });
+    resetRunTransientState({ clearVisualCache: false });
     resetSessionTokenUsage(session.id);
     clearVirtualCursorAll();
     liveOriginalGoal = trimmed;
@@ -9859,14 +10018,15 @@ export async function startTask(
       isContinuingSession = true;
       liveContextSessionId = session.id;
       pendingReplaceStepsSessionId = null;
-      liveOriginalGoal = appendSessionPrompt(liveOriginalGoal || session.prompt, trimmed);
+      liveOriginalGoal = trimmed;
       updateAgent(session.id, (prev) => ({
         ...prev,
         prompt: appendSessionPrompt(prev.prompt, trimmed),
         updatedAt: Date.now(),
       }));
     } else {
-      resetLiveSessionMemory({ clearVisualCache: true });
+      // Single continuous conversation: slice ONLY the reusable trajectory record, NEVER wipe conversation history!
+      resetRunTransientState({ clearVisualCache: false });
       clearVirtualCursorAll();
       liveOriginalGoal = trimmed;
       pendingReplaceStepsSessionId = null;
@@ -9905,7 +10065,18 @@ export async function startTask(
     resumeFromLast: isContinuingSession,
   });
 
-  const initialMsg = await captureObservationMessage(`User request: ${effectivePromptText}`);
+  const turnAnchor = formatTurnContextAnchor(lastFrontmostApp);
+  const execTrajectoryHint =
+    !isVoiceInteractionMode() && !opts?.isReplay
+      ? buildTrajectoryHintForPrompt(trimmed, {
+          currentApp: lastFrontmostApp,
+          excludeSessionId: sessionId,
+        })
+      : "";
+  const requestBody = `${turnAnchor} User request: ${effectivePromptText}`;
+  const initialMsg = await captureObservationMessage(
+    execTrajectoryHint ? `${requestBody}\n\n${execTrajectoryHint}` : requestBody,
+  );
   if (runId !== activeRunId) return;
 
   liveMessages.push(initialMsg);
@@ -10123,7 +10294,7 @@ export function backToAgentsHome(): void {
   lastCompletedApp = "";
   clearEphemeralAgent();
   closeActiveAgent();
-  resetLiveSessionMemory({ clearVisualCache: true });
+  resetRunTransientState({ clearVisualCache: false });
   liveTimeline.set([]);
   activeReplayStepIndex.set(-1);
   completedReplaySteps.set(0);
@@ -10144,7 +10315,7 @@ export function removeAgent(id: string): void {
     liveContextSessionId = null;
     lastCompletedAt = 0;
     lastCompletedApp = "";
-    resetLiveSessionMemory({ clearVisualCache: true });
+    resetRunTransientState({ clearVisualCache: false });
   }
   if (wasActive) {
     activeRunId += 1;
@@ -10170,7 +10341,7 @@ export function removeAllAgents(): void {
       lastCompletedApp = "";
       recentTaskEchoes = [];
       clearVirtualCursorAll();
-      resetLiveSessionMemory({ clearVisualCache: true });
+      resetRunTransientState({ clearVisualCache: false });
       liveTimeline.set([]);
       activeReplayStepIndex.set(-1);
       completedReplaySteps.set(0);
