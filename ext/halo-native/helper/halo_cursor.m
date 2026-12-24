@@ -359,6 +359,29 @@ static void haloResolveInkColor(NSString *colorStr, CGFloat darkMix, CGFloat *ou
 
 @class HaloScreenNote;
 
+static const CGFloat kGlassNoteCornerRadius = 16.0;
+static const CGFloat kGlassNotePadding = 16.0;
+
+static NSImage *haloRoundedMaskImage(CGFloat radius) {
+    static NSImage *cachedMask = nil;
+    static CGFloat cachedRadius = 0.0;
+    if (cachedMask && fabs(cachedRadius - radius) < 0.01) {
+        return cachedMask;
+    }
+    CGFloat edge = radius * 2.0 + 2.0;
+    NSSize sz = NSMakeSize(edge, edge);
+    NSImage *img = [NSImage imageWithSize:sz flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        [[NSColor blackColor] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:dstRect xRadius:radius yRadius:radius] fill];
+        return YES;
+    }];
+    img.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
+    img.resizingMode = NSImageResizingModeStretch;
+    cachedMask = img;
+    cachedRadius = radius;
+    return img;
+}
+
 static NSFont *haloScreenNoteFont(CGFloat fontSize) {
     CGFloat fSize = fmax(13.0, fmin(34.0, fontSize > 0.0 ? fontSize : 17.0));
     NSFont *font = [NSFont fontWithName:@"PingFang SC" size:fSize];
@@ -366,6 +389,13 @@ static NSFont *haloScreenNoteFont(CGFloat fontSize) {
         font = [NSFont systemFontOfSize:fSize weight:NSFontWeightRegular];
     }
     return font;
+}
+
+static CGFloat haloScreenNoteVerticalPad(CGFloat fontSize) {
+    NSFont *font = haloScreenNoteFont(fontSize);
+    CGFloat lineH = ceil(font.ascender - font.descender + font.leading);
+    CGFloat glyphInsetY = fmax(0.0, (lineH - font.pointSize) * 0.5);
+    return fmax(10.0, round(kGlassNotePadding - glyphInsetY));
 }
 
 static NSMutableParagraphStyle *haloScreenNoteParagraphStyle(CGFloat fontSize) {
@@ -378,11 +408,12 @@ static NSMutableParagraphStyle *haloScreenNoteParagraphStyle(CGFloat fontSize) {
 static NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloat maxInnerWidth) {
     NSFont *font = haloScreenNoteFont(fontSize);
     if (!text || text.length == 0) {
-        return NSMakeSize(48.0, ceil(font.ascender - font.descender + font.leading) + 4.0);
+        return NSMakeSize(48.0, ceil(font.ascender - font.descender + font.leading));
     }
+    NSMutableParagraphStyle *para = haloScreenNoteParagraphStyle(font.pointSize);
     NSDictionary *attrs = @{
         NSFontAttributeName: font,
-        NSParagraphStyleAttributeName: haloScreenNoteParagraphStyle(font.pointSize),
+        NSParagraphStyleAttributeName: para,
     };
     NSTextStorage *storage = [[NSTextStorage alloc] initWithString:text attributes:attrs];
     NSLayoutManager *lm = [[NSLayoutManager alloc] init];
@@ -392,7 +423,19 @@ static NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloa
     [storage addLayoutManager:lm];
     [lm ensureLayoutForTextContainer:tc];
     NSRect used = [lm usedRectForTextContainer:tc];
-    return NSMakeSize(ceil(used.size.width) + 2.0, ceil(used.size.height) + 4.0);
+
+    // AppKit's NSTypesetter includes `para.lineSpacing` beneath the final line fragment too,
+    // which makes the bottom padding look ~5pt taller than the top padding unless stripped.
+    NSRange allGlyphs = [lm glyphRangeForTextContainer:tc];
+    CGFloat visualH = used.size.height;
+    if (allGlyphs.length > 0 && para.lineSpacing > 0.0) {
+        NSRect lastLineRect = [lm lineFragmentRectForGlyphAtIndex:(NSMaxRange(allGlyphs) - 1) effectiveRange:NULL];
+        CGFloat naturalSingleLineH = ceil(font.ascender - font.descender + font.leading);
+        if (lastLineRect.size.height >= naturalSingleLineH + para.lineSpacing * 0.5) {
+            visualH = fmax(naturalSingleLineH, visualH - para.lineSpacing);
+        }
+    }
+    return NSMakeSize(ceil(used.size.width), ceil(visualH));
 }
 
 @interface HaloGlassNotePanel : NSPanel
@@ -424,6 +467,7 @@ static NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloa
 @property(nonatomic, assign) NSTimeInterval lastAutoStepTime;
 @property(nonatomic, assign) CGPoint penPosCG;
 @property(nonatomic, assign) CGRect cachedLocalRect;
+@property(nonatomic, assign) CGSize textBoxSize;
 @property(nonatomic, assign) CGSize cardSize;
 @property(nonatomic, assign) CGRect placedScreenRectCG;
 @property(nonatomic, assign) BOOL layoutPlaced;
@@ -456,19 +500,24 @@ static NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloa
     return YES;
 }
 
+- (BOOL)isOpaque {
+    return NO;
+}
+
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     (void)event;
     return YES;
 }
 
 - (NSRect)closeButtonRect {
-    CGFloat btnSize = 20.0;
-    return NSMakeRect(self.bounds.size.width - btnSize - 8.0, 8.0, btnSize, btnSize);
+    // Invisible 18x18pt hit target tucked cleanly into the top-right corner
+    CGFloat hitSize = 18.0;
+    return NSMakeRect(self.bounds.size.width - hitSize - 3.0, 3.0, hitSize, hitSize);
 }
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
-    if (NSPointInRect(local, NSInsetRect([self closeButtonRect], -6.0, -6.0))) {
+    if (NSPointInRect(local, NSInsetRect([self closeButtonRect], -3.0, -3.0))) {
         if (self.onDismiss) {
             self.onDismiss();
         }
@@ -487,23 +536,44 @@ static NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloa
 
     CGFloat dm = self.darkMix;
     CGRect bounds = self.bounds;
+    CGFloat radius = fmin(kGlassNoteCornerRadius, fmin(bounds.size.width, bounds.size.height) * 0.5);
 
-    // Exact Halo main-panel frosted glass tint overlay over NSVisualEffectMaterialHUDWindow:
+    // Clear outside rounded rect so borderless panel corners stay 100% transparent (never white!)
+    CGContextClearRect(ctx, bounds);
+
+    // Exact Halo main-panel frosted glass tint overlay clipped strictly inside the rounded rect:
     // Dark: rgba(15, 15, 18, 0.76) | Light: rgba(246, 246, 248, 0.74)
+    CGPathRef fillPath = CGPathCreateWithRoundedRect(bounds, radius, radius, NULL);
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, fillPath);
     CGFloat bgR = lerpF(246.0 / 255.0, 15.0 / 255.0, dm);
     CGFloat bgG = lerpF(246.0 / 255.0, 15.0 / 255.0, dm);
     CGFloat bgB = lerpF(248.0 / 255.0, 18.0 / 255.0, dm);
     CGFloat bgA = lerpF(0.74, 0.76, dm);
     CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, bgA);
-    CGContextFillRect(ctx, bounds);
+    CGContextFillPath(ctx);
+    CGContextRestoreGState(ctx);
+    CGPathRelease(fillPath);
 
-    // Draw progressive text cleanly with exact NSLayoutManager metrics (zero clipping, no vertical bar)
+    // Razor-thin 0.5pt hairline border matching Halo main panel (`borderWindow`)
+    CGRect strokeRect = CGRectInset(bounds, 0.5, 0.5);
+    CGPathRef borderPath = CGPathCreateWithRoundedRect(strokeRect, fmax(1.0, radius - 0.5), fmax(1.0, radius - 0.5), NULL);
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, borderPath);
+    CGFloat bR = lerpF(0.0, 1.0, dm);
+    CGFloat bA = lerpF(0.11, 0.13, dm);
+    CGContextSetRGBStrokeColor(ctx, bR, bR, bR, bA);
+    CGContextSetLineWidth(ctx, 0.75);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+    CGPathRelease(borderPath);
+
+    // Draw progressive text with strictly uniform symmetric padding on all 4 sides (top/bottom/left/right)
     NSUInteger visLen = MIN(note.visibleLength, note.fullText.length);
     NSString *shown = (visLen > 0 && note.fullText) ? [note.fullText substringToIndex:visLen] : @"";
     if (shown.length > 0) {
-        CGFloat padX = 16.0;
-        CGFloat padY = 13.0;
-        CGFloat innerW = fmax(60.0, bounds.size.width - padX * 2.0);
+        CGFloat pad = kGlassNotePadding;
+        CGFloat innerW = fmax(40.0, bounds.size.width - pad * 2.0);
         NSFont *font = haloScreenNoteFont(note.fontSize);
         CGFloat textR = lerpF(24.0 / 255.0, 245.0 / 255.0, dm);
         CGFloat textG = lerpF(24.0 / 255.0, 245.0 / 255.0, dm);
@@ -516,52 +586,34 @@ static NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloa
         };
         NSTextStorage *storage = [[NSTextStorage alloc] initWithString:shown attributes:attrs];
         NSLayoutManager *lm = [[NSLayoutManager alloc] init];
-        NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(innerW, CGFLOAT_MAX)];
+        NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(innerW + 0.5, CGFLOAT_MAX)];
         tc.lineFragmentPadding = 0.0;
         [lm addTextContainer:tc];
         [storage addLayoutManager:lm];
         [lm ensureLayoutForTextContainer:tc];
         NSRange glyphRange = [lm glyphRangeForTextContainer:tc];
-        [lm drawGlyphsForGlyphRange:glyphRange atPoint:NSMakePoint(padX, padY)];
+        CGFloat textW = note.textBoxSize.width > 1.0 ? note.textBoxSize.width : innerW;
+        CGFloat textH = note.textBoxSize.height > 1.0 ? note.textBoxSize.height : (bounds.size.height - pad * 2.0);
+        CGFloat drawX = round((bounds.size.width - textW) * 0.5);
+        CGFloat drawY = round((bounds.size.height - textH) * 0.5);
+        [lm drawGlyphsForGlyphRange:glyphRange atPoint:NSMakePoint(drawX, drawY)];
     }
 
-    // Subtle top-right close button (`×`) that gently appears on hover
+    // Minimal, compact bare `×` close glyph at top-right on hover (no circle/ring)
     CGFloat ha = note.hoverAlpha;
     if (ha > 0.01 && !note.userDismissed) {
         CGFloat cha = note.closeHoverAlpha;
         NSRect btnRect = [self closeButtonRect];
-        CGPathRef circlePath = CGPathCreateWithEllipseInRect(btnRect, NULL);
-
-        // Soft circular pill backing matching Halo's monochrome surfaces
-        CGFloat pillR = lerpF(lerpF(1.0, 0.90, cha), lerpF(0.14, 0.24, cha), dm);
-        CGFloat pillG = lerpF(lerpF(1.0, 0.90, cha), lerpF(0.14, 0.24, cha), dm);
-        CGFloat pillB = lerpF(lerpF(1.0, 0.92, cha), lerpF(0.17, 0.27, cha), dm);
-        CGFloat pillA = lerpF(0.84, 0.95, cha) * ha;
-        CGContextSaveGState(ctx);
-        CGContextAddPath(ctx, circlePath);
-        CGContextSetRGBFillColor(ctx, pillR, pillG, pillB, pillA);
-        CGContextFillPath(ctx);
-
-        CGFloat rimR = lerpF(0.0, 1.0, dm);
-        CGFloat rimA = lerpF(0.11, 0.16, dm) * ha;
-        CGContextAddPath(ctx, circlePath);
-        CGContextSetRGBStrokeColor(ctx, rimR, rimR, rimR, rimA);
-        CGContextSetLineWidth(ctx, 0.75);
-        CGContextStrokePath(ctx);
-        CGContextRestoreGState(ctx);
-        CGPathRelease(circlePath);
-
-        // Crisp `×` glyph
         CGFloat cx = NSMidX(btnRect);
         CGFloat cy = NSMidY(btnRect);
-        CGFloat arm = 3.3;
-        CGFloat xR = lerpF(0.16, 0.96, dm);
-        CGFloat xG = lerpF(0.16, 0.96, dm);
-        CGFloat xB = lerpF(0.19, 0.98, dm);
-        CGFloat xA = lerpF(0.76, 0.98, cha) * ha;
+        CGFloat arm = 2.6;
+        CGFloat xR = lerpF(0.20, 0.96, dm);
+        CGFloat xG = lerpF(0.20, 0.96, dm);
+        CGFloat xB = lerpF(0.24, 0.98, dm);
+        CGFloat xA = lerpF(0.42, 0.92, cha) * ha;
         CGContextSaveGState(ctx);
         CGContextSetLineCap(ctx, kCGLineCapRound);
-        CGContextSetLineWidth(ctx, 1.35);
+        CGContextSetLineWidth(ctx, 1.15);
         CGContextSetRGBStrokeColor(ctx, xR, xG, xB, xA);
         CGContextBeginPath(ctx);
         CGContextMoveToPoint(ctx, cx - arm, cy - arm);
@@ -2933,7 +2985,9 @@ static CGEventRef haloCursorMouseTapCallback(
 - (void)handleSystemThemeChanged:(NSNotification *)note {
     (void)note;
     dispatch_async(dispatch_get_main_queue(), ^{
-        self.targetDarkMix = haloIsSystemDarkMode() ? 1.0 : 0.0;
+        BOOL isDark = haloIsSystemDarkMode();
+        self.targetDarkMix = isDark ? 1.0 : 0.0;
+        NSApp.appearance = [NSAppearance appearanceNamed:(isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
     });
 }
 
@@ -2989,13 +3043,14 @@ static CGEventRef haloCursorMouseTapCallback(
 
 - (void)syncBorderAndAppearanceForNote:(HaloScreenNote *)note darkMix:(CGFloat)dm {
     if (!note.notePanel || !note.effectView) return;
-    NSAppearanceName targetName = (dm >= 0.5) ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
-    if (![note.notePanel.appearance.name isEqualToString:targetName]) {
-        note.notePanel.appearance = [NSAppearance appearanceNamed:targetName];
+    NSAppearanceName winName = (dm >= 0.5) ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    if (![note.notePanel.appearance.name isEqualToString:winName]) {
+        note.notePanel.appearance = [NSAppearance appearanceNamed:winName];
     }
-    CGFloat bR = lerpF(0.0, 1.0, dm);
-    CGFloat bA = lerpF(0.11, 0.13, dm);
-    note.effectView.layer.borderColor = [NSColor colorWithCalibratedRed:bR green:bR blue:bR alpha:bA].CGColor;
+    NSAppearanceName vibName = (dm >= 0.5) ? NSAppearanceNameVibrantDark : NSAppearanceNameVibrantLight;
+    if (![note.effectView.appearance.name isEqualToString:vibName]) {
+        note.effectView.appearance = [NSAppearance appearanceNamed:vibName];
+    }
 }
 
 - (void)createAndPlaceGlassPanelForNote:(HaloScreenNote *)note atTime:(NSTimeInterval)now {
@@ -3019,13 +3074,14 @@ static CGEventRef haloCursorMouseTapCallback(
     CGFloat safeW = fmax(220.0, safeMaxX - safeMinX);
     CGFloat safeH = fmax(160.0, safeMaxY - safeMinY);
 
-    CGFloat padX = 16.0;
-    CGFloat padY = 13.0;
+    CGFloat padX = kGlassNotePadding;
+    CGFloat padY = haloScreenNoteVerticalPad(note.fontSize);
     CGFloat maxW = fmax(180.0, fmin(safeW, note.maxWidth > 0.0 ? note.maxWidth : 380.0));
     CGFloat fSize = fmax(13.0, fmin(34.0, note.fontSize > 0.0 ? note.fontSize : 17.0));
     NSSize textSz = haloMeasureScreenNoteText(note.fullText, fSize, maxW - padX * 2.0);
-    CGFloat cardW = fmin(maxW, fmax(108.0, textSz.width + padX * 2.0));
-    CGFloat cardH = fmin(safeH, fmax(fSize + padY * 2.0 + 4.0, textSz.height + padY * 2.0));
+    note.textBoxSize = textSz;
+    CGFloat cardW = fmin(maxW, fmax(76.0, textSz.width + padX * 2.0));
+    CGFloat cardH = fmin(safeH, fmax(fSize + padY * 2.0, textSz.height + padY * 2.0));
     note.cardSize = CGSizeMake(cardW, cardH);
 
     // Collect existing visible non-dismissed cards for collision-free multi-card 2D placement
@@ -3148,22 +3204,24 @@ static CGEventRef haloCursorMouseTapCallback(
         | NSWindowCollectionBehaviorIgnoresCycle;
     panel.alphaValue = 0.0;
 
-    NSVisualEffectView *effectView = [[NSVisualEffectView alloc]
-        initWithFrame:NSMakeRect(0, 0, panelFrame.size.width, panelFrame.size.height)];
+    NSRect localBounds = NSMakeRect(0, 0, panelFrame.size.width, panelFrame.size.height);
+
+    // Transparent root container ensures the borderless window has ZERO white rectangular backing;
+    // NSVisualEffectView uses native 9-slice maskImage for crisp rounded HUD blur + rounded shadow.
+    NSView *rootView = [[NSView alloc] initWithFrame:localBounds];
+    rootView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    rootView.wantsLayer = YES;
+    rootView.layer.backgroundColor = NSColor.clearColor.CGColor;
+    rootView.layer.opaque = NO;
+
+    NSVisualEffectView *effectView = [[NSVisualEffectView alloc] initWithFrame:localBounds];
     effectView.material = NSVisualEffectMaterialHUDWindow;
     effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     effectView.state = NSVisualEffectStateActive;
+    effectView.maskImage = haloRoundedMaskImage(kGlassNoteCornerRadius);
     effectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    effectView.wantsLayer = YES;
-    effectView.layer.cornerRadius = 16.0;
-    if (@available(macOS 10.15, *)) {
-        effectView.layer.cornerCurve = kCACornerCurveContinuous;
-    }
-    effectView.layer.masksToBounds = YES;
-    effectView.layer.borderWidth = 0.5;
 
-    HaloGlassNoteContentView *contentView = [[HaloGlassNoteContentView alloc]
-        initWithFrame:effectView.bounds];
+    HaloGlassNoteContentView *contentView = [[HaloGlassNoteContentView alloc] initWithFrame:localBounds];
     contentView.note = note;
     contentView.darkMix = self.curDarkMix;
     contentView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -3187,14 +3245,16 @@ static CGEventRef haloCursorMouseTapCallback(
         [strongSelf ensureAnimTimerRunning];
     };
 
-    [effectView addSubview:contentView];
-    panel.contentView = effectView;
+    [rootView addSubview:effectView];
+    [rootView addSubview:contentView];
+    panel.contentView = rootView;
 
     note.notePanel = panel;
     note.effectView = effectView;
     note.contentView = contentView;
     [self syncBorderAndAppearanceForNote:note darkMix:self.curDarkMix];
     [panel orderFrontRegardless];
+    [panel invalidateShadow];
     if (self.window.isVisible) {
         [self.window orderFrontRegardless];
     }
@@ -4697,6 +4757,8 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        BOOL bootDark = haloIsSystemDarkMode();
+        [app setAppearance:[NSAppearance appearanceNamed:(bootDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)]];
 
         HaloCursorController *controller = [[HaloCursorController alloc] init];
         NSMutableArray<NSDictionary *> *pendingBatch = [NSMutableArray arrayWithCapacity:16];
