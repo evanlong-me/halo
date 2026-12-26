@@ -91,25 +91,6 @@ body {
   -webkit-backdrop-filter: blur(28px) saturate(160%);
 }
 
-/* Authentic perforated botanical coupon stub with true transparent top/bottom notches */
-.halo-voucher-ticket {
-  --halo-notch-x: 96px;
-  -webkit-mask-image:
-    radial-gradient(circle 7px at var(--halo-notch-x) 0, transparent 6.5px, #000 7px),
-    radial-gradient(circle 7px at var(--halo-notch-x) 100%, transparent 6.5px, #000 7px);
-  -webkit-mask-composite: source-in;
-  mask-image:
-    radial-gradient(circle 7px at var(--halo-notch-x) 0, transparent 6.5px, #000 7px),
-    radial-gradient(circle 7px at var(--halo-notch-x) 100%, transparent 6.5px, #000 7px);
-  mask-composite: intersect;
-}
-
-@media (min-width: 640px) {
-  .halo-voucher-ticket {
-    --halo-notch-x: 108px;
-  }
-}
-
 /* Hide scrollbars cleanly for swipeable mobile tab rails */
 .halo-no-scrollbar {
   scrollbar-width: none;
@@ -298,24 +279,6 @@ body {
   animation: halo-ring-breathe 2200ms var(--halo-ease) infinite;
 }
 
-@keyframes halo-progress-sheen {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(240%);
-  }
-}
-
-.halo-progress-sheen::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 45%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
-  animation: halo-progress-sheen 2.8s var(--halo-ease) infinite;
-}
-
 @keyframes halo-signal-pulse {
   0% {
     transform: translateX(-100%);
@@ -347,7 +310,6 @@ body {
   .halo-card-stagger,
   .halo-dot-pulse,
   .halo-overlay-ring,
-  .halo-progress-sheen::after,
   .halo-signal-pulse {
     animation: none !important;
   }

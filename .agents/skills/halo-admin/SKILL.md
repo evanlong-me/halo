@@ -41,6 +41,7 @@ node .agents/skills/halo-admin/scripts/halo-admin.mjs <command> [args]
 | **内测发版通知（预览名单）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-beta --dry-run` | 预览待发送的内测发版通知名单（默认自动去重，仅含前 100 名及白名单且尚未发过通知的用户） |
 | **内测发版通知（发测试预览）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-beta --test-email mail@evanlong.me` | 仅向指定测试邮箱发送 1 封 `[预览]` 邮件，不写入已发送去重表 |
 | **内测发版通知（正式群发）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-beta --send [--notes "..."]` | 向所有待通知内测用户发送双语发版通知邮件（附 `?beta=download` 直达链接）并记录到 `beta_invite_notifications` 去重；加 `--email <email>` 可单发，加 `--force` 可重发 |
+| **开源与作废券通知（预览/发送）** | `node .agents/skills/halo-admin/scripts/halo-admin.mjs notify-open-source [--dry-run\|--send] [--test-email <email>] [--email <email>]` | 向全部活跃候补用户发送 MIT 开源公告与 50% 通用折扣券作废通知邮件（默认 `--dry-run`） |
 
 > **群发安全规范**：执行 `notify-beta --send` 群发前，**必须**先运行 `notify-beta --dry-run` 向用户展示本次待发送人数与名单摘要，经用户明确确认后再执行 `--send`。
 

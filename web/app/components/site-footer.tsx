@@ -33,18 +33,6 @@ export function SiteFooter({ locale }: { locale: Locale }) {
     }
   };
 
-  const focusWaitlist = () => {
-    if (!isHome) {
-      router.push(localePath(locale));
-      return;
-    }
-    scrollToTop();
-    window.setTimeout(() => {
-      const input = document.getElementById("waitlist-email-hero");
-      if (input instanceof HTMLInputElement) input.focus();
-    }, 240);
-  };
-
   return (
     <footer className="relative overflow-hidden bg-[#fafaf7] transition-colors duration-250">
       <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
@@ -61,16 +49,17 @@ export function SiteFooter({ locale }: { locale: Locale }) {
               {dict.footer.note}
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-4">
-              <button
-                type="button"
-                onClick={focusWaitlist}
+              <a
+                href="https://github.com/evanlong-me/halo"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="inline-flex h-10 items-center rounded-full bg-[#1b2a23] px-5 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31]"
               >
                 {dict.nav.joinWaitlist}
-              </button>
+              </a>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]" />
-                {isEn ? "Priority beta · 50% universal voucher" : "优先内测 · 赠 50% 通用折扣券"}
+                {isEn ? "Open Source · MIT License" : "开源免费 · MIT License"}
               </span>
             </div>
           </div>

@@ -143,21 +143,20 @@ export const zh: Dictionary = {
     architecture: "核心体验",
     localFirst: "本地优先",
     models: "模型",
-    joinWaitlist: "加入候补",
-    seedPass: "已锁定席位",
+    joinWaitlist: "GitHub 开源",
+    seedPass: "MIT 开源",
   },
   hero: {
     headline: "你的 Mac，一句话接管",
     subheadline:
       "录音、记忆与密钥都留在你的 Mac。实时看屏，按住说话或直接开聊，说着就把事办好。",
-    emailPlaceholder: "输入邮箱，预约内测资格",
-    submitLabel: "加入候补",
-    submittingLabel: "发送中…",
-    earlyBirdTitle: "优先内测 · 前 100 位赠 50% 通用折扣券",
-    earlyBirdRemaining: (filled, remaining) =>
-      `已预约 ${filled} / 100 · 余 ${remaining} 席`,
-    earlyBirdFull: (total) => `前 100 席已满 · 共 ${total} 人候补`,
-    platformNote: "macOS 14+ · 本地优先 · 直连不中转",
+    emailPlaceholder: "",
+    submitLabel: "在 GitHub 查看源码",
+    submittingLabel: "",
+    earlyBirdTitle: "现已免费开源 · MIT 协议",
+    earlyBirdRemaining: () => "现已免费开源 · MIT 协议",
+    earlyBirdFull: () => "现已免费开源 · MIT 协议",
+    platformNote: "MIT License · macOS 14+ · 本地优先 · 直连不中转",
   },
   modesSection: {
     heading: "两种方式，同一位助手",
@@ -312,8 +311,8 @@ export const zh: Dictionary = {
     privacyNote: "密钥与账号凭证只在这台 Mac 上加密保管，直连官方，不经过任何中转。",
   },
   closingSection: {
-    heading: "预约优先内测",
-    body: "按序发放 macOS 内测资格；前 100 位赠 50% 通用折扣券，永不过期。",
+    heading: "现已开源，欢迎自取",
+    body: "Halo 以 MIT 协议公开源码，已移除登录与设备绑定限制，按现状自由使用或自行构建。",
   },
   waitlist: {
     dialogTitle: "验证邮箱以锁定席位",
@@ -359,6 +358,6 @@ export const zh: Dictionary = {
     },
   },
   footer: {
-    note: "Halo · 本地优先的 Mac 桌面智能助手",
+    note: "Halo · 开源、本地优先的 Mac 桌面智能助手",
   },
 };

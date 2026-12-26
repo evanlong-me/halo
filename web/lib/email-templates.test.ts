@@ -5,6 +5,7 @@ import {
   renderAdminFeedbackEmail,
   renderAdminNewMemberEmail,
   renderBetaLaunchEmail,
+  renderOpenSourceNoticeEmail,
   renderOtpEmail,
   renderWelcomeEmail,
 } from "./email-templates.ts";
@@ -147,4 +148,34 @@ test("renderAdminFeedbackEmail formats ticket details, environment, and escapes 
   assert.ok(mail.html.includes("user@example.com"));
   assert.ok(mail.text.includes("v0.1.42 · build 74"));
   assert.ok(mail.text.includes("2026年12月20日 22:31（北京时间）"));
+});
+
+test("renderOpenSourceNoticeEmail includes GitHub URL, voided voucher notice, and unsubscribe link", () => {
+  const zhMail = renderOpenSourceNoticeEmail({
+    email: "early@example.com",
+    position: 5,
+    locale: "zh",
+    repoUrl: "https://github.com/evanlong-me/halo",
+    unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=u5",
+  });
+  assert.ok(zhMail.subject.includes("开源"));
+  assert.ok(zhMail.subject.includes("50%"));
+  assert.ok(zhMail.html.includes("https://github.com/evanlong-me/halo"));
+  assert.ok(zhMail.html.includes("已全部停用并作废失效"));
+  assert.ok(zhMail.html.includes("unsubscribe?token=u5"));
+  assert.ok(zhMail.text.includes("https://github.com/evanlong-me/halo"));
+  assert.ok(!zhMail.html.includes('font-family:"'));
+
+  const enMail = renderOpenSourceNoticeEmail({
+    email: "early-en@example.com",
+    position: 17,
+    locale: "en",
+    repoUrl: "https://github.com/evanlong-me/halo",
+    unsubscribeUrl: "https://halo.evanlong.me/api/waitlist/unsubscribe?token=u17",
+  });
+  assert.ok(enMail.subject.includes("open source"));
+  assert.ok(enMail.html.includes("View Halo on GitHub"));
+  assert.ok(enMail.text.includes("deactivated and voided"));
+  assert.ok(enMail.html.includes("unsubscribe?token=u17"));
+  assert.ok(!enMail.html.includes('font-family:"'));
 });

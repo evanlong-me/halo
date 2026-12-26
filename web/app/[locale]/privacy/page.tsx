@@ -53,8 +53,8 @@ export default async function PrivacyPage({
           body: "When you run a task, Halo sends only the context required for that request directly from your Mac to the AI model provider you configured using your own key. Data handling by your chosen provider is governed by that provider's own privacy policy.",
         },
         {
-          title: "Minimal Waitlist Information",
-          body: "When you join the waitlist on halo.evanlong.me, we store only your verified email address, queue position, language preference, and optional workflow/provider selections so we can send your beta invite and early-bird perk. Every waitlist email includes a one-click link to leave and remove your entry.",
+          title: "Historical Waitlist Records",
+          body: "The closed beta waitlist has ended following Halo's open-source release under the MIT License. Any historical waitlist email entry can be removed instantly via the unsubscribe link in past emails or by emailing mail@evanlong.me.",
         },
         {
           title: "Website Analytics",
@@ -75,8 +75,8 @@ export default async function PrivacyPage({
           body: "执行任务时，Halo 仅会将完成当前指令所需的上下文从你的 Mac 直接发往你自行配置的官方或本地模型接口。你所选第三方模型服务商的数据处理方式适用该服务商各自的隐私政策。",
         },
         {
-          title: "极简必要候补信息",
-          body: "在 halo.evanlong.me 登记候补时，我们仅保留完成验证与发邀请所需的最低限度信息：你的邮箱地址、候补排位、语言偏好及可选填的使用场景/模型偏好。每封候补确认邮件底部均附有一键退出链接。",
+          title: "历史候补记录",
+          body: "随着 Halo 按 MIT 协议开源，内测候补现已关闭。如需删除历史登记的邮箱记录，可随时点击过往邮件底部的退订链接或发送邮件至 mail@evanlong.me。",
         },
         {
           title: "官网访问统计",
@@ -126,7 +126,7 @@ export default async function PrivacyPage({
 
       <main className="relative z-10 mx-auto w-full max-w-[780px] flex-1 px-4 pb-24 sm:px-8">
         <p className="font-mono text-[12.5px] text-[#236c4e]">
-          {isEn ? "Updated · 2026-12-18" : "更新日期 · 2026-12-18"}
+          {isEn ? "Updated · 2026-12-26" : "更新日期 · 2026-12-26"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
           {isEn ? "Privacy Policy" : "隐私政策"}

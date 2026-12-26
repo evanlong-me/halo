@@ -16,7 +16,7 @@ import {
   getEmailBindingAsync,
   getUpdatesBucketBindingAsync,
 } from "@/lib/edge-cache";
-import { renderBetaLaunchEmail } from "@/lib/email-templates";
+import { renderBetaLaunchEmail, renderOpenSourceNoticeEmail } from "@/lib/email-templates";
 import { hasLocale, localePath, SITE_URL, type Locale } from "@/lib/i18n";
 import { sendSiteEmail } from "@/lib/mail";
 import { getMemberByEmail, normalizeEmail } from "@/lib/waitlist-db";
@@ -71,6 +71,173 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json(
       { ok: false, error: "invalid_json" },
       { status: 400, headers: NO_INDEX_HEADERS },
+    );
+  }
+
+  if (body.action === "notify_open_source") {
+    const emailBinding = await getEmailBindingAsync();
+    const repoUrl = "https://github.com/evanlong-me/halo";
+
+    const testEmail = body.testEmail !== undefined ? normalizeEmail(body.testEmail) : null;
+    if (body.testEmail !== undefined && !testEmail) {
+      return NextResponse.json(
+        { ok: false, error: "invalid_test_email" },
+        { status: 400, headers: NO_INDEX_HEADERS },
+      );
+    }
+    if (testEmail) {
+      const previewLocale: Locale = hasLocale(body.locale) ? body.locale : "zh";
+      const mail = renderOpenSourceNoticeEmail({
+        email: testEmail,
+        position: 1,
+        locale: previewLocale,
+        repoUrl,
+      });
+      const sent = await sendSiteEmail(
+        {
+          to: testEmail,
+          subject: `[预览] ${mail.subject}`,
+          text: mail.text,
+          html: mail.html,
+          scenario: "open-source-notice-preview",
+        },
+        emailBinding,
+      );
+      if (!sent.ok) {
+        return NextResponse.json(
+          { ok: false, error: "mail_delivery_failed", detail: sent.error },
+          { status: 502, headers: NO_INDEX_HEADERS },
+        );
+      }
+      return NextResponse.json(
+        {
+          ok: true,
+          action: "notify_open_source",
+          mode: "test_preview",
+          to: testEmail,
+          messageId: sent.messageId ?? null,
+        },
+        { headers: NO_INDEX_HEADERS },
+      );
+    }
+
+    const dryRun = body.dryRun !== false;
+    const targetEmail =
+      body.email !== undefined && body.email !== null && String(body.email).trim() !== ""
+        ? normalizeEmail(body.email)
+        : null;
+    if (
+      body.email !== undefined &&
+      body.email !== null &&
+      String(body.email).trim() !== "" &&
+      !targetEmail
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "invalid_email" },
+        { status: 400, headers: NO_INDEX_HEADERS },
+      );
+    }
+
+    const queryResult = await db
+      .prepare(
+        `SELECT
+          ROW_NUMBER() OVER (ORDER BY id ASC) AS position,
+          id,
+          email,
+          locale,
+          unsubscribe_token
+        FROM waitlist_signups
+        WHERE active = 1
+        ORDER BY id ASC`,
+      )
+      .all<{
+        position: number;
+        id: number;
+        email: string;
+        locale: string;
+        unsubscribe_token: string;
+      }>();
+
+    const allRows = queryResult.results ?? [];
+    const recipients = targetEmail
+      ? allRows.filter((r) => String(r.email).toLowerCase() === targetEmail)
+      : allRows;
+
+    if (dryRun) {
+      return NextResponse.json(
+        {
+          ok: true,
+          action: "notify_open_source",
+          dryRun: true,
+          repoUrl,
+          total: recipients.length,
+          recipients: recipients.map((r) => ({
+            memberId: Number(r.id),
+            position: Number(r.position),
+            email: String(r.email),
+            locale: hasLocale(r.locale) ? r.locale : "zh",
+          })),
+        },
+        { headers: NO_INDEX_HEADERS },
+      );
+    }
+
+    const sentList: Array<{ memberId: number; position: number; email: string; messageId: string | null }> = [];
+    const failedList: Array<{ memberId: number; position: number; email: string; error: string }> = [];
+
+    for (const r of recipients) {
+      const memberLocale: Locale = hasLocale(r.locale) ? r.locale : "zh";
+      const unsubscribeUrl = `${SITE_URL}/api/waitlist/unsubscribe?token=${encodeURIComponent(String(r.unsubscribe_token))}&locale=${memberLocale}`;
+      const mail = renderOpenSourceNoticeEmail({
+        email: String(r.email),
+        position: Number(r.position),
+        locale: memberLocale,
+        repoUrl,
+        unsubscribeUrl,
+      });
+
+      const res = await sendSiteEmail(
+        {
+          to: String(r.email),
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+          scenario: "open-source-notice",
+          listUnsubscribeUrl: unsubscribeUrl,
+        },
+        emailBinding,
+      );
+
+      if (res.ok) {
+        sentList.push({
+          memberId: Number(r.id),
+          position: Number(r.position),
+          email: String(r.email),
+          messageId: res.messageId ?? null,
+        });
+      } else {
+        failedList.push({
+          memberId: Number(r.id),
+          position: Number(r.position),
+          email: String(r.email),
+          error: res.error,
+        });
+      }
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        action: "notify_open_source",
+        dryRun: false,
+        repoUrl,
+        total: recipients.length,
+        sentCount: sentList.length,
+        failedCount: failedList.length,
+        sent: sentList,
+        failed: failedList,
+      },
+      { headers: NO_INDEX_HEADERS },
     );
   }
 

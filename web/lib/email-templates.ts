@@ -864,3 +864,112 @@ export function renderAdminFeedbackEmail(input: {
 
   return { subject, text, html };
 }
+
+export function renderOpenSourceNoticeEmail(input: {
+  email: string;
+  position: number;
+  locale: Locale;
+  repoUrl: string;
+  unsubscribeUrl?: string;
+}): { subject: string; text: string; html: string } {
+  const isEn = input.locale === "en";
+  const safeRepoUrl = escapeHtml(input.repoUrl);
+  const queueTag = `#${String(input.position).padStart(3, "0")}`;
+
+  const subject = isEn
+    ? "Halo is now open source (MIT) — update on waitlist & 50% voucher"
+    : "Halo 现已开源（MIT 协议）· 原内测与 50% 通用折扣券变更通知";
+
+  const bodyHtml = `
+    <tr>
+      <td class="halo-body-cell halo-surface" style="padding:42px 44px 40px;background-color:${DAY.surfaceBg};">
+        <p class="halo-sage" style="margin:0 0 10px;font-family:${MONO_STACK};font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:${DAY.sage};">
+          ${isEn ? `Open Source Release · ${escapeHtml(queueTag)}` : `开源公告 · ${escapeHtml(queueTag)}`}
+        </p>
+        <h1 class="halo-h1 halo-ink" style="margin:0 0 14px;font-size:26px;line-height:34px;font-weight:600;letter-spacing:-0.03em;color:${DAY.ink};">
+          ${isEn ? "Halo is now open source under MIT." : "Halo 已正式以 MIT 协议开源。"}
+        </h1>
+        <p class="halo-secondary" style="margin:0 0 22px;font-size:15px;line-height:25px;color:${DAY.secondary};">
+          ${
+            isEn
+              ? "Thank you for your early interest in Halo. Because Halo started as a personal tool for daily Mac use and will not be operated as a commercial product, we have decided to open source the full repository on GitHub under the MIT License."
+              : "感谢你早期关注并加入 Halo 候补名单。Halo 最初是为了作者个人日常使用而打磨的 macOS 助手，我们决定不再将其作为商业产品运营，现已将完整源码以 MIT 协议开源至 GitHub。"
+          }
+        </p>
+
+        <div style="margin:0 0 28px;">
+          <a href="${safeRepoUrl}" target="_blank" class="halo-cta" style="display:inline-block;padding:13px 28px;border-radius:999px;background-color:${DAY.ctaBg};color:${DAY.ctaText};font-size:14.5px;line-height:20px;font-weight:600;letter-spacing:-0.005em;text-decoration:none;">
+            ${isEn ? "View Halo on GitHub →" : "前往 GitHub 仓库 →"}
+          </a>
+        </div>
+
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="halo-panel" style="width:100%;margin:0 0 24px;border-collapse:separate;background-color:${DAY.meadowTint};border:1px solid ${DAY.meadowBorder};border-radius:16px;">
+          <tr>
+            <td style="padding:20px 22px;">
+              <div class="halo-ink" style="font-size:14px;line-height:20px;font-weight:600;color:${DAY.ink};margin-bottom:10px;">
+                ${isEn ? "Key updates" : "本次变更说明"}
+              </div>
+              <div class="halo-secondary" style="font-size:13.5px;line-height:23px;color:${DAY.secondary};">
+                ${
+                  isEn
+                    ? `1. <strong>Free &amp; unlocked</strong>: The closed-beta sign-in gate and 1:1 Mac device lock have been removed in the latest update (v0.1.59 build 113). You can use Halo freely or build it yourself from source.<br />2. <strong>50% vouchers voided</strong>: Since Halo is now free and open source with no paid tier planned, all previously issued <strong>50% Stripe universal vouchers</strong> have been deactivated and voided.<br />3. <strong>Waitlist &amp; group closed</strong>: The waitlist signup, beta download gate, and user group links on the website have been retired.`
+                    : `1. <strong>免费开源、取消门禁</strong>：桌面端最新热更（v0.1.59 build 113）已移除内测登录与单机设备绑定限制，已安装用户重启更新即可免登录使用，也欢迎从 GitHub 拉取源码自由构建定制。<br />2. <strong>50% 通用折扣券已统一作废</strong>：因 Halo 转为免费开源项目、不再推出商业收费版本，此前随候补邮件发放的 Stripe <strong>50% 通用折扣券已全部停用并作废失效</strong>。<br />3. <strong>下线候补与用户群</strong>：官网原内测候补、网页内测下载及微信用户群入口已同步移除。`
+                }
+              </div>
+            </td>
+          </tr>
+        </table>
+
+        <p class="halo-muted" style="margin:0;font-size:13px;line-height:20px;color:${DAY.muted};">
+          ${
+            isEn
+              ? `Repository: ${safeRepoUrl}. Thank you again for following Halo from the start.`
+              : `GitHub 仓库：${safeRepoUrl}。再次感谢大家从最初开始的关注与支持。`
+          }
+        </p>
+      </td>
+    </tr>`;
+
+  const html = wrapHaloEmailShell({
+    locale: input.locale,
+    preheader: isEn
+      ? "Halo is now open source under MIT; previously issued 50% Stripe vouchers have been voided."
+      : "Halo 现已以 MIT 协议开源，此前发放的 50% 通用折扣券已统一作废。",
+    bodyHtml,
+    unsubscribeUrl: input.unsubscribeUrl,
+  });
+
+  const text = isEn
+    ? [
+        `Halo is now open source under the MIT License (${queueTag})`,
+        "",
+        "Thank you for your early interest in Halo. We decided not to operate Halo as a commercial product and have open sourced the full repository on GitHub.",
+        "",
+        `GitHub repository: ${input.repoUrl}`,
+        "",
+        "What changed:",
+        "1. Free & unlocked: The closed-beta login gate and 1:1 Mac device lock have been removed in v0.1.59 (build 113). Feel free to use or build Halo from source.",
+        "2. 50% vouchers voided: Because Halo is now free and open source with no paid tier planned, all previously issued 50% Stripe universal vouchers have been deactivated and voided.",
+        "3. Waitlist & group closed: The waitlist, beta download gate, and user group links on the website have been retired.",
+        "",
+        "Thank you again for your early support.",
+        ...(input.unsubscribeUrl ? ["", `Remove historical email record: ${input.unsubscribeUrl}`] : []),
+      ].join("\n")
+    : [
+        `Halo 现已以 MIT 协议正式开源（${queueTag}）`,
+        "",
+        "感谢你早期关注并加入 Halo 候补名单。Halo 最初是为作者个人日常使用而打磨的 macOS 助手，我们决定不再将其作为商业产品运营，现已将完整源码以 MIT 协议开源至 GitHub。",
+        "",
+        `GitHub 仓库：${input.repoUrl}`,
+        "",
+        "本次变更说明：",
+        "1. 免费开源、取消门禁：桌面端最新热更（v0.1.59 build 113）已移除内测登录与单机设备绑定限制，已安装用户更新后即可免登录使用，也欢迎从源码自由构建定制。",
+        "2. 50% 通用折扣券已统一作废：因 Halo 转为免费开源项目、不再推出商业收费版本，此前随候补邮件发放的 Stripe 50% 通用折扣券已全部停用并作废失效。",
+        "3. 下线候补与用户群：官网原内测候补、网页内测下载及微信用户群入口已同步移除。",
+        "",
+        "再次感谢大家从最初开始的关注与支持。",
+        ...(input.unsubscribeUrl ? ["", `删除历史登记邮箱：${input.unsubscribeUrl}`] : []),
+      ].join("\n");
+
+  return { subject, text, html };
+}

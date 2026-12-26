@@ -4,27 +4,16 @@ import { HaloPointerMark } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { LocaleSwitcher } from "./locale-switcher";
 import { usePageScroll } from "./scroll";
-import { useWaitlist } from "./waitlist-context";
+
+const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
 
 /**
- * Scrolltide Synapse-inspired floating frosted-glass pill navigation:
- * Bleeds cleanly over the y = 0 full-bleed hero visual without a stiff top bar.
+ * Floating frosted-glass pill navigation for the open-source Halo project.
  */
 export function SiteHeader() {
   const { dict, locale } = useI18n();
   const isEn = locale === "en";
   const { scrolled, scrollToElement, scrollToTop } = usePageScroll();
-  const { member, setDownloadDialogOpen } = useWaitlist();
-
-  const focusWaitlist = () => {
-    scrollToTop();
-    window.setTimeout(() => {
-      const input = document.getElementById("waitlist-email-hero");
-      if (input instanceof HTMLInputElement) {
-        input.focus();
-      }
-    }, 240);
-  };
 
   const onSky = !scrolled;
 
@@ -105,36 +94,18 @@ export function SiteHeader() {
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <LocaleSwitcher tone={onSky ? "sky" : "light"} />
-          {member ? (
-            <button
-              type="button"
-              onClick={() => setDownloadDialogOpen(true)}
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-medium transition-colors duration-150 sm:h-8.5 sm:px-3.5 sm:text-[13px] ${
-                onSky
-                  ? "bg-white/18 text-white ring-1 ring-white/30 hover:bg-white/26"
-                  : "bg-ink/[0.06] text-ink hover:bg-ink/[0.11]"
-              }`}
-            >
-              <span>{isEn ? "Beta Download" : "内测下载"}</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={member?.betaEligible ? () => setDownloadDialogOpen(true) : focusWaitlist}
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold transition-colors duration-150 sm:h-8.5 sm:px-4 sm:text-[13.5px] ${
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold transition-colors duration-150 sm:h-8.5 sm:px-4 sm:text-[13px] ${
               onSky
                 ? "bg-white text-[#161b18] hover:bg-white/90"
                 : "bg-[#1b2a23] text-[#fcfbf8] hover:bg-[#263a31]"
             }`}
           >
-            {member ? (
-              <span className="font-mono tabular-nums">
-                #{String(member.position).padStart(3, "0")}
-              </span>
-            ) : (
-              <span>{dict.nav.joinWaitlist}</span>
-            )}
-          </button>
+            <span>{dict.nav.joinWaitlist}</span>
+          </a>
         </div>
       </div>
     </header>

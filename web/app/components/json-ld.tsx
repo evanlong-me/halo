@@ -32,7 +32,7 @@ export function HaloJsonLd({ locale }: { locale: Locale }) {
           "@type": "Offer",
           price: "0",
           priceCurrency: "USD",
-          availability: "https://schema.org/PreOrder",
+          availability: "https://schema.org/InStock",
         },
       },
     ],

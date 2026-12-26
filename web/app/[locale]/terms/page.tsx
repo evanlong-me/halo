@@ -22,8 +22,8 @@ export async function generateMetadata({
   return {
     title: isEn ? "Terms of Service" : "服务条款",
     description: isEn
-      ? "Clear, concise terms for Halo waitlist, licensing, direct model connections, and refunds."
-      : "清晰、简洁的 Halo 内测候补、授权许可、自带密钥与退款约定。",
+      ? "Clear, concise terms for Halo open-source license, direct model connections, and usage."
+      : "清晰、简洁的 Halo MIT 开源许可、自带密钥与使用约定。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "terms")}`,
       languages: hreflangLanguages("terms"),
@@ -45,12 +45,8 @@ export default async function TermsPage({
   const sections = isEn
     ? [
         {
-          title: "Waitlist, Priority Beta & 50% Universal Voucher",
-          body: "Joining the Halo waitlist reserves your queue priority for macOS beta invitations. In addition, the first 100 verified members receive a single-use, never-expiring 50% universal Stripe voucher emailed upon verification. You may leave the waitlist at any time via the unsubscribe link in any waitlist email.",
-        },
-        {
-          title: "Software License",
-          body: "Halo is native desktop automation software built for macOS 14 and later. Each license grants you a non-exclusive, non-transferable right to run Halo on your Mac for personal or commercial desktop workflows. You may not resell, redistribute, or reverse-engineer the packaged application without prior permission.",
+          title: "Open Source (MIT License)",
+          body: "Halo is now open-source software released under the MIT License at https://github.com/evanlong-me/halo. The closed beta waitlist, device lock, and promotional vouchers have been discontinued; all previously issued 50% Stripe vouchers have been voided.",
         },
         {
           title: "Your Own API Keys & Third-Party AI Models",
@@ -61,22 +57,14 @@ export default async function TermsPage({
           body: "Because Halo can automate mouse clicks, keyboard typing, and system workflows on your behalf, you remain responsible for reviewing sensitive actions such as payments, account modifications, or irreversible deletions. Pressing Esc stops Halo immediately, and you can also enable pause-on-mouse-move in Settings.",
         },
         {
-          title: "Refund Policy",
-          body: "Once paid licenses become available, if Halo does not work as expected on a supported Mac within 14 days of purchase, contact us via mail@evanlong.me with your checkout email or order reference for a full refund.",
-        },
-        {
-          title: "Operator & Disclaimer",
-          body: "Halo is operated by Zesto, LLC. To the fullest extent permitted by applicable law, the software and preview builds are provided “as is” without warranties of any kind, and Zesto, LLC shall not be liable for any indirect, incidental, or consequential damages.",
+          title: "Disclaimer",
+          body: "Halo is provided “as is” under the MIT License without warranty of any kind, express or implied. In no event shall the authors or copyright holders (Evan Long / Zesto, LLC) be liable for any claim, damages, or other liability arising from the use of the software.",
         },
       ]
     : [
         {
-          title: "优先内测与 50% 通用折扣券",
-          body: "加入 Halo 候补名单后，我们将按候补顺序优先为你发放 macOS 内测资格。同时，前 100 位完成邮箱验证的用户将随确认邮件获赠一张一次性有效、永不过期的 Stripe 50% 通用折扣券。你可以随时通过任意候补邮件底部的「退出候补」链接取消登记。",
-        },
-        {
-          title: "软件授权许可",
-          body: "Halo 是专为 macOS 14 及以上系统打造的桌面操控助手。获得授权后，你享有在个人或商业桌面环境中运行 Halo 的非独占、不可转让许可。未经许可，不得转售、再分发或对软件本体进行逆向工程。",
+          title: "MIT 开源许可",
+          body: "Halo 现已以 MIT 协议在 GitHub 公开源码（https://github.com/evanlong-me/halo）。原内测候补、单机设备绑定与商业推广券已停止运营，此前随候补发放的 Stripe 50% 通用折扣券已统一作废。",
         },
         {
           title: "自带密钥与第三方模型",
@@ -87,12 +75,8 @@ export default async function TermsPage({
           body: "Halo 可按你的指令协助完成鼠标点击、键盘录入及跨应用操作。对于支付结算、账号变更或不可逆删除等敏感操作，请你始终保持确认；操作过程中按下 Esc 即可立即停止，也可在设置中开启「移动鼠标自动暂停」。",
         },
         {
-          title: "退款政策",
-          body: "正式版开放购买后，若购买 14 天内应用在受支持的 Mac 上无法正常运行或体验未达预期，请发送邮件至 mail@evanlong.me 并附上付款邮箱或订单信息，我们将为你办理全额退款。",
-        },
-        {
-          title: "运营主体与免责声明",
-          body: "Halo 由 Zesto, LLC 运营。在适用法律允许的最大范围内，软件及内测版本按「现状」提供，不附带任何明示或默示保证，运营方不承担任何附带或间接损害责任。",
+          title: "免责声明",
+          body: "Halo 依据 MIT 协议按「现状」提供，不附带任何明示或默示保证。在适用法律允许的最大范围内，作者及版权持有人（Evan Long / Zesto, LLC）不对使用本软件产生的任何直接或间接损害承担责任。",
         },
       ];
 
@@ -136,15 +120,15 @@ export default async function TermsPage({
 
       <main className="relative z-10 mx-auto w-full max-w-[780px] flex-1 px-4 pb-24 sm:px-8">
         <p className="font-mono text-[12.5px] text-[#236c4e]">
-          {isEn ? "Updated · 2026-12-17" : "更新日期 · 2026-12-17"}
+          {isEn ? "Updated · 2026-12-26" : "更新日期 · 2026-12-26"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
           {isEn ? "Terms of Service" : "服务条款"}
         </h1>
         <p className="mt-3 text-[16px] leading-[1.7] text-ink-secondary">
           {isEn
-            ? "Clear, concise terms for Halo waitlist, licensing, and usage."
-            : "清晰、简洁的 Halo 内测候补、授权许可与使用约定。"}
+            ? "Clear, concise terms for Halo open-source license and usage."
+            : "清晰、简洁的 Halo 开源许可与使用约定。"}
         </p>
 
         <div className="mt-12 space-y-9">

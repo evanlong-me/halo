@@ -2,7 +2,6 @@ import { notFound } from "next/navigation";
 import { getDictionary } from "@/lib/dictionaries";
 import { hasLocale } from "@/lib/i18n";
 import { BentoSection } from "../components/bento-section";
-import { HeroCountLine } from "../components/hero-count";
 import { HaloJsonLd } from "../components/json-ld";
 import { LocalFirstSection } from "../components/local-first-section";
 import { ModesStage } from "../components/modes-stage";
@@ -11,7 +10,8 @@ import { ScenariosSection } from "../components/scenarios-section";
 import { SiteFooter } from "../components/site-footer";
 import { SiteHeader } from "../components/site-header";
 import { SkyBackdrop } from "../components/sky-backdrop";
-import { WaitlistBar } from "../components/waitlist-bar";
+
+const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
 
 export const revalidate = 60;
 
@@ -42,7 +42,6 @@ export default async function HomePage({
             parallax={20}
             priority
           />
-          {/* Whisper-light sky clarity veil + soft natural meadow shadow along bottom edge for crisp contrast */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0"
@@ -59,19 +58,37 @@ export default async function HomePage({
             </h1>
           </div>
 
-          {/* Lower Horizon Bar over sunlit wildflowers — no hard top divider line */}
+          {/* Lower Horizon Bar over sunlit wildflowers */}
           <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-10 pb-16 sm:px-8 sm:pt-12 sm:pb-24">
             <div className="grid grid-cols-1 items-end gap-6 lg:grid-cols-12 lg:gap-10">
               <div className="min-w-0 lg:col-span-6">
                 <p className="max-w-[44ch] text-[15.5px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)] sm:text-[16px]">
                   {dict.hero.subheadline}
                 </p>
-                <HeroCountLine align="left" tone="sky" />
+                <p className="mt-4 inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-[13.5px] text-white/85 drop-shadow-[0_1px_10px_rgba(10,24,20,0.32)]">
+                  <span className="inline-flex items-center gap-2 font-medium text-white">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34d399] shadow-[0_0_8px_rgba(52,211,153,0.65)]"
+                    />
+                    {dict.hero.earlyBirdTitle}
+                  </span>
+                  <span className="text-white/75">·</span>
+                  <span>{dict.hero.platformNote}</span>
+                </p>
               </div>
 
               <div className="min-w-0 lg:col-span-6 lg:flex lg:flex-col lg:items-end">
-                <div className="w-full min-w-0 sm:max-w-[520px]">
-                  <WaitlistBar inputId="waitlist-email-hero" tone="sky" />
+                <div className="flex flex-wrap items-center gap-3">
+                  <a
+                    href={GITHUB_REPO_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-12 items-center justify-center gap-2.5 rounded-full bg-[#1b2a23] px-7 text-[15px] font-semibold text-[#fcfbf8] shadow-[0_18px_40px_-14px_rgba(12,32,26,0.45)] transition-colors duration-150 hover:bg-[#263a31]"
+                  >
+                    <span>{dict.hero.submitLabel}</span>
+                    <span aria-hidden="true">→</span>
+                  </a>
                 </div>
               </div>
             </div>
@@ -123,8 +140,8 @@ export default async function HomePage({
             <h2
               data-halo-anchor="closing"
               data-halo-anchor-align="right-top"
-              data-halo-whisper-zh="等待输入..."
-              data-halo-whisper-en="Waiting..."
+              data-halo-whisper-zh="已开源"
+              data-halo-whisper-en="Open source"
               className="halo-display-ink inline-block text-[clamp(2rem,4vw,3rem)] leading-[1.1] font-bold tracking-[-0.04em]"
             >
               {dict.closingSection.heading}
@@ -132,17 +149,19 @@ export default async function HomePage({
             <p className="mx-auto mt-4 max-w-[34rem] text-balance text-[16px] leading-[1.7] text-ink/85">
               {dict.closingSection.body}
             </p>
-            <div
-              data-halo-frame="closing-waitlist"
-              data-halo-auto-frame="true"
-              data-halo-frame-pad="14"
-              data-halo-frame-radius="22"
-              data-halo-frame-label-zh="已框选"
-              data-halo-frame-label-en="Selected"
-              className="mt-8"
-            >
-              <WaitlistBar inputId="waitlist-email-bottom" compact tone="light" />
-              <HeroCountLine align="center" tone="light" />
+            <div className="mt-8 flex flex-col items-center gap-4">
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-12 items-center justify-center gap-2.5 rounded-full bg-[#1b2a23] px-8 text-[15px] font-semibold text-[#fcfbf8] shadow-[0_16px_36px_-14px_rgba(12,32,26,0.35)] transition-colors duration-150 hover:bg-[#263a31]"
+              >
+                <span>{dict.hero.submitLabel}</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <p className="font-mono text-[13px] text-ink-secondary">
+                {dict.hero.platformNote}
+              </p>
             </div>
           </div>
           {/* Soft sunlit meadow-to-cotton dissolve at the very bottom edge */}

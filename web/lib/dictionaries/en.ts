@@ -12,21 +12,20 @@ export const en: Dictionary = {
     architecture: "Experience",
     localFirst: "Local-first",
     models: "Models",
-    joinWaitlist: "Join waitlist",
-    seedPass: "Early access active",
+    joinWaitlist: "GitHub",
+    seedPass: "MIT Open Source",
   },
   hero: {
     headline: "Your Mac, in one line",
     subheadline:
       "Voice, memory, and keys stay on your Mac. Live screen awareness—hold to speak or talk live, and Halo gets it done.",
-    emailPlaceholder: "Enter email for beta access",
-    submitLabel: "Join waitlist",
-    submittingLabel: "Sending…",
-    earlyBirdTitle: "Priority beta · First 100 get a 50% universal voucher",
-    earlyBirdRemaining: (filled, remaining) =>
-      `${filled} / 100 claimed · ${remaining} left`,
-    earlyBirdFull: (total) => `First 100 claimed · ${total} waiting`,
-    platformNote: "macOS 14+ · Local-first · Direct",
+    emailPlaceholder: "",
+    submitLabel: "View on GitHub",
+    submittingLabel: "",
+    earlyBirdTitle: "Open Source · MIT License",
+    earlyBirdRemaining: () => "Open Source · MIT License",
+    earlyBirdFull: () => "Open Source · MIT License",
+    platformNote: "MIT License · macOS 14+ · Local-first · Direct",
   },
   modesSection: {
     heading: "Two ways to talk, one unified beat",
@@ -181,8 +180,8 @@ export const en: Dictionary = {
     privacyNote: "Keys and sign-ins are encrypted right on your Mac and connect directly.",
   },
   closingSection: {
-    heading: "Join priority beta",
-    body: "macOS beta invites by queue—first 100 get a never-expiring 50% voucher.",
+    heading: "Open source on GitHub",
+    body: "Halo is released under the MIT License with no sign-in or device lock. Use it, fork it, or build it locally.",
   },
   waitlist: {
     dialogTitle: "Verify your email to lock your spot",
@@ -230,6 +229,6 @@ export const en: Dictionary = {
     },
   },
   footer: {
-    note: "Halo · Local-first native desktop assistant for Mac.",
+    note: "Halo · Open-source, local-first native desktop assistant for Mac.",
   },
 };

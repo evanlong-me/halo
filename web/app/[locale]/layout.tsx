@@ -4,17 +4,11 @@ import { notFound } from "next/navigation";
 import Script from "next/script";
 import type { ReactNode } from "react";
 import { getDictionary } from "@/lib/dictionaries";
-import { getCacheKvBindingAsync, getD1BindingAsync } from "@/lib/edge-cache";
 import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
-import { getWaitlistCount } from "@/lib/waitlist-db";
-import { BetaDownloadDialog } from "../components/beta-download-dialog";
-import { CommunityGroupDialog } from "../components/community-group-dialog";
 import { HaloAmbientField } from "../components/halo-ambient-field";
 import { HaloScrollCursor } from "../components/halo-scroll-cursor";
 import { I18nProvider } from "../components/i18n-context";
 import { PageScroll } from "../components/scroll";
-import { WaitlistProvider } from "../components/waitlist-context";
-import { WaitlistVerifyDialog } from "../components/waitlist-dialog";
 import "../globals.css";
 
 const GA_MEASUREMENT_ID =
@@ -137,9 +131,6 @@ export default async function LocaleLayout({
     notFound();
   }
 
-  const [db, kv] = await Promise.all([getD1BindingAsync(), getCacheKvBindingAsync()]);
-  const initialCount = await getWaitlistCount(db, kv);
-
   return (
     <html
       lang={locale === "en" ? "en" : "zh-CN"}
@@ -147,16 +138,11 @@ export default async function LocaleLayout({
     >
       <body className="bg-canvas font-sans text-ink antialiased selection:bg-[#2563a8]/16 selection:text-ink">
         <I18nProvider locale={locale}>
-          <WaitlistProvider initialCount={initialCount}>
-            <PageScroll>
-              <HaloAmbientField />
-              {children}
-              <HaloScrollCursor />
-            </PageScroll>
-            <WaitlistVerifyDialog />
-            <BetaDownloadDialog />
-            <CommunityGroupDialog />
-          </WaitlistProvider>
+          <PageScroll>
+            <HaloAmbientField />
+            {children}
+            <HaloScrollCursor />
+          </PageScroll>
         </I18nProvider>
         {process.env.NODE_ENV === "production" && GA_MEASUREMENT_ID ? (
           <>

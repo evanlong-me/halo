@@ -135,7 +135,9 @@ Commands:
   downloads [--limit 30]              List recent beta installer downloads
   feedback [--limit 20]               List recent desktop feedback tickets
   notify-beta [--dry-run|--send] [--test-email <email>] [--email <email>] [--force] [--notes "<text>"]
-                                      Preview or send beta launch invite emails (deduplicated in D1)`);
+                                      Preview or send beta launch invite emails (deduplicated in D1)
+  notify-open-source [--dry-run|--send] [--test-email <email>] [--email <email>]
+                                      Preview or send open-source release & voided voucher notice`);
 }
 
 async function main() {
@@ -353,6 +355,20 @@ async function main() {
           2,
         ),
       );
+      return;
+    }
+
+    case "notify-open-source": {
+      const isSend = flags.send === "true";
+      const payload = {
+        action: "notify_open_source",
+        dryRun: !isSend,
+        ...(flags["test-email"] ? { testEmail: flags["test-email"] } : {}),
+        ...(flags.email ? { email: flags.email } : {}),
+        ...(flags.locale ? { locale: flags.locale } : {}),
+      };
+      const data = await callAdminApi(payload);
+      console.log(JSON.stringify(data, null, 2));
       return;
     }
 
