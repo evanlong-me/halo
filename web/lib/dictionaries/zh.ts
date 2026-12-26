@@ -62,9 +62,8 @@ export interface Dictionary {
     heading: string;
     body: string;
     allGroup: string;
-    globalGroup: string;
+    directGroup: string;
     gatewayGroup: string;
-    chinaGroup: string;
     localGroup: string;
     capabilitiesLabel: string;
     modelChoiceLabel: string;
@@ -222,11 +221,10 @@ export const zh: Dictionary = {
   },
   modelsSection: {
     heading: "20+ 模型与订阅，直接连上",
-    body: "支持 ChatGPT / Copilot 订阅直连、聚合与国内包月套餐，也能连本机免费模型。",
+    body: "支持 ChatGPT / Copilot 订阅直连、各大模型官方接口与多模型网关，也能连本机免费模型。",
     allGroup: "全部",
-    globalGroup: "海外直连",
-    gatewayGroup: "聚合订阅",
-    chinaGroup: "国内套餐",
+    directGroup: "官方直连",
+    gatewayGroup: "聚合网关",
     localGroup: "本地离线",
     capabilitiesLabel: "能做什么",
     modelChoiceLabel: "可选模型",

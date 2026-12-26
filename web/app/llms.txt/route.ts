@@ -13,8 +13,9 @@ export async function GET(request: Request): Promise<NextResponse> {
   const isEn = locale === "en";
 
   const providerLines = HALO_PROVIDERS.map((p) => {
+    const label = isEn ? p.nameEn : p.nameZh;
     const cap = isEn ? p.connectionEn : p.connectionZh;
-    return `- **${p.name}** (${cap})`;
+    return `- **${label}** (${cap})`;
   }).join("\n");
 
   const body = isEn

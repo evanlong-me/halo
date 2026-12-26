@@ -3,39 +3,38 @@
 import { useRef, useState } from "react";
 import {
   HALO_PROVIDERS,
+  type HaloProviderCategory,
   type HaloProviderInfo,
-  type HaloProviderRegion,
 } from "@/lib/halo-catalog";
 import { HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 
-type RegionFilter = "all" | HaloProviderRegion;
+type CategoryFilter = "all" | HaloProviderCategory;
 
-const REGION_ORDER: readonly RegionFilter[] = ["all", "global", "gateway", "china", "local"];
+const CATEGORY_ORDER: readonly CategoryFilter[] = ["all", "direct", "gateway", "local"];
 
 export function ModelsSection() {
   const { dict, locale } = useI18n();
   const isEn = locale === "en";
-  const [region, setRegion] = useState<RegionFilter>("all");
-  const [regionDir, setRegionDir] = useState<"right" | "left">("right");
-  const prevRegionIdxRef = useRef(0);
+  const [category, setCategory] = useState<CategoryFilter>("all");
+  const [categoryDir, setCategoryDir] = useState<"right" | "left">("right");
+  const prevCategoryIdxRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string>("openai");
 
   const visibleProviders: readonly HaloProviderInfo[] =
-    region === "all"
+    category === "all"
       ? HALO_PROVIDERS
-      : HALO_PROVIDERS.filter((p) => p.region === region);
+      : HALO_PROVIDERS.filter((p) => p.category === category);
 
   const selected =
     visibleProviders.find((p) => p.id === selectedId) ?? visibleProviders[0] ?? HALO_PROVIDERS[0]!;
 
   const badgeLabel = (provider: HaloProviderInfo) => {
     if (provider.oauth) return isEn ? "Sign in" : "订阅";
-    if (provider.region === "local") return isEn ? "Local" : "离线";
+    if (provider.category === "local") return isEn ? "Local" : "离线";
     if (provider.id === "typesafe") return isEn ? "Helper" : "搭档";
-    if (provider.region === "gateway") return isEn ? "Plan" : "聚合";
-    if (provider.region === "china") return isEn ? "Plan" : "套餐";
+    if (provider.category === "gateway") return isEn ? "Gateway" : "网关";
     return isEn ? "Direct" : "直连";
   };
 
@@ -45,7 +44,6 @@ export function ModelsSection() {
       data-halo-waypoint="models"
       className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-16 sm:px-8 sm:py-24"
     >
-      {/* Stacked heading + single-line tab bar — matches Scenarios & Local-first rhythm */}
       <div className="max-w-[600px]">
         <h2
           data-halo-anchor="models"
@@ -70,8 +68,8 @@ export function ModelsSection() {
               hoverLabel: isEn ? "Clicking..." : "点击中...",
             },
             {
-              id: "global",
-              label: dict.modelsSection.globalGroup,
+              id: "direct",
+              label: dict.modelsSection.directGroup,
               hoverLabel: isEn ? "Clicking..." : "点击中...",
             },
             {
@@ -80,26 +78,21 @@ export function ModelsSection() {
               hoverLabel: isEn ? "Clicking..." : "点击中...",
             },
             {
-              id: "china",
-              label: dict.modelsSection.chinaGroup,
-              hoverLabel: isEn ? "Clicking..." : "点击中...",
-            },
-            {
               id: "local",
               label: dict.modelsSection.localGroup,
               hoverLabel: isEn ? "Clicking..." : "点击中...",
             },
           ]}
-          value={region}
-          onChange={(nextRegion) => {
-            const nextIdx = REGION_ORDER.indexOf(nextRegion);
-            setRegionDir(nextIdx >= prevRegionIdxRef.current ? "right" : "left");
-            prevRegionIdxRef.current = nextIdx >= 0 ? nextIdx : 0;
-            setRegion(nextRegion);
+          value={category}
+          onChange={(nextCategory) => {
+            const nextIdx = CATEGORY_ORDER.indexOf(nextCategory);
+            setCategoryDir(nextIdx >= prevCategoryIdxRef.current ? "right" : "left");
+            prevCategoryIdxRef.current = nextIdx >= 0 ? nextIdx : 0;
+            setCategory(nextCategory);
             const nextList =
-              nextRegion === "all"
+              nextCategory === "all"
                 ? HALO_PROVIDERS
-                : HALO_PROVIDERS.filter((p) => p.region === nextRegion);
+                : HALO_PROVIDERS.filter((p) => p.category === nextCategory);
             if (!nextList.some((p) => p.id === selectedId) && nextList[0]) {
               setSelectedId(nextList[0].id);
             }
@@ -110,15 +103,13 @@ export function ModelsSection() {
         />
       </div>
 
-      {/* Balanced 12-column grid with sticky inspector — zero offset drift */}
       <div className="mt-9 grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-12">
-        {/* Left Clean Provider Selector (no cluttered row badges) */}
         <div
-          key={region}
+          key={category}
           role="listbox"
           aria-label={dict.modelsSection.heading}
           className={`${
-            regionDir === "right" ? "halo-tab-from-right" : "halo-tab-from-left"
+            categoryDir === "right" ? "halo-tab-from-right" : "halo-tab-from-left"
           } grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:col-span-7 lg:grid-cols-2 lg:gap-x-3 lg:gap-y-1`}
         >
           {visibleProviders.map((provider) => {
@@ -145,14 +136,13 @@ export function ModelsSection() {
                   }`}
                 />
                 <span className="truncate text-[14px] font-medium">
-                  {provider.name}
+                  {isEn ? provider.nameEn : provider.nameZh}
                 </span>
               </button>
             );
           })}
         </div>
 
-        {/* Right Calm Sticky Inspector Card */}
         <div
           key={selected.id}
           data-halo-frame="models-inspector"
@@ -164,7 +154,6 @@ export function ModelsSection() {
           data-halo-frame-label-en="Selected"
           className="halo-view-enter rounded-2xl bg-[#f3f5f0]/72 p-6 sm:p-7 lg:sticky lg:top-24 lg:col-span-5"
         >
-          {/* Mac -> Direct -> Provider signal */}
           <div className="flex items-center justify-between gap-3 font-mono text-[12px]">
             <span className="inline-flex shrink-0 items-center gap-1.5 text-ink">
               <HaloPointerMark className="h-3.5 w-3.5 text-ink" />
@@ -183,7 +172,7 @@ export function ModelsSection() {
 
           <div className="mt-5 flex items-baseline justify-between gap-3">
             <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">
-              {selected.name}
+              {isEn ? selected.nameEn : selected.nameZh}
             </h3>
             <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#236c4e]">
               <MicIcon className="h-3.5 w-3.5" />
