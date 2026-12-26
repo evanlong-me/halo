@@ -31,6 +31,22 @@ fn main() {
         let manifest_dir = std::path::PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"),
         );
+        let crate_dir = if manifest_dir.join("helper/halo_bridge.m").exists() {
+            manifest_dir
+        } else if let Some(src_dir) = std::path::Path::new(file!())
+            .parent()
+            .filter(|p| p.join("helper/halo_bridge.m").exists())
+        {
+            src_dir.to_path_buf()
+        } else {
+            manifest_dir
+                .ancestors()
+                .find_map(|a| {
+                    let cand = a.join("ext/halo-native");
+                    cand.join("helper/halo_bridge.m").exists().then_some(cand)
+                })
+                .unwrap_or(manifest_dir)
+        };
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
         let out_path = std::path::Path::new(&out_dir);
 
@@ -38,8 +54,8 @@ fn main() {
 
         // 1. Minimal in-process static ObjC bridge (ScreenCaptureKit + AVCaptureDevice mic auth)
         //    Linked directly into halo-native with zero subprocess spawn.
-        let bridge_src = manifest_dir.join("helper/halo_bridge.m");
-        let security_src = manifest_dir.join("helper/halo_security.m");
+        let bridge_src = crate_dir.join("helper/halo_bridge.m");
+        let security_src = crate_dir.join("helper/halo_security.m");
         println!("cargo:rerun-if-changed={}", bridge_src.display());
         println!("cargo:rerun-if-changed={}", security_src.display());
         let bridge_obj = out_path.join("halo_bridge.o");
@@ -88,7 +104,7 @@ fn main() {
         println!("cargo:rustc-link-lib=static=halo_macos_bridge");
 
         // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
-        let cursor_src = manifest_dir.join("helper/halo_cursor.m");
+        let cursor_src = crate_dir.join("helper/halo_cursor.m");
         println!("cargo:rerun-if-changed={}", cursor_src.display());
         let cursor_bin = out_path.join("halo-cursor");
         let mut cursor_cmd = std::process::Command::new("/usr/bin/clang");
@@ -122,7 +138,7 @@ fn main() {
         }
 
         // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
-        let qwen_dir = manifest_dir.join("vendor/qwen-asr");
+        let qwen_dir = crate_dir.join("vendor/qwen-asr");
         let qwen_srcs = [
             "main.c",
             "qwen_asr.c",
