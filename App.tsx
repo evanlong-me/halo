@@ -8,11 +8,6 @@ import {
 } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
 import {
-  accountState,
-  initAccountSession,
-  isAccountAuthorized,
-} from "./src/agent/account";
-import {
   cancelPttKeyCapture,
   initGlobalPtt,
   pttCapturing,
@@ -94,7 +89,6 @@ import {
   settings,
 } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
-import { AccountGateView } from "./src/ui/AccountGateView";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
 import { prepareFeedbackDraft } from "./src/agent/feedback";
@@ -166,7 +160,6 @@ function HaloApp() {
     outcomeSpeaking() ||
     voiceStatus().speaking;
 
-  const authGateActive = () => desktopAvailable && !isAccountAuthorized();
   const hasControlKey = () => {
     const ctrl = getControlProvider();
     return hasCredentialsAuth(ctrl.preset, ctrl.creds);
@@ -184,23 +177,13 @@ function HaloApp() {
     }
   });
 
-  let prevAuthGateActive = authGateActive();
   if (desktopAvailable) {
     scheduleLogRetentionPrune();
-    void initAccountSession();
     void Native.ensureWindowsShareable().catch(() => undefined);
     effect(() => {
       if (!isBusy()) {
         flushDeferredUpdatePrompt();
       }
-    });
-    effect(() => {
-      const gated = authGateActive();
-      if (prevAuthGateActive && !gated) {
-        void refreshVoiceStatus();
-        void refreshPermissions();
-      }
-      prevAuthGateActive = gated;
     });
   }
 
@@ -235,8 +218,8 @@ function HaloApp() {
           await stopRealtimeLiveCall();
         },
       });
-      startProactiveMonitor(() => isBusy() || authGateActive());
-      startAutoDreamMonitor(() => isBusy() || authGateActive());
+      startProactiveMonitor(() => isBusy());
+      startAutoDreamMonitor(() => isBusy());
       startWorkspaceLiveSync();
     }
   });
@@ -246,10 +229,6 @@ function HaloApp() {
   void refreshPermissions();
 
   const ensureVoiceEntryReady = (): boolean => {
-    if (authGateActive()) {
-      showMainWindow();
-      return false;
-    }
     if (realtimeLiveActive() || realtimeLiveConnecting()) {
       return true;
     }
@@ -325,7 +304,6 @@ function HaloApp() {
         handleRealtimePttPress();
       },
       onPttRelease: (heldMs, cancelledShortTap) => {
-        if (authGateActive()) return;
         handleRealtimePttRelease(heldMs, cancelledShortTap);
       },
       onToggleLiveCall: () => {
@@ -360,9 +338,7 @@ function HaloApp() {
     markUserInteraction(lastShownAt);
     nudgeUpdatePushConnection();
     void Native.ensureWindowsShareable().catch(() => undefined);
-    if (!authGateActive()) {
-      void refreshPullSuggestions();
-    }
+    void refreshPullSuggestions();
     const st = win.state();
     if (!st?.visible) {
       if (shouldWakeToHome(activeTab(), lastShownAt)) {
@@ -611,12 +587,10 @@ function HaloApp() {
         if (focused) {
           lastShownAt = Date.now();
           markUserInteraction(lastShownAt);
-          if (!authGateActive()) {
-            void refreshPullSuggestions();
-          }
+          void refreshPullSuggestions();
           return;
         }
-        if (!authGateActive() && activeTab() === "main" && Date.now() - lastShownAt > 350) {
+        if (activeTab() === "main" && Date.now() - lastShownAt > 350) {
           lastHiddenByBlurAt = Date.now();
           Window.get("main")?.hide();
         }
@@ -641,11 +615,7 @@ function HaloApp() {
           ...TRANSITION_APPEARANCE,
         }}
       >
-        <If when={authGateActive()}>
-          <AccountGateView />
-        </If>
-        <If when={!authGateActive()}>
-          <SmoothTabTransition<ActiveTab>
+        <SmoothTabTransition<ActiveTab>
             activeKey={activeTab}
             order={["main", "trajectories", "permissions", "agent-settings", "app-settings"]}
             distance={8}
@@ -726,8 +696,7 @@ function HaloApp() {
               onBack={() => activeTab.set("main")}
             />
           </If>
-          </SmoothTabTransition>
-        </If>
+        </SmoothTabTransition>
       </View>
     </Window>
     <If when={desktopAvailable}>

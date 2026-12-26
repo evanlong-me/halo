@@ -7,10 +7,6 @@ import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
-import {
-  accountState,
-  signOutDesktopAccount,
-} from "../agent/account";
 import { prepareFeedbackDraft } from "../agent/feedback";
 import {
   cancelPttKeyCapture,
@@ -911,81 +907,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           {/* Tab 3: System */}
           <If when={props.activeTab() === "system"}>
             <View style={{ gap: 16 }}>
-              <If when={Boolean(accountState().account)}>
-                <View>
-                  <SettingsGroupHeader
-                    title="内测账号与设备"
-                    icon={shieldIcon}
-                    dotColor={theme().emerald}
-                    right={
-                      accountState().account
-                        ? `#${String(accountState().account!.position).padStart(3, "0")}`
-                        : ""
-                    }
-                  />
-                  <View style={settingsCardStyle()}>
-                    <View
-                      style={{
-                        paddingHorizontal: 14,
-                        paddingVertical: 11,
-                        gap: 8,
-                      }}
-                    >
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 10,
-                        }}
-                      >
-                        <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 12,
-                              fontWeight: "500",
-                              color: theme().textPrimary,
-                            }}
-                          >
-                            {accountState().account?.maskedEmail ?? ""}
-                          </Text>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              color: theme().textMuted,
-                            }}
-                          >
-                            {`已绑定 · ${accountState().account?.deviceName ?? "当前 Mac"}`}
-                          </Text>
-                        </View>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                          <UIButton
-                            label="退出登录"
-                            variant="ghost"
-                            size="md"
-                            onPress={() => {
-                              playSfx("back");
-                              void signOutDesktopAccount();
-                            }}
-                          />
-                        </View>
-                      </View>
-                      <Text
-                        style={{
-                          ...TEXT_BASE,
-                          fontSize: 10,
-                          color: theme().textFaint,
-                        }}
-                      >
-                        退出不解绑本机 · 换机请联系管理员
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-              </If>
-
               <NetworkSettingsSection />
 
               <UpdateSettingsSection />
