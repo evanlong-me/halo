@@ -1,33 +1,113 @@
+<div align="center">
+
+<img src="./assets/icon.png" width="76" height="76" alt="Halo icon" />
+
 # Halo
 
-极简原生 macOS 个人 AI 助手与桌面操控引擎，基于 [Native Shell (`nsh.dev`)](https://nsh.dev) 框架（TSX + Rust + Objective-C）构建，现已以 **MIT 协议**开源。
+**Local-first native macOS AI desktop assistant.**
 
-> 说明：Halo 最初是为作者个人日常使用而打磨的工具，现按现状（as-is）公开源码，已移除内测登录与设备绑定门禁，欢迎自取、改造或本地构建；本项目不承诺商业 SLA 或持续社区运营。
+Live screen awareness, offline bilingual voice, a 120Hz virtual cursor with click-through annotations, and direct access to 20+ models and subscriptions — all staying right on your Mac.
 
-- **仓库地址**：https://github.com/evanlong-me/halo
-- **系统要求**：macOS 14.0+（Apple Silicon）
-- **开源协议**：[MIT License](./LICENSE)
+<p>
+  <a href="https://github.com/evanlong-me/halo/actions/workflows/ci.yml"><img src="https://github.com/evanlong-me/halo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/evanlong-me/halo/releases/latest"><img src="https://img.shields.io/github/v/release/evanlong-me/halo?style=flat-square&color=236c4e" alt="Latest Release" /></a>
+  <a href="https://halo.evanlong.me"><img src="https://img.shields.io/badge/Website-halo.evanlong.me-1b2a23?style=flat-square" alt="Website" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-236c4e?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-111827?style=flat-square" alt="macOS 14+" />
+  <img src="https://img.shields.io/badge/Arch-Apple%20Silicon-111827?style=flat-square" alt="Apple Silicon" />
+</p>
 
-## 特性
+<p>
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
-- **原生 AppKit 悬浮面板 + 120Hz 虚拟光标与标注层**：无边框透明圆角浮窗、全屏点击穿透手绘画圈引导、菜单栏托盘与全局快捷键（`Ctrl+Space` / `右侧 Option` 按住说话 / `Option+Space` 全双工实时语音）。
-- **眼-手-嘴合一实时语音与桌面操控**：基于持久化 5fps `SCStream` 实时视频流与统一节拍调度，支持按住说话与全双工实时通话、语义轨迹复用。
-- **Agent 专用免费网络搜索预设**：默认零配置免费方案（Exa 免费端点 + Jina Reader + Bing/DuckDuckGo/Wikipedia 级联兜底），也可按需切换 Tavily、博查、SearXNG 等。
-- **`.agents` 标准 Skills + 通用 MCP 工具生态**：自动兼容 `~/.halo/skills`、`~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.gemini/antigravity/skills`，支持 Streamable HTTP/SSE 与 Rust stdio MCP 客户端。
-- **双层仿生长期记忆与个人知识库**：本地纯文本 `~/.halo/memory/`，支持中英文混合检索、对话后后台静默沉淀与只读挂载现有笔记库。
-- **BYOK 多模型直连**：覆盖 OpenAI、Anthropic Claude、Google Gemini、通义千问、DeepSeek、智谱 GLM、Kimi、豆包、MiniMax 及本地 OpenAI 兼容端点，密钥仅在本机加密存储。
+<br />
 
-## 本地开发与校验
+<img src="./web/public/og-halo.jpg" width="840" alt="Halo banner" />
+
+</div>
+
+## Highlights
+
+- **Native AppKit HUD & 120Hz Virtual Cursor** — Borderless transparent floating panel, menu bar tray, and a smooth spring-physics virtual cursor with click-through hand-drawn circles and callouts directly on screen.
+- **5fps `SCStream` Live Vision & Eye-Hand-Mouth Sync** — Continuous ScreenCaptureKit frame stream with zero-encoding motion pulse checks. Pauses before blind clicks when windows shift, stops outdated speech naturally at clause boundaries, and waits for loading screens to settle.
+- **Offline Voice & Full-Duplex Live Calls** — Optional on-demand local ASR/TTS (English, Chinese, and common dialects) with acoustic echo cancellation so you can speak on speakers and interrupt anytime.
+- **Plain-Text Memory & Read-Only Vault Mounting** — Human-readable local memory under `~/.halo/memory/` with protection locks, backups before idle cleanup, and read-only access to your existing Obsidian or notes folder.
+- **Skills, MCP & Reusable Trajectories** — Auto-discovers `.agents` skills (`~/.halo/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`), includes HTTP/SSE + Rust stdio MCP clients, and replays saved workflows in one click.
+- **BYOK Across 20+ Models & Subscriptions** — Connects directly from your Mac to OpenAI, Anthropic Claude, Google Gemini, Qwen, DeepSeek, GLM, Kimi, Doubao, MiniMax, ChatGPT/Copilot OAuth, OpenRouter, or local OpenAI-compatible endpoints (e.g. Ollama). Keys are encrypted locally.
+
+## Quick Start
+
+### Download Prebuilt DMG
+
+Download the latest Apple Silicon installer from [GitHub Releases](https://github.com/evanlong-me/halo/releases/latest), open the `.dmg`, and drag `Halo.app` into `/Applications`.
+
+Because open-source release builds are ad-hoc signed (not Apple-notarized), if macOS Gatekeeper blocks first launch, run:
 
 ```sh
-# 1. 类型校验与测试（桌面端）
-./web/node_modules/.bin/tsc -p tsconfig.json --noEmit
-nsh check
-nsh test App.test.tsx
-cargo test --manifest-path ext/halo-native/Cargo.toml
+xattr -cr /Applications/Halo.app
+```
 
-# 2. 本地安装 .app（需自行配置 macOS 签名环境）
+### Build from Source
+
+Requirements: **macOS 14.0+ (Apple Silicon)**, **Rust** (`rustup`), and **[Native Shell (`nsh`)](https://nsh.dev)**.
+
+```sh
+git clone https://github.com/evanlong-me/halo.git
+cd halo
 ./scripts/install-macos.sh
 ```
 
-> 仓库内 `web/` 目录为项目介绍页与配套 Cloudflare Workers 配置（默认绑定域名与密钥均不在仓库中，如需自建部署请替换为自己的配置）。
+`install-macos.sh` packages `Halo.app`, creates a persistent local code-signing identity (`Halo Local Code Signing` in your login keychain), and installs to `/Applications/Halo.app` so subsequent rebuilds keep your macOS permissions intact.
+
+## Shortcuts & Permissions
+
+### Default Shortcuts
+
+| Action | Shortcut |
+| :--- | :--- |
+| Show / hide Halo | `Ctrl + Space` |
+| Push to talk | Hold `Right Option` |
+| Toggle full-duplex live call | `Option + Space` |
+| Stop current task / go back | `Esc` |
+
+### Required macOS Permissions
+
+| Permission | Purpose |
+| :--- | :--- |
+| **Accessibility** | Virtual cursor clicks, typing, and global hotkeys |
+| **Screen Recording** | Live 5fps `SCStream` screen awareness |
+| **Microphone** | Push-to-talk and live voice calls |
+| **Automation** | Window inspection and AppleScript app control |
+
+## Repository Structure
+
+```text
+.
+├── App.tsx                 # Desktop app entrypoint, tray, shortcuts, and windows
+├── src/
+│   ├── agent/              # Live sync, speech scheduler, tools, memory, MCP, logger
+│   ├── llm/                # Provider registry, streaming transports, OAuth, routing
+│   └── ui/                 # Floating HUD, trajectories, permissions, and settings
+├── ext/halo-native/        # Rust + Objective-C/Python bridge (SCStream, cursor, audio)
+├── scripts/                # Local macOS install, DMG packaging, and release scripts
+└── web/                    # Marketing site (halo.evanlong.me) on Next.js + Cloudflare Workers
+```
+
+## Development & Testing
+
+```sh
+# Desktop typecheck, check & tests
+./web/node_modules/.bin/tsc -p tsconfig.json --noEmit
+nsh check
+nsh test App.test.tsx
+
+# Native Rust extension tests
+cargo test --manifest-path ext/halo-native/Cargo.toml
+```
+
+Diagnostic logs stay strictly local on your Mac (`logs_query` tool / JSONL files). To report a bug or share an idea, open a [GitHub Issue](https://github.com/evanlong-me/halo/issues).
+
+## License
+
+Released under the [MIT License](./LICENSE).

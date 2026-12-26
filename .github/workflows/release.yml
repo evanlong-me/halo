@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.59)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    name: Build & Publish macOS DMG (arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate version tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('nsh.json','utf8')).version")"
+          if [[ "$TAG" != "v${VERSION}" ]]; then
+            echo "::error::Tag '${TAG}' does not match nsh.json version 'v${VERSION}'"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "dmg=Halo-${VERSION}-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/halo-native
+
+      - name: Install Native Shell (nsh)
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run pre-release checks
+        run: |
+          nsh check
+          nsh test App.test.tsx
+          cargo test --manifest-path ext/halo-native/Cargo.toml
+
+      - name: Package & ad-hoc sign Halo.app
+        shell: bash
+        run: |
+          nsh package --target macos --arch arm64
+          APP_BUNDLE=".nsh/out/Halo.app"
+          if [[ -f "$APP_BUNDLE/Contents/MacOS/Halo" ]]; then
+            strip -x "$APP_BUNDLE/Contents/MacOS/Halo" 2>/dev/null || true
+          fi
+          CODESIGN_ARGS=(--force --deep --options runtime --sign -)
+          if [[ -f ".nsh/out/Halo.entitlements" ]]; then
+            CODESIGN_ARGS+=(--entitlements ".nsh/out/Halo.entitlements")
+          fi
+          codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+          codesign --verify --deep --strict "$APP_BUNDLE"
+
+      - name: Build DMG & checksums
+        shell: bash
+        run: |
+          mkdir -p dist
+          bash scripts/build-dmg.sh ".nsh/out/Halo.app" "dist/${{ steps.meta.outputs.dmg }}" "Halo ${{ steps.meta.outputs.version }}"
+          (cd dist && shasum -a 256 "${{ steps.meta.outputs.dmg }}" > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          DMG="dist/${{ steps.meta.outputs.dmg }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" "$DMG" dist/SHA256SUMS.txt \
+              --title "Halo $TAG" \
+              --generate-notes \
+              --notes-start-tag "" 2>/dev/null || \
+            gh release create "$TAG" "$DMG" dist/SHA256SUMS.txt \
+              --title "Halo $TAG" \
+              --notes "$(printf '### macOS Installation (Apple Silicon · macOS 14+)\n\n1. Download `%s` and drag `Halo.app` into `/Applications`.\n2. Because this open-source build is ad-hoc signed (not Apple-notarized), if macOS Gatekeeper prompts on first launch, run:\n\n```sh\nxattr -cr /Applications/Halo.app\n```\n' '${{ steps.meta.outputs.dmg }}')"
+          fi

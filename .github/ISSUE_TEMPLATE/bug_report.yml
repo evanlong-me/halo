@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a bug or unexpected behavior in Halo
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can this be reproduced?
+      placeholder: |
+        1. Hold Right Option and say "..."
+        2. ...
+    validations:
+      required: false
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version & chip
+      placeholder: e.g. macOS 15.3, M3 Pro
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model / provider
+      placeholder: e.g. OpenAI / Anthropic / Gemini / Ollama
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Local logs (optional)
+      description: Paste any relevant lines from your local JSONL logs. Make sure to remove API keys and personal paths first.
+      render: text
+    validations:
+      required: false
