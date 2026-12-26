@@ -274,6 +274,8 @@ pub fn start_loopback(port: u16, callback_path: &str, timeout_secs: u64) -> OAut
                     if thread_cancelled.load(Ordering::SeqCst) {
                         break;
                     }
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                     let mut buf = [0u8; 8192];
                     let n = match stream.read(&mut buf) {
