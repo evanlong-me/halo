@@ -2,30 +2,24 @@ import type { Dictionary } from "./zh.ts";
 
 export const en: Dictionary = {
   meta: {
-    defaultTitle: "Halo · Local-First Native Mac Desktop Assistant",
+    defaultTitle: "Halo · Open-Source Local-First Mac Assistant",
     defaultDescription:
-      "Built for macOS 14+. Voice, memory, notes, and keys stay right on your Mac—live screen awareness, offline bilingual & dialect voice, read-only notes mounting, 1-click tool import, and direct support for 20+ models and subscriptions.",
-    ogAlt: "Halo local-first native Mac desktop assistant",
+      "Open-source, local-first desktop assistant for macOS 14+. Live screen awareness, offline voice, plain-text memory, read-only notes mounting, and 20+ direct models—all on your Mac.",
+    ogAlt: "Halo open-source local-first Mac desktop assistant",
   },
   nav: {
-    modes: "How it works",
-    architecture: "Experience",
+    modes: "Modes",
+    architecture: "Features",
     localFirst: "Local-first",
     models: "Models",
-    joinWaitlist: "GitHub",
-    seedPass: "MIT Open Source",
+    github: "GitHub",
   },
   hero: {
     headline: "Your Mac, in one line",
     subheadline:
-      "Voice, memory, and keys stay on your Mac. Live screen awareness—hold to speak or talk live, and Halo gets it done.",
-    emailPlaceholder: "",
-    submitLabel: "View on GitHub",
-    submittingLabel: "",
-    earlyBirdTitle: "Open Source · MIT License",
-    earlyBirdRemaining: () => "Open Source · MIT License",
-    earlyBirdFull: () => "Open Source · MIT License",
-    platformNote: "MIT License · macOS 14+ · Local-first · Direct",
+      "Open-source, local-first desktop assistant for macOS. Live screen awareness, offline voice, and 20+ models—all on your Mac.",
+    githubCta: "View on GitHub",
+    meta: "MIT · macOS 14+ · Apple Silicon",
   },
   modesSection: {
     heading: "Two ways to talk, one unified beat",
@@ -59,7 +53,7 @@ export const en: Dictionary = {
       "Gives 3 quick suggestions on open and quiet drafts for copied errors—auto-quiets if ignored.",
     permissionsTitle: "4 permissions, encrypted locally",
     permissionsDesc:
-      "Keys stay encrypted on your Mac and connect directly; permissions remain intact after updates.",
+      "Keys stay encrypted on your Mac and connect directly—no middleman.",
     trajectoriesTitle: "Smart pairing, 1-click replay",
     trajectoriesDesc:
       "Pair a fast helper model for screen checks and interrupts—faster feel, routine tasks one click away.",
@@ -145,23 +139,6 @@ export const en: Dictionary = {
         footerNote: "No forced downloads · Audio and keys stay local",
       },
     ],
-    pillars: [
-      {
-        index: "01",
-        title: "Zero lock-in",
-        desc: "Memory, notes, and skills are plain text you can move anywhere.",
-      },
-      {
-        index: "02",
-        title: "Locked & reversible",
-        desc: "Key lessons stay protected with backups before every cleanup.",
-      },
-      {
-        index: "03",
-        title: "Direct & offline-ready",
-        desc: "No proxy in the middle; pair local models with offline voice.",
-      },
-    ],
   },
   modelsSection: {
     heading: "20+ models & subscriptions",
@@ -174,61 +151,13 @@ export const en: Dictionary = {
     capabilitiesLabel: "Can do",
     modelChoiceLabel: "Models",
     connectionLabel: "Sign-in",
-    decisionNoteTitle: "Optional: pair a fast helper model",
-    decisionNoteBody:
-      "Let your main model handle the big thinking while a fast, low-cost helper watches screen changes and interrupts—quicker feel, lower monthly bill.",
     privacyNote: "Keys and sign-ins are encrypted right on your Mac and connect directly.",
   },
   closingSection: {
-    heading: "Open source on GitHub",
-    body: "Halo is released under the MIT License with no sign-in or device lock. Use it, fork it, or build it locally.",
-  },
-  waitlist: {
-    dialogTitle: "Verify your email to lock your spot",
-    dialogDesc: (email) =>
-      `We sent a 6-digit verification code to ${email}. Enter it below to confirm your place.`,
-    codeLabel: "6-digit code",
-    verifyButton: "Confirm waitlist spot",
-    verifyingButton: "Verifying…",
-    resendButton: "Resend code",
-    resendCountdown: (sec) => `Resend in ${sec}s`,
-    changeEmail: "Use another email",
-    closeLabel: "Close",
-    passTitle: (pos) => `Priority beta ${pos} reserved`,
-    passEarlyBirdNote: "First 100 perk · 50% universal voucher (never expires) sent by email",
-    passSubtitle: (maskedEmail) => `Verified as ${maskedEmail}. Beta invites roll out by queue order.`,
-    profilePrompt:
-      "Optionally share your main use case and preferred model so we prioritize your setup:",
-    workflowLabel: "Primary use case",
-    providerLabel: "Preferred model",
-    providerAny: "No preference",
-    saveProfile: "Save preferences",
-    savedProfile: "Preferences saved",
-    leaveWaitlist: "Leave waitlist",
-    joinGroupButton: "Join User Group",
-    joinGroupSublabel: "WeChat QR",
-    groupDialogTitle: "Halo Beta Group",
-    groupDialogDesc: "Scan with WeChat for beta builds and updates.",
-    groupQrAlt: "Halo beta users WeChat group QR code",
-    workflows: {
-      general: "Everyday productivity & cleanup",
-      dev: "Coding & daily batch tasks",
-      research: "Research & screen summaries",
-      automation: "Cross-app routine tasks",
-      design: "Design & operations",
-    },
-    errors: {
-      invalidEmail: "Please enter a valid email address.",
-      rateLimited: (sec) => `Please wait ${sec} seconds before requesting another code.`,
-      invalidCode: "That code does not match. Check your inbox and try again.",
-      expiredCode: "This code has expired or hit the attempt limit. Request a new one.",
-      mailUnavailable: "Email delivery is temporarily unavailable. Please try again soon.",
-      recipientSuppressed:
-        "This address is temporarily suppressed due to a previous bounce or complaint. Please try another email or contact mail@evanlong.me.",
-      generic: "Something went wrong. Please try again.",
-    },
+    heading: "Open source, built for Mac",
+    body: "MIT licensed and built natively for macOS 14+.",
   },
   footer: {
-    note: "Halo · Open-source, local-first native desktop assistant for Mac.",
+    note: "Open-source, local-first desktop assistant for macOS.",
   },
 };

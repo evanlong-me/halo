@@ -70,9 +70,7 @@ function formatTs(unixTs) {
   if (!unixTs) return "-";
   const n = Number(unixTs);
   if (!Number.isFinite(n) || n <= 0) return "-";
-  // Waitlist/beta tables store unix seconds; halo_feedback stores unix milliseconds.
-  const ms = n > 1e12 ? n : n * 1000;
-  const d = new Date(ms);
+  const d = new Date(n * 1000);
   return d.toISOString().replace("T", " ").slice(0, 19) + "Z";
 }
 
@@ -133,7 +131,6 @@ Commands:
   waitlist [--limit 30] [--offset 0]  List waitlist queue in order with device binding state
   bindings [--limit 30]               List currently bound Mac devices
   downloads [--limit 30]              List recent beta installer downloads
-  feedback [--limit 20]               List recent desktop feedback tickets
   notify-beta [--dry-run|--send] [--test-email <email>] [--email <email>] [--force] [--notes "<text>"]
                                       Preview or send beta launch invite emails (deduplicated in D1)
   notify-open-source [--dry-run|--send] [--test-email <email>] [--email <email>]
@@ -205,8 +202,7 @@ async function main() {
           (SELECT COUNT(*) FROM waitlist_signups WHERE beta_override = -1) AS revoked_count,
           (SELECT COUNT(*) FROM device_bindings WHERE revoked = 0) AS bound_devices,
           (SELECT COUNT(*) FROM beta_download_logs) AS total_downloads,
-          (SELECT COUNT(DISTINCT member_id) FROM beta_download_logs) AS unique_downloaders,
-          (SELECT COUNT(*) FROM halo_feedback WHERE status = 'open') AS open_feedback
+          (SELECT COUNT(DISTINCT member_id) FROM beta_download_logs) AS unique_downloaders
       `);
       console.log(JSON.stringify({ ok: true, stats: rows[0] ?? {} }, null, 2));
       return;
@@ -314,39 +310,6 @@ async function main() {
             ok: true,
             count: rows.length,
             downloads: rows.map((r) => ({
-              ...r,
-              createdAtIso: formatTs(r.created_at),
-            })),
-          },
-          null,
-          2,
-        ),
-      );
-      return;
-    }
-
-    case "feedback": {
-      const limit = parseIntFlag(flags.limit, 20, 1, 100);
-      const rows = queryD1Remote(`
-        SELECT
-          ticket_id,
-          category,
-          title,
-          contact,
-          app_version,
-          os_version,
-          status,
-          created_at
-        FROM halo_feedback
-        ORDER BY created_at DESC
-        LIMIT ${limit}
-      `);
-      console.log(
-        JSON.stringify(
-          {
-            ok: true,
-            count: rows.length,
-            tickets: rows.map((r) => ({
               ...r,
               createdAtIso: formatTs(r.created_at),
             })),

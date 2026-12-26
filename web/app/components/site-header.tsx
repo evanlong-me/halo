@@ -1,6 +1,6 @@
 "use client";
 
-import { HaloPointerMark } from "./halo-logo";
+import { GitHubIcon, HaloPointerMark } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { LocaleSwitcher } from "./locale-switcher";
 import { usePageScroll } from "./scroll";
@@ -11,8 +11,7 @@ const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
  * Floating frosted-glass pill navigation for the open-source Halo project.
  */
 export function SiteHeader() {
-  const { dict, locale } = useI18n();
-  const isEn = locale === "en";
+  const { dict } = useI18n();
   const { scrolled, scrollToElement, scrollToTop } = usePageScroll();
 
   const onSky = !scrolled;
@@ -56,21 +55,21 @@ export function SiteHeader() {
         >
           <button
             type="button"
-            onClick={() => scrollToElement("scenarios")}
-            className={`whitespace-nowrap transition-colors duration-150 ${
-              onSky ? "hover:text-white" : "hover:text-ink"
-            }`}
-          >
-            {isEn ? "Scenarios" : "场景"}
-          </button>
-          <button
-            type="button"
             onClick={() => scrollToElement("modes")}
             className={`whitespace-nowrap transition-colors duration-150 ${
               onSky ? "hover:text-white" : "hover:text-ink"
             }`}
           >
-            {isEn ? "Modes" : "体验"}
+            {dict.nav.modes}
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("architecture")}
+            className={`whitespace-nowrap transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
+          >
+            {dict.nav.architecture}
           </button>
           <button
             type="button"
@@ -98,13 +97,14 @@ export function SiteHeader() {
             href={GITHUB_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold transition-colors duration-150 sm:h-8.5 sm:px-4 sm:text-[13px] ${
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold transition-colors duration-150 sm:h-8.5 sm:px-3.5 sm:text-[13px] ${
               onSky
                 ? "bg-white text-[#161b18] hover:bg-white/90"
                 : "bg-[#1b2a23] text-[#fcfbf8] hover:bg-[#263a31]"
             }`}
           >
-            <span>{dict.nav.joinWaitlist}</span>
+            <GitHubIcon className="h-3.5 w-3.5" />
+            <span>{dict.nav.github}</span>
           </a>
         </div>
       </div>

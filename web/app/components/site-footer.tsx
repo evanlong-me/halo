@@ -4,15 +4,13 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { getDictionary } from "@/lib/dictionaries";
 import { localePath, type Locale } from "@/lib/i18n";
-import { ArrowUpIcon, HaloPointerMark, MailIcon } from "./halo-logo";
+import { ArrowUpIcon, GitHubIcon, HaloPointerMark } from "./halo-logo";
 import { usePageScroll } from "./scroll";
 
-/**
- * Monumental adaptive Light/Dark footer aligned with prism.evanlong.me & Zesto, LLC legal links:
- * - Structured upper asymmetric column grid with hairline divisions
- * - Edge-to-edge oversized watermark HALO wordmark anchored at the bottom horizon
- * - Prism-matched micro-utility legal bar (© 2026 Zesto, LLC · Terms · Privacy · Evan Long · llms.txt · sitemap.xml)
- */
+const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
+const GITHUB_LICENSE_URL = `${GITHUB_REPO_URL}/blob/main/LICENSE`;
+const GITHUB_ISSUES_URL = `${GITHUB_REPO_URL}/issues`;
+
 export function SiteFooter({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
   const pathname = usePathname();
@@ -36,9 +34,8 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   return (
     <footer className="relative overflow-hidden bg-[#fafaf7] transition-colors duration-250">
       <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
-        {/* Upper Structured Asymmetric Grid */}
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
-          <div className="md:col-span-5">
+          <div className="md:col-span-6">
             <div className="flex items-center gap-2">
               <HaloPointerMark className="h-6 w-6 text-ink" />
               <span className="text-[18px] font-semibold tracking-[-0.03em] text-ink">
@@ -50,35 +47,27 @@ export function SiteFooter({ locale }: { locale: Locale }) {
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-4">
               <a
-                href="https://github.com/evanlong-me/halo"
+                href={GITHUB_REPO_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-10 items-center rounded-full bg-[#1b2a23] px-5 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31]"
+                className="inline-flex h-10 items-center gap-2 rounded-full bg-[#1b2a23] px-5 text-[14px] font-medium text-[#fcfbf8] transition-colors duration-150 hover:bg-[#263a31]"
               >
-                {dict.nav.joinWaitlist}
+                <GitHubIcon className="h-4 w-4" />
+                <span>{dict.nav.github}</span>
               </a>
               <span className="inline-flex items-center gap-2 font-mono text-[13px] text-ink-muted">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#236c4e]" />
-                {isEn ? "Open Source · MIT License" : "开源免费 · MIT License"}
+                MIT License
               </span>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 md:col-span-7">
+          <div className="grid grid-cols-2 gap-8 md:col-span-6 md:justify-items-end">
             <div>
               <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Product" : "产品"}
+                {isEn ? "Explore" : "导航"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
-                <li>
-                  <button
-                    type="button"
-                    onClick={() => jumpToSection("scenarios")}
-                    className="transition-colors duration-150 hover:text-ink"
-                  >
-                    {isEn ? "Scenarios" : "使用场景"}
-                  </button>
-                </li>
                 <li>
                   <button
                     type="button"
@@ -120,45 +109,38 @@ export function SiteFooter({ locale }: { locale: Locale }) {
 
             <div>
               <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Highlights" : "产品特性"}
-              </p>
-              <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
-                <li>{isEn ? "Push-to-talk & live call" : "按住说话与实时通话"}</li>
-                <li>{isEn ? "On-screen circles & markups" : "屏幕画圈与批注"}</li>
-                <li>{isEn ? "Task history & 1-click replay" : "历史轨迹与一键重跑"}</li>
-                <li>{isEn ? "Local voice · Memory & notes" : "本地语音 · 记忆与知识库"}</li>
-              </ul>
-            </div>
-
-            <div>
-              <p className="text-[13px] font-medium text-ink">
-                {isEn ? "Support" : "支持与条款"}
+                {isEn ? "Project" : "开源"}
               </p>
               <ul className="mt-4 space-y-3 text-[14px] text-ink-muted">
                 <li>
                   <a
-                    href="mailto:mail@evanlong.me"
-                    className="inline-flex items-center gap-1.5 transition-colors duration-150 hover:text-ink"
+                    href={GITHUB_REPO_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="transition-colors duration-150 hover:text-ink"
                   >
-                    <MailIcon className="h-3.5 w-3.5 opacity-75" />
-                    <span>{isEn ? "Contact" : "联系作者"}</span>
+                    GitHub
                   </a>
                 </li>
                 <li>
-                  <Link
-                    href={termsHref}
+                  <a
+                    href={GITHUB_LICENSE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="transition-colors duration-150 hover:text-ink"
                   >
-                    {isEn ? "Terms" : "服务条款"}
-                  </Link>
+                    MIT License
+                  </a>
                 </li>
                 <li>
-                  <Link
-                    href={privacyHref}
+                  <a
+                    href={GITHUB_ISSUES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="transition-colors duration-150 hover:text-ink"
                   >
-                    {isEn ? "Privacy" : "隐私政策"}
-                  </Link>
+                    Issues
+                  </a>
                 </li>
                 <li>
                   <a
@@ -175,7 +157,6 @@ export function SiteFooter({ locale }: { locale: Locale }) {
           </div>
         </div>
 
-        {/* Monumental Edge-to-Edge Watermark Wordmark */}
         <div
           aria-hidden="true"
           className="relative overflow-hidden pt-4 select-none"
@@ -185,41 +166,26 @@ export function SiteFooter({ locale }: { locale: Locale }) {
           </p>
         </div>
 
-        {/* Prism-aligned Micro-utility Legal Bar */}
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-7 text-[13px] text-ink-muted">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <span>© 2026 Zesto, LLC</span>
+            <span>MIT License · © 2026 Evan Long</span>
             <Link
               href={termsHref}
               className="transition-colors duration-150 hover:text-ink"
             >
-              {isEn ? "Terms" : "服务条款"}
+              {isEn ? "Terms" : "条款"}
             </Link>
             <Link
               href={privacyHref}
               className="transition-colors duration-150 hover:text-ink"
             >
-              {isEn ? "Privacy" : "隐私政策"}
+              {isEn ? "Privacy" : "隐私"}
             </Link>
-            <a
-              href={authorUrl}
-              target="_blank"
-              rel="noopener"
-              className="transition-colors duration-150 hover:text-ink"
-            >
-              Evan Long
-            </a>
             <a
               href={llmsHref}
               className="font-mono text-[12.5px] transition-colors duration-150 hover:text-ink"
             >
               llms.txt
-            </a>
-            <a
-              href="/sitemap.xml"
-              className="font-mono text-[12.5px] transition-colors duration-150 hover:text-ink"
-            >
-              sitemap.xml
             </a>
           </div>
 

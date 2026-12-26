@@ -1,5 +1,3 @@
-import type { WaitlistWorkflow } from "../waitlist-db.ts";
-
 export interface LocalFirstTab {
   id: "memory" | "knowledge" | "ecosystem" | "voice";
   tab: string;
@@ -22,19 +20,13 @@ export interface Dictionary {
     architecture: string;
     localFirst: string;
     models: string;
-    joinWaitlist: string;
-    seedPass: string;
+    github: string;
   };
   hero: {
     headline: string;
     subheadline: string;
-    emailPlaceholder: string;
-    submitLabel: string;
-    submittingLabel: string;
-    earlyBirdTitle: string;
-    earlyBirdRemaining: (filled: number, remaining: number) => string;
-    earlyBirdFull: (total: number) => string;
-    platformNote: string;
+    githubCta: string;
+    meta: string;
   };
   modesSection: {
     heading: string;
@@ -65,11 +57,6 @@ export interface Dictionary {
     heading: string;
     body: string;
     tabs: LocalFirstTab[];
-    pillars: Array<{
-      index: string;
-      title: string;
-      desc: string;
-    }>;
   };
   modelsSection: {
     heading: string;
@@ -82,49 +69,11 @@ export interface Dictionary {
     capabilitiesLabel: string;
     modelChoiceLabel: string;
     connectionLabel: string;
-    decisionNoteTitle: string;
-    decisionNoteBody: string;
     privacyNote: string;
   };
   closingSection: {
     heading: string;
     body: string;
-  };
-  waitlist: {
-    dialogTitle: string;
-    dialogDesc: (email: string) => string;
-    codeLabel: string;
-    verifyButton: string;
-    verifyingButton: string;
-    resendButton: string;
-    resendCountdown: (sec: number) => string;
-    changeEmail: string;
-    closeLabel: string;
-    passTitle: (pos: string) => string;
-    passEarlyBirdNote: string;
-    passSubtitle: (maskedEmail: string) => string;
-    profilePrompt: string;
-    workflowLabel: string;
-    providerLabel: string;
-    providerAny: string;
-    saveProfile: string;
-    savedProfile: string;
-    leaveWaitlist: string;
-    joinGroupButton: string;
-    joinGroupSublabel: string;
-    groupDialogTitle: string;
-    groupDialogDesc: string;
-    groupQrAlt: string;
-    workflows: Record<WaitlistWorkflow, string>;
-    errors: {
-      invalidEmail: string;
-      rateLimited: (sec: number) => string;
-      invalidCode: string;
-      expiredCode: string;
-      mailUnavailable: string;
-      recipientSuppressed: string;
-      generic: string;
-    };
   };
   footer: {
     note: string;
@@ -133,30 +82,24 @@ export interface Dictionary {
 
 export const zh: Dictionary = {
   meta: {
-    defaultTitle: "Halo · 本地优先的 Mac 桌面智能助手",
+    defaultTitle: "Halo · 开源本地优先的 Mac 桌面智能助手",
     defaultDescription:
-      "原生适配 macOS 14+。录音、记忆、笔记和密钥全留在你的 Mac：实时看屏边聊边办、离线听懂中英与方言、只读连接现有笔记库、一键导入常用工具，直连 20+ 主流模型与订阅。",
-    ogAlt: "Halo 本地优先的 Mac 桌面智能助手",
+      "开源、本地优先的 macOS 14+ 桌面智能助手。实时看屏、离线语音、纯文本记忆、只读笔记库与 20+ 模型直连，数据全留在你的 Mac。",
+    ogAlt: "Halo 开源本地优先的 Mac 桌面智能助手",
   },
   nav: {
-    modes: "使用方式",
-    architecture: "核心体验",
+    modes: "体验",
+    architecture: "特性",
     localFirst: "本地优先",
     models: "模型",
-    joinWaitlist: "GitHub 开源",
-    seedPass: "MIT 开源",
+    github: "GitHub",
   },
   hero: {
     headline: "你的 Mac，一句话接管",
     subheadline:
-      "录音、记忆与密钥都留在你的 Mac。实时看屏，按住说话或直接开聊，说着就把事办好。",
-    emailPlaceholder: "",
-    submitLabel: "在 GitHub 查看源码",
-    submittingLabel: "",
-    earlyBirdTitle: "现已免费开源 · MIT 协议",
-    earlyBirdRemaining: () => "现已免费开源 · MIT 协议",
-    earlyBirdFull: () => "现已免费开源 · MIT 协议",
-    platformNote: "MIT License · macOS 14+ · 本地优先 · 直连不中转",
+      "开源、本地优先的 macOS 桌面助手。实时看屏、离线语音、直连 20+ 模型，数据全留在你的 Mac。",
+    githubCta: "在 GitHub 查看",
+    meta: "MIT · macOS 14+ · Apple Silicon",
   },
   modesSection: {
     heading: "两种方式，同一位助手",
@@ -190,7 +133,7 @@ export const zh: Dictionary = {
       "点开给出 3 条贴合当下的建议；复制报错或外文悄悄备草稿，忽略自动安静。",
     permissionsTitle: "仅 4 项权限，本机加密保管",
     permissionsDesc:
-      "密钥与订阅凭证仅留在本机加密存储，直连官方，自动更新权限原样保留。",
+      "密钥与凭证仅留在本机加密保管，直连官方模型，不经过中转服务器。",
     trajectoriesTitle: "主副搭配，一键重跑",
     trajectoriesDesc:
       "可选搭一个轻快小模型帮忙盯画面和听插话，更快更省钱，常用流程一点即跑。",
@@ -276,23 +219,6 @@ export const zh: Dictionary = {
         footerNote: "绝不强制预下载 · 录音与密钥全留本机",
       },
     ],
-    pillars: [
-      {
-        index: "01",
-        title: "不锁死任何平台",
-        desc: "记忆、笔记与技能都是普通文本，换电脑也能完整带走。",
-      },
-      {
-        index: "02",
-        title: "有锁、有备份",
-        desc: "重要内容自动加锁；整理前留档，随时能撤回。",
-      },
-      {
-        index: "03",
-        title: "直连不中转",
-        desc: "没有中间代理；配本机模型与离线语音可完全断网。",
-      },
-    ],
   },
   modelsSection: {
     heading: "20+ 模型与订阅，直接连上",
@@ -305,59 +231,13 @@ export const zh: Dictionary = {
     capabilitiesLabel: "能做什么",
     modelChoiceLabel: "可选模型",
     connectionLabel: "怎么连",
-    decisionNoteTitle: "可选：再搭一个轻快小模型，又快又省",
-    decisionNoteBody:
-      "让聪明的大模型负责思考，再顺手搭一颗低延迟、低费用的小模型帮忙盯画面变化和听你插话——操作更跟手，平时用下来也更省钱。",
     privacyNote: "密钥与账号凭证只在这台 Mac 上加密保管，直连官方，不经过任何中转。",
   },
   closingSection: {
-    heading: "现已开源，欢迎自取",
-    body: "Halo 以 MIT 协议公开源码，已移除登录与设备绑定限制，按现状自由使用或自行构建。",
-  },
-  waitlist: {
-    dialogTitle: "验证邮箱以锁定席位",
-    dialogDesc: (email) => `我们已向 ${email} 发送了 6 位数字验证码，请查收并在下方输入。`,
-    codeLabel: "6 位验证码",
-    verifyButton: "确认加入候补",
-    verifyingButton: "验证中…",
-    resendButton: "重新发送",
-    resendCountdown: (sec) => `${sec} 秒后可重发`,
-    changeEmail: "更换邮箱",
-    closeLabel: "关闭",
-    passTitle: (pos) => `已锁定优先内测 ${pos}`,
-    passEarlyBirdNote: "前 100 位专属 · 50% 通用折扣券（永不过期）已发送至邮箱",
-    passSubtitle: (maskedEmail) => `已验证 ${maskedEmail}，将按顺序优先发放内测版。`,
-    profilePrompt: "补充你的常用场景与模型（可选），帮助我们优先适配：",
-    workflowLabel: "主要使用场景",
-    providerLabel: "常用模型服务",
-    providerAny: "暂不指定",
-    saveProfile: "保存偏好",
-    savedProfile: "偏好已更新",
-    leaveWaitlist: "退出候补",
-    joinGroupButton: "加入用户群",
-    joinGroupSublabel: "微信扫码",
-    groupDialogTitle: "Halo 内测用户群",
-    groupDialogDesc: "微信扫码加入，获取内测动态与交流。",
-    groupQrAlt: "Halo 内测用户微信群二维码",
-    workflows: {
-      general: "日常效率与桌面整理",
-      dev: "开发辅助与日常批处理",
-      research: "信息检索与屏幕总结",
-      automation: "跨应用重复流程代办",
-      design: "设计与运营协作",
-    },
-    errors: {
-      invalidEmail: "请输入有效的邮箱地址。",
-      rateLimited: (sec) => `发送过于频繁，请在 ${sec} 秒后重试。`,
-      invalidCode: "验证码不正确，请核对后重新输入。",
-      expiredCode: "验证码已过期或尝试次数过多，请重新获取。",
-      mailUnavailable: "邮件服务暂不可用，请稍后再试。",
-      recipientSuppressed:
-        "该邮箱因历史退信或拒收暂时无法投递，请更换其他邮箱或联系 mail@evanlong.me 解除抑制。",
-      generic: "请求未能完成，请稍后重试。",
-    },
+    heading: "开源，留在本机",
+    body: "MIT 协议开源，原生适配 macOS 14+。",
   },
   footer: {
-    note: "Halo · 开源、本地优先的 Mac 桌面智能助手",
+    note: "开源、本地优先的 macOS 桌面智能助手。",
   },
 };

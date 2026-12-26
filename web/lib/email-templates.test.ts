@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   escapeHtml,
-  renderAdminFeedbackEmail,
   renderAdminNewMemberEmail,
   renderBetaLaunchEmail,
   renderOpenSourceNoticeEmail,
@@ -118,36 +117,6 @@ test("renderBetaLaunchEmail renders bilingual download link, version, spot, and 
   assert.ok(enMail.subject.includes("#018"));
   assert.ok(enMail.html.includes("Download Halo Beta for Mac"));
   assert.ok(enMail.text.includes("1 account binds 1 Mac"));
-});
-
-test("renderAdminFeedbackEmail formats ticket details, environment, and escapes HTML", () => {
-  const mail = renderAdminFeedbackEmail({
-    ticketId: "FB-20261220-R737",
-    category: "bug",
-    source: "agent_prefilled",
-    title: "鼠标接管暂停状态缺失 <script>",
-    description: "第一行现象\n第二行复现步骤",
-    contact: "user@example.com",
-    appVersion: "0.1.42",
-    appBuild: 74,
-    osVersion: "27.2.1",
-    arch: "arm64",
-    controlProvider: "gemini-helium",
-    controlModel: "gemini-helium",
-    controlThinkingLevel: "medium",
-    logCount: 62,
-    nowSec: Math.floor(Date.UTC(2026, 11, 20, 14, 31, 59) / 1000),
-    timeZone: "Asia/Shanghai",
-  });
-  assert.ok(mail.subject.includes("FB-20261220-R737"));
-  assert.ok(mail.subject.includes("功能异常"));
-  assert.ok(mail.html.includes("FB-20261220-R737"));
-  assert.ok(mail.html.includes("&lt;script&gt;"));
-  assert.ok(mail.html.includes("第一行现象<br />第二行复现步骤"));
-  assert.ok(mail.html.includes("62 条脱敏日志"));
-  assert.ok(mail.html.includes("user@example.com"));
-  assert.ok(mail.text.includes("v0.1.42 · build 74"));
-  assert.ok(mail.text.includes("2026年12月20日 22:31（北京时间）"));
 });
 
 test("renderOpenSourceNoticeEmail includes GitHub URL, voided voucher notice, and unsubscribe link", () => {

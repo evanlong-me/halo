@@ -20,10 +20,10 @@ export async function generateMetadata({
   if (!hasLocale(locale)) return {};
   const isEn = locale === "en";
   return {
-    title: isEn ? "Terms of Service" : "服务条款",
+    title: isEn ? "Terms" : "条款",
     description: isEn
-      ? "Clear, concise terms for Halo open-source license, direct model connections, and usage."
-      : "清晰、简洁的 Halo MIT 开源许可、自带密钥与使用约定。",
+      ? "MIT License terms and usage guidelines for Halo."
+      : "Halo 的 MIT 开源许可与使用说明。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "terms")}`,
       languages: hreflangLanguages("terms"),
@@ -45,44 +45,43 @@ export default async function TermsPage({
   const sections = isEn
     ? [
         {
-          title: "Open Source (MIT License)",
-          body: "Halo is now open-source software released under the MIT License at https://github.com/evanlong-me/halo. The closed beta waitlist, device lock, and promotional vouchers have been discontinued; all previously issued 50% Stripe vouchers have been voided.",
+          title: "MIT License",
+          body: "Halo is open-source software released under the MIT License. You are free to use, copy, modify, merge, publish, distribute, and build it from https://github.com/evanlong-me/halo.",
         },
         {
-          title: "Your Own API Keys & Third-Party AI Models",
-          body: "Halo connects directly from your Mac to model providers you configure using your own API keys (such as OpenAI, Anthropic, Google Gemini, Qwen, DeepSeek, or local endpoints). Usage charges, rate limits, and model outputs from third-party providers are governed by your agreement with each respective provider.",
+          title: "Third-Party AI Models & Keys",
+          body: "Halo connects directly from your Mac to model providers you configure using your own API keys or subscriptions (such as OpenAI, Anthropic, Google Gemini, Qwen, DeepSeek, or local endpoints). Charges, rate limits, and outputs are governed by each provider's own terms.",
         },
         {
           title: "User Control & Safety",
-          body: "Because Halo can automate mouse clicks, keyboard typing, and system workflows on your behalf, you remain responsible for reviewing sensitive actions such as payments, account modifications, or irreversible deletions. Pressing Esc stops Halo immediately, and you can also enable pause-on-mouse-move in Settings.",
+          body: "Halo can automate mouse clicks, keyboard typing, and cross-app workflows. You remain responsible for reviewing sensitive actions such as payments, account changes, or deletions. Press Esc anytime to stop.",
         },
         {
-          title: "Disclaimer",
-          body: "Halo is provided “as is” under the MIT License without warranty of any kind, express or implied. In no event shall the authors or copyright holders (Evan Long / Zesto, LLC) be liable for any claim, damages, or other liability arising from the use of the software.",
+          title: "Warranty Disclaimer",
+          body: "The software is provided “as is”, without warranty of any kind, express or implied. In no event shall the authors or copyright holders be liable for any claim, damages, or other liability arising from its use.",
         },
       ]
     : [
         {
           title: "MIT 开源许可",
-          body: "Halo 现已以 MIT 协议在 GitHub 公开源码（https://github.com/evanlong-me/halo）。原内测候补、单机设备绑定与商业推广券已停止运营，此前随候补发放的 Stripe 50% 通用折扣券已统一作废。",
+          body: "Halo 依据 MIT 协议在 https://github.com/evanlong-me/halo 开源。你可以自由使用、复制、修改、分发或本地构建。",
         },
         {
           title: "自带密钥与第三方模型",
-          body: "Halo 支持由你的 Mac 直连你自行配置 API Key 的模型服务（包括 OpenAI、Claude、Gemini、千问、DeepSeek 或本地模型接口）。第三方模型的接口计费、服务可用性与输出内容受对应服务商条款约束。",
+          body: "Halo 由你的 Mac 直连你自行配置的模型服务或订阅（包括 OpenAI、Claude、Gemini、千问、DeepSeek 或本地接口）。接口计费、限额与输出内容受各服务商条款约束。",
         },
         {
           title: "操作安全与控制权",
-          body: "Halo 可按你的指令协助完成鼠标点击、键盘录入及跨应用操作。对于支付结算、账号变更或不可逆删除等敏感操作，请你始终保持确认；操作过程中按下 Esc 即可立即停止，也可在设置中开启「移动鼠标自动暂停」。",
+          body: "Halo 可协助执行点击、输入与跨应用操作。对于支付、账号变更或删除等敏感操作，请始终自行确认；随时按下 Esc 即可停止。",
         },
         {
           title: "免责声明",
-          body: "Halo 依据 MIT 协议按「现状」提供，不附带任何明示或默示保证。在适用法律允许的最大范围内，作者及版权持有人（Evan Long / Zesto, LLC）不对使用本软件产生的任何直接或间接损害承担责任。",
+          body: "本软件按「现状」提供，不附带任何明示或默示保证。在适用法律允许的最大范围内，作者及版权持有人不对使用本软件产生的任何损害承担责任。",
         },
       ];
 
   return (
     <div className="relative flex min-h-dvh flex-col overflow-x-clip text-ink">
-      {/* Clean open top bar */}
       <header className="relative z-20 mx-auto flex w-full max-w-[780px] items-center justify-between px-4 pt-7 sm:px-8">
         <Link
           href={localePath(locale)}
@@ -104,7 +103,6 @@ export default async function TermsPage({
         </div>
       </header>
 
-      {/* Soft sunlit / moonlit meadow horizon accent */}
       <div className="pointer-events-none relative -mt-16 h-44 w-full overflow-hidden">
         <SkyBackdrop
           src="/visuals/meadow-horizon-closing.webp"
@@ -123,12 +121,12 @@ export default async function TermsPage({
           {isEn ? "Updated · 2026-12-26" : "更新日期 · 2026-12-26"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
-          {isEn ? "Terms of Service" : "服务条款"}
+          {isEn ? "Terms" : "条款"}
         </h1>
         <p className="mt-3 text-[16px] leading-[1.7] text-ink-secondary">
           {isEn
-            ? "Clear, concise terms for Halo open-source license and usage."
-            : "清晰、简洁的 Halo 开源许可与使用约定。"}
+            ? "MIT License terms and usage notes for Halo."
+            : "Halo 的 MIT 开源许可与使用说明。"}
         </p>
 
         <div className="mt-12 space-y-9">

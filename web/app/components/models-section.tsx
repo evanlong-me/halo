@@ -6,7 +6,7 @@ import {
   type HaloProviderInfo,
   type HaloProviderRegion,
 } from "@/lib/halo-catalog";
-import { CpuIcon, HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
+import { HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 
@@ -221,15 +221,6 @@ export function ModelsSection() {
             <span>{dict.modelsSection.privacyNote}</span>
           </p>
         </div>
-      </div>
-
-      {/* Lightweight inline note for optional fast helper model */}
-      <div className="mt-10 flex items-start gap-3.5 border-t border-ink/[0.07] pt-7">
-        <CpuIcon className="mt-0.5 h-4 w-4 shrink-0 text-[#236c4e]" />
-        <p className="text-[14px] leading-[1.68] text-ink-secondary">
-          <span className="font-semibold text-ink">{dict.modelsSection.decisionNoteTitle}：</span>
-          {dict.modelsSection.decisionNoteBody}
-        </p>
       </div>
     </section>
   );

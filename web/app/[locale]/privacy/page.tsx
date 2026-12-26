@@ -20,10 +20,10 @@ export async function generateMetadata({
   if (!hasLocale(locale)) return {};
   const isEn = locale === "en";
   return {
-    title: isEn ? "Privacy Policy" : "隐私政策",
+    title: isEn ? "Privacy" : "隐私",
     description: isEn
-      ? "Minimal data, local-first macOS desktop privacy, and direct model connections."
-      : "极简必要数据，桌面画面、语音与模型密钥全部留在你的 Mac 本机。",
+      ? "Local-first macOS privacy: your screen, voice, logs, and keys stay on your Mac."
+      : "本地优先：屏幕、语音、日志与密钥全部留在你的 Mac。",
     alternates: {
       canonical: `${SITE_URL}${localePath(locale, "privacy")}`,
       languages: hreflangLanguages("privacy"),
@@ -45,46 +45,38 @@ export default async function PrivacyPage({
   const sections = isEn
     ? [
         {
-          title: "Local Desktop, Screen & Voice Privacy",
-          body: "Halo runs natively on your Mac. Your API keys, saved memory and local notes, task history, optional offline voice models, and desktop state are stored strictly on your device. Halo does not route your prompts, screen content, or voice audio through Zesto, LLC proxy servers.",
+          title: "Local-First Desktop Data",
+          body: "Halo runs natively on your Mac. Your API keys, memory, local notes, task history, optional offline voice models, and diagnostic logs stay strictly on your device. Halo does not upload your screen, audio, or logs to any cloud server.",
         },
         {
           title: "Direct Model Connections",
-          body: "When you run a task, Halo sends only the context required for that request directly from your Mac to the AI model provider you configured using your own key. Data handling by your chosen provider is governed by that provider's own privacy policy.",
-        },
-        {
-          title: "Historical Waitlist Records",
-          body: "The closed beta waitlist has ended following Halo's open-source release under the MIT License. Any historical waitlist email entry can be removed instantly via the unsubscribe link in past emails or by emailing mail@evanlong.me.",
+          body: "When you run a task, Halo sends only the context needed for that request directly from your Mac to the model provider you configured. Data handling by that provider is governed by its own privacy policy.",
         },
         {
           title: "Website Analytics",
-          body: "In production, this marketing website uses Google Analytics to measure aggregated page traffic, region, and device distribution without advertising or cross-site remarketing. This analytics script runs only on the website and is never bundled inside the Halo macOS application.",
+          body: "In production, this website uses Google Analytics to measure aggregated page views, region, and device distribution without advertising or remarketing. It runs only on this site and is never part of the macOS app.",
         },
         {
-          title: "Contact & Data Deletion",
-          body: "Halo is operated by Zesto, LLC. To view, update, or permanently delete any waitlist or support record associated with your email address, email mail@evanlong.me and we will process your request promptly.",
+          title: "Contact",
+          body: "For questions or bug reports, open an issue on https://github.com/evanlong-me/halo/issues or email mail@evanlong.me.",
         },
       ]
     : [
         {
-          title: "桌面画面、语音与本机隐私",
-          body: "Halo 原生运行于你的 Mac 本机。你的模型密钥、记忆与本地知识库、历史步骤记录、可选下载的离线语音包以及桌面状态均仅保存在你的电脑本地，绝不经过 Zesto, LLC 中转服务器，也不会在后台私自上传屏幕画面或录音内容。",
+          title: "本地优先与本机数据",
+          body: "Halo 原生运行于你的 Mac。模型密钥、记忆、本地知识库、历史步骤、可选离线语音包以及诊断日志均仅保存在本机，不会上传屏幕画面、录音或日志至任何云端服务器。",
         },
         {
-          title: "自带密钥直连机制",
-          body: "执行任务时，Halo 仅会将完成当前指令所需的上下文从你的 Mac 直接发往你自行配置的官方或本地模型接口。你所选第三方模型服务商的数据处理方式适用该服务商各自的隐私政策。",
-        },
-        {
-          title: "历史候补记录",
-          body: "随着 Halo 按 MIT 协议开源，内测候补现已关闭。如需删除历史登记的邮箱记录，可随时点击过往邮件底部的退订链接或发送邮件至 mail@evanlong.me。",
+          title: "直连模型接口",
+          body: "执行任务时，Halo 仅将当前指令所需的上下文从你的 Mac 直接发往你自行配置的模型接口。数据处理方式适用对应服务商的隐私政策。",
         },
         {
           title: "官网访问统计",
-          body: "本宣传网站在生产环境使用 Google Analytics 统计页面访问、地域与设备分布等聚合流量指标，不开启广告或跨站再营销功能；该统计仅作用于网站页面，不会进入 Halo macOS 桌面应用本体。",
+          body: "本网站在生产环境使用 Google Analytics 统计页面访问、地域与设备分布等聚合指标，不开启广告或再营销；该统计仅作用于网站页面，不包含在 macOS 应用内。",
         },
         {
-          title: "联系我们与数据删除",
-          body: "Halo 由 Zesto, LLC 运营。如需查询、导出或彻底删除与你的邮箱关联的候补或支持记录，请发送邮件至 mail@evanlong.me 说明对应邮箱即可及时处理。",
+          title: "联系与反馈",
+          body: "如有疑问或遇到问题，欢迎前往 https://github.com/evanlong-me/halo/issues 提交 Issue，或发送邮件至 mail@evanlong.me。",
         },
       ];
 
@@ -129,12 +121,12 @@ export default async function PrivacyPage({
           {isEn ? "Updated · 2026-12-26" : "更新日期 · 2026-12-26"}
         </p>
         <h1 className="halo-display-ink mt-2 text-[clamp(2rem,4vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.04em]">
-          {isEn ? "Privacy Policy" : "隐私政策"}
+          {isEn ? "Privacy" : "隐私"}
         </h1>
         <p className="mt-3 text-[16px] leading-[1.7] text-ink-secondary">
           {isEn
-            ? "Minimal data collected; your screen, voice, and keys stay on your Mac."
-            : "不收集多余数据，桌面画面、语音与模型密钥始终留在本机。"}
+            ? "Your screen, voice, logs, and keys stay on your Mac."
+            : "屏幕、语音、日志与密钥始终留在本机。"}
         </p>
 
         <div className="mt-12 space-y-9">

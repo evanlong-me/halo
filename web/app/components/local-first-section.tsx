@@ -144,25 +144,6 @@ export function LocalFirstSection() {
           </p>
         </div>
       </div>
-
-      {/* Minimal 3-column summary line */}
-      <div className="mt-14 grid grid-cols-1 gap-8 border-t border-ink/[0.07] pt-9 md:grid-cols-3 md:gap-12">
-        {dict.localFirstSection.pillars.map((pillar) => (
-          <div key={pillar.index}>
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono text-[12px] font-medium text-[#236c4e]">
-                {pillar.index}
-              </span>
-              <h3 className="text-[15.5px] font-semibold tracking-[-0.02em] text-ink">
-                {pillar.title}
-              </h3>
-            </div>
-            <p className="mt-2 text-[14px] leading-[1.65] text-ink-secondary">
-              {pillar.desc}
-            </p>
-          </div>
-        ))}
-      </div>
     </section>
   );
 }

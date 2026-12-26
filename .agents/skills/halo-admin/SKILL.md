@@ -54,7 +54,6 @@ node .agents/skills/halo-admin/scripts/halo-admin.mjs <command> [args]
 | 候补与内测名单 | `node .agents/skills/halo-admin/scripts/halo-admin.mjs waitlist --limit 30 --offset 0` | 按真实排队位次 `#001..#100` 列出用户、资格与设备绑定状态 |
 | 已绑定设备列表 | `node .agents/skills/halo-admin/scripts/halo-admin.mjs bindings --limit 30` | 查看已激活绑定 Mac 的账号、机型、系统版本、App 版本与最近心跳 |
 | 安装包下载审计 | `node .agents/skills/halo-admin/scripts/halo-admin.mjs downloads --limit 30` | 查看最近下载记录（账号、版本、路线 `global`/`cn`、国家/地区、时间） |
-| 用户反馈列表 | `node .agents/skills/halo-admin/scripts/halo-admin.mjs feedback --limit 20` | 查看桌面端提交的云端反馈工单（`ticket_id`、分类、标题、版本、状态） |
 
 ---
 
