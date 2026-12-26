@@ -1,15 +1,28 @@
 <div align="center">
-  <img src="./assets/icon.png" width="64" height="64" alt="Halo" />
-  <h3 align="center">Halo</h3>
-  <p align="center">
-    本地优先的 macOS 桌面 AI 助手——实时看屏、离线语音、直接帮你操作电脑。
-    <br />
-    <a href="https://halo.evanlong.me/zh">官网</a> ·
-    <a href="https://github.com/evanlong-me/halo/releases/latest">下载安装包</a> ·
-    <a href="./README.md">English</a> ·
-    <a href="./LICENSE">MIT 协议</a>
-  </p>
-  <img src="./web/public/og-halo.jpg" width="820" alt="Halo" />
+
+<h1><img src="./assets/icon.png" width="40" height="40" alt="Halo" align="absmiddle" />&nbsp;&nbsp;Halo</h1>
+
+<p>
+  <strong>本地优先的 macOS 桌面 AI 助手。</strong><br />
+  实时看屏、离线语音、自带模型，直接帮你操作电脑。
+</p>
+
+<p>
+  <a href="https://github.com/evanlong-me/halo/releases/latest"><img src="https://img.shields.io/github/v/release/evanlong-me/halo?style=flat-square&color=236c4e" alt="最新版本" /></a>
+  <a href="https://halo.evanlong.me/zh"><img src="https://img.shields.io/badge/官网-halo.evanlong.me-1b2a23?style=flat-square" alt="官网" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-236c4e?style=flat-square" alt="MIT 协议" /></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-111827?style=flat-square" alt="macOS 14+" />
+  <img src="https://img.shields.io/badge/芯片-Apple%20Silicon-111827?style=flat-square" alt="Apple Silicon" />
+</p>
+
+<p>
+  <a href="./README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<br />
+
+<img src="./web/public/og-halo.jpg" width="840" alt="Halo" />
+
 </div>
 
 ## 核心功能

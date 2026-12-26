@@ -1,15 +1,28 @@
 <div align="center">
-  <img src="./assets/icon.png" width="64" height="64" alt="Halo" />
-  <h3 align="center">Halo</h3>
-  <p align="center">
-    Local-first macOS AI assistant that sees your screen, talks offline, and acts on your Mac.
-    <br />
-    <a href="https://halo.evanlong.me">Website</a> ·
-    <a href="https://github.com/evanlong-me/halo/releases/latest">Releases</a> ·
-    <a href="./README.zh-CN.md">简体中文</a> ·
-    <a href="./LICENSE">MIT License</a>
-  </p>
-  <img src="./web/public/og-halo.jpg" width="820" alt="Halo" />
+
+<h1><img src="./assets/icon.png" width="40" height="40" alt="Halo" align="absmiddle" />&nbsp;&nbsp;Halo</h1>
+
+<p>
+  <strong>Local-first macOS AI assistant.</strong><br />
+  Sees your screen, talks offline, and acts directly on your Mac with your own models.
+</p>
+
+<p>
+  <a href="https://github.com/evanlong-me/halo/releases/latest"><img src="https://img.shields.io/github/v/release/evanlong-me/halo?style=flat-square&color=236c4e" alt="Latest Release" /></a>
+  <a href="https://halo.evanlong.me"><img src="https://img.shields.io/badge/Website-halo.evanlong.me-1b2a23?style=flat-square" alt="Website" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-236c4e?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-111827?style=flat-square" alt="macOS 14+" />
+  <img src="https://img.shields.io/badge/Arch-Apple%20Silicon-111827?style=flat-square" alt="Apple Silicon" />
+</p>
+
+<p>
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<br />
+
+<img src="./web/public/og-halo.jpg" width="840" alt="Halo" />
+
 </div>
 
 ## Features
