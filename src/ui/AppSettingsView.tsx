@@ -7,7 +7,6 @@ import shieldIcon from "../../assets/icons/shield.svg";
 import slidersIcon from "../../assets/icons/sliders.svg";
 import trashIcon from "../../assets/icons/trash.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
-import { prepareFeedbackDraft } from "../agent/feedback";
 import {
   cancelPttKeyCapture,
   pttCapturingTarget,
@@ -947,41 +946,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                       onPress={() => {
                         playSfx("confirm");
                         props.onOpenPermissions();
-                      }}
-                    />
-                  </View>
-                </View>
-              </View>
-
-              <View>
-                <SettingsGroupHeader title="问题反馈" icon={slidersIcon} />
-                <View style={settingsCardStyle()}>
-                  <View
-                    style={{
-                      minHeight: 48,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 14,
-                      paddingVertical: 8,
-                      gap: 10,
-                    }}
-                  >
-                    <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
-                        提交问题反馈
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        对话中也可直接反馈 · 自动附带脱敏日志
-                      </Text>
-                    </View>
-                    <UIButton
-                      label="反馈问题"
-                      variant="secondary"
-                      size="md"
-                      onPress={() => {
-                        playSfx("confirm");
-                        void prepareFeedbackDraft({ source: "user_manual" });
                       }}
                     />
                   </View>

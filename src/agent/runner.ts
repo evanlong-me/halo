@@ -202,11 +202,6 @@ import {
   type LogLevel,
   type LogModule,
 } from "./logger";
-import {
-  prepareFeedbackDraft,
-  submitFeedbackOnUserBehalf,
-  type FeedbackCategory,
-} from "./feedback";
 import { webFetch, webSearch } from "./web";
 
 export {
@@ -1358,10 +1353,6 @@ function friendlyToolStatus(name: string): string {
       return "加载技能…";
     case "logs_query":
       return "查询诊断日志…";
-    case "feedback_prepare":
-      return "弹出问题反馈…";
-    case "feedback_submit":
-      return "代为提交反馈…";
     case "wait":
       return "稍候…";
     case "wait_for_speech":
@@ -1568,11 +1559,11 @@ const MID_RUN_STEER_CANCEL_RULE =
   "MID-RUN STEERING: If the user changes direction or cancels mid-task (`[用户中途实时修改/调整指令]`), immediately adopt the new instruction, update the plan if needed, and act right away—never refuse or defer until the old step finishes.";
 
 const DIAGNOSTIC_LOG_RULE =
-  "DIAGNOSTICS & CONVERSATIONAL FEEDBACK: When the user mentions a bug, glitch, misclick, slowness, unwanted speech, or asks why a recent action failed, call `logs_query` first if helpful to pinpoint the cause, and let them know they can submit feedback directly by telling you (with auto-redacted logs attached). Call `feedback_prepare` immediately whenever they ask to file/report an issue so Halo's standalone floating feedback window pops up right on screen for direct editing and one-click submission. ONLY call `feedback_submit` (with `user_authorized: true`) when the user explicitly authorizes Halo to submit the feedback directly on their behalf (e.g. 「直接帮我提交」「你替我发出去」「提交吧」).";
+  "LOCAL DIAGNOSTICS: When the user mentions a bug, glitch, misclick, slowness, unwanted speech, or asks why a recent action failed, call `logs_query` first to inspect local diagnostic logs and explain the root cause concisely. If they want to report a bug, point them to GitHub Issues (https://github.com/evanlong-me/halo/issues).";
 
 const BUILT_IN_CAPABILITY_DISCOVERY_RULE = [
   "CONTEXTUAL FEATURE DISCOVERY (when the user hits a matching scenario in voice or chat, casually introduce the relevant built-in Halo capability in at most 1 short natural sentence — NEVER dump feature lists unprompted and NEVER repeat the same tip twice in a session):",
-  "- Direct conversational feedback (`feedback_prepare` + `feedback_submit` + `logs_query`): If the user complains about a bug, lag, or UX rough edge, briefly mention they can just tell you right here to pop up the floating feedback box with redacted logs attached (and even authorize you to submit it directly if they want).",
+  "- Local diagnostic logs (`logs_query`): If the user complains about a bug, lag, or unexpected behavior, briefly check local logs with `logs_query` and let them know logs stay strictly local on their Mac.",
   "- Hands-free voice auto-close (`end_voice_session`): When wrapping up a live voice task or if the user hesitates/asks how to close the call, briefly mention they can simply say「没事了」「先这样」or「拜拜」anytime to end the conversation automatically.",
   "- Mouse-takeover auto-pause & mid-task steering: When resuming after a pause or when the user asks to pause/change direction mid-task, briefly mention they can move the mouse anytime to auto-pause and preserve progress without cursor fights, or speak directly mid-task to redirect/stop.",
   "- On-screen drawing/writing (`annotate_screen`), one-click trajectory replay, long-term memory & local knowledge base: Only mention the one matching capability briefly when the user asks you to point/explain on screen, repeats a routine task, or shares preferences/reference docs they want remembered.",
@@ -1749,10 +1740,6 @@ function cursorHintForTool(name: string, args: Record<string, unknown>): string 
       return "写入剪贴板…";
     case "logs_query":
       return "查询诊断日志…";
-    case "feedback_prepare":
-      return "弹出问题反馈…";
-    case "feedback_submit":
-      return "代为提交反馈…";
     case "wait":
       return "等待中…";
     case "wait_for_speech":
@@ -3645,107 +3632,6 @@ async function executeToolBody(
         ok: true,
         summary: `查到 ${res.matchedCount} 条日志（报错 ${res.errorCount}）`,
         content: serialized,
-      };
-    }
-
-    case "feedback_prepare": {
-      const validCats = new Set<FeedbackCategory>([
-        "bug",
-        "gui_accuracy",
-        "voice",
-        "model",
-        "performance",
-        "other",
-      ]);
-      const rawCat = String(args.category ?? "bug").trim() as FeedbackCategory;
-      const category: FeedbackCategory = validCats.has(rawCat) ? rawCat : "bug";
-      const title = String(args.title ?? "").trim() || "使用问题反馈";
-      const description = String(args.description ?? "").trim();
-      const contact = typeof args.contact === "string" ? args.contact.trim() : undefined;
-      const sessionIdArg = typeof args.session_id === "string" ? args.session_id.trim() : undefined;
-      const includeLogs = typeof args.include_logs === "boolean" ? args.include_logs : true;
-      const draft = await prepareFeedbackDraft({
-        sessionId: sessionIdArg,
-        source: "agent_prefilled",
-        category,
-        title,
-        description,
-        contact,
-        includeLogs,
-      });
-      return {
-        ok: true,
-        summary: `已弹出反馈悬浮窗（附带 ${draft.logEntries.length} 条脱敏日志）`,
-        content: JSON.stringify({
-          status: "awaiting_user_confirmation",
-          draftId: draft.draftId,
-          sessionId: draft.sessionId,
-          attachedLogCount: draft.includeLogs ? draft.logEntries.length : 0,
-          estimatedBytes: draft.estimatedBytes,
-          note: "Standalone floating feedback window is now open and focused on top of the current screen. Do NOT claim it has been submitted yet—tell the user they can edit it directly and click '一键提交', or explicitly ask you to submit it on their behalf.",
-        }),
-      };
-    }
-
-    case "feedback_submit": {
-      const userAuthorized = args.user_authorized === true;
-      if (!userAuthorized) {
-        return {
-          ok: false,
-          summary: "未获用户授权，取消代为提交",
-          content: JSON.stringify({
-            ok: false,
-            error: "user_authorization_required",
-            note: "Do not submit feedback without explicit user authorization. Call `feedback_prepare` so the user can review and submit in the floating dialog.",
-          }),
-        };
-      }
-      const validCats = new Set<FeedbackCategory>([
-        "bug",
-        "gui_accuracy",
-        "voice",
-        "model",
-        "performance",
-        "other",
-      ]);
-      const rawCat =
-        typeof args.category === "string" ? (args.category.trim() as FeedbackCategory) : undefined;
-      const category = rawCat && validCats.has(rawCat) ? rawCat : undefined;
-      const title = typeof args.title === "string" ? args.title.trim() : undefined;
-      const description = typeof args.description === "string" ? args.description.trim() : undefined;
-      const contact = typeof args.contact === "string" ? args.contact.trim() : undefined;
-      const sessionIdArg = typeof args.session_id === "string" ? args.session_id.trim() : undefined;
-      const includeLogs = typeof args.include_logs === "boolean" ? args.include_logs : undefined;
-      const res = await submitFeedbackOnUserBehalf({
-        userAuthorized: true,
-        sessionId: sessionIdArg,
-        source: "agent_prefilled",
-        category,
-        title,
-        description,
-        contact,
-        includeLogs,
-      });
-      if (!res.ok) {
-        return {
-          ok: false,
-          summary: `代为提交反馈失败：${res.error || "未知错误"}`,
-          content: JSON.stringify({
-            ok: false,
-            error: res.error || "submit_failed",
-          }),
-        };
-      }
-      return {
-        ok: true,
-        summary: `已代为提交反馈（${res.ticketId ?? ""}）`,
-        content: JSON.stringify({
-          ok: true,
-          status: "submitted",
-          ticketId: res.ticketId,
-          receivedAt: res.receivedAt,
-          note: "Feedback has been submitted on the user's behalf and confirmation is shown in the floating window. Report the ticketId concisely to the user.",
-        }),
       };
     }
 

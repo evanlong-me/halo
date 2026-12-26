@@ -91,8 +91,6 @@ import {
 import { Native, type PermissionItem } from "./src/native";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
-import { prepareFeedbackDraft } from "./src/agent/feedback";
-import { FeedbackPromptWindow } from "./src/ui/FeedbackPromptWindow";
 import { MainView } from "./src/ui/MainView";
 import { ActionGuardWindow } from "./src/ui/ActionGuardWindow";
 import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
@@ -481,12 +479,6 @@ function HaloApp() {
               showMainWindow();
             },
           },
-          {
-            label: "问题反馈",
-            onSelect: () => {
-              void prepareFeedbackDraft({ source: "user_manual" });
-            },
-          },
           { type: "separator" },
           {
             label: "退出 Halo",
@@ -702,7 +694,6 @@ function HaloApp() {
     <If when={desktopAvailable}>
       <ActionGuardWindow />
       <UpdatePromptWindow />
-      <FeedbackPromptWindow />
     </If>
     </>
   );

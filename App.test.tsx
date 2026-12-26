@@ -153,19 +153,6 @@ import {
   setNativeCursorTransportForTests,
 } from "./src/agent/cursor-status";
 import {
-  buildFeedbackPayload,
-  cancelPendingFeedbackDraft,
-  collectModelConfigSummary,
-  feedbackNotice,
-  parseMacOsSystemVersionPlist,
-  pendingFeedbackDraft,
-  prepareFeedbackDraft,
-  resetFeedbackStateForTest,
-  setFeedbackAdaptersForTest,
-  submitPendingFeedbackDraft,
-  updatePendingFeedbackDraft,
-} from "./src/agent/feedback";
-import {
   createRunId,
   createTurnId,
   flushLoggerWrites,
@@ -4398,23 +4385,13 @@ test("structured logger redacts secrets, rotates daily JSONL paths, and queries 
   }
 });
 
-test("Halo exposes logs_query & feedback_prepare tools and cloud feedback builds redacted payload & submits cleanly", async () => {
+test("Halo keeps local logs_query tool and no longer exposes cloud feedback tools", async () => {
   resetLoggerStateForTest();
-  resetFeedbackStateForTest();
 
   const tools = getToolsForMode(true);
   expect(tools.some((t) => t.name === "logs_query")).toBe(true);
-  expect(tools.some((t) => t.name === "feedback_prepare")).toBe(true);
-
-  const parsedOs = parseMacOsSystemVersionPlist(
-    `<plist><dict><key>ProductVersion</key><string>15.3.1</string><key>ProductBuildVersion</key><string>24D70</string></dict></plist>`,
-  );
-  expect(parsedOs).toEqual({ osVersion: "15.3.1", osBuild: "24D70" });
-
-  // Model config summary must never leak API keys or raw endpoints
-  const modelCfg = collectModelConfigSummary();
-  expect(Object.keys(modelCfg)).not.toContain("apiKey");
-  expect(Object.keys(modelCfg)).not.toContain("baseUrl");
+  expect(tools.some((t) => t.name === "feedback_prepare")).toBe(false);
+  expect(tools.some((t) => t.name === "feedback_submit")).toBe(false);
 
   const fixedNow = Date.UTC(2026, 11, 19, 9, 0, 0);
   setLoggerAdaptersForTest({
@@ -4424,71 +4401,23 @@ test("Halo exposes logs_query & feedback_prepare tools and cloud feedback builds
     pruneExpired: async () => undefined,
   });
 
-  logEvent({
-    level: "error",
-    module: "tool",
-    event: "tool.error",
-    sessionId: "agent_fb_001",
-    runId: "run_fb_001",
-    ok: false,
-    msg: "Failed reading /Users/alice/Desktop/secret.txt with sk-1234567890abcdefghij",
-  });
-
-  let capturedUrl = "";
-  let capturedHeaders: Record<string, string> = {};
-  let capturedBody = "";
-
-  setFeedbackAdaptersForTest({
-    endpoint: "https://halo.evanlong.me/api/feedback",
-    readSystemVersionPlist: async () =>
-      `<plist><dict><key>ProductVersion</key><string>15.4</string><key>ProductBuildVersion</key><string>24E10</string></dict></plist>`,
-    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
-      capturedUrl = String(url);
-      capturedHeaders = (init?.headers as Record<string, string>) ?? {};
-      capturedBody = String(init?.body ?? "");
-      return new Response(
-        JSON.stringify({ ok: true, ticketId: "FB-20261219-TEST", receivedAt: "2026-12-19T09:00:01Z" }),
-        { status: 201, headers: { "Content-Type": "application/json" } },
-      );
-    }) as typeof fetch,
-  });
-
   try {
-    const draft = await prepareFeedbackDraft({
+    logEvent({
+      level: "error",
+      module: "tool",
+      event: "tool.error",
       sessionId: "agent_fb_001",
-      source: "agent_prefilled",
-      category: "gui_accuracy",
-      title: "点击按钮未生效",
-      description: "排查日志发现 /Users/alice/project 路径触发异常",
-      includeLogs: true,
+      runId: "run_fb_001",
+      ok: false,
+      msg: "Failed reading /Users/alice/Desktop/secret.txt with sk-1234567890abcdefghij",
     });
-    expect(pendingFeedbackDraft()?.draftId).toBe(draft.draftId);
-    expect(draft.logEntries.length).toBe(1);
-    expect(draft.environment.osVersion).toBe("15.4");
 
-    const payload = buildFeedbackPayload(draft);
-    const payloadStr = JSON.stringify(payload);
-    expect(payloadStr).not.toContain("/Users/alice/");
-    expect(payloadStr).not.toContain("sk-1234567890abcdefghij");
-    expect(payload.logs.attached).toBe(true);
-
-    updatePendingFeedbackDraft({ title: "用户修改后的标题" });
-    expect(pendingFeedbackDraft()?.title).toBe("用户修改后的标题");
-
-    const submitRes = await submitPendingFeedbackDraft();
-    expect(submitRes.ok).toBe(true);
-    expect(submitRes.ticketId).toBe("FB-20261219-TEST");
-    expect(capturedUrl).toBe("https://halo.evanlong.me/api/feedback");
-    expect(capturedHeaders["X-Idempotency-Key"]).toBe(draft.draftId);
-    expect(capturedHeaders["X-Halo-Client"]).toContain("desktop/");
-    expect(JSON.parse(capturedBody).title).toBe("用户修改后的标题");
-    expect(pendingFeedbackDraft()).toBeNull();
-    expect(feedbackNotice()?.ticketId).toBe("FB-20261219-TEST");
-
-    cancelPendingFeedbackDraft();
+    const found = await queryLogs({ sessionId: "agent_fb_001", minLevel: "error", view: "entries" });
+    expect(found.entries.length).toBe(1);
+    expect(JSON.stringify(found.entries[0])).not.toContain("sk-1234567890abcdefghij");
+    expect(JSON.stringify(found.entries[0])).toContain("[REDACTED]");
   } finally {
     resetLoggerStateForTest();
-    resetFeedbackStateForTest();
   }
 });
 
@@ -5710,9 +5639,9 @@ test("beta feedback fixes: mouseTakeoverGuard default/toggle, Gemini prefix cach
         ?.thinkingLevel,
     ).toBe("LOW");
 
-    // 5. Voice system prompt includes conversational feedback, auto-close farewell, and contextual feature discovery
+    // 5. Voice system prompt includes local diagnostic logs, auto-close farewell, and contextual feature discovery
     const voicePrompt = buildSystemPromptParts(true, true, "测试语音引导");
-    expect(voicePrompt.staticPrefix).toContain("feedback_prepare");
+    expect(voicePrompt.staticPrefix).toContain("logs_query");
     expect(voicePrompt.staticPrefix).toContain("end_voice_session");
     expect(voicePrompt.staticPrefix).toContain("CONTEXTUAL FEATURE DISCOVERY");
     expect(voicePrompt.staticPrefix).toContain("没事了");
@@ -6046,73 +5975,6 @@ test("panel toggles for memoryEnabled, knowledgeEnabled, skillsEnabled, and slot
   }
 });
 
-test("standalone floating feedback window opens on draft, supports authorized agent submit, and shows receipt", async () => {
-  const {
-    closeFeedbackWindow,
-    feedbackSubmittedReceipt,
-    feedbackWindowOpen,
-    submitFeedbackOnUserBehalf,
-  } = await import("./src/agent/feedback");
-  const { getToolsForMode } = await import("./src/agent/tools");
-
-  expect(getToolsForMode(true).some((t) => t.name === "feedback_submit")).toBe(true);
-
-  resetFeedbackStateForTest();
-  let submittedBodies: Array<Record<string, unknown>> = [];
-  setFeedbackAdaptersForTest({
-    readSystemVersionPlist: async () =>
-      "<key>ProductVersion</key><string>27.2.1</string><key>ProductBuildVersion</key><string>26B131</string>",
-    fetchImpl: (async (_url, init) => {
-      submittedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-      return new Response(
-        JSON.stringify({ ok: true, ticketId: "FB-20261220-TEST", receivedAt: "2026-12-20T14:30:00Z" }),
-        { status: 201, headers: { "Content-Type": "application/json" } },
-      );
-    }) as typeof fetch,
-  });
-
-  try {
-    // 1. Preparing a draft opens the standalone floating feedback window
-    const draft = await prepareFeedbackDraft({
-      source: "agent_prefilled",
-      category: "bug",
-      title: "弹窗测试标题",
-      description: "原始描述",
-    });
-    expect(feedbackWindowOpen()).toBe(true);
-    expect(pendingFeedbackDraft()?.draftId).toBe(draft.draftId);
-    expect(feedbackSubmittedReceipt()).toBeNull();
-
-    // 2. Unauthorized agent submit is rejected without calling network
-    const blocked = await submitFeedbackOnUserBehalf({ userAuthorized: false });
-    expect(blocked.ok).toBe(false);
-    expect(submittedBodies.length).toBe(0);
-    expect(pendingFeedbackDraft()?.draftId).toBe(draft.draftId);
-
-    // 3. User-authorized agent submit applies optional edits, submits once, and shows confirmation receipt
-    const res = await submitFeedbackOnUserBehalf({
-      userAuthorized: true,
-      title: "用户修改后的标题",
-      contact: "test@example.com",
-    });
-    expect(res.ok).toBe(true);
-    expect(res.ticketId).toBe("FB-20261220-TEST");
-    expect(submittedBodies.length).toBe(1);
-    expect(submittedBodies[0]?.title).toBe("用户修改后的标题");
-    expect(submittedBodies[0]?.contact).toBe("test@example.com");
-    expect(pendingFeedbackDraft()).toBeNull();
-    expect(feedbackWindowOpen()).toBe(true);
-    expect(feedbackSubmittedReceipt()?.ticketId).toBe("FB-20261220-TEST");
-    expect(feedbackSubmittedReceipt()?.submittedBy).toBe("agent");
-
-    closeFeedbackWindow();
-    expect(feedbackWindowOpen()).toBe(false);
-    expect(feedbackSubmittedReceipt()).toBeNull();
-  } finally {
-    resetFeedbackStateForTest();
-  }
-});
-
 test("paused takeover cursor phase, header status, and live talk-while-acting narration helpers work", async () => {
   const { realtimeLivePausedInfo } = await import("./src/agent/local-live");
   const { buildNaturalToolLeadIn, buildSystemPromptParts } = await import("./src/agent/runner");
@@ -6154,7 +6016,7 @@ test("paused takeover cursor phase, header status, and live talk-while-acting na
     setAutoSpeakOutcome(true);
     const livePrompt = buildSystemPromptParts(true, true, "帮我给微信发张图");
     expect(livePrompt.staticPrefix).toContain("TALK WHILE ACTING");
-    expect(livePrompt.staticPrefix).toContain("feedback_submit");
+    expect(livePrompt.staticPrefix).toContain("logs_query");
     expect(buildNaturalToolLeadIn("mouse_click", { label: "发送GIF" })).toBe("好，我先点一下发送GIF");
     expect(buildNaturalToolLeadIn("mcp_image_relay__image_generate", {})).toContain("生成图片");
   } finally {

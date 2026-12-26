@@ -31,7 +31,6 @@ import {
   selectHomeReusableWorkflows,
 } from "../agent/runner";
 import { Native } from "../native";
-import { prepareFeedbackDraft } from "../agent/feedback";
 import {
   activeAgent,
   agents,
@@ -909,18 +908,6 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                   } else {
                     void replayAgentSteps(id);
                   }
-                }}
-              />
-              <UIButton
-                label="反馈"
-                icon={activityIcon}
-                variant="ghost"
-                size="md"
-                onPress={() => {
-                  const id = currentSession()?.id;
-                  if (!id) return;
-                  playSfx("confirm");
-                  void prepareFeedbackDraft({ sessionId: id, source: "user_manual" });
                 }}
               />
             </View>
