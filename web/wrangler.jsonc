@@ -21,20 +21,6 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
-  "kv_namespaces": [
-    {
-      "binding": "CACHE_KV",
-      "id": "bcc028382fd64b86bebc4b6bd1e22bae"
-    }
-  ],
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "halo-evanlong-me",
-      "database_id": "41c6938d-ce91-4cd8-98d3-e2514eafd7c8",
-      "remote": true
-    }
-  ],
   "r2_buckets": [
     {
       "binding": "UPDATES_BUCKET",
@@ -58,12 +44,6 @@
       ]
     }
   ],
-  "send_email": [
-    {
-      "name": "EMAIL",
-      "remote": true
-    }
-  ],
   "routes": [
     {
       "pattern": "halo.evanlong.me",
@@ -72,8 +52,5 @@
     }
   ],
   "workers_dev": false,
-  "preview_urls": false,
-  "vars": {
-    "BETA_ELIGIBLE_LIMIT": "100"
-  }
+  "preview_urls": false
 }
