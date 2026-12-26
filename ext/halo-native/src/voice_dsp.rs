@@ -528,6 +528,17 @@ pub fn process_live_mic_chunk_with_speaking(
 }
 
 #[cfg(test)]
+pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let guard = TEST_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    clear_render_reference_queue();
+    guard
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -548,6 +559,7 @@ mod tests {
 
     #[test]
     fn silent_tts_preroll_triggers_snappy_barge_in_within_70ms_and_rejects_30ms_knock() {
+        let _guard = test_guard();
         let mut fe = VoiceFrontEnd::new(16_000);
         let brief_30ms = synth_voiced_pcm16(30, 0.25);
         let res_brief = fe.process_chunk_with_speaking(&brief_30ms, 16_000, 0.0, true);
@@ -563,6 +575,7 @@ mod tests {
 
     #[test]
     fn audible_playback_barge_in_triggers_within_80ms_and_rejects_quiet_noise() {
+        let _guard = test_guard();
         let mut fe = VoiceFrontEnd::new(16_000);
         let quiet = synth_voiced_pcm16(80, 0.008);
         let res_quiet = fe.process_chunk_with_speaking(&quiet, 16_000, 0.08, true);

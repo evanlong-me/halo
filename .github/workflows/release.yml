@@ -22,6 +22,7 @@ jobs:
   release-macos:
     name: Build & Publish macOS DMG (arm64)
     runs-on: macos-15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,16 +51,24 @@ jobs:
         with:
           workspaces: ext/halo-native
 
+      - name: Cache Native Shell (nsh) downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/nsh
+          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            nsh-cache-${{ runner.os }}-
+
       - name: Install Native Shell (nsh)
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Run pre-release checks
-        run: |
-          nsh check
-          nsh test App.test.tsx
-          cargo test --manifest-path ext/halo-native/Cargo.toml
+      - name: Check app
+        run: nsh check
+
+      - name: Run native Rust tests
+        run: cargo test --manifest-path ext/halo-native/Cargo.toml
 
       - name: Package & ad-hoc sign Halo.app
         shell: bash

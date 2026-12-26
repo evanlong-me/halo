@@ -1410,6 +1410,7 @@ mod tests {
 
     #[test]
     fn voice_dsp_streams_continuously_with_aec3_and_stateful_resampling() {
+        let _guard = voice_dsp::test_guard();
         let to_bytes = |samples: &[i16]| -> Vec<u8> {
             let mut b = Vec::with_capacity(samples.len() * 2);
             for &s in samples {
@@ -1528,6 +1529,7 @@ mod tests {
         assert!(!r_pre.barge_in);
         let r_start_ai = fe_overlap.process_chunk_with_speaking(&to_bytes(&loud_speech[..640]), 16_000, 0.05, true);
         assert!(r_start_ai.barge_in, "AI starting speech while user is already speaking must trigger immediate barge_in");
+        voice_dsp::notify_playback_stopped();
     }
 
     #[test]

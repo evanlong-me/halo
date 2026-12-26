@@ -70,6 +70,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: web
@@ -106,6 +107,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: macos-15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -116,6 +118,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ext/halo-native
+
+      - name: Cache Native Shell (nsh) downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/nsh
+          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            nsh-cache-${{ runner.os }}-
 
       - name: Install Native Shell (nsh)
         run: |
