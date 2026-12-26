@@ -104,10 +104,10 @@ jobs:
             gh release upload "$TAG" "$DMG" dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" "$DMG" dist/SHA256SUMS.txt \
-              --title "Halo $TAG" \
+              --title "$TAG" \
               --generate-notes \
               --notes-start-tag "" 2>/dev/null || \
             gh release create "$TAG" "$DMG" dist/SHA256SUMS.txt \
-              --title "Halo $TAG" \
+              --title "$TAG" \
               --notes "$(printf '### macOS Installation (Apple Silicon · macOS 14+)\n\n1. Download `%s` and drag `Halo.app` into `/Applications`.\n2. Because this open-source build is ad-hoc signed (not Apple-notarized), if macOS Gatekeeper prompts on first launch, run:\n\n```sh\nxattr -cr /Applications/Halo.app\n```\n' '${{ steps.meta.outputs.dmg }}')"
           fi

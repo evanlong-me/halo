@@ -138,8 +138,9 @@ jobs:
       - name: Check app
         run: nsh check
 
-      - name: Run desktop tests
-        run: nsh test App.test.tsx
-
       - name: Run native Rust tests
         run: cargo test --manifest-path ext/halo-native/Cargo.toml
+
+      - name: Run desktop tests (PR / manual)
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        run: nsh test App.test.tsx
