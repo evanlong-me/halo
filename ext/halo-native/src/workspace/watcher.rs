@@ -14,13 +14,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-#[cfg(target_os = "macos")]
-use std::ffi::{c_char, c_void, CStr, CString};
-
 pub use super::watcher_classify::{WorkspaceWatchEvent, WorkspaceWatchStartResult};
 use super::watcher_classify::*;
 
-fn push_paths_into_hub(paths: &[String]) {
+pub(super) fn push_paths_into_hub(paths: &[String]) {
     let h = hub();
     let mut guard = match h.state.lock() {
         Ok(g) => g,
@@ -49,23 +46,6 @@ fn push_paths_into_hub(paths: &[String]) {
         }
     }
     h.cvar.notify_all();
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn on_fsevents_batch(paths_json: *const c_char, _ctx: *mut c_void) {
-    if paths_json.is_null() {
-        return;
-    }
-    let raw = unsafe { CStr::from_ptr(paths_json) };
-    let Ok(text) = raw.to_str() else {
-        return;
-    };
-    let Ok(paths) = serde_json::from_str::<Vec<String>>(text) else {
-        return;
-    };
-    if !paths.is_empty() {
-        push_paths_into_hub(&paths);
-    }
 }
 
 fn collect_watch_roots(cfg: &WatchMatcherConfig) -> Vec<String> {
@@ -159,14 +139,8 @@ pub fn start_watch(
         true
     } else if watched_roots.is_empty() {
         false
-    } else if let Ok(json) = serde_json::to_string(&watched_roots) {
-        if let Ok(c_json) = CString::new(json) {
-            unsafe { halo_fs_watch_start(c_json.as_ptr(), on_fsevents_batch, std::ptr::null_mut()) == 1 }
-        } else {
-            false
-        }
     } else {
-        false
+        super::fsevents::start_fsevents(&watched_roots)
     };
 
     #[cfg(not(target_os = "macos"))]
@@ -226,7 +200,7 @@ pub fn wait_next_event(after_seq: u64) -> WorkspaceWatchEvent {
 pub fn stop_watch() {
     #[cfg(target_os = "macos")]
     if !cfg!(test) {
-        unsafe { halo_fs_watch_stop() };
+        super::fsevents::stop_fsevents();
     }
 
     let h = hub();

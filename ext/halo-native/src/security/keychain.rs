@@ -24,7 +24,7 @@ pub(super) fn default_vault_path() -> PathBuf {
 pub(super) fn current_uid_tag() -> u32 {
     #[cfg(target_os = "macos")]
     {
-        unsafe { getuid() }
+        super::macos_native::current_uid()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -58,26 +58,11 @@ pub(super) fn seal_vault_bytes(
     mac_key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
     let mut iv = [0u8; VAULT_IV_LEN];
-    if unsafe { halo_sec_random_bytes(iv.as_mut_ptr(), iv.len()) } != 1 {
+    if !super::macos_native::random_bytes(&mut iv) {
         return Err("Failed to generate random IV for vault".into());
     }
-    let mut ct = vec![0u8; plaintext.len() + 32];
-    let mut ct_len: usize = 0;
-    let rc = unsafe {
-        halo_sec_aes256_cbc_encrypt(
-            enc_key.as_ptr(),
-            iv.as_ptr(),
-            plaintext.as_ptr(),
-            plaintext.len(),
-            ct.as_mut_ptr(),
-            ct.len(),
-            &raw mut ct_len,
-        )
-    };
-    if rc != 1 || ct_len == 0 || ct_len > ct.len() {
-        return Err("Vault AES-256 encryption failed".into());
-    }
-    ct.truncate(ct_len);
+    let ct = super::macos_native::aes256_cbc_encrypt(enc_key, &iv, plaintext)
+        .ok_or_else(|| "Vault AES-256 encryption failed".to_string())?;
 
     // Encrypt-then-MAC: HMAC-SHA256 over magic || iv || ciphertext
     let mut body = Vec::with_capacity(VAULT_MAGIC.len() + VAULT_IV_LEN + ct.len() + VAULT_TAG_LEN);
@@ -85,19 +70,7 @@ pub(super) fn seal_vault_bytes(
     body.extend_from_slice(&iv);
     body.extend_from_slice(&ct);
 
-    let mut tag = [0u8; VAULT_TAG_LEN];
-    if unsafe {
-        halo_sec_hmac_sha256(
-            mac_key.as_ptr(),
-            mac_key.len(),
-            body.as_ptr(),
-            body.len(),
-            tag.as_mut_ptr(),
-        )
-    } != 1
-    {
-        return Err("Vault HMAC-SHA256 failed".into());
-    }
+    let tag = super::macos_native::hmac_sha256(mac_key, &body);
     body.extend_from_slice(&tag);
     Ok(body)
 }
@@ -119,49 +92,16 @@ pub(super) fn open_vault_bytes(
     let body = &blob[..body_end];
     let provided_tag = &blob[body_end..];
 
-    let mut expected_tag = [0u8; VAULT_TAG_LEN];
-    if unsafe {
-        halo_sec_hmac_sha256(
-            mac_key.as_ptr(),
-            mac_key.len(),
-            body.as_ptr(),
-            body.len(),
-            expected_tag.as_mut_ptr(),
-        )
-    } != 1
-    {
-        return None;
-    }
-    if unsafe { halo_sec_consttime_eq(expected_tag.as_ptr(), provided_tag.as_ptr(), VAULT_TAG_LEN) }
-        != 1
-    {
+    let expected_tag = super::macos_native::hmac_sha256(mac_key, body);
+    if !super::macos_native::consttime_eq(&expected_tag, provided_tag) {
         return None;
     }
 
-    let iv = &body[VAULT_MAGIC.len()..VAULT_MAGIC.len() + VAULT_IV_LEN];
+    let iv: [u8; VAULT_IV_LEN] = body[VAULT_MAGIC.len()..VAULT_MAGIC.len() + VAULT_IV_LEN]
+        .try_into()
+        .ok()?;
     let ct = &body[VAULT_MAGIC.len() + VAULT_IV_LEN..];
-    if ct.is_empty() || ct.len() % 16 != 0 {
-        return None;
-    }
-
-    let mut pt = vec![0u8; ct.len() + 16];
-    let mut pt_len: usize = 0;
-    let rc = unsafe {
-        halo_sec_aes256_cbc_decrypt(
-            enc_key.as_ptr(),
-            iv.as_ptr(),
-            ct.as_ptr(),
-            ct.len(),
-            pt.as_mut_ptr(),
-            pt.len(),
-            &raw mut pt_len,
-        )
-    };
-    if rc != 1 || pt_len > pt.len() {
-        return None;
-    }
-    pt.truncate(pt_len);
-    Some(pt)
+    super::macos_native::aes256_cbc_decrypt(enc_key, &iv, ct)
 }
 
 #[cfg(target_os = "macos")]

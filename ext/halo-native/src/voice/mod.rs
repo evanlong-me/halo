@@ -2,6 +2,7 @@ mod download_chunked;
 mod paths;
 mod runtime_mlx;
 mod runtime_probe;
+mod sensevoice;
 mod specs;
 mod asr;
 mod download;

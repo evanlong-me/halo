@@ -11,7 +11,7 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use super::asr::{ensure_warm_asr_daemon, ensure_warm_sensevoice_daemon};
+use super::asr::ensure_warm_asr_daemon;
 use super::tts::ensure_warm_tts_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -45,10 +45,6 @@ pub(super) fn tts_venv_python() -> PathBuf {
 
 pub(super) fn tts_venv_marker() -> PathBuf {
     tts_venv_dir().join(".mlx_audio_ready")
-}
-
-pub(super) fn sensevoice_venv_marker() -> PathBuf {
-    tts_venv_dir().join(".sensevoice_ready")
 }
 
 pub(super) fn model_dir(which: &str) -> Result<PathBuf, String> {
@@ -94,9 +90,6 @@ pub fn is_model_ready(which: &str) -> bool {
     }
     if which == "tts" {
         return tts_venv_python().exists() && tts_venv_marker().exists();
-    }
-    if which == "asr_fast" {
-        return tts_venv_python().exists() && sensevoice_venv_marker().exists();
     }
     true
 }
@@ -314,9 +307,7 @@ pub fn prewarm_sensevoice_async() {
             return;
         }
         std::thread::spawn(|| {
-            if let Ok(mut slot) = sensevoice_daemon_slot().lock() {
-                let _ = ensure_warm_sensevoice_daemon(&mut slot);
-            }
+            super::sensevoice::prewarm_sensevoice_recognizer();
         });
     }
 }

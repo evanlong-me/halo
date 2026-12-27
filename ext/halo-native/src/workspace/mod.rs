@@ -1,4 +1,6 @@
 mod frontmatter;
+#[cfg(target_os = "macos")]
+mod fsevents;
 mod mcp_stdio_env;
 mod watcher_classify;
 pub mod fs;

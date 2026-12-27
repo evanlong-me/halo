@@ -14,23 +14,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-#[cfg(target_os = "macos")]
-use std::ffi::{c_char, c_void, CStr, CString};
-
-#[cfg(target_os = "macos")]
-type HaloFsWatchCallback = extern "C" fn(paths_json: *const c_char, ctx: *mut c_void);
-
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    pub(super) fn halo_fs_watch_start(
-        paths_json: *const c_char,
-        cb: HaloFsWatchCallback,
-        ctx: *mut c_void,
-    ) -> i32;
-    pub(super) fn halo_fs_watch_stop();
-}
-
 #[derive(Debug, Clone, Default)]
 pub(super) struct WatchMatcherConfig {
     pub(super) home_dir: PathBuf,

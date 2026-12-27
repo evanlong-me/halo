@@ -530,6 +530,7 @@ dependencies = [
  "base64 0.22.1",
  "earshot",
  "ed25519-dalek",
+ "libc",
  "nsh-core",
  "serde",
  "serde_json",

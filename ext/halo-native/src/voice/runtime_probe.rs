@@ -65,21 +65,6 @@ pub(super) fn ensure_tts_script() -> Result<PathBuf, String> {
     Ok(script_path)
 }
 
-pub(super) fn ensure_sensevoice_script() -> Result<PathBuf, String> {
-    let base = app_support_dir();
-    fs::create_dir_all(&base).map_err(|e| format!("create helper dir failed: {e}"))?;
-    let script_path = base.join("halo_sensevoice_asr.py");
-    let needs_write = match fs::read_to_string(&script_path) {
-        Ok(existing) => existing != SENSEVOICE_ASR_SCRIPT,
-        Err(_) => true,
-    };
-    if needs_write {
-        fs::write(&script_path, SENSEVOICE_ASR_SCRIPT)
-            .map_err(|e| format!("write halo_sensevoice_asr.py failed: {e}"))?;
-    }
-    Ok(script_path)
-}
-
 pub(super) fn find_executable(candidates: &[&str]) -> Option<PathBuf> {
     for c in candidates {
         let expanded = if let Some(rest) = c.strip_prefix("~/") {

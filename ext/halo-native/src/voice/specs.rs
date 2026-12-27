@@ -11,7 +11,7 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use super::asr::{ensure_warm_asr_daemon, ensure_warm_sensevoice_daemon};
+use super::asr::ensure_warm_asr_daemon;
 use super::tts::ensure_warm_tts_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -27,7 +27,6 @@ use std::os::unix::fs::PermissionsExt;
 
 
 pub(super) const QWEN_TTS_SCRIPT: &str = include_str!("../../helper/halo_qwen_tts.py");
-pub(super) const SENSEVOICE_ASR_SCRIPT: &str = include_str!("../../helper/halo_sensevoice_asr.py");
 
 /// Number of concurrent HTTP Range streams for large weight files (>= 8 MB).
 pub(super) const PARALLEL_CHUNKS: usize = 8;

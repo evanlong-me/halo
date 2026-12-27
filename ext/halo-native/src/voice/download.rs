@@ -285,10 +285,6 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
             if let Err(err) = setup_tts_mlx_runtime(&which_owned, &cancel) {
                 failed = Some(err);
             }
-        } else if failed.is_none() && which_owned == "asr_fast" {
-            if let Err(err) = setup_sensevoice_runtime(&which_owned, &cancel) {
-                failed = Some(err);
-            }
         }
 
         if let Ok(mut map) = downloads_map().lock()

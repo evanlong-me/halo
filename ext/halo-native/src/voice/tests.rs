@@ -25,6 +25,30 @@ mod tests {
     }
 
     #[test]
+    fn clean_sensevoice_text_strips_tags_and_normalizes_whitespace() {
+        use super::super::sensevoice::clean_sensevoice_text;
+        let raw = "<|zh|><|NEUTRAL|><|Speech|><|withitn|>  你好，  世界！ <|EMO_UNKNOWN|> ";
+        assert_eq!(clean_sensevoice_text(raw), "你好， 世界！");
+        assert_eq!(clean_sensevoice_text(""), "");
+        assert_eq!(clean_sensevoice_text("unclosed <|tag text"), "unclosed <|tag text");
+    }
+
+    #[test]
+    fn sensevoice_native_loads_local_model_when_installed() {
+        if !is_model_ready("asr_fast") {
+            return;
+        }
+        use base64::Engine as _;
+        // 0.5s @ 16kHz PCM16 silence (8000 samples * 2 bytes)
+        let pcm = vec![0u8; 16_000];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
+        let res = transcribe_pcm_base64(&b64, 16_000, Some("sensevoice"))
+            .expect("native sensevoice should load and transcribe without Python");
+        assert!(res.ok);
+        assert_eq!(res.engine.as_deref(), Some("sensevoice"));
+    }
+
+    #[test]
     fn trim_pcm16_silence_strips_dead_air_while_preserving_breath_margins() {
         // Build 1.6s @ 16kHz PCM16: 600ms silence + 400ms speech (amplitude 2000) + 600ms silence
         let sr = 16_000usize;

@@ -3,7 +3,6 @@
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::os::raw::c_char;
 use std::path::Path;
 use std::sync::Once;
 
@@ -28,55 +27,6 @@ pub(super) fn unmask_license_pubkey() -> [u8; 32] {
     out
 }
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    pub(super) fn halo_sec_get_platform_info(
-        uuid_buf: *mut c_char,
-        uuid_cap: usize,
-        serial_buf: *mut c_char,
-        serial_cap: usize,
-        model_buf: *mut c_char,
-        model_cap: usize,
-        cpu_buf: *mut c_char,
-        cpu_cap: usize,
-        os_buf: *mut c_char,
-        os_cap: usize,
-    ) -> i32;
-    #[allow(dead_code)]
-    pub(super) fn halo_sec_deny_attach();
-    pub(super) fn halo_sec_is_debugger_attached() -> i32;
-    pub(super) fn halo_sec_check_dyld_images(out_buf: *mut c_char, out_cap: usize) -> i32;
-    pub(super) fn halo_sec_check_code_signature() -> i32;
-    pub(super) fn halo_sec_random_bytes(buf: *mut u8, len: usize) -> i32;
-    pub(super) fn halo_sec_aes256_cbc_encrypt(
-        key32: *const u8,
-        iv16: *const u8,
-        pt: *const u8,
-        pt_len: usize,
-        out_buf: *mut u8,
-        out_cap: usize,
-        out_len: *mut usize,
-    ) -> i32;
-    pub(super) fn halo_sec_aes256_cbc_decrypt(
-        key32: *const u8,
-        iv16: *const u8,
-        ct: *const u8,
-        ct_len: usize,
-        out_buf: *mut u8,
-        out_cap: usize,
-        out_len: *mut usize,
-    ) -> i32;
-    pub(super) fn halo_sec_hmac_sha256(
-        key: *const u8,
-        key_len: usize,
-        data: *const u8,
-        data_len: usize,
-        out32: *mut u8,
-    ) -> i32;
-    pub(super) fn halo_sec_consttime_eq(a: *const u8, b: *const u8, len: usize) -> i32;
-    pub(super) fn getuid() -> u32;
-}
-
 static HARDEN_ONCE: Once = Once::new();
 
 /// Applies process-level anti-attach hardening (`PT_DENY_ATTACH`) strictly in bundled release builds.
@@ -86,9 +36,7 @@ pub fn harden_process_once() {
         #[cfg(all(target_os = "macos", not(debug_assertions)))]
         {
             if permissions::runtime_identity().is_bundled {
-                unsafe {
-                    halo_sec_deny_attach();
-                }
+                super::macos_native::deny_attach();
             }
         }
     });
@@ -128,11 +76,6 @@ pub struct VerifiedLicenseResult {
     pub masked_email: Option<String>,
     pub issued_at: Option<u64>,
     pub expires_at: Option<u64>,
-}
-
-fn cbuf_to_string(buf: &[u8]) -> String {
-    let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..nul]).trim().to_string()
 }
 
 fn sha256_hex_bytes(data: &[u8]) -> String {
@@ -190,32 +133,7 @@ pub fn device_identity() -> DeviceIdentity {
 
     #[cfg(target_os = "macos")]
     {
-        let mut uuid_buf = [0u8; 128];
-        let mut serial_buf = [0u8; 128];
-        let mut model_buf = [0u8; 128];
-        let mut cpu_buf = [0u8; 128];
-        let mut os_buf = [0u8; 64];
-
-        unsafe {
-            halo_sec_get_platform_info(
-                uuid_buf.as_mut_ptr() as *mut c_char,
-                uuid_buf.len(),
-                serial_buf.as_mut_ptr() as *mut c_char,
-                serial_buf.len(),
-                model_buf.as_mut_ptr() as *mut c_char,
-                model_buf.len(),
-                cpu_buf.as_mut_ptr() as *mut c_char,
-                cpu_buf.len(),
-                os_buf.as_mut_ptr() as *mut c_char,
-                os_buf.len(),
-            );
-        }
-
-        let uuid = cbuf_to_string(&uuid_buf);
-        let serial = cbuf_to_string(&serial_buf);
-        let model = cbuf_to_string(&model_buf);
-        let cpu_brand = cbuf_to_string(&cpu_buf);
-        let os_version = cbuf_to_string(&os_buf);
+        let (uuid, serial, model, cpu_brand, os_version) = super::macos_native::get_platform_info();
         let fp = derive_hardware_fingerprint(&uuid, &serial);
 
         DeviceIdentity {
@@ -247,7 +165,7 @@ pub fn check_runtime_integrity() -> RuntimeIntegrityReport {
     let mut reasons = Vec::new();
 
     #[cfg(target_os = "macos")]
-    let debugger_attached = unsafe { halo_sec_is_debugger_attached() != 0 };
+    let debugger_attached = super::macos_native::is_debugger_attached();
     #[cfg(not(target_os = "macos"))]
     let debugger_attached = false;
 
@@ -262,25 +180,13 @@ pub fn check_runtime_integrity() -> RuntimeIntegrityReport {
         .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
 
     #[cfg(target_os = "macos")]
-    let suspicious_dylibs = {
-        let mut buf = [0u8; 4096];
-        let hits = unsafe { halo_sec_check_dyld_images(buf.as_mut_ptr() as *mut c_char, buf.len()) };
-        if hits > 0 {
-            cbuf_to_string(&buf)
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        }
-    };
+    let suspicious_dylibs = super::macos_native::check_dyld_images();
     #[cfg(not(target_os = "macos"))]
     let suspicious_dylibs: Vec<String> = Vec::new();
 
     #[cfg(target_os = "macos")]
     let code_signature_valid = if rt.is_bundled {
-        unsafe { halo_sec_check_code_signature() == 1 }
+        super::macos_native::check_code_signature()
     } else {
         true
     };

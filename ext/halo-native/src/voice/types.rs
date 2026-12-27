@@ -11,7 +11,7 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use super::asr::{ensure_warm_asr_daemon, ensure_warm_sensevoice_daemon};
+use super::asr::ensure_warm_asr_daemon;
 use super::tts::ensure_warm_tts_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -114,7 +114,6 @@ pub(super) static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = 
 pub(super) static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
 pub(super) static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
 pub(super) static ASR_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
-pub(super) static SENSEVOICE_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
 pub(super) static TTS_CANCEL_STDIN: OnceLock<Mutex<Option<Arc<Mutex<ChildStdin>>>>> = OnceLock::new();
 pub(super) static TTS_TURN_ROUTER: OnceLock<Mutex<TtsTurnRouter>> = OnceLock::new();
 pub(super) static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
@@ -162,10 +161,6 @@ pub(super) fn tts_daemon_slot() -> &'static Mutex<Option<WarmTtsDaemon>> {
 
 pub(super) fn asr_daemon_slot() -> &'static Mutex<Option<WarmAsrDaemon>> {
     ASR_DAEMON.get_or_init(|| Mutex::new(None))
-}
-
-pub(super) fn sensevoice_daemon_slot() -> &'static Mutex<Option<WarmAsrDaemon>> {
-    SENSEVOICE_DAEMON.get_or_init(|| Mutex::new(None))
 }
 
 pub(super) fn tts_cancel_stdin_slot() -> &'static Mutex<Option<Arc<Mutex<ChildStdin>>>> {

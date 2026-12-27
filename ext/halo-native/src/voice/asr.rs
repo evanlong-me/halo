@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use super::download::{cancel_download, ensure_embedded_binary, ensure_sensevoice_script};
+use super::download::{cancel_download, ensure_embedded_binary};
 use super::tts::stop_speaking;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -38,15 +38,7 @@ pub(super) fn shutdown_asr_daemon() {
 }
 
 pub(super) fn shutdown_sensevoice_daemon() {
-    SENSEVOICE_PREWARM_STARTED.store(false, Ordering::SeqCst);
-    if let Ok(mut slot) = sensevoice_daemon_slot().lock()
-        && let Some(mut d) = slot.take()
-    {
-        let _ = d.stdin.write_all(b"QUIT\n");
-        let _ = d.stdin.flush();
-        let _ = d.child.kill();
-        let _ = d.child.wait();
-    }
+    super::sensevoice::shutdown_sensevoice_recognizer();
 }
 
 pub fn delete_model(which: &str) -> Result<VoiceStatusResult, String> {
@@ -255,64 +247,6 @@ pub(super) fn resample_pcm16_to_16k(pcm_bytes: &[u8], src_sr: u32) -> Vec<u8> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn ensure_warm_sensevoice_daemon(
-    slot: &mut Option<WarmAsrDaemon>,
-) -> Result<&mut WarmAsrDaemon, String> {
-    let alive = slot
-        .as_mut()
-        .is_some_and(|d| matches!(d.child.try_wait(), Ok(None)));
-    if !alive {
-        *slot = None;
-    }
-    if slot.is_none() {
-        let py = tts_venv_python();
-        if !py.exists() || !sensevoice_venv_marker().exists() {
-            return Err("极速语音识别环境未就绪，请先下载 SenseVoice 离线包".to_string());
-        }
-        let dir = model_dir("asr_fast")?;
-        if !is_model_ready("asr_fast") {
-            return Err("请先下载极速语音识别包（SenseVoice-Small）".to_string());
-        }
-        let script = ensure_sensevoice_script()?;
-        let threads = detect_asr_pcore_threads().min(4);
-        let mut child = Command::new(&py)
-            .arg(&script)
-            .arg(&dir)
-            .arg(threads.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("启动 SenseVoice 常驻进程失败: {e}"))?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "无法连接 SenseVoice stdin".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "无法连接 SenseVoice stdout".to_string())?;
-        let mut reader = BufReader::new(stdout);
-        let mut ready_line = String::new();
-        reader
-            .read_line(&mut ready_line)
-            .map_err(|e| format!("等待 SenseVoice 加载失败: {e}"))?;
-        if ready_line.trim() != "READY" {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("SenseVoice 加载失败: {}", ready_line.trim()));
-        }
-        *slot = Some(WarmAsrDaemon {
-            child,
-            stdin,
-            stdout: reader,
-        });
-    }
-    Ok(slot.as_mut().unwrap())
-}
-
-#[cfg(target_os = "macos")]
 pub(super) fn run_pcm_on_daemon(
     slot: &mut Option<WarmAsrDaemon>,
     pcm_16k: &[u8],
@@ -407,10 +341,7 @@ pub fn transcribe_pcm_base64(
         };
 
         if use_sensevoice {
-            let mut slot = sensevoice_daemon_slot()
-                .lock()
-                .map_err(|_| "sensevoice daemon lock poisoned".to_string())?;
-            return run_pcm_on_daemon(&mut slot, &pcm_16k, ensure_warm_sensevoice_daemon, "sensevoice");
+            return super::sensevoice::transcribe_sensevoice_pcm16(&pcm_16k);
         }
 
         if qwen_ready {
