@@ -64,11 +64,15 @@ fn main() {
 
         let bridge_srcs = [
             "bridge_capture_common.m",
+            "bridge_capture_pixels.m",
             "bridge_capture_stream.m",
+            "bridge_capture_epoch.m",
+            "bridge_capture_contact.m",
             "bridge_capture_snapshot.m",
             "bridge_windows_pb.m",
             "bridge_clipboard_ql.m",
-            "bridge_fs_network.m",
+            "bridge_fs_watch.m",
+            "bridge_network.m",
         ];
         let mut bridge_objs = Vec::with_capacity(bridge_srcs.len() + 1);
         for name in &bridge_srcs {
@@ -127,17 +131,24 @@ fn main() {
         // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
         let cursor_dir = crate_dir.join("helper/cursor");
         let cursor_header = cursor_dir.join("cursor_common.h");
+        let cursor_types_header = cursor_dir.join("cursor_types.h");
         println!("cargo:rerun-if-changed={}", cursor_header.display());
+        println!("cargo:rerun-if-changed={}", cursor_types_header.display());
         let cursor_srcs = [
             "cursor_geometry.m",
             "cursor_notes.m",
             "cursor_overlay_state.m",
             "cursor_overlay_pill.m",
+            "cursor_overlay_badges.m",
             "cursor_overlay_draw.m",
             "cursor_view.m",
+            "cursor_view_glyphs.m",
+            "cursor_controller_core.m",
             "cursor_controller_tick.m",
             "cursor_controller_notes.m",
             "cursor_commands.m",
+            "cursor_commands_annotate.m",
+            "cursor_main.m",
         ];
         let cursor_bin = out_path.join("halo-cursor");
         let mut cursor_cmd = std::process::Command::new("/usr/bin/clang");

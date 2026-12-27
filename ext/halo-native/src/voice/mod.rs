@@ -1,3 +1,8 @@
+mod download_chunked;
+mod paths;
+mod runtime_mlx;
+mod runtime_probe;
+mod specs;
 mod asr;
 mod download;
 mod tts;

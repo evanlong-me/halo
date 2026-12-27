@@ -1,3 +1,6 @@
+mod frontmatter;
+mod mcp_stdio_env;
+mod watcher_classify;
 pub mod fs;
 pub mod mcp_stdio;
 pub mod watcher;

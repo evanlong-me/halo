@@ -69,6 +69,7 @@ import {
 } from "../../primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../../theme";
 import { createOfflineVoiceRenderers } from "./AudioSettingsSections";
+import { renderHotkeySlot } from "./HotkeySlotRow";
 
 
 export type AppSettingsTab = "controls" | "audio" | "system";
@@ -97,131 +98,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   };
 
   const { renderOfflinePacksSection, renderSoundAndVoiceSection } = createOfflineVoiceRenderers(voiceReadiness);
-
-  const hotkeyTargetName = (tgt: VoiceHotkeyTarget): string => {
-    switch (tgt) {
-      case "live_toggle":
-        return "实时对话";
-      case "window_toggle":
-        return "显示或隐藏窗口";
-      case "stop_back":
-        return "停止或返回";
-      default:
-        return "按住说话";
-    }
-  };
-
-  const resetHotkeyToDefault = (target: VoiceHotkeyTarget) => {
-    playSfx("back");
-    if (target === "live_toggle") {
-      setLiveToggleHotkey({ ...DEFAULT_LIVE_TOGGLE_HOTKEY });
-      void syncPttConfig({ liveToggleHotkey: DEFAULT_LIVE_TOGGLE_HOTKEY });
-      voiceNotice.set({ ok: true, text: `实时对话已恢复为 ${DEFAULT_LIVE_TOGGLE_HOTKEY.label}` });
-    } else if (target === "window_toggle") {
-      setWindowToggleHotkey({ ...DEFAULT_WINDOW_TOGGLE_HOTKEY });
-      voiceNotice.set({
-        ok: true,
-        text: `显示或隐藏窗口已恢复为 ${DEFAULT_WINDOW_TOGGLE_HOTKEY.label}`,
-      });
-    } else if (target === "stop_back") {
-      setStopBackHotkey({ ...DEFAULT_STOP_BACK_HOTKEY });
-      void syncPttConfig({ stopBackHotkey: DEFAULT_STOP_BACK_HOTKEY, stopBackEnabled: false });
-      voiceNotice.set({ ok: true, text: `停止或返回已恢复为 ${DEFAULT_STOP_BACK_HOTKEY.label}` });
-    } else {
-      setPttHotkey({ ...DEFAULT_PTT_HOTKEY });
-      void syncPttConfig({ pttHotkey: DEFAULT_PTT_HOTKEY });
-      voiceNotice.set({ ok: true, text: `按住说话已恢复为 ${DEFAULT_PTT_HOTKEY.label}` });
-    }
-  };
-
-  const toggleCaptureForTarget = (target: VoiceHotkeyTarget) => {
-    if (pttCapturingTarget() === target) {
-      void cancelPttKeyCapture();
-      return;
-    }
-    void startPttKeyCapture(target, (spec, tgt) => {
-      voiceNotice.set({
-        ok: true,
-        text: `${hotkeyTargetName(tgt)}已设为 ${formatHotkeySymbol(spec.label)}`,
-      });
-    });
-  };
-
-  const renderHotkeySlot = (opts: {
-    target: VoiceHotkeyTarget;
-    title: string;
-    enabled?: () => boolean;
-    onToggleEnabled?: () => void;
-    keyLabel?: () => string;
-    current: () => PttHotkeyConfig;
-    defaultSpec: PttHotkeyConfig;
-    borderedBottom?: boolean;
-  }) => {
-    const isCapturing = () => pttCapturingTarget() === opts.target;
-    const isCustomized = () => !isSameHotkey(opts.current(), opts.defaultSpec);
-    const isEnabled = () => (opts.enabled ? opts.enabled() : true);
-    const displayKey = () => (opts.keyLabel ? opts.keyLabel() : opts.current().label);
-    return (
-      <View
-        style={{
-          minHeight: 46,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 14,
-          gap: 10,
-          borderBottomWidth: opts.borderedBottom ? 1 : 0,
-          borderColor: theme().dividerSoft,
-          opacity: isEnabled() ? 1 : 0.6,
-          transitionProperty: "opacity",
-          transitionDuration: "180ms",
-          transitionTimingFunction: "ease-out",
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-          <Text
-            style={{
-              ...TEXT_BASE,
-              fontSize: 12,
-              fontWeight: "500",
-              color: theme().textPrimary,
-            }}
-          >
-            {opts.title}
-          </Text>
-          <Keycap label={displayKey()} />
-        </View>
-
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          <If when={isCustomized() && !isCapturing()}>
-            <UIButton
-              label="恢复默认"
-              variant="ghost"
-              size="md"
-              onPress={() => resetHotkeyToDefault(opts.target)}
-            />
-          </If>
-          <UIButton
-            label={isCapturing() ? "请按键…" : "自定义按键"}
-            variant="secondary"
-            size="md"
-            minWidth={84}
-            active={isCapturing}
-            tone={() => (isCapturing() ? "amber" : "default")}
-            onPress={() => toggleCaptureForTarget(opts.target)}
-          />
-          <If when={Boolean(opts.enabled && opts.onToggleEnabled)}>
-            <PillToggle
-              enabled={() => (opts.enabled ? opts.enabled() : true)}
-              onPress={() => opts.onToggleEnabled?.()}
-              onLabel="开启"
-              offLabel="关闭"
-            />
-          </If>
-        </View>
-      </View>
-    );
-  };
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>

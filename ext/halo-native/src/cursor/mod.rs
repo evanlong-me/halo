@@ -1,3 +1,4 @@
+mod commands_annotate;
 pub mod commands;
 pub mod process;
 

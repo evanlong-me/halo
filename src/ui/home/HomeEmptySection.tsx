@@ -79,6 +79,7 @@ import {
   VerticalDivider,
 } from "../primitives";
 import { OnboardingGuideCard } from "./OnboardingGuideCard";
+import { HomeStatusNotices } from "./HomeStatusNotices";
 import type { MainViewProps } from "./MainView";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
 import {
@@ -427,100 +428,13 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
               />
             </If>
 
-            <If when={bothVoiceHotkeysDisabled() || (setupStepVoiceDone() && voiceReadiness().downloading)}>
-              <View
-                style={{
-                  marginTop: 10,
-                  paddingTop: 8,
-                  paddingHorizontal: 10,
-                  gap: 2,
-                  borderTopWidth: 1,
-                  borderColor: theme().dividerSoft,
-                }}
-              >
-                <If when={setupStepVoiceDone() && voiceReadiness().downloading}>
-                  <Button
-                    onPress={() => {
-                      playSfx("confirm");
-                      props.onOpenAppSettings("audio");
-                    }}
-                    style={{
-                      minHeight: 34,
-                      paddingHorizontal: 10,
-                      paddingVertical: 7,
-                      borderRadius: THEME.radiusRow,
-                      borderCurve: "continuous",
-                      justifyContent: "center",
-                      gap: 6,
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
-                        <StatusDot color={theme().amber} size={3.5} pulse />
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 12,
-                            color: theme().textSecondary,
-                            numberOfLines: 1,
-                          }}
-                        >
-                          正在下载可选离线包
-                        </Text>
-                      </View>
-                      <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint, flexShrink: 0 }}>
-                        查看
-                      </Text>
-                    </View>
-                    <DownloadProgressBar
-                      progress={voiceReadiness().progress}
-                      indeterminate={voiceReadiness().indeterminate}
-                      compact
-                    />
-                  </Button>
-                </If>
-                <If when={bothVoiceHotkeysDisabled()}>
-                  <Button
-                    onPress={() => {
-                      playSfx("confirm");
-                      props.onOpenAppSettings("controls");
-                    }}
-                    style={{
-                      height: 34,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 10,
-                      borderRadius: THEME.radiusRow,
-                      borderCurve: "continuous",
-                      backgroundColor: "transparent",
-                      ...TRANSITION_FAST,
-                    }}
-                    hoverStyle={{ backgroundColor: theme().bgRowHover }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <StatusDot color={theme().amber} size={3.5} />
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                        语音唤醒快捷键均已关闭
-                      </Text>
-                    </View>
-                    <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
-                      去开启
-                    </Text>
-                  </Button>
-                </If>
-              </View>
-            </If>
+            <HomeStatusNotices
+              showDownloading={() => setupStepVoiceDone() && voiceReadiness().downloading}
+              showHotkeysDisabled={bothVoiceHotkeysDisabled}
+              progress={() => voiceReadiness().progress}
+              indeterminate={() => voiceReadiness().indeterminate}
+              onOpenAppSettings={props.onOpenAppSettings}
+            />
           </View>
   );
 }

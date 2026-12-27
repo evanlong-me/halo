@@ -1,3 +1,4 @@
+mod tap_slots;
 mod config;
 mod event_tap;
 mod labels;

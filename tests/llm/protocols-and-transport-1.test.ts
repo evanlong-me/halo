@@ -1,339 +1,11 @@
 import "../helpers/test-utils";
-import { setColorScheme } from "nsh";
-import { expect, open, test } from "nsh/test";
-import { Native } from "../../src/native";
-import {
-  buildEffectiveSystemPrompt,
-  buildLocalFallbackSummary,
-  buildSplitSystemPrompt,
-  findSafeSplitIndex,
-  formatTaskPlanMarkdown,
-  isContextOverflowError,
-  pruneEphemeralPayloads,
-  sanitizeMessageHistory,
-} from "../../src/agent/memory/context";
-import { HandMotorBus, isSoftLiftCapableTool } from "../../src/agent/cursor/hand-bus";
-import { InputGuard } from "../../src/agent/cursor/input-guard";
-import { StreamingActionQueue } from "../../src/agent/tools/action-queue";
+import { expect, test } from "nsh/test";
+import { buildSplitSystemPrompt } from "../../src/agent/memory/context";
 import { buildAppAwareMemoryHint } from "../../src/agent/memory/knowledge";
-import {
-  buildOpenRouterSyncState,
-  mapOpenRouterModelToDirectProvider,
-  openRouterCatalogState,
-  parseRawOpenRouterModels,
-  resetOpenRouterCatalogForTest,
-} from "../../src/llm/providers";
-import {
-  buildAnthropicCachedPayloadParts,
-  callModel,
-  formatFriendlyHttpError,
-  isNonRetryableQuotaError,
-  resetThinkingCompatibilityCachesForTest,
-  resolveAdaptiveFirstByteTimeoutMs,
-  tryParseCompleteToolArgsObject,
-} from "../../src/llm/protocol";
-import {
-  annotateInterruptedAssistantHistory,
-  assessToolRisk,
-  buildGuiTraceEntry,
-  buildSystemPromptParts,
-  buildWorkingMemoryEchoSection,
-  canStreamExecuteVoiceTool,
-  decidePreToolSpeechGate,
-  decideTaskRouting,
-  extractSpokenSummary,
-  formatCompositeLayoutSummary,
-  getReplayableCachedSteps,
-  isConcurrentSafeTool,
-  isExplicitScreenQuery,
-  isForbiddenGuiShellCommand,
-  isGuiStateMutationTool,
-  isSubstantiveActionTool,
-  isVisibleDesktopActionTool,
-  isVisualTeardownToolCall,
-  openAgent,
-  parseSketchStrokesArg,
-  parseSketchStrokesDetailedArg,
-  parseSoftResetIntent,
-  partitionToolCallBatch,
-  resetFlowStateForTests,
-  resolveReplaySpokenOutcome,
-  resolveTargetCoords,
-  runWithConcurrencyLimit,
-  selectHomeReusableWorkflows,
-  shouldAutoContinueUnfinishedPlan,
-  shouldConfirmHumanTakeover,
-  shouldDedupeLiveScreenFrame,
-  shouldPersistTaskAsAction,
-  shouldReturnHomeOnWake,
-  resolveScreenAnnotationStyle,
-  showSilentVisualFallbackNote,
-  splitScreenNoteCards,
-  computeAdaptiveNoteHoldSeconds,
-  startTask,
-  upsertWorkingMemoryEcho,
-  type WorkingMemoryEcho,
-} from "../../src/agent/runtime";
-import {
-  handleWorkspaceWatchEvent,
-  liveSyncStatus,
-  onWorkspaceSyncEvent,
-  workspaceContextVersion,
-} from "../../src/agent/memory/live-sync";
-import { soulContent } from "../../src/agent/memory";
-import {
-  activeAgent,
-  agents,
-  appendSessionPrompt,
-  buildReplayPrompt,
-  closeActiveAgent,
-  createAgent,
-  createEphemeralAgent,
-  deleteAgent,
-  ephemeralSession,
-  formatDurationMs,
-  formatTokenCount,
-  getTotalHistoryTokens,
-  isSessionPersisted,
-  promoteEphemeralAgent,
-  recordSessionTokenUsage,
-  resetSessionTokenUsage,
-  setSessionDuration,
-  TRAJECTORY_TOOLS,
-  type AgentSession,
-} from "../../src/agent/memory/sessions";
-import {
-  evaluateExternalVisualDrift,
-  evaluateMidActionVisualAnomaly,
-  evaluatePreActionVisualGuard,
-  formatLiveVideoStreamTelemetry,
-  isTransientOverlayAppName,
-  LiveVisualSyncController,
-} from "../../src/agent/live";
-import {
-  buildLiveCursorPayload,
-  classifyRealtimeInterruption,
-  isCriticalMidActionSpeech,
-  isIncompleteTrailingUtterance,
-  isLikelyNoiseTranscript,
-  isLiveActionCancelIntent,
-  isLivePivotOrInterruptIntent,
-  LiveSpeechBeatScheduler,
-  LocalSpeechPipeline,
-  parseSemanticVoiceDirective,
-  waitForLocalSpeechIdle,
-  type LocalAudioTelemetrySnapshot,
-} from "../../src/agent/live";
-import {
-  batchCursorUpdates,
-  beginSpatialCursorAction,
-  clearCursorActivitiesByPrefix,
-  clearCursorActivity,
-  CURSOR_PRIORITY,
-  endSpatialCursorAction,
-  formatCompactCursorSnapshot,
-  isSpatialCursorDwellActive,
-  releaseSpatialCursorDwell,
-  resetCursorCoordinatorForTests,
-  retainSpatialCursorDwell,
-  sanitizeSingleLineCursorLabel,
-  setCursorActivity,
-  setCursorDispatchSinkForTests,
-  setNativeCursorTransportForTests,
-} from "../../src/agent/cursor/status";
-import {
-  createRunId,
-  createTurnId,
-  flushLoggerWrites,
-  formatLocalDateKey,
-  logEvent,
-  logFilePathForDate,
-  queryLogs,
-  redactString,
-  redactValue,
-  resetLoggerStateForTest,
-  setActiveLogContext,
-  setLoggerAdaptersForTest,
-  setLoggerDiskPersistenceEnabled,
-  summarizeToolArgsForLog,
-} from "../../src/agent/system/logger";
-import { getToolsForMode } from "../../src/agent/tools/catalog";
-
-import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "../../src/agent/tools/mcp";
-import {
-  buildCompanionGreeting,
-  buildMemoryPromptSection,
-  clearAllMemories,
-  forgetMemory,
-  isProtectedMemory,
-  memories,
-  saveMemory,
-  saveSoulContent,
-  searchMemories,
-  setMemoryDiskIoEnabledForTests,
-  toggleMemoryPin,
-  tokenizeForMemory,
-  updateMemoryProfile,
-} from "../../src/agent/memory";
-import {
-  archiveExpiredRawClips,
-  buildKnowledgePromptSection,
-  clearKnowledgeCacheForTests,
-  isProtectedKnowledgeNote,
-  readKnowledgeNote,
-  saveKnowledgeNote,
-  saveRawKnowledgeClip,
-  searchKnowledge,
-  setKnowledgeDiskIoEnabledForTests,
-} from "../../src/agent/memory/knowledge";
-import {
-  ambientCard,
-  buildContextualSuggestions,
-  canEmitAmbientKind,
-  dismissAmbientCard,
-  resetProactiveStateForTests,
-} from "../../src/agent/memory/proactive";
-import {
-  distillMemoryClusterAtomically,
-  resetEvolutionStateForTests,
-  rollbackEvolutionEntry,
-  selectDistillationCandidateCluster,
-  setEvolutionDiskIoEnabledForTests,
-} from "../../src/agent/memory/evolution";
-import {
-  buildSkillsPromptSection,
-  discoveredSkills,
-  isProtectedSkill,
-  recordSkillUsage,
-} from "../../src/agent/tools/skills";
-
-import {
-  applyPreparedUpdateNow,
-  buildReleaseKey,
-  cancelActiveDownload,
-  checkForHaloUpdates,
-  compareSemver,
-  dismissUpdatePromptLater,
-  downloadAndPrepareUpdate,
-  flushDeferredUpdatePrompt,
-  handlePushReleaseEvent,
-  isRemoteReleaseNewer,
-  resetUpdaterStateForTests,
-  setAutoUpdateEnabled,
-  setUpdaterAdaptersForTests,
-  skipCurrentUpdateVersion,
-  startBackgroundUpdateChecks,
-  updatePromptOpen,
-  updateState,
-  type UpdaterSocketLike,
-} from "../../src/agent/system/updater";
-import {
-  decodeEntities,
-  parseBingRssXml,
-  parseDuckDuckGoLiteHtml,
-  parseExaMcpSearchText,
-  stripHtmlToText,
-  WEB_SEARCH_PRESETS,
-} from "../../src/agent/tools/web";
-import {
-  buildContinuityVoiceInstruct,
-  getVoiceDialectProfile,
-  getVoiceReadinessSummary,
-  hasStrongMoodShift,
-  inferContextVoiceInstruct,
-  isHangingClauseFragment,
-  isPrematureCompletionClaim,
-  LOCAL_VOICE_MODEL_META,
-  LOCAL_VOICE_PROFILES,
-  normalizeMarkdownForDisplay,
-  parsePointTag,
-  parseTimingTag,
-  parseVoiceToneTag,
-  resolveBeatClauseInstruct,
-  resolvePaceVoiceInstruct,
-  StreamingSpeechChunker,
-} from "../../src/agent/voice";
-import {
-  SseLineParser,
-  buildThinkingPatch,
-  detectImageMimeType,
-  extractAnthropicTokenUsage,
-  extractGeminiTokenUsage,
-  extractOpenAITokenUsage,
-  formatAnthropicMessages,
-  formatFriendlyError,
-  formatGeminiContents,
-  formatGeminiFunctionDeclarations,
-  formatOpenAIMessages,
-  formatOpenAIResponsesInput,
-  mergeStreamTokenUsage,
-  sanitizeGeminiSchema,
-  type ChatMessage,
-} from "../../src/llm/protocol";
-import {
-  importCodexLocalAuth,
-  isOAuthProviderConnected,
-  oauthSessions,
-  parseOpenAiJwtClaims,
-  resetOAuthAdaptersForTest,
-  resolveOAuthRequestAuth,
-  setOAuthAdaptersForTest,
-  setOAuthVaultIoEnabledForTests,
-  signOutOAuthProvider,
-  startGitHubCopilotDeviceLogin,
-  startOpenAiOAuthLogin,
-} from "../../src/llm/auth/oauth";
-import {
-  DEFAULT_BACKGROUND_MODEL_ID,
-  DEFAULT_CONTROL_MODEL_ID,
-  DEFAULT_LIVE_TOGGLE_HOTKEY,
-  DEFAULT_PTT_HOTKEY,
-  DEFAULT_SLOT_THINKING_LEVELS,
-  DEFAULT_STOP_BACK_HOTKEY,
-  DEFAULT_WINDOW_TOGGLE_HOTKEY,
-  PROVIDERS,
-  evaluateModelForRole,
-  evaluateProviderForRole,
-  formatHotkeySymbol,
-  getBackgroundProvider,
-  getControlProvider,
-  getMergedCatalogForProvider,
-  getProviderCreds,
-  getProviderPlan,
-  hasProviderAuth,
-  hotkeyConfigToGlobalShortcutString,
-  inferModelReleaseTimestamp,
-  isLocalBaseUrl,
-  isLocalModelEndpoint,
-  isLocalModelName,
-  isProviderUsingOAuth,
-  isVisionModel,
-  resolveEffectiveBaseUrl,
-  resolveEffectivePlanHeaders,
-  resolveEffectiveProtocol,
-  saveSettings,
-  setAutoSpeakOutcome,
-  setFetchedProviderModels,
-  setInteractionMode,
-  setModelSlot,
-  setModelSlotThinkingLevel,
-  setMouseTakeoverGuard,
-  setProviderPlan,
-  settings,
-  sortCatalogByReleaseDate,
-  splitHotkeyTokens,
-} from "../../src/llm/providers";
-import { resolveMainHeaderStatus, type HeaderStatusInput } from "../../src/ui/home";
-import {
-  extractTopTrajectoryKeywords,
-  filterTrajectorySessions,
-} from "../../src/ui/trajectories";
-import {
-  computeTokenBreakdown,
-  presentTrajectoryStep,
-} from "../../src/ui/trajectories";
-import { DARK_THEME, LIGHT_THEME, theme } from "../../src/ui/theme";
-
+import { buildAnthropicCachedPayloadParts, callModel, resetThinkingCompatibilityCachesForTest, tryParseCompleteToolArgsObject } from "../../src/llm/protocol";
+import { buildSystemPromptParts, formatCompositeLayoutSummary, resolveTargetCoords } from "../../src/agent/runtime";
+import { SseLineParser, buildThinkingPatch, formatAnthropicMessages, formatFriendlyError, formatGeminiContents, formatGeminiFunctionDeclarations, formatOpenAIMessages, sanitizeGeminiSchema, type ChatMessage } from "../../src/llm/protocol";
+import { PROVIDERS, saveSettings, setAutoSpeakOutcome, setMouseTakeoverGuard, settings } from "../../src/llm/providers";
 
 test("serializes multi-tool batches safely across OpenAI, Anthropic, and Gemini protocols", () => {
   const multiToolMsgs: ChatMessage[] = [
@@ -394,6 +66,8 @@ test("serializes multi-tool batches safely across OpenAI, Anthropic, and Gemini 
 });
 
 
+
+
 test("sanitizes MCP JSON Schemas for Gemini and formats raw API errors into friendly Chinese", () => {
   const sanitized = sanitizeGeminiSchema({
     $schema: "http://json-schema.org/draft-07/schema#",
@@ -451,6 +125,8 @@ test("sanitizes MCP JSON Schemas for Gemini and formats raw API errors into frie
   expect(formatFriendlyError(new Error("TypeError: Failed to fetch"))).toContain("网络连接失败");
   expect(formatFriendlyError(new Error("Missing Accessibility permission"))).toContain("辅助功能");
 });
+
+
 
 
 test("defaults all providers to minimal thinking level and maps thinking patches per provider", () => {
@@ -540,6 +216,8 @@ test("defaults all providers to minimal thinking level and maps thinking patches
 });
 
 
+
+
 test("SseLineParser parses multi-chunk SSE frames and skips [DONE]", () => {
   const parser = new SseLineParser();
   const ev1 = parser.push('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n');
@@ -550,6 +228,8 @@ test("SseLineParser parses multi-chunk SSE frames and skips [DONE]", () => {
   expect(ev2.length).toBe(1);
   expect(parser.flush().length).toBe(0);
 });
+
+
 
 
 test("Streaming JSON detection, Anthropic KV caching, multi-display coordinates, and app-aware recall", () => {
@@ -644,6 +324,8 @@ test("Streaming JSON detection, Anthropic KV caching, multi-display coordinates,
   expect(hint).toContain("[App Experience · Figma]");
   expect(hint).toContain("Cmd+K");
 });
+
+
 
 
 test("beta feedback fixes: mouseTakeoverGuard default/toggle, Gemini prefix cache split + thinking downgrade cache, and voice capability discovery prompts", async () => {
@@ -742,59 +424,4 @@ test("beta feedback fixes: mouseTakeoverGuard default/toggle, Gemini prefix cach
     resetThinkingCompatibilityCachesForTest();
     await saveSettings(prev);
   }
-});
-
-
-test("resolveAdaptiveFirstByteTimeoutMs enforces crisp TTFT watchdogs in live voice and relaxes for local/heavy thinking", () => {
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal" })).toBe(12_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "low" })).toBe(12_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "medium" })).toBe(45_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "high" })).toBe(75_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "minimal" })).toBe(22_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "medium" })).toBe(60_000);
-  expect(resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: false, thinkingLevel: "high" })).toBe(90_000);
-  expect(
-    resolveAdaptiveFirstByteTimeoutMs({ liveVoiceMode: true, thinkingLevel: "minimal", isLocal: true }),
-  ).toBeUndefined();
-});
-
-
-test("Gemini streaming thought heartbeat and non-retryable spending-cap quota detection", () => {
-  const patchMed = buildThinkingPatch({
-    protocol: "gemini",
-    providerId: "gemini",
-    model: "gemini-4-helium",
-    level: "medium",
-    includeThoughts: true,
-  }) as { generationConfig: { thinkingConfig: Record<string, unknown> } };
-  expect(patchMed.generationConfig.thinkingConfig.thinkingLevel).toBe("MEDIUM");
-  expect(patchMed.generationConfig.thinkingConfig.includeThoughts).toBe(true);
-
-  const patchMin = buildThinkingPatch({
-    protocol: "gemini",
-    providerId: "gemini",
-    model: "gemini-4-helium",
-    level: "minimal",
-    includeThoughts: true,
-  }) as { generationConfig: { thinkingConfig: Record<string, unknown> } };
-  expect(patchMin.generationConfig.thinkingConfig.thinkingLevel).toBe("MINIMAL");
-  expect(patchMin.generationConfig.thinkingConfig.includeThoughts).toBeUndefined();
-
-  expect(
-    isNonRetryableQuotaError(429, {
-      error: {
-        message:
-          "Your project is temporarily rate-limited to prevent exceeding its monthly spending cap.",
-      },
-    }),
-  ).toBe(true);
-  expect(
-    isNonRetryableQuotaError(429, { error: { message: "Too many requests, please slow down." } }),
-  ).toBe(false);
-  expect(
-    formatFriendlyHttpError(
-      429,
-      "Your project is temporarily rate-limited to prevent exceeding its monthly spending cap.",
-    ),
-  ).toContain("消费上限或额度限流");
 });

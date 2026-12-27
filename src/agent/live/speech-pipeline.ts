@@ -4,6 +4,7 @@ import { settings } from "../../llm/providers";
 import { isPrematureCompletionClaim, resolveBeatClauseInstruct, resolvePaceVoiceInstruct, StreamingSpeechChunker, type ParsedPointTag, type SpeechPace, type SpeechTimingMode } from "../voice";
 import { isLocalSpeakerActive, nextLocalTurnGen } from "./audio-telemetry";
 import { isCriticalMidActionSpeech, LiveSpeechBeatScheduler } from "./beat-scheduler";
+import { decideResolvedClauseDisposition, dispatchPipelineClauseDirect, dispatchPipelineClauseToScheduler } from "./speech-pipeline-dispatch";
 import { VISUAL_COMPANION_TOOL_NAMES, type LocalSpeechPipelineOptions, type LocalSpeechTimingDecision } from "./speech-pipeline-types";
 
 export { VISUAL_COMPANION_TOOL_NAMES, type LocalSpeechPipelineOptions, type LocalSpeechTimingDecision } from "./speech-pipeline-types";
@@ -251,53 +252,28 @@ export class LocalSpeechPipeline {
     const instruct = toneResolved.instruct;
 
     if (this.scheduler) {
-      const droppable = this.defaultDroppable && !isCriticalMidActionSpeech(cleanClause);
-      this.scheduler.enqueue({
+      dispatchPipelineClauseToScheduler({
+        scheduler: this.scheduler,
         turnGen: this.turnGen,
         beatId: this.beatId,
+        stepIndex: this.stepIndex,
         clause: cleanClause,
         voice,
         instruct,
-        droppable,
-        allowContinuityBridge: !toneInstruct?.trim(),
-        onDispatched: (accepted) => {
-          if (this.cancelled) return;
-          if (!accepted) {
-            logEvent({
-              level: "debug",
-              module: "tts",
-              event: "tts.dropped",
-              ok: true,
-              msg: `TTS clause skipped/dropped (turnGen=${this.turnGen}, beat=${this.beatId}, ${cleanClause.length} chars)`,
-              data: { turnGen: this.turnGen, stepIndex: this.stepIndex, beatId: this.beatId, chars: cleanClause.length },
-            });
-            return;
-          }
+        defaultDroppable: this.defaultDroppable,
+        hasExplicitTone: Boolean(toneInstruct?.trim()),
+        timingMode: this.getEffectiveTimingMode(),
+        isCancelled: () => this.cancelled,
+        onAccepted: () => {
           this.dispatchedClauses.push(cleanClause);
-          logEvent({
-            level: "debug",
-            module: "tts",
-            event: "tts.enqueue",
-            ok: true,
-            msg: `TTS dispatched (${voice}, ${cleanClause.length} chars, turnGen=${this.turnGen}, beat=${this.beatId})`,
-            data: {
-              turnGen: this.turnGen,
-              stepIndex: this.stepIndex,
-              beatId: this.beatId,
-              voice,
-              chars: cleanClause.length,
-              droppable,
-              timingMode: this.getEffectiveTimingMode(),
-            },
-          });
           this.onSpeakingStart?.();
         },
-        onSuperseded: () => {
-          this.supersededClauses.push(cleanClause);
+        onSuperseded: (droppedClause) => {
+          this.supersededClauses.push(droppedClause);
           try {
             this.onClauseSuperseded?.({
               beatId: this.beatId,
-              droppedClause: cleanClause,
+              droppedClause,
               dispatchedText: this.getDispatchedText(),
             });
           } catch {
@@ -309,54 +285,22 @@ export class LocalSpeechPipeline {
     }
 
     this.enqueueChain = this.enqueueChain
-      .then(async () => {
-        if (this.cancelled) return;
-        const t0 = Date.now();
-        try {
-          const accepted = await this.enqueueSink(this.turnGen, cleanClause, voice, instruct);
-          if (this.cancelled) return;
-          if (accepted === false) {
-            logEvent({
-              level: "debug",
-              module: "tts",
-              event: "tts.dropped",
-              ok: true,
-              durationMs: Date.now() - t0,
-              msg: `TTS clause skipped/dropped (turnGen=${this.turnGen}, ${cleanClause.length} chars)`,
-              data: { turnGen: this.turnGen, stepIndex: this.stepIndex, chars: cleanClause.length },
-            });
-            return;
-          }
-          this.dispatchedClauses.push(cleanClause);
-          logEvent({
-            level: "debug",
-            module: "tts",
-            event: "tts.enqueue",
-            ok: true,
-            durationMs: Date.now() - t0,
-            msg: `TTS enqueued (${voice}, ${cleanClause.length} chars, turnGen=${this.turnGen})`,
-            data: {
-              turnGen: this.turnGen,
-              stepIndex: this.stepIndex,
-              voice,
-              chars: cleanClause.length,
-              timingMode: this.getEffectiveTimingMode(),
-            },
-          });
-          this.onSpeakingStart?.();
-        } catch (err) {
-          logEvent({
-            level: "warn",
-            module: "tts",
-            event: "tts.enqueue_error",
-            ok: false,
-            durationMs: Date.now() - t0,
-            msg: `TTS enqueue failed (turnGen=${this.turnGen})`,
-            data: { turnGen: this.turnGen, stepIndex: this.stepIndex, voice, chars: cleanClause.length },
-            error: err,
-          });
-        }
-      })
+      .then(() =>
+        dispatchPipelineClauseDirect({
+          enqueueSink: this.enqueueSink,
+          turnGen: this.turnGen,
+          stepIndex: this.stepIndex,
+          clause: cleanClause,
+          voice,
+          instruct,
+          timingMode: this.getEffectiveTimingMode(),
+          isCancelled: () => this.cancelled,
+          onAccepted: () => {
+            this.dispatchedClauses.push(cleanClause);
+            this.onSpeakingStart?.();
+          },
+        }),
+      )
       .catch(() => undefined);
   }
 
@@ -391,58 +335,25 @@ export class LocalSpeechPipeline {
     isFinalFlush: boolean,
   ): void {
     if (this.cancelled || !clause.trim()) return;
-    const effectiveMode = this.getEffectiveTimingMode();
-
-    // `visual_first`: hold narration while streaming until visual drawing/board rendering finishes
-    // (or release immediately on finish(false) if this turns out to be pure Q&A without visual tools).
-    if (effectiveMode === "visual_first") {
-      if (!isFinalFlush || (this.toolCallStarted && this.sawVisualToolCall)) {
-        this.visualHeldClauses.push({ clause, toneInstruct });
-        return;
-      }
-    }
-
-    // Dynamic visual-sync guard: if a visual tool (`annotate_screen`)
-    // already started before any clause was spoken, hold this beat's narration until drawing finishes!
-    if (this.toolCallStarted && this.sawVisualToolCall && this.emittedClauseCount === 0) {
+    const action = decideResolvedClauseDisposition({
+      clause,
+      effectiveMode: this.getEffectiveTimingMode(),
+      isFinalFlush,
+      toolCallStarted: this.toolCallStarted,
+      sawVisualToolCall: this.sawVisualToolCall,
+      emittedClauseCount: this.emittedClauseCount,
+      deferPrematureCompletion: this.deferPrematureCompletion,
+      maxToolStepClauses: this.maxToolStepClauses,
+    });
+    if (action === "hold_visual") {
       this.visualHeldClauses.push({ clause, toneInstruct });
       return;
     }
-
-    // `act_first` optimistic holding: buffer narration while waiting to see if this step calls tools.
-    // If tools run, drop pre-action filler silently; if no tools run (pure Q&A), release cleanly on finish(false).
-    if (effectiveMode === "act_first") {
-      if (this.toolCallStarted) {
-        return;
-      }
-      if (!isFinalFlush) {
-        this.heldClauses.push({ clause, toneInstruct });
-        return;
-      }
+    if (action === "hold_act") {
+      this.heldClauses.push({ clause, toneInstruct });
+      return;
     }
-
-    // Lightweight premature-completion guard:
-    // Allow natural full-duplex narration/chat WHILE operating the real mouse & keyboard freely,
-    // and only hold/skip explicit "already done!" completion claims when tool calls are pending.
-    if (this.deferPrematureCompletion && isPrematureCompletionClaim(clause)) {
-      if (this.toolCallStarted) {
-        return;
-      }
-      if (!isFinalFlush) {
-        this.heldClauses.push({ clause, toneInstruct });
-        return;
-      }
-    }
-
-    // Generous safety cap so natural multi-clause talk-while-acting narration flows freely
-    // without silently truncating mid-sentence or dropping the final flushed tail.
-    if (this.toolCallStarted && (!isFinalFlush || this.maxToolStepClauses !== undefined)) {
-      const maxClauses = this.maxToolStepClauses !== undefined ? this.maxToolStepClauses : 24;
-      if (this.emittedClauseCount >= maxClauses) {
-        return;
-      }
-    }
-
+    if (action === "drop") return;
     this.enqueueNow(clause, toneInstruct);
   }
 

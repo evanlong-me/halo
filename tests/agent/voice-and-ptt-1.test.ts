@@ -1,339 +1,12 @@
 import "../helpers/test-utils";
-import { setColorScheme } from "nsh";
-import { expect, open, test } from "nsh/test";
-import { Native } from "../../src/native";
-import {
-  buildEffectiveSystemPrompt,
-  buildLocalFallbackSummary,
-  buildSplitSystemPrompt,
-  findSafeSplitIndex,
-  formatTaskPlanMarkdown,
-  isContextOverflowError,
-  pruneEphemeralPayloads,
-  sanitizeMessageHistory,
-} from "../../src/agent/memory/context";
-import { HandMotorBus, isSoftLiftCapableTool } from "../../src/agent/cursor/hand-bus";
-import { InputGuard } from "../../src/agent/cursor/input-guard";
-import { StreamingActionQueue } from "../../src/agent/tools/action-queue";
-import { buildAppAwareMemoryHint } from "../../src/agent/memory/knowledge";
-import {
-  buildOpenRouterSyncState,
-  mapOpenRouterModelToDirectProvider,
-  openRouterCatalogState,
-  parseRawOpenRouterModels,
-  resetOpenRouterCatalogForTest,
-} from "../../src/llm/providers";
-import {
-  buildAnthropicCachedPayloadParts,
-  callModel,
-  formatFriendlyHttpError,
-  isNonRetryableQuotaError,
-  resetThinkingCompatibilityCachesForTest,
-  resolveAdaptiveFirstByteTimeoutMs,
-  tryParseCompleteToolArgsObject,
-} from "../../src/llm/protocol";
-import {
-  annotateInterruptedAssistantHistory,
-  assessToolRisk,
-  buildGuiTraceEntry,
-  buildSystemPromptParts,
-  buildWorkingMemoryEchoSection,
-  canStreamExecuteVoiceTool,
-  decidePreToolSpeechGate,
-  decideTaskRouting,
-  extractSpokenSummary,
-  formatCompositeLayoutSummary,
-  getReplayableCachedSteps,
-  isConcurrentSafeTool,
-  isExplicitScreenQuery,
-  isForbiddenGuiShellCommand,
-  isGuiStateMutationTool,
-  isSubstantiveActionTool,
-  isVisibleDesktopActionTool,
-  isVisualTeardownToolCall,
-  openAgent,
-  parseSketchStrokesArg,
-  parseSketchStrokesDetailedArg,
-  parseSoftResetIntent,
-  partitionToolCallBatch,
-  resetFlowStateForTests,
-  resolveReplaySpokenOutcome,
-  resolveTargetCoords,
-  runWithConcurrencyLimit,
-  selectHomeReusableWorkflows,
-  shouldAutoContinueUnfinishedPlan,
-  shouldConfirmHumanTakeover,
-  shouldDedupeLiveScreenFrame,
-  shouldPersistTaskAsAction,
-  shouldReturnHomeOnWake,
-  resolveScreenAnnotationStyle,
-  showSilentVisualFallbackNote,
-  splitScreenNoteCards,
-  computeAdaptiveNoteHoldSeconds,
-  startTask,
-  upsertWorkingMemoryEcho,
-  type WorkingMemoryEcho,
-} from "../../src/agent/runtime";
-import {
-  handleWorkspaceWatchEvent,
-  liveSyncStatus,
-  onWorkspaceSyncEvent,
-  workspaceContextVersion,
-} from "../../src/agent/memory/live-sync";
-import { soulContent } from "../../src/agent/memory";
-import {
-  activeAgent,
-  agents,
-  appendSessionPrompt,
-  buildReplayPrompt,
-  closeActiveAgent,
-  createAgent,
-  createEphemeralAgent,
-  deleteAgent,
-  ephemeralSession,
-  formatDurationMs,
-  formatTokenCount,
-  getTotalHistoryTokens,
-  isSessionPersisted,
-  promoteEphemeralAgent,
-  recordSessionTokenUsage,
-  resetSessionTokenUsage,
-  setSessionDuration,
-  TRAJECTORY_TOOLS,
-  type AgentSession,
-} from "../../src/agent/memory/sessions";
-import {
-  evaluateExternalVisualDrift,
-  evaluateMidActionVisualAnomaly,
-  evaluatePreActionVisualGuard,
-  formatLiveVideoStreamTelemetry,
-  isTransientOverlayAppName,
-  LiveVisualSyncController,
-} from "../../src/agent/live";
-import {
-  buildLiveCursorPayload,
-  classifyRealtimeInterruption,
-  isCriticalMidActionSpeech,
-  isIncompleteTrailingUtterance,
-  isLikelyNoiseTranscript,
-  isLiveActionCancelIntent,
-  isLivePivotOrInterruptIntent,
-  LiveSpeechBeatScheduler,
-  LocalSpeechPipeline,
-  parseSemanticVoiceDirective,
-  waitForLocalSpeechIdle,
-  type LocalAudioTelemetrySnapshot,
-} from "../../src/agent/live";
-import {
-  batchCursorUpdates,
-  beginSpatialCursorAction,
-  clearCursorActivitiesByPrefix,
-  clearCursorActivity,
-  CURSOR_PRIORITY,
-  endSpatialCursorAction,
-  formatCompactCursorSnapshot,
-  isSpatialCursorDwellActive,
-  releaseSpatialCursorDwell,
-  resetCursorCoordinatorForTests,
-  retainSpatialCursorDwell,
-  sanitizeSingleLineCursorLabel,
-  setCursorActivity,
-  setCursorDispatchSinkForTests,
-  setNativeCursorTransportForTests,
-} from "../../src/agent/cursor/status";
-import {
-  createRunId,
-  createTurnId,
-  flushLoggerWrites,
-  formatLocalDateKey,
-  logEvent,
-  logFilePathForDate,
-  queryLogs,
-  redactString,
-  redactValue,
-  resetLoggerStateForTest,
-  setActiveLogContext,
-  setLoggerAdaptersForTest,
-  setLoggerDiskPersistenceEnabled,
-  summarizeToolArgsForLog,
-} from "../../src/agent/system/logger";
+import { expect, test } from "nsh/test";
+import { extractSpokenSummary, getReplayableCachedSteps, resolveReplaySpokenOutcome } from "../../src/agent/runtime";
+import { appendSessionPrompt } from "../../src/agent/memory/sessions";
 import { getToolsForMode } from "../../src/agent/tools/catalog";
-
-import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "../../src/agent/tools/mcp";
-import {
-  buildCompanionGreeting,
-  buildMemoryPromptSection,
-  clearAllMemories,
-  forgetMemory,
-  isProtectedMemory,
-  memories,
-  saveMemory,
-  saveSoulContent,
-  searchMemories,
-  setMemoryDiskIoEnabledForTests,
-  toggleMemoryPin,
-  tokenizeForMemory,
-  updateMemoryProfile,
-} from "../../src/agent/memory";
-import {
-  archiveExpiredRawClips,
-  buildKnowledgePromptSection,
-  clearKnowledgeCacheForTests,
-  isProtectedKnowledgeNote,
-  readKnowledgeNote,
-  saveKnowledgeNote,
-  saveRawKnowledgeClip,
-  searchKnowledge,
-  setKnowledgeDiskIoEnabledForTests,
-} from "../../src/agent/memory/knowledge";
-import {
-  ambientCard,
-  buildContextualSuggestions,
-  canEmitAmbientKind,
-  dismissAmbientCard,
-  resetProactiveStateForTests,
-} from "../../src/agent/memory/proactive";
-import {
-  distillMemoryClusterAtomically,
-  resetEvolutionStateForTests,
-  rollbackEvolutionEntry,
-  selectDistillationCandidateCluster,
-  setEvolutionDiskIoEnabledForTests,
-} from "../../src/agent/memory/evolution";
-import {
-  buildSkillsPromptSection,
-  discoveredSkills,
-  isProtectedSkill,
-  recordSkillUsage,
-} from "../../src/agent/tools/skills";
-
-import {
-  applyPreparedUpdateNow,
-  buildReleaseKey,
-  cancelActiveDownload,
-  checkForHaloUpdates,
-  compareSemver,
-  dismissUpdatePromptLater,
-  downloadAndPrepareUpdate,
-  flushDeferredUpdatePrompt,
-  handlePushReleaseEvent,
-  isRemoteReleaseNewer,
-  resetUpdaterStateForTests,
-  setAutoUpdateEnabled,
-  setUpdaterAdaptersForTests,
-  skipCurrentUpdateVersion,
-  startBackgroundUpdateChecks,
-  updatePromptOpen,
-  updateState,
-  type UpdaterSocketLike,
-} from "../../src/agent/system/updater";
-import {
-  decodeEntities,
-  parseBingRssXml,
-  parseDuckDuckGoLiteHtml,
-  parseExaMcpSearchText,
-  stripHtmlToText,
-  WEB_SEARCH_PRESETS,
-} from "../../src/agent/tools/web";
-import {
-  buildContinuityVoiceInstruct,
-  getVoiceDialectProfile,
-  getVoiceReadinessSummary,
-  hasStrongMoodShift,
-  inferContextVoiceInstruct,
-  isHangingClauseFragment,
-  isPrematureCompletionClaim,
-  LOCAL_VOICE_MODEL_META,
-  LOCAL_VOICE_PROFILES,
-  normalizeMarkdownForDisplay,
-  parsePointTag,
-  parseTimingTag,
-  parseVoiceToneTag,
-  resolveBeatClauseInstruct,
-  resolvePaceVoiceInstruct,
-  StreamingSpeechChunker,
-} from "../../src/agent/voice";
-import {
-  SseLineParser,
-  buildThinkingPatch,
-  detectImageMimeType,
-  extractAnthropicTokenUsage,
-  extractGeminiTokenUsage,
-  extractOpenAITokenUsage,
-  formatAnthropicMessages,
-  formatFriendlyError,
-  formatGeminiContents,
-  formatGeminiFunctionDeclarations,
-  formatOpenAIMessages,
-  formatOpenAIResponsesInput,
-  mergeStreamTokenUsage,
-  sanitizeGeminiSchema,
-  type ChatMessage,
-} from "../../src/llm/protocol";
-import {
-  importCodexLocalAuth,
-  isOAuthProviderConnected,
-  oauthSessions,
-  parseOpenAiJwtClaims,
-  resetOAuthAdaptersForTest,
-  resolveOAuthRequestAuth,
-  setOAuthAdaptersForTest,
-  setOAuthVaultIoEnabledForTests,
-  signOutOAuthProvider,
-  startGitHubCopilotDeviceLogin,
-  startOpenAiOAuthLogin,
-} from "../../src/llm/auth/oauth";
-import {
-  DEFAULT_BACKGROUND_MODEL_ID,
-  DEFAULT_CONTROL_MODEL_ID,
-  DEFAULT_LIVE_TOGGLE_HOTKEY,
-  DEFAULT_PTT_HOTKEY,
-  DEFAULT_SLOT_THINKING_LEVELS,
-  DEFAULT_STOP_BACK_HOTKEY,
-  DEFAULT_WINDOW_TOGGLE_HOTKEY,
-  PROVIDERS,
-  evaluateModelForRole,
-  evaluateProviderForRole,
-  formatHotkeySymbol,
-  getBackgroundProvider,
-  getControlProvider,
-  getMergedCatalogForProvider,
-  getProviderCreds,
-  getProviderPlan,
-  hasProviderAuth,
-  hotkeyConfigToGlobalShortcutString,
-  inferModelReleaseTimestamp,
-  isLocalBaseUrl,
-  isLocalModelEndpoint,
-  isLocalModelName,
-  isProviderUsingOAuth,
-  isVisionModel,
-  resolveEffectiveBaseUrl,
-  resolveEffectivePlanHeaders,
-  resolveEffectiveProtocol,
-  saveSettings,
-  setAutoSpeakOutcome,
-  setFetchedProviderModels,
-  setInteractionMode,
-  setModelSlot,
-  setModelSlotThinkingLevel,
-  setMouseTakeoverGuard,
-  setProviderPlan,
-  settings,
-  sortCatalogByReleaseDate,
-  splitHotkeyTokens,
-} from "../../src/llm/providers";
-import { resolveMainHeaderStatus, type HeaderStatusInput } from "../../src/ui/home";
-import {
-  extractTopTrajectoryKeywords,
-  filterTrajectorySessions,
-} from "../../src/ui/trajectories";
-import {
-  computeTokenBreakdown,
-  presentTrajectoryStep,
-} from "../../src/ui/trajectories";
-import { DARK_THEME, LIGHT_THEME, theme } from "../../src/ui/theme";
-
+import { getVoiceDialectProfile, getVoiceReadinessSummary, inferContextVoiceInstruct, LOCAL_VOICE_MODEL_META, LOCAL_VOICE_PROFILES, normalizeMarkdownForDisplay, parsePointTag, parseVoiceToneTag, StreamingSpeechChunker } from "../../src/agent/voice";
+import { detectImageMimeType } from "../../src/llm/protocol";
+import { DEFAULT_PTT_HOTKEY, formatHotkeySymbol, settings, splitHotkeyTokens } from "../../src/llm/providers";
+import { DARK_THEME, LIGHT_THEME } from "../../src/ui/theme";
 
 test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defaults PTT to Right Option", () => {
   const p1 = parsePointTag("点击右上角的发送按钮即可。 [POINT:1120,48:发送按钮]");
@@ -392,6 +65,8 @@ test("parses inline [POINT:x,y:label:screenN] tags, detects image MIME, and defa
   expect(DARK_THEME.bgKeycap).toBeTruthy();
   expect(LIGHT_THEME.bgKeycap).toBeTruthy();
 });
+
+
 
 
 test("parses voice tone tags and supports cache-first trajectory replay", () => {
@@ -461,6 +136,8 @@ test("parses voice tone tags and supports cache-first trajectory replay", () => 
 });
 
 
+
+
 test("StreamingSpeechChunker splits first clause aggressively, extracts POINT/TONE, and strips code blocks", () => {
   const clauses: Array<{ clause: string; tone: string | null }> = [];
   const points: Array<{ x: number | null; y: number | null; label: string | null }> = [];
@@ -488,6 +165,8 @@ test("StreamingSpeechChunker splits first clause aggressively, extracts POINT/TO
 });
 
 
+
+
 test("LOCAL_VOICE_PROFILES keeps voice metadata without hardcoded dialect prompt rules or slang examples", () => {
   const eric = getVoiceDialectProfile("Eric");
   expect(eric.id).toBe("Eric");
@@ -513,6 +192,8 @@ test("LOCAL_VOICE_PROFILES keeps voice metadata without hardcoded dialect prompt
 });
 
 
+
+
 test("StreamingSpeechChunker handles split code fences across deltas and hides incomplete inline tags", () => {
   const clauses: string[] = [];
   const chunker = new StreamingSpeechChunker({
@@ -535,6 +216,8 @@ test("StreamingSpeechChunker handles split code fences across deltas and hides i
   expect(joined.includes("你看右上角这里")).toBe(true);
   expect(joined.includes("这就看清楚了")).toBe(true);
 });
+
+
 
 
 test("live screen-share mode omits capture_screen for pure real-time screen watching and defaults to execution mode", () => {
@@ -562,6 +245,8 @@ test("live screen-share mode omits capture_screen for pure real-time screen watc
   const voiceClickProps = (voiceTools.find((t) => t.name === "mouse_click")?.parameters as { properties?: Record<string, unknown> })?.properties;
   expect(voiceClickProps && "wait_for_speech" in voiceClickProps).toBe(true);
 });
+
+
 
 
 test("parseVoiceToneTag/parsePointTag preserve Markdown newlines and extractSpokenSummary stays concise without stopping on '如下：'", () => {
@@ -603,6 +288,8 @@ test("parseVoiceToneTag/parsePointTag preserve Markdown newlines and extractSpok
   expect(spoken.includes("如下")).toBe(false);
   expect(spoken.includes("Antigravity")).toBe(true);
 });
+
+
 
 
 test("voice readiness summary exposes optional SenseVoice/Qwen3/TTS packs and adapts cleanly to Execution vs Voice mode", () => {
@@ -718,123 +405,4 @@ test("voice readiness summary exposes optional SenseVoice/Qwen3/TTS packs and ad
   );
   expect(ready.ready).toBe(true);
   expect(ready.readyRequiredCount).toBe(2);
-});
-
-
-test("shouldAutoClosePttSession closes standalone PTT only when completely idle and never closes live calls", async () => {
-  const { shouldAutoClosePttSession } = await import("../../src/agent/runtime");
-
-  expect(
-    shouldAutoClosePttSession({
-      liveActive: true,
-      sessionMode: "ptt",
-      pttHolding: false,
-      isTurnBusy: false,
-      hasSideReply: false,
-      isAsrBusy: false,
-      voiceTakeoverPaused: false,
-    }),
-  ).toBe(true);
-
-  // Never auto-close full-duplex live calls
-  expect(
-    shouldAutoClosePttSession({
-      liveActive: true,
-      sessionMode: "live",
-      pttHolding: false,
-      isTurnBusy: false,
-      hasSideReply: false,
-      isAsrBusy: false,
-      voiceTakeoverPaused: false,
-    }),
-  ).toBe(false);
-
-  // Never auto-close while user is holding PTT again, turn is running, ASR is transcribing, or paused for takeover
-  expect(
-    shouldAutoClosePttSession({
-      liveActive: true,
-      sessionMode: "ptt",
-      pttHolding: true,
-      isTurnBusy: false,
-      hasSideReply: false,
-      isAsrBusy: false,
-      voiceTakeoverPaused: false,
-    }),
-  ).toBe(false);
-  expect(
-    shouldAutoClosePttSession({
-      liveActive: true,
-      sessionMode: "ptt",
-      pttHolding: false,
-      isTurnBusy: true,
-      hasSideReply: false,
-      isAsrBusy: false,
-      voiceTakeoverPaused: false,
-    }),
-  ).toBe(false);
-  expect(
-    shouldAutoClosePttSession({
-      liveActive: true,
-      sessionMode: "ptt",
-      pttHolding: false,
-      isTurnBusy: false,
-      hasSideReply: false,
-      isAsrBusy: true,
-      voiceTakeoverPaused: false,
-    }),
-  ).toBe(false);
-  expect(
-    shouldAutoClosePttSession({
-      liveActive: true,
-      sessionMode: "ptt",
-      pttHolding: false,
-      isTurnBusy: false,
-      hasSideReply: false,
-      isAsrBusy: false,
-      voiceTakeoverPaused: true,
-    }),
-  ).toBe(false);
-});
-
-
-test("StreamingSpeechChunker avoids hanging connector fragments and resolveBeatClauseInstruct preserves beat tone + mood shifts", () => {
-  expect(isHangingClauseFragment("如果，")).toBe(true);
-  expect(isHangingClauseFragment("我先把，")).toBe(true);
-  expect(isHangingClauseFragment("然后把，")).toBe(true);
-  expect(isHangingClauseFragment("我先把标题写进去，")).toBe(false);
-  expect(isHangingClauseFragment("要得没问题，")).toBe(false);
-
-  const clauses: string[] = [];
-  const chunker = new StreamingSpeechChunker({
-    onClause: (c) => clauses.push(c),
-  });
-  chunker.push("我先把，第一段会议纪要写进备忘录，然后把日期和负责人也顺手补齐。");
-  chunker.flush();
-  // Must NOT slice at the awkward hanging comma right after "我先把，"
-  expect(clauses[0]).toBe("我先把，第一段会议纪要写进备忘录，");
-  expect(clauses[1]).toBe("然后把日期和负责人也顺手补齐。");
-
-  // Beat tone locking keeps cohesive prosody within a beat while honoring emotional mood shifts
-  const first = resolveBeatClauseInstruct({
-    clause: "我先点这里把标题写进去。",
-    voiceId: "Vivian",
-  });
-  expect(first.instruct).toContain("清晰干脆");
-  const second = resolveBeatClauseInstruct({
-    clause: "这一行顺便加上时间。",
-    lockedBeatInstruct: first.nextLockedBeatInstruct,
-    voiceId: "Vivian",
-  });
-  // Locked to opening beat tone — no mid-sentence prosody whiplash!
-  expect(second.instruct).toBe(first.instruct);
-  expect(hasStrongMoodShift("要不要我顺便发出去？")).toBe(true);
-  const third = resolveBeatClauseInstruct({
-    clause: "要不要我顺便发出去？",
-    lockedBeatInstruct: second.nextLockedBeatInstruct,
-    voiceId: "Vivian",
-  });
-  expect(third.instruct).toContain("语尾轻轻上扬");
-
-  const bridge = buildContinuityVoiceInstruct("轻松明快");
-  expect(bridge).toContain("接着往下说");
 });

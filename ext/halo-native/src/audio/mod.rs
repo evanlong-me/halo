@@ -1,3 +1,5 @@
+mod dsp_aec;
+mod playback_engine;
 pub mod ca;
 pub mod auth;
 pub mod devices;

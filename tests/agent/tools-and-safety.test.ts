@@ -1,339 +1,13 @@
 import "../helpers/test-utils";
-import { setColorScheme } from "nsh";
-import { expect, open, test } from "nsh/test";
-import { Native } from "../../src/native";
-import {
-  buildEffectiveSystemPrompt,
-  buildLocalFallbackSummary,
-  buildSplitSystemPrompt,
-  findSafeSplitIndex,
-  formatTaskPlanMarkdown,
-  isContextOverflowError,
-  pruneEphemeralPayloads,
-  sanitizeMessageHistory,
-} from "../../src/agent/memory/context";
-import { HandMotorBus, isSoftLiftCapableTool } from "../../src/agent/cursor/hand-bus";
-import { InputGuard } from "../../src/agent/cursor/input-guard";
-import { StreamingActionQueue } from "../../src/agent/tools/action-queue";
-import { buildAppAwareMemoryHint } from "../../src/agent/memory/knowledge";
-import {
-  buildOpenRouterSyncState,
-  mapOpenRouterModelToDirectProvider,
-  openRouterCatalogState,
-  parseRawOpenRouterModels,
-  resetOpenRouterCatalogForTest,
-} from "../../src/llm/providers";
-import {
-  buildAnthropicCachedPayloadParts,
-  callModel,
-  formatFriendlyHttpError,
-  isNonRetryableQuotaError,
-  resetThinkingCompatibilityCachesForTest,
-  resolveAdaptiveFirstByteTimeoutMs,
-  tryParseCompleteToolArgsObject,
-} from "../../src/llm/protocol";
-import {
-  annotateInterruptedAssistantHistory,
-  assessToolRisk,
-  buildGuiTraceEntry,
-  buildSystemPromptParts,
-  buildWorkingMemoryEchoSection,
-  canStreamExecuteVoiceTool,
-  decidePreToolSpeechGate,
-  decideTaskRouting,
-  extractSpokenSummary,
-  formatCompositeLayoutSummary,
-  getReplayableCachedSteps,
-  isConcurrentSafeTool,
-  isExplicitScreenQuery,
-  isForbiddenGuiShellCommand,
-  isGuiStateMutationTool,
-  isSubstantiveActionTool,
-  isVisibleDesktopActionTool,
-  isVisualTeardownToolCall,
-  openAgent,
-  parseSketchStrokesArg,
-  parseSketchStrokesDetailedArg,
-  parseSoftResetIntent,
-  partitionToolCallBatch,
-  resetFlowStateForTests,
-  resolveReplaySpokenOutcome,
-  resolveTargetCoords,
-  runWithConcurrencyLimit,
-  selectHomeReusableWorkflows,
-  shouldAutoContinueUnfinishedPlan,
-  shouldConfirmHumanTakeover,
-  shouldDedupeLiveScreenFrame,
-  shouldPersistTaskAsAction,
-  shouldReturnHomeOnWake,
-  resolveScreenAnnotationStyle,
-  showSilentVisualFallbackNote,
-  splitScreenNoteCards,
-  computeAdaptiveNoteHoldSeconds,
-  startTask,
-  upsertWorkingMemoryEcho,
-  type WorkingMemoryEcho,
-} from "../../src/agent/runtime";
-import {
-  handleWorkspaceWatchEvent,
-  liveSyncStatus,
-  onWorkspaceSyncEvent,
-  workspaceContextVersion,
-} from "../../src/agent/memory/live-sync";
-import { soulContent } from "../../src/agent/memory";
-import {
-  activeAgent,
-  agents,
-  appendSessionPrompt,
-  buildReplayPrompt,
-  closeActiveAgent,
-  createAgent,
-  createEphemeralAgent,
-  deleteAgent,
-  ephemeralSession,
-  formatDurationMs,
-  formatTokenCount,
-  getTotalHistoryTokens,
-  isSessionPersisted,
-  promoteEphemeralAgent,
-  recordSessionTokenUsage,
-  resetSessionTokenUsage,
-  setSessionDuration,
-  TRAJECTORY_TOOLS,
-  type AgentSession,
-} from "../../src/agent/memory/sessions";
-import {
-  evaluateExternalVisualDrift,
-  evaluateMidActionVisualAnomaly,
-  evaluatePreActionVisualGuard,
-  formatLiveVideoStreamTelemetry,
-  isTransientOverlayAppName,
-  LiveVisualSyncController,
-} from "../../src/agent/live";
-import {
-  buildLiveCursorPayload,
-  classifyRealtimeInterruption,
-  isCriticalMidActionSpeech,
-  isIncompleteTrailingUtterance,
-  isLikelyNoiseTranscript,
-  isLiveActionCancelIntent,
-  isLivePivotOrInterruptIntent,
-  LiveSpeechBeatScheduler,
-  LocalSpeechPipeline,
-  parseSemanticVoiceDirective,
-  waitForLocalSpeechIdle,
-  type LocalAudioTelemetrySnapshot,
-} from "../../src/agent/live";
-import {
-  batchCursorUpdates,
-  beginSpatialCursorAction,
-  clearCursorActivitiesByPrefix,
-  clearCursorActivity,
-  CURSOR_PRIORITY,
-  endSpatialCursorAction,
-  formatCompactCursorSnapshot,
-  isSpatialCursorDwellActive,
-  releaseSpatialCursorDwell,
-  resetCursorCoordinatorForTests,
-  retainSpatialCursorDwell,
-  sanitizeSingleLineCursorLabel,
-  setCursorActivity,
-  setCursorDispatchSinkForTests,
-  setNativeCursorTransportForTests,
-} from "../../src/agent/cursor/status";
-import {
-  createRunId,
-  createTurnId,
-  flushLoggerWrites,
-  formatLocalDateKey,
-  logEvent,
-  logFilePathForDate,
-  queryLogs,
-  redactString,
-  redactValue,
-  resetLoggerStateForTest,
-  setActiveLogContext,
-  setLoggerAdaptersForTest,
-  setLoggerDiskPersistenceEnabled,
-  summarizeToolArgsForLog,
-} from "../../src/agent/system/logger";
+import { expect, test } from "nsh/test";
+import { assessToolRisk, isConcurrentSafeTool, isForbiddenGuiShellCommand, isGuiStateMutationTool, partitionToolCallBatch, runWithConcurrencyLimit, shouldConfirmHumanTakeover } from "../../src/agent/runtime";
+import { buildReplayPrompt, TRAJECTORY_TOOLS, type AgentSession } from "../../src/agent/memory/sessions";
+import { classifyRealtimeInterruption } from "../../src/agent/live";
 import { getToolsForMode } from "../../src/agent/tools/catalog";
-
 import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "../../src/agent/tools/mcp";
-import {
-  buildCompanionGreeting,
-  buildMemoryPromptSection,
-  clearAllMemories,
-  forgetMemory,
-  isProtectedMemory,
-  memories,
-  saveMemory,
-  saveSoulContent,
-  searchMemories,
-  setMemoryDiskIoEnabledForTests,
-  toggleMemoryPin,
-  tokenizeForMemory,
-  updateMemoryProfile,
-} from "../../src/agent/memory";
-import {
-  archiveExpiredRawClips,
-  buildKnowledgePromptSection,
-  clearKnowledgeCacheForTests,
-  isProtectedKnowledgeNote,
-  readKnowledgeNote,
-  saveKnowledgeNote,
-  saveRawKnowledgeClip,
-  searchKnowledge,
-  setKnowledgeDiskIoEnabledForTests,
-} from "../../src/agent/memory/knowledge";
-import {
-  ambientCard,
-  buildContextualSuggestions,
-  canEmitAmbientKind,
-  dismissAmbientCard,
-  resetProactiveStateForTests,
-} from "../../src/agent/memory/proactive";
-import {
-  distillMemoryClusterAtomically,
-  resetEvolutionStateForTests,
-  rollbackEvolutionEntry,
-  selectDistillationCandidateCluster,
-  setEvolutionDiskIoEnabledForTests,
-} from "../../src/agent/memory/evolution";
-import {
-  buildSkillsPromptSection,
-  discoveredSkills,
-  isProtectedSkill,
-  recordSkillUsage,
-} from "../../src/agent/tools/skills";
-
-import {
-  applyPreparedUpdateNow,
-  buildReleaseKey,
-  cancelActiveDownload,
-  checkForHaloUpdates,
-  compareSemver,
-  dismissUpdatePromptLater,
-  downloadAndPrepareUpdate,
-  flushDeferredUpdatePrompt,
-  handlePushReleaseEvent,
-  isRemoteReleaseNewer,
-  resetUpdaterStateForTests,
-  setAutoUpdateEnabled,
-  setUpdaterAdaptersForTests,
-  skipCurrentUpdateVersion,
-  startBackgroundUpdateChecks,
-  updatePromptOpen,
-  updateState,
-  type UpdaterSocketLike,
-} from "../../src/agent/system/updater";
-import {
-  decodeEntities,
-  parseBingRssXml,
-  parseDuckDuckGoLiteHtml,
-  parseExaMcpSearchText,
-  stripHtmlToText,
-  WEB_SEARCH_PRESETS,
-} from "../../src/agent/tools/web";
-import {
-  buildContinuityVoiceInstruct,
-  getVoiceDialectProfile,
-  getVoiceReadinessSummary,
-  hasStrongMoodShift,
-  inferContextVoiceInstruct,
-  isHangingClauseFragment,
-  isPrematureCompletionClaim,
-  LOCAL_VOICE_MODEL_META,
-  LOCAL_VOICE_PROFILES,
-  normalizeMarkdownForDisplay,
-  parsePointTag,
-  parseTimingTag,
-  parseVoiceToneTag,
-  resolveBeatClauseInstruct,
-  resolvePaceVoiceInstruct,
-  StreamingSpeechChunker,
-} from "../../src/agent/voice";
-import {
-  SseLineParser,
-  buildThinkingPatch,
-  detectImageMimeType,
-  extractAnthropicTokenUsage,
-  extractGeminiTokenUsage,
-  extractOpenAITokenUsage,
-  formatAnthropicMessages,
-  formatFriendlyError,
-  formatGeminiContents,
-  formatGeminiFunctionDeclarations,
-  formatOpenAIMessages,
-  formatOpenAIResponsesInput,
-  mergeStreamTokenUsage,
-  sanitizeGeminiSchema,
-  type ChatMessage,
-} from "../../src/llm/protocol";
-import {
-  importCodexLocalAuth,
-  isOAuthProviderConnected,
-  oauthSessions,
-  parseOpenAiJwtClaims,
-  resetOAuthAdaptersForTest,
-  resolveOAuthRequestAuth,
-  setOAuthAdaptersForTest,
-  setOAuthVaultIoEnabledForTests,
-  signOutOAuthProvider,
-  startGitHubCopilotDeviceLogin,
-  startOpenAiOAuthLogin,
-} from "../../src/llm/auth/oauth";
-import {
-  DEFAULT_BACKGROUND_MODEL_ID,
-  DEFAULT_CONTROL_MODEL_ID,
-  DEFAULT_LIVE_TOGGLE_HOTKEY,
-  DEFAULT_PTT_HOTKEY,
-  DEFAULT_SLOT_THINKING_LEVELS,
-  DEFAULT_STOP_BACK_HOTKEY,
-  DEFAULT_WINDOW_TOGGLE_HOTKEY,
-  PROVIDERS,
-  evaluateModelForRole,
-  evaluateProviderForRole,
-  formatHotkeySymbol,
-  getBackgroundProvider,
-  getControlProvider,
-  getMergedCatalogForProvider,
-  getProviderCreds,
-  getProviderPlan,
-  hasProviderAuth,
-  hotkeyConfigToGlobalShortcutString,
-  inferModelReleaseTimestamp,
-  isLocalBaseUrl,
-  isLocalModelEndpoint,
-  isLocalModelName,
-  isProviderUsingOAuth,
-  isVisionModel,
-  resolveEffectiveBaseUrl,
-  resolveEffectivePlanHeaders,
-  resolveEffectiveProtocol,
-  saveSettings,
-  setAutoSpeakOutcome,
-  setFetchedProviderModels,
-  setInteractionMode,
-  setModelSlot,
-  setModelSlotThinkingLevel,
-  setMouseTakeoverGuard,
-  setProviderPlan,
-  settings,
-  sortCatalogByReleaseDate,
-  splitHotkeyTokens,
-} from "../../src/llm/providers";
-import { resolveMainHeaderStatus, type HeaderStatusInput } from "../../src/ui/home";
-import {
-  extractTopTrajectoryKeywords,
-  filterTrajectorySessions,
-} from "../../src/ui/trajectories";
-import {
-  computeTokenBreakdown,
-  presentTrajectoryStep,
-} from "../../src/ui/trajectories";
-import { DARK_THEME, LIGHT_THEME, theme } from "../../src/ui/theme";
-
+import { buildSkillsPromptSection, discoveredSkills, isProtectedSkill, recordSkillUsage } from "../../src/agent/tools/skills";
+import { parseBingRssXml, parseExaMcpSearchText, stripHtmlToText, WEB_SEARCH_PRESETS } from "../../src/agent/tools/web";
+import { getBackgroundProvider, setModelSlot, settings } from "../../src/llm/providers";
 
 test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scripting", () => {
   const controlTools = getToolsForMode(true);
@@ -426,6 +100,8 @@ test("control mode includes pure mouse/keyboard + circle tools, excludes GUI scr
 });
 
 
+
+
 test("Agent web search presets default to zero-key auto and parse Exa MCP results", () => {
   expect(settings().webSearchPreset).toBe("auto");
   expect(WEB_SEARCH_PRESETS.some((p) => p.id === "auto" && !p.needsKey)).toBe(true);
@@ -449,6 +125,8 @@ test("Agent web search presets default to zero-key auto and parse Exa MCP result
   expect(parsed[0].snippet).toContain("long-term memory");
   expect(parsed[1].url).toBe("https://agentskills.io/");
 });
+
+
 
 
 test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly", () => {
@@ -484,6 +162,8 @@ test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly"
 });
 
 
+
+
 test("classifies high-risk Action Guard tools, protects skills, and routes background fast model", () => {
   expect(assessToolRisk("run_shell", { command: "ls -la ~/Desktop" }).requiresConfirmation).toBe(false);
   expect(assessToolRisk("run_shell", { command: "rm -rf ~/Downloads/old" }).requiresConfirmation).toBe(true);
@@ -513,6 +193,8 @@ test("classifies high-risk Action Guard tools, protects skills, and routes backg
 });
 
 
+
+
 test("pure-vision tool catalog omits get_ui_tree and uses direct visual coordinates", () => {
   const tools = getToolsForMode(true);
   expect(tools.some((t) => t.name === "get_ui_tree")).toBe(false);
@@ -522,6 +204,8 @@ test("pure-vision tool catalog omits get_ui_tree and uses direct visual coordina
   expect(Boolean(props.coordinate_space)).toBe(true);
   expect(Boolean(props.screen)).toBe(true);
 });
+
+
 
 
 test("Halo Board tools are removed in favor of direct on-screen drawing/writing, and clipboard/shell schemas are exposed", () => {
@@ -544,6 +228,8 @@ test("Halo Board tools are removed in favor of direct on-screen drawing/writing,
 });
 
 
+
+
 test("single-step GUI guard blocks blind multi-step UI mutations while allowing non-UI prep and observations", () => {
   // UI-mutating desktop tools are classified accurately
   for (const t of [
@@ -564,6 +250,8 @@ test("single-step GUI guard blocks blind multi-step UI mutations while allowing 
 });
 
 
+
+
 test("pure-vision tool exposure and mid-run steer/cancel routing stay unobstructed", () => {
   // screen_sweep_sample exposed only when vision is enabled
   expect(getToolsForMode(true).some((t) => t.name === "screen_sweep_sample")).toBe(true);
@@ -577,6 +265,8 @@ test("pure-vision tool exposure and mid-run steer/cancel routing stay unobstruct
     expect(classifyRealtimeInterruption(phrase, { hasActiveTask: true })).toBe("cancel");
   }
 });
+
+
 
 
 test("Agent concurrent tool scheduler parallelizes contiguous read-only calls while keeping GUI mutations strictly serial", async () => {
@@ -623,6 +313,8 @@ test("Agent concurrent tool scheduler parallelizes contiguous read-only calls wh
 });
 
 
+
+
 test("formatProtectedWindowsNotice surfaces NSWindowSharingNone windows (e.g. WeChat) clearly", async () => {
   const { formatProtectedWindowsNotice } = await import("../../src/agent/runtime");
   expect(formatProtectedWindowsNotice([])).toBe("");
@@ -651,6 +343,8 @@ test("formatProtectedWindowsNotice surfaces NSWindowSharingNone windows (e.g. We
   expect(notice).toContain("NSWindowSharingNone");
   expect(notice).toContain("standalone window");
 });
+
+
 
 
 test("shouldConfirmHumanTakeover requires sustained movement or deliberate drag/large sweep to prevent false pauses", () => {

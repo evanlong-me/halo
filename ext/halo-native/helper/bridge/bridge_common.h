@@ -31,6 +31,13 @@ enum {
 int32_t halo_ensure_windows_shareable(void);
 void haloInvalidateCachedShareableContent(void);
 void halo_bridge_free_str(char *ptr);
+void haloResetActionEpochSeqs(void);
+NSArray<NSDictionary *> *collectProtectedWindowsOnScreens(
+    const CGRect *screenBounds,
+    NSUInteger screenCount,
+    pid_t selfPid,
+    pid_t cursorPid
+);
 NSLock *haloPasteboardLock(void);
 NSString *classifySckErrorCode(NSError *err, BOOL timedOut);
 uint64_t computeBGRAPixelBufferHashAndSig(CVPixelBufferRef pixelBuffer, uint8_t *outSig);
@@ -73,6 +80,7 @@ void pickAlignedResolution(
 // Lightweight persistent SCStream frame cache used by Realtime live perception so we avoid
 // repeatedly spinning up and tearing down SCScreenshotManager sessions during concurrent recording.
 @interface HaloStreamFrameCache : NSObject <SCStreamOutput, SCStreamDelegate> {
+    @package
     NSCondition *_frameCond;
     CVPixelBufferRef _latestBuffer;
     uint8_t _latestSig[kHaloSigLen];
@@ -83,6 +91,10 @@ void pickAlignedResolution(
     pid_t _baselineFrontPid;
     double _lastChangeRatio;
     CFAbsoluteTime _lastMeaningfulChangeAt;
+    uint64_t _latestSeq;
+    uint64_t _latestHash;
+    uint64_t _lastReadSeq;
+    CFAbsoluteTime _latestFrameAt;
 }
 @property(nonatomic, strong) SCStream *stream;
 @property(nonatomic, strong) dispatch_queue_t sampleQueue;

@@ -1,0 +1,150 @@
+#import "cursor_common.h"
+
+@implementation HaloCircleOverlayView (Badges)
+
+- (void)drawResizeCursorInContext:(CGContextRef)ctx
+                           center:(CGPoint)c
+                            scale:(CGFloat)scale
+                         angleDeg:(CGFloat)deg
+                          darkMix:(CGFloat)dm {
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, c.x, c.y);
+    CGContextRotateCTM(ctx, deg * M_PI / 180.0);
+    CGFloat L = 7.8 * scale;
+    CGFloat head = 3.9 * scale;
+    CGFloat shaft = 1.45 * scale;
+
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathMoveToPoint(p, NULL, -L, 0.0);
+    CGPathAddLineToPoint(p, NULL, -L + head, -head);
+    CGPathAddLineToPoint(p, NULL, -L + head, -shaft);
+    CGPathAddLineToPoint(p, NULL, L - head, -shaft);
+    CGPathAddLineToPoint(p, NULL, L - head, -head);
+    CGPathAddLineToPoint(p, NULL, L, 0.0);
+    CGPathAddLineToPoint(p, NULL, L - head, head);
+    CGPathAddLineToPoint(p, NULL, L - head, shaft);
+    CGPathAddLineToPoint(p, NULL, -L + head, shaft);
+    CGPathAddLineToPoint(p, NULL, -L + head, head);
+    CGPathCloseSubpath(p);
+
+    // Halo white-fill + crisp dark adaptive outline aesthetic
+    CGContextAddPath(ctx, p);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillPath(ctx);
+
+    CGFloat borderAlpha = lerpF(0.92, 0.34, dm);
+    CGContextAddPath(ctx, p);
+    CGContextSetRGBStrokeColor(ctx, lerpF(0.07, 0.0, dm), lerpF(0.07, 0.0, dm), lerpF(0.09, 0.0, dm), borderAlpha);
+    CGContextSetLineWidth(ctx, 1.35);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextStrokePath(ctx);
+
+    CGPathRelease(p);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawCrosshairCursorInContext:(CGContextRef)ctx
+                              center:(CGPoint)c
+                               scale:(CGFloat)scale
+                             darkMix:(CGFloat)dm {
+    CGFloat arm = 7.5 * scale;
+    CGFloat gap = 2.0 * scale;
+    CGFloat outR = lerpF(1.0, 0.06, dm);
+    CGFloat outG = lerpF(1.0, 0.06, dm);
+    CGFloat outB = lerpF(1.0, 0.08, dm);
+    CGFloat fgR = lerpF(0.08, 0.98, dm);
+    CGFloat fgG = lerpF(0.08, 0.98, dm);
+    CGFloat fgB = lerpF(0.11, 1.00, dm);
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineWidth(ctx, 2.6);
+    CGContextSetRGBStrokeColor(ctx, outR, outG, outB, 0.85);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - arm, c.y);
+    CGContextAddLineToPoint(ctx, c.x - gap, c.y);
+    CGContextMoveToPoint(ctx, c.x + gap, c.y);
+    CGContextAddLineToPoint(ctx, c.x + arm, c.y);
+    CGContextMoveToPoint(ctx, c.x, c.y - arm);
+    CGContextAddLineToPoint(ctx, c.x, c.y - gap);
+    CGContextMoveToPoint(ctx, c.x, c.y + gap);
+    CGContextAddLineToPoint(ctx, c.x, c.y + arm);
+    CGContextStrokePath(ctx);
+
+    CGContextSetLineWidth(ctx, 1.3);
+    CGContextSetRGBStrokeColor(ctx, fgR, fgG, fgB, 0.98);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - arm, c.y);
+    CGContextAddLineToPoint(ctx, c.x - gap, c.y);
+    CGContextMoveToPoint(ctx, c.x + gap, c.y);
+    CGContextAddLineToPoint(ctx, c.x + arm, c.y);
+    CGContextMoveToPoint(ctx, c.x, c.y - arm);
+    CGContextAddLineToPoint(ctx, c.x, c.y - gap);
+    CGContextMoveToPoint(ctx, c.x, c.y + gap);
+    CGContextAddLineToPoint(ctx, c.x, c.y + arm);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawNotAllowedBadgeAt:(CGPoint)c radius:(CGFloat)r inContext:(CGContextRef)ctx {
+    CGContextSaveGState(ctx);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.96);
+    CGContextFillEllipseInRect(ctx, CGRectMake(c.x - r - 0.8, c.y - r - 0.8, (r + 0.8) * 2.0, (r + 0.8) * 2.0));
+    CGContextSetRGBStrokeColor(ctx, 0.92, 0.28, 0.24, 0.96);
+    CGContextSetLineWidth(ctx, 1.5);
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(c.x - r + 0.8, c.y - r + 0.8, (r - 0.8) * 2.0, (r - 0.8) * 2.0));
+    CGFloat d = (r - 1.2) * 0.707;
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, c.x - d, c.y - d);
+    CGContextAddLineToPoint(ctx, c.x + d, c.y + d);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawZoomCursorInContext:(CGContextRef)ctx
+                         center:(CGPoint)c
+                          scale:(CGFloat)scale
+                         zoomIn:(BOOL)zoomIn {
+    CGContextSaveGState(ctx);
+    CGFloat r = 5.4 * scale;
+    CGPoint lens = CGPointMake(c.x - 1.0, c.y - 1.0);
+    // Handle
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.95);
+    CGContextSetLineWidth(ctx, 4.2 * scale);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, lens.x + r * 0.72, lens.y + r * 0.72);
+    CGContextAddLineToPoint(ctx, lens.x + r * 1.65, lens.y + r * 1.65);
+    CGContextStrokePath(ctx);
+
+    CGContextSetRGBStrokeColor(ctx, 0.08, 0.08, 0.10, 0.98);
+    CGContextSetLineWidth(ctx, 2.1 * scale);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, lens.x + r * 0.72, lens.y + r * 0.72);
+    CGContextAddLineToPoint(ctx, lens.x + r * 1.65, lens.y + r * 1.65);
+    CGContextStrokePath(ctx);
+
+    // Lens circle
+    CGRect lensRect = CGRectMake(lens.x - r, lens.y - r, r * 2.0, r * 2.0);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.92);
+    CGContextFillEllipseInRect(ctx, lensRect);
+    CGContextSetRGBStrokeColor(ctx, 0.08, 0.08, 0.10, 0.96);
+    CGContextSetLineWidth(ctx, 1.5 * scale);
+    CGContextStrokeEllipseInRect(ctx, lensRect);
+
+    // Plus / Minus glyph
+    CGFloat arm = 2.6 * scale;
+    CGContextSetLineWidth(ctx, 1.4 * scale);
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, lens.x - arm, lens.y);
+    CGContextAddLineToPoint(ctx, lens.x + arm, lens.y);
+    if (zoomIn) {
+        CGContextMoveToPoint(ctx, lens.x, lens.y - arm);
+        CGContextAddLineToPoint(ctx, lens.x, lens.y + arm);
+    }
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+
+@end

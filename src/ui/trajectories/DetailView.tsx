@@ -50,6 +50,7 @@ import { TEXT_BASE, theme, TRANSITION_FAST } from "../theme";
 
 import { computeTokenBreakdown, extractSessionApps, formatTokenBadge, presentTrajectoryStep, sessionModeLabel, stepAccentColor, stepActionIcon, stepKindLabel, summarizeStepKindChips } from "./presenter";
 import { DetailMetricsCard } from "./DetailMetricsCard";
+import { DetailOutcomeCard } from "./DetailOutcomeCard";
 import { StepTimelineCard } from "./StepTimelineCard";
 
 
@@ -425,139 +426,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
       <StepTimelineCard steps={steps} liveToolLogs={liveToolLogs} />
 
       {/* Action Outcome & Voice Readout */}
-      <View>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingHorizontal: 4,
-            marginBottom: 6,
-            gap: 8,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-            <If when={replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking}>
-              <StatusDot color={theme().emerald} size={3.5} pulse />
-            </If>
-            <If when={!(replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking)}>
-              <SvgIcon src={volumeIcon} size={11.5} color={theme().textMuted} />
-            </If>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 11,
-                fontWeight: "500",
-                color: theme().textMuted,
-              }}
-            >
-              执行结果
-            </Text>
-          </View>
-          <If when={Boolean(displayOutcome()) && agentStatus() !== "running"}>
-            <UIButton
-              label={
-                replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking
-                  ? "停止播报"
-                  : "播报"
-              }
-              icon={volumeIcon}
-              variant="secondary"
-              size="sm"
-              tone={() =>
-                replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking
-                  ? "emerald"
-                  : "default"
-              }
-              onPress={() => {
-                const text = displayOutcome();
-                if (!text) return;
-                playSfx("confirm");
-                const spoken = extractSpokenSummary(text) || text;
-                void toggleSpeakOutcome(spoken, currentSession()?.prompt ?? "");
-              }}
-            />
-          </If>
-        </View>
-        <View
-          style={{
-            ...settingsCardStyle(),
-            paddingHorizontal: 14,
-            paddingVertical: 11,
-            flexDirection: "row",
-            alignItems: "flex-start",
-            gap: 10,
-          }}
-        >
-          <View style={{ flex: 1 }}>
-            <If when={Boolean(displayOutcome())}>
-              <TextView
-                markdown={normalizeMarkdownForDisplay(displayOutcome())}
-                selectable
-                links="open"
-                options={{ streaming: agentStatus() === "running" }}
-                codeBlockActions={[{ id: "copy" }]}
-                onCodeBlockAction={() => playSfx("confirm")}
-                styles={{
-                  root: {
-                    ...TEXT_BASE,
-                    fontSize: 12.5,
-                    lineHeight: 19,
-                    color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                  },
-                  paragraph: {
-                    ...TEXT_BASE,
-                    fontSize: 12.5,
-                    lineHeight: 19,
-                    marginBottom: 6,
-                    color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                  },
-                  heading1: {
-                    ...TEXT_BASE,
-                    fontSize: 13.5,
-                    fontWeight: "600",
-                    marginTop: 6,
-                    marginBottom: 4,
-                    color: theme().textPrimary,
-                  },
-                  heading2: {
-                    ...TEXT_BASE,
-                    fontSize: 13,
-                    fontWeight: "600",
-                    marginTop: 6,
-                    marginBottom: 4,
-                    color: theme().textPrimary,
-                  },
-                  heading3: {
-                    ...TEXT_BASE,
-                    fontSize: 12.5,
-                    fontWeight: "600",
-                    marginTop: 6,
-                    marginBottom: 3,
-                    color: theme().textPrimary,
-                  },
-                  listItem: {
-                    ...TEXT_BASE,
-                    fontSize: 12.5,
-                    lineHeight: 19,
-                    marginBottom: 3,
-                    color: replayStage() === "speak" ? theme().emerald : theme().textBody,
-                  },
-                }}
-              />
-            </If>
-            <If when={!displayOutcome()}>
-              <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
-                {agentStatus() === "running"
-                  ? "等待执行完成…"
-                  : agentStatus() === "error"
-                    ? "任务未完成，暂无播报"
-                    : "暂无播报内容"}
-              </Text>
-            </If>
-          </View>
-        </View>
-      </View>
+      <DetailOutcomeCard displayOutcome={displayOutcome} />
     </View>
   );
 }

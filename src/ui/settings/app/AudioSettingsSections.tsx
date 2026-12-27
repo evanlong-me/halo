@@ -1,336 +1,39 @@
-import { chevronsUpDownIcon, downloadIcon, keyboardIcon, shieldIcon, slidersIcon, trashIcon, volumeIcon } from "../../icons";
-import { Scroll, Text, View } from "nsh";
+import { chevronsUpDownIcon, volumeIcon } from "../../icons";
+import { Text, View } from "nsh";
 import { Select } from "nsh/base";
-import {
-  cancelPttKeyCapture,
-  pttCapturingTarget,
-  startPttKeyCapture,
-  syncPttConfig,
-} from "../../../agent/voice/ptt";
 import { playSfx, syncSfxEnabled } from "../../../agent/voice/sfx";
-import { getCurrentVersionSummary } from "../../../agent/system/updater";
 import {
-  cancelVoiceDownload,
-  deleteVoiceModel,
-  downloadRequiredVoiceModels,
-  downloadVoiceModel,
-  formatBytes,
-  formatSpeed,
   getVoiceDialectProfile,
   getVoiceReadinessSummary,
-  isLocalVoiceReady,
   isTtsReady,
-  LOCAL_VOICE_MODEL_META,
   previewingVoiceId,
   previewLocalVoice,
-  refreshVoiceStatus,
   stopVoiceAll,
-  voiceNotice,
   voiceStatus,
 } from "../../../agent/voice";
 import {
-  DEFAULT_LIVE_TOGGLE_HOTKEY,
-  DEFAULT_PTT_HOTKEY,
-  DEFAULT_STOP_BACK_HOTKEY,
-  DEFAULT_WINDOW_TOGGLE_HOTKEY,
-  formatHotkeySymbol,
-  isSameHotkey,
   isVoiceInteractionMode,
   setInteractionMode,
-  setLiveToggleEnabled,
-  setLiveToggleHotkey,
   setLocalAsrEngine,
   setLocalTtsVoice,
-  setMouseTakeoverGuard,
-  setPttEnabled,
-  setPttHotkey,
   setSoundEffectsEnabled,
-  setStopBackHotkey,
-  setWindowToggleHotkey,
   settings,
 } from "../../../llm/providers";
-import type { LocalModelId, PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget, VoiceModelState } from "../../../native";
-import { NetworkSettingsSection, UpdateSettingsSection } from "./index";
 import {
-  ChoiceChip,
-  DownloadProgressBar,
-  footerBarStyle,
-  IconButton,
-  Keycap,
-  PageHeader,
   PillToggle,
   SegmentedControl,
   settingsCardStyle,
   SettingsGroupHeader,
-  SmoothTabTransition,
-  StatusDot,
   SvgIcon,
   UIButton,
 } from "../../primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../../theme";
+import { createOfflinePacksSection } from "./OfflineVoicePacksSection";
 
-export function createOfflineVoiceRenderers(voiceReadiness: () => ReturnType<typeof getVoiceReadinessSummary>) {
-  const canOneClickDownloadRequired = () => {
-    const st = voiceStatus();
-    const asrIdle = st.asr.status === "not_downloaded" || st.asr.status === "error";
-    const ttsIdle = st.tts.status === "not_downloaded" || st.tts.status === "error";
-    return !isLocalVoiceReady() && (asrIdle || ttsIdle);
-  };
-
-  const renderOfflineModelRow = (opts: {
-    id: LocalModelId;
-    state: () => VoiceModelState;
-    fallbackTotalBytes: number;
-    borderedBottom?: boolean;
-  }) => {
-    const meta = LOCAL_VOICE_MODEL_META[opts.id];
-    const st = opts.state;
-    const isDownloading = () => st().status === "downloading";
-    const isReady = () => st().status === "ready";
-    const isError = () => st().status === "error";
-    const isIndeterminate = () =>
-      isDownloading() && (st().progress <= 0 || st().currentFile.startsWith("正在"));
-
-    const detailLine = () => {
-      const s = st();
-      if (s.status === "downloading") {
-        if (s.currentFile.startsWith("正在")) return s.currentFile;
-        return [formatSpeed(s.speedBytesPerSec), s.sourceLabel].filter(Boolean).join(" · ") || "正在拉取模型文件…";
-      }
-      if (s.status === "ready") {
-        return `已就绪 · ${formatBytes(s.downloadedBytes)}`;
-      }
-      if (s.status === "error") {
-        return s.error || "下载失败，请重试";
-      }
-      return `${meta.summary} · 约 ${formatBytes(s.totalBytes || opts.fallbackTotalBytes)}`;
-    };
-
-    return (
-      <View
-        style={{
-          paddingHorizontal: 14,
-          paddingVertical: 11,
-          gap: 8,
-          borderBottomWidth: opts.borderedBottom ? 1 : 0,
-          borderColor: theme().dividerSoft,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <StatusDot
-                color={
-                  isReady()
-                    ? theme().emerald
-                    : isDownloading()
-                      ? theme().amber
-                      : isError()
-                        ? theme().rose
-                        : meta.required
-                          ? theme().amber
-                          : theme().textFaint
-                }
-                size={3.5}
-                pulse={isDownloading()}
-              />
-              <Text
-                style={{
-                  ...TEXT_BASE,
-                  fontSize: 12,
-                  fontWeight: "500",
-                  color: theme().textPrimary,
-                }}
-              >
-                {meta.title}
-              </Text>
-              <View
-                style={{
-                  paddingHorizontal: 6,
-                  paddingVertical: 1,
-                  borderRadius: 5,
-                  borderCurve: "continuous",
-                  backgroundColor: theme().bgPillSubtle,
-                  borderWidth: 0.5,
-                  borderColor: theme().dividerSoft,
-                }}
-              >
-                <Text
-                  style={{
-                    ...TEXT_BASE,
-                    fontSize: 10,
-                    color: theme().textSecondary,
-                    numberOfLines: 1,
-                  }}
-                >
-                  {meta.modelTag}
-                </Text>
-              </View>
-              <Text
-                style={{
-                  ...TEXT_BASE,
-                  fontSize: 10,
-                  color: meta.required && !isReady() ? theme().amber : theme().textFaint,
-                }}
-              >
-                {meta.badgeLabel}
-              </Text>
-            </View>
-            <Text
-              style={{
-                ...TEXT_BASE,
-                fontSize: 10.5,
-                color: isError() ? theme().rose : theme().textMuted,
-                numberOfLines: 1,
-              }}
-            >
-              {detailLine()}
-            </Text>
-          </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <If when={!isReady() && !isDownloading()}>
-              <UIButton
-                label={isError() ? "重试" : "下载"}
-                variant={meta.required && !isError() ? "primary" : "secondary"}
-                size="md"
-                onPress={() => {
-                  playSfx("confirm");
-                  void downloadVoiceModel(opts.id);
-                }}
-              />
-            </If>
-            <If when={isDownloading()}>
-              <UIButton
-                label="取消"
-                variant="danger"
-                size="md"
-                onPress={() => {
-                  playSfx("stop");
-                  void cancelVoiceDownload(opts.id);
-                }}
-              />
-            </If>
-            <If when={isReady()}>
-              <IconButton
-                icon={trashIcon}
-                danger
-                tooltip="删除离线包"
-                onPress={() => {
-                  playSfx("back");
-                  void deleteVoiceModel(opts.id);
-                }}
-              />
-            </If>
-          </View>
-        </View>
-        <If when={isDownloading()}>
-          <DownloadProgressBar
-            progress={st().progress}
-            indeterminate={isIndeterminate()}
-          />
-        </If>
-      </View>
-    );
-  };
-
-  const renderOfflinePacksSection = () => (
-    <View>
-      <SettingsGroupHeader
-        title="离线语音包（按需可选）"
-        icon={downloadIcon}
-        dotColor={
-          isLocalVoiceReady()
-            ? theme().emerald
-            : voiceReadiness().hasError
-              ? theme().rose
-              : theme().textFaint
-        }
-        right={
-          isLocalVoiceReady()
-            ? isVoiceInteractionMode()
-              ? "语音模式已就绪"
-              : "语音输入已就绪"
-            : "可选下载"
-        }
-      />
-      <View style={settingsCardStyle()}>
-        <If when={canOneClickDownloadRequired()}>
-          <View
-            style={{
-              minHeight: 46,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingHorizontal: 14,
-              paddingVertical: 8,
-              gap: 10,
-              backgroundColor: theme().bgSubtleSurface,
-              borderBottomWidth: 1,
-              borderColor: theme().dividerSoft,
-            }}
-          >
-            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}>
-                {isVoiceInteractionMode()
-                  ? "下载识别与播报包，开启语音模式"
-                  : "下载极速识别包 · 开启按住说话"}
-              </Text>
-              <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                {`本地运行 · 约 ${formatBytes(voiceReadiness().missingBytes)}`}
-              </Text>
-            </View>
-            <UIButton
-              label={isVoiceInteractionMode() ? "一键下载" : "下载极速识别"}
-              variant="primary"
-              size="md"
-              onPress={() => {
-                playSfx("confirm");
-                void downloadRequiredVoiceModels();
-              }}
-            />
-          </View>
-        </If>
-
-        {renderOfflineModelRow({
-          id: "asr_fast",
-          state: () =>
-            voiceStatus().asrFast ?? {
-              id: "asr_fast",
-              name: "极速流式识别",
-              status: "not_downloaded",
-              downloadedBytes: 0,
-              totalBytes: 239_315_000,
-              progress: 0,
-              speedBytesPerSec: 0,
-              sourceLabel: "",
-              currentFile: "",
-              error: null,
-            },
-          fallbackTotalBytes: 239_315_000,
-          borderedBottom: true,
-        })}
-        {renderOfflineModelRow({
-          id: "asr",
-          state: () => voiceStatus().asr,
-          fallbackTotalBytes: 1_880_546_725,
-          borderedBottom: true,
-        })}
-        {renderOfflineModelRow({
-          id: "tts",
-          state: () => voiceStatus().tts,
-          fallbackTotalBytes: 3_080_141_659,
-          borderedBottom: false,
-        })}
-      </View>
-    </View>
-  );
+export function createOfflineVoiceRenderers(
+  voiceReadiness: () => ReturnType<typeof getVoiceReadinessSummary>,
+) {
+  const renderOfflinePacksSection = createOfflinePacksSection(voiceReadiness);
 
   const renderSoundAndVoiceSection = () => (
     <View>

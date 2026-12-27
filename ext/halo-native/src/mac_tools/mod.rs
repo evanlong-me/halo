@@ -1,6 +1,10 @@
 //! Native macOS automation tools: screen capture, mouse/keyboard control,
 //! Accessibility UI tree, AppleScript/JXA, shell execution, and clipboard.
 
+mod annotate_geom;
+mod mouse_canvas_types;
+mod sweep_types;
+
 mod annotate;
 mod annotate_notes;
 mod annotate_plan;

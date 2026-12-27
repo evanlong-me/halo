@@ -15,7 +15,11 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod mouse_actions;
 #[cfg(target_os = "macos")]
+mod mouse_sketch;
+#[cfg(target_os = "macos")]
 mod mouse_glide;
+#[cfg(target_os = "macos")]
+mod mouse_trace;
 #[cfg(target_os = "macos")]
 mod mouse_scroll_sweep;
 

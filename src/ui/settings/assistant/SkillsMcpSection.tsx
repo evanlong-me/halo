@@ -16,8 +16,9 @@ import type { SystemProxyInfo } from "../../../native";
 import { ChoiceChip, DownloadProgressBar, IconButton, inputBoxStyle, PillToggle, SegmentedControl, settingsCardStyle, SettingsGroupHeader, StatusDot, UIButton } from "../../primitives";
 import { TEXT_BASE, THEME, theme } from "../../theme";
 
+import { SkillsListCard } from "./SkillsListCard";
+
 export function SkillsAndMcpSettingsSection() {
-  const showAllSkills = signal(false);
   const showAddMcp = signal(false);
   const mcpNotice = signal<string | null>(null);
   const newMcpName = signal("");
@@ -28,8 +29,6 @@ export function SkillsAndMcpSettingsSection() {
   const pasteJsonMode = signal(false);
   const pasteJsonDraft = signal("");
 
-  const skills = () => getSkillsList();
-  const visibleSkills = () => (showAllSkills() ? skills() : skills().slice(0, 6));
   const activeToolsCount = () => getActiveMcpToolRoutes().length;
   const transportOptions: McpTransport[] = ["http", "stdio"];
 
@@ -89,123 +88,7 @@ export function SkillsAndMcpSettingsSection() {
   return (
     <View style={{ gap: 16 }}>
       {/* Skills */}
-      <View>
-        <SettingsGroupHeader
-          title="技能"
-          icon={layersIcon}
-          right={`${getEnabledSkills().length}/${skills().length}`}
-          dotColor={settings().skillsEnabled && liveSyncStatus().active ? theme().emerald : undefined}
-        />
-        <View style={settingsCardStyle()}>
-          <View
-            style={{
-              minHeight: 44,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingHorizontal: 14,
-              gap: 12,
-              borderBottomWidth: 1,
-              borderColor: theme().dividerSoft,
-            }}
-          >
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>启用技能</Text>
-            <PillToggle
-              enabled={() => settings().skillsEnabled}
-              onPress={() => {
-                setSkillsMasterEnabled(!settings().skillsEnabled);
-                playSfx("confirm");
-              }}
-            />
-          </View>
-
-          <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <UIButton
-                label={skillsLoading() ? "扫描中…" : "重新扫描"}
-                variant="secondary"
-                size="md"
-                onPress={() => {
-                  playSfx("confirm");
-                  void refreshSkills();
-                }}
-              />
-              <UIButton
-                label="打开目录"
-                variant="secondary"
-                size="md"
-                onPress={() => void openHaloSkillsFolder()}
-              />
-            </View>
-
-            <If when={visibleSkills().length > 0}>
-              <View style={{ borderTopWidth: 0.5, borderColor: theme().dividerSoft }}>
-                <Each of={visibleSkills()} key={(skill) => skill.id}>
-                  {(skill) => (
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                        paddingVertical: 8,
-                        borderBottomWidth: 0.5,
-                        borderColor: theme().dividerSoft,
-                      }}
-                    >
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <Text
-                          style={{
-                            ...TEXT_BASE,
-                            fontSize: 11.5,
-                            fontWeight: "500",
-                            color: skill().enabled ? theme().textPrimary : theme().textMuted,
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {skill().name}
-                        </Text>
-                        <If when={Boolean(skill().description)}>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              color: theme().textMuted,
-                              numberOfLines: 1,
-                            }}
-                          >
-                            {skill().description}
-                          </Text>
-                        </If>
-                      </View>
-                      <PillToggle
-                        size="sm"
-                        enabled={() => skill().enabled}
-                        onLabel="开"
-                        offLabel="关"
-                        onPress={() => {
-                          toggleSkillEnabled(skill().id);
-                          playSfx("confirm");
-                        }}
-                      />
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-
-            <If when={skills().length > 6}>
-              <UIButton
-                label={showAllSkills() ? "收起" : `查看全部 (${skills().length})`}
-                variant="secondary"
-                size="md"
-                alignSelf="flex-start"
-                onPress={() => showAllSkills.set(!showAllSkills())}
-              />
-            </If>
-          </View>
-        </View>
-      </View>
+      <SkillsListCard />
 
       {/* External Tools (MCP) */}
       <View>

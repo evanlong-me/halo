@@ -278,3 +278,6 @@ pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
     if let Some(res) = system::try_dispatch(action, payload) { return res; }
     Err(format!("Unknown MacBridge action: {action}"))
 }
+
+#[cfg(test)]
+mod tests_motion;
