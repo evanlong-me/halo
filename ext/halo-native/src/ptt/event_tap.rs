@@ -1,8 +1,6 @@
-use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
 use super::config::*;
-use super::labels::*;
 #[cfg(target_os = "macos")]
 
 

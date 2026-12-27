@@ -3,7 +3,6 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 #[inline]
 pub(super) fn is_self_pid(pid: i32) -> bool {
@@ -74,6 +73,7 @@ pub(crate) fn is_main_thread() -> bool {
     unsafe { halo_is_main_thread() != 0 }
 }
 
+#[allow(dead_code)]
 pub(super) fn self_window_hit_at_point(x: f64, y: f64) -> i32 {
     let self_pid = std::process::id() as i32;
     let cursor_pid = crate::cursor_daemon::helper_pid().unwrap_or(0);

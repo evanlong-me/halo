@@ -1,12 +1,10 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
-use crate::voice_dsp;
 use super::playback::{stream_audio_buffered_ms, stream_audio_is_active, stream_audio_soft_barge_in, STREAM_OUT_ACTIVE_TURN_GEN, STREAM_OUT_BARGED_TURN_GEN, STREAM_OUT_SOFT_STOP};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use serde::Serialize;
+use base64::Engine as _;
 #[cfg(target_os = "macos")]
 use super::ca::ca;
 use super::auth::ensure_mic_permission;

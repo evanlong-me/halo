@@ -22,7 +22,6 @@ pub use workspace::fs as workspace_fs;
 pub use workspace::watcher as workspace_watcher;
 
 use nsh_core::prelude::*;
-use serde::Deserialize;
 use std::sync::Once;
 
 static LEGACY_LOCAL_BRAIN_CLEANUP: Once = Once::new();

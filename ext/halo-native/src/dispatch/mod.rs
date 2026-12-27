@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
-use crate::{mac_tools, mcp_stdio, ptt_daemon, voice};
+use serde::Deserialize;
+use crate::{mcp_stdio, ptt_daemon};
 mod desktop;
 mod system;
 #[path = "voice.rs"]
@@ -51,10 +51,12 @@ pub(super) struct CaptureArgs {
     quality: Option<f64>,
     use_stream_cache: Option<bool>,
     prev_frame_hash: Option<String>,
+    #[allow(dead_code)]
     skip_if_unchanged: Option<bool>,
     require_fresh_after_action: Option<bool>,
     fresh_wait_budget_ms: Option<u32>,
     max_frame_age_ms: Option<u32>,
+    #[allow(dead_code)]
     compose_multi_display: Option<bool>,
 }
 
@@ -122,14 +124,6 @@ pub(super) struct SfxPlayArgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct SfxToggleArgs {
     enabled: bool,
-}
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct UiTreeArgs {
-    max_nodes: Option<usize>,
-    include_system_overlays: Option<bool>,
-    target_app: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]

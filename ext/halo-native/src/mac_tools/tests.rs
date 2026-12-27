@@ -1,8 +1,6 @@
 #[cfg(test)]
 use super::annotate_notes::*;
 #[cfg(test)]
-use super::capture::*;
-#[cfg(test)]
 use super::state::*;
 #[cfg(test)]
 use super::mouse_math::*;

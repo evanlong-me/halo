@@ -275,7 +275,7 @@ int32_t halo_activate_app_pid(int32_t pid) {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
         if (!app) return 0;
         if (app.active) return 1;
-        BOOL ok = [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        BOOL ok = [app activateWithOptions:0];
         return ok ? 1 : 0;
     }
 }

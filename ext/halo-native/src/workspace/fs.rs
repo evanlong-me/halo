@@ -152,7 +152,6 @@ pub fn append_jsonl_ring(raw_path: &str, line: &str, max_bytes: u64) -> Result<S
 /// Parses YAML frontmatter (`--- ... ---`) from a standard `SKILL.md` file to extract
 /// `name` and `description` without requiring a heavy YAML parser crate.
 pub use super::frontmatter::parse_skill_frontmatter;
-use super::frontmatter::*;
 
 fn scan_skill_root(
     root: &Path,

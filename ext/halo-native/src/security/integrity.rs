@@ -1,19 +1,13 @@
 //! Hardware-locked device identity, hardware-bound encrypted local credential vault,
 //! Ed25519 license verification, and macOS anti-reverse-engineering / runtime integrity checks.
 
-use base64::Engine;
-use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::io::Write;
 use std::os::raw::c_char;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::sync::Once;
 
 use crate::permissions;
-use crate::workspace_fs;
 
 pub(super) const VAULT_MAGIC: &[u8; 4] = b"HLV1";
 pub(super) const VAULT_IV_LEN: usize = 16;

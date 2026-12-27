@@ -18,8 +18,6 @@ use std::ffi::c_void;
 use std::ptr;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::AtomicPtr;
-#[cfg(target_os = "macos")]
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

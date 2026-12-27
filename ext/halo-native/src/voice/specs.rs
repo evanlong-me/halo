@@ -25,9 +25,6 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
 
-#[cfg(target_os = "macos")]
-pub(super) const QWEN_ASR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-qwen-asr"));
-
 
 pub(super) const QWEN_TTS_SCRIPT: &str = include_str!("../../helper/halo_qwen_tts.py");
 pub(super) const SENSEVOICE_ASR_SCRIPT: &str = include_str!("../../helper/halo_sensevoice_asr.py");

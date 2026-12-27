@@ -1,9 +1,7 @@
 use std::ffi::c_void;
 use std::ptr;
-use std::f64::consts::PI;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
 use super::ca::ca;
 

@@ -1,14 +1,11 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use super::asr::{clean_text_for_speech, shutdown_tts_daemon};
+use super::asr::clean_text_for_speech;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::Duration;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use crate::audio_native;
 use super::types::*;
 use super::download::ensure_tts_script;
 

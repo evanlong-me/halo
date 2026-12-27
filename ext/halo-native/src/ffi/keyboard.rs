@@ -1,4 +1,4 @@
-use super::ax_tree::{copy_ax_attr, read_ax_bounds};
+use super::ax_tree::copy_ax_attr;
 use super::ax_probe::set_ax_timeout;
 use super::bindings::*;
 use super::core_utils::*;
@@ -60,6 +60,7 @@ impl Drop for TransientPasteboardGuard {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn is_focused_element_secure_on_app(app_el: AXUIElementRef) -> bool {
     set_ax_timeout(app_el, 0.04);
     let Some(focused) = copy_ax_attr(app_el, "AXFocusedUIElement") else {
@@ -79,6 +80,7 @@ pub(super) fn is_focused_element_secure_on_app(app_el: AXUIElementRef) -> bool {
 }
 
 /// Returns true if the currently focused UI control is a password / secure field (`AXSecureTextField`).
+#[allow(dead_code)]
 pub fn is_focused_element_secure() -> bool {
     if !is_accessibility_trusted() {
         return false;

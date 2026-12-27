@@ -54,9 +54,7 @@
     NSNumber *ndy = [dict[@"dy"] isKindOfClass:[NSNumber class]] ? dict[@"dy"] : nil;
     NSNumber *durNum = [dict[@"duration"] isKindOfClass:[NSNumber class]] ? dict[@"duration"] : nil;
     NSNumber *lvl = [dict[@"level"] isKindOfClass:[NSNumber class]] ? dict[@"level"] : nil;
-    NSNumber *followNum = [dict[@"follow"] isKindOfClass:[NSNumber class]] ? dict[@"follow"] : nil;
     NSNumber *forceFollowNum = [dict[@"forceFollow"] isKindOfClass:[NSNumber class]] ? dict[@"forceFollow"] : nil;
-    NSNumber *resumeLastNum = [dict[@"resumeFromLast"] isKindOfClass:[NSNumber class]] ? dict[@"resumeFromLast"] : nil;
     NSNumber *holdNum = [dict[@"holdSeconds"] isKindOfClass:[NSNumber class]] ? dict[@"holdSeconds"] : nil;
     NSString *shapeStr = [dict[@"shape"] isKindOfClass:[NSString class]] ? dict[@"shape"] : nil;
     NSString *styleStr = [dict[@"style"] isKindOfClass:[NSString class]] ? dict[@"style"] : nil;
@@ -159,7 +157,6 @@
     }
 
     BOOL wasHidden = !wasReturningHome && (!self.desiredVisible && self.curAlpha < 0.05);
-    BOOL wasFollowingMouse = self.followMouse;
 
     BOOL isSpatialAction = [cmd isEqualToString:@"move"]
         || [cmd isEqualToString:@"glide_step"]

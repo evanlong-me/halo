@@ -21,7 +21,6 @@ use std::sync::{Mutex, OnceLock};
 
 const WORK_SR: u32 = 16_000;
 const AEC_FRAME_10MS: usize = 160; // 10 ms @ 16 kHz
-const EARSHOT_FRAME_16MS: usize = earshot::FRAME_SIZE; // 256 samples = 16 ms @ 16 kHz
 
 #[derive(Debug, Clone)]
 

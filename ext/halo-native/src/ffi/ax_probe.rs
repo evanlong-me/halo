@@ -1,7 +1,8 @@
+#![allow(dead_code)]
+
 use super::ax_tree::{copy_ax_attr, read_ax_bounds};
 use super::bindings::*;
 use super::core_utils::*;
-use std::ffi::c_void;
 use std::ptr;
 
 #[inline]

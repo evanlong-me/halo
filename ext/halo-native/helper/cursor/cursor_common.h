@@ -153,7 +153,6 @@ NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloat maxIn
 - (BOOL)hasAnyAnnotationContent;
 - (void)appendLiveTracePointCG:(CGPoint)ptCG moveTo:(BOOL)moveTo;
 - (BOOL)hasLiveTrace;
-- (NSRect)computeActiveDirtyRect;
 @end
 
 
@@ -332,20 +331,6 @@ NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloat maxIn
 - (void)drawScreenNotesInContext:(CGContextRef)ctx
                          darkMix:(CGFloat)dm
                         occupied:(NSMutableArray<NSValue *> *)occupied;
-- (void)drawResizeCursorInContext:(CGContextRef)ctx
-                           center:(CGPoint)c
-                            scale:(CGFloat)scale
-                         angleDeg:(CGFloat)deg
-                          darkMix:(CGFloat)dm;
-- (void)drawCrosshairCursorInContext:(CGContextRef)ctx
-                              center:(CGPoint)c
-                               scale:(CGFloat)scale
-                             darkMix:(CGFloat)dm;
-- (void)drawNotAllowedBadgeAt:(CGPoint)c radius:(CGFloat)r inContext:(CGContextRef)ctx;
-- (void)drawZoomCursorInContext:(CGContextRef)ctx
-                         center:(CGPoint)c
-                          scale:(CGFloat)scale
-                         zoomIn:(BOOL)zoomIn;
 @end
 
 @interface HaloCursorController (Notes)
@@ -400,10 +385,12 @@ NSSize haloMeasureScreenNoteText(NSString *text, CGFloat fontSize, CGFloat maxIn
 - (CGPathRef)createPointerPathWithOrigin:(CGPoint)origin scale:(CGFloat)s angleDeg:(CGFloat)deg;
 - (void)drawChevronInContext:(CGContextRef)ctx
                       center:(CGPoint)c
-                         dir:(CGFloat)dir
                         size:(CGFloat)sz
-                       alpha:(CGFloat)a
-                     darkMix:(CGFloat)dm;
+                    angleRad:(CGFloat)rad
+                       alpha:(CGFloat)alpha
+                           r:(CGFloat)r
+                           g:(CGFloat)g
+                           b:(CGFloat)b;
 - (void)drawResizeCursorInContext:(CGContextRef)ctx
                            center:(CGPoint)c
                             scale:(CGFloat)scale

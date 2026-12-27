@@ -24,8 +24,6 @@ mod mouse_trace;
 mod mouse_scroll_sweep;
 
 #[cfg(target_os = "macos")]
-pub use ax_probe::*;
-#[cfg(target_os = "macos")]
 pub use ax_tree::*;
 #[cfg(target_os = "macos")]
 pub use bindings::*;

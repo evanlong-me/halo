@@ -2,13 +2,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use super::download::{cancel_download, ensure_embedded_binary, ensure_sensevoice_script};
 use super::tts::stop_speaking;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use serde::Deserialize;
-use crate::audio_native;
+use base64::Engine as _;
 use super::types::*;
 
 pub(super) fn shutdown_tts_daemon() {

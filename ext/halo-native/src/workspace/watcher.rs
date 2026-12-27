@@ -17,8 +17,6 @@ use std::sync::{Condvar, Mutex, OnceLock};
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void, CStr, CString};
 
-#[cfg(target_os = "macos")]
-type HaloFsWatchCallback = extern "C" fn(paths_json: *const c_char, ctx: *mut c_void);
 pub use super::watcher_classify::{WorkspaceWatchEvent, WorkspaceWatchStartResult};
 use super::watcher_classify::*;
 

@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use base64::Engine as _;
+use ed25519_dalek::{Signature, VerifyingKey};
 use super::integrity::{device_identity, unmask_license_pubkey, VerifiedLicenseResult};
 
 fn unix_now_sec() -> u64 {

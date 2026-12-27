@@ -1,4 +1,4 @@
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr;
 #[cfg(target_os = "macos")]
 use super::ca::ca;

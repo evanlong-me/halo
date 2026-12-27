@@ -1,8 +1,6 @@
-use std::time::{SystemTime, UNIX_EPOCH};
 use super::*;
 use super::integrity::*;
 use super::keychain::*;
-use super::license::*;
 
 #[cfg(test)]
 mod tests {
