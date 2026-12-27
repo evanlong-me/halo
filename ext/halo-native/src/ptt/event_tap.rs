@@ -1,265 +1,17 @@
-//! 100% pure-Rust in-process global Voice Hotkey monitor (Push-to-Talk + Live Call Toggle).
-//!
-//! Runs a single listen-only macOS CoreGraphics `CGEventTap` directly on a dedicated background
-//! `CFRunLoop` thread inside Halo — zero helper subprocess, zero disk extraction, zero JSON pipe.
-//! Supports two unified voice trigger slots on the same tap:
-//! - `ptt` (Hold-to-Talk): default Right Option (keyCode 61) — hold to speak, release to run.
-//! - `live_toggle` (Live Call Toggle): default Option + Space (keyCode 49, Alt) — tap once on, tap again off.
-//! Both slots support single modifiers, modifier combos, key combos, enable switches, and live key capture.
-
-use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-
-#[cfg(target_os = "macos")]
 use std::ffi::c_void;
-#[cfg(target_os = "macos")]
 use std::ptr;
+use std::sync::atomic::Ordering;
+use super::config::*;
+use super::labels::*;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicPtr;
-#[cfg(target_os = "macos")]
-use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PttHotkeyConfig {
-    /// "single_modifier" | "modifier_combo" | "key_combo"
-    pub mode: String,
-    pub key_code: i32,
-    pub modifiers: u64,
-    pub label: String,
-}
-
-impl Default for PttHotkeyConfig {
-    fn default() -> Self {
-        Self {
-            mode: "single_modifier".to_string(),
-            key_code: 61, // Right Option
-            modifiers: 0,
-            label: "右侧 Option".to_string(),
-        }
-    }
-}
-
-pub fn default_live_toggle_config() -> PttHotkeyConfig {
-    PttHotkeyConfig {
-        mode: "key_combo".to_string(),
-        key_code: 49,           // Space
-        modifiers: 0x0008_0000, // Option / Alternate
-        label: "Option + Space".to_string(),
-    }
-}
-
-pub fn default_window_toggle_config() -> PttHotkeyConfig {
-    PttHotkeyConfig {
-        mode: "key_combo".to_string(),
-        key_code: 49,           // Space
-        modifiers: 0x0004_0000, // Control
-        label: "Ctrl + Space".to_string(),
-    }
-}
-
-pub fn default_stop_back_config() -> PttHotkeyConfig {
-    PttHotkeyConfig {
-        mode: "key_combo".to_string(),
-        key_code: 53, // Esc
-        modifiers: 0,
-        label: "Esc".to_string(),
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PttEvent {
-    /// "pressed" | "released" | "live_toggle" | "window_toggle" | "stop_back" | "captured" | "capture_cancelled" | "ready"
-    pub event: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>, // "ptt" | "live_toggle" | "window_toggle" | "stop_back"
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timestamp_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub spec: Option<PttHotkeyConfig>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PttPollResult {
-    pub active: bool,
-    pub events: Vec<PttEvent>,
-}
-
-struct PttShared {
-    active: bool,
-    events: VecDeque<PttEvent>,
-}
-
-struct DualConfig {
-    ptt_enabled: bool,
-    ptt: PttHotkeyConfig,
-    live_toggle_enabled: bool,
-    live_toggle: PttHotkeyConfig,
-    window_toggle_enabled: bool,
-    window_toggle: PttHotkeyConfig,
-    stop_back_enabled: bool,
-    stop_back: PttHotkeyConfig,
-}
-
-impl Default for DualConfig {
-    fn default() -> Self {
-        Self {
-            ptt_enabled: true,
-            ptt: PttHotkeyConfig::default(),
-            live_toggle_enabled: true,
-            live_toggle: default_live_toggle_config(),
-            window_toggle_enabled: false,
-            window_toggle: default_window_toggle_config(),
-            stop_back_enabled: false,
-            stop_back: default_stop_back_config(),
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TapMode {
-    SingleModifier,
-    ModifierCombo,
-    KeyCombo,
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Clone)]
-struct SlotState {
-    enabled: bool,
-    mode: TapMode,
-    key_code: i32,
-    modifiers: u64,
-    is_pressed: bool,
-    pressed_at_ms: i64,
-    had_other_key: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl SlotState {
-    fn from_config(cfg: &PttHotkeyConfig, enabled: bool) -> Self {
-        let (mode, key_code, modifiers) = match cfg.mode.as_str() {
-            "modifier_combo" => (TapMode::ModifierCombo, -1, cfg.modifiers),
-            "key_combo" => (TapMode::KeyCombo, cfg.key_code, cfg.modifiers),
-            _ => (TapMode::SingleModifier, cfg.key_code, 0),
-        };
-        Self {
-            enabled,
-            mode,
-            key_code,
-            modifiers,
-            is_pressed: false,
-            pressed_at_ms: 0,
-            had_other_key: false,
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-struct TapState {
-    ptt: SlotState,
-    live_toggle: SlotState,
-    live_last_fired_ms: i64,
-    window_toggle: SlotState,
-    window_last_fired_ms: i64,
-    stop_back: SlotState,
-    stop_last_fired_ms: i64,
-    capturing: bool,
-    capture_target: String,
-    cap_last_mod_key_code: i32,
-    cap_peak_group_mods: u64,
-    cap_peak_mod_count: i32,
-}
-
-#[cfg(target_os = "macos")]
-impl Default for TapState {
-    fn default() -> Self {
-        let def = DualConfig::default();
-        Self {
-            ptt: SlotState::from_config(&def.ptt, def.ptt_enabled),
-            live_toggle: SlotState::from_config(&def.live_toggle, def.live_toggle_enabled),
-            live_last_fired_ms: 0,
-            window_toggle: SlotState::from_config(&def.window_toggle, def.window_toggle_enabled),
-            window_last_fired_ms: 0,
-            stop_back: SlotState::from_config(&def.stop_back, def.stop_back_enabled),
-            stop_last_fired_ms: 0,
-            capturing: false,
-            capture_target: "ptt".to_string(),
-            cap_last_mod_key_code: -1,
-            cap_peak_group_mods: 0,
-            cap_peak_mod_count: 0,
-        }
-    }
-}
-
-static SHARED: OnceLock<Arc<Mutex<PttShared>>> = OnceLock::new();
-static CURRENT_CONFIG: OnceLock<Mutex<DualConfig>> = OnceLock::new();
-
-#[cfg(target_os = "macos")]
-static TAP_STATE: OnceLock<Mutex<TapState>> = OnceLock::new();
-#[cfg(target_os = "macos")]
-static TAP_THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
-static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-
-/// Lock-free physical mouse activity counters fed by the listen-only HID `CGEventTap`
-/// (excluding Halo's own `HALO_EVENT_TAG` synthetic events and active agent mouse ops).
-static PHYSICAL_MOUSE_TAP_ACTIVE: AtomicBool = AtomicBool::new(false);
-static PHYSICAL_MOUSE_MOVE_SEQ: AtomicU64 = AtomicU64::new(0);
-static PHYSICAL_MOUSE_INTENT_SEQ: AtomicU64 = AtomicU64::new(0);
-static LAST_PHYSICAL_MOUSE_EVENT_MS: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PhysicalMouseSnapshot {
-    pub tap_active: bool,
-    pub move_seq: u64,
-    pub intent_seq: u64,
-    #[allow(dead_code)]
-    pub last_event_ms: u64,
-}
-
-pub(crate) fn physical_mouse_snapshot() -> PhysicalMouseSnapshot {
-    PhysicalMouseSnapshot {
-        tap_active: PHYSICAL_MOUSE_TAP_ACTIVE.load(Ordering::Acquire),
-        move_seq: PHYSICAL_MOUSE_MOVE_SEQ.load(Ordering::Acquire),
-        intent_seq: PHYSICAL_MOUSE_INTENT_SEQ.load(Ordering::Acquire),
-        last_event_ms: LAST_PHYSICAL_MOUSE_EVENT_MS.load(Ordering::Acquire),
-    }
-}
-
-fn shared() -> &'static Arc<Mutex<PttShared>> {
-    SHARED.get_or_init(|| {
-        Arc::new(Mutex::new(PttShared {
-            active: false,
-            events: VecDeque::new(),
-        }))
-    })
-}
-
-fn current_config() -> &'static Mutex<DualConfig> {
-    CURRENT_CONFIG.get_or_init(|| Mutex::new(DualConfig::default()))
-}
-
-#[cfg(target_os = "macos")]
-fn tap_state() -> &'static Mutex<TapState> {
-    TAP_STATE.get_or_init(|| Mutex::new(TapState::default()))
-}
 
 // ============================================================================
 // macOS CoreGraphics + CoreFoundation pure C FFI
 // ============================================================================
 
 #[cfg(target_os = "macos")]
-mod cg {
+pub(super) mod cg {
     use std::ffi::c_void;
 
     pub type CFMachPortRef = *mut c_void;
@@ -360,211 +112,7 @@ mod cg {
 }
 
 #[cfg(target_os = "macos")]
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
-
-#[cfg(target_os = "macos")]
-fn push_event(ev: PttEvent) {
-    if let Ok(mut st) = shared().lock() {
-        if st.events.len() > 64 {
-            st.events.pop_front();
-        }
-        st.events.push_back(ev);
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn is_modifier_key_code(kc: i32) -> bool {
-    matches!(kc, 54 | 55 | 56 | 58 | 59 | 60 | 61 | 62 | 63)
-}
-
-#[cfg(target_os = "macos")]
-fn is_function_key_code(kc: i32) -> bool {
-    matches!(kc, 122 | 120 | 99 | 118 | 96 | 97 | 98 | 100 | 101 | 109 | 103 | 111)
-}
-
-#[cfg(target_os = "macos")]
-fn normalize_key_mods(raw_flags: u64, target_mods: u64) -> u64 {
-    let mut m = raw_flags & cg::K_GROUP_MOD_MASK;
-    // macOS implicitly sets SECONDARY_FN on F1-F12 / nav keys; ignore it unless explicitly required
-    if target_mods & cg::K_CG_EVENT_FLAG_MASK_SECONDARY_FN == 0 {
-        m &= !cg::K_CG_EVENT_FLAG_MASK_SECONDARY_FN;
-    }
-    m
-}
-
-#[cfg(target_os = "macos")]
-fn group_flag_for_single_modifier(kc: i32) -> u64 {
-    match kc {
-        54 | 55 => cg::K_CG_EVENT_FLAG_MASK_COMMAND,
-        56 | 60 => cg::K_CG_EVENT_FLAG_MASK_SHIFT,
-        58 | 61 => cg::K_CG_EVENT_FLAG_MASK_ALTERNATE,
-        59 | 62 => cg::K_CG_EVENT_FLAG_MASK_CONTROL,
-        63 => cg::K_CG_EVENT_FLAG_MASK_SECONDARY_FN,
-        _ => 0,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn device_flag_for_single_modifier(kc: i32) -> u64 {
-    match kc {
-        54 => cg::K_DEV_MASK_R_COMMAND,
-        55 => cg::K_DEV_MASK_L_COMMAND,
-        56 => cg::K_DEV_MASK_L_SHIFT,
-        58 => cg::K_DEV_MASK_L_OPTION,
-        59 => cg::K_DEV_MASK_L_CONTROL,
-        60 => cg::K_DEV_MASK_R_SHIFT,
-        61 => cg::K_DEV_MASK_R_OPTION,
-        62 => cg::K_DEV_MASK_R_CONTROL,
-        _ => 0,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn label_for_key_code(kc: i32) -> String {
-    match kc {
-        54 => "右侧 Command".into(),
-        55 => "左侧 Command".into(),
-        56 => "左侧 Shift".into(),
-        58 => "左侧 Option".into(),
-        59 => "左侧 Control".into(),
-        60 => "右侧 Shift".into(),
-        61 => "右侧 Option".into(),
-        62 => "右侧 Control".into(),
-        63 => "Fn".into(),
-        49 => "Space".into(),
-        36 => "Return".into(),
-        48 => "Tab".into(),
-        51 => "Delete".into(),
-        53 => "Esc".into(),
-        122 => "F1".into(),
-        120 => "F2".into(),
-        99 => "F3".into(),
-        118 => "F4".into(),
-        96 => "F5".into(),
-        97 => "F6".into(),
-        98 => "F7".into(),
-        100 => "F8".into(),
-        101 => "F9".into(),
-        109 => "F10".into(),
-        103 => "F11".into(),
-        111 => "F12".into(),
-        0 => "A".into(),
-        1 => "S".into(),
-        2 => "D".into(),
-        3 => "F".into(),
-        4 => "H".into(),
-        5 => "G".into(),
-        6 => "Z".into(),
-        7 => "X".into(),
-        8 => "C".into(),
-        9 => "V".into(),
-        11 => "B".into(),
-        12 => "Q".into(),
-        13 => "W".into(),
-        14 => "E".into(),
-        15 => "R".into(),
-        16 => "Y".into(),
-        17 => "T".into(),
-        18 => "1".into(),
-        19 => "2".into(),
-        20 => "3".into(),
-        21 => "4".into(),
-        22 => "6".into(),
-        23 => "5".into(),
-        24 => "=".into(),
-        25 => "9".into(),
-        26 => "7".into(),
-        27 => "-".into(),
-        28 => "8".into(),
-        29 => "0".into(),
-        30 => "]".into(),
-        31 => "O".into(),
-        32 => "U".into(),
-        33 => "[".into(),
-        34 => "I".into(),
-        35 => "P".into(),
-        37 => "L".into(),
-        38 => "J".into(),
-        39 => "'".into(),
-        40 => "K".into(),
-        41 => ";".into(),
-        42 => "\\".into(),
-        43 => ",".into(),
-        44 => "/".into(),
-        45 => "N".into(),
-        46 => "M".into(),
-        47 => ".".into(),
-        50 => "`".into(),
-        _ => format!("Key#{kc}"),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn label_for_modifier_mask(mods: u64) -> String {
-    let mut parts = Vec::new();
-    if mods & cg::K_CG_EVENT_FLAG_MASK_SECONDARY_FN != 0 {
-        parts.push("Fn");
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_CONTROL != 0 {
-        parts.push("Ctrl");
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_ALTERNATE != 0 {
-        parts.push("Option");
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_SHIFT != 0 {
-        parts.push("Shift");
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_COMMAND != 0 {
-        parts.push("Cmd");
-    }
-    parts.join(" + ")
-}
-
-#[cfg(target_os = "macos")]
-fn count_modifier_bits(mods: u64) -> i32 {
-    let mut c = 0;
-    if mods & cg::K_CG_EVENT_FLAG_MASK_CONTROL != 0 {
-        c += 1;
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_ALTERNATE != 0 {
-        c += 1;
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_SHIFT != 0 {
-        c += 1;
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_COMMAND != 0 {
-        c += 1;
-    }
-    if mods & cg::K_CG_EVENT_FLAG_MASK_SECONDARY_FN != 0 {
-        c += 1;
-    }
-    c
-}
-
-#[cfg(target_os = "macos")]
-fn is_single_modifier_active(target_kc: i32, raw_flags: u64) -> bool {
-    let group_flag = group_flag_for_single_modifier(target_kc);
-    if group_flag == 0 || (raw_flags & group_flag) == 0 {
-        return false;
-    }
-    if target_kc == 63 {
-        return true; // Fn has no separate L/R device mask
-    }
-    let dev_flag = device_flag_for_single_modifier(target_kc);
-    let low_bits = raw_flags & 0xFFFF;
-    if low_bits != 0 && dev_flag != 0 {
-        return (raw_flags & dev_flag) != 0;
-    }
-    true
-}
-
-#[cfg(target_os = "macos")]
-fn commit_captured_spec(st: &mut TapState, spec: PttHotkeyConfig) {
+pub(super) fn commit_captured_spec(st: &mut TapState, spec: PttHotkeyConfig) {
     let target = st.capture_target.clone();
     match target.as_str() {
         "live_toggle" => {
@@ -612,7 +160,7 @@ fn commit_captured_spec(st: &mut TapState, spec: PttHotkeyConfig) {
 }
 
 #[cfg(target_os = "macos")]
-fn handle_capture_event(st: &mut TapState, event_type: u32, key_code: i32, raw_flags: u64) {
+pub(super) fn handle_capture_event(st: &mut TapState, event_type: u32, key_code: i32, raw_flags: u64) {
     let mut group_mods = raw_flags & cg::K_GROUP_MOD_MASK;
 
     if event_type == cg::K_CG_EVENT_KEY_DOWN {
@@ -692,7 +240,7 @@ fn handle_capture_event(st: &mut TapState, event_type: u32, key_code: i32, raw_f
 }
 
 #[cfg(target_os = "macos")]
-fn process_tap_slot(
+pub(super) fn process_tap_slot(
     slot: &mut SlotState,
     last_fired_ms: &mut i64,
     ptt_slot: &mut SlotState,
@@ -797,7 +345,7 @@ fn process_tap_slot(
 }
 
 #[cfg(target_os = "macos")]
-fn process_live_toggle(
+pub(super) fn process_live_toggle(
     st: &mut TapState,
     event_type: u32,
     key_code: i32,
@@ -819,7 +367,7 @@ fn process_live_toggle(
 }
 
 #[cfg(target_os = "macos")]
-fn process_window_toggle(
+pub(super) fn process_window_toggle(
     st: &mut TapState,
     event_type: u32,
     key_code: i32,
@@ -841,7 +389,7 @@ fn process_window_toggle(
 }
 
 #[cfg(target_os = "macos")]
-fn process_stop_back(
+pub(super) fn process_stop_back(
     st: &mut TapState,
     event_type: u32,
     key_code: i32,
@@ -863,7 +411,7 @@ fn process_stop_back(
 }
 
 #[cfg(target_os = "macos")]
-fn process_ptt_hold(
+pub(super) fn process_ptt_hold(
     st: &mut TapState,
     event_type: u32,
     key_code: i32,
@@ -1034,7 +582,7 @@ extern "C" fn event_tap_callback(
 }
 
 #[cfg(target_os = "macos")]
-fn apply_dual_config_to_tap_state(cfg: &DualConfig) {
+pub(super) fn apply_dual_config_to_tap_state(cfg: &DualConfig) {
     if let Ok(mut st) = tap_state().lock() {
         st.ptt = SlotState::from_config(&cfg.ptt, cfg.ptt_enabled);
         st.live_toggle = SlotState::from_config(&cfg.live_toggle, cfg.live_toggle_enabled);
@@ -1247,149 +795,3 @@ pub fn poll() -> PttPollResult {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn live_toggle_and_ptt_hold_state_machines_coexist_cleanly() {
-        // Clear any queued events
-        let _ = poll();
-
-        let mut st = TapState::default();
-        // Default live_toggle = Option + Space (key_code 49, Alt 0x0008_0000)
-        // Default ptt = Right Option (key_code 61)
-
-        // 1. Holding Right Option presses PTT
-        process_ptt_hold(
-            &mut st,
-            cg::K_CG_EVENT_FLAGS_CHANGED,
-            61,
-            cg::K_CG_EVENT_FLAG_MASK_ALTERNATE | cg::K_DEV_MASK_R_OPTION,
-            0,
-            1000,
-        );
-        assert!(st.ptt.is_pressed);
-
-        // 2. Pressing Space while holding Option fires live_toggle and cancels PTT cleanly
-        let fired = process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_KEY_DOWN,
-            49,
-            cg::K_CG_EVENT_FLAG_MASK_ALTERNATE | cg::K_DEV_MASK_R_OPTION,
-            0,
-            1100,
-        );
-        assert!(fired);
-        assert!(!st.ptt.is_pressed);
-
-        // 3. Debounce ignores rapid second tap within 320ms, allows tap after 320ms
-        let debounced = process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_KEY_DOWN,
-            49,
-            cg::K_CG_EVENT_FLAG_MASK_ALTERNATE,
-            0,
-            1250,
-        );
-        assert!(!debounced);
-        let second_toggle = process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_KEY_DOWN,
-            49,
-            cg::K_CG_EVENT_FLAG_MASK_ALTERNATE,
-            0,
-            1500,
-        );
-        assert!(second_toggle);
-
-        // 4. Single-modifier live_toggle ignores shortcuts like Cmd+C (had_other_key)
-        st.live_toggle = SlotState::from_config(
-            &PttHotkeyConfig {
-                mode: "single_modifier".into(),
-                key_code: 54,
-                modifiers: 0,
-                label: "右侧 Command".into(),
-            },
-            true,
-        );
-        assert!(!process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_FLAGS_CHANGED,
-            54,
-            cg::K_CG_EVENT_FLAG_MASK_COMMAND | cg::K_DEV_MASK_R_COMMAND,
-            0,
-            2000,
-        ));
-        assert!(!process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_KEY_DOWN,
-            8, // 'C'
-            cg::K_CG_EVENT_FLAG_MASK_COMMAND,
-            0,
-            2050,
-        ));
-        assert!(!process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_FLAGS_CHANGED,
-            54,
-            0,
-            0,
-            2120,
-        ));
-
-        // Clean solo tap of Right Command toggles live call
-        assert!(!process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_FLAGS_CHANGED,
-            54,
-            cg::K_CG_EVENT_FLAG_MASK_COMMAND | cg::K_DEV_MASK_R_COMMAND,
-            0,
-            2600,
-        ));
-        assert!(process_live_toggle(
-            &mut st,
-            cg::K_CG_EVENT_FLAGS_CHANGED,
-            54,
-            0,
-            0,
-            2720,
-        ));
-
-        // 5. Custom window_toggle and stop_back slots fire cleanly without interfering with PTT
-        st.window_toggle = SlotState::from_config(
-            &PttHotkeyConfig {
-                mode: "key_combo".into(),
-                key_code: 4, // 'H'
-                modifiers: cg::K_CG_EVENT_FLAG_MASK_COMMAND | cg::K_CG_EVENT_FLAG_MASK_SHIFT,
-                label: "Cmd + Shift + H".into(),
-            },
-            true,
-        );
-        st.stop_back = SlotState::from_config(
-            &PttHotkeyConfig {
-                mode: "key_combo".into(),
-                key_code: 47, // '.'
-                modifiers: cg::K_CG_EVENT_FLAG_MASK_COMMAND,
-                label: "Cmd + .".into(),
-            },
-            true,
-        );
-        assert!(process_window_toggle(
-            &mut st,
-            cg::K_CG_EVENT_KEY_DOWN,
-            4,
-            cg::K_CG_EVENT_FLAG_MASK_COMMAND | cg::K_CG_EVENT_FLAG_MASK_SHIFT,
-            0,
-            3200,
-        ));
-        assert!(process_stop_back(
-            &mut st,
-            cg::K_CG_EVENT_KEY_DOWN,
-            47,
-            cg::K_CG_EVENT_FLAG_MASK_COMMAND,
-            0,
-            3700,
-        ));
-    }
-}

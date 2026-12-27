@@ -187,7 +187,7 @@ fn parse_semver_key(name: &str) -> (u64, u64, u64) {
 
 fn resolve_command_in_path(command: &str, path_env: &str) -> String {
     if command.contains('/') {
-        return crate::workspace_fs::expand_tilde(command)
+        return super::fs::expand_tilde(command)
             .to_string_lossy()
             .to_string();
     }
@@ -203,7 +203,7 @@ fn resolve_command_in_path(command: &str, path_env: &str) -> String {
 /// Builds an enriched `PATH` so GUI-launched macOS apps (whose default PATH is only `/usr/bin:/bin`)
 /// reliably resolve `npx`, `node`, `uvx`, `python3`, `bun`, `cargo`, etc.
 fn build_enriched_path() -> String {
-    let home = crate::workspace_fs::home_dir();
+    let home = super::fs::home_dir();
     let mut parts: Vec<String> = vec![
         "/opt/homebrew/bin".to_string(),
         "/opt/homebrew/sbin".to_string(),
@@ -311,7 +311,7 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
         .iter()
         .map(|arg| {
             if arg == "~" || arg.starts_with("~/") {
-                crate::workspace_fs::expand_tilde(arg)
+                super::fs::expand_tilde(arg)
                     .to_string_lossy()
                     .to_string()
             } else {
@@ -329,7 +329,7 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
     crate::network::apply_to_subprocess(&mut cmd);
 
     if let Some(cwd) = cfg.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.current_dir(crate::workspace_fs::expand_tilde(cwd));
+        cmd.current_dir(super::fs::expand_tilde(cwd));
     }
     for (k, v) in &cfg.env {
         cmd.env(k, v);

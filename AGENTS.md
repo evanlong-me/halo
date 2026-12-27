@@ -56,7 +56,7 @@ Halo 在 Live 实时语音、按住说话（PTT）与文本控制模式下，**�
    - 必须通过 `resolveBeatClauseInstruct` 与 `buildContinuityVoiceInstruct` 保持**同节拍锁定底色语气、遇情绪转折（提问/报错/完成）自然变调、自然收口后跨步顺畅衔接**，禁止退回逐句孤立推断 `instruct` 造成句中突兀跳调。
 6. **实时视频流零截屏联动（眼管嘴 + 眼管手 + 动态落稳）**
    - 画面感知**必须基于持久化 5fps `SCStream` 实时视频流**，严禁退化回按次离散截屏或放宽 `maxFrameAgeMs` 到数秒级陈旧缓存（实时取帧上限保持 `<= 400ms`）。
-   - 通过原生零编码视觉脉搏 [`halo_capture_stream_pulse_json`](ext/halo-native/helper/halo_bridge.m)（`<0.1ms`、零 JPEG 编码，输出 `seq / motionActive / quietMs / driftRatio / frontmostChangedSinceBaseline`）驱动 [`LiveVisualSyncController`](src/agent/live/visual-sync.ts)：
+   - 通过原生零编码视觉脉搏 [`halo_capture_stream_pulse_json`](ext/halo-native/helper/bridge/bridge_capture_stream.m)（`<0.1ms`、零 JPEG 编码，输出 `seq / motionActive / quietMs / driftRatio / frontmostChangedSinceBaseline`）驱动 [`LiveVisualSyncController`](src/agent/live/visual-sync.ts)：
      - **眼管嘴 & 清旧标注**：非自身动作窗口内发生外部场景突变（窗口切换或 `driftRatio >= 0.26`）时，立刻软收口过期旧话并自动清除不再匹配当前页面的 `annotate_screen` 标注；
      - **眼管手（Pre-Action Visual Guard）**：执行坐标/焦点敏感操作（点击、拖拽、打字、屏幕标注）前零延迟校验实时流基线，发现思考期或连招中途意外切窗/画面剧变时自动刹停并同步最新视频流帧，绝不盲点盲敲；
      - **动态落稳（Motion-Aware Settling）**：页面仍在加载/动画重绘时顺势多跟一小拍（`copyFreshImageAfterActionWithBudgetMs` 配合 `motionActive`），并将 `video_stream=settled/animating` 态势注入模型上下文，避免对着半渲染画面抢话或误判。
