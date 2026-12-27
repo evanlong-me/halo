@@ -1,88 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { ActivityIcon, EyeIcon, HaloPointerMark, MicIcon, ShieldIcon } from "../halo-logo";
+import { useI18n } from "../i18n-context";
+import { SkyBackdrop } from "../sky-backdrop";
+import { SmoothTabs } from "../smooth-tabs";
+import { createStageEngineState, stepModesStageCanvas } from "./stage-engine";
 import {
-  computeHaloClickScale,
-  drawHaloClickRipple,
-  drawHaloCursorPointer,
-  drawHaloHandDrawnCircle,
-  drawHaloStatusLabel,
-  HALO_CIRCLE_DRAW_DURATION,
-  HALO_CURSOR_SCALE,
-  HALO_MAX_TILT_DEG,
-  HALO_SPRING_OMEGA,
-  haloHandDrawnPoint,
-} from "@/lib/halo-cursor";
-import { ActivityIcon, EyeIcon, HaloPointerMark, MicIcon, ShieldIcon } from "./halo-logo";
-import { useI18n } from "./i18n-context";
-import { SkyBackdrop } from "./sky-backdrop";
-import { SmoothTabs } from "./smooth-tabs";
-
-interface SandboxTarget {
-  id: string;
-  xPct: number;
-  yPct: number;
-  labelZh: string;
-  labelEn: string;
-  whisperZh: string;
-  whisperEn: string;
-  circleHintZh: string;
-  circleHintEn: string;
-}
-
-const SANDBOX_TARGETS: readonly SandboxTarget[] = [
-  {
-    id: "tax",
-    xPct: 26,
-    yPct: 36,
-    labelZh: "网页申报纳税",
-    labelEn: "Tax portal form",
-    whisperZh: "填入申报项...",
-    whisperEn: "Filling form...",
-    circleHintZh: "点这里核对本月税额",
-    circleHintEn: "Click here to verify amount",
-  },
-  {
-    id: "phones",
-    xPct: 74,
-    yPct: 34,
-    labelZh: "桌面云手机窗",
-    labelEn: "Desktop phone win",
-    whisperZh: "点击手机窗...",
-    whisperEn: "Clicking window...",
-    circleHintZh: "这里切到下一个手机窗口",
-    circleHintEn: "Switch desktop phone window",
-  },
-  {
-    id: "replay",
-    xPct: 50,
-    yPct: 72,
-    labelZh: "表格批量填报",
-    labelEn: "Batch sheet fill",
-    whisperZh: "重跑轨迹中...",
-    whisperEn: "Replaying...",
-    circleHintZh: "点这里一键复用步骤",
-    circleHintEn: "Click to replay saved flow",
-  },
-];
-
-interface CircleGuideState {
-  targetId: string | null;
-  phase: "swoop" | "draw" | "hold";
-  phaseStart: number;
-  cx: number;
-  cy: number;
-  rx: number;
-  ry: number;
-  hintLabel: string;
-  swoopStart: { x: number; y: number };
-  swoopCtrl: { x: number; y: number };
-  swoopEnd: { x: number; y: number };
-  swoopDur: number;
-  drawProgress: number;
-  hintAlpha: number;
-  hintOffsetY: number;
-}
+  SANDBOX_TARGETS,
+  type CircleGuideRequest,
+  type CursorGoal,
+  type SandboxTarget,
+} from "./types";
 
 export function ModesStage() {
   const { dict, locale } = useI18n();
@@ -99,22 +28,14 @@ export function ModesStage() {
   const targetBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const isCircleRef = useRef(isCircle);
 
-  const goalRef = useRef({
+  const goalRef = useRef<CursorGoal>({
     x: 140,
     y: 110,
     label: isEn ? "Filling form..." : "填入申报项...",
     clickAt: 0,
   });
 
-  const circleRequestRef = useRef<{
-    seq: number;
-    targetId: string | null;
-    cx: number;
-    cy: number;
-    rx: number;
-    ry: number;
-    hintLabel: string;
-  } | null>(null);
+  const circleRequestRef = useRef<CircleGuideRequest | null>(null);
   const circleSeqRef = useRef(0);
 
   const activeTarget =
@@ -181,9 +102,7 @@ export function ModesStage() {
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
     let w = stage.clientWidth;
     let h = stage.clientHeight;
-
-    let lastCircleSeq = 0;
-    let circleState: CircleGuideState | null = null;
+    const engineState = createStageEngineState(w, h);
 
     const resize = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -194,15 +113,15 @@ export function ModesStage() {
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
 
-      if (circleState?.targetId) {
-        const btn = targetBtnRefs.current.get(circleState.targetId);
+      if (engineState.circleState?.targetId) {
+        const btn = targetBtnRefs.current.get(engineState.circleState.targetId);
         if (btn) {
           const sr = stage.getBoundingClientRect();
           const br = btn.getBoundingClientRect();
-          circleState.cx = br.left - sr.left + br.width * 0.5;
-          circleState.cy = br.top - sr.top + br.height * 0.5;
-          circleState.rx = Math.max(36, br.width * 0.5 + 14);
-          circleState.ry = Math.max(22, br.height * 0.5 + 12);
+          engineState.circleState.cx = br.left - sr.left + br.width * 0.5;
+          engineState.circleState.cy = br.top - sr.top + br.height * 0.5;
+          engineState.circleState.rx = Math.max(36, br.width * 0.5 + 14);
+          engineState.circleState.ry = Math.max(22, br.height * 0.5 + 12);
         }
       }
     };
@@ -210,14 +129,6 @@ export function ModesStage() {
     const ro = new ResizeObserver(resize);
     ro.observe(stage);
 
-    let curX = w * 0.26;
-    let curY = h * 0.36;
-    let velX = 0;
-    let velY = 0;
-    let tiltDeg = 0;
-    let flightScale = 1.0;
-    let lastClickSeen = 0;
-    const ripples: Array<{ startTime: number; x: number; y: number }> = [];
     let lastTime = performance.now() / 1000;
     let rafId = 0;
 
@@ -225,8 +136,7 @@ export function ModesStage() {
     const patrolTimer = window.setInterval(() => {
       if (reducedMotion) return;
       patrolIdx = (patrolIdx + 1) % SANDBOX_TARGETS.length;
-      const next = SANDBOX_TARGETS[patrolIdx]!;
-      setActiveTargetId(next.id);
+      setActiveTargetId(SANDBOX_TARGETS[patrolIdx]!.id);
     }, 3600);
 
     const tick = () => {
@@ -236,200 +146,19 @@ export function ModesStage() {
       if (dt < 0.001) dt = 0.001;
       if (dt > 0.033) dt = 0.033;
 
-      const circleMode = isCircleRef.current;
-      let showLabel = !circleMode;
-
-      if (circleMode) {
-        const req = circleRequestRef.current;
-        if (req && req.seq !== lastCircleSeq) {
-          lastCircleSeq = req.seq;
-          const penStart = haloHandDrawnPoint(req.cx, req.cy, req.rx, req.ry, 0);
-          const dist = Math.hypot(penStart.x - curX, penStart.y - curY);
-          const arcH = Math.min(dist * 0.16, 48.0);
-          circleState = {
-            targetId: req.targetId,
-            phase: reducedMotion ? "hold" : "swoop",
-            phaseStart: now,
-            cx: req.cx,
-            cy: req.cy,
-            rx: req.rx,
-            ry: req.ry,
-            hintLabel: req.hintLabel,
-            swoopStart: { x: curX, y: curY },
-            swoopCtrl: {
-              x: (curX + penStart.x) * 0.5,
-              y: (curY + penStart.y) * 0.5 - arcH,
-            },
-            swoopEnd: penStart,
-            swoopDur: Math.min(Math.max(dist / 1200.0, 0.24), 0.52),
-            drawProgress: reducedMotion ? 1.0 : 0.0,
-            hintAlpha: reducedMotion ? 1.0 : 0.0,
-            hintOffsetY: reducedMotion ? 0.0 : 4.0,
-          };
-          velX = 0;
-          velY = 0;
-          if (reducedMotion) {
-            curX = req.cx + req.rx * 0.78 + 8;
-            curY = req.cy + req.ry * 0.78 + 8;
-          }
-        }
-
-        if (circleState) {
-          if (circleState.phase === "swoop") {
-            const lin = Math.min(
-              1,
-              Math.max(0, (now - circleState.phaseStart) / Math.max(0.1, circleState.swoopDur)),
-            );
-            const t = lin * lin * (3.0 - 2.0 * lin);
-            const omt = 1.0 - t;
-            curX =
-              omt * omt * circleState.swoopStart.x +
-              2.0 * omt * t * circleState.swoopCtrl.x +
-              t * t * circleState.swoopEnd.x;
-            curY =
-              omt * omt * circleState.swoopStart.y +
-              2.0 * omt * t * circleState.swoopCtrl.y +
-              t * t * circleState.swoopEnd.y;
-            const tanX =
-              2.0 * omt * (circleState.swoopCtrl.x - circleState.swoopStart.x) +
-              2.0 * t * (circleState.swoopEnd.x - circleState.swoopCtrl.x);
-            tiltDeg = Math.max(-8.0, Math.min(8.0, tanX * 0.014));
-            flightScale = 1.0 + Math.sin(lin * Math.PI) * 0.09;
-
-            if (lin >= 1) {
-              circleState.phase = "draw";
-              circleState.phaseStart = now;
-              circleState.drawProgress = 0.01;
-              flightScale = 1.0;
-            }
-          } else if (circleState.phase === "draw") {
-            const lin = Math.min(
-              1,
-              Math.max(0, (now - circleState.phaseStart) / HALO_CIRCLE_DRAW_DURATION),
-            );
-            const eased =
-              lin < 0.5 ? 2.0 * lin * lin : 1.0 - Math.pow(-2.0 * lin + 2.0, 2.0) * 0.5;
-            const tip = haloHandDrawnPoint(
-              circleState.cx,
-              circleState.cy,
-              circleState.rx,
-              circleState.ry,
-              eased,
-            );
-            curX = tip.x;
-            curY = tip.y;
-            circleState.drawProgress = eased;
-            const hintFade = eased > 0.65 ? Math.min(1, (eased - 0.65) / 0.35) : 0;
-            circleState.hintAlpha = hintFade * hintFade * (3.0 - 2.0 * hintFade);
-            circleState.hintOffsetY = (1.0 - circleState.hintAlpha) * 4.0;
-            tiltDeg = Math.sin(lin * Math.PI * 2.0) * 5.0;
-            flightScale = 1.0;
-
-            if (lin >= 1) {
-              circleState.phase = "hold";
-              circleState.phaseStart = now;
-              circleState.drawProgress = 1.0;
-              circleState.hintAlpha = 1.0;
-              circleState.hintOffsetY = 0.0;
-              velX = 0;
-              velY = 0;
-            }
-          } else {
-            // Park neatly beside rim (matches halo_cursor.m line 934)
-            const parkX = Math.min(w - 22, circleState.cx + circleState.rx * 0.78 + 8.0);
-            const parkY = Math.min(h - 22, circleState.cy + circleState.ry * 0.78 + 8.0);
-            const dx = parkX - curX;
-            const dy = parkY - curY;
-            velX += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dx - 2 * HALO_SPRING_OMEGA * velX) * dt;
-            velY += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dy - 2 * HALO_SPRING_OMEGA * velY) * dt;
-            curX += velX * dt;
-            curY += velY * dt;
-            const targetTilt = Math.max(
-              -HALO_MAX_TILT_DEG,
-              Math.min(HALO_MAX_TILT_DEG, velX * 0.0045),
-            );
-            tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
-            flightScale = 1.0;
-          }
-        }
-      } else {
-        circleState = null;
-        flightScale = 1.0;
-        const g = goalRef.current;
-        if (g.clickAt > lastClickSeen) {
-          lastClickSeen = g.clickAt;
-          ripples.push({ startTime: now, x: g.x, y: g.y });
-          if (ripples.length > 4) ripples.shift();
-        }
-
-        if (reducedMotion) {
-          curX = g.x;
-          curY = g.y;
-          tiltDeg = 0;
-        } else {
-          const dx = g.x - curX;
-          const dy = g.y - curY;
-          velX += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dx - 2 * HALO_SPRING_OMEGA * velX) * dt;
-          velY += (HALO_SPRING_OMEGA * HALO_SPRING_OMEGA * dy - 2 * HALO_SPRING_OMEGA * velY) * dt;
-          curX += velX * dt;
-          curY += velY * dt;
-          const targetTilt = Math.max(
-            -HALO_MAX_TILT_DEG,
-            Math.min(HALO_MAX_TILT_DEG, velX * 0.0045),
-          );
-          tiltDeg += (targetTilt - tiltDeg) * Math.min(1, dt * 16.0);
-        }
-        showLabel = Boolean(g.label);
-      }
-
-      const clickScale = circleMode ? 1.0 : computeHaloClickScale(now - lastClickSeen);
-      const scale = HALO_CURSOR_SCALE * clickScale * flightScale;
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      // 1. Hand-drawn vermilion-coral circle + anchored hint pill (underneath pointer, exact halo_cursor.m layering)
-      if (circleMode && circleState && circleState.drawProgress > 0.005) {
-        drawHaloHandDrawnCircle(ctx, {
-          cx: circleState.cx,
-          cy: circleState.cy,
-          rx: circleState.rx,
-          ry: circleState.ry,
-          drawProgress: circleState.drawProgress,
-          strokeAlpha: 1.0,
-          breathPhase: now * 2.8,
-          hintLabel: circleState.hintLabel,
-          hintAlpha: circleState.hintAlpha,
-          hintOffsetY: circleState.hintOffsetY,
-          stageWidth: w,
-          stageHeight: h,
-        });
-      }
-
-      // 2. Concentric click ripples (monochrome ink polarity over sky backdrop)
-      for (let i = ripples.length - 1; i >= 0; i -= 1) {
-        const r = ripples[i]!;
-        const alive = drawHaloClickRipple(ctx, r.x, r.y, now - r.startTime, {
-          polarity: "dark",
-        });
-        if (!alive) {
-          ripples.splice(i, 1);
-        }
-      }
-
-      // 3. Canonical flat white Halo pointer with crisp 1.35px dark rim
-      drawHaloCursorPointer(ctx, curX, curY, scale, tiltDeg, { borderAlpha: 0.9 });
-
-      // 4. Containerless monospace status label + calm 3-dot sequential glow ellipsis
-      if (showLabel && goalRef.current.label) {
-        drawHaloStatusLabel(ctx, goalRef.current.label, curX, curY, scale, now, {
-          alpha: 1.0,
-          maxWidth: w,
-          maxHeight: h,
-          polarity: "dark",
-          margin: 14,
-        });
-      }
+      stepModesStageCanvas({
+        state: engineState,
+        ctx,
+        w,
+        h,
+        dpr,
+        now,
+        dt,
+        circleMode: isCircleRef.current,
+        reducedMotion,
+        circleRequest: circleRequestRef.current,
+        goal: goalRef.current,
+      });
 
       rafId = window.requestAnimationFrame(tick);
     };

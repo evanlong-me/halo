@@ -14,7 +14,7 @@ import {
   dispatchHaloCancelAssist,
   dispatchHaloClickAssist,
   dispatchHaloCursorCue,
-} from "./halo-scroll-cursor";
+} from "./scroll-cursor";
 
 export interface SmoothTabItem<T extends string> {
   id: T;

@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { getDictionary } from "@/lib/dictionaries";
 import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
 import { HaloAmbientField } from "../components/halo-ambient-field";
-import { HaloScrollCursor } from "../components/halo-scroll-cursor";
+import { HaloScrollCursor } from "../components/scroll-cursor";
 import { I18nProvider } from "../components/i18n-context";
 import { PageScroll } from "../components/scroll";
 import "../globals.css";
