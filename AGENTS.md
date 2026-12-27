@@ -39,7 +39,7 @@
 Halo 在 Live 实时语音、按住说话（PTT）与文本控制模式下，**眼睛（5fps 实时视频流）、嘴（流式语音）与手（桌面行动）必须共享同一套统一节拍，保持真人般的自然对齐、语气稳定、声学连贯与视觉实时感**。后续任何重构或性能优化都必须严格遵守以下红线：
 
 1. **一套通用模型覆盖所有工具，禁止重引小语言模型或按工具拆补丁**
-   - 记事本/输入框打字（`keyboard_type`）、屏幕写字画图（`annotate_screen`）、点击、滚动、切应用等所有可见桌面动作（`isVisibleDesktopActionTool`）统一复用 [`LiveSpeechBeatScheduler`](src/agent/local-live.ts) 与 [`LiveVisualSyncController`](src/agent/visual-sync.ts) 的统一节拍模型，禁止再为单个工具单独打时序补丁。
+   - 记事本/输入框打字（`keyboard_type`）、屏幕写字画图（`annotate_screen`）、点击、滚动、切应用等所有可见桌面动作（`isVisibleDesktopActionTool`）统一复用 [`LiveSpeechBeatScheduler`](src/agent/live/beat-scheduler.ts) 与 [`LiveVisualSyncController`](src/agent/live/visual-sync.ts) 的统一节拍模型，禁止再为单个工具单独打时序补丁。
    - 禁止为解决“声画不同步 / 边说边写漂移”重新引入独立本地小语言模型（如已移除的 `Qwen3-0.6B` / System One）。
 2. **双槽位浅缓冲 + 预判接力喂句（严禁退化回全量 FIFO 预灌）**
    - **槽位 A（In-Flight）**：当前正在 Qwen3-TTS 合成或 CoreAudio 播放的 1 个短句。
@@ -52,12 +52,12 @@ Halo 在 Live 实时语音、按住说话（PTT）与文本控制模式下，**�
    - 最终收尾回复（无工具调用）、向用户提问/求确认/报错提醒（`isCriticalMidActionSpeech`）及清屏/挂断前的话必须标记为必达（`droppable: false`），**严禁被静默丢弃**；纯问答与最终回复允许同语气最多 ~68 字连贯合并以提升韵律。
    - 当旧步骤的未播尾句被自然收口时，必须同步将**实际已说出口的文本**回写至时间线与 `liveConversation`，避免界面显示或模型记忆中出现用户从未听过的“幽灵台词”。
 5. **气口、语气与连贯性保护**
-   - [`StreamingSpeechChunker`](src/agent/voice.ts) 必须保留 `isHangingClauseFragment` 防悬挂连接词/介词切分，并保持 26 字以内完整短句不被强行切碎。
+   - [`StreamingSpeechChunker`](src/agent/voice/chunker.ts) 必须保留 `isHangingClauseFragment` 防悬挂连接词/介词切分，并保持 26 字以内完整短句不被强行切碎。
    - 必须通过 `resolveBeatClauseInstruct` 与 `buildContinuityVoiceInstruct` 保持**同节拍锁定底色语气、遇情绪转折（提问/报错/完成）自然变调、自然收口后跨步顺畅衔接**，禁止退回逐句孤立推断 `instruct` 造成句中突兀跳调。
 6. **实时视频流零截屏联动（眼管嘴 + 眼管手 + 动态落稳）**
    - 画面感知**必须基于持久化 5fps `SCStream` 实时视频流**，严禁退化回按次离散截屏或放宽 `maxFrameAgeMs` 到数秒级陈旧缓存（实时取帧上限保持 `<= 400ms`）。
-   - 通过原生零编码视觉脉搏 [`halo_capture_stream_pulse_json`](ext/halo-native/helper/halo_bridge.m)（`<0.1ms`、零 JPEG 编码，输出 `seq / motionActive / quietMs / driftRatio / frontmostChangedSinceBaseline`）驱动 [`LiveVisualSyncController`](src/agent/visual-sync.ts)：
+   - 通过原生零编码视觉脉搏 [`halo_capture_stream_pulse_json`](ext/halo-native/helper/halo_bridge.m)（`<0.1ms`、零 JPEG 编码，输出 `seq / motionActive / quietMs / driftRatio / frontmostChangedSinceBaseline`）驱动 [`LiveVisualSyncController`](src/agent/live/visual-sync.ts)：
      - **眼管嘴 & 清旧标注**：非自身动作窗口内发生外部场景突变（窗口切换或 `driftRatio >= 0.26`）时，立刻软收口过期旧话并自动清除不再匹配当前页面的 `annotate_screen` 标注；
      - **眼管手（Pre-Action Visual Guard）**：执行坐标/焦点敏感操作（点击、拖拽、打字、屏幕标注）前零延迟校验实时流基线，发现思考期或连招中途意外切窗/画面剧变时自动刹停并同步最新视频流帧，绝不盲点盲敲；
      - **动态落稳（Motion-Aware Settling）**：页面仍在加载/动画重绘时顺势多跟一小拍（`copyFreshImageAfterActionWithBudgetMs` 配合 `motionActive`），并将 `video_stream=settled/animating` 态势注入模型上下文，避免对着半渲染画面抢话或误判。
-   - 每次涉及实时视频流、语音切句或行动循环的改动，必须保留并通过 `App.test.tsx` 中 `StreamingSpeechChunker`、`LiveSpeechBeatScheduler` 与 `LiveVisualSyncController` 的回归测试以及 `cargo test --manifest-path ext/halo-native/Cargo.toml`。
+   - 每次涉及实时视频流、语音切句或行动循环的改动，必须保留并通过 `tests/`（由 `App.test.tsx` 聚合执行）中 `StreamingSpeechChunker`、`LiveSpeechBeatScheduler` 与 `LiveVisualSyncController` 的回归测试以及 `cargo test --manifest-path ext/halo-native/Cargo.toml`。

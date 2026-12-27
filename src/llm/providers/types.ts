@@ -1,0 +1,103 @@
+import type { NetworkProxyConfig, NetworkProxyMode, PttHotkeyConfig } from "../../native";
+import type { DecisionAdapterMode, DecisionSlotConfig } from "../decision/types";
+import type { ModelCatalogEntry, ProviderPlanOption, ProviderPreset, ProtocolKind } from "./registry";
+
+export type { NetworkProxyConfig, NetworkProxyMode, DecisionAdapterMode, DecisionSlotConfig };
+
+export type ModelRoleId = "control" | "decision" | "background";
+export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
+export type InteractionMode = "execution" | "voice";
+export type LocalAsrEngine = "sensevoice" | "qwen";
+export type MouseSpeed = "instant" | "fast" | "balanced" | "cinematic";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
+
+export interface ModelSlotSelection {
+  providerId: string;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+  /** Execution Mode fast-action burst thinking level (System 1, configurable in Agent Settings panel). */
+  fastThinkingLevel?: ThinkingLevel;
+}
+
+export interface ModelSlotsConfig {
+  control: ModelSlotSelection;
+  decision?: DecisionSlotConfig;
+  background: ModelSlotSelection;
+}
+
+export const DEFAULT_CONTROL_FAST_THINKING_LEVEL: ThinkingLevel = "minimal";
+
+export const DEFAULT_SLOT_THINKING_LEVELS: Record<ModelRoleId, ThinkingLevel> = {
+  control: "low",
+  decision: "minimal",
+  background: "medium",
+};
+
+export const THINKING_LEVEL_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
+  { value: "minimal", label: "极速" },
+  { value: "low", label: "轻度" },
+  { value: "medium", label: "均衡" },
+  { value: "high", label: "深度" },
+];
+
+
+export interface ProviderCredentials {
+  apiKey: string;
+  model: string;
+  backgroundModel: string;
+  baseUrl: string;
+  visionEnabled: boolean;
+  thinkingLevel: ThinkingLevel;
+  /** Selected plan or auth mode ID when the provider exposes `preset.plans`. */
+  planId?: string;
+}
+
+
+export const DEFAULT_NETWORK_CONFIG: NetworkProxyConfig = {
+  mode: "system",
+  proxyUrl: "",
+  noProxy: "localhost, 127.0.0.1, ::1, *.local",
+};
+
+export interface HaloSettings {
+  activeProviderId: string;
+  providers: Record<string, ProviderCredentials>;
+  modelSlots: ModelSlotsConfig;
+  localTtsVoice: string;
+  localAsrEngine: LocalAsrEngine;
+  localDialectStyleEnabled: boolean;
+  /** Primary operating mode: `"execution"` (default fast desktop execution, no TTS wait) vs `"voice"` (eye-hand-mouth spoken narration). */
+  interactionMode: InteractionMode;
+  interactionModeMigrated?: boolean;
+  /** Backwards-compatible mirror of `interactionMode === "voice"`. */
+  autoSpeakOutcome: boolean;
+  pttEnabled: boolean;
+  pttHotkey: PttHotkeyConfig;
+  liveToggleEnabled: boolean;
+  liveToggleHotkey: PttHotkeyConfig;
+  windowToggleHotkey: PttHotkeyConfig;
+  stopBackHotkey: PttHotkeyConfig;
+  maxSteps: number;
+  mouseSpeed: MouseSpeed;
+  keyboardUseActiveIme: boolean;
+  mouseTakeoverGuard: boolean;
+  mouseTakeoverOptInMigrated?: boolean;
+  mouseTakeoverSmartPauseMigrated?: boolean;
+  soundEffectsEnabled: boolean;
+  network: NetworkProxyConfig;
+  webSearchPreset: WebSearchPresetId;
+  webSearchApiKey: string;
+  webSearchEndpoint: string;
+  memoryEnabled: boolean;
+  memoryAutoExtract: boolean;
+  knowledgeEnabled: boolean;
+  knowledgeExternalDirs: string[];
+  autoEvolutionEnabled: boolean;
+  skillsEnabled: boolean;
+  disabledSkillIds: string[];
+  extraSkillDirs: string[];
+  mcpEnabled: boolean;
+  autoUpdateEnabled: boolean;
+}
+
+export const STORAGE_KEY = "halo.settings.v1";

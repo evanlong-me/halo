@@ -1,6 +1,6 @@
 # Contributing to Halo
 
-Thanks for checking out Halo! This repo contains both the native macOS desktop app (root, `src/`, `ext/halo-native/`) and the website (`web/`).
+Thanks for checking out Halo! This repo contains both the native macOS desktop app (root, `src/`, `tests/`, `ext/halo-native/`) and the website (`web/`).
 
 ## Prerequisites
 

@@ -1,49 +1,11 @@
-import { effect, keymap, mount, signal, View } from "nsh";
-import {
-  Application,
-  GlobalShortcut,
-  isAvailable as desktopAvailable,
-  Tray,
-  Window,
-} from "nsh/desktop";
-import trayIcon from "./assets/tray.svg";
-import {
-  cancelPttKeyCapture,
-  initGlobalPtt,
-  pttCapturing,
-  setWindowToggleHandledByGlobalShortcut,
-  syncPttConfig,
-} from "./src/agent/ptt";
-import { loadMcpServers, syncAllEnabledMcpServers } from "./src/agent/mcp";
-import {
-  clearCursorActivity,
-  CURSOR_PRIORITY,
-  setCursorActivity,
-} from "./src/agent/cursor-status";
-import {
-  loadEvolutionState,
-  startAutoDreamMonitor,
-  stopAutoDreamMonitor,
-} from "./src/agent/evolution";
-import { loadKnowledgeStore } from "./src/agent/knowledge";
-import { startWorkspaceLiveSync, stopWorkspaceLiveSync } from "./src/agent/live-sync";
-import { logEvent, scheduleLogRetentionPrune } from "./src/agent/logger";
-import { loadMemoryStore } from "./src/agent/memory";
-import {
-  loadProactiveBudget,
-  markUserInteraction,
-  refreshPullSuggestions,
-  startProactiveMonitor,
-  stopProactiveMonitor,
-} from "./src/agent/proactive";
+import { mount, signal, View } from "nsh";
+import { isAvailable as desktopAvailable, Window } from "nsh/desktop";
+import { markUserInteraction, refreshPullSuggestions } from "./src/agent/memory/proactive";
+import { activeAgent } from "./src/agent/memory/sessions";
 import {
   agentStatus,
   backToAgentsHome,
   closeTrajectoryPreview,
-  handleRealtimePttPress,
-  handleRealtimePttRelease,
-  isRealtimeActivelyBusy,
-  loadContinuousConversation,
   openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
@@ -52,52 +14,29 @@ import {
   stopRealtimeActionOnly,
   stopRealtimeLiveCall,
   stopTask,
-  toggleRealtimeLiveCall,
-} from "./src/agent/runner";
-import { activeAgent, loadAgents } from "./src/agent/sessions";
-import { playSfx, syncSfxEnabled } from "./src/agent/sfx";
-import { loadSkillUsageCounts, refreshSkills } from "./src/agent/skills";
+} from "./src/agent/runtime";
+import { nudgeUpdatePushConnection } from "./src/agent/system/updater";
+import { isAsrReady, isLocalVoiceReady, voiceNotice } from "./src/agent/voice";
+import { cancelPttKeyCapture, pttCapturing } from "./src/agent/voice/ptt";
+import { playSfx } from "./src/agent/voice/sfx";
+import { bootstrapApp, hasControlKey, refreshPermissions } from "./src/app/bootstrap";
+import { setupGlobalShortcuts } from "./src/app/shortcuts";
+import { setupAppTray } from "./src/app/tray";
 import {
-  checkForHaloUpdates,
-  flushDeferredUpdatePrompt,
-  formatUpdateVersionLabel,
-  nudgeUpdatePushConnection,
-  openUpdatePrompt,
-  startBackgroundUpdateChecks,
-  stopBackgroundUpdateChecks,
-  updateState,
-} from "./src/agent/updater";
-import {
-  isAsrReady,
-  isLocalVoiceReady,
-  outcomeSpeaking,
-  refreshVoiceStatus,
-  voiceNotice,
-  voiceStatus,
-} from "./src/agent/voice";
-import { warmUpProviderTls } from "./src/llm/client";
-import {
-  DEFAULT_STOP_BACK_HOTKEY,
-  DEFAULT_WINDOW_TOGGLE_HOTKEY,
   getControlProvider,
-  hasCredentialsAuth,
-  hotkeyConfigToGlobalShortcutString,
   isProviderUsingOAuth,
-  isSameHotkey,
   isVoiceInteractionMode,
-  loadSettings,
-  settings,
 } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
-import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/AgentSettingsView";
-import { AppSettingsView, type AppSettingsTab } from "./src/ui/AppSettingsView";
-import { MainView } from "./src/ui/MainView";
-import { ActionGuardWindow } from "./src/ui/ActionGuardWindow";
-import { UpdatePromptWindow } from "./src/ui/UpdatePromptWindow";
-import { PermissionsView } from "./src/ui/PermissionsView";
+import { MainView } from "./src/ui/home";
+import { PermissionsView } from "./src/ui/permissions/PermissionsView";
 import { SmoothTabTransition } from "./src/ui/primitives";
-import { TrajectoriesView } from "./src/ui/TrajectoriesView";
+import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/settings/agent";
+import { AppSettingsView, type AppSettingsTab } from "./src/ui/settings/app";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
+import { TrajectoriesView } from "./src/ui/trajectories";
+import { ActionGuardWindow } from "./src/ui/windows/ActionGuardWindow";
+import { UpdatePromptWindow } from "./src/ui/windows/UpdatePromptWindow";
 
 type ActiveTab = "main" | "trajectories" | "permissions" | "agent-settings" | "app-settings";
 
@@ -129,107 +68,43 @@ function HaloApp() {
     activeTab.set("app-settings");
   };
 
-  const refreshPermissions = async () => {
-    try {
-      const list = await Native.checkPermissions();
-      if (JSON.stringify(list) !== JSON.stringify(permissions())) {
-        permissions.set(list);
-      }
-      if (list.some((p) => p.id === "accessibility" && p.status === "granted")) {
-        void syncPttConfig();
-      }
-    } catch (err) {
-      logEvent({
-        level: "warn",
-        module: "system",
-        event: "permissions.probe_failed",
-        ok: false,
-        msg: "Permission probe failed",
-        error: err,
-      });
-      console.warn("Permission probe failed:", err);
-    }
-  };
+  const refreshPerms = () => refreshPermissions(permissions);
 
-  const isBusy = () =>
-    agentStatus() === "running" ||
-    agentStatus() === "paused" ||
-    isRealtimeActivelyBusy() ||
-    outcomeSpeaking() ||
-    voiceStatus().speaking;
+  let lastShownAt = Date.now();
+  let lastHiddenByBlurAt = 0;
 
-  const hasControlKey = () => {
-    const ctrl = getControlProvider();
-    return hasCredentialsAuth(ctrl.preset, ctrl.creds);
-  };
-
-  effect(() => {
-    if (!hasControlKey()) return;
-    const notice = voiceNotice();
-    if (
-      notice &&
-      !notice.ok &&
-      (notice.text.includes("主力模型") || notice.text.includes("API Key") || notice.text.includes("订阅账号"))
-    ) {
-      voiceNotice.set(null);
-    }
-  });
-
-  if (desktopAvailable) {
-    scheduleLogRetentionPrune();
+  const showMainWindow = () => {
+    const win = Window.get("main");
+    if (!win) return;
+    lastShownAt = Date.now();
+    markUserInteraction(lastShownAt);
+    nudgeUpdatePushConnection();
     void Native.ensureWindowsShareable().catch(() => undefined);
-    effect(() => {
-      if (!isBusy()) {
-        flushDeferredUpdatePrompt();
+    void refreshPullSuggestions();
+    const st = win.state();
+    if (!st?.visible) {
+      if (shouldWakeToHome(activeTab(), lastShownAt)) {
+        closeTrajectoryPreview();
       }
-    });
-  }
-
-  void loadSettings().then(() => {
-    void Native.setNetworkConfig(settings().network).catch(() => undefined);
-    const ctrl = getControlProvider();
-    warmUpProviderTls(ctrl.preset, ctrl.creds);
-    syncSfxEnabled(settings().soundEffectsEnabled);
-    void refreshVoiceStatus().then((st) => {
-      if (
-        st.asrFast?.status === "ready" ||
-        st.asr.status === "ready" ||
-        st.tts.status === "ready"
-      ) {
-        void Native.voicePrewarm().catch(() => undefined);
-      }
-    });
-    void syncPttConfig();
-    void loadSkillUsageCounts();
-    void refreshSkills();
-    void loadKnowledgeStore();
-    void loadProactiveBudget();
-    void loadEvolutionState();
-    void loadMcpServers().then(() => syncAllEnabledMcpServers());
-    if (desktopAvailable) {
-      startBackgroundUpdateChecks({
-        isBusy,
-        beforeRestart: async () => {
-          if (agentStatus() === "running") {
-            stopTask();
-          }
-          await stopRealtimeLiveCall();
-        },
-      });
-      startProactiveMonitor(() => isBusy());
-      startAutoDreamMonitor(() => isBusy());
-      startWorkspaceLiveSync();
+      win.show();
     }
-  });
-  void loadAgents();
-  void loadMemoryStore();
-  void loadContinuousConversation();
-  void refreshPermissions();
+    win.focus();
+  };
+
+  const toggleMainWindow = (fromTray = false) => {
+    const win = Window.get("main");
+    if (!win) return;
+    if (fromTray && Date.now() - lastHiddenByBlurAt < 260) return;
+    const st = win.state();
+    if (st?.visible && st?.focused) {
+      win.hide();
+    } else {
+      showMainWindow();
+    }
+  };
 
   const ensureVoiceEntryReady = (): boolean => {
-    if (realtimeLiveActive() || realtimeLiveConnecting()) {
-      return true;
-    }
+    if (realtimeLiveActive() || realtimeLiveConnecting()) return true;
     if (!isLocalVoiceReady()) {
       openAppSettings("audio");
       showMainWindow();
@@ -260,7 +135,7 @@ function HaloApp() {
     const micPerm = permissions().find((p) => p.id === "microphone");
     if (micPerm && micPerm.status !== "granted") {
       trajectoryDetailOpen.set(false);
-      void refreshPermissions();
+      void refreshPerms();
       activeTab.set("permissions");
       showMainWindow();
       voiceNotice.set({ ok: false, text: "请先开启「麦克风」权限" });
@@ -295,406 +170,166 @@ function HaloApp() {
     }
   };
 
-  if (desktopAvailable) {
-    initGlobalPtt({
-      onPttPress: () => {
-        if (!ensureVoiceEntryReady()) return;
-        handleRealtimePttPress();
-      },
-      onPttRelease: (heldMs, cancelledShortTap) => {
-        handleRealtimePttRelease(heldMs, cancelledShortTap);
-      },
-      onToggleLiveCall: () => {
-        if (!ensureVoiceEntryReady()) return;
-        void toggleRealtimeLiveCall();
-      },
-      onWindowToggle: () => {
-        toggleMainWindow(false);
-      },
-      onStopBack: () => {
-        const winFocused = Boolean(Window.get("main")?.state()?.focused);
-        if (
-          winFocused ||
-          pttCapturing() ||
-          realtimeLiveActive() ||
-          realtimeLiveConnecting() ||
-          agentStatus() === "running"
-        ) {
-          handleStopOrBack();
-        }
-      },
-    });
-  }
-
-  let lastShownAt = Date.now();
-  let lastHiddenByBlurAt = 0;
-
-  const showMainWindow = () => {
-    const win = Window.get("main");
-    if (!win) return;
-    lastShownAt = Date.now();
-    markUserInteraction(lastShownAt);
-    nudgeUpdatePushConnection();
-    void Native.ensureWindowsShareable().catch(() => undefined);
-    void refreshPullSuggestions();
-    const st = win.state();
-    if (!st?.visible) {
-      if (shouldWakeToHome(activeTab(), lastShownAt)) {
-        closeTrajectoryPreview();
-      }
-      win.show();
-    }
-    win.focus();
-  };
-
-  const toggleMainWindow = (fromTray = false) => {
-    const win = Window.get("main");
-    if (!win) return;
-    if (fromTray && Date.now() - lastHiddenByBlurAt < 260) {
-      return;
-    }
-    const st = win.state();
-    if (st?.visible && st?.focused) {
-      win.hide();
-    } else {
-      showMainWindow();
-    }
-  };
-
-  if (desktopAvailable) {
-    Application.setQuitMode("explicit");
-    Application.on("reopen", () => showMainWindow());
-    Application.on("quit", () => {
-      stopBackgroundUpdateChecks();
-      stopProactiveMonitor();
-      stopAutoDreamMonitor();
-      stopWorkspaceLiveSync();
-    });
-
-    effect(() => {
-      const upd = updateState();
-      if (upd.status === "downloading") {
-        const pct = Math.round(Math.max(0, Math.min(1, upd.progress)) * 100);
-        setCursorActivity({
-          id: "bg_updater",
-          label: pct > 0 ? `后台下载更新 ${pct}%` : "后台下载更新…",
-          mode: "spinner",
-          priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
-          isWork: true,
-        });
-      } else if (upd.status === "installing") {
-        setCursorActivity({
-          id: "bg_updater",
-          label: "准备重启更新…",
-          mode: "spinner",
-          priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
-          isWork: true,
-        });
-      } else {
-        clearCursorActivity("bg_updater");
-      }
-    });
-
-    let lastTraySignature = "";
-    effect(() => {
-      const upd = updateState();
-      const versionLabel = formatUpdateVersionLabel(upd.version, upd.build);
-      const traySignature = `${upd.status}:${versionLabel}`;
-      if (traySignature === lastTraySignature) return;
-      lastTraySignature = traySignature;
-
-      const updateMenuLabel =
-        upd.status === "ready"
-          ? `安装更新 ${versionLabel || ""}（已就绪）`.trim()
-          : upd.status === "downloading"
-            ? "正在后台下载更新…"
-            : upd.status === "available"
-              ? `发现新版本 ${versionLabel || ""}`.trim()
-              : "检查更新";
-
-      Tray.set({
-        icon: trayIcon,
-        tooltip: upd.status === "ready" ? `Halo · ${versionLabel || "新版本"} 已就绪` : "Halo",
-        onClick: () => toggleMainWindow(true),
-        menu: [
-          {
-            label: "显示 / 隐藏 Halo",
-            onSelect: () => toggleMainWindow(false),
-          },
-          {
-            label: "开始 / 结束实时语音通话",
-            onSelect: () => {
-              if (!ensureVoiceEntryReady()) return;
-              void toggleRealtimeLiveCall();
-            },
-          },
-          {
-            label: "停止当前任务",
-            onSelect: () => stopTask(),
-          },
-          { type: "separator" },
-          {
-            label: "任务轨迹",
-            onSelect: () => {
-              openTrajectories();
-              showMainWindow();
-            },
-          },
-          {
-            label: "系统权限",
-            onSelect: () => {
-              trajectoryDetailOpen.set(false);
-              activeTab.set("permissions");
-              showMainWindow();
-            },
-          },
-          {
-            label: updateMenuLabel,
-            onSelect: () => {
-              const cur = updateState();
-              if (
-                cur.status === "ready" ||
-                cur.status === "downloading" ||
-                cur.status === "available"
-              ) {
-                openUpdatePrompt();
-                return;
-              }
-              openAppSettings("system");
-              showMainWindow();
-              void checkForHaloUpdates({ quiet: false, reason: "manual" });
-            },
-          },
-          {
-            label: "Agent 设置",
-            onSelect: () => {
-              openAgentSettings("model");
-              showMainWindow();
-            },
-          },
-          {
-            label: "软件设置",
-            onSelect: () => {
-              openAppSettings("controls");
-              showMainWindow();
-            },
-          },
-          { type: "separator" },
-          {
-            label: "退出 Halo",
-            onSelect: () => {
-              stopBackgroundUpdateChecks();
-              void stopRealtimeLiveCall().finally(() => Application.quit());
-            },
-          },
-        ],
-      });
-    });
-
-    let registeredGlobalShortcut: string | null = null;
-    let windowShortcutSyncSeq = 0;
-    effect(() => {
-      const cfg = settings().windowToggleHotkey;
-      const mySeq = ++windowShortcutSyncSeq;
-      void (async () => {
-        if (registeredGlobalShortcut) {
-          GlobalShortcut.unregister(registeredGlobalShortcut);
-          registeredGlobalShortcut = null;
-        }
-        const shortcutStr = hotkeyConfigToGlobalShortcutString(cfg);
-        if (shortcutStr) {
-          const ok = await GlobalShortcut.register(shortcutStr, () => toggleMainWindow(false));
-          if (mySeq !== windowShortcutSyncSeq) {
-            if (ok) GlobalShortcut.unregister(shortcutStr);
-            return;
-          }
-          if (ok) {
-            registeredGlobalShortcut = shortcutStr;
-            shortcutLabel.set(cfg.label);
-            setWindowToggleHandledByGlobalShortcut(true);
-            void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: false });
-            return;
-          }
-          if (isSameHotkey(cfg, DEFAULT_WINDOW_TOGGLE_HOTKEY)) {
-            const okShift = await GlobalShortcut.register("ctrl+shift+space", () =>
-              toggleMainWindow(false),
-            );
-            if (mySeq !== windowShortcutSyncSeq) {
-              if (okShift) GlobalShortcut.unregister("ctrl+shift+space");
-              return;
-            }
-            if (okShift) {
-              registeredGlobalShortcut = "ctrl+shift+space";
-              shortcutLabel.set("⌃ ⇧ Space");
-              setWindowToggleHandledByGlobalShortcut(true);
-              void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: false });
-              return;
-            }
-          }
-        }
-        // Single modifier, modifier combo, Fn combo, or occupied GlobalShortcut -> handled by CGEventTap
-        shortcutLabel.set(cfg.label);
-        setWindowToggleHandledByGlobalShortcut(false);
-        void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: true });
-      })();
-    });
-  }
-
-  keymap.bind(
-    "escape",
-    () => {
-      if (pttCapturing()) {
-        void cancelPttKeyCapture();
-        return;
-      }
-      if (!isSameHotkey(settings().stopBackHotkey, DEFAULT_STOP_BACK_HOTKEY)) {
-        return;
-      }
-      handleStopOrBack();
+  bootstrapApp({ permissions, showMainWindow });
+  setupGlobalShortcuts({
+    shortcutLabel,
+    ensureVoiceEntryReady,
+    toggleMainWindow,
+    handleStopOrBack,
+  });
+  setupAppTray({
+    toggleMainWindow,
+    showMainWindow,
+    ensureVoiceEntryReady,
+    openTrajectories,
+    openPermissions: () => {
+      trajectoryDetailOpen.set(false);
+      activeTab.set("permissions");
     },
-    { when: "always" },
-  );
+    openAgentSettings: () => openAgentSettings("model"),
+    openAppSettings,
+  });
 
   return (
     <>
-    <Window
-      id="main"
-      title="Halo"
-      kind="panel"
-      frame="none"
-      transparent
-      shadow
-      level="floating"
-      workspaces="all"
-      backdrop="none"
-      defaultSize={{ width: 580, height: 500 }}
-      minSize={{ width: 500, height: 400 }}
-      defaultPosition="center"
-      resizable
-      movable
-      activate
-      closeOnBlur={false}
-      closeOnEscape={false}
-      onFocusChange={({ focused }) => {
-        if (focused) {
-          lastShownAt = Date.now();
-          markUserInteraction(lastShownAt);
-          void refreshPullSuggestions();
-          return;
-        }
-        if (activeTab() === "main" && Date.now() - lastShownAt > 350) {
-          lastHiddenByBlurAt = Date.now();
-          Window.get("main")?.hide();
-        }
-      }}
-    >
-      <View
-        macos={{
-          backdrop: {
-            material: "hudWindow",
-            blending: "behindWindow",
-            state: "active",
-          },
-        }}
-        style={{
-          flex: 1,
-          borderRadius: THEME.radiusWindow,
-          borderCurve: "continuous",
-          overflow: "hidden",
-          backgroundColor: theme().bgWindow,
-          borderWidth: 0.5,
-          borderColor: theme().borderWindow,
-          ...TRANSITION_APPEARANCE,
+      <Window
+        id="main"
+        title="Halo"
+        kind="panel"
+        frame="none"
+        transparent
+        shadow
+        level="floating"
+        workspaces="all"
+        backdrop="none"
+        defaultSize={{ width: 580, height: 500 }}
+        minSize={{ width: 500, height: 400 }}
+        defaultPosition="center"
+        resizable
+        movable
+        activate
+        closeOnBlur={false}
+        closeOnEscape={false}
+        onFocusChange={({ focused }) => {
+          if (focused) {
+            lastShownAt = Date.now();
+            markUserInteraction(lastShownAt);
+            void refreshPullSuggestions();
+            return;
+          }
+          if (activeTab() === "main" && Date.now() - lastShownAt > 350) {
+            lastHiddenByBlurAt = Date.now();
+            Window.get("main")?.hide();
+          }
         }}
       >
-        <SmoothTabTransition<ActiveTab>
+        <View
+          macos={{
+            backdrop: {
+              material: "hudWindow",
+              blending: "behindWindow",
+              state: "active",
+            },
+          }}
+          style={{
+            flex: 1,
+            borderRadius: THEME.radiusWindow,
+            borderCurve: "continuous",
+            overflow: "hidden",
+            backgroundColor: theme().bgWindow,
+            borderWidth: 0.5,
+            borderColor: theme().borderWindow,
+            ...TRANSITION_APPEARANCE,
+          }}
+        >
+          <SmoothTabTransition<ActiveTab>
             activeKey={activeTab}
             order={["main", "trajectories", "permissions", "agent-settings", "app-settings"]}
             distance={8}
             flex={1}
           >
-          <If when={activeTab() === "main"}>
-            <MainView
-              permissions={permissions}
-              shortcutLabel={shortcutLabel}
-              onOpenTrajectories={openTrajectories}
-              onOpenPermissions={() => {
-                trajectoryDetailOpen.set(false);
-                void refreshPermissions();
-                activeTab.set("permissions");
-              }}
-              onOpenAgentSettings={(tab) => openAgentSettings(tab ?? "model")}
-              onOpenAppSettings={(tab) => openAppSettings(tab ?? "controls")}
-            />
-          </If>
-          <If when={activeTab() === "trajectories"}>
-            <TrajectoriesView
-              detailOpen={trajectoryDetailOpen}
-              onOpenDetail={(id) => {
-                if (agentStatus() === "running") {
-                  if (activeAgent()?.id === id) {
-                    trajectoryDetailOpen.set(false);
-                    activeTab.set("main");
+            <If when={activeTab() === "main"}>
+              <MainView
+                permissions={permissions}
+                shortcutLabel={shortcutLabel}
+                onOpenTrajectories={openTrajectories}
+                onOpenPermissions={() => {
+                  trajectoryDetailOpen.set(false);
+                  void refreshPerms();
+                  activeTab.set("permissions");
+                }}
+                onOpenAgentSettings={(tab) => openAgentSettings(tab ?? "model")}
+                onOpenAppSettings={(tab) => openAppSettings(tab ?? "controls")}
+              />
+            </If>
+            <If when={activeTab() === "trajectories"}>
+              <TrajectoriesView
+                detailOpen={trajectoryDetailOpen}
+                onOpenDetail={(id) => {
+                  if (agentStatus() === "running") {
+                    if (activeAgent()?.id === id) {
+                      trajectoryDetailOpen.set(false);
+                      activeTab.set("main");
+                    }
+                    return;
                   }
-                  return;
-                }
-                openAgent(id);
-                trajectoryDetailOpen.set(true);
-              }}
-              onCloseDetail={() => {
-                closeTrajectoryPreview();
-                trajectoryDetailOpen.set(false);
-              }}
-              onReplay={(id) => {
-                trajectoryDetailOpen.set(false);
-                activeTab.set("main");
-                void replayAgentSteps(id);
-              }}
-              onBack={() => {
-                if (agentStatus() !== "running" && activeAgent() !== null) {
+                  openAgent(id);
+                  trajectoryDetailOpen.set(true);
+                }}
+                onCloseDetail={() => {
                   closeTrajectoryPreview();
-                }
-                trajectoryDetailOpen.set(false);
-                activeTab.set("main");
-              }}
-            />
-          </If>
-          <If when={activeTab() === "permissions"}>
-            <PermissionsView
-              permissions={permissions}
-              onRefresh={refreshPermissions}
-              onBack={() => activeTab.set("main")}
-            />
-          </If>
-          <If when={activeTab() === "agent-settings"}>
-            <AgentSettingsView
-              activeTab={agentSettingsTab}
-              onChangeTab={(tab) => agentSettingsTab.set(tab)}
-              onSwitchToAppSettings={() => openAppSettings("controls")}
-              onBack={() => activeTab.set("main")}
-            />
-          </If>
-          <If when={activeTab() === "app-settings"}>
-            <AppSettingsView
-              activeTab={appSettingsTab}
-              onChangeTab={(tab) => appSettingsTab.set(tab)}
-              permissions={permissions}
-              shortcutLabel={shortcutLabel}
-              onOpenPermissions={() => {
-                void refreshPermissions();
-                activeTab.set("permissions");
-              }}
-              onSwitchToAgentSettings={() => openAgentSettings("model")}
-              onBack={() => activeTab.set("main")}
-            />
-          </If>
-        </SmoothTabTransition>
-      </View>
-    </Window>
-    <If when={desktopAvailable}>
-      <ActionGuardWindow />
-      <UpdatePromptWindow />
-    </If>
+                  trajectoryDetailOpen.set(false);
+                }}
+                onReplay={(id) => {
+                  trajectoryDetailOpen.set(false);
+                  activeTab.set("main");
+                  void replayAgentSteps(id);
+                }}
+                onBack={() => {
+                  if (agentStatus() !== "running" && activeAgent() !== null) {
+                    closeTrajectoryPreview();
+                  }
+                  trajectoryDetailOpen.set(false);
+                  activeTab.set("main");
+                }}
+              />
+            </If>
+            <If when={activeTab() === "permissions"}>
+              <PermissionsView
+                permissions={permissions}
+                onRefresh={refreshPerms}
+                onBack={() => activeTab.set("main")}
+              />
+            </If>
+            <If when={activeTab() === "agent-settings"}>
+              <AgentSettingsView
+                activeTab={agentSettingsTab}
+                onChangeTab={(tab) => agentSettingsTab.set(tab)}
+                onSwitchToAppSettings={() => openAppSettings("controls")}
+                onBack={() => activeTab.set("main")}
+              />
+            </If>
+            <If when={activeTab() === "app-settings"}>
+              <AppSettingsView
+                activeTab={appSettingsTab}
+                onChangeTab={(tab) => appSettingsTab.set(tab)}
+                permissions={permissions}
+                shortcutLabel={shortcutLabel}
+                onOpenPermissions={() => {
+                  void refreshPerms();
+                  activeTab.set("permissions");
+                }}
+                onSwitchToAgentSettings={() => openAgentSettings("model")}
+                onBack={() => activeTab.set("main")}
+              />
+            </If>
+          </SmoothTabTransition>
+        </View>
+      </Window>
+      <If when={desktopAvailable}>
+        <ActionGuardWindow />
+        <UpdatePromptWindow />
+      </If>
     </>
   );
 }

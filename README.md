@@ -73,7 +73,9 @@ Halo uses 4 macOS permissions: **Accessibility**, **Screen Recording**, **Microp
 ```sh
 ./web/node_modules/.bin/tsc -p tsconfig.json --noEmit
 nsh check
-nsh test App.test.tsx
+nsh test App.test.tsx   # runs all modular desktop suites under tests/
+# Or target a single suite:
+# nsh test tests/agent/visual-sync.test.ts
 cargo test --manifest-path ext/halo-native/Cargo.toml
 ```
 

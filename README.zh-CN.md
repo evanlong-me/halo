@@ -73,7 +73,9 @@ cd halo
 ```sh
 ./web/node_modules/.bin/tsc -p tsconfig.json --noEmit
 nsh check
-nsh test App.test.tsx
+nsh test App.test.tsx   # 运行 tests/ 下全部模块化桌面端测试套件
+# 也可单独运行指定测试文件：
+# nsh test tests/agent/visual-sync.test.ts
 cargo test --manifest-path ext/halo-native/Cargo.toml
 ```
 

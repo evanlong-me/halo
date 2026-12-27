@@ -55,7 +55,7 @@ jobs:
 
           DESKTOP=false
           WEB=false
-          if echo "$CHANGED" | grep -qE '^(App\.tsx|App\.test\.tsx|nsh\.json|nsh\.lock|tsconfig\.json|rust-toolchain\.toml|src/|ext/|assets/|scripts/|\.github/workflows/ci\.yml$)'; then
+          if echo "$CHANGED" | grep -qE '^(App\.tsx|App\.test\.tsx|nsh\.json|nsh\.lock|tsconfig\.json|rust-toolchain\.toml|src/|tests/|ext/|assets/|scripts/|\.github/workflows/ci\.yml$)'; then
             DESKTOP=true
           fi
           if echo "$CHANGED" | grep -qE '^(web/|\.github/workflows/ci\.yml$)'; then
