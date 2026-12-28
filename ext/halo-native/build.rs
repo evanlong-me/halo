@@ -54,58 +54,7 @@ fn main() {
 
         let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
 
-        // 1. Minimal in-process static ObjC bridge (ScreenCaptureKit + AVCaptureDevice mic auth)
-        //    Linked directly into halo-native with zero subprocess spawn.
-        let bridge_dir = crate_dir.join("helper/bridge");
-        let bridge_header = bridge_dir.join("bridge_common.h");
-        println!("cargo:rerun-if-changed={}", bridge_header.display());
-
-        let bridge_srcs = [
-            "bridge_capture_common.m",
-            "bridge_capture_pixels.m",
-            "bridge_capture_stream.m",
-            "bridge_capture_epoch.m",
-            "bridge_capture_contact.m",
-            "bridge_capture_snapshot.m",
-        ];
-        let mut bridge_objs = Vec::with_capacity(bridge_srcs.len());
-        for name in &bridge_srcs {
-            let src = bridge_dir.join(name);
-            println!("cargo:rerun-if-changed={}", src.display());
-            let obj = out_path.join(name.replace(".m", ".o"));
-            let mut cmd = std::process::Command::new("/usr/bin/clang");
-            cmd.args(["-fobjc-arc", "-O2"]);
-            if is_release {
-                cmd.arg("-fvisibility=hidden");
-            }
-            cmd.arg("-I")
-                .arg(&bridge_dir)
-                .arg("-c")
-                .arg(&src)
-                .arg("-o")
-                .arg(&obj);
-            let status = cmd
-                .status()
-                .unwrap_or_else(|e| panic!("Failed to invoke clang to compile {name}: {e}"));
-            assert!(status.success(), "clang failed compiling helper/bridge/{name}");
-            bridge_objs.push(obj);
-        }
-
-        let bridge_lib = out_path.join("libhalo_macos_bridge.a");
-        let mut ar_cmd = std::process::Command::new("/usr/bin/ar");
-        ar_cmd.arg("rcs").arg(&bridge_lib);
-        for obj in &bridge_objs {
-            ar_cmd.arg(obj);
-        }
-        let status = ar_cmd
-            .status()
-            .expect("Failed to invoke ar to archive libhalo_macos_bridge.a");
-        assert!(status.success(), "ar failed creating libhalo_macos_bridge.a");
-
-        println!("cargo:rustc-link-search=native={out_dir}");
-        println!("cargo:rustc-link-lib=static=halo_macos_bridge");
-
-        // 2. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
+        // 1. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
         let cursor_dir = crate_dir.join("helper/cursor");
         let cursor_header = cursor_dir.join("cursor_common.h");
         let cursor_types_header = cursor_dir.join("cursor_types.h");

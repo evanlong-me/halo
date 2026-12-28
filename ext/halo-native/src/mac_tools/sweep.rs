@@ -252,12 +252,8 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                     let _ = crate::sfx_daemon::play("click");
                 },
                 |idx, sx, sy| {
-                    let mut new_hash: u64 = 0;
-                    let mut changed_i: i32 = 0;
-                    let raw = unsafe {
-                        halo_stream_grab_fresh_cgimage(last_hash, settle_ms, &raw mut new_hash, &raw mut changed_i)
-                    };
-                    let changed = changed_i != 0;
+                    let (raw, new_hash, changed) =
+                        crate::macos_capture::stream_grab_fresh_cgimage(last_hash, settle_ms);
                     if new_hash != 0 {
                         last_hash = new_hash;
                     }
@@ -284,7 +280,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                                 changed,
                             });
                         } else {
-                            unsafe { halo_release_cgimage(raw) };
+                            crate::macos_capture::release_cg_image(raw);
                         }
                     }
                     true
@@ -325,12 +321,8 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                     let _ = cursor_daemon::send_glide_step(lx1, ly1, Some(lbl), Some("arrow"), false);
                 },
                 |idx| {
-                    let mut new_hash: u64 = 0;
-                    let mut changed_i: i32 = 0;
-                    let raw = unsafe {
-                        halo_stream_grab_fresh_cgimage(last_hash, settle_ms, &raw mut new_hash, &raw mut changed_i)
-                    };
-                    let changed = changed_i != 0;
+                    let (raw, new_hash, changed) =
+                        crate::macos_capture::stream_grab_fresh_cgimage(last_hash, settle_ms);
                     if new_hash != 0 {
                         last_hash = new_hash;
                     }
@@ -355,7 +347,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                                 changed,
                             });
                         } else {
-                            unsafe { halo_release_cgimage(raw) };
+                            crate::macos_capture::release_cg_image(raw);
                         }
                     }
                     if changed {
@@ -434,12 +426,8 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                     }
                 },
                 |idx, sx, sy| {
-                    let mut new_hash: u64 = 0;
-                    let mut changed_i: i32 = 0;
-                    let raw = unsafe {
-                        halo_stream_grab_fresh_cgimage(last_hash, settle_ms, &raw mut new_hash, &raw mut changed_i)
-                    };
-                    let changed = changed_i != 0;
+                    let (raw, new_hash, changed) =
+                        crate::macos_capture::stream_grab_fresh_cgimage(last_hash, settle_ms);
                     if new_hash != 0 {
                         last_hash = new_hash;
                     }
@@ -461,7 +449,7 @@ pub fn screen_sweep_sample(p: ScreenSweepSamplePayload) -> Result<ScreenSweepSam
                                 changed,
                             });
                         } else {
-                            unsafe { halo_release_cgimage(raw) };
+                            crate::macos_capture::release_cg_image(raw);
                         }
                     }
                     true

@@ -178,14 +178,6 @@ pub(super) mod ca {
         ) -> u8;
         pub fn CFRelease(cf: *const c_void);
     }
-
-    // Tiny ObjC bridge functions compiled into `libhalo_macos_bridge.a` (in-process, zero subprocess).
-    unsafe extern "C" {
-        /// Returns 1 = granted, 0 = denied, -1 = not_determined/unknown.
-        pub fn halo_mic_check_auth() -> i32;
-        /// Requests mic permission if not determined; returns 1 = granted, 0 = denied.
-        pub fn halo_mic_request_auth() -> i32;
-    }
 }
 
 // ============================================================================

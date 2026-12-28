@@ -67,18 +67,8 @@ pub(super) fn query_active_system_overlays_meta(target_app_hint: Option<&str>) -
     if cfg!(test) {
         return Vec::new();
     }
-    let self_pid = std::process::id() as i32;
-    let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
-    let c_hint = target_app_hint
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| std::ffi::CString::new(s).ok());
-    let hint_ptr = c_hint.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
-    let Some(json) = take_bridge_string(unsafe {
-        halo_active_system_overlays_json(self_pid, cursor_pid, hint_ptr)
-    }) else {
-        return Vec::new();
-    };
+    let _ = target_app_hint;
+    let json = crate::macos_capture::active_system_overlays_json();
     serde_json::from_str::<RawOverlaysEnvelope>(&json)
         .map(|env| env.overlays)
         .unwrap_or_default()

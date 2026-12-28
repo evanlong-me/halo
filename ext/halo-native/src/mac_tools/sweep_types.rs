@@ -130,7 +130,7 @@ pub(super) struct OwnedCgImage(pub(super) *mut std::ffi::c_void);
 impl Drop for OwnedCgImage {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { super::bridge::halo_release_cgimage(self.0) };
+            crate::macos_capture::release_cg_image(self.0);
         }
     }
 }
@@ -167,19 +167,17 @@ pub(super) fn build_sweep_result(
 
     let img_ptrs: Vec<*const std::ffi::c_void> =
         captured_imgs.iter().map(|i| i.0 as *const std::ffi::c_void).collect();
-    let lbl_ptrs: Vec<*const std::ffi::c_char> =
-        captured_labels.iter().map(|s| s.as_ptr()).collect();
+    let lbl_strs: Vec<&str> = captured_labels
+        .iter()
+        .map(|s| s.to_str().unwrap_or(""))
+        .collect();
     let tile_w = if captured_imgs.len() <= 4 { 560 } else { 480 };
-    let sheet_json = super::bridge::take_bridge_string(unsafe {
-        super::bridge::halo_compose_contact_sheet_json(
-            img_ptrs.as_ptr(),
-            lbl_ptrs.as_ptr(),
-            img_ptrs.len() as i32,
-            tile_w,
-            0.78,
-        )
-    })
-    .ok_or_else(|| "Failed to compose sweep contact sheet".to_string())?;
+    let sheet_json = crate::macos_capture::compose_contact_sheet_json(
+        &img_ptrs,
+        &lbl_strs,
+        tile_w,
+        0.78,
+    );
 
     let parsed: ContactSheetOutput = serde_json::from_str(&sheet_json)
         .map_err(|e| format!("Invalid contact sheet JSON: {e}"))?;

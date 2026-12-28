@@ -56,7 +56,7 @@ pub fn ensure_windows_shareable() -> bool {
         if cfg!(test) {
             return true;
         }
-        unsafe { halo_ensure_windows_shareable() >= 0 }
+        crate::macos_capture::ensure_windows_shareable() >= 0
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -143,9 +143,7 @@ pub fn screen_stream_pulse() -> ScreenStreamPulse {
         if cfg!(test) {
             return ScreenStreamPulse::default();
         }
-        let Some(raw) = take_bridge_string(unsafe { halo_capture_stream_pulse_json() }) else {
-            return ScreenStreamPulse::default();
-        };
+        let raw = crate::macos_capture::capture_stream_pulse_json();
         serde_json::from_str::<ScreenStreamPulse>(&raw).unwrap_or_default()
     }
     #[cfg(not(target_os = "macos"))]
@@ -158,9 +156,7 @@ pub fn screen_stream_mark_baseline() {
     #[cfg(target_os = "macos")]
     {
         if !cfg!(test) {
-            unsafe {
-                halo_capture_stream_mark_baseline();
-            }
+            crate::macos_capture::capture_stream_mark_baseline();
         }
     }
 }
@@ -169,9 +165,7 @@ pub fn stop_capture_stream() {
     #[cfg(target_os = "macos")]
     {
         if !cfg!(test) {
-            unsafe {
-                halo_capture_stream_stop();
-            }
+            crate::macos_capture::capture_stream_stop();
         }
     }
 }
@@ -183,22 +177,18 @@ pub(super) struct GuiActionEpochGuard;
 impl GuiActionEpochGuard {
     pub(super) fn begin(expect_window_change: bool) -> Self {
         if !cfg!(test) {
-            unsafe {
-                halo_capture_mark_action_start(i32::from(expect_window_change));
-            }
+            crate::macos_capture::capture_mark_action_start(expect_window_change);
         }
         Self
     }
 
     pub(super) fn begin_at(expect_window_change: bool, target_x: f64, target_y: f64) -> Self {
         if !cfg!(test) {
-            unsafe {
-                halo_capture_mark_action_start_at(
-                    i32::from(expect_window_change),
-                    target_x,
-                    target_y,
-                );
-            }
+            crate::macos_capture::capture_mark_action_start_at(
+                expect_window_change,
+                target_x,
+                target_y,
+            );
         }
         Self
     }
@@ -208,9 +198,7 @@ impl GuiActionEpochGuard {
 impl Drop for GuiActionEpochGuard {
     fn drop(&mut self) {
         if !cfg!(test) {
-            unsafe {
-                halo_capture_mark_action_end();
-            }
+            crate::macos_capture::capture_mark_action_end();
         }
     }
 }
@@ -266,24 +254,19 @@ pub fn capture_screen(
         let mut last_code = String::from("empty");
 
         for attempt in 0..2 {
-            let raw_json = take_bridge_string(unsafe {
-                halo_capture_screens_json(
-                    target_max,
-                    qual,
-                    i32::from(cursor_only),
-                    i32::from(aspect_align),
-                    i32::from(show_cursor),
-                    pid,
-                    cursor_pid,
-                    i32::from(use_stream_cache && attempt == 0),
-                    prev_hash,
-                    i32::from(skip_if_unchanged && !require_fresh_after_action),
-                    i32::from(require_fresh_after_action && attempt == 0),
-                    fresh_budget,
-                    max_age,
-                    i32::from(compose_multi_display),
-                )
-            });
+            let _ = (cursor_only, prev_hash, skip_if_unchanged, compose_multi_display);
+            let raw_json = Some(crate::macos_capture::capture_screens_json(
+                target_max,
+                qual,
+                aspect_align,
+                show_cursor,
+                pid,
+                cursor_pid,
+                use_stream_cache && attempt == 0,
+                require_fresh_after_action && attempt == 0,
+                fresh_budget,
+                max_age,
+            ));
 
             if let Some(json) = raw_json
                 && let Ok(parsed) = serde_json::from_str::<HelperCaptureOutput>(&json)

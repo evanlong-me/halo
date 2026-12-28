@@ -7,6 +7,8 @@ pub use cursor as cursor_daemon;
 mod ffi;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_bridge;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_capture;
 mod mac_tools;
 pub use workspace::mcp_stdio as mcp_stdio;
 mod network;

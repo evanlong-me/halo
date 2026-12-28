@@ -1,5 +1,4 @@
-#[cfg(target_os = "macos")]
-use super::ca::ca;
+// Microphone TCC auth is implemented directly in `crate::macos_capture`.
 
 // ============================================================================
 
@@ -13,7 +12,7 @@ pub fn check_microphone_auth() -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        let code = unsafe { ca::halo_mic_check_auth() };
+        let code = crate::macos_capture::mic_check_auth();
         match code {
             1 => "granted".to_string(),
             0 => "denied".to_string(),
@@ -28,13 +27,13 @@ pub fn request_microphone_auth() {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = unsafe { ca::halo_mic_request_auth() };
+        let _ = crate::macos_capture::mic_request_auth();
     }
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn ensure_mic_permission() -> Result<(), String> {
-    let ok = unsafe { ca::halo_mic_request_auth() };
+    let ok = crate::macos_capture::mic_request_auth();
     if ok == 1 {
         Ok(())
     } else {

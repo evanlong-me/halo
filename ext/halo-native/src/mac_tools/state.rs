@@ -53,9 +53,7 @@ pub fn cancel_active_execution() {
     {
         ffi::stop_hover_keep_alive();
         if !cfg!(test) {
-            unsafe {
-                halo_capture_reset_action_epoch();
-            }
+            crate::macos_capture::capture_reset_action_epoch();
         }
     }
 }

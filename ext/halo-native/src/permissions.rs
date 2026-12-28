@@ -16,11 +16,6 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use crate::ffi;
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn halo_automation_check_system_events(ask_user_if_needed: i32) -> i32;
-}
-
 const PRIVACY_BASE: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
 
 static PROMPTED_PERMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -199,8 +194,7 @@ fn check_automation_system_events(ask_user_if_needed: bool, force_refresh: bool)
         }
     }
 
-    let ask_flag = if ask_user_if_needed { 1 } else { 0 };
-    let first_code = unsafe { halo_automation_check_system_events(ask_flag) };
+    let first_code = crate::macos_capture::automation_check_system_events(ask_user_if_needed);
     let result = if let Some(mapped) = map_ae_permission_code(first_code) {
         mapped.to_string()
     } else {
@@ -210,7 +204,7 @@ fn check_automation_system_events(ask_user_if_needed: bool, force_refresh: bool)
         let mut resolved: Option<&'static str> = None;
         for delay_ms in [120u64, 240u64, 360u64] {
             std::thread::sleep(Duration::from_millis(delay_ms));
-            let retry_code = unsafe { halo_automation_check_system_events(ask_flag) };
+            let retry_code = crate::macos_capture::automation_check_system_events(ask_user_if_needed);
             if let Some(mapped) = map_ae_permission_code(retry_code) {
                 resolved = Some(mapped);
                 break;
