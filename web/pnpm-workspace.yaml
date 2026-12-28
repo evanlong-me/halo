@@ -1,3 +1,13 @@
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver
+
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+
+overrides:
+  ws: ">=8.23.0"
+  terser: ">=5.51.3"
+  glob: ">=14.0.6"
+  "minimatch@>=7.0.0": ">=11.0.8"
