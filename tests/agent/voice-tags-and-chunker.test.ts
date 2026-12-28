@@ -406,3 +406,28 @@ test("voice readiness summary exposes optional SenseVoice/Qwen3/TTS packs and ad
   expect(ready.ready).toBe(true);
   expect(ready.readyRequiredCount).toBe(2);
 });
+
+test("stopVoiceAll and toggleSpeakOutcome immediately clear stuck speaking state", async () => {
+  const { outcomeSpeaking, stopVoiceAll, toggleSpeakOutcome, voiceStatus } = await import(
+    "../../src/agent/voice"
+  );
+  const prevStatus = voiceStatus();
+  const prevOutcome = outcomeSpeaking();
+  try {
+    voiceStatus.set({ ...prevStatus, speaking: true });
+    outcomeSpeaking.set(true);
+    stopVoiceAll();
+    expect(outcomeSpeaking()).toBe(false);
+    expect(voiceStatus().speaking).toBe(false);
+
+    // Clicking toggle while native `voiceStatus().speaking` is true must immediately stop it
+    voiceStatus.set({ ...prevStatus, speaking: true });
+    await toggleSpeakOutcome("你好，测试停止播报");
+    expect(outcomeSpeaking()).toBe(false);
+    expect(voiceStatus().speaking).toBe(false);
+  } finally {
+    stopVoiceAll();
+    voiceStatus.set(prevStatus);
+    outcomeSpeaking.set(prevOutcome);
+  }
+});

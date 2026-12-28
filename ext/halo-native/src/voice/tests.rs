@@ -104,13 +104,19 @@ mod tests {
     #[test]
     fn mlx_affine_u8_dequantize_and_text_helpers_work() {
         use super::super::qwen_tts_engine::{detect_language, split_sentences};
-        use super::super::qwen_tts_weights::dequantize_mlx_affine_u8;
+        use super::super::qwen_tts_weights::{
+            bf16_bytes_to_f32, dequantize_mlx_affine_u8, dequantize_mlx_affine_u8_to_bf16_bytes,
+        };
 
         // 1 row, 1 packed U32 (4 cols), group_size = 4, scale = 0.5, bias = -1.0
         let packed = [2u8, 4u8, 6u8, 10u8];
         let got = dequantize_mlx_affine_u8(&packed, &[0.5], &[-1.0], 1, 1, 4)
             .expect("dequantize should succeed");
         assert_eq!(got, vec![0.0, 1.0, 2.0, 4.0]);
+
+        let bf16_bytes = dequantize_mlx_affine_u8_to_bf16_bytes(&packed, &[0.5], &[-1.0], 1, 1, 4)
+            .expect("bf16 dequantize should succeed");
+        assert_eq!(bf16_bytes_to_f32(&bf16_bytes), vec![0.0, 1.0, 2.0, 4.0]);
 
         assert_eq!(detect_language("你好世界"), "chinese");
         assert_eq!(detect_language("こんにちは"), "japanese");
@@ -130,22 +136,40 @@ mod tests {
         if !is_model_ready("tts") {
             return;
         }
+        let assert_non_silent_24k = |pcm: &[u8], sr: u32, label: &str| {
+            assert_eq!(sr, 24_000, "{label}: sample rate mismatch");
+            assert!(
+                pcm.len() >= 4800,
+                "{label}: expected >= 100ms @ 24kHz PCM16, got {} bytes",
+                pcm.len()
+            );
+            let mut sum_sq = 0.0_f64;
+            let samples = pcm.len() / 2;
+            for c in pcm.chunks_exact(2) {
+                let v = i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0;
+                assert!(v.is_finite(), "{label}: non-finite sample");
+                sum_sq += v * v;
+            }
+            let rms = (sum_sq / samples as f64).sqrt();
+            assert!(rms > 0.002, "{label}: synthesized audio RMS unexpectedly silent: {rms}");
+        };
+
         let (pcm, sr) = super::super::qwen_tts_engine::synthesize_segment_pcm16_for_test(
             "你好",
             "Vivian",
+            None,
         )
         .expect("pure-Rust Qwen3-TTS should synthesize locally on Metal without Python");
-        assert_eq!(sr, 24_000);
-        assert!(pcm.len() >= 4800, "expected >= 100ms @ 24kHz PCM16, got {} bytes", pcm.len());
-        let mut sum_sq = 0.0_f64;
-        let samples = pcm.len() / 2;
-        for c in pcm.chunks_exact(2) {
-            let v = i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0;
-            assert!(v.is_finite());
-            sum_sq += v * v;
-        }
-        let rms = (sum_sq / samples as f64).sqrt();
-        assert!(rms > 0.002, "synthesized audio RMS unexpectedly silent: {rms}");
+        assert_non_silent_24k(&pcm, sr, "Vivian/no-instruct");
+
+        let (pcm_dylan, sr_dylan) =
+            super::super::qwen_tts_engine::synthesize_segment_pcm16_for_test(
+                "你好，今天下午过得挺轻松的。",
+                "Dylan",
+                Some("用自然亲切、轻松平实的口语节奏说。"),
+            )
+            .expect("pure-Rust Qwen3-TTS should synthesize Dylan with instruct on Metal");
+        assert_non_silent_24k(&pcm_dylan, sr_dylan, "Dylan/with-instruct");
     }
 
     #[cfg(target_os = "macos")]

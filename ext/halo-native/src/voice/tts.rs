@@ -18,7 +18,7 @@ pub fn cancel_tts_synthesis_nonblocking() {
         return;
     }
     #[cfg(target_os = "macos")]
-    super::qwen_tts_engine::cancel_tts(Some(cancelled_turn));
+    super::qwen_tts_engine::cancel_tts(Some(cancelled_turn), false);
 }
 
 pub fn stop_speaking() {
@@ -33,11 +33,14 @@ pub fn stop_speaking() {
     stream_audio_stop();
 
     #[cfg(target_os = "macos")]
-    super::qwen_tts_engine::cancel_tts(if cancelled_turn > 0 {
-        Some(cancelled_turn)
-    } else {
-        None
-    });
+    super::qwen_tts_engine::cancel_tts(
+        if cancelled_turn > 0 {
+            Some(cancelled_turn)
+        } else {
+            None
+        },
+        true,
+    );
     #[cfg(not(target_os = "macos"))]
     let _ = cancelled_turn;
 
@@ -106,6 +109,24 @@ pub(super) fn spawn_system_say_with_watcher(text: &str, my_gen: u64) -> Result<(
     Ok(())
 }
 
+pub(super) fn trigger_system_say_fallback(text: &str, turn_id: u64) {
+    if !cfg!(target_os = "macos") || cfg!(test) {
+        return;
+    }
+    if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id {
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let my_gen = SPEAK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    SYSTEM_SAY_ACTIVE.store(true, Ordering::SeqCst);
+    if let Err(e) = spawn_system_say_with_watcher(trimmed, my_gen) {
+        eprintln!("[halo-qwen-tts] system say fallback failed: {e}");
+    }
+}
+
 pub(super) fn dispatch_tts_enqueue_with_audio_gen(
     audio_gen: u64,
     is_new_turn: bool,
@@ -113,6 +134,7 @@ pub(super) fn dispatch_tts_enqueue_with_audio_gen(
     cleaned: &str,
     voice: Option<&str>,
     instruct: Option<&str>,
+    allow_system_fallback: bool,
 ) -> Result<(), String> {
     if already_claimed {
         if CURRENT_TTS_TURN.load(Ordering::SeqCst) != audio_gen {
@@ -150,6 +172,7 @@ pub(super) fn dispatch_tts_enqueue_with_audio_gen(
             cleaned.to_string(),
             speaker,
             instruct_owned,
+            allow_system_fallback,
         ) {
             dec_tts_synth_in_flight();
             return Err(e);
@@ -189,7 +212,15 @@ pub fn tts_stream_enqueue(
         return Ok(false);
     };
 
-    dispatch_tts_enqueue_with_audio_gen(audio_gen, is_new_turn, false, &cleaned, voice, instruct)?;
+    dispatch_tts_enqueue_with_audio_gen(
+        audio_gen,
+        is_new_turn,
+        false,
+        &cleaned,
+        voice,
+        instruct,
+        false,
+    )?;
     Ok(true)
 }
 
@@ -228,14 +259,20 @@ pub fn speak(
     let voice_owned = voice.map(|s| s.to_string());
     let instruct_owned = instruct.map(|s| s.to_string());
     std::thread::spawn(move || {
-        let _ = dispatch_tts_enqueue_with_audio_gen(
+        if let Err(e) = dispatch_tts_enqueue_with_audio_gen(
             audio_gen,
             true,
             true,
             &cleaned_speech,
             voice_owned.as_deref(),
             instruct_owned.as_deref(),
-        );
+            allow_system_fallback,
+        ) {
+            eprintln!("[halo-qwen-tts] enqueue failed: {e}");
+            if allow_system_fallback {
+                trigger_system_say_fallback(&cleaned_speech, audio_gen);
+            }
+        }
     });
     Ok(())
 }

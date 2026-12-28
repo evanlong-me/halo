@@ -233,7 +233,7 @@ pub(super) fn refresh_speaking_state() -> bool {
     }
     afplay_active
         || SYSTEM_SAY_ACTIVE.load(Ordering::Relaxed)
-        || TTS_SYNTH_IN_FLIGHT.load(Ordering::Relaxed) > 0
+        || is_tts_in_flight()
         || crate::audio_native::stream_audio_is_active()
 }
 

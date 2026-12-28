@@ -65,6 +65,11 @@ export function registerLiveCursorOwnerCheck(fn: () => boolean): void {
 let downloadPollTimer: ReturnType<typeof setInterval> | null = null;
 let previewPollTimer: ReturnType<typeof setInterval> | null = null;
 let showingStandaloneSpeakLabel = false;
+let speakRequestGen = 0;
+
+function setLocalSpeaking(speaking: boolean): void {
+  voiceStatus.update((prev) => (prev.speaking === speaking ? prev : { ...prev, speaking }));
+}
 
 function ensureSpeakingPolling(): void {
   if (!previewPollTimer) {
@@ -226,14 +231,15 @@ export async function deleteVoiceModel(model: LocalModelId): Promise<void> {
 export async function previewLocalVoice(voiceId: string): Promise<void> {
   voiceNotice.set(null);
   const cleanId = voiceId.trim() || "Vivian";
-  if (previewingVoiceId() === cleanId && voiceStatus().speaking) {
-    previewingVoiceId.set(null);
-    await Native.voiceStopSpeak().catch(() => undefined);
+  if (previewingVoiceId() === cleanId && (voiceStatus().speaking || outcomeSpeaking())) {
+    stopVoiceAll();
     return;
   }
+  const myGen = ++speakRequestGen;
   if (!isTtsReady()) {
     await refreshVoiceStatus();
   }
+  if (myGen !== speakRequestGen) return;
   if (!isTtsReady()) {
     voiceNotice.set({ ok: false, text: "请先下载「语音播报」离线包后再试听" });
     return;
@@ -243,9 +249,16 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
   outcomeSpeaking.set(false);
   try {
     await Native.voiceSpeak(profile.previewStory, cleanId, profile.previewInstruct, false);
+    if (myGen !== speakRequestGen) {
+      void Native.voiceStopSpeak().catch(() => undefined);
+      return;
+    }
+    setLocalSpeaking(true);
     ensureSpeakingPolling();
   } catch (err) {
+    if (myGen !== speakRequestGen) return;
     previewingVoiceId.set(null);
+    setLocalSpeaking(false);
     voiceNotice.set({
       ok: false,
       text: err instanceof Error ? err.message : String(err),
@@ -265,9 +278,11 @@ export async function speakTextIfReady(
   const { cleanText, toneInstruct } = parseVoiceToneTag(parseTimingTag(text).cleanText);
   if (!cleanText) return false;
   if (!force && !settings().autoSpeakOutcome) return false;
+  const myGen = ++speakRequestGen;
   if (!isTtsReady()) {
     await refreshVoiceStatus();
   }
+  if (myGen !== speakRequestGen) return false;
   // Re-check after async status refresh in case user toggled "自动播报语音" off mid-flight
   if (!force && !settings().autoSpeakOutcome) return false;
   if (!isTtsReady() && !allowSystemFallback) return false;
@@ -282,6 +297,11 @@ export async function speakTextIfReady(
   outcomeSpeaking.set(true);
   try {
     await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
+    if (myGen !== speakRequestGen) {
+      void Native.voiceStopSpeak().catch(() => undefined);
+      return false;
+    }
+    setLocalSpeaking(true);
     if (!liveCursorOwnedCheck()) {
       showingStandaloneSpeakLabel = true;
       setCursorActivity({
@@ -296,7 +316,9 @@ export async function speakTextIfReady(
     ensureSpeakingPolling();
     return true;
   } catch (err) {
+    if (myGen !== speakRequestGen) return false;
     outcomeSpeaking.set(false);
+    setLocalSpeaking(false);
     if (showingStandaloneSpeakLabel) {
       showingStandaloneSpeakLabel = false;
       clearCursorActivity("standalone_speak");
@@ -352,8 +374,10 @@ export function registerVoiceStopHook(fn: () => void): () => void {
 }
 
 export function stopVoiceAll(): void {
+  const stopGen = ++speakRequestGen;
   previewingVoiceId.set(null);
   outcomeSpeaking.set(false);
+  setLocalSpeaking(false);
   if (showingStandaloneSpeakLabel) {
     showingStandaloneSpeakLabel = false;
     clearCursorActivity("standalone_speak");
@@ -366,7 +390,13 @@ export function stopVoiceAll(): void {
       // Ignore hook errors during cleanup
     }
   }
-  void Native.voiceStopSpeak().catch(() => undefined);
+  void Native.voiceStopSpeak()
+    .catch(() => undefined)
+    .finally(() => {
+      if (speakRequestGen === stopGen) {
+        void refreshVoiceStatus();
+      }
+    });
 }
 
 /**

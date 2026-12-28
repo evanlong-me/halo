@@ -21,6 +21,7 @@ struct TtsJob {
     text: String,
     voice: String,
     instruct: Option<String>,
+    allow_system_fallback: bool,
 }
 
 struct TtsQueueState {
@@ -173,6 +174,7 @@ pub(super) fn enqueue_tts(
     text: String,
     voice: String,
     instruct: Option<String>,
+    allow_system_fallback: bool,
 ) -> Result<(), String> {
     ensure_engine_started()?;
     let (state_pair, cancel_flag) = {
@@ -201,13 +203,19 @@ pub(super) fn enqueue_tts(
         text,
         voice,
         instruct,
+        allow_system_fallback,
     });
     cv.notify_all();
     Ok(())
 }
 
-pub(super) fn cancel_tts(turn_id: Option<u64>) {
-    let Ok(guard) = engine_slot().try_lock() else {
+pub(super) fn cancel_tts(turn_id: Option<u64>, blocking: bool) {
+    let guard_res = if blocking {
+        engine_slot().lock().map_err(|_| ())
+    } else {
+        engine_slot().try_lock().map_err(|_| ())
+    };
+    let Ok(guard) = guard_res else {
         return;
     };
     let Some(handle) = guard.as_ref() else {
@@ -254,33 +262,54 @@ fn worker_loop(
         Ok(m) => m,
         Err(e) => {
             eprintln!("[halo-qwen-tts] failed to load local model: {e}");
+            if let Ok(mut slot) = engine_slot().lock() {
+                *slot = None;
+            }
             let (lock, _) = &*state_pair;
-            if let Ok(mut q) = lock.lock() {
+            let fallback_job = if let Ok(mut q) = lock.lock() {
+                let mut fb: Option<(String, u64)> = None;
                 let n = q.pending.len();
-                q.pending.clear();
+                for job in q.pending.drain(..) {
+                    if job.allow_system_fallback
+                        && (job.turn_id == 0 || CURRENT_TTS_TURN.load(Ordering::SeqCst) == job.turn_id)
+                    {
+                        fb = Some((job.text, job.turn_id));
+                    }
+                }
                 for _ in 0..n {
                     dec_tts_synth_in_flight();
                 }
+                fb
+            } else {
+                super::types::TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+                None
+            };
+            super::types::TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
+            if let Some((text, turn_id)) = fallback_job {
+                super::tts::trigger_system_say_fallback(&text, turn_id);
             }
             return;
         }
     };
 
-    // Tiny warmup pass to compile Metal kernels before real speech arrives.
-    let dummy_cancel = AtomicBool::new(false);
-    let _ = synthesize_segment_streaming(
-        &loaded,
-        "好",
-        "Vivian",
-        "chinese",
-        None,
-        4,
-        &dummy_cancel,
-        FIRST_CHUNK_FRAMES,
-        |_pcm, _sr| Ok(()),
-    );
-
     let (lock, cv) = &*state_pair;
+    // Only run the dummy warmup when idle; if a real user utterance is already waiting, serve it immediately.
+    let has_waiting_job = lock.lock().map(|q| !q.pending.is_empty()).unwrap_or(false);
+    if !has_waiting_job {
+        let dummy_cancel = AtomicBool::new(false);
+        let _ = synthesize_segment_streaming(
+            &loaded,
+            "好",
+            "Vivian",
+            "chinese",
+            None,
+            4,
+            &dummy_cancel,
+            FIRST_CHUNK_FRAMES,
+            |_pcm, _sr| Ok(()),
+        );
+    }
+
     let mut last_synth_turn_id = 0u64;
     loop {
         let (job, extra_count, is_turn_first) = {
@@ -312,6 +341,7 @@ fn worker_loop(
                 }
                 let nxt = q.pending.pop_front().unwrap();
                 extra += 1;
+                job.allow_system_fallback |= nxt.allow_system_fallback;
                 if !nxt.text.is_empty() {
                     let ascii_join = job
                         .text
@@ -331,6 +361,7 @@ fn worker_loop(
             }
             let first = job.turn_id == 0 || job.turn_id != last_synth_turn_id;
             cancel_flag.store(false, Ordering::SeqCst);
+            TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
             (job, extra, first)
         };
 
@@ -339,6 +370,7 @@ fn worker_loop(
             last_synth_turn_id = job.turn_id;
         }
         let segments = split_sentences(&job.text, 140);
+        let mut emitted_any_for_job = false;
         for (seg_idx, seg) in segments.iter().enumerate() {
             if cancel_flag.load(Ordering::Relaxed)
                 || (job.turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != job.turn_id)
@@ -353,7 +385,7 @@ fn worker_loop(
                 CONT_CHUNK_FRAMES
             };
             let turn_id = job.turn_id;
-            let _ = synthesize_segment_streaming(
+            let res = synthesize_segment_streaming(
                 &loaded,
                 seg,
                 &job.voice,
@@ -363,17 +395,81 @@ fn worker_loop(
                 &cancel_flag,
                 first_chunk,
                 |pcm_bytes, sr| {
-                    if CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id {
+                    if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id {
                         return Ok(());
                     }
                     TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
                     crate::audio_native::stream_audio_play_pcm_with_gen(pcm_bytes, sr, turn_id)
                 },
             );
+            let mut seg_emitted = false;
+            match res {
+                Ok(true) => {
+                    seg_emitted = true;
+                }
+                Ok(false) => {
+                    if !cancel_flag.load(Ordering::Relaxed) {
+                        eprintln!(
+                            "[halo-qwen-tts] synth emitted no audio (voice={}, instruct={})",
+                            job.voice,
+                            job.instruct.is_some()
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[halo-qwen-tts] synth failed (voice={}, instruct={}): {e}",
+                        job.voice,
+                        job.instruct.is_some()
+                    );
+                }
+            }
+            if !seg_emitted
+                && job.instruct.is_some()
+                && !cancel_flag.load(Ordering::Relaxed)
+                && (job.turn_id == 0 || CURRENT_TTS_TURN.load(Ordering::SeqCst) == job.turn_id)
+            {
+                match synthesize_segment_streaming(
+                    &loaded,
+                    seg,
+                    &job.voice,
+                    lang,
+                    None,
+                    max_tokens,
+                    &cancel_flag,
+                    first_chunk,
+                    |pcm_bytes, sr| {
+                        if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id {
+                            return Ok(());
+                        }
+                        TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
+                        crate::audio_native::stream_audio_play_pcm_with_gen(pcm_bytes, sr, turn_id)
+                    },
+                ) {
+                    Ok(true) => seg_emitted = true,
+                    Ok(false) => {
+                        if !cancel_flag.load(Ordering::Relaxed) {
+                            eprintln!("[halo-qwen-tts] retry without instruct emitted no audio");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[halo-qwen-tts] retry without instruct failed: {e}");
+                    }
+                }
+            }
+            emitted_any_for_job |= seg_emitted;
         }
 
         for _ in 0..(1 + extra_count) {
             dec_tts_synth_in_flight();
+        }
+
+        if !emitted_any_for_job
+            && !cancel_flag.load(Ordering::Relaxed)
+            && job.allow_system_fallback
+            && (job.turn_id == 0 || CURRENT_TTS_TURN.load(Ordering::SeqCst) == job.turn_id)
+        {
+            super::tts::trigger_system_say_fallback(&job.text, job.turn_id);
         }
     }
 }
@@ -382,6 +478,7 @@ fn worker_loop(
 pub(super) fn synthesize_segment_pcm16_for_test(
     text: &str,
     speaker: &str,
+    instruct: Option<&str>,
 ) -> Result<(Vec<u8>, u32), String> {
     let dir = model_dir("tts")?;
     let loaded = load_qwen_tts_components(&dir)?;
@@ -393,8 +490,8 @@ pub(super) fn synthesize_segment_pcm16_for_test(
         text,
         speaker,
         detect_language(text),
-        None,
-        64,
+        instruct,
+        96,
         &cancel,
         FIRST_CHUNK_FRAMES,
         |chunk, _sr| {

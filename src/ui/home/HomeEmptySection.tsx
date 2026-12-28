@@ -20,6 +20,7 @@ import { playSfx } from "../../agent/voice/sfx";
 import {
   getVoiceReadinessSummary,
   outcomeSpeaking,
+  stopVoiceAll,
   toggleSpeakOutcome,
   voiceStatus,
 } from "../../agent/voice";
@@ -142,6 +143,11 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                           outcomeSpeaking() || voiceStatus().speaking ? "emerald" : "default"
                         }
                         onPress={() => {
+                          if (outcomeSpeaking() || voiceStatus().speaking) {
+                            playSfx("back");
+                            stopVoiceAll();
+                            return;
+                          }
                           const latestReply =
                             [...liveTimeline()]
                               .reverse()

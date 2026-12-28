@@ -10,6 +10,7 @@ import { activeAgent } from "../../agent/memory/sessions";
 import {
   normalizeMarkdownForDisplay,
   outcomeSpeaking,
+  stopVoiceAll,
   toggleSpeakOutcome,
   voiceStatus,
 } from "../../agent/voice";
@@ -59,6 +60,14 @@ export function DetailOutcomeCard(props: { displayOutcome: () => string }) {
             size="sm"
             tone={() => (isSpeaking() ? "emerald" : "default")}
             onPress={() => {
+              if (isSpeaking()) {
+                playSfx("back");
+                if (replayStage() === "speak") {
+                  replayStage.set("idle");
+                }
+                stopVoiceAll();
+                return;
+              }
               const text = props.displayOutcome();
               if (!text) return;
               playSfx("confirm");

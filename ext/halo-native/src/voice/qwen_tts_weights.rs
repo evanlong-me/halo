@@ -75,6 +75,70 @@ fn f16_to_f32(bits: u16) -> f32 {
     }
 }
 
+/// Converts an F32 value to IEEE/BF16 little-endian bytes (round-to-nearest-even).
+#[inline]
+pub(super) fn f32_to_bf16_le(v: f32) -> [u8; 2] {
+    let bits = v.to_bits();
+    let lsb = (bits >> 16) & 1;
+    let rounding_bias = 0x7FFF_u32 + lsb;
+    let bf16 = ((bits.wrapping_add(rounding_bias)) >> 16) as u16;
+    bf16.to_le_bytes()
+}
+
+/// Dequantizes MLX 8-bit affine packed weights directly into BF16 little-endian bytes
+/// (2 bytes/element instead of 4), halving peak RAM and avoiding an extra GPU F32->BF16 cast.
+pub(super) fn dequantize_mlx_affine_u8_to_bf16_bytes(
+    packed_u32_le: &[u8],
+    scales_f32: &[f32],
+    biases_f32: &[f32],
+    rows: usize,
+    packed_cols: usize,
+    group_size: usize,
+) -> Result<Vec<u8>, String> {
+    if group_size == 0 || group_size % 4 != 0 {
+        return Err(format!("invalid MLX group_size: {group_size}"));
+    }
+    let cols = packed_cols * 4;
+    let groups_per_row = cols / group_size;
+    let expected_packed_bytes = rows * packed_cols * 4;
+    if packed_u32_le.len() != expected_packed_bytes {
+        return Err(format!(
+            "packed weight size mismatch: got {} expected {}",
+            packed_u32_le.len(),
+            expected_packed_bytes
+        ));
+    }
+    let expected_params = rows * groups_per_row;
+    if scales_f32.len() != expected_params || biases_f32.len() != expected_params {
+        return Err(format!(
+            "scale/bias size mismatch: scales={} biases={} expected={expected_params}",
+            scales_f32.len(),
+            biases_f32.len()
+        ));
+    }
+
+    let mut out = vec![0u8; rows * cols * 2];
+    let row_out_bytes = cols * 2;
+    for r in 0..rows {
+        let row_out = &mut out[r * row_out_bytes..(r + 1) * row_out_bytes];
+        let row_pack = &packed_u32_le[r * packed_cols * 4..(r + 1) * packed_cols * 4];
+        let row_scales = &scales_f32[r * groups_per_row..(r + 1) * groups_per_row];
+        let row_biases = &biases_f32[r * groups_per_row..(r + 1) * groups_per_row];
+        for (p_idx, chunk) in row_pack.chunks_exact(4).enumerate() {
+            let col_base = p_idx * 4;
+            let g = col_base / group_size;
+            let s = row_scales[g];
+            let b = row_biases[g];
+            let o = col_base * 2;
+            row_out[o..o + 2].copy_from_slice(&f32_to_bf16_le(chunk[0] as f32 * s + b));
+            row_out[o + 2..o + 4].copy_from_slice(&f32_to_bf16_le(chunk[1] as f32 * s + b));
+            row_out[o + 4..o + 6].copy_from_slice(&f32_to_bf16_le(chunk[2] as f32 * s + b));
+            row_out[o + 6..o + 8].copy_from_slice(&f32_to_bf16_le(chunk[3] as f32 * s + b));
+        }
+    }
+    Ok(out)
+}
+
 /// Dequantizes MLX 8-bit affine packed weights (`U32`, 4 x `u8` per word, little-endian)
 /// using per-group `scale` and `bias`: `w = q * scale + bias`.
 pub(super) fn dequantize_mlx_affine_u8(
@@ -262,6 +326,23 @@ impl MlxSafetensorsBackend {
                     .map_err(CError::Msg)?;
                 let biases = decode_view_to_f32(b_meta.dtype, self.tensor_bytes(b_meta)?)
                     .map_err(CError::Msg)?;
+                if dtype == DType::BF16 {
+                    let bf16_bytes = dequantize_mlx_affine_u8_to_bf16_bytes(
+                        data,
+                        &scales,
+                        &biases,
+                        rows,
+                        packed_cols,
+                        self.group_size,
+                    )
+                    .map_err(CError::Msg)?;
+                    return Tensor::from_raw_buffer(
+                        &bf16_bytes,
+                        DType::BF16,
+                        &[rows, packed_cols * 4],
+                        dev,
+                    );
+                }
                 let weights = dequantize_mlx_affine_u8(
                     data,
                     &scales,
@@ -282,6 +363,15 @@ impl MlxSafetensorsBackend {
 
         let shape = meta.shape.as_slice();
         match meta.dtype {
+            SDtype::BF16 if dtype == DType::BF16 => {
+                Tensor::from_raw_buffer(data, DType::BF16, shape, dev)
+            }
+            SDtype::F16 if dtype == DType::F16 => {
+                Tensor::from_raw_buffer(data, DType::F16, shape, dev)
+            }
+            SDtype::F32 if dtype == DType::F32 => {
+                Tensor::from_raw_buffer(data, DType::F32, shape, dev)
+            }
             SDtype::F32 | SDtype::BF16 | SDtype::F16 => {
                 let vals = decode_view_to_f32(meta.dtype, data).map_err(CError::Msg)?;
                 let t = Tensor::from_vec(vals, shape, dev)?;

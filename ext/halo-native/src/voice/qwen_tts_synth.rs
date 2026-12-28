@@ -76,11 +76,15 @@ where
     let instruct_ids = match instruct.filter(|s| !s.trim().is_empty()) {
         Some(inst) => {
             let ids = loaded.text_processor.tokenize_instruct(inst);
-            Some(
-                Tensor::new(ids.as_slice(), &loaded.device)
-                    .and_then(|t| t.unsqueeze(0))
-                    .map_err(|e| format!("instruct_ids tensor failed: {e}"))?,
-            )
+            if ids.is_empty() {
+                None
+            } else {
+                Some(
+                    Tensor::new(ids.as_slice(), &loaded.device)
+                        .and_then(|t| t.unsqueeze(0))
+                        .map_err(|e| format!("instruct_ids tensor failed: {e}"))?,
+                )
+            }
         }
         None => None,
     };
