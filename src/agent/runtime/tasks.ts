@@ -38,7 +38,7 @@ import {
 import { workspaceContextVersion } from "../memory/live-sync";
 import { schedulePostTaskEvolution, scheduleRealtimeCallEvolution } from "../memory/evolution";
 import { markUserInteraction } from "../memory/proactive";
-import { decideTaskRouting, isSubstantiveActionTool, parseSoftResetIntent, selectHomeReusableWorkflows, shouldPersistTaskAsAction, shouldReturnHomeOnWake, upsertWorkingMemoryEcho, type WorkingMemoryEcho } from "../memory/flow";
+import { decideTaskRouting, isSubstantiveActionTool, parseSoftResetIntent, selectHomeReusableWorkflows, shouldPersistTaskAsAction, upsertWorkingMemoryEcho, type WorkingMemoryEcho } from "../memory/flow";
 import { playSfx } from "../voice/sfx";
 import { isTtsReady, outcomeSpeaking, parsePointTag, parseTimingTag, parseVoiceToneTag, resolveBeatClauseInstruct, speakTextIfReady, stopVoiceAll, StreamingSpeechChunker, voiceNotice, waitForStandaloneSpeechIdle, type ParsedPointTag, type SpeechTimingMode } from "../voice";
 import { createRunId, createTurnId, logEvent, patchActiveLogContext, queryLogs, setActiveLogContext, summarizeToolArgsForLog } from "../system/logger";
@@ -146,6 +146,7 @@ export async function startTask(
     forceSpeakOutcome?: boolean;
     isReplay?: boolean;
     forceNewTask?: boolean;
+    hideMainWindow?: boolean;
   },
 ): Promise<void> {
   const rawTrimmed = prompt.trim();
@@ -283,6 +284,13 @@ export async function startTask(
     return;
   }
 
+  setCursorStatus("准备中…", undefined, "spinner", undefined, {
+    resumeFromLast: isContinuingSession,
+  });
+  if (opts?.hideMainWindow) {
+    Window.get("main")?.hide();
+  }
+
   playSfx("send");
   await Native.resetCursorTracking().catch(() => undefined);
   if (runId !== runtimeState.activeRunId) return;
@@ -379,27 +387,6 @@ export function closeTrajectoryPreview(): void {
   if (currentId && currentId !== runtimeState.liveContextSessionId && !isSessionPersisted(currentId)) {
     clearEphemeralAgent(currentId);
   }
-}
-
-export function backToAgentsHome(): void {
-  if (agentStatus() === "running") {
-    stopTask();
-  } else {
-    runtimeState.activeRunId += 1;
-    clearVirtualCursorAll();
-  }
-  runtimeState.liveContextSessionId = null;
-  runtimeState.lastCompletedAt = 0;
-  runtimeState.lastCompletedApp = "";
-  clearEphemeralAgent();
-  closeActiveAgent();
-  resetRunTransientState({ clearVisualCache: false });
-  liveTimeline.set([]);
-  activeReplayStepIndex.set(-1);
-  completedReplaySteps.set(0);
-  replayStage.set("idle");
-  agentStatus.set("idle");
-  agentStatusText.set("就绪");
 }
 
 export function removeAgent(id: string): void {

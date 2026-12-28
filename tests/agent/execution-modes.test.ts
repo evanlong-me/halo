@@ -213,7 +213,6 @@ test("paused takeover cursor phase, header status, and live talk-while-acting na
       voiceNotice: null,
       recentMemoryHint: null,
       lastSkillLoadedHint: null,
-      hasCurrentSession: true,
     });
     expect(hdr.primary).toBe("已暂停");
     expect(hdr.dotTone).toBe("amber");

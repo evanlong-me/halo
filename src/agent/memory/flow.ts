@@ -22,7 +22,6 @@ export const EXPLICIT_FOLLOWUP_WINDOW_MS = 180_000; // 3m for explicit anaphora 
 export const INDEPENDENT_OPENER_COOLDOWN_MS = 15_000; // 15s grace before standalone openers slice
 export const WORKING_MEMORY_ECHO_TTL_MS = 10 * 60 * 1000; // 10m ephemeral working-memory echo
 export const MAX_WORKING_MEMORY_ECHOES = 2;
-export const HUD_WAKE_HOME_IDLE_MS = 90_000; // return hidden HUD to clean Home after 90s idle
 
 export interface WorkingMemoryEcho {
   sessionId: string;
@@ -267,29 +266,6 @@ export function buildWorkingMemoryEchoSection(
     "Brief summary of what you just handled moments ago. Refer to it ONLY if the user's current request clearly builds on or references it (e.g. '刚才那个', '存下来', '发给他', 'it/that'). If the current request is an unrelated new task, ignore this completely and do not mention it:",
     ...lines,
   ].join("\n");
-}
-
-/**
- * Decides whether waking a hidden Halo HUD should gently return to the clean Home screen
- * instead of staying parked on a stale finished task detail card.
- */
-export function shouldReturnHomeOnWake(input: {
-  activeTab: string;
-  displayedAgentId: string | null;
-  liveContextSessionId: string | null;
-  agentStatus: FlowAgentStatus;
-  realtimeLiveActive: boolean;
-  realtimeLiveConnecting: boolean;
-  lastCompletedAt: number;
-  nowMs: number;
-}): boolean {
-  if (input.activeTab !== "main") return false;
-  if (!input.displayedAgentId) return false;
-  if (input.agentStatus !== "idle") return false;
-  if (input.realtimeLiveActive || input.realtimeLiveConnecting) return false;
-  if (input.displayedAgentId !== input.liveContextSessionId) return true;
-  if (input.lastCompletedAt <= 0) return true;
-  return input.nowMs - input.lastCompletedAt > HUD_WAKE_HOME_IDLE_MS;
 }
 
 export const SUBSTANTIVE_ACTION_TOOLS = new Set([

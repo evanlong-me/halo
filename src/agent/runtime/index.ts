@@ -5,7 +5,6 @@ export {
   parseSoftResetIntent,
   selectHomeReusableWorkflows,
   shouldPersistTaskAsAction,
-  shouldReturnHomeOnWake,
   upsertWorkingMemoryEcho,
   type WorkingMemoryEcho,
 } from "../memory/flow";
@@ -49,7 +48,6 @@ export {
   realtimeActionRunning,
   pendingActionGuard,
   resetFlowStateForTests,
-  shouldWakeToHome,
   type AgentStatus,
   type ReplayStage,
   type PendingActionGuard,

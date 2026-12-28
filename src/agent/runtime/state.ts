@@ -2,7 +2,7 @@ import { signal } from "nsh";
 import type { ChatMessage, ImageAttachment, ToolCall } from "../../llm/protocol";
 import type { CapturedScreen, CompositeDisplayLayout } from "../../native";
 import type { TaskPlanStep } from "../memory/context";
-import { shouldReturnHomeOnWake, type WorkingMemoryEcho } from "../memory/flow";
+import { type WorkingMemoryEcho } from "../memory/flow";
 import { isRealtimeActivelyBusy, realtimeLiveConnecting } from "../live";
 import { activeAgent, activeAgentId, clearEphemeralAgent, findAgentById, promoteEphemeralAgent, TRAJECTORY_TOOLS, updateAgent, type RecordedStep, type TimelineItem } from "../memory/sessions";
 import type { ExecutionToolsetGroup } from "../tools/catalog";
@@ -148,19 +148,6 @@ export function resetLiveSessionMemory(opts?: { clearVisualCache?: boolean }): v
   runtimeState.liveCompactedCount = 0;
   runtimeState.liveOriginalGoal = "";
   resetRunTransientState({ clearVisualCache: opts?.clearVisualCache !== false });
-}
-
-export function shouldWakeToHome(activeTab: string, nowMs = Date.now()): boolean {
-  return shouldReturnHomeOnWake({
-    activeTab,
-    displayedAgentId: activeAgentId(),
-    liveContextSessionId: runtimeState.liveContextSessionId,
-    agentStatus: agentStatus(),
-    realtimeLiveActive: isRealtimeActivelyBusy(),
-    realtimeLiveConnecting: realtimeLiveConnecting(),
-    lastCompletedAt: runtimeState.lastCompletedAt,
-    nowMs,
-  });
 }
 
 export function resetFlowStateForTests(): void {

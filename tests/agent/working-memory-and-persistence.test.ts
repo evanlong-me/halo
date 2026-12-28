@@ -1,9 +1,9 @@
 import "../helpers/test-utils";
 import { expect, test } from "nsh/test";
-import { buildWorkingMemoryEchoSection, isSubstantiveActionTool, openAgent, resetFlowStateForTests, selectHomeReusableWorkflows, shouldAutoContinueUnfinishedPlan, shouldPersistTaskAsAction, shouldReturnHomeOnWake, startTask, upsertWorkingMemoryEcho, type WorkingMemoryEcho } from "../../src/agent/runtime";
+import { buildWorkingMemoryEchoSection, isSubstantiveActionTool, openAgent, resetFlowStateForTests, selectHomeReusableWorkflows, shouldAutoContinueUnfinishedPlan, shouldPersistTaskAsAction, startTask, upsertWorkingMemoryEcho, type WorkingMemoryEcho } from "../../src/agent/runtime";
 import { activeAgent, agents, closeActiveAgent, createAgent, createEphemeralAgent, ephemeralSession, isSessionPersisted, promoteEphemeralAgent } from "../../src/agent/memory/sessions";
 
-test("working-memory echo decays cleanly, caps at 2 items, and wakes hidden HUD to Home after idle", () => {
+test("working-memory echo decays cleanly and caps at 2 items", () => {
   const t0 = 1_700_000_000_000;
   let echoes: WorkingMemoryEcho[] = [];
   echoes = upsertWorkingMemoryEcho(
@@ -51,44 +51,6 @@ test("working-memory echo decays cleanly, caps at 2 items, and wakes hidden HUD 
 
   // Expired after 10 minutes TTL
   expect(buildWorkingMemoryEchoSection(echoes, t0 + 15 * 60_000)).toBe("");
-
-  // HUD wake-to-Home rules
-  expect(
-    shouldReturnHomeOnWake({
-      activeTab: "main",
-      displayedAgentId: "s_old",
-      liveContextSessionId: "s_live",
-      agentStatus: "idle",
-      realtimeLiveActive: false,
-      realtimeLiveConnecting: false,
-      lastCompletedAt: t0,
-      nowMs: t0 + 5_000,
-    }),
-  ).toBe(true); // read-only inspected older trajectory returns to Home
-  expect(
-    shouldReturnHomeOnWake({
-      activeTab: "main",
-      displayedAgentId: "s_live",
-      liveContextSessionId: "s_live",
-      agentStatus: "idle",
-      realtimeLiveActive: false,
-      realtimeLiveConnecting: false,
-      lastCompletedAt: t0,
-      nowMs: t0 + 20_000,
-    }),
-  ).toBe(false); // just finished 20s ago -> let user inspect result
-  expect(
-    shouldReturnHomeOnWake({
-      activeTab: "main",
-      displayedAgentId: "s_live",
-      liveContextSessionId: "s_live",
-      agentStatus: "idle",
-      realtimeLiveActive: false,
-      realtimeLiveConnecting: false,
-      lastCompletedAt: t0,
-      nowMs: t0 + 120_000,
-    }),
-  ).toBe(true); // stale >90s -> return cleanly to Home
 });
 
 

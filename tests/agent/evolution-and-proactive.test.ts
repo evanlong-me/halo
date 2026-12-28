@@ -65,7 +65,6 @@ import {
   shouldConfirmHumanTakeover,
   shouldDedupeLiveScreenFrame,
   shouldPersistTaskAsAction,
-  shouldReturnHomeOnWake,
   resolveScreenAnnotationStyle,
   showSilentVisualFallbackNote,
   splitScreenNoteCards,

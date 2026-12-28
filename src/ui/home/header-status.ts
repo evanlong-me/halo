@@ -18,7 +18,6 @@ export interface HeaderStatusInput {
   voiceNotice: { ok: boolean; text: string } | null;
   recentMemoryHint: string | null;
   lastSkillLoadedHint: string | null;
-  hasCurrentSession: boolean;
 }
 
 export interface ResolvedHeaderStatus {
@@ -113,9 +112,9 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
   const idleDetail =
     input.voiceNotice?.text?.trim() ||
     input.recentMemoryHint?.trim() ||
-    (input.hasCurrentSession ? input.lastSkillLoadedHint?.trim() || "" : "");
+    "";
   return {
-    primary: input.hasCurrentSession ? "任务详情" : "Halo",
+    primary: "Halo",
     detail: idleDetail,
     dotTone: "none",
     pulse: false,

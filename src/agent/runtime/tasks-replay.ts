@@ -102,6 +102,7 @@ export async function replayAgentSteps(sessionId: string): Promise<void> {
     replaceSessionId: source.id,
     executionPrompt: semanticPlaybook,
     isReplay: true,
+    hideMainWindow: true,
   });
 }
 

@@ -4,13 +4,11 @@ import { markUserInteraction, refreshPullSuggestions } from "./src/agent/memory/
 import { activeAgent } from "./src/agent/memory/sessions";
 import {
   agentStatus,
-  backToAgentsHome,
   closeTrajectoryPreview,
   openAgent,
   realtimeLiveActive,
   realtimeLiveConnecting,
   replayAgentSteps,
-  shouldWakeToHome,
   stopRealtimeActionOnly,
   stopRealtimeLiveCall,
   stopTask,
@@ -42,12 +40,32 @@ type ActiveTab = "main" | "trajectories" | "permissions" | "agent-settings" | "a
 function HaloApp() {
   const activeTab = signal<ActiveTab>("main");
   const trajectoryDetailOpen = signal(false);
+  const trajectoryDetailReturnToHome = signal(false);
   const agentSettingsTab = signal<AgentSettingsTab>("model");
   const appSettingsTab = signal<AppSettingsTab>("controls");
   const permissions = signal<PermissionItem[]>([]);
   const shortcutLabel = signal("⌃ Space");
 
+  const closeTrajectoryDetail = (forceList = false) => {
+    closeTrajectoryPreview();
+    trajectoryDetailOpen.set(false);
+    const goHome = !forceList && trajectoryDetailReturnToHome();
+    trajectoryDetailReturnToHome.set(false);
+    if (goHome) {
+      activeTab.set("main");
+    }
+  };
+
+  const openTrajectoryDetailFromHome = (id: string) => {
+    if (agentStatus() === "running") return;
+    openAgent(id);
+    trajectoryDetailReturnToHome.set(true);
+    trajectoryDetailOpen.set(true);
+    activeTab.set("trajectories");
+  };
+
   const openTrajectories = () => {
+    trajectoryDetailReturnToHome.set(false);
     trajectoryDetailOpen.set(false);
     if (agentStatus() !== "running" && activeAgent() !== null) {
       closeTrajectoryPreview();
@@ -56,12 +74,14 @@ function HaloApp() {
   };
 
   const openAgentSettings = (tab: AgentSettingsTab = "model") => {
+    trajectoryDetailReturnToHome.set(false);
     trajectoryDetailOpen.set(false);
     agentSettingsTab.set(tab);
     activeTab.set("agent-settings");
   };
 
   const openAppSettings = (tab: AppSettingsTab = "controls") => {
+    trajectoryDetailReturnToHome.set(false);
     trajectoryDetailOpen.set(false);
     appSettingsTab.set(tab);
     activeTab.set("app-settings");
@@ -82,9 +102,6 @@ function HaloApp() {
     void refreshPullSuggestions();
     const st = win.state();
     if (!st?.visible) {
-      if (shouldWakeToHome(activeTab(), lastShownAt)) {
-        closeTrajectoryPreview();
-      }
       win.show();
     }
     win.focus();
@@ -133,6 +150,7 @@ function HaloApp() {
     }
     const micPerm = permissions().find((p) => p.id === "microphone");
     if (micPerm && micPerm.status !== "granted") {
+      trajectoryDetailReturnToHome.set(false);
       trajectoryDetailOpen.set(false);
       void refreshPerms();
       activeTab.set("permissions");
@@ -155,15 +173,12 @@ function HaloApp() {
       stopTask();
     } else if (activeTab() === "trajectories" && trajectoryDetailOpen() && activeAgent() !== null) {
       playSfx("back");
-      closeTrajectoryPreview();
-      trajectoryDetailOpen.set(false);
+      closeTrajectoryDetail(false);
     } else if (activeTab() !== "main") {
       playSfx("back");
+      trajectoryDetailReturnToHome.set(false);
       trajectoryDetailOpen.set(false);
       activeTab.set("main");
-    } else if (activeAgent() !== null) {
-      playSfx("back");
-      backToAgentsHome();
     } else {
       Window.get("main")?.hide();
     }
@@ -182,6 +197,7 @@ function HaloApp() {
     ensureVoiceEntryReady,
     openTrajectories,
     openPermissions: () => {
+      trajectoryDetailReturnToHome.set(false);
       trajectoryDetailOpen.set(false);
       activeTab.set("permissions");
     },
@@ -252,7 +268,9 @@ function HaloApp() {
                 permissions={permissions}
                 shortcutLabel={shortcutLabel}
                 onOpenTrajectories={openTrajectories}
+                onOpenTrajectoryDetail={openTrajectoryDetailFromHome}
                 onOpenPermissions={() => {
+                  trajectoryDetailReturnToHome.set(false);
                   trajectoryDetailOpen.set(false);
                   void refreshPerms();
                   activeTab.set("permissions");
@@ -265,26 +283,21 @@ function HaloApp() {
               <TrajectoriesView
                 detailOpen={trajectoryDetailOpen}
                 onOpenDetail={(id) => {
-                  if (agentStatus() === "running") {
-                    if (activeAgent()?.id === id) {
-                      trajectoryDetailOpen.set(false);
-                      activeTab.set("main");
-                    }
-                    return;
-                  }
+                  if (agentStatus() === "running") return;
                   openAgent(id);
+                  trajectoryDetailReturnToHome.set(false);
                   trajectoryDetailOpen.set(true);
                 }}
-                onCloseDetail={() => {
-                  closeTrajectoryPreview();
-                  trajectoryDetailOpen.set(false);
-                }}
+                onCloseDetail={() => closeTrajectoryDetail(false)}
+                onBackToList={() => closeTrajectoryDetail(true)}
                 onReplay={(id) => {
+                  trajectoryDetailReturnToHome.set(false);
                   trajectoryDetailOpen.set(false);
                   activeTab.set("main");
                   void replayAgentSteps(id);
                 }}
                 onBack={() => {
+                  trajectoryDetailReturnToHome.set(false);
                   if (agentStatus() !== "running" && activeAgent() !== null) {
                     closeTrajectoryPreview();
                   }

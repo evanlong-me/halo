@@ -244,7 +244,6 @@ test("extracts, formats, and tracks per-session token usage, Gemini call IDs, an
 test("single continuous conversation never resets on trajectory operations & local matcher reuses similar trajectories", async () => {
   const { Storage } = await import("nsh");
   const {
-    backToAgentsHome,
     getContinuousConversationSnapshot,
     loadContinuousConversation,
     removeAllAgents,
@@ -280,8 +279,7 @@ test("single continuous conversation never resets on trajectory operations & loc
     expect(loaded.memorySummary).toContain("Cloudflare Workers");
     expect(loaded.compactedCount).toBe(4);
 
-    // Navigating Home, deleting trajectory cards, or resetting active run must NEVER wipe the single conversation
-    backToAgentsHome();
+    // Deleting trajectory cards or resetting active run must NEVER wipe the single conversation
     removeAllAgents();
     resetWorkingContext({ silent: true });
     const afterOps = getContinuousConversationSnapshot();

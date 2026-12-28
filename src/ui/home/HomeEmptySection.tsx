@@ -1,94 +1,39 @@
-import { chevronLeftIcon, clockIcon, shieldIcon, slidersIcon, sparkIcon, trayIcon as pointerIcon, volumeIcon, zapIcon } from "../icons";
-import { Scroll, Text, View } from "nsh";
+import { volumeIcon, zapIcon } from "../icons";
+import { Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { recentMemoryHint } from "../../agent/memory";
 import {
   acceptAmbientCard,
   ambientCard,
   dismissAmbientCard,
   pullSuggestions,
 } from "../../agent/memory/proactive";
-import { pttPressed } from "../../agent/voice/ptt";
 import {
   agentStatus,
-  agentStatusText,
-  backToAgentsHome,
   extractSpokenSummary,
-  injectRealtimeTextTurn,
   liveTimeline,
-  realtimeActionRunning,
   realtimeLiveActive,
   realtimeLiveConnecting,
-  realtimeLiveMuted,
-  realtimeLiveStatus,
-  realtimePttHolding,
-  realtimePttStandby,
   realtimeSessionMode,
-  resumeTask,
-  retryLastTask,
-  startTask,
-  steerTask,
-  stopRealtimeActionOnly,
-  stopRealtimeLiveCall,
-  stopTask,
-  toggleRealtimeMute,
 } from "../../agent/runtime";
-import { activeAgent, agents } from "../../agent/memory/sessions";
+import { agents } from "../../agent/memory/sessions";
 import { playSfx } from "../../agent/voice/sfx";
-import { lastSkillLoadedHint } from "../../agent/tools/skills";
 import {
-  applyPreparedUpdateNow,
-  downloadAndPrepareUpdate,
-  openManualDownloadPage,
-  openUpdatePrompt,
-  updateState,
-} from "../../agent/system/updater";
-import {
-  getVoiceDialectProfile,
   getVoiceReadinessSummary,
-  isLocalVoiceReady,
   outcomeSpeaking,
-  stopVoiceAll,
   toggleSpeakOutcome,
-  voiceNotice,
   voiceStatus,
 } from "../../agent/voice";
+import { getControlProvider, isVoiceInteractionMode } from "../../llm/providers";
 import {
-  formatHotkeySymbol,
-  getControlProvider,
-  hasCredentialsAuth,
-  isVoiceInteractionMode,
-  setInteractionMode,
-  settings,
-  type InteractionMode,
-} from "../../llm/providers";
-import type { PermissionItem } from "../../native";
-import type { AgentSettingsTab } from "../settings/agent";
-import type { AppSettingsTab } from "../settings/app";
-import {
-  DownloadProgressBar,
-  footerBarStyle,
-  HairlineProgress,
-  Keycap,
   SectionTitle,
-  SegmentedControl,
-  settingsCardStyle,
   StatusDot,
-  SvgIcon,
   UIButton,
-  VerticalDivider,
 } from "../primitives";
 import { OnboardingGuideCard } from "./OnboardingGuideCard";
 import { HomeStatusNotices } from "./HomeStatusNotices";
 import type { HomeViewProps } from "./HomeView";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
-import {
-  HOME_TRAJECTORY_LIMIT,
-  TrajectoryDetailView,
-  TrajectoryListSection,
-} from "../trajectories";
-
-import { resolveMainHeaderStatus, type HeaderStatusInput, type ResolvedHeaderStatus } from "./header-status";
+import { HOME_TRAJECTORY_LIMIT, TrajectoryListSection } from "../trajectories";
 
 
 export interface HomeEmptySectionProps {
@@ -425,6 +370,7 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                 reusableOnly
                 maxItems={HOME_TRAJECTORY_LIMIT}
                 onOpenAll={props.onOpenTrajectories}
+                onOpenDetail={props.onOpenTrajectoryDetail}
               />
             </If>
 

@@ -12,7 +12,6 @@ import { pttPressed } from "../../agent/voice/ptt";
 import {
   agentStatus,
   agentStatusText,
-  backToAgentsHome,
   extractSpokenSummary,
   injectRealtimeTextTurn,
   liveTimeline,

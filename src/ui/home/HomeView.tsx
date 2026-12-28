@@ -1,19 +1,11 @@
-import { chevronLeftIcon, clockIcon, shieldIcon, slidersIcon, sparkIcon, trayIcon as pointerIcon, volumeIcon, zapIcon } from "../icons";
+import { trayIcon as pointerIcon } from "../icons";
 import { Scroll, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Window } from "nsh/desktop";
 import { recentMemoryHint } from "../../agent/memory";
-import {
-  acceptAmbientCard,
-  ambientCard,
-  dismissAmbientCard,
-  pullSuggestions,
-} from "../../agent/memory/proactive";
 import { pttPressed } from "../../agent/voice/ptt";
 import {
   agentStatus,
   agentStatusText,
-  backToAgentsHome,
-  extractSpokenSummary,
   injectRealtimeTextTurn,
   liveTimeline,
   realtimeActionRunning,
@@ -24,8 +16,6 @@ import {
   realtimePttHolding,
   realtimePttStandby,
   realtimeSessionMode,
-  resumeTask,
-  retryLastTask,
   startTask,
   steerTask,
   stopRealtimeActionOnly,
@@ -33,28 +23,16 @@ import {
   stopTask,
   toggleRealtimeMute,
 } from "../../agent/runtime";
-import { activeAgent, agents } from "../../agent/memory/sessions";
 import { playSfx } from "../../agent/voice/sfx";
 import { lastSkillLoadedHint } from "../../agent/tools/skills";
-import {
-  applyPreparedUpdateNow,
-  downloadAndPrepareUpdate,
-  openManualDownloadPage,
-  openUpdatePrompt,
-  updateState,
-} from "../../agent/system/updater";
 import {
   getVoiceDialectProfile,
   getVoiceReadinessSummary,
   isLocalVoiceReady,
-  outcomeSpeaking,
   stopVoiceAll,
-  toggleSpeakOutcome,
   voiceNotice,
-  voiceStatus,
 } from "../../agent/voice";
 import {
-  formatHotkeySymbol,
   getControlProvider,
   hasCredentialsAuth,
   isVoiceInteractionMode,
@@ -66,25 +44,14 @@ import type { PermissionItem } from "../../native";
 import type { AgentSettingsTab } from "../settings/agent";
 import type { AppSettingsTab } from "../settings/app";
 import {
-  DownloadProgressBar,
-  footerBarStyle,
-  HairlineProgress,
   Keycap,
-  SectionTitle,
   SegmentedControl,
-  settingsCardStyle,
   StatusDot,
   SvgIcon,
   UIButton,
   VerticalDivider,
 } from "../primitives";
-import { OnboardingGuideCard } from "./OnboardingGuideCard";
-import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
-import {
-  HOME_TRAJECTORY_LIMIT,
-  TrajectoryDetailView,
-  TrajectoryListSection,
-} from "../trajectories";
+import { TEXT_BASE, THEME, theme } from "../theme";
 
 import { resolveMainHeaderStatus, type HeaderStatusInput, type ResolvedHeaderStatus } from "./header-status";
 
@@ -97,6 +64,7 @@ export interface HomeViewProps {
   permissions: () => PermissionItem[];
   shortcutLabel: () => string;
   onOpenTrajectories: () => void;
+  onOpenTrajectoryDetail: (id: string) => void;
   onOpenPermissions: () => void;
   onOpenAgentSettings: (tab?: AgentSettingsTab) => void;
   onOpenAppSettings: (tab?: AppSettingsTab) => void;
@@ -133,7 +101,6 @@ export function HomeView(props: HomeViewProps) {
     }
     playSfx("confirm");
   };
-  const currentSession = () => activeAgent();
 
   const corePerms = () => props.permissions().filter((p) => p.category === "core");
   const coreTotal = () => corePerms().length || 4;
@@ -181,13 +148,15 @@ export function HomeView(props: HomeViewProps) {
     if (!val) return;
     voiceNotice.set(null);
     if (realtimeLiveActive() && injectRealtimeTextTurn(val)) {
+      Window.get("main")?.hide();
       return;
     }
     if (agentStatus() === "running" || agentStatus() === "paused") {
       steerTask(val);
+      Window.get("main")?.hide();
       return;
     }
-    void startTask(val, { forceNewTask: true });
+    void startTask(val, { forceNewTask: true, hideMainWindow: true });
   };
 
   const headerStatus = () => {
@@ -206,7 +175,6 @@ export function HomeView(props: HomeViewProps) {
       voiceNotice: voiceNotice(),
       recentMemoryHint: recentMemoryHint(),
       lastSkillLoadedHint: lastSkillLoadedHint(),
-      hasCurrentSession: currentSession() !== null,
     });
     const dotColor =
       resolved.dotTone === "none"
@@ -236,35 +204,7 @@ export function HomeView(props: HomeViewProps) {
           borderColor: theme().divider,
         }}
       >
-        <If when={currentSession() !== null}>
-          <Button
-            onPress={() => {
-              playSfx("back");
-              backToAgentsHome();
-            }}
-            style={{
-              height: THEME.controlHeight,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 3,
-              paddingHorizontal: 8,
-              borderRadius: THEME.radiusControl,
-              borderCurve: "continuous",
-              backgroundColor: "transparent",
-              flexShrink: 0,
-              ...TRANSITION_FAST,
-            }}
-            hoverStyle={{ backgroundColor: theme().bgRowHover }}
-          >
-            <SvgIcon src={chevronLeftIcon} size={13} color={theme().textSecondary} />
-            <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>返回</Text>
-          </Button>
-        </If>
-
-        <If when={currentSession() === null}>
-          <SvgIcon src={pointerIcon} size={17} color={theme().textPrimary} />
-        </If>
+        <SvgIcon src={pointerIcon} size={17} color={theme().textPrimary} />
 
         <View
           style={{
@@ -407,28 +347,22 @@ export function HomeView(props: HomeViewProps) {
 
       {/* Main Content */}
       <Scroll style={{ flex: 1 }}>
-        <If when={currentSession() === null}>
-          <HomeEmptySection
-            props={props}
-            controlSlot={controlSlot}
-            coreGranted={coreGranted}
-            coreTotal={coreTotal}
-            voiceReadiness={voiceReadiness}
-            bothVoiceHotkeysDisabled={bothVoiceHotkeysDisabled}
-            setupStepPermsDone={setupStepPermsDone}
-            setupStepKeyDone={setupStepKeyDone}
-            setupStepVoiceDone={setupStepVoiceDone}
-            setupCompletedCount={setupCompletedCount}
-            needsOnboarding={needsOnboarding}
-            nextOnboardingStep={nextOnboardingStep}
-            executionFeatureTags={executionFeatureTags}
-            submitVoicePrompt={submitVoicePrompt}
-          />
-        </If>
-
-        <If when={currentSession() !== null}>
-          <TrajectoryDetailView />
-        </If>
+        <HomeEmptySection
+          props={props}
+          controlSlot={controlSlot}
+          coreGranted={coreGranted}
+          coreTotal={coreTotal}
+          voiceReadiness={voiceReadiness}
+          bothVoiceHotkeysDisabled={bothVoiceHotkeysDisabled}
+          setupStepPermsDone={setupStepPermsDone}
+          setupStepKeyDone={setupStepKeyDone}
+          setupStepVoiceDone={setupStepVoiceDone}
+          setupCompletedCount={setupCompletedCount}
+          needsOnboarding={needsOnboarding}
+          nextOnboardingStep={nextOnboardingStep}
+          executionFeatureTags={executionFeatureTags}
+          submitVoicePrompt={submitVoicePrompt}
+        />
       </Scroll>
 
       <HomeFooterStrip

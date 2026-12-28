@@ -1,5 +1,6 @@
 import "../helpers/test-utils";
 import { expect, open, test } from "nsh/test";
+import type { VirtualCursorCommandPayload } from "../../src/agent/cursor/status";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
   const app = await open("./App.tsx");
@@ -220,18 +221,108 @@ test("opens permissions view exclusively and shows core permissions", async () =
 
 
 
-test("opens an ephemeral execution card on quick prompt and returns cleanly to Home without polluting history", async () => {
+test("clicking a quick prompt stays on Home without opening a detail page", async () => {
   const app = await open("./App.tsx");
   await app.press("查看当前系统资源占用与最耗电应用");
-  await app.waitFor("返回", { timeout: 3000 });
-  expect(app.texts()).toContain("返回");
-  expect(app.texts()).toContain("查看当前系统资源占用与最耗电应用");
-  expect(app.texts()).toContain("执行结果");
-  expect(app.texts()).toContain("重新执行");
-
-  await app.press("返回");
   await app.waitFor("快捷指令", { timeout: 3000 });
   expect(app.texts()).toContain("快捷指令");
-  // Unpromoted 0-step quick run must NOT pollute the Home "最近轨迹" section
+  expect(app.texts()).not.toContain("任务详情");
+  expect(app.texts()).not.toContain("返回");
+  expect(app.texts()).not.toContain("执行结果");
+  expect(app.texts()).not.toContain("重新执行");
   expect(app.texts()).not.toContain("最近轨迹");
+});
+
+test("accepting an ambient card hands off immediately to cursor Agent spinner state without entering detail view", async () => {
+  const {
+    acceptAmbientCard,
+    ambientCard,
+    resetProactiveStateForTests,
+  } = await import("../../src/agent/memory/proactive");
+  const {
+    getActiveCursorSnapshot,
+    resetCursorCoordinatorForTests,
+    setCursorDispatchSinkForTests,
+  } = await import("../../src/agent/cursor/status");
+  const { agentStatus, startTask, stopTask, resetFlowStateForTests } = await import("../../src/agent/runtime");
+  const { getProviderPreset, saveSettings, settings } = await import("../../src/llm/providers");
+
+  const prevSettings = settings();
+  const dispatched: VirtualCursorCommandPayload[] = [];
+  resetProactiveStateForTests();
+  resetCursorCoordinatorForTests();
+  setCursorDispatchSinkForTests((payload) => dispatched.push(payload));
+
+  try {
+    // 1. Without credentials: acceptAmbientCard clears the card and does not enter spinner mode
+    const now = Date.now();
+    ambientCard.set({
+      id: "amb_test_no_key",
+      kind: "clipboard_error",
+      title: "刚复制的报错 · 已备好排查方向",
+      draft: "疑似空指针引用",
+      actionPrompt: "排查这个报错并修复",
+      createdAt: now,
+      expiresAt: now + 60_000,
+    });
+    const noKeyCard = acceptAmbientCard();
+    expect(ambientCard()).toBe(null);
+    expect(noKeyCard?.actionPrompt).toBe("排查这个报错并修复");
+    await startTask(noKeyCard!.actionPrompt, { forceNewTask: true, hideMainWindow: true });
+    expect(agentStatus()).toBe("idle");
+    expect(getActiveCursorSnapshot().visible).toBe(false);
+
+    // 2. With credentials: immediately puts cursor into active Agent spinner state synchronously
+    const controlId = prevSettings.modelSlots.control.providerId;
+    const prevCreds = prevSettings.providers[controlId] ?? {
+      apiKey: "",
+      model: "",
+      backgroundModel: "",
+      baseUrl: "",
+      visionEnabled: true,
+      thinkingLevel: "medium" as const,
+    };
+    const preset = getProviderPreset(controlId);
+    const apiKeyPlan = preset?.plans?.find((p) => p.authKind === "api_key");
+    await saveSettings({
+      ...prevSettings,
+      providers: {
+        ...prevSettings.providers,
+        [controlId]: {
+          ...prevCreds,
+          ...(apiKeyPlan ? { planId: apiKeyPlan.id } : {}),
+          apiKey: "sk-test-cursor-handoff",
+        },
+      },
+    });
+    dispatched.length = 0;
+    resetCursorCoordinatorForTests();
+    const now2 = Date.now();
+    ambientCard.set({
+      id: "amb_test_with_key",
+      kind: "clipboard_error",
+      title: "刚复制的报错 · 已备好排查方向",
+      draft: "TypeError: undefined is not a function",
+      actionPrompt: "排查这个报错并修复",
+      createdAt: now2,
+      expiresAt: now2 + 60_000,
+    });
+    const readyCard = acceptAmbientCard();
+    expect(ambientCard()).toBe(null);
+    expect(readyCard?.actionPrompt).toBe("排查这个报错并修复");
+    const runPromise = startTask(readyCard!.actionPrompt, { forceNewTask: true, hideMainWindow: true });
+    expect(agentStatus()).toBe("running");
+    expect(getActiveCursorSnapshot().visible).toBe(true);
+    expect(getActiveCursorSnapshot().mode).toBe("spinner");
+    expect(dispatched.some((p) => p.cmd === "mode" && p.mode === "spinner")).toBe(true);
+    stopTask();
+    await runPromise;
+  } finally {
+    stopTask();
+    resetCursorCoordinatorForTests();
+    setCursorDispatchSinkForTests(null);
+    resetProactiveStateForTests();
+    resetFlowStateForTests();
+    await saveSettings(prevSettings);
+  }
 });

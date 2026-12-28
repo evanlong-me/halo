@@ -55,6 +55,7 @@ export interface TrajectoryListSectionProps {
   maxItems?: number;
   reusableOnly?: boolean;
   onOpenAll?: () => void;
+  onOpenDetail?: (id: string) => void;
 }
 
 export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
@@ -172,7 +173,7 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
           {(a) => (
             <TrajectorySessionCard
               session={a}
-              onOpen={(id) => openAgent(id)}
+              onOpen={(id) => (props.onOpenDetail ? props.onOpenDetail(id) : openAgent(id))}
               onReplay={(id) => void replayAgentSteps(id)}
               onDelete={(id) => removeAgent(id)}
             />

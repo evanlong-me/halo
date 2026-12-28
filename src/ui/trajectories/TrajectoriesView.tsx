@@ -44,6 +44,7 @@ export interface TrajectoriesViewProps {
   detailOpen: () => boolean;
   onOpenDetail: (id: string) => void;
   onCloseDetail: () => void;
+  onBackToList?: () => void;
   onReplay: (id: string) => void;
   onBack: () => void;
 }
@@ -243,7 +244,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
             size="md"
             onPress={() => {
               playSfx("back");
-              props.onCloseDetail();
+              (props.onBackToList ?? props.onCloseDetail)();
             }}
           />
           <UIButton

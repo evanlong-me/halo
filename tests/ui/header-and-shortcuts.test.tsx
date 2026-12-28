@@ -19,7 +19,6 @@ test("resolves all horizontal header statuses inline beside logo with accurate l
     voiceNotice: null,
     recentMemoryHint: null,
     lastSkillLoadedHint: null,
-    hasCurrentSession: false,
   };
 
   expect(resolveMainHeaderStatus(base)).toEqual({
@@ -205,12 +204,10 @@ test("keeps header shortcut hints consistent and predictable across all status s
     voiceNotice: null as { ok: boolean; text: string } | null,
     recentMemoryHint: null as string | null,
     lastSkillLoadedHint: null as string | null,
-    hasCurrentSession: false,
   };
 
-  // Clean idle (Home & Task Detail) -> ALWAYS shows right-side shortcuts
+  // Clean idle (Home) -> ALWAYS shows right-side shortcuts
   expect(resolveMainHeaderStatus(base).showShortcuts).toBe(true);
-  expect(resolveMainHeaderStatus({ ...base, hasCurrentSession: true }).showShortcuts).toBe(true);
   expect(
     resolveMainHeaderStatus({
       ...base,

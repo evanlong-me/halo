@@ -12,7 +12,6 @@ import { pttPressed } from "../../agent/voice/ptt";
 import {
   agentStatus,
   agentStatusText,
-  backToAgentsHome,
   extractSpokenSummary,
   injectRealtimeTextTurn,
   liveTimeline,
@@ -83,7 +82,6 @@ import type { HomeViewProps } from "./HomeView";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
 import {
   HOME_TRAJECTORY_LIMIT,
-  TrajectoryDetailView,
   TrajectoryListSection,
 } from "../trajectories";
 
