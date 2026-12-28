@@ -1,6 +1,6 @@
 #![allow(unused_imports)]
 //! Local on-device Voice Engine for Halo:
-//!  - STT: Qwen3-ASR 0.6B via embedded zero-dependency pure-C Accelerate engine (`halo-qwen-asr`)
+//!  - STT: Qwen3-ASR 0.6B/1.7B via pure-Rust Candle Metal in-process engine (`qwen_asr_engine.rs`)
 //!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via pure-Rust Candle Metal streaming engine
 //!         at highest native lossless 24 kHz PCM16 quality with dynamic speaker discovery
 //!  - Mic & Realtime Audio Out: 100% pure-Rust in-process CoreAudio (`audio_native.rs`)
@@ -11,7 +11,6 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use super::asr::ensure_warm_asr_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -24,9 +23,6 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
 
-#[cfg(target_os = "macos")]
-pub(super) const QWEN_ASR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/halo-qwen-asr"));
-
 pub use super::specs::*;
 
 pub(super) struct ActiveDownload {
@@ -38,12 +34,6 @@ pub(super) struct ActiveDownload {
     pub(super) current_file: String,
     pub(super) error: Option<String>,
     pub(super) running: bool,
-}
-
-pub(super) struct WarmAsrDaemon {
-    pub(super) child: Child,
-    pub(super) stdin: ChildStdin,
-    pub(super) stdout: BufReader<ChildStdout>,
 }
 
 /// Monotonic audio generation router that prevents cross-talk between turns AND ensures
@@ -106,7 +96,6 @@ impl TtsTurnRouter {
 
 pub(super) static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::new();
 pub(super) static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
-pub(super) static ASR_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
 pub(super) static TTS_TURN_ROUTER: OnceLock<Mutex<TtsTurnRouter>> = OnceLock::new();
 pub(super) static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 pub(super) static ASR_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
@@ -117,8 +106,6 @@ pub(super) static CURRENT_TTS_TURN: AtomicU64 = AtomicU64::new(0);
 pub(super) static TTS_SYNTH_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static TTS_SYNTH_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
 pub(super) static SYSTEM_SAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
-pub(super) static EXTRACTED_BINARIES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 pub(super) fn tts_turn_router() -> &'static Mutex<TtsTurnRouter> {
     TTS_TURN_ROUTER.get_or_init(|| Mutex::new(TtsTurnRouter::new()))
@@ -145,10 +132,6 @@ pub(super) fn downloads_map() -> &'static Mutex<HashMap<String, ActiveDownload>>
 
 pub(super) fn speaking_slot() -> &'static Mutex<Option<(Child, PathBuf)>> {
     SPEAKING_CHILD.get_or_init(|| Mutex::new(None))
-}
-
-pub(super) fn asr_daemon_slot() -> &'static Mutex<Option<WarmAsrDaemon>> {
-    ASR_DAEMON.get_or_init(|| Mutex::new(None))
 }
 
 pub(super) fn voice_metadata(raw_key: &str) -> (String, String, String) {

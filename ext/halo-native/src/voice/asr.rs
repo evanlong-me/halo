@@ -1,9 +1,8 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use super::download::{cancel_download, ensure_embedded_binary};
-use super::tts::stop_speaking;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
+use super::download::cancel_download;
+use super::tts::stop_speaking;
 use std::sync::atomic::Ordering;
 use base64::Engine as _;
 use super::types::*;
@@ -16,14 +15,8 @@ pub(super) fn shutdown_tts_daemon() {
 
 pub(super) fn shutdown_asr_daemon() {
     ASR_PREWARM_STARTED.store(false, Ordering::SeqCst);
-    if let Ok(mut slot) = asr_daemon_slot().lock()
-        && let Some(mut d) = slot.take()
-    {
-        let _ = d.stdin.write_all(b"QUIT\n");
-        let _ = d.stdin.flush();
-        let _ = d.child.kill();
-        let _ = d.child.wait();
-    }
+    #[cfg(target_os = "macos")]
+    super::qwen_asr_engine::shutdown_qwen_asr();
 }
 
 pub(super) fn shutdown_sensevoice_daemon() {
@@ -87,9 +80,6 @@ pub fn clean_text_for_speech(raw: &str) -> String {
 pub(super) fn detect_asr_pcore_threads() -> usize {
     static PCORE_THREADS: OnceLock<usize> = OnceLock::new();
     *PCORE_THREADS.get_or_init(|| {
-        // Pin Qwen3-ASR's synchronous barrier thread pool strictly to Apple Silicon Performance cores
-        // (`hw.perflevel0.physicalcpu`), avoiding 2-3x barrier stalls caused by slow Efficiency cores
-        // whenever Metal TTS, Chrome, or screen recording is active.
         if let Ok(out) = Command::new("/usr/sbin/sysctl")
             .args(["-n", "hw.perflevel0.physicalcpu"])
             .output()
@@ -149,65 +139,6 @@ pub fn trim_pcm16_silence(pcm_16k: &[u8], sample_rate: u32) -> Vec<u8> {
     pcm_16k[start_sample * 2..end_sample * 2].to_vec()
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn ensure_warm_asr_daemon(slot: &mut Option<WarmAsrDaemon>) -> Result<&mut WarmAsrDaemon, String> {
-    let alive = slot
-        .as_mut()
-        .is_some_and(|d| matches!(d.child.try_wait(), Ok(None)));
-    if !alive {
-        *slot = None;
-    }
-    if slot.is_none() {
-        let asr_bin = ensure_embedded_binary("halo-qwen-asr", QWEN_ASR_BYTES)?;
-        let asr_dir = model_dir("asr")?;
-        if !is_model_ready("asr") {
-            return Err("请先在「软件设置 → 语音」中下载语音识别包".to_string());
-        }
-        let asr_threads = detect_asr_pcore_threads();
-
-        let mut child = Command::new(&asr_bin)
-            .arg("-d")
-            .arg(&asr_dir)
-            .arg("-t")
-            .arg(asr_threads.to_string())
-            .arg("--skip-silence")
-            .arg("--daemon")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("启动 Qwen3-ASR 常驻进程失败: {e}"))?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "无法连接 Qwen3-ASR stdin".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "无法连接 Qwen3-ASR stdout".to_string())?;
-        let mut reader = BufReader::new(stdout);
-        let mut ready_line = String::new();
-        reader
-            .read_line(&mut ready_line)
-            .map_err(|e| format!("等待 Qwen3-ASR 加载失败: {e}"))?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(ready_line.trim()).unwrap_or_default();
-        if parsed.get("ready").and_then(|v| v.as_bool()) != Some(true) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Qwen3-ASR 模型加载失败".to_string());
-        }
-
-        *slot = Some(WarmAsrDaemon {
-            child,
-            stdin,
-            stdout: reader,
-        });
-    }
-    Ok(slot.as_mut().unwrap())
-}
-
 pub(super) fn resample_pcm16_to_16k(pcm_bytes: &[u8], src_sr: u32) -> Vec<u8> {
     if src_sr == 16_000 || pcm_bytes.len() < 4 {
         return pcm_bytes.to_vec();
@@ -233,65 +164,6 @@ pub(super) fn resample_pcm16_to_16k(pcm_bytes: &[u8], src_sr: u32) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn run_pcm_on_daemon(
-    slot: &mut Option<WarmAsrDaemon>,
-    pcm_16k: &[u8],
-    ensure_fn: fn(&mut Option<WarmAsrDaemon>) -> Result<&mut WarmAsrDaemon, String>,
-    engine_label: &str,
-) -> Result<TranscribeResult, String> {
-    for attempt in 0..2 {
-        let daemon = ensure_fn(slot)?;
-        let header = format!("PCM {}\n", pcm_16k.len());
-        let write_ok = daemon
-            .stdin
-            .write_all(header.as_bytes())
-            .and_then(|_| daemon.stdin.write_all(pcm_16k))
-            .and_then(|_| daemon.stdin.flush());
-        if write_ok.is_err() {
-            *slot = None;
-            if attempt == 0 {
-                continue;
-            }
-            return Err(format!("发送音频到 {engine_label} 失败"));
-        }
-
-        let mut resp_line = String::new();
-        match daemon.stdout.read_line(&mut resp_line) {
-            Ok(0) | Err(_) => {
-                *slot = None;
-                if attempt == 0 {
-                    continue;
-                }
-                return Err(format!("读取 {engine_label} 识别结果失败"));
-            }
-            Ok(_) => {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(resp_line.trim()).unwrap_or_default();
-                if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                    let text = parsed
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    return Ok(TranscribeResult {
-                        ok: true,
-                        text,
-                        engine: Some(engine_label.to_string()),
-                    });
-                }
-                let err = parsed
-                    .get("error")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("语音识别失败");
-                return Err(err.to_string());
-            }
-        }
-    }
-    Err(format!("{engine_label} 识别失败"))
 }
 
 pub fn transcribe_pcm_base64(
@@ -334,10 +206,7 @@ pub fn transcribe_pcm_base64(
         }
 
         if qwen_ready {
-            let mut slot = asr_daemon_slot()
-                .lock()
-                .map_err(|_| "asr daemon lock poisoned".to_string())?;
-            return run_pcm_on_daemon(&mut slot, &pcm_16k, ensure_warm_asr_daemon, "qwen");
+            return super::qwen_asr_engine::transcribe_qwen_asr_pcm16(&pcm_16k);
         }
 
         Err("请先在「软件设置 → 语音」下载极速语音识别包（SenseVoice 228MB）或 Qwen3-ASR 识别包".to_string())

@@ -1,6 +1,6 @@
 #![allow(unused_imports)]
 //! Local on-device Voice Engine for Halo:
-//!  - STT: Qwen3-ASR 0.6B via embedded zero-dependency pure-C Accelerate engine (`halo-qwen-asr`)
+//!  - STT: Qwen3-ASR 0.6B/1.7B via pure-Rust Candle Metal in-process engine (`qwen_asr_engine.rs`)
 //!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via pure-Rust Candle Metal streaming engine
 //!         at highest native lossless 24 kHz PCM16 quality with dynamic speaker discovery
 //!  - Mic & Realtime Audio Out: 100% pure-Rust in-process CoreAudio (`audio_native.rs`)
@@ -11,7 +11,6 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use super::asr::ensure_warm_asr_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -267,9 +266,7 @@ pub fn prewarm_asr_async() {
             return;
         }
         std::thread::spawn(|| {
-            if let Ok(mut slot) = asr_daemon_slot().lock() {
-                let _ = ensure_warm_asr_daemon(&mut slot);
-            }
+            super::qwen_asr_engine::prewarm_qwen_asr();
         });
     }
 }

@@ -31,11 +31,11 @@ fn main() {
         let manifest_dir = std::path::PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"),
         );
-        let crate_dir = if manifest_dir.join("vendor/qwen-asr/qwen_asr.c").exists() {
+        let crate_dir = if manifest_dir.join("Cargo.toml").exists() {
             manifest_dir
         } else if let Some(src_dir) = std::path::Path::new(file!())
             .parent()
-            .filter(|p| p.join("vendor/qwen-asr/qwen_asr.c").exists())
+            .filter(|p| p.join("Cargo.toml").exists())
         {
             src_dir.to_path_buf()
         } else {
@@ -43,9 +43,7 @@ fn main() {
                 .ancestors()
                 .find_map(|a| {
                     let cand = a.join("ext/halo-native");
-                    cand.join("vendor/qwen-asr/qwen_asr.c")
-                        .exists()
-                        .then_some(cand)
+                    cand.join("Cargo.toml").exists().then_some(cand)
                 })
                 .unwrap_or(manifest_dir)
         };
@@ -101,56 +99,7 @@ fn main() {
                 .status();
         }
 
-        // 3. Zero-dependency pure C Qwen3-ASR 0.6B inference engine (Accelerate BLAS + NEON)
-        let qwen_dir = crate_dir.join("vendor/qwen-asr");
-        let qwen_srcs = [
-            "main.c",
-            "qwen_asr.c",
-            "qwen_asr_kernels.c",
-            "qwen_asr_kernels_generic.c",
-            "qwen_asr_kernels_neon.c",
-            "qwen_asr_kernels_avx.c",
-            "qwen_asr_audio.c",
-            "qwen_asr_encoder.c",
-            "qwen_asr_decoder.c",
-            "qwen_asr_tokenizer.c",
-            "qwen_asr_safetensors.c",
-        ];
-        for src in &qwen_srcs {
-            println!("cargo:rerun-if-changed={}", qwen_dir.join(src).display());
-        }
-        let qwen_bin = out_path.join("halo-qwen-asr");
-        let mut cmd = std::process::Command::new("/usr/bin/clang");
-        cmd.args([
-            "-O3",
-            "-ffast-math",
-            "-DUSE_BLAS",
-            "-DACCELERATE_NEW_LAPACK",
-            "-Wno-unused-function",
-            "-Wno-unused-parameter",
-            "-Wno-deprecated-declarations",
-        ]);
-        if is_release {
-            cmd.arg("-fvisibility=hidden");
-        }
-        cmd.arg("-I").arg(&qwen_dir);
-        for src in &qwen_srcs {
-            cmd.arg(qwen_dir.join(src));
-        }
-        cmd.args(["-lm", "-lpthread", "-framework", "Accelerate", "-o"])
-            .arg(&qwen_bin);
-        let status = cmd
-            .status()
-            .expect("Failed to invoke clang to compile halo-qwen-asr");
-        assert!(status.success(), "clang failed compiling vendor/qwen-asr");
-        if is_release {
-            let _ = std::process::Command::new("/usr/bin/strip")
-                .args(["-x"])
-                .arg(&qwen_bin)
-                .status();
-        }
-
-        // 4. Statically linked sherpa-onnx v1.12.9 C API (no-tts) for in-process SenseVoice ASR
+        // 2. Statically linked sherpa-onnx v1.12.9 C API (no-tts) for in-process SenseVoice ASR
         link_sherpa_onnx_static(out_path);
     }
 }

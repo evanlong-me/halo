@@ -147,4 +147,198 @@ mod tests {
         let rms = (sum_sq / samples as f64).sqrt();
         assert!(rms > 0.002, "synthesized audio RMS unexpectedly silent: {rms}");
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn qwen_asr_audio_compact_silence_and_mel_spectrogram_work() {
+        use super::super::qwen_asr_audio::{N_MEL, SAMPLE_RATE, compact_silence, mel_spectrogram};
+
+        // 0.3s silence + 0.3s 440Hz tone + 2.0s silence + 0.3s 440Hz tone + 0.3s silence
+        let mut sig = vec![0.0_f32; SAMPLE_RATE * 3 / 10];
+        let tone = (0..(SAMPLE_RATE * 3 / 10))
+            .map(|i| 0.3 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / SAMPLE_RATE as f32).sin())
+            .collect::<Vec<_>>();
+        sig.extend_from_slice(&tone);
+        sig.extend(std::iter::repeat_n(0.0_f32, SAMPLE_RATE * 2));
+        sig.extend_from_slice(&tone);
+        sig.extend(std::iter::repeat_n(0.0_f32, SAMPLE_RATE * 3 / 10));
+
+        let compacted = compact_silence(&sig);
+        assert!(
+            compacted.len() < sig.len() * 3 / 4,
+            "expected long silence to be compacted: {} vs {}",
+            compacted.len(),
+            sig.len()
+        );
+        assert!(
+            compacted.len() > tone.len() * 2,
+            "expected both tone segments + edge margins to survive: {}",
+            compacted.len()
+        );
+
+        // 1.0s 1000 Hz sine wave -> 100 mel frames; Slaney mel bin for 1000 Hz over 0..8000 Hz is 42
+        let sine: Vec<f32> = (0..SAMPLE_RATE)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / SAMPLE_RATE as f32).sin())
+            .collect();
+        let (mel, n_frames) = mel_spectrogram(&sine).expect("mel_spectrogram should succeed");
+        assert_eq!(n_frames, 100);
+        assert_eq!(mel.len(), N_MEL * n_frames);
+        for &v in &mel {
+            assert!(v.is_finite(), "non-finite mel value: {v}");
+            assert!((-1.0..=2.5).contains(&v), "mel value out of range: {v}");
+        }
+        let mut best_bin = 0;
+        let mut best_energy = f32::NEG_INFINITY;
+        for m in 0..N_MEL {
+            let energy = mel[m * n_frames + 50];
+            if energy > best_energy {
+                best_energy = energy;
+                best_bin = m;
+            }
+        }
+        assert!(
+            (40..=44).contains(&best_bin),
+            "expected 1000Hz peak in Slaney mel bins 40..=44, got {best_bin}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn qwen_asr_encoder_and_decoder_tiny_synthetic_forward_pass() {
+        use std::collections::HashMap;
+        use candle_core::{DType, Device, Tensor};
+        use candle_nn::VarBuilder;
+        use super::super::qwen_asr_audio::N_MEL;
+        use super::super::qwen_asr_decoder::{DecoderKvCache, QwenAsrDecoder};
+        use super::super::qwen_asr_encoder::{QwenAsrConfig, QwenAsrEncoder, conv_out_len};
+        use super::super::qwen_asr_engine::QwenAsrVocab;
+
+        let cfg = QwenAsrConfig {
+            enc_d_model: 16,
+            enc_layers: 1,
+            enc_heads: 2,
+            enc_head_dim: 8,
+            enc_ffn_dim: 32,
+            enc_output_dim: 16,
+            enc_n_window_infer: 100,
+            enc_chunk_size: 100,
+            conv_hidden: 4,
+            dec_hidden: 16,
+            dec_layers: 1,
+            dec_heads: 4,
+            dec_kv_heads: 2,
+            dec_head_dim: 4,
+            dec_intermediate: 32,
+            vocab_size: 64,
+            dec_rms_norm_eps: 1e-6,
+            dec_rope_theta: 1_000_000.0,
+        };
+        let device = Device::Cpu;
+        let mut t: HashMap<String, Tensor> = HashMap::new();
+        let make = |shape: &[usize], seed: u32| -> Tensor {
+            let n: usize = shape.iter().product();
+            let vals: Vec<f32> = (0..n)
+                .map(|i| (((i as u32).wrapping_mul(37).wrapping_add(seed)) % 19) as f32 * 0.02 - 0.18)
+                .collect();
+            Tensor::from_vec(vals, shape, &device).unwrap()
+        };
+        let ones = |shape: &[usize]| Tensor::ones(shape, DType::F32, &device).unwrap();
+        let zeros = |shape: &[usize]| Tensor::zeros(shape, DType::F32, &device).unwrap();
+
+        // Encoder weights
+        let ep = "thinker.audio_tower";
+        t.insert(format!("{ep}.conv2d1.weight"), make(&[4, 1, 3, 3], 1));
+        t.insert(format!("{ep}.conv2d1.bias"), zeros(&[4]));
+        t.insert(format!("{ep}.conv2d2.weight"), make(&[4, 4, 3, 3], 2));
+        t.insert(format!("{ep}.conv2d2.bias"), zeros(&[4]));
+        t.insert(format!("{ep}.conv2d3.weight"), make(&[4, 4, 3, 3], 3));
+        t.insert(format!("{ep}.conv2d3.bias"), zeros(&[4]));
+        t.insert(format!("{ep}.conv_out.weight"), make(&[16, 4 * 16], 4));
+        let el = format!("{ep}.layers.0");
+        t.insert(format!("{el}.self_attn_layer_norm.weight"), ones(&[16]));
+        t.insert(format!("{el}.self_attn_layer_norm.bias"), zeros(&[16]));
+        for proj in ["q_proj", "k_proj", "v_proj", "out_proj"] {
+            t.insert(format!("{el}.self_attn.{proj}.weight"), make(&[16, 16], 5));
+            t.insert(format!("{el}.self_attn.{proj}.bias"), zeros(&[16]));
+        }
+        t.insert(format!("{el}.final_layer_norm.weight"), ones(&[16]));
+        t.insert(format!("{el}.final_layer_norm.bias"), zeros(&[16]));
+        t.insert(format!("{el}.fc1.weight"), make(&[32, 16], 6));
+        t.insert(format!("{el}.fc1.bias"), zeros(&[32]));
+        t.insert(format!("{el}.fc2.weight"), make(&[16, 32], 7));
+        t.insert(format!("{el}.fc2.bias"), zeros(&[16]));
+        t.insert(format!("{ep}.ln_post.weight"), ones(&[16]));
+        t.insert(format!("{ep}.ln_post.bias"), zeros(&[16]));
+        t.insert(format!("{ep}.proj1.weight"), make(&[16, 16], 8));
+        t.insert(format!("{ep}.proj1.bias"), zeros(&[16]));
+        t.insert(format!("{ep}.proj2.weight"), make(&[16, 16], 9));
+        t.insert(format!("{ep}.proj2.bias"), zeros(&[16]));
+
+        // Decoder weights
+        let dp = "thinker.model";
+        t.insert(format!("{dp}.embed_tokens.weight"), make(&[64, 16], 10));
+        let dl = format!("{dp}.layers.0");
+        t.insert(format!("{dl}.input_layernorm.weight"), ones(&[16]));
+        t.insert(format!("{dl}.self_attn.q_proj.weight"), make(&[16, 16], 11));
+        t.insert(format!("{dl}.self_attn.k_proj.weight"), make(&[8, 16], 12));
+        t.insert(format!("{dl}.self_attn.v_proj.weight"), make(&[8, 16], 13));
+        t.insert(format!("{dl}.self_attn.o_proj.weight"), make(&[16, 16], 14));
+        t.insert(format!("{dl}.self_attn.q_norm.weight"), ones(&[4]));
+        t.insert(format!("{dl}.self_attn.k_norm.weight"), ones(&[4]));
+        t.insert(format!("{dl}.post_attention_layernorm.weight"), ones(&[16]));
+        t.insert(format!("{dl}.mlp.gate_proj.weight"), make(&[32, 16], 15));
+        t.insert(format!("{dl}.mlp.up_proj.weight"), make(&[32, 16], 16));
+        t.insert(format!("{dl}.mlp.down_proj.weight"), make(&[16, 32], 17));
+        t.insert(format!("{dp}.norm.weight"), ones(&[16]));
+
+        let vb = VarBuilder::from_tensors(t, DType::F32, &device);
+        let encoder = QwenAsrEncoder::load(&cfg, vb.clone(), device.clone()).expect("load encoder");
+        let decoder = QwenAsrDecoder::load(&cfg, vb, device, DType::F32).expect("load decoder");
+
+        // 120-frame mel tests 2 chunks: conv_out_len(100) + conv_out_len(20) = 13 + 3 = 16
+        let mel = vec![0.1_f32; N_MEL * 120];
+        let enc_out = encoder.forward(&mel, 120).expect("encoder forward");
+        assert_eq!(enc_out.dims(), &[conv_out_len(100) + conv_out_len(20), 16]);
+        let enc_vals: Vec<f32> = enc_out.flatten_all().unwrap().to_vec1().unwrap();
+        assert!(enc_vals.iter().all(|v| v.is_finite()));
+
+        // Decoder prefill (6 tokens) + 2 incremental decode steps
+        let mut cache = DecoderKvCache::new(1);
+        let prefill = decoder.embed_tokens(&[1, 2, 3, 4, 5, 6]).expect("embed");
+        let h_pre = decoder.forward_embeds(&prefill, &mut cache).expect("prefill");
+        assert_eq!(h_pre.dims(), &[6, 16]);
+        assert_eq!(cache.pos, 6);
+
+        let mut next = decoder.next_token_greedy(&h_pre.narrow(0, 5, 1).unwrap()).expect("greedy 1");
+        assert!(next < 64);
+        for step in 0..2 {
+            let emb = decoder.embed_tokens(&[next]).expect("embed step");
+            let h = decoder.forward_embeds(&emb, &mut cache).expect("decode step");
+            assert_eq!(h.dims(), &[1, 16]);
+            assert_eq!(cache.pos, 7 + step);
+            next = decoder.next_token_greedy(&h).expect("greedy step");
+            assert!(next < 64);
+        }
+
+        // Verify GPT-2 byte-level vocab decoding including split multi-byte UTF-8 ("你" = E4 BD A0)
+        // GPT-2 maps 0xE4(228)->'ä', 0xBD(189)->'½', 0xA0(160)->U+0142('ł')
+        let vocab_json = r#"{"ä½": 1, "ł": 2, "Ġhi": 3}"#;
+        let vocab = QwenAsrVocab::from_json_str(vocab_json).expect("vocab parse");
+        assert_eq!(vocab.decode(&[1, 2, 3]), "你 hi");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn qwen_asr_native_transcribes_local_model_when_installed() {
+        if !is_model_ready("asr") {
+            return;
+        }
+        use base64::Engine as _;
+        let pcm = vec![0u8; 16_000];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
+        let res = transcribe_pcm_base64(&b64, 16_000, Some("qwen"))
+            .expect("pure-Rust Qwen3-ASR should load and transcribe without C/clang");
+        assert!(res.ok);
+        assert_eq!(res.engine.as_deref(), Some("qwen"));
+    }
 }

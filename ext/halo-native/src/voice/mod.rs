@@ -1,6 +1,14 @@
 mod download_chunked;
 mod paths;
 #[cfg(target_os = "macos")]
+mod qwen_asr_audio;
+#[cfg(target_os = "macos")]
+mod qwen_asr_decoder;
+#[cfg(target_os = "macos")]
+mod qwen_asr_encoder;
+#[cfg(target_os = "macos")]
+mod qwen_asr_engine;
+#[cfg(target_os = "macos")]
 mod qwen_tts_engine;
 #[cfg(target_os = "macos")]
 mod qwen_tts_synth;

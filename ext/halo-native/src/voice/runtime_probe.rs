@@ -14,42 +14,6 @@ use std::time::{Duration, Instant};
 use super::types::*;
 
 
-pub(super) fn ensure_embedded_binary(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let cache = EXTRACTED_BINARIES.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(cached) = guard.get(name)
-        && cached.exists()
-    {
-        return Ok(cached.clone());
-    }
-
-    let base = app_support_dir();
-    fs::create_dir_all(&base).map_err(|e| format!("create helper dir failed: {e}"))?;
-    let bin_path = base.join(name);
-
-    let needs_write = match fs::read(&bin_path) {
-        Ok(existing) => existing != bytes,
-        Err(_) => true,
-    };
-
-    if needs_write {
-        let tmp_path = base.join(format!("{name}.tmp.{}", std::process::id()));
-        fs::write(&tmp_path, bytes).map_err(|e| format!("write {name} failed: {e}"))?;
-        let mut perms = fs::metadata(&tmp_path)
-            .map_err(|e| format!("metadata failed: {e}"))?
-            .permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&tmp_path, perms).map_err(|e| format!("chmod failed: {e}"))?;
-        fs::rename(&tmp_path, &bin_path).map_err(|e| format!("rename failed: {e}"))?;
-    }
-
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(name.to_string(), bin_path.clone());
-    }
-
-    Ok(bin_path)
-}
-
 /// Races global & China mirrors in parallel using a 256 KB Range burst to rank them by real
 /// measured throughput (bytes/sec). Mainland China automatically selects ModelScope; overseas
 /// automatically selects HuggingFace's global CDN.
