@@ -136,42 +136,33 @@ jobs:
   desktop:
     name: Desktop (check, test, Rust)
     needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    # Public repo safety: never execute self-hosted runner jobs on external pull_request events
+    if: needs.changes.outputs.desktop == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     concurrency:
       group: ci-desktop-${{ github.ref }}
       cancel-in-progress: true
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64, halo-mac]
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          clean: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "halo-nsh-v2"
-          cache-all-crates: true
-          workspaces: |
-            ext/halo-native
-            ext/halo-cursor
-
-      - name: Cache Native Shell (nsh) downloads
-        uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/nsh
-          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'ext/halo-cursor/Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: |
-            nsh-cache-${{ runner.os }}-
-
-      - name: Install Native Shell (nsh)
+      - name: Clean workspace (keep local build caches)
         run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
+          git clean -fdx -e .nsh -e ext/halo-native/target -e ext/halo-cursor/target
+          rm -rf .nsh/release dist
+
+      - name: Ensure local toolchains
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          if ! command -v nsh >/dev/null 2>&1; then
+            curl -fsSL https://nsh.dev/install.sh | sh
+          fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          nsh --version
+          rustc --version
+          node --version
 
       - name: Check app
         run: nsh check

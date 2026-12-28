@@ -7,13 +7,13 @@
 ## 1. 桌面端（Halo.app）标准交付流程
 
 1. **校验与测试（CI 为权威门禁）**
-   - 推送 `main` 或发起 PR 后，[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会自动执行 `nsh check`、`tsc -p tsconfig.json --noEmit`、`nsh test App.test.tsx`、`cargo check --manifest-path ext/halo-cursor/Cargo.toml` 与 `cargo test --manifest-path ext/halo-native/Cargo.toml`。
+   - 推送 `main` 或手动触发后，[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会自动在本地 Apple Silicon 自托管 runner（`[self-hosted, macOS, ARM64, halo-mac]`，仅响应 `push` / tag / `workflow_dispatch`，不对外部 PR 开放）上执行 `nsh check`、`tsc -p tsconfig.json --noEmit`、`nsh test App.test.tsx`、`cargo check --manifest-path ext/halo-cursor/Cargo.toml` 与 `cargo test --manifest-path ext/halo-native/Cargo.toml`；Web 校验与 Cloudflare Workers 部署继续在 `ubuntu-latest` 上运行。
    - 本地开发如需快速预检，可按需运行上述单条命令（注意不要用无参 `nsh test`，它会误扫 `web/lib/*.test.ts`）。
 2. **提交并推送**
    - 仅 `git add` 桌面端相关文件与根目录配置，确认无 `web/` 改动混入后直接 `git commit` 并 `git push origin main`。
    - **禁止**在计划打 tag 发版的 commit message 中写入 `[skip ci]`（否则 GitHub Actions 会跳过该 tag 触发的 Release workflow）。
 3. **发版与 OTA 更新（全在 GitHub Actions）**
-   - **全量发版（公开 DMG + R2 全量壳 OTA + Webhook）**：递增 `nsh.json` 的 `version` 与 `build` 后提交并推送 `main`，等 `CI` 跑完（避免同时争抢两台 `macos-latest` runner），再打并推送 `v<version>` tag；[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动完成校验、打包签名、发布 `Halo-<version>-macos-arm64.dmg` 与 `SHA256SUMS.txt` 至 GitHub Releases、上传 `.tar.gz` 与签名 `latest.json` 至 Cloudflare R2 并触发客户端实时推送 Webhook。
+   - **全量发版（公开 DMG + R2 全量壳 OTA + Webhook）**：递增 `nsh.json` 的 `version` 与 `build` 后提交并推送 `main`，等 `CI` 跑完（避免与 `Release` 在同一台 self-hosted runner 上排队），再打并推送 `v<version>` tag；[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动完成校验、打包签名、发布 `Halo-<version>-macos-arm64.dmg` 与 `SHA256SUMS.txt` 至 GitHub Releases、上传 `.tar.gz` 与签名 `latest.json` 至 Cloudflare R2 并触发客户端实时推送 Webhook。
    - **热更新 OTA（仅改动 TS/TSX，不改 Rust 原生桥）**：递增 `nsh.json` 的 `build` 并推送 `main` 后，执行 `gh workflow run release.yml -f mode=hot -f notes "<简短中文更新说明>"`（或在 GitHub Actions UI 手动触发 `Release` 选择 `hot`），自动打包签名 `.nshpkg` 与 `latest.json` 上传至 R2 并触发 Webhook。
 
 ## 2. Web 端（`web/`）标准交付流程（与桌面端分开提交与推送）

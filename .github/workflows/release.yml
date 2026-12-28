@@ -33,16 +33,30 @@ permissions:
 jobs:
   release-macos:
     name: Build, Verify & Release (macOS arm64)
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64, halo-mac]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ inputs.tag || github.ref }}
+          clean: false
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "lts/*"
+      - name: Clean workspace (keep local build caches)
+        run: |
+          git clean -fdx -e .nsh -e ext/halo-native/target -e ext/halo-cursor/target
+          rm -rf .nsh/release dist
+
+      - name: Ensure local toolchains
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          if ! command -v nsh >/dev/null 2>&1; then
+            curl -fsSL https://nsh.dev/install.sh | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          nsh --version
+          rustc --version
+          node --version
 
       - name: Resolve release metadata
         id: meta
@@ -93,31 +107,6 @@ jobs:
           echo "dmg=Halo-${VERSION}-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
           echo "archive=Halo-${VERSION}-macos-aarch64.tar.gz" >> "$GITHUB_OUTPUT"
           echo "pkg=me.evanlong.halo-${BUILD}.nshpkg" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "halo-nsh-v2"
-          cache-all-crates: true
-          workspaces: |
-            ext/halo-native
-            ext/halo-cursor
-
-      - name: Cache Native Shell (nsh) downloads
-        uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/nsh
-          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'ext/halo-cursor/Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: |
-            nsh-cache-${{ runner.os }}-
-
-      - name: Install Native Shell (nsh)
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Check app
         run: nsh check
@@ -193,8 +182,7 @@ jobs:
           else
             gh release create "$TAG" "$DMG" dist/SHA256SUMS.txt \
               --title "$TAG" \
-              --generate-notes \
-              --notes-start-tag "" 2>/dev/null || \
+              --generate-notes 2>/dev/null || \
             gh release create "$TAG" "$DMG" dist/SHA256SUMS.txt \
               --title "$TAG" \
               --notes "$(printf '### macOS Installation (Apple Silicon · macOS 14+)\n\n1. Download `%s` and drag `Halo.app` into `/Applications`.\n2. Because this open-source build is ad-hoc signed (not Apple-notarized), if macOS Gatekeeper prompts on first launch, run:\n\n```sh\nxattr -cr /Applications/Halo.app\n```\n' "$DMG_NAME")"
