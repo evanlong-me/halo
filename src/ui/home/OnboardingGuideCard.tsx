@@ -79,10 +79,10 @@ import {
   VerticalDivider,
 } from "../primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
-import type { MainViewProps } from "./MainView";
+import type { HomeViewProps } from "./HomeView";
 
 export interface OnboardingGuideCardProps {
-  props: MainViewProps;
+  props: HomeViewProps;
   setupStepPermsDone: () => boolean;
   setupStepKeyDone: () => boolean;
   setupStepVoiceDone: () => boolean;

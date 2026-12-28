@@ -22,7 +22,7 @@ use crate::cg::{
     CGContextSetRGBStrokeColor, CGContextStrokePath, CGPathCreateWithRoundedRect, CGPathRelease,
     current_cg_context, kCGLineCapRound, point_in_rect, rect_inset,
 };
-use crate::controller_core::AppState;
+use crate::controller::core::AppState;
 use crate::types::{GLASS_NOTE_CORNER_RADIUS, GLASS_NOTE_PADDING, lerp_f};
 
 thread_local! {

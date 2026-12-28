@@ -80,7 +80,7 @@ import {
 } from "../primitives";
 import { OnboardingGuideCard } from "./OnboardingGuideCard";
 import { HomeStatusNotices } from "./HomeStatusNotices";
-import type { MainViewProps } from "./MainView";
+import type { HomeViewProps } from "./HomeView";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
 import {
   HOME_TRAJECTORY_LIMIT,
@@ -92,7 +92,7 @@ import { resolveMainHeaderStatus, type HeaderStatusInput, type ResolvedHeaderSta
 
 
 export interface HomeEmptySectionProps {
-  props: MainViewProps;
+  props: HomeViewProps;
   controlSlot: () => ReturnType<typeof getControlProvider>;
   coreGranted: () => number;
   coreTotal: () => number;

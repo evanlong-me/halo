@@ -4,7 +4,7 @@ import { isOAuthProviderConnected, loadOAuthSessions } from "../auth/oauth";
 import { DEFAULT_DECISION_MODEL_ID, normalizeDecisionConfidence, normalizeDecisionTimeoutMs } from "../decision/types";
 import { hydrateOpenRouterCatalogCache } from "./openrouter";
 import { getProviderPreset, PROVIDERS } from "./registry";
-import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, DEFAULT_STOP_BACK_HOTKEY, DEFAULT_WINDOW_TOGGLE_HOTKEY, formatHotkeySymbol } from "./hotkeys";
+import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, DEFAULT_STOP_BACK_HOTKEY, DEFAULT_WINDOW_TOGGLE_HOTKEY, formatHotkeySymbol } from "../../app/hotkeys";
 import { isVisionModel, normalizeThinkingLevel } from "./capabilities";
 import { getProviderPlan, hasCredentialsAuth, inferPlanIdFromBaseUrl } from "./credentials";
 import {

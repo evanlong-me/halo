@@ -2,8 +2,7 @@ use serde::Deserialize;
 use crate::{mcp_stdio, ptt_daemon};
 mod desktop;
 mod system;
-#[path = "voice.rs"]
-mod voice_dispatch;
+mod voice;
 mod workspace;
 
 #[derive(Debug, Deserialize)]
@@ -267,7 +266,7 @@ pub(super) fn to_json<T: serde::Serialize>(val: &T) -> Result<String, String> {
 
 pub fn dispatch(action: &str, payload: &str) -> Result<String, String> {
     if let Some(res) = desktop::try_dispatch(action, payload) { return res; }
-    if let Some(res) = voice_dispatch::try_dispatch(action, payload) { return res; }
+    if let Some(res) = self::voice::try_dispatch(action, payload) { return res; }
     if let Some(res) = workspace::try_dispatch(action, payload) { return res; }
     if let Some(res) = system::try_dispatch(action, payload) { return res; }
     Err(format!("Unknown MacBridge action: {action}"))

@@ -170,10 +170,10 @@ where
     if is_cancelled() {
         return false;
     }
-    let _mouse_op_guard = crate::mac_tools::AgentMouseOpGuard::enter();
+    let _mouse_op_guard = crate::macos_tools::AgentMouseOpGuard::enter();
     if duration_ms == 0 {
         warp_cursor(to_x, to_y);
-        crate::mac_tools::record_agent_cursor(to_x, to_y);
+        crate::macos_tools::record_agent_cursor(to_x, to_y);
         post_tagged_mouse_moved_delta(src_ptr, to_x, to_y, to_x - from_x, to_y - from_y);
         on_step(to_x, to_y);
         return true;
@@ -186,7 +186,7 @@ where
     let mut prev_y = from_y;
 
     warp_cursor(from_x, from_y);
-    crate::mac_tools::record_agent_cursor(from_x, from_y);
+    crate::macos_tools::record_agent_cursor(from_x, from_y);
     post_tagged_mouse_moved_delta(src_ptr, from_x, from_y, 0.0, 0.0);
     on_step(from_x, from_y);
 
@@ -210,14 +210,14 @@ where
         let (px, py) = if done {
             (to_x, to_y)
         } else {
-            crate::mac_tools::sample_natural_arc_point(from_x, from_y, to_x, to_y, raw_t)
+            crate::macos_tools::sample_natural_arc_point(from_x, from_y, to_x, to_y, raw_t)
         };
         let dx = px - prev_x;
         let dy = py - prev_y;
         prev_x = px;
         prev_y = py;
         warp_cursor(px, py);
-        crate::mac_tools::record_agent_cursor(px, py);
+        crate::macos_tools::record_agent_cursor(px, py);
         post_tagged_mouse_moved_delta(src_ptr, px, py, dx, dy);
         on_step(px, py);
         if done {

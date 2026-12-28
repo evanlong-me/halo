@@ -5,102 +5,102 @@ mod tests_motion {
     #[test]
     fn glide_duration_and_typing_cadence_helpers_work() {
         // Near-zero move has zero glide; fast distance-adaptive glide scales smoothly across speed profiles
-        assert_eq!(mac_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
-        let short = mac_tools::compute_glide_duration_ms(100.0, 100.0, 140.0, 100.0);
-        let mid = mac_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
-        let far = mac_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
+        assert_eq!(macos_tools::compute_glide_duration_ms(100.0, 100.0, 102.0, 101.0), 0);
+        let short = macos_tools::compute_glide_duration_ms(100.0, 100.0, 140.0, 100.0);
+        let mid = macos_tools::compute_glide_duration_ms(100.0, 100.0, 500.0, 100.0);
+        let far = macos_tools::compute_glide_duration_ms(0.0, 0.0, 1600.0, 900.0);
         assert!((105..=310).contains(&short));
         assert!((105..=310).contains(&mid));
         assert!(short < mid && mid < far);
         assert_eq!(far, 310);
 
-        let mid_fast = mac_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("fast"));
-        let mid_cin = mac_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("cinematic"));
+        let mid_fast = macos_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("fast"));
+        let mid_cin = macos_tools::compute_glide_duration_ms_with_speed(100.0, 100.0, 500.0, 100.0, Some("cinematic"));
         assert!((72..=210).contains(&mid_fast));
         assert!((165..=520).contains(&mid_cin));
         assert!(mid_fast < mid && mid < mid_cin);
 
         // Drag duration is deliberately calmer than free pointer glide
-        let drag_mid = mac_tools::compute_drag_duration_ms(100.0, 100.0, 500.0, 100.0, Some("balanced"));
+        let drag_mid = macos_tools::compute_drag_duration_ms(100.0, 100.0, 500.0, 100.0, Some("balanced"));
         assert!(drag_mid >= mid && (165..=460).contains(&drag_mid));
 
         // Natural ease curve & micro-arc Bezier endpoints + smooth monotonicity
-        assert_eq!(mac_tools::ease_in_out_natural(0.0), 0.0);
-        assert_eq!(mac_tools::ease_in_out_natural(1.0), 1.0);
-        assert!((mac_tools::ease_in_out_natural(0.5) - 0.5).abs() < 1e-9);
-        assert!(mac_tools::ease_in_out_natural(0.25) < 0.25);
-        assert!(mac_tools::ease_in_out_natural(0.75) > 0.75);
-        assert_eq!(mac_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 0.0), (10.0, 20.0));
-        assert_eq!(mac_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 1.0), (510.0, 20.0));
-        let (arc_mid_x, arc_mid_y) = mac_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 0.5);
+        assert_eq!(macos_tools::ease_in_out_natural(0.0), 0.0);
+        assert_eq!(macos_tools::ease_in_out_natural(1.0), 1.0);
+        assert!((macos_tools::ease_in_out_natural(0.5) - 0.5).abs() < 1e-9);
+        assert!(macos_tools::ease_in_out_natural(0.25) < 0.25);
+        assert!(macos_tools::ease_in_out_natural(0.75) > 0.75);
+        assert_eq!(macos_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 0.0), (10.0, 20.0));
+        assert_eq!(macos_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 1.0), (510.0, 20.0));
+        let (arc_mid_x, arc_mid_y) = macos_tools::sample_natural_arc_point(10.0, 20.0, 510.0, 20.0, 0.5);
         assert!((arc_mid_x - 260.0).abs() < 1e-6);
         assert!((arc_mid_y - 20.0).abs() > 2.0, "long glide should include a subtle perpendicular micro-arc");
 
         // Typing cadence slows slightly on punctuation and adapts for long texts
-        let short_letter = mac_tools::compute_typing_delay_ms(20, 'a', 1);
-        let short_punct = mac_tools::compute_typing_delay_ms(20, '。', 1);
+        let short_letter = macos_tools::compute_typing_delay_ms(20, 'a', 1);
+        let short_punct = macos_tools::compute_typing_delay_ms(20, '。', 1);
         assert!(short_punct > short_letter);
-        let long_letter = mac_tools::compute_typing_delay_ms(300, 'a', 1);
+        let long_letter = macos_tools::compute_typing_delay_ms(300, 'a', 1);
         assert!(long_letter < short_letter);
 
         // ASCII keycode mapping
-        assert_eq!(mac_tools::ascii_to_keycode_and_shift('A'), Some((0x00, true)));
-        assert_eq!(mac_tools::ascii_to_keycode_and_shift('a'), Some((0x00, false)));
+        assert_eq!(macos_tools::ascii_to_keycode_and_shift('A'), Some((0x00, true)));
+        assert_eq!(macos_tools::ascii_to_keycode_and_shift('a'), Some((0x00, false)));
 
         // Modifier flag parser
-        assert_ne!(mac_tools::parse_modifier_flags(Some(&["cmd".into(), "shift".into()])), 0);
-        assert_eq!(mac_tools::parse_modifier_flags(None), 0);
+        assert_ne!(macos_tools::parse_modifier_flags(Some(&["cmd".into(), "shift".into()])), 0);
+        assert_eq!(macos_tools::parse_modifier_flags(None), 0);
 
         // Hotkey formatting (MainView Keycap spaced style)
         assert_eq!(
-            mac_tools::format_hotkey_label(&["cmd".into(), "shift".into(), "c".into()]),
+            macos_tools::format_hotkey_label(&["cmd".into(), "shift".into(), "c".into()]),
             "⇧ ⌘ C"
         );
         assert_eq!(
-            mac_tools::format_hotkey_label(&["cmd".into(), "space".into()]),
+            macos_tools::format_hotkey_label(&["cmd".into(), "space".into()]),
             "⌘ Space"
         );
 
         // Hybrid typing routing (transient multi-UTI paste vs real-keycode streaming)
-        assert!(!mac_tools::should_use_transient_paste("hello world", false));
-        assert!(!mac_tools::should_use_transient_paste("这是一个较短的中文句子", false));
-        assert!(!mac_tools::should_use_transient_paste(&"a".repeat(200), true));
-        assert!(mac_tools::should_use_transient_paste(&"你".repeat(125), false));
-        assert!(mac_tools::should_use_transient_paste("line 1\nline 2\nline 3", false));
-        assert!(mac_tools::should_use_transient_paste(
+        assert!(!macos_tools::should_use_transient_paste("hello world", false));
+        assert!(!macos_tools::should_use_transient_paste("这是一个较短的中文句子", false));
+        assert!(!macos_tools::should_use_transient_paste(&"a".repeat(200), true));
+        assert!(macos_tools::should_use_transient_paste(&"你".repeat(125), false));
+        assert!(macos_tools::should_use_transient_paste("line 1\nline 2\nline 3", false));
+        assert!(macos_tools::should_use_transient_paste(
             "第一行比较长的内容用于测试换行路由策略是否会启用无痕粘贴\n第二行内容继续在这里",
             false
         ));
 
         // Native macOS mouse wheel scroll planner (kCGScrollEventUnitLine, 1 line = 10pt)
-        let (empty_steps, empty_ms) = mac_tools::plan_native_wheel_scroll_steps(0, 0);
+        let (empty_steps, empty_ms) = macos_tools::plan_native_wheel_scroll_steps(0, 0);
         assert!(empty_steps.is_empty());
         assert_eq!(empty_ms, 0);
 
-        let (v_steps, v_ms) = mac_tools::plan_native_wheel_scroll_steps(0, -320);
+        let (v_steps, v_ms) = macos_tools::plan_native_wheel_scroll_steps(0, -320);
         assert!(!v_steps.is_empty() && v_steps.len() <= 8);
         assert_eq!(v_ms, 16);
         assert_eq!(v_steps.iter().map(|s| s.0).sum::<i32>(), 0);
         assert_eq!(v_steps.iter().map(|s| s.1).sum::<i32>(), -32);
 
-        let (h_steps, _) = mac_tools::plan_native_wheel_scroll_steps(210, -145);
+        let (h_steps, _) = macos_tools::plan_native_wheel_scroll_steps(210, -145);
         assert_eq!(h_steps.iter().map(|s| s.0).sum::<i32>(), 21);
         assert_eq!(h_steps.iter().map(|s| s.1).sum::<i32>(), -15);
 
         // Small non-zero scroll preserves direction with at least 1 native wheel line
-        let (tiny_steps, _) = mac_tools::plan_native_wheel_scroll_steps(0, -5);
+        let (tiny_steps, _) = macos_tools::plan_native_wheel_scroll_steps(0, -5);
         assert_eq!(tiny_steps, vec![(0, -1)]);
-        let (small_steps, _) = mac_tools::plan_native_wheel_scroll_steps(0, -30);
+        let (small_steps, _) = macos_tools::plan_native_wheel_scroll_steps(0, -30);
         assert_eq!(small_steps, vec![(0, -3)]);
 
         // Continuous sweep sample point planning & test-mode dispatch
-        let sweep_pts = mac_tools::plan_sweep_sample_points(100.0, 800.0, 600.0, 800.0, 6);
+        let sweep_pts = macos_tools::plan_sweep_sample_points(100.0, 800.0, 600.0, 800.0, 6);
         assert_eq!(sweep_pts.len(), 6);
         assert_eq!(sweep_pts[0], (100.0, 800.0));
         assert_eq!(sweep_pts[5], (600.0, 800.0));
         assert!((sweep_pts[1].0 - 200.0).abs() < 1e-6);
-        assert_eq!(mac_tools::plan_sweep_sample_points(0.0, 0.0, 100.0, 0.0, 99).len(), 9);
-        assert_eq!(mac_tools::plan_sweep_sample_points(0.0, 0.0, 100.0, 0.0, 1).len(), 2);
+        assert_eq!(macos_tools::plan_sweep_sample_points(0.0, 0.0, 100.0, 0.0, 99).len(), 9);
+        assert_eq!(macos_tools::plan_sweep_sample_points(0.0, 0.0, 100.0, 0.0, 1).len(), 2);
         let sweep_out = dispatch(
             "screen_sweep_sample",
             r#"{"mode":"scrub","fromX":100,"fromY":800,"toX":600,"toY":800,"samples":4}"#,
@@ -119,7 +119,7 @@ mod tests_motion {
         assert!(probe_out.contains("标签B"));
 
         // Bilingual frontmost app matcher used by event-driven open_app confirmation
-        let front_wechat = mac_tools::FrontmostInfo {
+        let front_wechat = macos_tools::FrontmostInfo {
             app_name: "WeChat".into(),
             bundle_id: "com.tencent.xinWeChat".into(),
             pid: 1234,
@@ -130,9 +130,9 @@ mod tests_motion {
             display_height: 900.0,
             resolved_via_z_order: false,
         };
-        assert!(mac_tools::app_hint_matches_frontmost("微信", &front_wechat));
-        assert!(mac_tools::app_hint_matches_frontmost("WeChat.app", &front_wechat));
-        assert!(!mac_tools::app_hint_matches_frontmost("Safari", &front_wechat));
+        assert!(macos_tools::app_hint_matches_frontmost("微信", &front_wechat));
+        assert!(macos_tools::app_hint_matches_frontmost("WeChat.app", &front_wechat));
+        assert!(!macos_tools::app_hint_matches_frontmost("Safari", &front_wechat));
 
         // clipboard_write strictly rejects empty text instead of falsely returning ok:true
         assert!(dispatch("clipboard_write", r#"{"text":""}"#).is_err());
@@ -152,7 +152,7 @@ mod tests_motion {
 
         // Global capture visibility policy: EVERY real window on screen (Halo, third-party, Control Center,
         // recorders, meeting bars) stays visible! Only synthetic `halo-cursor` overlays are excluded.
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "Halo",
             "me.evanlong.halo",
             "Halo",
@@ -160,7 +160,7 @@ mod tests_motion {
             9999,
             3,
         ));
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "Halo 更新",
             "me.evanlong.halo",
             "Halo",
@@ -168,7 +168,7 @@ mod tests_motion {
             9999,
             3,
         ));
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "Recording Bar",
             "pl.maketheweb.cleanshotx",
             "CleanShot X",
@@ -176,7 +176,7 @@ mod tests_motion {
             9999,
             25,
         ));
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "Control Center",
             "com.apple.controlcenter",
             "Control Center",
@@ -184,7 +184,7 @@ mod tests_motion {
             9999,
             100,
         ));
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "Zoom Floating Bar",
             "us.zoom.xos",
             "zoom.us",
@@ -192,7 +192,7 @@ mod tests_motion {
             9999,
             25,
         ));
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "__halo_cursor_overlay__",
             "",
             "halo-cursor",
@@ -200,7 +200,7 @@ mod tests_motion {
             9999,
             1000,
         ));
-        assert!(!mac_tools::should_exclude_capture_window(
+        assert!(!macos_tools::should_exclude_capture_window(
             "__halo_circle_overlay__",
             "",
             "halo-cursor",
@@ -381,23 +381,23 @@ mod tests_motion {
     #[test]
     fn adaptive_capture_resolution_preserves_native_aspect_and_respects_provider_caps() {
         // 1. 14" MacBook Pro (1512x982 logical, 2x Retina): crisp 1:1 logical pixels with zero distortion
-        let (w14, h14) = mac_tools::compute_adaptive_capture_resolution(1512.0, 982.0, 2.0, 1920, false);
+        let (w14, h14) = macos_tools::compute_adaptive_capture_resolution(1512.0, 982.0, 2.0, 1920, false);
         assert_eq!((w14, h14), (1512, 982));
 
         // 2. 16" MacBook Pro (1728x1117 logical, 2x Retina): 1:1 logical even-aligned
-        let (w16, h16) = mac_tools::compute_adaptive_capture_resolution(1728.0, 1117.0, 2.0, 1920, false);
+        let (w16, h16) = macos_tools::compute_adaptive_capture_resolution(1728.0, 1117.0, 2.0, 1920, false);
         assert_eq!((w16, h16), (1728, 1116));
 
         // 3. 27" 4K/5K HiDPI (2560x1440 logical, 2x Retina): caps cleanly at 1920x1080 exact 16:9
-        let (w27, h27) = mac_tools::compute_adaptive_capture_resolution(2560.0, 1440.0, 2.0, 1920, false);
+        let (w27, h27) = macos_tools::compute_adaptive_capture_resolution(2560.0, 1440.0, 2.0, 1920, false);
         assert_eq!((w27, h27), (1920, 1080));
 
         // 4. Non-Retina 1x (1440x900): never upscales past physical pixels
-        let (w1x, h1x) = mac_tools::compute_adaptive_capture_resolution(1440.0, 900.0, 1.0, 1920, false);
+        let (w1x, h1x) = macos_tools::compute_adaptive_capture_resolution(1440.0, 900.0, 1.0, 1920, false);
         assert_eq!((w1x, h1x), (1440, 900));
 
         // 5. Claude (Anthropic) on 14" MBP (1512x982): <= 1568 long edge, <= 1.15MP, ZERO pillarbox aspect drift!
-        let (cw14, ch14) = mac_tools::compute_adaptive_capture_resolution(1512.0, 982.0, 2.0, 1920, true);
+        let (cw14, ch14) = macos_tools::compute_adaptive_capture_resolution(1512.0, 982.0, 2.0, 1920, true);
         assert!(cw14 <= 1568 && ch14 <= 1568);
         assert!((cw14 as u64) * (ch14 as u64) <= 1_150_000);
         let native_ratio_14 = 1512.0 / 982.0;
@@ -405,7 +405,7 @@ mod tests_motion {
         assert!((claude_ratio_14 - native_ratio_14).abs() < 0.01);
 
         // 6. Claude (Anthropic) on 27" 16:9 (2560x1440): <= 1568, <= 1.15MP, exact 16:9 ratio
-        let (cw27, ch27) = mac_tools::compute_adaptive_capture_resolution(2560.0, 1440.0, 2.0, 1920, true);
+        let (cw27, ch27) = macos_tools::compute_adaptive_capture_resolution(2560.0, 1440.0, 2.0, 1920, true);
         assert!(cw27 <= 1568 && ch27 <= 1568);
         assert!((cw27 as u64) * (ch27 as u64) <= 1_150_000);
         let claude_ratio_27 = (cw27 as f64) / (ch27 as f64);

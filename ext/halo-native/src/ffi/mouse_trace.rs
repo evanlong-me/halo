@@ -152,7 +152,7 @@ where
             let eased = if done {
                 1.0
             } else {
-                0.35 * raw_t + 0.65 * crate::mac_tools::ease_in_out_natural(raw_t)
+                0.35 * raw_t + 0.65 * crate::macos_tools::ease_in_out_natural(raw_t)
             };
             let (px, py) = if done {
                 *pts.last().unwrap_or(&(sx, sy))

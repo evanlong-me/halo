@@ -23,7 +23,7 @@ import typeTextIcon from "../../assets/icons/type-text.svg";
 import volumeIcon from "../../assets/icons/volume.svg";
 import zapIcon from "../../assets/icons/zap.svg";
 import trayIcon from "../../assets/tray.svg";
-import haloMark from "../../assets/halo-mark.png";
+import haloMark from "../../assets/mark.png";
 
 export {
   activityIcon,

@@ -9,7 +9,7 @@ mod ffi;
 pub(crate) mod macos_bridge;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_capture;
-mod mac_tools;
+mod macos_tools;
 pub use workspace::mcp_stdio as mcp_stdio;
 mod network;
 mod oauth;

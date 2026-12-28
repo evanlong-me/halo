@@ -1,9 +1,7 @@
 import type { ToolSpec } from "../../llm/protocol";
 import { isVoiceInteractionMode, settings } from "../../llm/providers";
 import { getActiveMcpToolSpecs } from "./mcp";
-import { AGENT_TOOLS } from "./schemas-agent";
-import { DESKTOP_TOOLS } from "./schemas-desktop";
-import { SYSTEM_TOOLS } from "./schemas-system";
+import { AGENT_TOOLS, DESKTOP_TOOLS, SYSTEM_TOOLS } from "./schemas";
 
 export const ALL_TOOLS: ToolSpec[] = [...AGENT_TOOLS, ...DESKTOP_TOOLS, ...SYSTEM_TOOLS];
 

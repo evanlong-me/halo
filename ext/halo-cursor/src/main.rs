@@ -5,13 +5,7 @@ mod commands;
 #[cfg(target_os = "macos")]
 mod commands_annotate;
 #[cfg(target_os = "macos")]
-mod controller_core;
-#[cfg(target_os = "macos")]
-mod controller_notes;
-#[cfg(target_os = "macos")]
-mod controller_tick;
-#[cfg(target_os = "macos")]
-mod controller_window;
+mod controller;
 #[cfg(target_os = "macos")]
 mod cursor_view;
 #[cfg(target_os = "macos")]
@@ -21,13 +15,7 @@ mod geometry;
 #[cfg(target_os = "macos")]
 mod notes;
 #[cfg(target_os = "macos")]
-mod overlay_draw;
-#[cfg(target_os = "macos")]
-mod overlay_draw_active;
-#[cfg(target_os = "macos")]
-mod overlay_pill;
-#[cfg(target_os = "macos")]
-mod overlay_state;
+mod overlay;
 #[cfg(target_os = "macos")]
 mod types;
 
@@ -46,7 +34,7 @@ fn main() {
     };
 
     use crate::cg::is_system_dark_mode;
-    use crate::controller_core::AppState;
+    use crate::controller::AppState;
     use crate::types::WireCmd;
 
     let mtm = MainThreadMarker::new().expect("halo-cursor must run on the main thread");

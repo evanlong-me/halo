@@ -428,10 +428,10 @@ pub(super) extern "C" fn event_tap_callback(
 
     match event_type {
         cg::K_CG_EVENT_MOUSE_MOVED => {
-            if !crate::mac_tools::is_agent_mouse_op_or_grace_active() {
+            if !crate::macos_tools::is_agent_mouse_op_or_grace_active() {
                 PHYSICAL_MOUSE_MOVE_SEQ.fetch_add(1, Ordering::SeqCst);
                 LAST_PHYSICAL_MOUSE_EVENT_MS
-                    .store(crate::mac_tools::monotonic_now_ms(), Ordering::SeqCst);
+                    .store(crate::macos_tools::monotonic_now_ms(), Ordering::SeqCst);
             }
             return event;
         }
@@ -439,11 +439,11 @@ pub(super) extern "C" fn event_tap_callback(
         | cg::K_CG_EVENT_RIGHT_MOUSE_DOWN
         | cg::K_CG_EVENT_LEFT_MOUSE_DRAGGED
         | cg::K_CG_EVENT_RIGHT_MOUSE_DRAGGED => {
-            if !crate::mac_tools::is_agent_mouse_op_or_grace_active() {
+            if !crate::macos_tools::is_agent_mouse_op_or_grace_active() {
                 PHYSICAL_MOUSE_MOVE_SEQ.fetch_add(1, Ordering::SeqCst);
                 PHYSICAL_MOUSE_INTENT_SEQ.fetch_add(1, Ordering::SeqCst);
                 LAST_PHYSICAL_MOUSE_EVENT_MS
-                    .store(crate::mac_tools::monotonic_now_ms(), Ordering::SeqCst);
+                    .store(crate::macos_tools::monotonic_now_ms(), Ordering::SeqCst);
             }
             return event;
         }

@@ -28,15 +28,14 @@ import {
   isVoiceInteractionMode,
 } from "./src/llm/providers";
 import { Native, type PermissionItem } from "./src/native";
-import { MainView } from "./src/ui/home";
-import { PermissionsView } from "./src/ui/permissions/PermissionsView";
+import { HomeView } from "./src/ui/home";
+import { PermissionsView } from "./src/ui/permissions";
 import { SmoothTabTransition } from "./src/ui/primitives";
 import { AgentSettingsView, type AgentSettingsTab } from "./src/ui/settings/agent";
 import { AppSettingsView, type AppSettingsTab } from "./src/ui/settings/app";
 import { THEME, theme, TRANSITION_APPEARANCE } from "./src/ui/theme";
 import { TrajectoriesView } from "./src/ui/trajectories";
-import { ActionGuardWindow } from "./src/ui/windows/ActionGuardWindow";
-import { UpdatePromptWindow } from "./src/ui/windows/UpdatePromptWindow";
+import { ActionGuardWindow, UpdatePromptWindow } from "./src/ui/windows";
 
 type ActiveTab = "main" | "trajectories" | "permissions" | "agent-settings" | "app-settings";
 
@@ -249,7 +248,7 @@ function HaloApp() {
             flex={1}
           >
             <If when={activeTab() === "main"}>
-              <MainView
+              <HomeView
                 permissions={permissions}
                 shortcutLabel={shortcutLabel}
                 onOpenTrajectories={openTrajectories}

@@ -1,4 +1,4 @@
-use crate::{cursor_daemon, mac_tools, permissions};
+use crate::{cursor_daemon, macos_tools, permissions};
 use super::*;
 
 pub(super) fn try_dispatch(action: &str, payload: &str) -> Option<Result<String, String>> {
@@ -31,24 +31,24 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
             Ok(r#"{"ok":true}"#.to_string())
         }
         "ensure_windows_shareable" => {
-            let ok = mac_tools::ensure_windows_shareable();
+            let ok = macos_tools::ensure_windows_shareable();
             to_json(&serde_json::json!({ "ok": ok }))
         }
         "cancel_active_execution" => {
-            mac_tools::cancel_active_execution();
+            macos_tools::cancel_active_execution();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "soft_finish_active_stroke" => {
-            mac_tools::soft_finish_active_input();
+            macos_tools::soft_finish_active_input();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "stop_capture_stream" => {
-            mac_tools::stop_capture_stream();
+            macos_tools::stop_capture_stream();
             Ok(r#"{"ok":true}"#.to_string())
         }
-        "screen_stream_pulse" => to_json(&mac_tools::screen_stream_pulse()),
+        "screen_stream_pulse" => to_json(&macos_tools::screen_stream_pulse()),
         "screen_stream_mark_baseline" => {
-            mac_tools::screen_stream_mark_baseline();
+            macos_tools::screen_stream_mark_baseline();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "capture_screen" => {
@@ -57,7 +57,7 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
                 .prev_frame_hash
                 .as_deref()
                 .and_then(|s| s.trim().parse::<u64>().ok());
-            let res = mac_tools::capture_screen(
+            let res = macos_tools::capture_screen(
                 args.max_width.unwrap_or(1920),
                 args.show_cursor.unwrap_or(true),
                 args.cursor_only.unwrap_or(false),
@@ -73,37 +73,37 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
             )?;
             to_json(&res)
         }
-        "get_frontmost_info" => to_json(&mac_tools::get_frontmost_info()),
+        "get_frontmost_info" => to_json(&macos_tools::get_frontmost_info()),
         "mouse_action" => {
-            let args: mac_tools::MouseActionPayload =
+            let args: macos_tools::MouseActionPayload =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            let res = mac_tools::mouse_action(args)?;
+            let res = macos_tools::mouse_action(args)?;
             to_json(&res)
         }
         "annotate_screen" => {
-            let args: mac_tools::AnnotateScreenPayload =
+            let args: macos_tools::AnnotateScreenPayload =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            let res = mac_tools::annotate_screen(args)?;
+            let res = macos_tools::annotate_screen(args)?;
             to_json(&res)
         }
         "screen_sweep_sample" => {
-            let args: mac_tools::ScreenSweepSamplePayload =
+            let args: macos_tools::ScreenSweepSamplePayload =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            let res = mac_tools::screen_sweep_sample(args)?;
+            let res = macos_tools::screen_sweep_sample(args)?;
             to_json(&res)
         }
         "check_human_takeover" => {
             let args: TakeoverArgs = parse_or_default(payload)?;
-            to_json(&mac_tools::check_human_takeover(args.threshold_px.unwrap_or(65.0)))
+            to_json(&macos_tools::check_human_takeover(args.threshold_px.unwrap_or(65.0)))
         }
         "reset_cursor_tracking" => {
-            mac_tools::reset_agent_cursor();
+            macos_tools::reset_agent_cursor();
             Ok(r#"{"ok":true}"#.to_string())
         }
         "keyboard_type" => {
             let args: KeyboardTypeArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            let res = mac_tools::keyboard_type(
+            let res = macos_tools::keyboard_type(
                 &args.text,
                 args.press_enter.unwrap_or(false),
                 args.use_active_ime.unwrap_or(true),
@@ -114,13 +114,13 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
         "keyboard_hotkey" => {
             let args: HotkeyArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            mac_tools::keyboard_hotkey(&args.keys)?;
+            macos_tools::keyboard_hotkey(&args.keys)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "run_shell" => {
             let args: ShellArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            let res = mac_tools::run_shell(
+            let res = macos_tools::run_shell(
                 &args.command,
                 args.cwd.as_deref(),
                 args.timeout_ms.unwrap_or(30_000),
@@ -129,7 +129,7 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
         }
         "open_target" => {
             let args: OpenArgs = parse_or_default(payload)?;
-            mac_tools::open_target(
+            macos_tools::open_target(
                 args.app.as_deref(),
                 args.url.as_deref(),
                 args.path.as_deref(),

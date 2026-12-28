@@ -60,5 +60,5 @@ export { loadContinuousConversation, getContinuousConversationSnapshot, annotate
 export { buildSystemPromptParts, buildNaturalToolLeadIn, extractSpokenSummary, resolveEffectiveActionSpeed, shouldAutoContinueUnfinishedPlan, buildAbnormalDisconnectNotice, buildGuiTraceEntry, type GuiActionTraceMeta, type GuiTraceEntry } from "./prompt-builder";
 export { formatCompositeLayoutSummary, formatProtectedWindowsNotice, isExplicitScreenQuery, shouldDedupeLiveScreenFrame } from "./capture";
 export { isVisualTeardownToolCall, decidePreToolSpeechGate, canStreamExecuteVoiceTool, isGuiStateMutationTool, isVisibleDesktopActionTool, MAX_CONCURRENT_TOOLS, isConcurrentSafeTool, partitionToolCallBatch, runWithConcurrencyLimit, type PreToolSpeechGate, type ToolBatchGroup } from "./tool-policy";
-export { shouldAutoClosePttSession, injectRealtimeTextTurn, stopRealtimeActionOnly, startRealtimeSession, stopRealtimeLiveCall, toggleRealtimeLiveCall, handleRealtimePttPress, handleRealtimePttRelease } from "./realtime/session";
+export { shouldAutoClosePttSession, injectRealtimeTextTurn, stopRealtimeActionOnly, startRealtimeSession, stopRealtimeLiveCall, toggleRealtimeLiveCall, handleRealtimePttPress, handleRealtimePttRelease } from "./realtime";
 export * from "./tasks";

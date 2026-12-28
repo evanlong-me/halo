@@ -1,14 +1,13 @@
 import { desktopBridge } from "./bridge-desktop";
-import { systemAndWorkspaceBridge } from "./bridge-system";
+import { systemBridge } from "./bridge-system";
 import { voiceBridge } from "./bridge-voice";
+import { workspaceBridge } from "./bridge-workspace";
 
-export * from "./types/system";
-export * from "./types/desktop";
-export * from "./types/voice";
-export * from "./types/workspace";
+export * from "./types";
 
 export const Native = {
-  ...systemAndWorkspaceBridge,
+  ...systemBridge,
+  ...workspaceBridge,
   ...desktopBridge,
   ...voiceBridge,
 };

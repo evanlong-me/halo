@@ -210,7 +210,7 @@ pub fn send_annotate_finish(hold_seconds: f64, label: Option<&str>) -> Result<()
 
 pub fn handle_payload(p: VirtualCursorPayload) -> Result<(), String> {
     if p.cmd == "clear_all" || p.cmd == "clear_circle" {
-        crate::mac_tools::cancel_active_input();
+        crate::macos_tools::cancel_active_input();
     } else if p.cmd == "hide" {
         #[cfg(target_os = "macos")]
         crate::ffi::stop_hover_keep_alive();

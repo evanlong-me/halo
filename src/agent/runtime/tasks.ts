@@ -46,8 +46,8 @@ import { resolveActionGuard } from "./action-guard";
 import { captureObservationMessage } from "./capture";
 import { buildPlanProgressLabel } from "./prompt-builder";
 import { formatTurnContextAnchor, getLiveContextSession, schedulePersistContinuousConversation } from "./conversation-store";
-import { runLoop } from "./control-loop/loop";
-import { stopRealtimeActionOnly, stopRealtimeLiveCall } from "./realtime/session";
+import { runLoop } from "./control-loop";
+import { stopRealtimeActionOnly, stopRealtimeLiveCall } from "./realtime";
 import { resumeTask } from "./tasks-replay";
 import { appendTimeline, type AgentStatus, activeReplayStepIndex, agentStatus, agentStatusText, completedReplaySteps, controlInputGuard, liveTaskPlan, liveTimeline, pendingActionGuard, realtimeActionRunning, replayStage, resetLiveSessionMemory, resetRunTransientState, runtimeState } from "./state";
 

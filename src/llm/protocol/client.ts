@@ -10,10 +10,7 @@ import {
   type ProviderPreset,
   type ThinkingLevel,
 } from "../providers";
-import { callAnthropic } from "./adapters/anthropic";
-import { callGemini } from "./adapters/gemini";
-import { callOpenAI } from "./adapters/openai-chat";
-import { callOpenAIResponses } from "./adapters/openai-responses";
+import { callAnthropic, callGemini, callOpenAI, callOpenAIResponses } from "./adapters";
 import { formatFriendlyError } from "./errors";
 import { resolveAdaptiveFirstByteTimeoutMs } from "./sse";
 import type { ChatMessage, ModelResponse, ProtocolCallParams, ToolCall, ToolSpec } from "./types";

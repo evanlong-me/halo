@@ -7,12 +7,12 @@ mod tests {
     #[test]
     fn coordinate_scaling_maps_retina_and_1x() {
         // 1280x800 screenshot on 1512x982 logical display
-        let (x, y) = mac_tools::scale_point(640.0, 400.0, 1280.0, 800.0, 1512.0, 982.0);
+        let (x, y) = macos_tools::scale_point(640.0, 400.0, 1280.0, 800.0, 1512.0, 982.0);
         assert!((x - 756.0).abs() < 0.01);
         assert!((y - 491.0).abs() < 0.01);
 
         // Clamps out-of-bounds values cleanly
-        let (cx, cy) = mac_tools::scale_point(9999.0, -20.0, 1280.0, 800.0, 1440.0, 900.0);
+        let (cx, cy) = macos_tools::scale_point(9999.0, -20.0, 1280.0, 800.0, 1440.0, 900.0);
         assert_eq!(cx, 1440.0);
         assert_eq!(cy, 0.0);
     }
@@ -20,17 +20,17 @@ mod tests {
     #[test]
     fn parses_hotkeys_and_modifiers() {
         let (code, flags) =
-            mac_tools::parse_modifiers_and_key(&["cmd".into(), "shift".into(), "4".into()]).unwrap();
+            macos_tools::parse_modifiers_and_key(&["cmd".into(), "shift".into(), "4".into()]).unwrap();
         assert_eq!(code, 0x15);
         assert_ne!(flags, 0);
 
         let (space_code, ctrl_flags) =
-            mac_tools::parse_modifiers_and_key(&["ctrl".into(), "space".into()]).unwrap();
+            macos_tools::parse_modifiers_and_key(&["ctrl".into(), "space".into()]).unwrap();
         assert_eq!(space_code, 0x31);
         assert_ne!(ctrl_flags, 0);
 
-        assert!(mac_tools::parse_modifiers_and_key(&["cmd".into()]).is_err());
-        assert!(mac_tools::parse_modifiers_and_key(&["unknown_key_xyz".into()]).is_err());
+        assert!(macos_tools::parse_modifiers_and_key(&["cmd".into()]).is_err());
+        assert!(macos_tools::parse_modifiers_and_key(&["unknown_key_xyz".into()]).is_err());
     }
 
     #[test]
@@ -48,24 +48,24 @@ mod tests {
 
     #[test]
     fn shell_exec_and_timeout_work() {
-        let ok = mac_tools::run_shell("echo halo_ok", None, 5_000).unwrap();
+        let ok = macos_tools::run_shell("echo halo_ok", None, 5_000).unwrap();
         assert_eq!(ok.exit_code, 0);
         assert!(!ok.timed_out);
         assert!(ok.stdout.contains("halo_ok"));
 
-        let timed = mac_tools::run_shell("sleep 2", None, 500).unwrap();
+        let timed = macos_tools::run_shell("sleep 2", None, 500).unwrap();
         assert!(timed.timed_out);
 
         // Grandchild background process holding stdout must be killed via process group without hanging
         let start = std::time::Instant::now();
-        let pg_timed = mac_tools::run_shell("sleep 10 & wait", None, 500).unwrap();
+        let pg_timed = macos_tools::run_shell("sleep 10 & wait", None, 500).unwrap();
         assert!(pg_timed.timed_out);
         assert!(start.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[test]
     fn frontmost_info_probe_does_not_panic() {
-        let info = mac_tools::get_frontmost_info();
+        let info = macos_tools::get_frontmost_info();
         assert!(info.pid >= 0);
         #[cfg(target_os = "macos")]
         {
@@ -121,7 +121,7 @@ mod tests {
             "cross",
             "star",
         ] {
-            let strokes = mac_tools::plan_annotation_strokes(
+            let strokes = macos_tools::plan_annotation_strokes(
                 style, 720.0, 450.0, 140.0, 56.0, 0.0, 0.0, 1440.0, 900.0, 1.2,
             );
             assert!(!strokes.is_empty(), "style {style} should produce strokes");
@@ -134,7 +134,7 @@ mod tests {
             }
         }
         // Explicit endpoint arrow and freehand polyline produce smooth dense strokes
-        let explicit_arrow = mac_tools::plan_annotation_strokes_ex(
+        let explicit_arrow = macos_tools::plan_annotation_strokes_ex(
             "arrow",
             220.0,
             240.0,
@@ -151,7 +151,7 @@ mod tests {
         );
         assert_eq!(explicit_arrow.len(), 3);
         let freehand_pts = [(100.0, 100.0), (260.0, 180.0), (420.0, 120.0)];
-        let freehand = mac_tools::plan_annotation_strokes_ex(
+        let freehand = macos_tools::plan_annotation_strokes_ex(
             "freehand",
             100.0,
             100.0,
@@ -171,24 +171,24 @@ mod tests {
 
         // Multi-stroke styles emit separate subpaths for natural pen-up hops
         assert_eq!(
-            mac_tools::plan_annotation_strokes("underline", 720.0, 450.0, 260.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            macos_tools::plan_annotation_strokes("underline", 720.0, 450.0, 260.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
             2
         );
         assert_eq!(
-            mac_tools::plan_annotation_strokes("bracket", 720.0, 450.0, 80.0, 220.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            macos_tools::plan_annotation_strokes("bracket", 720.0, 450.0, 80.0, 220.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
             2
         );
         assert_eq!(
-            mac_tools::plan_annotation_strokes("cross", 720.0, 450.0, 64.0, 64.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            macos_tools::plan_annotation_strokes("cross", 720.0, 450.0, 64.0, 64.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
             2
         );
         assert_eq!(
-            mac_tools::plan_annotation_strokes("arrow", 720.0, 450.0, 36.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
+            macos_tools::plan_annotation_strokes("arrow", 720.0, 450.0, 36.0, 36.0, 0.0, 0.0, 1440.0, 900.0, 0.5).len(),
             3
         );
-        let fast = mac_tools::compute_annotation_draw_duration_ms(400.0, Some("fast"));
-        let bal = mac_tools::compute_annotation_draw_duration_ms(400.0, Some("balanced"));
-        let slow = mac_tools::compute_annotation_draw_duration_ms(400.0, Some("cinematic"));
+        let fast = macos_tools::compute_annotation_draw_duration_ms(400.0, Some("fast"));
+        let bal = macos_tools::compute_annotation_draw_duration_ms(400.0, Some("balanced"));
+        let slow = macos_tools::compute_annotation_draw_duration_ms(400.0, Some("cinematic"));
         assert!(fast < bal && bal < slow);
 
         let res = dispatch(
@@ -222,7 +222,7 @@ mod tests {
             (520.0, 360.0, None),
             (610.0, 330.0, None),
         ]];
-        let planned_sketch = mac_tools::plan_canvas_sketch_strokes(
+        let planned_sketch = macos_tools::plan_canvas_sketch_strokes(
             &curved_input,
             Some("sketch"),
             Some("thoughtful"),
@@ -242,11 +242,11 @@ mod tests {
         for w in st.samples.windows(2) {
             assert!(w[1].t_ms >= w[0].t_ms);
         }
-        let mid_pt = mac_tools::sample_planned_canvas_stroke(st, (st.total_ms as f64) * 0.5);
+        let mid_pt = macos_tools::sample_planned_canvas_stroke(st, (st.total_ms as f64) * 0.5);
         assert!(mid_pt.0 > 320.0 && mid_pt.0 < 590.0);
 
         // Thoughtful sketching has genuine thinking pauses & slower pace than expressive
-        let planned_expressive = mac_tools::plan_canvas_sketch_strokes(
+        let planned_expressive = macos_tools::plan_canvas_sketch_strokes(
             &curved_input,
             Some("sketch"),
             Some("expressive"),
@@ -258,8 +258,8 @@ mod tests {
 
         // 2-point stroke in "sketch" mode bows organically off the ruler line, while "precise" stays collinear
         let two_pt = vec![vec![(200.0, 300.0, None), (500.0, 300.0, None)]];
-        let sketch_2pt = mac_tools::plan_canvas_sketch_strokes(&two_pt, Some("sketch"), Some("thoughtful"), None);
-        let precise_2pt = mac_tools::plan_canvas_sketch_strokes(&two_pt, Some("precise"), Some("thoughtful"), None);
+        let sketch_2pt = macos_tools::plan_canvas_sketch_strokes(&two_pt, Some("sketch"), Some("thoughtful"), None);
+        let precise_2pt = macos_tools::plan_canvas_sketch_strokes(&two_pt, Some("precise"), Some("thoughtful"), None);
         let max_sketch_dev = sketch_2pt[0]
             .samples
             .iter()
@@ -281,9 +281,9 @@ mod tests {
             (420.0, 260.0, None),
         ]];
         let straight_same_len = vec![vec![(200.0, 400.0, None), (650.0, 400.0, None)]];
-        let p_turn = mac_tools::plan_canvas_sketch_strokes(&sharp_turn, Some("sketch"), Some("thoughtful"), None);
+        let p_turn = macos_tools::plan_canvas_sketch_strokes(&sharp_turn, Some("sketch"), Some("thoughtful"), None);
         let p_straight =
-            mac_tools::plan_canvas_sketch_strokes(&straight_same_len, Some("sketch"), Some("thoughtful"), None);
+            macos_tools::plan_canvas_sketch_strokes(&straight_same_len, Some("sketch"), Some("thoughtful"), None);
         assert!(
             p_turn[0].total_ms > p_straight[0].total_ms,
             "sharp-bend contour ({}ms) should savor turns slower than straight line ({}ms)",
@@ -300,7 +300,7 @@ mod tests {
             (460.0, 350.0, None, None),
             (580.0, 300.0, None, None),
         ]];
-        let light = mac_tools::plan_canvas_sketch_strokes_ex(
+        let light = macos_tools::plan_canvas_sketch_strokes_ex(
             &base_curve,
             Some("sketch"),
             Some("thoughtful"),
@@ -308,7 +308,7 @@ mod tests {
             None,
             None,
         );
-        let medium = mac_tools::plan_canvas_sketch_strokes_ex(
+        let medium = macos_tools::plan_canvas_sketch_strokes_ex(
             &base_curve,
             Some("sketch"),
             Some("thoughtful"),
@@ -316,7 +316,7 @@ mod tests {
             None,
             None,
         );
-        let heavy = mac_tools::plan_canvas_sketch_strokes_ex(
+        let heavy = macos_tools::plan_canvas_sketch_strokes_ex(
             &base_curve,
             Some("sketch"),
             Some("thoughtful"),
@@ -326,20 +326,20 @@ mod tests {
         );
 
         let (_, _, p_light_mid) =
-            mac_tools::sample_planned_canvas_stroke_4d(&light[0], (light[0].total_ms as f64) * 0.5);
+            macos_tools::sample_planned_canvas_stroke_4d(&light[0], (light[0].total_ms as f64) * 0.5);
         let (_, _, p_med_mid) =
-            mac_tools::sample_planned_canvas_stroke_4d(&medium[0], (medium[0].total_ms as f64) * 0.5);
+            macos_tools::sample_planned_canvas_stroke_4d(&medium[0], (medium[0].total_ms as f64) * 0.5);
         let (_, _, p_heavy_mid) =
-            mac_tools::sample_planned_canvas_stroke_4d(&heavy[0], (heavy[0].total_ms as f64) * 0.5);
+            macos_tools::sample_planned_canvas_stroke_4d(&heavy[0], (heavy[0].total_ms as f64) * 0.5);
 
         assert!(p_light_mid < 0.42 && p_med_mid > p_light_mid + 0.15 && p_heavy_mid > p_med_mid + 0.15);
         assert!(light[0].entry_dwell_ms < medium[0].entry_dwell_ms && medium[0].entry_dwell_ms < heavy[0].entry_dwell_ms);
         assert!(light[0].total_ms < heavy[0].total_ms, "heavy brushwork should feel more deliberate than light sweep");
 
         // Entry taper (轻入锋) & exit lift-off taper (轻提收锋) are lighter than mid-stroke body
-        let (_, _, p_entry) = mac_tools::sample_planned_canvas_stroke_4d(&medium[0], 0.0);
+        let (_, _, p_entry) = macos_tools::sample_planned_canvas_stroke_4d(&medium[0], 0.0);
         let (_, _, p_exit) =
-            mac_tools::sample_planned_canvas_stroke_4d(&medium[0], medium[0].total_ms as f64);
+            macos_tools::sample_planned_canvas_stroke_4d(&medium[0], medium[0].total_ms as f64);
         assert!(p_entry < p_med_mid && p_exit < p_med_mid);
 
         // Explicit per-waypoint pressure curve (light -> heavy -> light) interpolates smoothly
@@ -348,7 +348,7 @@ mod tests {
             (350.0, 340.0, None, Some(0.95)),
             (500.0, 400.0, None, Some(0.18)),
         ]];
-        let p_sculpted = mac_tools::plan_canvas_sketch_strokes_ex(
+        let p_sculpted = macos_tools::plan_canvas_sketch_strokes_ex(
             &sculpted,
             Some("fluid"),
             Some("thoughtful"),
@@ -356,11 +356,11 @@ mod tests {
             None,
             None,
         );
-        let (_, _, ps_mid) = mac_tools::sample_planned_canvas_stroke_4d(
+        let (_, _, ps_mid) = macos_tools::sample_planned_canvas_stroke_4d(
             &p_sculpted[0],
             (p_sculpted[0].total_ms as f64) * 0.5,
         );
-        let (_, _, ps_end) = mac_tools::sample_planned_canvas_stroke_4d(
+        let (_, _, ps_end) = macos_tools::sample_planned_canvas_stroke_4d(
             &p_sculpted[0],
             p_sculpted[0].total_ms as f64,
         );

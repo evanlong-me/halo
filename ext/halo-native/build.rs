@@ -63,13 +63,22 @@ fn main() {
             "cargo:rerun-if-changed={}",
             halo_cursor_dir.join("build.rs").display()
         );
-        if let Ok(entries) = std::fs::read_dir(halo_cursor_dir.join("src")) {
-            let mut srcs: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-            srcs.sort();
-            for src in srcs {
-                println!("cargo:rerun-if-changed={}", src.display());
+        fn emit_rerun_recursive(dir: &std::path::Path) {
+            println!("cargo:rerun-if-changed={}", dir.display());
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    emit_rerun_recursive(&path);
+                } else {
+                    println!("cargo:rerun-if-changed={}", path.display());
+                }
             }
         }
+        emit_rerun_recursive(&halo_cursor_dir.join("src"));
         let cursor_target_dir = out_path.join("halo-cursor-target");
         let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut cursor_cmd = std::process::Command::new(cargo_bin);

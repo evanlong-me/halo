@@ -18,7 +18,7 @@ import { agentStatus, appendTimeline, liveTaskPlan, liveTimeline, realtimeAction
 import { createRealtimeSessionCtx } from "./context";
 import { attachSideChannelHandlers } from "./side-channel";
 import { attachVoiceTurnRunner } from "./voice-turn";
-import { attachUserInputControls } from "./user-input-controls";
+import { attachUserInputControls } from "./user-input/controls";
 import { attachUserInputHandler } from "./user-input";
 
 export function shouldAutoClosePttSession(state: {

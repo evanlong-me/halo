@@ -9,7 +9,7 @@ use objc2_core_foundation::CGRect;
 use objc2_foundation::NSObjectProtocol;
 
 use crate::cg::{CGContextSetAllowsAntialiasing, CGContextSetShouldAntialias, current_cg_context};
-use crate::controller_core::AppState;
+use crate::controller::core::AppState;
 use crate::cursor_view_draw::draw_cursor_hud;
 use crate::types::{
     MAX_RIPPLES, RIPPLE_DURATION, RippleEvent, RippleStyle, SCROLL_EFFECT_DURATION, VisualMode,

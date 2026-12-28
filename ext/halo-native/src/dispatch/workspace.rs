@@ -1,4 +1,4 @@
-use crate::{mac_tools, mcp_stdio, workspace_fs, workspace_watcher};
+use crate::{macos_tools, mcp_stdio, workspace_fs, workspace_watcher};
 use super::*;
 
 pub(super) fn try_dispatch(action: &str, payload: &str) -> Option<Result<String, String>> {
@@ -9,7 +9,7 @@ pub(super) fn try_dispatch(action: &str, payload: &str) -> Option<Result<String,
 fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
     match action {
         "clipboard_read" => {
-            let text = mac_tools::clipboard_read()?;
+            let text = macos_tools::clipboard_read()?;
             to_json(&serde_json::json!({ "text": text }))
         }
         "clipboard_write" => {
@@ -18,7 +18,7 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
             if args.image_path.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || args.file_paths.as_ref().is_some_and(|v| !v.is_empty())
             {
-                mac_tools::clipboard_write_media(
+                macos_tools::clipboard_write_media(
                     args.image_path.as_deref(),
                     args.file_paths.as_deref(),
                 )?;
@@ -27,7 +27,7 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
                 if text.is_empty() {
                     return Err("Clipboard text cannot be empty".into());
                 }
-                mac_tools::clipboard_write(&text)?;
+                macos_tools::clipboard_write(&text)?;
                 to_json(&serde_json::json!({
                     "ok": true,
                     "verified": true,
@@ -40,13 +40,13 @@ fn dispatch_matched(action: &str, payload: &str) -> Result<String, String> {
         "quicklook_preview" => {
             let args: PathArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            mac_tools::quicklook_preview(&args.path)?;
+            macos_tools::quicklook_preview(&args.path)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "reveal_path_in_finder" => {
             let args: PathArgs =
                 serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
-            mac_tools::reveal_in_finder(&args.path)?;
+            macos_tools::reveal_in_finder(&args.path)?;
             Ok(r#"{"ok":true}"#.to_string())
         }
         "fs_home_dir" => {

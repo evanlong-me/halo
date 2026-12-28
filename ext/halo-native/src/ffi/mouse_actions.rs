@@ -200,7 +200,7 @@ where
             let u = if done {
                 1.0
             } else {
-                crate::mac_tools::ease_in_out_natural(raw_t)
+                crate::macos_tools::ease_in_out_natural(raw_t)
             };
             let px = from_x + (to_x - from_x) * u;
             let py = from_y + (to_y - from_y) * u;

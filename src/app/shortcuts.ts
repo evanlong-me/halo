@@ -20,8 +20,8 @@ import {
   DEFAULT_WINDOW_TOGGLE_HOTKEY,
   hotkeyConfigToGlobalShortcutString,
   isSameHotkey,
-  settings,
-} from "../llm/providers";
+} from "./hotkeys";
+import { settings } from "../llm/providers";
 
 export function setupGlobalShortcuts(params: {
   shortcutLabel: { set: (v: string) => void };

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub fn mouse_sketch_strokes<A, S, D, E, C, F>(
     anchor_x: f64,
     anchor_y: f64,
-    strokes: &[crate::mac_tools::PlannedCanvasStroke],
+    strokes: &[crate::macos_tools::PlannedCanvasStroke],
     speed_opt: Option<&str>,
     right_button: bool,
     modifiers: u64,
@@ -85,7 +85,7 @@ where
             start_y
         };
 
-        let glide_ms = crate::mac_tools::compute_glide_duration_ms_with_speed(
+        let glide_ms = crate::macos_tools::compute_glide_duration_ms_with_speed(
             cur_x,
             cur_y,
             approach_x,
@@ -132,7 +132,7 @@ where
                     return !is_cancelled();
                 }
                 let frac = (aim_t0.elapsed().as_secs_f64() / aim_dur.as_secs_f64()).clamp(0.0, 1.0);
-                let u = crate::mac_tools::ease_in_out_natural(frac);
+                let u = crate::macos_tools::ease_in_out_natural(frac);
                 let hx = approach_x + (start_x - approach_x) * u;
                 let hy = approach_y + (start_y - approach_y) * u;
                 warp_cursor(hx, hy);
@@ -201,9 +201,9 @@ where
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let done = elapsed_ms >= total_ms_f || sleep_target >= total_dur;
                 let (px, py, base_p) = if done {
-                    crate::mac_tools::sample_planned_canvas_stroke_4d(stroke, total_ms_f + 1.0)
+                    crate::macos_tools::sample_planned_canvas_stroke_4d(stroke, total_ms_f + 1.0)
                 } else {
-                    crate::mac_tools::sample_planned_canvas_stroke_4d(stroke, elapsed_ms)
+                    crate::macos_tools::sample_planned_canvas_stroke_4d(stroke, elapsed_ms)
                 };
                 let eff_p = if soft_taper_remaining > 0 {
                     let frac = (soft_taper_remaining as f64) / 8.0;

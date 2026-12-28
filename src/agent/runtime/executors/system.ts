@@ -5,7 +5,7 @@ import { clearCursorActivity, CURSOR_PRIORITY, dispatchCursorCommand, retainSpat
 import { circleVirtualCursorAt, clearVirtualCursorAll, clearVirtualCursorCircleOnly, hideVirtualCursor, parseSketchStrokesDetailedArg, refreshVirtualCursorCircleHold, resolveScreenAnnotationStyle, resolveTargetCoords, scaleScreenPointToGlobal, setCursorStatus } from "../../cursor/coords";
 import { realtimeLiveActive, realtimeLiveConnecting, realtimeLiveStatus } from "../../live/state";
 import { isForbiddenGuiShellCommand } from "../action-guard";
-import { stopRealtimeLiveCall } from "../realtime/session";
+import { stopRealtimeLiveCall } from "../realtime";
 import { isLocalSpeechBusy, waitForLocalSpeechIdle } from "../../live/audio-telemetry";
 import { readKnowledgeNote, saveKnowledgeNote, searchKnowledge } from "../../memory/knowledge";
 import { forgetMemory, saveMemory, searchMemories, updateMemoryProfile, type MemoryCategory } from "../../memory";

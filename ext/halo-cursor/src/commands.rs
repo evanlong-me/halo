@@ -5,7 +5,7 @@ use std::rc::Rc;
 use objc2_core_foundation::CGPoint;
 
 use crate::cg::{detect_active_ime_tag, is_system_dark_mode, rect_zero};
-use crate::controller_core::AppState;
+use crate::controller::core::AppState;
 use crate::geometry::resolve_annotation_style;
 use crate::types::{
     CirclePhase, RippleStyle, SCROLL_EFFECT_DURATION, VisualMode, WireCmd, now_ref_sec,

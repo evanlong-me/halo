@@ -58,7 +58,7 @@ where
     C: FnMut() -> bool,
 {
     stop_hover_keep_alive();
-    let (steps, interval_ms) = crate::mac_tools::plan_native_wheel_scroll_steps(dx, dy);
+    let (steps, interval_ms) = crate::macos_tools::plan_native_wheel_scroll_steps(dx, dy);
     if steps.is_empty() {
         return true;
     }
@@ -237,7 +237,7 @@ where
                     let u = if done {
                         1.0
                     } else {
-                        crate::mac_tools::ease_in_out_natural(raw_t)
+                        crate::macos_tools::ease_in_out_natural(raw_t)
                     };
                     let px = cur_x + (tx - cur_x) * u;
                     let py = cur_y + (ty - cur_y) * u;
@@ -342,7 +342,7 @@ where
             completed = false;
             break;
         }
-        let glide_ms = crate::mac_tools::compute_glide_duration_ms_with_speed(
+        let glide_ms = crate::macos_tools::compute_glide_duration_ms_with_speed(
             cur_x,
             cur_y,
             tx,
@@ -436,7 +436,7 @@ where
     C: FnMut() -> bool,
 {
     stop_hover_keep_alive();
-    let (steps, interval_ms) = crate::mac_tools::plan_native_wheel_scroll_steps(step_dx, step_dy);
+    let (steps, interval_ms) = crate::macos_tools::plan_native_wheel_scroll_steps(step_dx, step_dy);
     if samples == 0 || steps.is_empty() {
         return true;
     }

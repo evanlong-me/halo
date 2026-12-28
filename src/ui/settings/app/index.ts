@@ -1,3 +1,3 @@
-export * from "./UpdateSettingsSection";
-export * from "./NetworkSettingsSection";
+export * from "./UpdateSection";
+export * from "./NetworkSection";
 export * from "./AppSettingsView";

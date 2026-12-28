@@ -3,7 +3,7 @@
 
 mod http_client;
 #[cfg(target_os = "macos")]
-mod proxy_macos;
+mod macos_proxy;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -170,7 +170,7 @@ pub struct HttpRequestAbortArgs {
 pub fn get_system_proxy_json() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        serde_json::to_string(&proxy_macos::read_system_proxy())
+        serde_json::to_string(&macos_proxy::read_system_proxy())
             .map_err(|e| format!("Serialize error: {e}"))
     }
     #[cfg(not(target_os = "macos"))]

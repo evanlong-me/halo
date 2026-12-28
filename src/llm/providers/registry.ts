@@ -1,10 +1,7 @@
-import { DOMESTIC_PROVIDERS } from "./catalog/domestic";
-import { GATEWAY_PROVIDERS } from "./catalog/gateways";
-import { GLOBAL_PROVIDERS } from "./catalog/global";
-import type { ProtocolHeaderProfile, ProtocolKind, ProviderPreset, ThinkingDialect } from "./catalog/types";
+import { DOMESTIC_PROVIDERS, GATEWAY_PROVIDERS, GLOBAL_PROVIDERS, type ProtocolHeaderProfile, type ProtocolKind, type ProviderPreset, type ThinkingDialect } from "./catalog";
 
 export * from "./catalog/types";
-export { DEFAULT_BACKGROUND_MODEL_ID, DEFAULT_CONTROL_MODEL_ID, utcDateMs } from "./catalog/helpers";
+export { DEFAULT_BACKGROUND_MODEL_ID, DEFAULT_CONTROL_MODEL_ID, utcDateMs } from "./catalog";
 
 export const PROVIDERS: ProviderPreset[] = [
   ...GLOBAL_PROVIDERS,

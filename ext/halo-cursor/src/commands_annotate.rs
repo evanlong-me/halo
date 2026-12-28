@@ -5,7 +5,7 @@ use std::rc::Rc;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
 use crate::cg::rect_zero;
-use crate::controller_core::AppState;
+use crate::controller::core::AppState;
 use crate::geometry::{resolve_annotation_style, resolve_ink_color};
 use crate::notes::utf16_prefix_byte_len;
 use crate::types::{

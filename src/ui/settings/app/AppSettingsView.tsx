@@ -68,7 +68,7 @@ import {
   UIButton,
 } from "../../primitives";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../../theme";
-import { createOfflineVoiceRenderers } from "./AudioSettingsSections";
+import { createOfflineVoiceRenderers } from "./AudioSection";
 import { renderHotkeySlot } from "./HotkeySlotRow";
 
 

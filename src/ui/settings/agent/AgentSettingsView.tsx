@@ -1,4 +1,4 @@
-import { createAgentSettingsActions, getFilteredModelsForRole, getSortedProvidersForRole, isAgentProviderReady } from "./agent-settings-actions";
+import { createAgentSettingsActions, getFilteredModelsForRole, getSortedProvidersForRole, isAgentProviderReady } from "./actions";
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";

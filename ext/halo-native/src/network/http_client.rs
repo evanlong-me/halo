@@ -147,7 +147,7 @@ pub(super) fn start(args: HttpRequestStartArgs, default_cfg: NetworkConfig) -> R
     } else if proxy_mode == "system" {
         #[cfg(target_os = "macos")]
         {
-            let sys = super::proxy_macos::read_system_proxy();
+            let sys = super::macos_proxy::read_system_proxy();
             if !sys.suggested_proxy_url.is_empty() {
                 Proxy::new(&sys.suggested_proxy_url).ok()
             } else {

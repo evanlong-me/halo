@@ -9,7 +9,7 @@ import {
 } from "../decision/types";
 import { evaluateDecisionModelEligibility } from "../decision/eligibility";
 import { DEFAULT_BACKGROUND_MODEL_ID, DEFAULT_CONTROL_MODEL_ID, getProviderPreset, PROVIDERS, type ProviderPreset } from "./registry";
-import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, DEFAULT_STOP_BACK_HOTKEY, DEFAULT_WINDOW_TOGGLE_HOTKEY } from "./hotkeys";
+import { DEFAULT_LIVE_TOGGLE_HOTKEY, DEFAULT_PTT_HOTKEY, DEFAULT_STOP_BACK_HOTKEY, DEFAULT_WINDOW_TOGGLE_HOTKEY } from "../../app/hotkeys";
 import { normalizeThinkingLevel } from "./capabilities";
 import { hasCredentialsAuth, resolveEffectiveProtocol } from "./credentials";
 import {

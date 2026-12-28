@@ -18,7 +18,7 @@ import {
 } from "../live";
 import { captureObservationMessage } from "./capture";
 import { getLiveContextSession } from "./conversation-store";
-import { runLoop } from "./control-loop/loop";
+import { runLoop } from "./control-loop";
 import { buildPlanProgressLabel } from "./prompt-builder";
 import { agentStatus, agentStatusText, appendTimeline, runtimeState } from "./state";
 import { startTask } from "./tasks";

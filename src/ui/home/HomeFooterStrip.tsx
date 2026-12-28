@@ -79,7 +79,7 @@ import {
   VerticalDivider,
 } from "../primitives";
 import { OnboardingGuideCard } from "./OnboardingGuideCard";
-import type { MainViewProps } from "./MainView";
+import type { HomeViewProps } from "./HomeView";
 import { TEXT_BASE, THEME, theme, TRANSITION_FAST } from "../theme";
 import {
   HOME_TRAJECTORY_LIMIT,
@@ -91,7 +91,7 @@ import { resolveMainHeaderStatus, type HeaderStatusInput, type ResolvedHeaderSta
 
 
 export interface HomeFooterStripProps {
-  props: MainViewProps;
+  props: HomeViewProps;
   hasKey: () => boolean;
   footerModelSummary: () => string;
   switchInteractionMode: (mode: InteractionMode) => void;
