@@ -31,11 +31,11 @@ fn main() {
         let manifest_dir = std::path::PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"),
         );
-        let crate_dir = if manifest_dir.join("helper/bridge/bridge_common.h").exists() {
+        let crate_dir = if manifest_dir.join("vendor/qwen-asr/qwen_asr.c").exists() {
             manifest_dir
         } else if let Some(src_dir) = std::path::Path::new(file!())
             .parent()
-            .filter(|p| p.join("helper/bridge/bridge_common.h").exists())
+            .filter(|p| p.join("vendor/qwen-asr/qwen_asr.c").exists())
         {
             src_dir.to_path_buf()
         } else {
@@ -43,7 +43,7 @@ fn main() {
                 .ancestors()
                 .find_map(|a| {
                     let cand = a.join("ext/halo-native");
-                    cand.join("helper/bridge/bridge_common.h")
+                    cand.join("vendor/qwen-asr/qwen_asr.c")
                         .exists()
                         .then_some(cand)
                 })
@@ -54,54 +54,46 @@ fn main() {
 
         let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
 
-        // 1. Isolated 120Hz AppKit overlay cursor process (AppKit + Carbon + CoreGraphics + QuartzCore)
-        let cursor_dir = crate_dir.join("helper/cursor");
-        let cursor_header = cursor_dir.join("cursor_common.h");
-        let cursor_types_header = cursor_dir.join("cursor_types.h");
-        println!("cargo:rerun-if-changed={}", cursor_header.display());
-        println!("cargo:rerun-if-changed={}", cursor_types_header.display());
-        let cursor_srcs = [
-            "cursor_geometry.m",
-            "cursor_notes.m",
-            "cursor_overlay_state.m",
-            "cursor_overlay_pill.m",
-            "cursor_overlay_badges.m",
-            "cursor_overlay_draw.m",
-            "cursor_view.m",
-            "cursor_view_glyphs.m",
-            "cursor_controller_core.m",
-            "cursor_controller_tick.m",
-            "cursor_controller_notes.m",
-            "cursor_commands.m",
-            "cursor_commands_annotate.m",
-            "cursor_main.m",
-        ];
-        let cursor_bin = out_path.join("halo-cursor");
-        let mut cursor_cmd = std::process::Command::new("/usr/bin/clang");
-        cursor_cmd.args(["-fobjc-arc", "-O2"]);
+        // 1. Isolated pure-Rust 120Hz AppKit overlay cursor process (`ext/halo-cursor`)
+        let halo_cursor_dir = crate_dir
+            .parent()
+            .expect("ext/halo-native parent dir")
+            .join("halo-cursor");
+        let halo_cursor_manifest = halo_cursor_dir.join("Cargo.toml");
+        println!("cargo:rerun-if-changed={}", halo_cursor_manifest.display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            halo_cursor_dir.join("build.rs").display()
+        );
+        if let Ok(entries) = std::fs::read_dir(halo_cursor_dir.join("src")) {
+            let mut srcs: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            srcs.sort();
+            for src in srcs {
+                println!("cargo:rerun-if-changed={}", src.display());
+            }
+        }
+        let cursor_target_dir = out_path.join("halo-cursor-target");
+        let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut cursor_cmd = std::process::Command::new(cargo_bin);
+        cursor_cmd
+            .arg("build")
+            .arg("--manifest-path")
+            .arg(&halo_cursor_manifest)
+            .arg("--target-dir")
+            .arg(&cursor_target_dir);
         if is_release {
-            cursor_cmd.arg("-fvisibility=hidden");
+            cursor_cmd.arg("--release");
         }
-        cursor_cmd.arg("-I").arg(&cursor_dir).args([
-            "-framework",
-            "AppKit",
-            "-framework",
-            "Carbon",
-            "-framework",
-            "CoreGraphics",
-            "-framework",
-            "QuartzCore",
-        ]);
-        for name in &cursor_srcs {
-            let src = cursor_dir.join(name);
-            println!("cargo:rerun-if-changed={}", src.display());
-            cursor_cmd.arg(src);
-        }
-        cursor_cmd.arg("-o").arg(&cursor_bin);
         let status = cursor_cmd
             .status()
-            .expect("Failed to invoke clang to compile halo-cursor helper");
-        assert!(status.success(), "clang failed compiling helper/cursor/*.m");
+            .expect("Failed to invoke cargo to compile ext/halo-cursor");
+        assert!(status.success(), "cargo failed compiling ext/halo-cursor");
+        let built_cursor = cursor_target_dir
+            .join(if is_release { "release" } else { "debug" })
+            .join("halo-cursor");
+        let cursor_bin = out_path.join("halo-cursor");
+        std::fs::copy(&built_cursor, &cursor_bin)
+            .expect("Failed to copy built halo-cursor binary into OUT_DIR");
         if is_release {
             let _ = std::process::Command::new("/usr/bin/strip")
                 .args(["-x"])
