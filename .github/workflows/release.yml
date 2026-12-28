@@ -49,13 +49,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ext/halo-native
+          workspaces: |
+            ext/halo-native
+            ext/halo-cursor
 
       - name: Cache Native Shell (nsh) downloads
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/nsh
-          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'rust-toolchain.toml') }}
+          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'ext/halo-cursor/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             nsh-cache-${{ runner.os }}-
 

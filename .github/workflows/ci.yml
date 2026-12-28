@@ -7,10 +7,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
@@ -69,6 +65,9 @@ jobs:
     name: Web (typecheck, test, lint)
     needs: changes
     if: needs.changes.outputs.web == 'true'
+    concurrency:
+      group: ci-web-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -106,6 +105,9 @@ jobs:
     name: Desktop (check, test, Rust)
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
+    concurrency:
+      group: ci-desktop-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -117,13 +119,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ext/halo-native
+          workspaces: |
+            ext/halo-native
+            ext/halo-cursor
 
       - name: Cache Native Shell (nsh) downloads
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/nsh
-          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'rust-toolchain.toml') }}
+          key: nsh-cache-${{ runner.os }}-${{ hashFiles('nsh.lock', 'ext/halo-native/Cargo.lock', 'ext/halo-cursor/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             nsh-cache-${{ runner.os }}-
 
@@ -137,6 +141,9 @@ jobs:
 
       - name: Check app
         run: nsh check
+
+      - name: Check halo-cursor helper
+        run: cargo check --manifest-path ext/halo-cursor/Cargo.toml
 
       - name: Run native Rust tests
         run: cargo test --manifest-path ext/halo-native/Cargo.toml

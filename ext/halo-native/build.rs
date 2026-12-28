@@ -31,32 +31,13 @@ fn main() {
         let manifest_dir = std::path::PathBuf::from(
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"),
         );
-        let crate_dir = if manifest_dir.join("Cargo.toml").exists() {
-            manifest_dir
-        } else if let Some(src_dir) = std::path::Path::new(file!())
-            .parent()
-            .filter(|p| p.join("Cargo.toml").exists())
-        {
-            src_dir.to_path_buf()
-        } else {
-            manifest_dir
-                .ancestors()
-                .find_map(|a| {
-                    let cand = a.join("ext/halo-native");
-                    cand.join("Cargo.toml").exists().then_some(cand)
-                })
-                .unwrap_or(manifest_dir)
-        };
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
         let out_path = std::path::Path::new(&out_dir);
 
         let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
 
         // 1. Isolated pure-Rust 120Hz AppKit overlay cursor process (`ext/halo-cursor`)
-        let halo_cursor_dir = crate_dir
-            .parent()
-            .expect("ext/halo-native parent dir")
-            .join("halo-cursor");
+        let halo_cursor_dir = find_halo_cursor_dir(&manifest_dir);
         let halo_cursor_manifest = halo_cursor_dir.join("Cargo.toml");
         println!("cargo:rerun-if-changed={}", halo_cursor_manifest.display());
         println!(
@@ -111,6 +92,35 @@ fn main() {
         // 2. Statically linked sherpa-onnx v1.12.9 C API (no-tts) for in-process SenseVoice ASR
         link_sherpa_onnx_static(out_path);
     }
+}
+
+#[cfg(target_os = "macos")]
+fn find_halo_cursor_dir(manifest_dir: &std::path::Path) -> std::path::PathBuf {
+    let candidates = [
+        manifest_dir.parent().map(|p| p.join("halo-cursor")),
+        std::path::Path::new(file!())
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("halo-cursor")),
+        manifest_dir.ancestors().find_map(|a| {
+            let cand = a.join("ext/halo-cursor");
+            cand.join("Cargo.toml").exists().then_some(cand)
+        }),
+        std::env::current_dir()
+            .ok()
+            .map(|d| d.join("ext/halo-cursor")),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if cand.join("Cargo.toml").exists() {
+            return cand;
+        }
+    }
+    panic!(
+        "Failed to locate ext/halo-cursor/Cargo.toml (manifest_dir={}, file={}, cwd={:?})",
+        manifest_dir.display(),
+        file!(),
+        std::env::current_dir().ok(),
+    );
 }
 
 #[cfg(target_os = "macos")]
