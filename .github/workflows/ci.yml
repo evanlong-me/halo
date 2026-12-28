@@ -149,7 +149,7 @@ jobs:
 
       - name: Clean workspace (keep local build caches)
         run: |
-          git clean -fdx -e .nsh -e ext/halo-native/target -e ext/halo-cursor/target
+          git clean -fdx -e .nsh -e target -e ext/halo-native/target -e ext/halo-cursor/target
           rm -rf .nsh/release dist
 
       - name: Ensure local toolchains
