@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
-import { ChevronLeftIcon, HaloPointerMark } from "../../components/halo-logo";
+import { ChevronLeftIcon, HaloPointerMark } from "../../components/icons";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { SiteFooter } from "../../components/site-footer";
 import { SkyBackdrop } from "../../components/sky-backdrop";

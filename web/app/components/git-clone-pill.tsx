@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckIcon, CopyIcon, TerminalIcon } from "./halo-logo";
+import { CheckIcon, CopyIcon, TerminalIcon } from "./icons";
 import { useI18n } from "./i18n-context";
 
 const CLONE_COMMAND = "git clone https://github.com/evanlong-me/halo.git";

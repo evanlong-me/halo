@@ -7,7 +7,7 @@ import {
   HALO_CURSOR_SCALE,
   HALO_MAX_TILT_DEG,
   HALO_SPRING_OMEGA,
-} from "@/lib/halo-cursor";
+} from "@/lib/cursor";
 import {
   drawFocusFrameCanvas,
   getLogoAnchor,

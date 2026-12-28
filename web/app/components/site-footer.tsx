@@ -4,8 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { getDictionary } from "@/lib/dictionaries";
 import { localePath, type Locale } from "@/lib/i18n";
-import { ArrowUpIcon, GitHubIcon, HaloPointerMark } from "./halo-logo";
-import { usePageScroll } from "./scroll";
+import { ArrowUpIcon, GitHubIcon, HaloPointerMark } from "./icons";
+import { usePageScroll } from "./page-scroll";
 
 const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
 const GITHUB_LICENSE_URL = `${GITHUB_REPO_URL}/blob/main/LICENSE`;

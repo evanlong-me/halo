@@ -5,8 +5,8 @@ import {
   HALO_PROVIDERS,
   type HaloProviderCategory,
   type HaloProviderInfo,
-} from "@/lib/halo-catalog";
-import { HaloPointerMark, LockIcon, MicIcon } from "./halo-logo";
+} from "@/lib/catalog";
+import { HaloPointerMark, LockIcon, MicIcon } from "./icons";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 

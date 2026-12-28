@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { usePageScroll } from "./scroll";
+import { usePageScroll } from "./page-scroll";
 
 interface ClickEcho {
   x: number;

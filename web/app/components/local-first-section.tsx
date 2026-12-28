@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { CpuIcon, FolderIcon, LockIcon, PlugIcon, SparkleIcon } from "./halo-logo";
+import { CpuIcon, FolderIcon, LockIcon, PlugIcon, SparkleIcon } from "./icons";
 import { useI18n } from "./i18n-context";
 import { SmoothTabs } from "./smooth-tabs";
 

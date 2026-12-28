@@ -1,3 +1,3 @@
 "use client";
 
-export { ModesStage } from "./ModesStage";
+export { ModesStage } from "./modes-stage";

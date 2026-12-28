@@ -3,7 +3,7 @@ import { getDictionary } from "@/lib/dictionaries";
 import { hasLocale } from "@/lib/i18n";
 import { BentoSection } from "../components/bento-section";
 import { GitClonePill } from "../components/git-clone-pill";
-import { GitHubIcon } from "../components/halo-logo";
+import { GitHubIcon } from "../components/icons";
 import { HaloJsonLd } from "../components/json-ld";
 import { LocalFirstSection } from "../components/local-first-section";
 import { ModesStage } from "../components/modes-stage";

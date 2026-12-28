@@ -9,7 +9,7 @@ import {
   HALO_MAX_TILT_DEG,
   HALO_SPRING_OMEGA,
   haloHandDrawnPoint,
-} from "@/lib/halo-cursor";
+} from "@/lib/cursor";
 import type { CircleGuideRequest, CursorGoal, StageEngineState } from "./types";
 
 export function createStageEngineState(w: number, h: number): StageEngineState {

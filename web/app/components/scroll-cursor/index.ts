@@ -1,6 +1,6 @@
 "use client";
 
-export { HaloScrollCursor } from "./HaloScrollCursor";
+export { HaloScrollCursor } from "./scroll-cursor";
 export {
   dispatchHaloCancelAssist,
   dispatchHaloClickAssist,

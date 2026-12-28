@@ -5,10 +5,10 @@ import Script from "next/script";
 import type { ReactNode } from "react";
 import { getDictionary } from "@/lib/dictionaries";
 import { hasLocale, hreflangLanguages, LOCALES, localePath, SITE_URL } from "@/lib/i18n";
-import { HaloAmbientField } from "../components/halo-ambient-field";
+import { HaloAmbientField } from "../components/ambient-field";
 import { HaloScrollCursor } from "../components/scroll-cursor";
 import { I18nProvider } from "../components/i18n-context";
-import { PageScroll } from "../components/scroll";
+import { PageScroll } from "../components/page-scroll";
 import "../globals.css";
 
 const GA_MEASUREMENT_ID =

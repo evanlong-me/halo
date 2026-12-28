@@ -6,7 +6,7 @@ import {
   HALO_CLICK_PRESS_DURATION,
   haloHandDrawnPoint,
   parseHaloStatusLabel,
-} from "./halo-cursor.ts";
+} from "./cursor.ts";
 
 test("parseHaloStatusLabel splits trailing ASCII and Unicode ellipses", () => {
   assert.deepEqual(parseHaloStatusLabel("思考中..."), {

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useI18n } from "../i18n-context";
-import { usePageScroll } from "../scroll";
+import { usePageScroll } from "../page-scroll";
 import {
   createScrollCursorState,
   ensureCursorAirborne,

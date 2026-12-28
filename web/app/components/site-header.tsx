@@ -1,9 +1,9 @@
 "use client";
 
-import { GitHubIcon, HaloPointerMark } from "./halo-logo";
+import { GitHubIcon, HaloPointerMark } from "./icons";
 import { useI18n } from "./i18n-context";
 import { LocaleSwitcher } from "./locale-switcher";
-import { usePageScroll } from "./scroll";
+import { usePageScroll } from "./page-scroll";
 
 const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
 

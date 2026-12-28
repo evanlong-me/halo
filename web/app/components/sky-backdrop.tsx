@@ -2,7 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { useEffect, useRef } from "react";
-import { usePageScroll } from "./scroll";
+import { usePageScroll } from "./page-scroll";
 
 /**
  * Living sunlit sky & wildflower meadow backdrop:

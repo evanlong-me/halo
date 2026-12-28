@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { HALO_PROVIDERS } from "@/lib/halo-catalog";
+import { HALO_PROVIDERS } from "@/lib/catalog";
 import { hasLocale, SITE_URL, type Locale } from "@/lib/i18n";
 
 export const dynamic = "force-dynamic";

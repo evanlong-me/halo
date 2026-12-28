@@ -8,7 +8,7 @@ import {
   ShieldIcon,
   SparkleIcon,
   ZapIcon,
-} from "./halo-logo";
+} from "./icons";
 import { SkyBackdrop } from "./sky-backdrop";
 
 /**

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { ActivityIcon, EyeIcon, HaloPointerMark, MicIcon, ShieldIcon } from "../halo-logo";
+import { ActivityIcon, EyeIcon, HaloPointerMark, MicIcon, ShieldIcon } from "../icons";
 import { useI18n } from "../i18n-context";
 import { SkyBackdrop } from "../sky-backdrop";
 import { SmoothTabs } from "../smooth-tabs";
