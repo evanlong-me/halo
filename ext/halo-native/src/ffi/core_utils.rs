@@ -54,7 +54,7 @@ where
         cancelled: AtomicBool::new(false),
     });
     let raw = Arc::into_raw(Arc::clone(&slot)) as *mut c_void;
-    let rc = unsafe { halo_run_on_main_with_timeout(trampoline::<F, R>, raw, timeout_ms) };
+    let rc = crate::macos_bridge::run_on_main_with_timeout(trampoline::<F, R>, raw, timeout_ms);
     if rc == 1 {
         return slot.result.lock().ok().and_then(|mut g| g.take());
     }
@@ -70,14 +70,14 @@ where
 
 #[cfg(test)]
 pub(crate) fn is_main_thread() -> bool {
-    unsafe { halo_is_main_thread() != 0 }
+    crate::macos_bridge::is_main_thread()
 }
 
 #[allow(dead_code)]
 pub(super) fn self_window_hit_at_point(x: f64, y: f64) -> i32 {
     let self_pid = std::process::id() as i32;
     let cursor_pid = crate::cursor_daemon::helper_pid().unwrap_or(0);
-    unsafe { halo_self_window_hit_at_point(x, y, self_pid, cursor_pid) }
+    crate::macos_bridge::self_window_hit_at_point(x, y, self_pid, cursor_pid)
 }
 
 pub(super) struct CfOwned(pub(super) CFTypeRef);

@@ -5,6 +5,8 @@ pub use audio as audio_native;
 pub mod cursor;
 pub use cursor as cursor_daemon;
 mod ffi;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_bridge;
 mod mac_tools;
 pub use workspace::mcp_stdio as mcp_stdio;
 mod network;

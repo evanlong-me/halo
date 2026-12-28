@@ -67,8 +67,6 @@ fn main() {
             "bridge_capture_epoch.m",
             "bridge_capture_contact.m",
             "bridge_capture_snapshot.m",
-            "bridge_windows_pb.m",
-            "bridge_clipboard_ql.m",
         ];
         let mut bridge_objs = Vec::with_capacity(bridge_srcs.len());
         for name in &bridge_srcs {

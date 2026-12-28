@@ -227,10 +227,7 @@ pub fn open_target(app: Option<&str>, url: Option<&str>, path: Option<&str>) -> 
 pub fn clipboard_read() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        if let Some(text) = take_bridge_string(unsafe { halo_clipboard_read_text() }) {
-            return Ok(text);
-        }
-        return Err("Failed to read macOS NSPasteboard".into());
+        return crate::macos_bridge::pasteboard::clipboard_read_text();
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -245,18 +242,7 @@ pub fn clipboard_read() -> Result<String, String> {
 pub fn clipboard_write(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let sanitized = if text.contains('\0') {
-            text.replace('\0', "")
-        } else {
-            text.to_string()
-        };
-        let cstr = std::ffi::CString::new(sanitized)
-            .map_err(|_| "Clipboard text contains invalid NUL byte".to_string())?;
-        let ok = unsafe { halo_clipboard_write_text(cstr.as_ptr()) };
-        if ok == 1 {
-            return Ok(());
-        }
-        return Err("Failed to write or verify text on macOS NSPasteboard".into());
+        return crate::macos_bridge::pasteboard::clipboard_write_text(text);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -285,29 +271,12 @@ pub fn clipboard_write_media(
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let c_img = match image_path.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(p) => Some(std::ffi::CString::new(p).map_err(|_| "Invalid image_path".to_string())?),
-            None => None,
-        };
-        let c_files = match file_paths.filter(|arr| !arr.is_empty()) {
-            Some(arr) => {
-                let json = serde_json::to_string(arr)
-                    .map_err(|e| format!("Serialize file_paths failed: {e}"))?;
-                Some(std::ffi::CString::new(json).map_err(|_| "Invalid file_paths".to_string())?)
-            }
-            None => None,
-        };
-        if c_img.is_none() && c_files.is_none() {
+        let has_img = image_path.map(str::trim).is_some_and(|s| !s.is_empty());
+        let has_files = file_paths.is_some_and(|arr| !arr.is_empty());
+        if !has_img && !has_files {
             return Err("Provide text, image_path, or file_paths".into());
         }
-        let img_ptr = c_img.as_ref().map(|s| s.as_ptr()).unwrap_or(std::ptr::null());
-        let files_ptr = c_files.as_ref().map(|s| s.as_ptr()).unwrap_or(std::ptr::null());
-        let ok = unsafe { halo_clipboard_write_media(img_ptr, files_ptr) };
-        if ok == 1 {
-            Ok(())
-        } else {
-            Err("Failed to write image or files to macOS clipboard (check file exists)".into())
-        }
+        crate::macos_bridge::pasteboard::clipboard_write_media(image_path, file_paths)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -319,13 +288,7 @@ pub fn clipboard_write_media(
 pub fn quicklook_preview(path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let c_path = std::ffi::CString::new(path.trim()).map_err(|_| "Invalid path".to_string())?;
-        let ok = unsafe { halo_quicklook_preview(c_path.as_ptr()) };
-        if ok == 1 {
-            Ok(())
-        } else {
-            Err(format!("Quick Look could not open: {path}"))
-        }
+        crate::macos_bridge::quicklook::quicklook_preview(path)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -337,13 +300,7 @@ pub fn quicklook_preview(path: &str) -> Result<(), String> {
 pub fn reveal_in_finder(path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let c_path = std::ffi::CString::new(path.trim()).map_err(|_| "Invalid path".to_string())?;
-        let ok = unsafe { halo_reveal_in_finder(c_path.as_ptr()) };
-        if ok == 1 {
-            Ok(())
-        } else {
-            Err(format!("Cannot reveal in Finder: {path}"))
-        }
+        crate::macos_bridge::quicklook::reveal_in_finder(path)
     }
     #[cfg(not(target_os = "macos"))]
     {

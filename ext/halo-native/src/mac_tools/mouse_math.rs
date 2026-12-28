@@ -113,9 +113,8 @@ pub(super) fn query_window_at_point(x: f64, y: f64) -> WindowAtPointInfo {
     }
     let self_pid = std::process::id() as i32;
     let cursor_pid = cursor_daemon::helper_pid().unwrap_or(0);
-    take_bridge_string(unsafe { halo_window_at_point_json(x, y, self_pid, cursor_pid) })
-        .and_then(|s| serde_json::from_str::<WindowAtPointInfo>(&s).ok())
-        .unwrap_or_default()
+    let json = crate::macos_bridge::windows::window_at_point_json(x, y, self_pid, cursor_pid);
+    serde_json::from_str::<WindowAtPointInfo>(&json).unwrap_or_default()
 }
 
 /// Natural blended cubic + quintic ease-in-out curve: gentle acceleration out of rest,

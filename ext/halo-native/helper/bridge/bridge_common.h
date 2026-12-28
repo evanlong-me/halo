@@ -38,7 +38,6 @@ NSArray<NSDictionary *> *collectProtectedWindowsOnScreens(
     pid_t selfPid,
     pid_t cursorPid
 );
-NSLock *haloPasteboardLock(void);
 NSString *classifySckErrorCode(NSError *err, BOOL timedOut);
 uint64_t computeBGRAPixelBufferHashAndSig(CVPixelBufferRef pixelBuffer, uint8_t *outSig);
 uint64_t computeBGRAPixelBufferRoiHash(

@@ -34,7 +34,7 @@ pub fn get_frontmost_info() -> FrontmostInfo {
         // Fast, zero-Automation-TCC in-process Z-order-aware query:
         // automatically skips Halo's own panel and screen-recorder control bars so UI tree
         // and frontmost metadata always reflect the true underlying target application.
-        if let Some(json) = take_bridge_string(unsafe { halo_frontmost_app_json(self_pid, cursor_pid) })
+        if let Some(json) = crate::macos_bridge::windows::frontmost_app_json(self_pid, cursor_pid)
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&json)
         {
             let pid = v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0) as i32;

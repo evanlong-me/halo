@@ -44,28 +44,12 @@ unsafe extern "C" {
     );
     pub(super) fn halo_capture_mark_action_end();
     pub(super) fn halo_capture_reset_action_epoch();
-    pub(super) fn halo_frontmost_app_json(exclude_pid: i32, cursor_pid: i32) -> *mut std::ffi::c_char;
-    pub(super) fn halo_window_at_point_json(
-        x: f64,
-        y: f64,
-        self_pid: i32,
-        cursor_pid: i32,
-    ) -> *mut std::ffi::c_char;
-    pub(super) fn halo_activate_app_pid(pid: i32) -> i32;
     pub(super) fn halo_active_system_overlays_json(
         exclude_pid: i32,
         cursor_pid: i32,
         target_app_hint: *const std::ffi::c_char,
     ) -> *mut std::ffi::c_char;
     pub(super) fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
-    pub(super) fn halo_clipboard_read_text() -> *mut std::ffi::c_char;
-    pub(super) fn halo_clipboard_write_text(utf8_text: *const std::ffi::c_char) -> i32;
-    pub(super) fn halo_clipboard_write_media(
-        image_path: *const std::ffi::c_char,
-        file_paths_json: *const std::ffi::c_char,
-    ) -> i32;
-    pub(super) fn halo_quicklook_preview(path: *const std::ffi::c_char) -> i32;
-    pub(super) fn halo_reveal_in_finder(path: *const std::ffi::c_char) -> i32;
 }
 
 #[cfg(unix)]

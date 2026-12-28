@@ -203,21 +203,5 @@ unsafe extern "C" {
     pub(super) fn CGEventSetDoubleValueField(event: CGEventRef, field: u32, value: f64);
     pub(super) fn CGEventPost(tap: u32, event: CGEventRef);
     pub(super) fn CGEventPostToPid(pid: i32, event: CGEventRef);
-
-    pub(super) fn halo_pb_begin_transient_text(utf8_text: *const std::ffi::c_char, out_change_count: *mut i64) -> *mut c_void;
-    pub(super) fn halo_pb_restore_snapshot(snapshot_handle: *mut c_void, expected_change_count: i64);
-    #[cfg(test)]
-    pub(super) fn halo_is_main_thread() -> i32;
-    pub(super) fn halo_run_on_main_with_timeout(
-        func: unsafe extern "C" fn(*mut c_void),
-        ctx: *mut c_void,
-        timeout_ms: u32,
-    ) -> i32;
-    pub(super) fn halo_self_window_hit_at_point(
-        x: f64,
-        y: f64,
-        self_pid: i32,
-        cursor_pid: i32,
-    ) -> i32;
 }
 
