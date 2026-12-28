@@ -1,3 +1,10 @@
+//! Pure-Rust network configuration, macOS system proxy inspection, and streaming HTTP bridge.
+//! Completely replaces `helper/bridge/bridge_network.m`.
+
+mod http_client;
+#[cfg(target_os = "macos")]
+mod proxy_macos;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Command;
@@ -160,34 +167,11 @@ pub struct HttpRequestAbortArgs {
     pub request_id: u64,
 }
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn halo_get_system_proxy_json() -> *mut std::ffi::c_char;
-    fn halo_http_start_json(spec_json: *const std::ffi::c_char) -> *mut std::ffi::c_char;
-    fn halo_http_poll_json(request_id: u64, wait_ms: i32) -> *mut std::ffi::c_char;
-    fn halo_http_abort(request_id: u64);
-    fn halo_bridge_free_str(ptr: *mut std::ffi::c_char);
-}
-
-#[cfg(target_os = "macos")]
-fn take_c_json(ptr: *mut std::ffi::c_char) -> Result<String, String> {
-    if ptr.is_null() {
-        return Err("Native HTTP bridge returned null".to_string());
-    }
-    let out = unsafe {
-        let s = std::ffi::CStr::from_ptr(ptr)
-            .to_string_lossy()
-            .into_owned();
-        halo_bridge_free_str(ptr);
-        s
-    };
-    Ok(out)
-}
-
 pub fn get_system_proxy_json() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        take_c_json(unsafe { halo_get_system_proxy_json() })
+        serde_json::to_string(&proxy_macos::read_system_proxy())
+            .map_err(|e| format!("Serialize error: {e}"))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -196,57 +180,23 @@ pub fn get_system_proxy_json() -> Result<String, String> {
 }
 
 pub fn http_request_start(args: HttpRequestStartArgs) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let cfg = current_network_config();
-        let spec = serde_json::json!({
-            "url": args.url,
-            "method": args.method.unwrap_or_else(|| "GET".to_string()),
-            "headers": args.headers.unwrap_or_default(),
-            "bodyBase64": args.body_base64.unwrap_or_default(),
-            "timeoutMs": args.timeout_ms.unwrap_or(180_000),
-            "proxyMode": args.proxy_mode.unwrap_or(cfg.mode),
-            "proxyUrl": args.proxy_url.unwrap_or(cfg.proxy_url),
-            "noProxy": args.no_proxy.unwrap_or(cfg.no_proxy),
-        });
-        let raw = serde_json::to_string(&spec).map_err(|e| format!("Serialize error: {e}"))?;
-        let c_spec = std::ffi::CString::new(raw).map_err(|e| format!("CString error: {e}"))?;
-        take_c_json(unsafe { halo_http_start_json(c_spec.as_ptr()) })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = args;
-        Err("Native HTTP bridge is only supported on macOS".to_string())
-    }
+    http_client::start(args, current_network_config())
 }
 
 pub fn http_request_poll(args: HttpRequestPollArgs) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let wait_ms = args.wait_ms.unwrap_or(400).clamp(0, 2000);
-        take_c_json(unsafe { halo_http_poll_json(args.request_id, wait_ms) })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = args;
-        Err("Native HTTP bridge is only supported on macOS".to_string())
-    }
+    http_client::poll(args.request_id, args.wait_ms.unwrap_or(400))
 }
 
 pub fn http_request_abort(request_id: u64) {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        halo_http_abort(request_id);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = request_id;
-    }
+    http_client::abort(request_id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use std::io::Write;
+    use std::net::TcpListener;
 
     #[test]
     fn network_config_normalizes_modes() {
@@ -272,5 +222,77 @@ mod tests {
         let json = get_system_proxy_json().expect("system proxy json");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert!(v.get("summary").is_some());
+    }
+
+    #[test]
+    fn should_bypass_host_matches_wildcards_and_loopback() {
+        let rules = "localhost, 127.0.0.1, ::1, *.local, .internal.test";
+        assert!(http_client::should_bypass_host("http://127.0.0.1:8080/api", rules));
+        assert!(http_client::should_bypass_host("http://localhost/ping", rules));
+        assert!(http_client::should_bypass_host("http://printer.local/status", rules));
+        assert!(http_client::should_bypass_host("http://api.internal.test/v1", rules));
+        assert!(!http_client::should_bypass_host("https://api.openai.com/v1", rules));
+    }
+
+    #[test]
+    fn streaming_http_handles_chunks_4xx_and_abort() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(
+                b"HTTP/1.1 418 Teapot\r\nX-Halo-Test: ok\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n",
+            );
+            let _ = stream.flush();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            let _ = stream.write_all(b"5\r\nworld\r\n0\r\n\r\n");
+            let _ = stream.flush();
+        });
+
+        let start_json = http_request_start(HttpRequestStartArgs {
+            url: format!("http://{addr}/stream"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+            proxy_mode: Some("direct".into()),
+            proxy_url: None,
+            no_proxy: None,
+        })
+        .expect("start");
+        let start_val: serde_json::Value = serde_json::from_str(&start_json).unwrap();
+        assert_eq!(start_val["ok"], true);
+        let req_id = start_val["requestId"].as_u64().unwrap();
+
+        let mut body = Vec::new();
+        let mut status = 0u64;
+        let mut test_hdr = String::new();
+        for _ in 0..20 {
+            let poll_json = http_request_poll(HttpRequestPollArgs {
+                request_id: req_id,
+                wait_ms: Some(300),
+            })
+            .expect("poll");
+            let v: serde_json::Value = serde_json::from_str(&poll_json).unwrap();
+            if v["ready"] == true {
+                status = v["status"].as_u64().unwrap_or(0);
+                test_hdr = v["headers"]["x-halo-test"].as_str().unwrap_or("").to_string();
+            }
+            if let Some(b64) = v["chunkBase64"].as_str() {
+                body.extend_from_slice(
+                    &base64::engine::general_purpose::STANDARD.decode(b64).unwrap(),
+                );
+            }
+            if v["done"] == true {
+                break;
+            }
+        }
+        server.join().unwrap();
+        assert_eq!(status, 418);
+        assert_eq!(test_hdr, "ok");
+        assert_eq!(String::from_utf8_lossy(&body), "hello world");
+
+        // Abort unknown handle is a safe no-op
+        http_request_abort(999_999);
     }
 }

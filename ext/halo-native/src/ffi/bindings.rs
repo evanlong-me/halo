@@ -10,8 +10,8 @@ pub type AXUIElementRef = *const c_void;
 pub type CGEventRef = *const c_void;
 
 pub(super) const kCFStringEncodingUTF8: u32 = 0x0800_0100;
-pub(super) const kCFNumberSInt64Type: i32 = 4;
-pub(super) const kCFNumberFloat64Type: i32 = 6;
+pub(super) const kCFNumberSInt64Type: isize = 4;
+pub(super) const kCFNumberFloat64Type: isize = 6;
 pub(super) const kAXErrorSuccess: i32 = 0;
 pub(super) const kAXValueTypeCGPoint: u32 = 1;
 pub(super) const kAXValueTypeCGSize: u32 = 2;
@@ -102,7 +102,7 @@ unsafe extern "C" {
     pub(super) fn CFBooleanGetTypeID() -> usize;
     pub(super) fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
     pub(super) fn CFNumberGetTypeID() -> usize;
-    pub(super) fn CFNumberGetValue(number: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> u8;
+    pub(super) fn CFNumberGetValue(number: CFTypeRef, the_type: isize, value_ptr: *mut c_void) -> u8;
     pub(super) fn CFStringCreateWithBytes(
         alloc: *const c_void,
         bytes: *const u8,
