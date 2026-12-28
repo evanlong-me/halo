@@ -34,7 +34,7 @@ jobs:
   release-macos:
     name: Build, Verify & Release (macOS arm64)
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,14 +95,14 @@ jobs:
           echo "archive=Halo-${VERSION}-macos-aarch64.tar.gz" >> "$GITHUB_OUTPUT"
           echo "pkg=me.evanlong.halo-${BUILD}.nshpkg" >> "$GITHUB_OUTPUT"
 
-      - if: steps.meta.outputs.mode == 'full'
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.99.1"
 
-      - if: steps.meta.outputs.mode == 'full'
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: "halo-nsh-v2"
+          cache-all-crates: true
           workspaces: |
             ext/halo-native
             ext/halo-cursor

@@ -161,9 +161,9 @@ jobs:
     if: needs.changes.outputs.desktop == 'true'
     concurrency:
       group: ci-desktop-${{ github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      cancel-in-progress: true
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -177,6 +177,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: "halo-nsh-v2"
+          cache-all-crates: true
           workspaces: |
             ext/halo-native
             ext/halo-cursor
