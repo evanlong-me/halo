@@ -33,8 +33,7 @@ permissions:
 jobs:
   release-macos:
     name: Build, Verify & Release (macOS arm64)
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -210,41 +209,7 @@ jobs:
           mkdir -p .nsh/release
           COPYFILE_DISABLE=1 tar -czf ".nsh/release/${ARCHIVE}" -C .nsh/out Halo.app
 
-      - name: Check OTA secrets
-        id: ota
-        shell: bash
-        env:
-          MODE: ${{ steps.meta.outputs.mode }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          NSH_MANIFEST_SECRET: ${{ secrets.NSH_MANIFEST_SECRET }}
-          NSH_RELEASE_SECRET: ${{ secrets.NSH_RELEASE_SECRET }}
-          NSH_RELEASE_CERT: ${{ secrets.NSH_RELEASE_CERT }}
-        run: |
-          MISSING=()
-          [[ -z "$CLOUDFLARE_API_TOKEN" ]] && MISSING+=("CLOUDFLARE_API_TOKEN")
-          [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]] && MISSING+=("CLOUDFLARE_ACCOUNT_ID")
-          [[ -z "$NSH_MANIFEST_SECRET" ]] && MISSING+=("NSH_MANIFEST_SECRET")
-          if [[ "$MODE" == "hot" ]]; then
-            [[ -z "$NSH_RELEASE_SECRET" ]] && MISSING+=("NSH_RELEASE_SECRET")
-            [[ -z "$NSH_RELEASE_CERT" ]] && MISSING+=("NSH_RELEASE_CERT")
-          fi
-
-          if [[ ${#MISSING[@]} -gt 0 ]]; then
-            MISSING_LIST="$(IFS=', '; echo "${MISSING[*]}")"
-            if [[ "$MODE" == "hot" ]]; then
-              echo "::error::Missing required GitHub Secrets for hot OTA release: ${MISSING_LIST}"
-              exit 1
-            else
-              echo "::warning::Skipping R2 OTA publish because required GitHub Secrets are not set: ${MISSING_LIST}. GitHub Release DMG was still published."
-              echo "enabled=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
       - name: Build signed OTA manifest
-        if: steps.ota.outputs.enabled == 'true'
         shell: bash
         env:
           MODE: ${{ steps.meta.outputs.mode }}
@@ -295,7 +260,6 @@ jobs:
           fi
 
       - name: Upload OTA artifacts to Cloudflare R2
-        if: steps.ota.outputs.enabled == 'true'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -330,7 +294,6 @@ jobs:
           upload_file ".nsh/release/latest.json" "latest.json" "application/json; charset=utf-8"
 
       - name: Trigger OTA release webhook
-        if: steps.ota.outputs.enabled == 'true'
         shell: bash
         env:
           HALO_UPDATE_WEBHOOK_SECRET: ${{ secrets.HALO_UPDATE_WEBHOOK_SECRET }}
