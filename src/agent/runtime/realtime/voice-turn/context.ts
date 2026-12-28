@@ -1,7 +1,9 @@
 import { signal } from "nsh";
-import { type ToolCall } from "../../../../llm/protocol";
+import { type ChatMessage, type ToolCall } from "../../../../llm/protocol";
 import { settings } from "../../../../llm/providers";
 import { Native } from "../../../../native";
+import type { DualSpeedExecutionController } from "../../../decision/dual-speed";
+import type { InputGuard } from "../../../cursor/input-guard";
 import { LiveSpeechBeatScheduler, LiveVisualSyncController, nextLocalTurnGen, realtimeLivePausedInfo, realtimeLiveStatus, syncLiveCursorState } from "../../../live";
 import { releaseSpatialCursorDwell } from "../../../cursor/status";
 import { hideVirtualCursor } from "../../../cursor/coords";
@@ -10,6 +12,7 @@ import { sanitizeMessageHistory } from "../../../memory/context";
 import { playSfx } from "../../../voice/sfx";
 import { createTurnId, logEvent, setActiveLogContext } from "../../../system/logger";
 import { shouldConfirmHumanTakeover } from "../../action-guard";
+import type { buildSystemPromptParts } from "../../prompt-builder";
 import { appendTimeline, HUMAN_TAKEOVER_THRESHOLD_PX, HUMAN_TAKEOVER_WATCH_INTERVAL_MS, liveTaskPlan, runtimeState, VOICE_RESUME_PAUSED_RE } from "../../state";
 import type { RealtimeSessionCtx } from "../context";
 
@@ -243,31 +246,38 @@ export async function createVoiceTurnCtx(
     let turnVisualSync: LiveVisualSyncController | null = null;
     let turnErrored = false;
 
-  let interruptedSnippet: any;
-  let turnAnchor: any;
-  let turnGoalHint: any;
-  let turnInitialExecMode: any;
-  let execTrajectoryHint: any;
-  let promptBody: any;
-  let promptPrefix: any;
-  let turnDualSpeed: any;
-  let liveThinkingLevel: any;
-  let compactionRefineSeq: any;
-  let repeatedToolSig: any;
-  let repeatedToolStreak: any;
-  let cachedPromptParts: any;
-  let cachedBaseSystemPrompt: any;
-  let voiceInputGuard: any;
-  let cachedPromptContextVersion: any;
-  let cachedAutoSpeakOutcome: any;
-  let turnUsedAnnotateScreen: any;
-  let turnUsedThinkingHum: any;
-  let turnSpeechSchedulerLocal: any;
-  let turnBeatSeq: any;
-  let activeVoiceBeatId: any;
-  let turnHandBusLocal: any;
-  let turnVisualSyncLocal: any;
-  let stepBeatRecords: any;
+  let interruptedSnippet: string | null = null;
+  let turnAnchor = "";
+  let turnGoalHint = "";
+  let turnInitialExecMode = false;
+  let execTrajectoryHint = "";
+  let promptBody = "";
+  let promptPrefix = "";
+  let turnDualSpeed!: DualSpeedExecutionController;
+  let liveThinkingLevel = ctx.thinkingLevel;
+  let compactionRefineSeq = 0;
+  let repeatedToolSig = "";
+  let repeatedToolStreak = 0;
+  let cachedPromptParts!: ReturnType<typeof buildSystemPromptParts>;
+  let cachedBaseSystemPrompt = "";
+  let voiceInputGuard!: InputGuard;
+  let cachedPromptContextVersion = 0;
+  let cachedAutoSpeakOutcome = false;
+  let turnUsedAnnotateScreen = false;
+  let turnUsedThinkingHum = false;
+  let turnSpeechSchedulerLocal!: LiveSpeechBeatScheduler;
+  let turnBeatSeq = 0;
+  let activeVoiceBeatId = 0;
+  let turnHandBusLocal!: HandMotorBus;
+  let turnVisualSyncLocal: LiveVisualSyncController | null = null;
+  let stepBeatRecords = new Map<
+    number,
+    {
+      timelineId: string | null;
+      convMsgRef: Extract<ChatMessage, { role: "assistant" }> | null;
+      hasToolCalls: boolean;
+    }
+  >();
   return {
     get spokenText() { return spokenText; },
     get myTurnRunId() { return myTurnRunId; },
@@ -296,31 +306,31 @@ export async function createVoiceTurnCtx(
     get turnHandBus() { return turnHandBus; }, set turnHandBus(v) { turnHandBus = v; },
     get turnVisualSync() { return turnVisualSync; }, set turnVisualSync(v) { turnVisualSync = v; },
     get turnErrored() { return turnErrored; }, set turnErrored(v) { turnErrored = v; },
-    get interruptedSnippet() { return interruptedSnippet; },
-    get turnAnchor() { return turnAnchor; },
-    get turnGoalHint() { return turnGoalHint; },
-    get turnInitialExecMode() { return turnInitialExecMode; },
-    get execTrajectoryHint() { return execTrajectoryHint; },
-    get promptBody() { return promptBody; },
-    get promptPrefix() { return promptPrefix; },
-    get turnDualSpeed() { return turnDualSpeed; },
+    get interruptedSnippet() { return interruptedSnippet; }, set interruptedSnippet(v) { interruptedSnippet = v; },
+    get turnAnchor() { return turnAnchor; }, set turnAnchor(v) { turnAnchor = v; },
+    get turnGoalHint() { return turnGoalHint; }, set turnGoalHint(v) { turnGoalHint = v; },
+    get turnInitialExecMode() { return turnInitialExecMode; }, set turnInitialExecMode(v) { turnInitialExecMode = v; },
+    get execTrajectoryHint() { return execTrajectoryHint; }, set execTrajectoryHint(v) { execTrajectoryHint = v; },
+    get promptBody() { return promptBody; }, set promptBody(v) { promptBody = v; },
+    get promptPrefix() { return promptPrefix; }, set promptPrefix(v) { promptPrefix = v; },
+    get turnDualSpeed() { return turnDualSpeed; }, set turnDualSpeed(v) { turnDualSpeed = v; },
     get liveThinkingLevel() { return liveThinkingLevel; }, set liveThinkingLevel(v) { liveThinkingLevel = v; },
     get compactionRefineSeq() { return compactionRefineSeq; }, set compactionRefineSeq(v) { compactionRefineSeq = v; },
     get repeatedToolSig() { return repeatedToolSig; }, set repeatedToolSig(v) { repeatedToolSig = v; },
     get repeatedToolStreak() { return repeatedToolStreak; }, set repeatedToolStreak(v) { repeatedToolStreak = v; },
     get cachedPromptParts() { return cachedPromptParts; }, set cachedPromptParts(v) { cachedPromptParts = v; },
     get cachedBaseSystemPrompt() { return cachedBaseSystemPrompt; }, set cachedBaseSystemPrompt(v) { cachedBaseSystemPrompt = v; },
-    get voiceInputGuard() { return voiceInputGuard; },
+    get voiceInputGuard() { return voiceInputGuard; }, set voiceInputGuard(v) { voiceInputGuard = v; },
     get cachedPromptContextVersion() { return cachedPromptContextVersion; }, set cachedPromptContextVersion(v) { cachedPromptContextVersion = v; },
     get cachedAutoSpeakOutcome() { return cachedAutoSpeakOutcome; }, set cachedAutoSpeakOutcome(v) { cachedAutoSpeakOutcome = v; },
     get turnUsedAnnotateScreen() { return turnUsedAnnotateScreen; }, set turnUsedAnnotateScreen(v) { turnUsedAnnotateScreen = v; },
     get turnUsedThinkingHum() { return turnUsedThinkingHum; }, set turnUsedThinkingHum(v) { turnUsedThinkingHum = v; },
-    get turnSpeechSchedulerLocal() { return turnSpeechSchedulerLocal; },
+    get turnSpeechSchedulerLocal() { return turnSpeechSchedulerLocal; }, set turnSpeechSchedulerLocal(v) { turnSpeechSchedulerLocal = v; },
     get turnBeatSeq() { return turnBeatSeq; }, set turnBeatSeq(v) { turnBeatSeq = v; },
     get activeVoiceBeatId() { return activeVoiceBeatId; }, set activeVoiceBeatId(v) { activeVoiceBeatId = v; },
-    get turnHandBusLocal() { return turnHandBusLocal; },
-    get turnVisualSyncLocal() { return turnVisualSyncLocal; },
-    get stepBeatRecords() { return stepBeatRecords; },
+    get turnHandBusLocal() { return turnHandBusLocal; }, set turnHandBusLocal(v) { turnHandBusLocal = v; },
+    get turnVisualSyncLocal() { return turnVisualSyncLocal; }, set turnVisualSyncLocal(v) { turnVisualSyncLocal = v; },
+    get stepBeatRecords() { return stepBeatRecords; }, set stepBeatRecords(v) { stepBeatRecords = v; },
   };
 }
 

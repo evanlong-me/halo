@@ -30,27 +30,27 @@ export async function setupVoiceTurnObservation(
         }
         ctx.lastPushedUserMsgRef = null;
       }
-      const interruptedSnippet = ctx.lastInterruptedAssistantSnippet;
+      vt.interruptedSnippet = ctx.lastInterruptedAssistantSnippet;
       ctx.lastInterruptedAssistantSnippet = null;
       if (vt.interruptedSnippet || vt.turnOpts?.interruptedPivot) {
         runtimeState.liveMessages = annotateInterruptedAssistantHistory(runtimeState.liveMessages, vt.interruptedSnippet);
       }
-      const turnAnchor = formatTurnContextAnchor(runtimeState.lastFrontmostApp);
-      const turnGoalHint = ctx.liveVoiceOriginalGoal || vt.spokenText;
-      const turnInitialExecMode = !isVoiceInteractionMode();
-      const execTrajectoryHint = vt.turnInitialExecMode
+      vt.turnAnchor = formatTurnContextAnchor(runtimeState.lastFrontmostApp);
+      vt.turnGoalHint = ctx.liveVoiceOriginalGoal || vt.spokenText;
+      vt.turnInitialExecMode = !isVoiceInteractionMode();
+      vt.execTrajectoryHint = vt.turnInitialExecMode
         ? buildTrajectoryHintForPrompt(vt.turnGoalHint, {
             currentApp: runtimeState.lastFrontmostApp,
             excludeSessionId: ctx.callSessionId,
           })
         : "";
-      const promptBody = vt.resumingPausedVoiceTask && vt.pausedSnapshot
+      vt.promptBody = vt.resumingPausedVoiceTask && vt.pausedSnapshot
         ? `[恢复执行] 用户刚刚手动接管操作并已忙完，现在说「${vt.spokenText}」要求继续原任务「${vt.pausedSnapshot.goal}」。请结合当前最新屏幕状态与未完成计划接着往下做，不要重复已完成的步骤。`
         : vt.turnOpts?.interruptedPivot || vt.interruptedSnippet
           ? `${vt.turnAnchor} User interrupted you and switched direction (voice): ${vt.spokenText}`
           : `${vt.turnAnchor} User says (voice): ${vt.spokenText}`;
-      const promptPrefix = vt.execTrajectoryHint ? `${vt.promptBody}\n\n${vt.execTrajectoryHint}` : vt.promptBody;
-      const turnDualSpeed = new DualSpeedExecutionController({
+      vt.promptPrefix = vt.execTrajectoryHint ? `${vt.promptBody}\n\n${vt.execTrajectoryHint}` : vt.promptBody;
+      vt.turnDualSpeed = new DualSpeedExecutionController({
         initialLane: classifyExecutionPromptLane(vt.turnGoalHint),
       });
       runtimeState.activeUnlockedToolGroups = ctx.liveUnlockedGroups;
@@ -82,28 +82,28 @@ export async function setupVoiceTurnObservation(
       ctx.tools = ctx.buildLiveTools(vt.turnGoalHint, !vt.turnInitialExecMode);
       ctx.lastLiveToolsContextVersion = workspaceContextVersion();
 
-      let liveThinkingLevel = ctx.thinkingLevel;
-      let compactionRefineSeq = 0;
-      let repeatedToolSig = "";
-      let repeatedToolStreak = 0;
-      let cachedPromptParts = buildSystemPromptParts(
+      vt.liveThinkingLevel = ctx.thinkingLevel;
+      vt.compactionRefineSeq = 0;
+      vt.repeatedToolSig = "";
+      vt.repeatedToolStreak = 0;
+      vt.cachedPromptParts = buildSystemPromptParts(
         ctx.effectiveVision,
         true,
         ctx.liveVoiceOriginalGoal || vt.spokenText,
         ctx.callSessionId,
       );
-      let cachedBaseSystemPrompt = buildSystemPrompt(
+      vt.cachedBaseSystemPrompt = buildSystemPrompt(
         ctx.effectiveVision,
         true,
         ctx.liveVoiceOriginalGoal || vt.spokenText,
         ctx.callSessionId,
       );
-      const voiceInputGuard = new InputGuard();
+      vt.voiceInputGuard = new InputGuard();
       vt.voiceInputGuard.reset(vt.turnStartedAt);
-      let cachedPromptContextVersion = workspaceContextVersion();
-      let cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
-      let turnUsedAnnotateScreen = false;
-      let turnUsedThinkingHum = false;
+      vt.cachedPromptContextVersion = workspaceContextVersion();
+      vt.cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
+      vt.turnUsedAnnotateScreen = false;
+      vt.turnUsedThinkingHum = false;
       if (ctx.activeTurnScheduler) {
         ctx.activeTurnScheduler.cancelAll();
         ctx.activeTurnScheduler = null;
@@ -111,7 +111,7 @@ export async function setupVoiceTurnObservation(
       // Universal beat-aware shallow speech scheduler shared across ALL steps of this turn:
       // keeps active in-flight clause landing smoothly while naturally dropping stale queued
       // narration whenever Halo advances to a new action or spoken beat (typing, drawing, clicking).
-      const turnSpeechSchedulerLocal = new LiveSpeechBeatScheduler({
+      vt.turnSpeechSchedulerLocal = new LiveSpeechBeatScheduler({
         turnGen: ctx.activeSharedTurnGen,
         dispatchSink: async (turnGen, clause, voice, instruct) => {
           if (!settings().autoSpeakOutcome) {
@@ -131,15 +131,15 @@ export async function setupVoiceTurnObservation(
       });
       vt.turnSpeechScheduler = vt.turnSpeechSchedulerLocal;
       ctx.activeTurnScheduler = vt.turnSpeechSchedulerLocal;
-      let turnBeatSeq = 0;
-      let activeVoiceBeatId = 0;
-      const turnHandBusLocal = new HandMotorBus({
+      vt.turnBeatSeq = 0;
+      vt.activeVoiceBeatId = 0;
+      vt.turnHandBusLocal = new HandMotorBus({
         softLiftSink: () => Native.softFinishActiveStroke().catch(() => undefined),
         hardAbortSink: () => Native.cancelActiveExecution().catch(() => undefined),
       });
       vt.turnHandBus = vt.turnHandBusLocal;
       ctx.activeTurnHandBus = vt.turnHandBusLocal;
-      const turnVisualSyncLocal = ctx.effectiveVision
+      vt.turnVisualSyncLocal = ctx.effectiveVision
         ? new LiveVisualSyncController({
             onExternalSceneShift: () => {
               if (vt.activeVoiceBeatId > 0) {
@@ -167,7 +167,7 @@ export async function setupVoiceTurnObservation(
       vt.turnVisualSync = vt.turnVisualSyncLocal;
       vt.turnVisualSyncLocal?.onFrameAnchored(obsRes.frontmostApp || runtimeState.lastFrontmostApp, obsRes.streamSeq);
       vt.turnVisualSyncLocal?.start();
-      const stepBeatRecords = new Map<
+      vt.stepBeatRecords = new Map<
         number,
         {
           timelineId: string | null;
