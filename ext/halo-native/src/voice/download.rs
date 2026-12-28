@@ -15,7 +15,6 @@ use super::types::*;
 
 pub(super) use super::runtime_probe::*;
 pub use super::runtime_probe::parse_content_range_total;
-pub(super) use super::runtime_mlx::*;
 pub(super) use super::download_chunked::*;
 
 pub(super) fn download_single_stream(
@@ -278,12 +277,6 @@ pub fn start_download(which: &str) -> Result<VoiceStatusResult, String> {
                 && let Some(dl) = map.get_mut(&which_owned)
             {
                 dl.downloaded_bytes = prior.min(total);
-            }
-        }
-
-        if failed.is_none() && which_owned == "tts" {
-            if let Err(err) = setup_tts_mlx_runtime(&which_owned, &cancel) {
-                failed = Some(err);
             }
         }
 

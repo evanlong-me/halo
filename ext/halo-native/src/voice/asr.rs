@@ -10,19 +10,8 @@ use super::types::*;
 
 pub(super) fn shutdown_tts_daemon() {
     TTS_PREWARM_STARTED.store(false, Ordering::SeqCst);
-    if let Ok(mut cancel_slot) = tts_cancel_stdin_slot().lock() {
-        *cancel_slot = None;
-    }
-    if let Ok(mut slot) = tts_daemon_slot().lock()
-        && let Some(mut d) = slot.take()
-    {
-        if let Ok(mut stdin) = d.stdin.lock() {
-            let _ = stdin.write_all(b"{\"cmd\":\"quit\"}\n");
-            let _ = stdin.flush();
-        }
-        let _ = d.child.kill();
-        let _ = d.child.wait();
-    }
+    #[cfg(target_os = "macos")]
+    super::qwen_tts_engine::shutdown_tts_engine();
 }
 
 pub(super) fn shutdown_asr_daemon() {

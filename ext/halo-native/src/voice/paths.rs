@@ -1,8 +1,8 @@
 #![allow(unused_imports)]
 //! Local on-device Voice Engine for Halo:
 //!  - STT: Qwen3-ASR 0.6B via embedded zero-dependency pure-C Accelerate engine (`halo-qwen-asr`)
-//!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via Apple Silicon MLX warm daemon (`halo_qwen_tts.py`)
-//!         at highest native lossless 24 kHz WAV quality with dynamic speaker discovery
+//!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via pure-Rust Candle Metal streaming engine
+//!         at highest native lossless 24 kHz PCM16 quality with dynamic speaker discovery
 //!  - Mic & Realtime Audio Out: 100% pure-Rust in-process CoreAudio (`audio_native.rs`)
 //!  - Acceleration: Global + China smart mirror speed-racing (ModelScope / HF-Mirror / HuggingFace
 //!         + Aliyun / TUNA / PyPI) & 8-connection parallel chunked Range downloads
@@ -12,7 +12,6 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use super::asr::ensure_warm_asr_daemon;
-use super::tts::ensure_warm_tts_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -33,18 +32,6 @@ pub(super) fn app_support_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("Library/Application Support/me.evanlong.halo")
-}
-
-pub(super) fn tts_venv_dir() -> PathBuf {
-    app_support_dir().join("tts-venv")
-}
-
-pub(super) fn tts_venv_python() -> PathBuf {
-    tts_venv_dir().join("bin/python3")
-}
-
-pub(super) fn tts_venv_marker() -> PathBuf {
-    tts_venv_dir().join(".mlx_audio_ready")
 }
 
 pub(super) fn model_dir(which: &str) -> Result<PathBuf, String> {
@@ -85,13 +72,7 @@ pub fn is_model_ready(which: &str) -> bool {
             .map(|m| m.is_file() && m.len() >= f.min_valid_bytes)
             .unwrap_or(false)
     });
-    if !weights_ok {
-        return false;
-    }
-    if which == "tts" {
-        return tts_venv_python().exists() && tts_venv_marker().exists();
-    }
-    true
+    weights_ok
 }
 
 pub(super) fn part_path_for(dir: &Path, rel_name: &str) -> PathBuf {
@@ -258,20 +239,19 @@ pub(super) fn refresh_speaking_state() -> bool {
 }
 
 pub fn prewarm_tts_async() {
-    if cfg!(test) || !is_model_ready("tts") {
-        return;
-    }
-    if TTS_PREWARM_STARTED
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
+    #[cfg(target_os = "macos")]
     {
-        return;
-    }
-    std::thread::spawn(|| {
-        if let Ok(mut slot) = tts_daemon_slot().lock() {
-            let _ = ensure_warm_tts_daemon(&mut slot);
+        if cfg!(test) || !is_model_ready("tts") {
+            return;
         }
-    });
+        if TTS_PREWARM_STARTED
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        super::qwen_tts_engine::prewarm_tts_engine();
+    }
 }
 
 pub fn prewarm_asr_async() {

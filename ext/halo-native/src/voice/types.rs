@@ -1,8 +1,8 @@
 #![allow(unused_imports)]
 //! Local on-device Voice Engine for Halo:
 //!  - STT: Qwen3-ASR 0.6B via embedded zero-dependency pure-C Accelerate engine (`halo-qwen-asr`)
-//!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via Apple Silicon MLX warm daemon (`halo_qwen_tts.py`)
-//!         at highest native lossless 24 kHz WAV quality with dynamic speaker discovery
+//!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via pure-Rust Candle Metal streaming engine
+//!         at highest native lossless 24 kHz PCM16 quality with dynamic speaker discovery
 //!  - Mic & Realtime Audio Out: 100% pure-Rust in-process CoreAudio (`audio_native.rs`)
 //!  - Acceleration: Global + China smart mirror speed-racing (ModelScope / HF-Mirror / HuggingFace
 //!         + Aliyun / TUNA / PyPI) & 8-connection parallel chunked Range downloads
@@ -12,7 +12,6 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use super::asr::ensure_warm_asr_daemon;
-use super::tts::ensure_warm_tts_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -39,11 +38,6 @@ pub(super) struct ActiveDownload {
     pub(super) current_file: String,
     pub(super) error: Option<String>,
     pub(super) running: bool,
-}
-
-pub(super) struct WarmTtsDaemon {
-    pub(super) child: Child,
-    pub(super) stdin: Arc<Mutex<ChildStdin>>,
 }
 
 pub(super) struct WarmAsrDaemon {
@@ -112,9 +106,7 @@ impl TtsTurnRouter {
 
 pub(super) static DOWNLOADS: OnceLock<Mutex<HashMap<String, ActiveDownload>>> = OnceLock::new();
 pub(super) static SPEAKING_CHILD: OnceLock<Mutex<Option<(Child, PathBuf)>>> = OnceLock::new();
-pub(super) static TTS_DAEMON: OnceLock<Mutex<Option<WarmTtsDaemon>>> = OnceLock::new();
 pub(super) static ASR_DAEMON: OnceLock<Mutex<Option<WarmAsrDaemon>>> = OnceLock::new();
-pub(super) static TTS_CANCEL_STDIN: OnceLock<Mutex<Option<Arc<Mutex<ChildStdin>>>>> = OnceLock::new();
 pub(super) static TTS_TURN_ROUTER: OnceLock<Mutex<TtsTurnRouter>> = OnceLock::new();
 pub(super) static TTS_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 pub(super) static ASR_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
@@ -155,16 +147,8 @@ pub(super) fn speaking_slot() -> &'static Mutex<Option<(Child, PathBuf)>> {
     SPEAKING_CHILD.get_or_init(|| Mutex::new(None))
 }
 
-pub(super) fn tts_daemon_slot() -> &'static Mutex<Option<WarmTtsDaemon>> {
-    TTS_DAEMON.get_or_init(|| Mutex::new(None))
-}
-
 pub(super) fn asr_daemon_slot() -> &'static Mutex<Option<WarmAsrDaemon>> {
     ASR_DAEMON.get_or_init(|| Mutex::new(None))
-}
-
-pub(super) fn tts_cancel_stdin_slot() -> &'static Mutex<Option<Arc<Mutex<ChildStdin>>>> {
-    TTS_CANCEL_STDIN.get_or_init(|| Mutex::new(None))
 }
 
 pub(super) fn voice_metadata(raw_key: &str) -> (String, String, String) {

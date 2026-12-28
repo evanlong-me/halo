@@ -1,18 +1,17 @@
 #![allow(unused_imports)]
 //! Local on-device Voice Engine for Halo:
 //!  - STT: Qwen3-ASR 0.6B via embedded zero-dependency pure-C Accelerate engine (`halo-qwen-asr`)
-//!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via Apple Silicon MLX warm daemon (`halo_qwen_tts.py`)
-//!         at highest native lossless 24 kHz WAV quality with dynamic speaker discovery
+//!  - TTS: Qwen3-TTS 1.7B CustomVoice 8-bit via pure-Rust Candle Metal streaming engine
+//!         at highest native lossless 24 kHz PCM16 quality with dynamic speaker discovery
 //!  - Mic & Realtime Audio Out: 100% pure-Rust in-process CoreAudio (`audio_native.rs`)
-//!  - Acceleration: Global + China smart mirror speed-racing (ModelScope / HF-Mirror / HuggingFace
-//!         + Aliyun / TUNA / PyPI) & 8-connection parallel chunked Range downloads
+//!  - Acceleration: Global + China smart mirror speed-racing (ModelScope / HF-Mirror / HuggingFace)
+//!         & 8-connection parallel chunked Range downloads
 //!
 //! Models are NEVER downloaded automatically; the user downloads them on-demand inside Halo.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use super::asr::ensure_warm_asr_daemon;
-use super::tts::ensure_warm_tts_daemon;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -25,8 +24,6 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
 
-
-pub(super) const QWEN_TTS_SCRIPT: &str = include_str!("../../helper/halo_qwen_tts.py");
 
 /// Number of concurrent HTTP Range streams for large weight files (>= 8 MB).
 pub(super) const PARALLEL_CHUNKS: usize = 8;
@@ -97,12 +94,6 @@ pub(super) const TTS_MIRRORS: &[MirrorHost] = &[
         label: "海外节点",
         base_url: "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit/resolve/main",
     },
-];
-
-pub(super) const PYPI_MIRRORS: &[(&str, &str)] = &[
-    ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple/"),
-    ("清华 TUNA 镜像", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
-    ("PyPI 全球节点", "https://pypi.org/simple/"),
 ];
 
 pub(super) const ASR_FILES: &[ModelFileSpec] = &[

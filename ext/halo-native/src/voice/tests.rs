@@ -99,4 +99,52 @@ mod tests {
         assert!(is_new_103);
         assert!(gen103 > gen102);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mlx_affine_u8_dequantize_and_text_helpers_work() {
+        use super::super::qwen_tts_engine::{detect_language, split_sentences};
+        use super::super::qwen_tts_weights::dequantize_mlx_affine_u8;
+
+        // 1 row, 1 packed U32 (4 cols), group_size = 4, scale = 0.5, bias = -1.0
+        let packed = [2u8, 4u8, 6u8, 10u8];
+        let got = dequantize_mlx_affine_u8(&packed, &[0.5], &[-1.0], 1, 1, 4)
+            .expect("dequantize should succeed");
+        assert_eq!(got, vec![0.0, 1.0, 2.0, 4.0]);
+
+        assert_eq!(detect_language("你好世界"), "chinese");
+        assert_eq!(detect_language("こんにちは"), "japanese");
+        assert_eq!(detect_language("안녕하세요"), "korean");
+        assert_eq!(detect_language("Hello world"), "english");
+        assert_eq!(detect_language("12345"), "auto");
+
+        let long = "第一句话有点长，但是应该可以完整保留。第二句话也很清晰！短尾";
+        let segs = split_sentences(long, 18);
+        assert!(segs.len() >= 2, "segs={segs:?}");
+        assert!(segs.last().unwrap().contains("短尾"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn qwen_tts_native_synthesizes_local_model_when_installed() {
+        if !is_model_ready("tts") {
+            return;
+        }
+        let (pcm, sr) = super::super::qwen_tts_engine::synthesize_segment_pcm16_for_test(
+            "你好",
+            "Vivian",
+        )
+        .expect("pure-Rust Qwen3-TTS should synthesize locally on Metal without Python");
+        assert_eq!(sr, 24_000);
+        assert!(pcm.len() >= 4800, "expected >= 100ms @ 24kHz PCM16, got {} bytes", pcm.len());
+        let mut sum_sq = 0.0_f64;
+        let samples = pcm.len() / 2;
+        for c in pcm.chunks_exact(2) {
+            let v = i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0;
+            assert!(v.is_finite());
+            sum_sq += v * v;
+        }
+        let rms = (sum_sq / samples as f64).sqrt();
+        assert!(rms > 0.002, "synthesized audio RMS unexpectedly silent: {rms}");
+    }
 }

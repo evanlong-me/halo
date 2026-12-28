@@ -1,6 +1,11 @@
 mod download_chunked;
 mod paths;
-mod runtime_mlx;
+#[cfg(target_os = "macos")]
+mod qwen_tts_engine;
+#[cfg(target_os = "macos")]
+mod qwen_tts_synth;
+#[cfg(target_os = "macos")]
+mod qwen_tts_weights;
 mod runtime_probe;
 mod sensevoice;
 mod specs;
