@@ -52,10 +52,10 @@ Requires **macOS 14+ (Apple Silicon)**, **Rust** (`rustup`), and **[nsh](https:/
 ```sh
 git clone https://github.com/evanlong-me/halo.git
 cd halo
-./scripts/install-macos.sh
+nsh run
 ```
 
-`install-macos.sh` builds `Halo.app`, signs it with a persistent local certificate in your keychain so macOS permissions survive rebuilds, and installs it to `/Applications/Halo.app`.
+To build a standalone macOS bundle at `.nsh/out/Halo.app`, run `nsh package --target macos --arch arm64`.
 
 ## Shortcuts & Permissions
 

@@ -52,10 +52,10 @@ xattr -cr /Applications/Halo.app
 ```sh
 git clone https://github.com/evanlong-me/halo.git
 cd halo
-./scripts/install-macos.sh
+nsh run
 ```
 
-`install-macos.sh` 会自动打包、在本机钥匙串生成持久签名证书（重编后保留系统权限）并安装至 `/Applications/Halo.app`。
+如需打包独立 macOS 应用至 `.nsh/out/Halo.app`，运行 `nsh package --target macos --arch arm64`。
 
 ## 快捷键与权限
 

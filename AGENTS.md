@@ -1,38 +1,31 @@
 # Halo 仓库开发、更新与发布规则
 
-本仓库同时包含 **macOS 桌面端应用**（根目录 `App.tsx`、`src/`、`ext/halo-native/`、`scripts/`、`nsh.json`）与 **Web 官网**（`web/` 目录，含 `/updates/` R2 自动更新分发路由）。两者必须严格分离构建、提交、推送与发布流程。
+本仓库同时包含 **macOS 桌面端应用**（根目录 `App.tsx`、`src/`、`ext/halo-native/`、`nsh.json`）与 **Web 官网**（`web/` 目录，含 `/updates/` R2 自动更新分发路由）。两者必须严格分离提交与推送，所有测试、OTA 更新、DMG 发版与 Web 部署均由 GitHub Actions CI/CD 统一执行。
 
-> **安全红线**：NSH 自动更新签名私钥及 Webhook 密钥全部保存在本机 `~/.halo-release-keys/`，**严禁**复制到仓库内、回显明文或提交至 Git。
+> **安全红线**：NSH 自动更新签名私钥及 Webhook 密钥统一存放在 GitHub Actions Secrets（本机 `~/.halo-release-keys/` 仅作离线备份），**严禁**复制到仓库内、回显明文或提交至 Git。
 
 ## 1. 桌面端（Halo.app）标准交付流程
 
-每次修改桌面端代码后，按以下顺序执行：
-
-1. **校验与测试**
-   - `./web/node_modules/.bin/tsc -p tsconfig.json --noEmit`
-   - `nsh check`
-   - `nsh test App.test.tsx`（注意不要用无参 `nsh test`，它会误扫 `web/lib/*.test.ts`）
-   - 若改动了 `ext/halo-native/`，额外执行 `cargo test --manifest-path ext/halo-native/Cargo.toml`
-2. **发版与分发**
-   - **公开安装包（GitHub Releases）**：递增 `nsh.json` 的 `version` 后打 `v<version>` tag 并推送，由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 自动构建、签名并发布 `Halo-<version>-macos-arm64.dmg` 与 `SHA256SUMS.txt`。
-   - **可选 R2 OTA 热更新（仅改动 TS/TSX，不改 Rust 原生桥）**：`./scripts/release.sh --hot --bump-build --notes "<简短中文更新说明>"`，上传签名 `.nshpkg` 至 Cloudflare R2（`https://halo.evanlong.me/updates/latest.json`）。
-   - **可选 R2 OTA 全量壳更新**：`./scripts/release.sh --full --bump-build --notes "<简短中文更新说明>"`，递增 `nsh.json` 的 patch `version` 与 `build` 号并上传 `.tar.gz` 与 `latest.json`。
-   - `./scripts/install-macos.sh` **仅用于全新机器首次装壳**或本地直接构建安装。
-3. **自动提交并推送桌面端代码**
-   - 确认发版成功后，**无需等待用户再次确认**，直接 `git add`（仅包含桌面端相关文件与根目录配置，如递增后的 `nsh.json`）、`git commit` 并 `git push origin main`。
+1. **校验与测试（CI 为权威门禁）**
+   - 推送 `main` 或发起 PR 后，[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会自动执行 `nsh check`、`tsc -p tsconfig.json --noEmit`、`nsh test App.test.tsx`、`cargo check --manifest-path ext/halo-cursor/Cargo.toml` 与 `cargo test --manifest-path ext/halo-native/Cargo.toml`。
+   - 本地开发如需快速预检，可按需运行上述单条命令（注意不要用无参 `nsh test`，它会误扫 `web/lib/*.test.ts`）。
+2. **提交并推送**
+   - 仅 `git add` 桌面端相关文件与根目录配置，确认无 `web/` 改动混入后直接 `git commit` 并 `git push origin main`。
+   - **禁止**在计划打 tag 发版的 commit message 中写入 `[skip ci]`（否则 GitHub Actions 会跳过该 tag 触发的 Release workflow）。
+3. **发版与 OTA 更新（全在 GitHub Actions）**
+   - **全量发版（公开 DMG + R2 全量壳 OTA + Webhook）**：递增 `nsh.json` 的 `version` 与 `build` 后提交并推送 `main`，等 `CI` 跑完（避免同时争抢两台 `macos-15` runner），再打并推送 `v<version>` tag；[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动完成校验、打包签名、发布 `Halo-<version>-macos-arm64.dmg` 与 `SHA256SUMS.txt` 至 GitHub Releases、上传 `.tar.gz` 与签名 `latest.json` 至 Cloudflare R2 并触发客户端实时推送 Webhook。
+   - **热更新 OTA（仅改动 TS/TSX，不改 Rust 原生桥）**：递增 `nsh.json` 的 `build` 并推送 `main` 后，执行 `gh workflow run release.yml -f mode=hot -f notes "<简短中文更新说明>"`（或在 GitHub Actions UI 手动触发 `Release` 选择 `hot`），自动打包签名 `.nshpkg` 与 `latest.json` 上传至 R2 并触发 Webhook。
 
 ## 2. Web 端（`web/`）标准交付流程（与桌面端分开提交与推送）
 
-每次修改 `web/` 端代码后，按以下顺序自动完成，**做完并校验通过后必须自动提交并推送，不要停下来等用户催促**：
-
-1. **校验与测试**（在 `web/` 目录下执行）
-   - `pnpm typecheck && pnpm test && pnpm lint`
+1. **校验与测试**
+   - 本地可按需在 `web/` 下运行 `pnpm typecheck && pnpm test && pnpm lint`；推送后 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会自动执行完整校验。
 2. **自动单独提交并推送**
    - **严格分开提交与推送**：桌面端改动与 `web/` 改动**不要混在同一个 commit 中提交或一起推送**。
    - `web/` 相关 commit 统一使用 `(web)` scope（如 `feat(web): ...`、`fix(web): ...`、`style(web): ...`）。
-   - 校验通过后直接 `git add web/`、`git commit` 并 `git push origin main`。
-3. **部署到 Cloudflare Workers**
-   - 在 `web/` 目录下执行 `pnpm run deploy`（注意不要用 `pnpm deploy`，那是 pnpm 内置子命令；仅在需要手动部署上线时执行，推送 `origin/main` 始终自动执行）。
+   - 确认仅含 `web/` 改动后直接 `git add web/`、`git commit` 并 `git push origin main`。
+3. **自动部署到 Cloudflare Workers**
+   - `web/` 改动推送至 `main` 且 `Web (typecheck, test, lint)` 绿灯后，CI 的 `deploy-web` job 会自动执行 `pnpm run deploy` 上线 Cloudflare Workers（需要配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` Secrets）。
 
 ## 3. 「眼-手-嘴合一」实时视频流、语音与行动同步架构原则（通用「人感」红线，禁止后续优化回退）
 
