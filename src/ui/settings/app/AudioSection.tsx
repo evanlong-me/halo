@@ -5,6 +5,8 @@ import { playSfx, syncSfxEnabled } from "../../../agent/voice/sfx";
 import {
   getVoiceDialectProfile,
   getVoiceReadinessSummary,
+  isFastSenseVoiceReady,
+  isQwenAsrReady,
   isTtsReady,
   previewingVoiceId,
   previewLocalVoice,
@@ -171,8 +173,16 @@ export function createOfflineVoiceRenderers(
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
               {settings().localAsrEngine === "qwen"
-                ? "1.75 GB · 方言与中英混说高精度"
-                : "228 MB · 30–80 ms 极速流式识别"}
+                ? isQwenAsrReady()
+                  ? "1.75 GB · 方言与中英混说高精度"
+                  : isFastSenseVoiceReady()
+                    ? "尚未下载 Qwen3 离线包 · 当前自动回退 SenseVoice"
+                    : "1.75 GB · 需在下方下载多语言高精度识别包"
+                : isFastSenseVoiceReady()
+                  ? "228 MB · 30–80 ms 极速流式识别"
+                  : isQwenAsrReady()
+                    ? "尚未下载 SenseVoice 离线包 · 当前自动回退 Qwen3"
+                    : "228 MB · 需在下方下载极速流式识别包"}
             </Text>
           </View>
           <SegmentedControl<"sensevoice" | "qwen">

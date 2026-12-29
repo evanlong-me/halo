@@ -22,6 +22,136 @@ import {
   isSameHotkey,
 } from "./hotkeys";
 import { settings } from "../llm/providers";
+import type { PttHotkeyConfig } from "../native";
+
+export function shouldHandleStopBackFromTap(params: {
+  isDefaultEsc: boolean;
+  winFocused: boolean;
+  pttCapturing: boolean;
+  liveActive: boolean;
+  liveConnecting: boolean;
+  agentStatus: string;
+}): boolean {
+  if (params.isDefaultEsc) {
+    if (params.winFocused) {
+      // Let `keymap.bind("escape")` handle focused window Escape once without double-firing
+      return false;
+    }
+    return (
+      params.liveActive ||
+      params.liveConnecting ||
+      params.agentStatus === "running" ||
+      params.agentStatus === "paused"
+    );
+  }
+  return (
+    params.winFocused ||
+    params.pttCapturing ||
+    params.liveActive ||
+    params.liveConnecting ||
+    params.agentStatus === "running" ||
+    params.agentStatus === "paused"
+  );
+}
+
+export function createWindowShortcutCoordinator(deps: {
+  register: (shortcut: string, onPress: () => void) => Promise<boolean>;
+  unregister: (shortcut: string) => void;
+  onPress: () => void;
+  onResolved: (params: {
+    cfg: PttHotkeyConfig;
+    label: string;
+    handledByGlobalShortcut: boolean;
+    registeredShortcut: string | null;
+  }) => void;
+}) {
+  let registeredGlobalShortcut: string | null = null;
+  let lastRequestedSig: string | null = null;
+  let lastAppliedSig: string | null = null;
+  let syncSeq = 0;
+  let syncChain: Promise<void> = Promise.resolve();
+
+  const apply = (cfg: PttHotkeyConfig): Promise<void> => {
+    const sig = `${cfg.mode}:${cfg.keyCode}:${cfg.modifiers}:${cfg.label}`;
+    if (sig === lastRequestedSig) {
+      return syncChain;
+    }
+    lastRequestedSig = sig;
+    const mySeq = ++syncSeq;
+
+    syncChain = syncChain
+      .then(async () => {
+        if (mySeq !== syncSeq) return;
+        if (registeredGlobalShortcut) {
+          deps.unregister(registeredGlobalShortcut);
+          registeredGlobalShortcut = null;
+        }
+        const shortcutStr = hotkeyConfigToGlobalShortcutString(cfg);
+        if (shortcutStr) {
+          const ok = await deps.register(shortcutStr, deps.onPress);
+          if (mySeq !== syncSeq) {
+            if (ok) deps.unregister(shortcutStr);
+            return;
+          }
+          if (ok) {
+            registeredGlobalShortcut = shortcutStr;
+            lastAppliedSig = sig;
+            deps.onResolved({
+              cfg,
+              label: cfg.label,
+              handledByGlobalShortcut: true,
+              registeredShortcut: shortcutStr,
+            });
+            return;
+          }
+          if (isSameHotkey(cfg, DEFAULT_WINDOW_TOGGLE_HOTKEY)) {
+            const okShift = await deps.register("ctrl+shift+space", deps.onPress);
+            if (mySeq !== syncSeq) {
+              if (okShift) deps.unregister("ctrl+shift+space");
+              return;
+            }
+            if (okShift) {
+              registeredGlobalShortcut = "ctrl+shift+space";
+              lastAppliedSig = sig;
+              deps.onResolved({
+                cfg,
+                label: "⌃ ⇧ Space",
+                handledByGlobalShortcut: true,
+                registeredShortcut: "ctrl+shift+space",
+              });
+              return;
+            }
+          }
+        }
+        lastAppliedSig = sig;
+        deps.onResolved({
+          cfg,
+          label: cfg.label,
+          handledByGlobalShortcut: false,
+          registeredShortcut: null,
+        });
+      })
+      .catch(() => {
+        if (mySeq === syncSeq) {
+          lastAppliedSig = sig;
+          deps.onResolved({
+            cfg,
+            label: cfg.label,
+            handledByGlobalShortcut: false,
+            registeredShortcut: null,
+          });
+        }
+      });
+
+    return syncChain;
+  };
+
+  return {
+    apply,
+    getRegisteredShortcut: () => registeredGlobalShortcut,
+    getLastAppliedSignature: () => lastAppliedSig,
+  };
+}
 
 export function setupGlobalShortcuts(params: {
   shortcutLabel: { set: (v: string) => void };
@@ -47,65 +177,39 @@ export function setupGlobalShortcuts(params: {
       },
       onStopBack: () => {
         const winFocused = Boolean(Window.get("main")?.state()?.focused);
+        const isDefaultEsc = isSameHotkey(settings().stopBackHotkey, DEFAULT_STOP_BACK_HOTKEY);
         if (
-          winFocused ||
-          pttCapturing() ||
-          realtimeLiveActive() ||
-          realtimeLiveConnecting() ||
-          agentStatus() === "running"
+          shouldHandleStopBackFromTap({
+            isDefaultEsc,
+            winFocused,
+            pttCapturing: pttCapturing(),
+            liveActive: realtimeLiveActive(),
+            liveConnecting: realtimeLiveConnecting(),
+            agentStatus: agentStatus(),
+          })
         ) {
           params.handleStopOrBack();
         }
       },
     });
 
-    let registeredGlobalShortcut: string | null = null;
-    let windowShortcutSyncSeq = 0;
+    const coordinator = createWindowShortcutCoordinator({
+      register: (shortcut, onPress) => GlobalShortcut.register(shortcut, onPress),
+      unregister: (shortcut) => GlobalShortcut.unregister(shortcut),
+      onPress: () => params.toggleMainWindow(false),
+      onResolved: ({ cfg, label, handledByGlobalShortcut }) => {
+        params.shortcutLabel.set(label);
+        setWindowToggleHandledByGlobalShortcut(handledByGlobalShortcut);
+        void syncPttConfig({
+          windowToggleHotkey: cfg,
+          windowToggleEnabled: !handledByGlobalShortcut,
+        });
+      },
+    });
+
     effect(() => {
       const cfg = settings().windowToggleHotkey;
-      const mySeq = ++windowShortcutSyncSeq;
-      void (async () => {
-        if (registeredGlobalShortcut) {
-          GlobalShortcut.unregister(registeredGlobalShortcut);
-          registeredGlobalShortcut = null;
-        }
-        const shortcutStr = hotkeyConfigToGlobalShortcutString(cfg);
-        if (shortcutStr) {
-          const ok = await GlobalShortcut.register(shortcutStr, () =>
-            params.toggleMainWindow(false),
-          );
-          if (mySeq !== windowShortcutSyncSeq) {
-            if (ok) GlobalShortcut.unregister(shortcutStr);
-            return;
-          }
-          if (ok) {
-            registeredGlobalShortcut = shortcutStr;
-            params.shortcutLabel.set(cfg.label);
-            setWindowToggleHandledByGlobalShortcut(true);
-            void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: false });
-            return;
-          }
-          if (isSameHotkey(cfg, DEFAULT_WINDOW_TOGGLE_HOTKEY)) {
-            const okShift = await GlobalShortcut.register("ctrl+shift+space", () =>
-              params.toggleMainWindow(false),
-            );
-            if (mySeq !== windowShortcutSyncSeq) {
-              if (okShift) GlobalShortcut.unregister("ctrl+shift+space");
-              return;
-            }
-            if (okShift) {
-              registeredGlobalShortcut = "ctrl+shift+space";
-              params.shortcutLabel.set("⌃ ⇧ Space");
-              setWindowToggleHandledByGlobalShortcut(true);
-              void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: false });
-              return;
-            }
-          }
-        }
-        params.shortcutLabel.set(cfg.label);
-        setWindowToggleHandledByGlobalShortcut(false);
-        void syncPttConfig({ windowToggleHotkey: cfg, windowToggleEnabled: true });
-      })();
+      void coordinator.apply(cfg);
     });
   }
 

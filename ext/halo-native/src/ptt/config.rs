@@ -208,6 +208,10 @@ pub(super) static TAP_STATE: OnceLock<Mutex<TapState>> = OnceLock::new();
 pub(super) static TAP_THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
 pub(super) static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+#[cfg(target_os = "macos")]
+pub(super) static TAP_RUNLOOP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+#[cfg(target_os = "macos")]
+pub(super) static LAST_TAP_HEALTH_CHECK_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Lock-free physical mouse activity counters fed by the listen-only HID `CGEventTap`
 /// (excluding Halo's own `HALO_EVENT_TAG` synthetic events and active agent mouse ops).

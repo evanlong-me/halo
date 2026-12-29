@@ -169,7 +169,7 @@ function HaloApp() {
       // First press interrupts active realtime speech/task without hanging up the live call
     } else if (realtimeLiveActive() || realtimeLiveConnecting()) {
       void stopRealtimeLiveCall();
-    } else if (agentStatus() === "running") {
+    } else if (agentStatus() === "running" || agentStatus() === "paused") {
       stopTask();
     } else if (activeTab() === "trajectories" && trajectoryDetailOpen() && activeAgent() !== null) {
       playSfx("back");

@@ -1,6 +1,7 @@
 import "../helpers/test-utils";
 import { expect, test } from "nsh/test";
 import { DEFAULT_PTT_HOTKEY, DEFAULT_STOP_BACK_HOTKEY, DEFAULT_WINDOW_TOGGLE_HOTKEY, hotkeyConfigToGlobalShortcutString } from "../../src/llm/providers";
+import { createWindowShortcutCoordinator, shouldHandleStopBackFromTap } from "../../src/app/shortcuts";
 import { resolveMainHeaderStatus, type HeaderStatusInput } from "../../src/ui/home";
 
 test("resolves all horizontal header statuses inline beside logo with accurate live state", () => {
@@ -253,4 +254,122 @@ test("window_toggle and stop_back defaults and GlobalShortcut string conversion 
       label: "F6",
     }),
   ).toBe("f6");
+});
+
+test("window shortcut coordinator deduplicates unchanged configs and serializes rapid changes without dropping the latest registration", async () => {
+  const events: string[] = [];
+  let resolveFirst!: (v: boolean) => void;
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((res) => {
+    markFirstStarted = res;
+  });
+  const active = new Set<string>();
+
+  const coord = createWindowShortcutCoordinator({
+    register: (shortcut) => {
+      events.push(`reg:${shortcut}`);
+      if (shortcut === "ctrl+space") {
+        markFirstStarted();
+        return new Promise<boolean>((res) => {
+          resolveFirst = (ok) => {
+            if (ok) active.add(shortcut);
+            res(ok);
+          };
+        });
+      }
+      active.add(shortcut);
+      return Promise.resolve(true);
+    },
+    unregister: (shortcut) => {
+      events.push(`unreg:${shortcut}`);
+      active.delete(shortcut);
+    },
+    onPress: () => undefined,
+    onResolved: ({ label, handledByGlobalShortcut, registeredShortcut }) => {
+      events.push(`resolved:${label}:${handledByGlobalShortcut}:${registeredShortcut ?? "none"}`);
+    },
+  });
+
+  const p1 = coord.apply(DEFAULT_WINDOW_TOGGLE_HOTKEY);
+  // Wait for the serialized promise chain to invoke `register("ctrl+space")`
+  await firstStarted;
+  // Identical config re-trigger is deduplicated (no unregister/register churn)
+  void coord.apply({ ...DEFAULT_WINDOW_TOGGLE_HOTKEY });
+
+  const customCfg = {
+    mode: "key_combo" as const,
+    keyCode: 4, // H
+    modifiers: 0x0010_0000 | 0x0002_0000, // Cmd + Shift
+    label: "⌘ ⇧ H",
+  };
+  const p2 = coord.apply(customCfg);
+
+  resolveFirst(true);
+  await Promise.all([p1, p2]);
+
+  expect(coord.getRegisteredShortcut()).toBe("shift+cmd+h");
+  expect(active.has("shift+cmd+h")).toBe(true);
+  expect(active.has("ctrl+space")).toBe(false);
+  expect(events.filter((e) => e === "reg:ctrl+space").length).toBe(1);
+  expect(events[events.length - 1]).toBe("resolved:⌘ ⇧ H:true:shift+cmd+h");
+
+  // Re-applying same active config does nothing
+  const lenBefore = events.length;
+  await coord.apply({ ...customCfg });
+  expect(events.length).toBe(lenBefore);
+
+  // Single-modifier hotkey hands control back to CGEventTap
+  await coord.apply({
+    mode: "single_modifier",
+    keyCode: 62, // Right Control
+    modifiers: 0,
+    label: "右 ⌃",
+  });
+  expect(coord.getRegisteredShortcut()).toBeNull();
+  expect(active.size).toBe(0);
+  expect(events[events.length - 1]).toBe("resolved:右 ⌃:false:none");
+});
+
+test("window shortcut coordinator falls back to ctrl+shift+space when default ctrl+space is taken", async () => {
+  const registered: string[] = [];
+  let resolvedLabel = "";
+  let resolvedHandled = false;
+  const coord = createWindowShortcutCoordinator({
+    register: async (shortcut) => {
+      registered.push(shortcut);
+      return shortcut === "ctrl+shift+space";
+    },
+    unregister: () => undefined,
+    onPress: () => undefined,
+    onResolved: ({ label, handledByGlobalShortcut }) => {
+      resolvedLabel = label;
+      resolvedHandled = handledByGlobalShortcut;
+    },
+  });
+
+  await coord.apply(DEFAULT_WINDOW_TOGGLE_HOTKEY);
+  expect(registered).toEqual(["ctrl+space", "ctrl+shift+space"]);
+  expect(resolvedLabel).toBe("⌃ ⇧ Space");
+  expect(resolvedHandled).toBe(true);
+  expect(coord.getRegisteredShortcut()).toBe("ctrl+shift+space");
+});
+
+test("shouldHandleStopBackFromTap handles unfocused default Esc cleanly without double-firing focused Esc", () => {
+  const idle = {
+    winFocused: false,
+    pttCapturing: false,
+    liveActive: false,
+    liveConnecting: false,
+    agentStatus: "idle",
+  };
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: true })).toBe(false);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: true, winFocused: true })).toBe(false);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: true, agentStatus: "running" })).toBe(true);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: true, agentStatus: "paused" })).toBe(true);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: true, liveActive: true })).toBe(true);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: true, liveConnecting: true })).toBe(true);
+
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: false, winFocused: true })).toBe(true);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: false, agentStatus: "paused" })).toBe(true);
+  expect(shouldHandleStopBackFromTap({ ...idle, isDefaultEsc: false })).toBe(false);
 });

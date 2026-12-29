@@ -50,7 +50,7 @@ function resetHotkeyToDefault(target: VoiceHotkeyTarget) {
     });
   } else if (target === "stop_back") {
     setStopBackHotkey({ ...DEFAULT_STOP_BACK_HOTKEY });
-    void syncPttConfig({ stopBackHotkey: DEFAULT_STOP_BACK_HOTKEY, stopBackEnabled: false });
+    void syncPttConfig({ stopBackHotkey: DEFAULT_STOP_BACK_HOTKEY, stopBackEnabled: true });
     voiceNotice.set({ ok: true, text: `停止或返回已恢复为 ${DEFAULT_STOP_BACK_HOTKEY.label}` });
   } else {
     setPttHotkey({ ...DEFAULT_PTT_HOTKEY });
@@ -59,17 +59,24 @@ function resetHotkeyToDefault(target: VoiceHotkeyTarget) {
   }
 }
 
-function toggleCaptureForTarget(target: VoiceHotkeyTarget) {
+async function toggleCaptureForTarget(target: VoiceHotkeyTarget) {
   if (pttCapturingTarget() === target) {
     void cancelPttKeyCapture();
     return;
   }
-  void startPttKeyCapture(target, (spec, tgt) => {
+  const ok = await startPttKeyCapture(target, (spec, tgt) => {
     voiceNotice.set({
       ok: true,
       text: `${hotkeyTargetName(tgt)}已设为 ${formatHotkeySymbol(spec.label)}`,
     });
   });
+  if (!ok) {
+    playSfx("error");
+    voiceNotice.set({
+      ok: false,
+      text: "无法开始录制：请先在「系统权限」开启辅助功能权限",
+    });
+  }
 }
 
 export function renderHotkeySlot(opts: {

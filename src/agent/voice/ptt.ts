@@ -1,6 +1,5 @@
 import { signal } from "nsh";
 import {
-  DEFAULT_STOP_BACK_HOTKEY,
   formatHotkeySymbol,
   isSameHotkey,
   setLiveToggleHotkey,
@@ -23,6 +22,7 @@ import { voiceNotice } from "./index";
 export const pttPressed = signal(false);
 export const pttCapturing = signal(false);
 export const pttCapturingTarget = signal<VoiceHotkeyTarget | null>(null);
+export const pttTapActive = signal(true);
 
 const MIN_SINGLE_MODIFIER_HOLD_MS = 220;
 
@@ -56,15 +56,19 @@ export async function syncPttConfig(override?: {
   stopBackEnabled?: boolean;
 }): Promise<boolean> {
   const s = settings();
+  const pttEnabled = override?.pttEnabled ?? s.pttEnabled;
+  if (!pttEnabled && pttPressed()) {
+    pttPressed.set(false);
+    handlers?.onPttRelease(0, true);
+  }
   const stopCfg = override?.stopBackHotkey ?? s.stopBackHotkey;
-  const stopTapEnabled =
-    override?.stopBackEnabled ?? !isSameHotkey(stopCfg, DEFAULT_STOP_BACK_HOTKEY);
+  const stopTapEnabled = override?.stopBackEnabled ?? true;
   const winTapEnabled =
     override?.windowToggleEnabled ?? !windowToggleHandledByGlobalShortcut;
   try {
     const res = await Native.pttStart({
       config: override?.pttHotkey ?? s.pttHotkey,
-      pttEnabled: override?.pttEnabled ?? s.pttEnabled,
+      pttEnabled,
       liveToggleConfig: override?.liveToggleHotkey ?? s.liveToggleHotkey,
       liveToggleEnabled: override?.liveToggleEnabled ?? s.liveToggleEnabled,
       windowToggleConfig: override?.windowToggleHotkey ?? s.windowToggleHotkey,
@@ -72,8 +76,10 @@ export async function syncPttConfig(override?: {
       stopBackConfig: stopCfg,
       stopBackEnabled: stopTapEnabled,
     });
+    pttTapActive.set(Boolean(res.active));
     return res.active;
   } catch {
+    pttTapActive.set(false);
     return false;
   }
 }
@@ -157,6 +163,7 @@ export function initGlobalPtt(opts: {
         const res = await Native.pttPoll().catch(() => null);
         if (!res) return;
 
+        pttTapActive.set(Boolean(res.active));
         if (!res.active) {
           retryCounter += 1;
           if (retryCounter >= 50) {
@@ -171,8 +178,16 @@ export function initGlobalPtt(opts: {
           if (ev.event === "live_toggle") {
             handleLiveToggle();
           } else if (ev.event === "window_toggle") {
+            if (pttPressed()) {
+              pttPressed.set(false);
+              handlers?.onPttRelease(0, true);
+            }
             handlers?.onWindowToggle?.();
           } else if (ev.event === "stop_back") {
+            if (pttPressed()) {
+              pttPressed.set(false);
+              handlers?.onPttRelease(0, true);
+            }
             handlers?.onStopBack?.();
           } else if (ev.event === "pressed") {
             handlePttPressed();
@@ -214,15 +229,18 @@ export function initGlobalPtt(opts: {
 
             if (target === "live_toggle") {
               setLiveToggleHotkey(normalizedSpec);
+              void syncPttConfig();
             } else if (target === "window_toggle") {
+              // Let `shortcuts.ts` coordinator update GlobalShortcut & sync `windowToggleEnabled`
               setWindowToggleHotkey(normalizedSpec);
             } else if (target === "stop_back") {
               setStopBackHotkey(normalizedSpec);
+              void syncPttConfig();
             } else {
               setPttHotkey(normalizedSpec);
+              void syncPttConfig();
             }
             playSfx("confirm");
-            void syncPttConfig();
             handlers?.onCaptured?.(normalizedSpec, target);
           } else if (ev.event === "capture_cancelled") {
             pttCapturingTarget.set(null);

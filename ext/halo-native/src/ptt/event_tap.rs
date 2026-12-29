@@ -80,6 +80,7 @@ pub(super) mod cg {
             user_info: *mut c_void,
         ) -> CFMachPortRef;
         pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        pub fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
         pub fn CGEventGetFlags(event: CGEventRef) -> u64;
         pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     }
@@ -92,6 +93,7 @@ pub(super) mod cg {
             port: CFMachPortRef,
             order: isize,
         ) -> CFRunLoopSourceRef;
+        pub fn CFMachPortIsValid(port: CFMachPortRef) -> u8;
         pub fn CFMachPortInvalidate(port: CFMachPortRef);
         pub fn CFRunLoopGetCurrent() -> CFRunLoopRef;
         pub fn CFRunLoopAddSource(
@@ -105,6 +107,7 @@ pub(super) mod cg {
             mode: CFStringRef,
         );
         pub fn CFRunLoopRun();
+        pub fn CFRunLoopStop(rl: CFRunLoopRef);
         pub fn CFRelease(cf: *const c_void);
     }
 }
@@ -119,6 +122,42 @@ pub(super) fn apply_dual_config_to_tap_state(cfg: &DualConfig) {
         st.window_toggle = SlotState::from_config(&cfg.window_toggle, cfg.window_toggle_enabled);
         st.stop_back = SlotState::from_config(&cfg.stop_back, cfg.stop_back_enabled);
     }
+}
+
+#[cfg(target_os = "macos")]
+fn check_and_heal_tap(force: bool) -> bool {
+    let now_ms = crate::macos_tools::monotonic_now_ms();
+    if !force {
+        let last = LAST_TAP_HEALTH_CHECK_MS.load(Ordering::Acquire);
+        if now_ms.saturating_sub(last) < 1_500 {
+            return true;
+        }
+    }
+    LAST_TAP_HEALTH_CHECK_MS.store(now_ms, Ordering::Release);
+
+    let tap = TAP_PORT.load(Ordering::Acquire);
+    if tap.is_null() {
+        return false;
+    }
+    if unsafe { cg::CFMachPortIsValid(tap) } == 0 {
+        PHYSICAL_MOUSE_TAP_ACTIVE.store(false, Ordering::SeqCst);
+        if let Ok(mut st) = shared().lock() {
+            st.active = false;
+        }
+        let rl = TAP_RUNLOOP.load(Ordering::Acquire);
+        if !rl.is_null() {
+            unsafe {
+                cg::CFRunLoopStop(rl);
+            }
+        }
+        return false;
+    }
+    if unsafe { !cg::CGEventTapIsEnabled(tap) } {
+        unsafe {
+            cg::CGEventTapEnable(tap, true);
+        }
+    }
+    unsafe { cg::CGEventTapIsEnabled(tap) }
 }
 
 pub fn start(
@@ -179,6 +218,15 @@ pub fn start(
             apply_dual_config_to_tap_state(&guard);
         }
 
+        if TAP_THREAD_RUNNING.load(Ordering::SeqCst) && !check_and_heal_tap(true) {
+            for _ in 0..10 {
+                if !TAP_THREAD_RUNNING.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
         if !TAP_THREAD_RUNNING.swap(true, Ordering::SeqCst) {
             let (tx, rx) = std::sync::mpsc::channel::<bool>();
             std::thread::spawn(move || {
@@ -228,6 +276,7 @@ pub fn start(
                 TAP_PORT.store(tap, Ordering::Release);
                 unsafe {
                     let rl = cg::CFRunLoopGetCurrent();
+                    TAP_RUNLOOP.store(rl, Ordering::Release);
                     cg::CFRunLoopAddSource(rl, source, cg::kCFRunLoopCommonModes);
                     cg::CGEventTapEnable(tap, true);
                 }
@@ -240,6 +289,7 @@ pub fn start(
 
                 unsafe {
                     cg::CFRunLoopRun();
+                    TAP_RUNLOOP.store(ptr::null_mut(), Ordering::Release);
                     let rl = cg::CFRunLoopGetCurrent();
                     cg::CFRunLoopRemoveSource(rl, source, cg::kCFRunLoopCommonModes);
                     cg::CFRelease(source);
@@ -311,6 +361,12 @@ pub fn cancel_capture() -> Result<(), String> {
 }
 
 pub fn poll() -> PttPollResult {
+    let was_active = shared().lock().map(|st| st.active).unwrap_or(false);
+    #[cfg(target_os = "macos")]
+    if was_active && !cfg!(test) {
+        let _ = check_and_heal_tap(false);
+    }
+    let _ = was_active;
     if let Ok(mut st) = shared().lock() {
         let events: Vec<PttEvent> = st.events.drain(..).collect();
         PttPollResult {

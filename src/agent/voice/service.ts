@@ -151,14 +151,25 @@ export async function refreshVoiceStatus(): Promise<VoiceStatusResult> {
 }
 
 
+export function canDownloadRequiredVoiceModels(cur: VoiceStatusResult = voiceStatus()): boolean {
+  const asrFast = cur.asrFast ?? DEFAULT_ASR_FAST_STATE;
+  const hasAnyAsr = asrFast.status === "ready" || cur.asr.status === "ready";
+  const asrDownloading = asrFast.status === "downloading" || cur.asr.status === "downloading";
+  const needsAsr = !hasAnyAsr && !asrDownloading;
+  const needsTts =
+    isVoiceInteractionMode() && cur.tts.status !== "ready" && cur.tts.status !== "downloading";
+  return !isLocalVoiceReady() && (needsAsr || needsTts);
+}
+
 export async function downloadRequiredVoiceModels(): Promise<void> {
   voiceNotice.set(null);
   const cur = voiceStatus();
   const asrFast = cur.asrFast ?? DEFAULT_ASR_FAST_STATE;
   const hasAnyAsr = asrFast.status === "ready" || cur.asr.status === "ready";
+  const asrDownloading = asrFast.status === "downloading" || cur.asr.status === "downloading";
   const targets: LocalModelId[] = [];
-  if (!hasAnyAsr && asrFast.status !== "downloading" && cur.asr.status !== "downloading") {
-    targets.push("asr_fast");
+  if (!hasAnyAsr && !asrDownloading) {
+    targets.push(settings().localAsrEngine === "qwen" ? "asr" : "asr_fast");
   }
   if (isVoiceInteractionMode() && cur.tts.status !== "ready" && cur.tts.status !== "downloading") {
     targets.push("tts");

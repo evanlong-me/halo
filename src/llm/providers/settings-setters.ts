@@ -159,10 +159,14 @@ export function setNetworkConfig(patch: Partial<NetworkProxyConfig>): void {
       patch.mode === "direct" || patch.mode === "custom" || patch.mode === "system"
         ? patch.mode
         : prev.mode,
-    proxyUrl: typeof patch.proxyUrl === "string" ? patch.proxyUrl.trim() : prev.proxyUrl,
-    noProxy: typeof patch.noProxy === "string" ? patch.noProxy.trim() : prev.noProxy,
+    proxyUrl: typeof patch.proxyUrl === "string" ? patch.proxyUrl : prev.proxyUrl,
+    noProxy: typeof patch.noProxy === "string" ? patch.noProxy : prev.noProxy,
   };
   void saveSettings({ ...s, network: next });
-  void Native.setNetworkConfig(next).catch(() => undefined);
+  void Native.setNetworkConfig({
+    ...next,
+    proxyUrl: next.proxyUrl.trim(),
+    noProxy: next.noProxy.trim(),
+  }).catch(() => undefined);
 }
 

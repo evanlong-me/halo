@@ -1,5 +1,5 @@
 import type { LocalModelId, VoiceStatusResult } from "../../native";
-import { isVoiceInteractionMode, type InteractionMode } from "../../llm/providers";
+import { isVoiceInteractionMode, settings, type InteractionMode } from "../../llm/providers";
 import type { VoiceModelState } from "../../native";
 import { DEFAULT_ASR_FAST_STATE, voiceStatus } from "./service";
 
@@ -81,7 +81,9 @@ export function getVoiceReadinessSummary(
   const relevantModels = voiceMode ? [asrFast, status.asr, status.tts] : [asrFast, status.asr];
   const hasError = !asrReady && relevantModels.some((m) => m.status === "error")
     || (voiceMode && !ttsReady && status.tts.status === "error");
-  const missingAsrBytes = asrReady ? 0 : Math.max(0, asrFast.totalBytes);
+  const preferredAsrBytes =
+    settings().localAsrEngine === "qwen" ? status.asr.totalBytes : asrFast.totalBytes;
+  const missingAsrBytes = asrReady ? 0 : Math.max(0, preferredAsrBytes);
   const missingTtsBytes = voiceMode && !ttsReady ? Math.max(0, status.tts.totalBytes) : 0;
   const missingBytes = missingAsrBytes + missingTtsBytes;
 

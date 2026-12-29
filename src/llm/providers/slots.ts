@@ -271,17 +271,27 @@ export function setModelSlot(role: ModelRoleId, selection: ModelSlotSelection): 
   const thinkingLevel = normalizeThinkingLevel(
     selection.thinkingLevel ?? s.modelSlots?.[role]?.thinkingLevel ?? DEFAULT_SLOT_THINKING_LEVELS[role],
   );
+  const fastThinkingLevel = normalizeThinkingLevel(
+    selection.fastThinkingLevel ??
+      s.modelSlots?.control?.fastThinkingLevel ??
+      DEFAULT_CONTROL_FAST_THINKING_LEVEL,
+  );
   const curCreds = s.providers[preset.id] ?? getProviderCreds(preset.id).creds;
   const credPatch: Partial<ProviderCredentials> =
     role === "background"
       ? { backgroundModel: cleanModel }
       : { model: cleanModel, visionEnabled: isVisionModel(cleanModel, preset.id) };
 
+  const nextSlot: ModelSlotSelection =
+    role === "control"
+      ? { providerId: preset.id, model: cleanModel, thinkingLevel, fastThinkingLevel }
+      : { providerId: preset.id, model: cleanModel, thinkingLevel };
+
   void saveSettings({
     ...s,
     modelSlots: {
       ...s.modelSlots,
-      [role]: { providerId: preset.id, model: cleanModel, thinkingLevel },
+      [role]: nextSlot,
     },
     providers: {
       ...s.providers,

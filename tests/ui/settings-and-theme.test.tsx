@@ -281,3 +281,64 @@ test("cursor status syncs cleanly after silent visual note and tabs switch smoot
   await app.press("能力");
   await app.waitFor("联网搜索", { timeout: 3000 });
 });
+
+test("settings regressions: preserve fastThinkingLevel, preserve noProxy spaces, validate custom auth, and hide one-click download during asr_fast download", async () => {
+  const {
+    hasCredentialsAuth,
+    setControlFastThinkingLevel,
+    setNetworkConfig,
+    setInteractionMode,
+    getControlProvider,
+  } = await import("../../src/llm/providers");
+  const { canDownloadRequiredVoiceModels, voiceStatus } = await import("../../src/agent/voice");
+
+  const prev = settings();
+  const prevVoice = voiceStatus();
+  try {
+    // 1. Changing control model preserves fastThinkingLevel
+    setControlFastThinkingLevel("medium");
+    setModelSlot("control", { providerId: "anthropic", model: "claude-sonnet-5-5" });
+    expect(getControlProvider().fastThinkingLevel).toBe("medium");
+
+    // 2. Typing spaces in noProxy is preserved in UI state
+    setNetworkConfig({ mode: "custom", noProxy: "localhost, 127.0.0.1, " });
+    expect(settings().network.noProxy).toBe("localhost, 127.0.0.1, ");
+
+    // 3. Custom provider auth readiness requires baseUrl (+ key/model for non-local endpoints)
+    const customPreset = PROVIDERS.find((p) => p.id === "custom")!;
+    expect(hasCredentialsAuth(customPreset, { baseUrl: "", apiKey: "", model: "" })).toBe(false);
+    expect(
+      hasCredentialsAuth(customPreset, { baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", model: "" }),
+    ).toBe(true);
+    expect(
+      hasCredentialsAuth(customPreset, { baseUrl: "https://relay.example.com/v1", apiKey: "", model: "" }),
+    ).toBe(false);
+    expect(
+      hasCredentialsAuth(customPreset, {
+        baseUrl: "https://relay.example.com/v1",
+        apiKey: "sk-test",
+        model: "",
+      }),
+    ).toBe(true);
+
+    // 4. One-click download banner hides when asr_fast is actively downloading in execution mode
+    setInteractionMode("execution");
+    voiceStatus.set({
+      ...prevVoice,
+      asrFast: { ...prevVoice.asrFast!, status: "downloading", progress: 0.3 },
+      asr: { ...prevVoice.asr, status: "not_downloaded" },
+      tts: { ...prevVoice.tts, status: "not_downloaded" },
+    });
+    expect(canDownloadRequiredVoiceModels()).toBe(false);
+    voiceStatus.set({
+      ...prevVoice,
+      asrFast: { ...prevVoice.asrFast!, status: "not_downloaded", progress: 0 },
+      asr: { ...prevVoice.asr, status: "not_downloaded" },
+      tts: { ...prevVoice.tts, status: "not_downloaded" },
+    });
+    expect(canDownloadRequiredVoiceModels()).toBe(true);
+  } finally {
+    voiceStatus.set(prevVoice);
+    await saveSettings(prev);
+  }
+});

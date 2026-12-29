@@ -2,6 +2,7 @@ import { downloadIcon, trashIcon } from "../../icons";
 import { Text, View } from "nsh";
 import { playSfx } from "../../../agent/voice/sfx";
 import {
+  canDownloadRequiredVoiceModels,
   cancelVoiceDownload,
   deleteVoiceModel,
   downloadRequiredVoiceModels,
@@ -13,7 +14,7 @@ import {
   LOCAL_VOICE_MODEL_META,
   voiceStatus,
 } from "../../../agent/voice";
-import { isVoiceInteractionMode } from "../../../llm/providers";
+import { isVoiceInteractionMode, settings } from "../../../llm/providers";
 import type { LocalModelId, VoiceModelState } from "../../../native";
 import {
   DownloadProgressBar,
@@ -28,12 +29,7 @@ import { TEXT_BASE, theme } from "../../theme";
 export function createOfflinePacksSection(
   voiceReadiness: () => ReturnType<typeof getVoiceReadinessSummary>,
 ) {
-  const canOneClickDownloadRequired = () => {
-    const st = voiceStatus();
-    const asrIdle = st.asr.status === "not_downloaded" || st.asr.status === "error";
-    const ttsIdle = st.tts.status === "not_downloaded" || st.tts.status === "error";
-    return !isLocalVoiceReady() && (asrIdle || ttsIdle);
-  };
+  const canOneClickDownloadRequired = () => canDownloadRequiredVoiceModels(voiceStatus());
 
   const renderOfflineModelRow = (opts: {
     id: LocalModelId;
@@ -240,14 +236,22 @@ export function createOfflinePacksSection(
               >
                 {isVoiceInteractionMode()
                   ? "下载识别与播报包，开启语音模式"
-                  : "下载极速识别包 · 开启按住说话"}
+                  : settings().localAsrEngine === "qwen"
+                    ? "下载 Qwen3 多语言识别包 · 开启按住说话"
+                    : "下载极速识别包 · 开启按住说话"}
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
                 {`本地运行 · 约 ${formatBytes(voiceReadiness().missingBytes)}`}
               </Text>
             </View>
             <UIButton
-              label={isVoiceInteractionMode() ? "一键下载" : "下载极速识别"}
+              label={
+                isVoiceInteractionMode()
+                  ? "一键下载"
+                  : settings().localAsrEngine === "qwen"
+                    ? "下载 Qwen3 识别"
+                    : "下载极速识别"
+              }
               variant="primary"
               size="md"
               onPress={() => {

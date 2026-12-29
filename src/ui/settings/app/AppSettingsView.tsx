@@ -1,9 +1,11 @@
 import { chevronsUpDownIcon, downloadIcon, keyboardIcon, shieldIcon, slidersIcon, trashIcon, volumeIcon } from "../../icons";
 import { Scroll, Text, View } from "nsh";
 import { Select } from "nsh/base";
+import { isAvailable as desktopAvailable } from "nsh/desktop";
 import {
   cancelPttKeyCapture,
   pttCapturingTarget,
+  pttTapActive,
   startPttKeyCapture,
   syncPttConfig,
 } from "../../../agent/voice/ptt";
@@ -90,12 +92,6 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   const coreTotal = () => corePerms().length || 4;
   const coreGranted = () => corePerms().filter((p) => p.status === "granted").length;
   const voiceReadiness = () => getVoiceReadinessSummary();
-  const canOneClickDownloadRequired = () => {
-    const st = voiceStatus();
-    const asrIdle = st.asr.status === "not_downloaded" || st.asr.status === "error";
-    const ttsIdle = st.tts.status === "not_downloaded" || st.tts.status === "error";
-    return !isLocalVoiceReady() && (asrIdle || ttsIdle);
-  };
 
   const { renderOfflinePacksSection, renderSoundAndVoiceSection } = createOfflineVoiceRenderers(voiceReadiness);
 
@@ -195,8 +191,47 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                     title: "停止或返回",
                     current: () => settings().stopBackHotkey,
                     defaultSpec: DEFAULT_STOP_BACK_HOTKEY,
-                    borderedBottom: !isLocalVoiceReady(),
+                    borderedBottom: !isLocalVoiceReady() || (desktopAvailable && !pttTapActive()),
                   })}
+                  <If when={desktopAvailable && !pttTapActive()}>
+                    <View
+                      style={{
+                        minHeight: 46,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        paddingHorizontal: 14,
+                        gap: 10,
+                        backgroundColor: theme().bgSubtleSurface,
+                        borderBottomWidth: !isLocalVoiceReady() ? 1 : 0,
+                        borderColor: theme().dividerSoft,
+                      }}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                        <StatusDot color={theme().amber} size={3.5} />
+                        <Text
+                          style={{
+                            ...TEXT_BASE,
+                            fontSize: 11,
+                            color: theme().textMuted,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          全局快捷键未生效 · 请检查「辅助功能」权限
+                        </Text>
+                      </View>
+                      <UIButton
+                        label="去开启"
+                        variant="ghost"
+                        size="md"
+                        tone={() => "amber"}
+                        onPress={() => {
+                          playSfx("confirm");
+                          props.onOpenPermissions();
+                        }}
+                      />
+                    </View>
+                  </If>
                   <If when={!isLocalVoiceReady()}>
                     <View
                       style={{

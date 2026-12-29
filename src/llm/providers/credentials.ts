@@ -80,7 +80,19 @@ export function hasCredentialsAuth(
   preset: ProviderPreset,
   creds?: Partial<ProviderCredentials>,
 ): boolean {
-  if (preset.id === "custom") return true;
+  if (preset.id === "custom") {
+    const baseUrl = (creds?.baseUrl ?? "").trim();
+    if (!baseUrl) return false;
+    const low = baseUrl.toLowerCase();
+    if (
+      low.startsWith("http://127.0.0.1") ||
+      low.startsWith("http://localhost") ||
+      low.startsWith("http://[::1]")
+    ) {
+      return true;
+    }
+    return Boolean(creds?.apiKey?.trim() || creds?.model?.trim());
+  }
   if (isProviderUsingOAuth(preset, creds)) {
     return isOAuthProviderConnected(preset.id);
   }
