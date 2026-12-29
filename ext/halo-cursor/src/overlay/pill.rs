@@ -5,7 +5,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSDictionary, NSString};
 
 use crate::cg::{
-    CGContextAddPath, CGContextFillPath, CGContextRestoreGState, CGContextSaveGState,
+    CGColorRef, CGContextAddPath, CGContextFillPath, CGContextRestoreGState, CGContextSaveGState,
     CGContextSetLineCap, CGContextSetLineJoin, CGContextSetLineWidth, CGContextSetRGBFillColor,
     CGContextSetRGBStrokeColor, CGContextSetShadowWithColor, CGContextStrokePath, CGContextRef,
     CGPathCreateWithRoundedRect, CGPathIsEmpty, CGPathRef, CGPathRelease, kCGLineCapRound,
@@ -264,7 +264,7 @@ pub fn draw_hint_pill_text(
     );
     let shadow_ns = NSColor::colorWithCalibratedRed_green_blue_alpha(0.0, 0.0, 0.0, 0.20 * ha);
     unsafe {
-        let shadow_cg: *const std::ffi::c_void = msg_send![&*shadow_ns, CGColor];
+        let shadow_cg: CGColorRef = msg_send![&*shadow_ns, CGColor];
         let pill = CGPathCreateWithRoundedRect(pill_rect, 8.0, 8.0, std::ptr::null());
         CGContextSaveGState(ctx);
         CGContextSetShadowWithColor(ctx, CGSize::new(0.0, -2.0), 8.0, shadow_cg);

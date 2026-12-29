@@ -212,12 +212,13 @@ test("cursor status syncs cleanly after silent visual note and tabs switch smoot
   const prevAutoSpeak = settings().autoSpeakOutcome;
   try {
     setAutoSpeakOutcome(false);
-    const annotateCalls: Array<{ text?: string; keepExisting?: boolean; holdSeconds?: number }> = [];
+    const annotateCalls: Array<{ text?: string; keepExisting?: boolean; holdSeconds?: number; speed?: string }> = [];
     (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async (args) => {
       annotateCalls.push({
         text: args.text,
         keepExisting: args.keepExisting,
         holdSeconds: args.holdSeconds,
+        speed: args.speed,
       });
       return {
         ok: true,
@@ -230,11 +231,51 @@ test("cursor status syncs cleanly after silent visual note and tabs switch smoot
         cancelled: false,
       };
     };
+    const { runtimeState } = await import("../../src/agent/runtime/state");
     const ok = await showSilentVisualFallbackNote("已完成操作");
     expect(ok).toBe(true);
     expect(annotateCalls.length).toBe(1);
     expect(annotateCalls[0].keepExisting).toBe(false);
+    expect(annotateCalls[0].speed).toBe("instant");
     expect((annotateCalls[0].holdSeconds ?? 0) >= 8).toBe(true);
+    expect(runtimeState.activeAnnotateScreenDepth).toBe(0);
+
+    // Explicit keepExisting forwarding preserves existing non-text annotations
+    annotateCalls.length = 0;
+    const keepOk = await showSilentVisualFallbackNote("补充说明", { keepExisting: true });
+    expect(keepOk).toBe(true);
+    expect(annotateCalls.length).toBe(1);
+    expect(annotateCalls[0].keepExisting).toBe(true);
+    expect(annotateCalls[0].speed).toBe("instant");
+    expect(runtimeState.activeAnnotateScreenDepth).toBe(0);
+
+    // Error path must still reset activeAnnotateScreenDepth cleanly
+    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async () => {
+      throw new Error("boom");
+    };
+    const errOk = await showSilentVisualFallbackNote("错误回退");
+    expect(errOk).toBe(false);
+    expect(runtimeState.activeAnnotateScreenDepth).toBe(0);
+
+    // Restore mock for multi-card check
+    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async (args) => {
+      annotateCalls.push({
+        text: args.text,
+        keepExisting: args.keepExisting,
+        holdSeconds: args.holdSeconds,
+        speed: args.speed,
+      });
+      return {
+        ok: true,
+        logicalX: args.x,
+        logicalY: args.y,
+        endX: args.x + 60,
+        endY: args.y,
+        style: "text",
+        drawnMs: 120,
+        cancelled: false,
+      };
+    };
 
     // Long reply MUST split across multiple non-truncated cards (`keepExisting: true` for cards 2..N)
     annotateCalls.length = 0;

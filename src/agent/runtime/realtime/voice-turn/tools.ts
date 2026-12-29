@@ -2,6 +2,7 @@ import { batch, signal } from "nsh";
 import { settings } from "../../../../llm/providers";
 import { isLocalSpeakerActive, isLocalSpeechBusy, realtimeLiveMuted, realtimeLiveStatus, resetLiveCursorStateCache, syncLiveCursorState, waitForLocalSpeechBacklogBelow, waitForLocalSpeechIdle } from "../../../live";
 import { clearCursorActivitiesByPrefix, clearCursorActivity, CURSOR_PRIORITY, retainSpatialCursorDwell, setCursorActivity } from "../../../cursor/status";
+import { shouldShowExecutionVisualReply, showSilentVisualFallbackNote } from "../../../cursor/fallback-note";
 import { setSessionDuration, TRAJECTORY_TOOLS } from "../../../memory/sessions";
 import { isSubstantiveActionTool } from "../../../memory/flow";
 import { executeTool } from "../../executors";
@@ -305,7 +306,16 @@ export async function executeVoiceTurnTools(
             // Post-visual natural speech handoff ("画完/写完再自然衔接说话")
             if (outcome.ok && LIVE_VISUAL_COMPANION_TOOLS.has(tc.name)) {
               if (tc.name === "annotate_screen") {
-                vt.turnUsedAnnotateScreen = true;
+                const requestedStyle = String(tc.arguments.style ?? "").trim().toLowerCase();
+                if (requestedStyle === "clear" || requestedStyle === "erase") {
+                  vt.lastWrittenNoteText = "";
+                  vt.turnUsedAnnotateScreen = false;
+                } else {
+                  vt.turnUsedAnnotateScreen = true;
+                  if (typeof tc.arguments.text === "string" && tc.arguments.text.trim()) {
+                    vt.lastWrittenNoteText = tc.arguments.text.trim();
+                  }
+                }
               }
               if (speech.hasHeldVisualSpeech()) {
                 const released = await speech.releaseHeldVisualSpeech();
@@ -356,6 +366,20 @@ export async function executeVoiceTurnTools(
                   runtimeState.liveRealtimeTranscriptBuffer.push({ role: "assistant", text: outcome.spokenText });
                   if (ctx.callSessionId) {
                     saveSessionOutcome(ctx.callSessionId, outcome.spokenText);
+                  }
+                  if (
+                    shouldShowExecutionVisualReply({
+                      voiceMode: false,
+                      replyText: outcome.spokenText,
+                      lastWrittenNoteText: vt.lastWrittenNoteText,
+                    })
+                  ) {
+                    const shown = await showSilentVisualFallbackNote(outcome.spokenText, {
+                      keepExisting: true,
+                    });
+                    if (shown) {
+                      vt.lastWrittenNoteText = outcome.spokenText;
+                    }
                   }
                 }
               }

@@ -287,11 +287,14 @@ impl AppState {
             note.content_view = Some(content_view);
             Self::sync_border_and_appearance_for_note(idx, &st);
         }
+        let win_visible = st.window.isVisible();
+        let main_win = st.window.clone();
+        drop(st);
         let _ = cur_dm;
         panel.orderFrontRegardless();
         panel.invalidateShadow();
-        if st.window.isVisible() {
-            st.window.orderFrontRegardless();
+        if win_visible {
+            main_win.orderFrontRegardless();
         }
     }
 

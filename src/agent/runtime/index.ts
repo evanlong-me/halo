@@ -35,6 +35,7 @@ export {
   formatSilentVisualFallbackText,
   splitScreenNoteCards,
   computeAdaptiveNoteHoldSeconds,
+  shouldShowExecutionVisualReply,
   showSilentVisualFallbackNote,
 } from "../cursor/fallback-note";
 export {

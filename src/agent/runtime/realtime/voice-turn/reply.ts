@@ -1,8 +1,7 @@
 import { signal } from "nsh";
-import { Window } from "nsh/desktop";
 import { type ChatMessage } from "../../../../llm/protocol";
 import { isVoiceInteractionMode, resolveEffectiveBaseUrl } from "../../../../llm/providers";
-import { showSilentVisualFallbackNote } from "../../../cursor/fallback-note";
+import { shouldShowExecutionVisualReply, showSilentVisualFallbackNote } from "../../../cursor/fallback-note";
 import { recordSessionTokenUsage, setSessionDuration } from "../../../memory/sessions";
 import { scheduleRealtimeCallEvolution } from "../../../memory/evolution";
 import { parsePointTag, parseTimingTag, parseVoiceToneTag } from "../../../voice";
@@ -141,20 +140,23 @@ export async function handleVoiceTurnReply(
               prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
             );
           }
-          // In Execution Mode, when Halo finishes with a text answer and didn't already draw/annotate
-          // on screen, display a crisp non-blocking visual note on screen whenever the main panel is hidden.
+          // In Execution Mode, always display the final reply as a non-blocking glass note on screen
+          // (regardless of main window focus state, since compact/settings views never show the full reply).
+          // Await dispatch so PTT auto-close never tears down the cursor overlay mid-write.
           if (
             !isVoiceInteractionMode() &&
             cleanReply &&
-            !vt.turnUsedAnnotateScreen &&
             !vt.turnAbort.signal.aborted &&
-            ctx.activeTurnRunId === vt.myTurnRunId
+            ctx.activeTurnRunId === vt.myTurnRunId &&
+            shouldShowExecutionVisualReply({
+              voiceMode: false,
+              replyText: cleanReply,
+              lastWrittenNoteText: vt.lastWrittenNoteText,
+            })
           ) {
-            const mainState = Window.get("main")?.state();
-            const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
-            if (!mainVisibleAndFocused) {
-              void showSilentVisualFallbackNote(cleanReply);
-            }
+            await showSilentVisualFallbackNote(cleanReply, {
+              keepExisting: vt.turnUsedAnnotateScreen,
+            });
           }
           return "break";
         }

@@ -23,7 +23,7 @@ import {
   setCursorCircleHoldActive,
 } from "../../cursor/status";
 import { circleVirtualCursorAt, clearVirtualCursorAll, clearVirtualCursorCircleOnly, hideVirtualCursor, refreshVirtualCursorCircleHold, resolveTargetCoords, setCursorStatus, triggerCursorPointFromTag } from "../../cursor/coords";
-import { showSilentVisualFallbackNote } from "../../cursor/fallback-note";
+import { shouldShowExecutionVisualReply, showSilentVisualFallbackNote } from "../../cursor/fallback-note";
 import { HandMotorBus, isSoftLiftCapableTool, type BrushWeight } from "../../cursor/hand-bus";
 import { StreamingActionQueue } from "../../tools/action-queue";
 import { getToolsForMode, type ExecutionToolsetGroup } from "../../tools/catalog";
@@ -114,6 +114,7 @@ export async function handleControlFinalReply(ctx: ControlLoopCtx, step: any): P
           completedAt: completedNow,
         });
         playSfx("done");
+        let showedVisualReply = false;
         if (displayText && !ctx.spokeInPreviousToolTurn) {
           const lastUserText =
             runtimeState.liveOriginalGoal ||
@@ -134,12 +135,16 @@ export async function handleControlFinalReply(ctx: ControlLoopCtx, step: any): P
               contextHint: lastUserText,
               allowSystemFallback: ctx.forceSpeakOutcome,
             });
-          } else if (!ctx.lastAnnotatedTarget && !ctx.pointedToTarget) {
-            const mainState = Window.get("main")?.state();
-            const mainVisibleAndFocused = Boolean(mainState?.visible && mainState?.focused);
-            if (!mainVisibleAndFocused) {
-              void showSilentVisualFallbackNote(displayText);
-            }
+          } else if (
+            shouldShowExecutionVisualReply({
+              voiceMode: false,
+              replyText: displayText,
+              lastWrittenNoteText: ctx.lastWrittenNoteText,
+            })
+          ) {
+            showedVisualReply = await showSilentVisualFallbackNote(displayText, {
+              keepExisting: Boolean(ctx.lastAnnotatedTarget || ctx.pointedToTarget),
+            });
           }
         }
         if (ctx.runId === runtimeState.activeRunId) {
@@ -147,7 +152,7 @@ export async function handleControlFinalReply(ctx: ControlLoopCtx, step: any): P
           if (!ctx.signalRef.aborted) {
             agentStatus.set("idle");
             agentStatusText.set("已完成");
-            if (!ctx.handoffToSpeech && !ctx.pointedToTarget && !ctx.lastAnnotatedTarget) {
+            if (!ctx.handoffToSpeech && !ctx.pointedToTarget && !ctx.lastAnnotatedTarget && !showedVisualReply) {
               flashCursorStatus("已完成");
             }
           }

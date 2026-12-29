@@ -1,6 +1,6 @@
 import "../helpers/test-utils";
 import { expect, test } from "nsh/test";
-import { buildSystemPromptParts, canStreamExecuteVoiceTool, decidePreToolSpeechGate, splitScreenNoteCards, computeAdaptiveNoteHoldSeconds } from "../../src/agent/runtime";
+import { buildSystemPromptParts, canStreamExecuteVoiceTool, decidePreToolSpeechGate, splitScreenNoteCards, computeAdaptiveNoteHoldSeconds, shouldShowExecutionVisualReply } from "../../src/agent/runtime";
 import { buildLiveCursorPayload, LocalSpeechPipeline } from "../../src/agent/live";
 import { getToolsForMode } from "../../src/agent/tools/catalog";
 import { getControlProvider, setAutoSpeakOutcome, setInteractionMode, settings } from "../../src/llm/providers";
@@ -174,6 +174,64 @@ test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execut
     expect(splitCards.join("\n")).not.toContain("…");
     expect(computeAdaptiveNoteHoldSeconds("已完成操作", 1)).toBeGreaterThanOrEqual(8);
     expect(computeAdaptiveNoteHoldSeconds(longVisualReply, splitCards.length)).toBeGreaterThanOrEqual(20);
+
+    // 7. shouldShowExecutionVisualReply decides cleanly across voice mode, non-text annotations, and duplicate notes
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: true,
+        replyText: "已完成操作。",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "已完成操作。",
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "[TONE:warm] [POINT:100,200:这里]",
+      }),
+    ).toBe(false);
+    // Earlier circle/arrow annotation with no text note MUST NOT suppress final text reply
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "我已经帮你圈出设置按钮了。",
+        lastWrittenNoteText: "",
+      }),
+    ).toBe(true);
+    // Earlier unrelated text note MUST NOT suppress final text reply
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "三个冲突开关均已确认关闭。",
+        lastWrittenNoteText: "第一阶段：检查配置",
+      }),
+    ).toBe(true);
+    // Identical or substantially covered text note suppresses duplicate card
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "三个冲突开关均已确认关闭。",
+        lastWrittenNoteText: "三个冲突开关均已确认关闭",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "三个冲突开关均已确认关闭。",
+        lastWrittenNoteText: "三个冲突开关均已确认关闭，原始文件已保留。",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowExecutionVisualReply({
+        voiceMode: false,
+        replyText: "三个冲突开关均已确认关闭，已完成。",
+        lastWrittenNoteText: "三个冲突开关均已确认关闭",
+      }),
+    ).toBe(false);
   } finally {
     setInteractionMode(prevMode);
   }

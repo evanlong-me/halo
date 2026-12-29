@@ -264,6 +264,7 @@ export async function createVoiceTurnCtx(
   let cachedPromptContextVersion = 0;
   let cachedAutoSpeakOutcome = false;
   let turnUsedAnnotateScreen = false;
+  let lastWrittenNoteText = "";
   let turnUsedThinkingHum = false;
   let turnSpeechSchedulerLocal!: LiveSpeechBeatScheduler;
   let turnBeatSeq = 0;
@@ -324,6 +325,7 @@ export async function createVoiceTurnCtx(
     get cachedPromptContextVersion() { return cachedPromptContextVersion; }, set cachedPromptContextVersion(v) { cachedPromptContextVersion = v; },
     get cachedAutoSpeakOutcome() { return cachedAutoSpeakOutcome; }, set cachedAutoSpeakOutcome(v) { cachedAutoSpeakOutcome = v; },
     get turnUsedAnnotateScreen() { return turnUsedAnnotateScreen; }, set turnUsedAnnotateScreen(v) { turnUsedAnnotateScreen = v; },
+    get lastWrittenNoteText() { return lastWrittenNoteText; }, set lastWrittenNoteText(v) { lastWrittenNoteText = v; },
     get turnUsedThinkingHum() { return turnUsedThinkingHum; }, set turnUsedThinkingHum(v) { turnUsedThinkingHum = v; },
     get turnSpeechSchedulerLocal() { return turnSpeechSchedulerLocal; }, set turnSpeechSchedulerLocal(v) { turnSpeechSchedulerLocal = v; },
     get turnBeatSeq() { return turnBeatSeq; }, set turnBeatSeq(v) { turnBeatSeq = v; },

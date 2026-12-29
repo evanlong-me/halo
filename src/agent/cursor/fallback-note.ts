@@ -1,5 +1,5 @@
 import { Native } from "../../native";
-import { settings } from "../../llm/providers";
+import { isVoiceInteractionMode, settings } from "../../llm/providers";
 import { parsePointTag, parseTimingTag, parseVoiceToneTag } from "../voice";
 import { beginSpatialCursorAction, clearCursorActivity, CURSOR_PRIORITY, dispatchCursorCommand, endSpatialCursorAction, retainSpatialCursorDwell, setCursorActivity, setCursorCircleHoldActive } from "./status";
 import { runtimeState } from "../runtime/state";
@@ -190,15 +190,51 @@ export function estimateFallbackNoteCardHeight(cardText: string, noteW: number, 
 }
 
 /**
+ * Decides whether Execution Mode should render an on-screen glass note for a reply text.
+ * Skips Voice Mode, empty/tag-only replies, and replies already substantially written as a text note.
+ */
+export function shouldShowExecutionVisualReply(opts: {
+  voiceMode: boolean;
+  replyText: string;
+  lastWrittenNoteText?: string;
+}): boolean {
+  if (opts.voiceMode) return false;
+  const cleanedReply = formatSilentVisualFallbackText(opts.replyText);
+  if (!cleanedReply) return false;
+  const prevRaw = opts.lastWrittenNoteText ?? "";
+  if (!prevRaw.trim()) return true;
+
+  const norm = (s: string) => s.replace(/[\s\p{P}]+/gu, "").toLowerCase();
+  const normReply = norm(cleanedReply);
+  if (!normReply) return false;
+  const normPrev = norm(formatSilentVisualFallbackText(prevRaw));
+  if (!normPrev) return true;
+
+  if (normPrev === normReply || normPrev.includes(normReply)) {
+    return false;
+  }
+  if (normReply.includes(normPrev) && normPrev.length / normReply.length >= 0.7) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Automatic visual fallback when "自动播报语音" is disabled:
  * renders full readable text directly on screen via `Native.annotateScreen` (`style: "text"`)
  * across one or more frosted-glass cards with adaptive reading hold time (and hover-to-pause).
  */
 export async function showSilentVisualFallbackNote(
   rawText: string,
-  opts?: { anchorX?: number; anchorY?: number; holdSeconds?: number },
+  opts?: {
+    anchorX?: number;
+    anchorY?: number;
+    holdSeconds?: number;
+    keepExisting?: boolean;
+    speed?: "instant" | "fast" | "balanced" | "cinematic";
+  },
 ): Promise<boolean> {
-  if (settings().autoSpeakOutcome) return false;
+  if (isVoiceInteractionMode()) return false;
   const cards = splitScreenNoteCards(rawText);
   if (cards.length === 0) return false;
   const activeScreen = runtimeState.lastCaptureScreens[0] ?? runtimeState.lastCaptureMeta;
@@ -235,8 +271,10 @@ export async function showSilentVisualFallbackNote(
     typeof opts?.holdSeconds === "number" && Number.isFinite(opts.holdSeconds)
       ? Math.max(2.5, Math.min(60, opts.holdSeconds))
       : computeAdaptiveNoteHoldSeconds(cards.join("\n"), cards.length);
+  const speed = opts?.speed ?? "instant";
 
   const spatialToken = beginSpatialCursorAction("写字中…");
+  runtimeState.activeAnnotateScreenDepth += 1;
   let curX = baseX;
   let curY = baseY;
   let colIdx = 0;
@@ -265,13 +303,22 @@ export async function showSilentVisualFallbackNote(
         color: "ink",
         fontSize,
         holdSeconds,
-        keepExisting: i > 0,
+        keepExisting: Boolean(opts?.keepExisting) || i > 0,
+        speed,
         logicalOriginX: originX,
         logicalOriginY: originY,
         logicalWidth: dispW,
         logicalHeight: dispH,
       });
       if (res?.ok === false || res?.cancelled) {
+        logEvent({
+          level: "warn",
+          module: "gui",
+          event: "gui.visual_reply_cancelled",
+          ok: false,
+          msg: `Execution visual reply cancelled on card ${i + 1}/${cards.length}`,
+          data: { cards: cards.length, cardIndex: i, cancelled: Boolean(res?.cancelled) },
+        });
         break;
       }
       anyShown = true;
@@ -280,12 +327,29 @@ export async function showSilentVisualFallbackNote(
     if (anyShown) {
       runtimeState.lastAnnotateScreenAt = Date.now();
       setCursorCircleHoldActive(true);
+      logEvent({
+        level: "debug",
+        module: "gui",
+        event: "gui.visual_reply",
+        ok: true,
+        msg: `Displayed execution visual reply (${cards.length} card(s), ${rawText.length} chars, ${holdSeconds}s)`,
+        data: { cards: cards.length, chars: rawText.length, holdSeconds },
+      });
       return true;
     }
     return false;
-  } catch {
+  } catch (err) {
+    logEvent({
+      level: "warn",
+      module: "gui",
+      event: "gui.visual_reply_error",
+      ok: false,
+      msg: "Failed to display execution visual reply",
+      error: err,
+    });
     return anyShown;
   } finally {
+    runtimeState.activeAnnotateScreenDepth = Math.max(0, runtimeState.activeAnnotateScreenDepth - 1);
     endSpatialCursorAction(spatialToken);
   }
 }

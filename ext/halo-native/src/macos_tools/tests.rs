@@ -192,4 +192,15 @@ mod takeover_tests {
         let long_hold = compute_screen_note_hold_seconds(long_text, cards.len());
         assert!(long_hold >= 20.0 && long_hold <= 45.0, "adaptive hold should scale generously: {long_hold}");
     }
+
+    #[test]
+    fn non_intrusive_note_animation_triggers_for_instant_or_untrusted() {
+        assert!(should_use_non_intrusive_note_animation(false, Some("balanced")));
+        assert!(should_use_non_intrusive_note_animation(false, None));
+        assert!(should_use_non_intrusive_note_animation(true, Some("instant")));
+        assert!(should_use_non_intrusive_note_animation(true, Some("EXECUTION")));
+        assert!(!should_use_non_intrusive_note_animation(true, Some("fast")));
+        assert!(!should_use_non_intrusive_note_animation(true, Some("balanced")));
+        assert!(!should_use_non_intrusive_note_animation(true, None));
+    }
 }

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::rc::Weak;
 
 use objc2::rc::Retained;
@@ -16,9 +15,9 @@ use objc2_foundation::{
 };
 
 use crate::cg::{
-    CGContextAddPath, CGContextBeginPath, CGContextClearRect, CGContextFillPath,
-    CGContextAddLineToPoint, CGContextMoveToPoint, CGContextRestoreGState, CGContextSaveGState,
-    CGContextSetLineCap, CGContextSetLineWidth, CGContextSetRGBFillColor,
+    CGColorRef, CGContextAddLineToPoint, CGContextAddPath, CGContextBeginPath,
+    CGContextClearRect, CGContextFillPath, CGContextMoveToPoint, CGContextRestoreGState,
+    CGContextSaveGState, CGContextSetLineCap, CGContextSetLineWidth, CGContextSetRGBFillColor,
     CGContextSetRGBStrokeColor, CGContextStrokePath, CGPathCreateWithRoundedRect, CGPathRelease,
     current_cg_context, kCGLineCapRound, point_in_rect, rect_inset,
 };
@@ -293,7 +292,9 @@ define_class!(
                 return;
             }
             let (dm, full_text, vis_u16, font_size, text_box, hover_a, close_hover_a, dismissed) = {
-                let st = state_rc.borrow();
+                let Ok(st) = state_rc.try_borrow() else {
+                    return;
+                };
                 let Some(note) = st.overlay.screen_notes.iter().find(|n| n.id == note_id) else {
                     return;
                 };
@@ -428,7 +429,7 @@ pub fn clear_view_layer_bg(view: &NSView) {
     view.setWantsLayer(true);
     if let Some(layer) = view.layer() {
         let clear = NSColor::clearColor();
-        let cg_color: *const c_void = unsafe { msg_send![&*clear, CGColor] };
+        let cg_color: CGColorRef = unsafe { msg_send![&*clear, CGColor] };
         unsafe {
             let _: () = msg_send![&*layer, setBackgroundColor: cg_color];
             layer.setOpaque(false);

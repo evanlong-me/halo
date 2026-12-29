@@ -23,7 +23,7 @@ import {
   setCursorCircleHoldActive,
 } from "../../cursor/status";
 import { circleVirtualCursorAt, clearVirtualCursorAll, clearVirtualCursorCircleOnly, hideVirtualCursor, refreshVirtualCursorCircleHold, resolveTargetCoords, setCursorStatus, triggerCursorPointFromTag } from "../../cursor/coords";
-import { showSilentVisualFallbackNote } from "../../cursor/fallback-note";
+import { shouldShowExecutionVisualReply, showSilentVisualFallbackNote } from "../../cursor/fallback-note";
 import { HandMotorBus, isSoftLiftCapableTool, type BrushWeight } from "../../cursor/hand-bus";
 import { StreamingActionQueue } from "../../tools/action-queue";
 import { getToolsForMode, type ExecutionToolsetGroup } from "../../tools/catalog";
@@ -370,9 +370,17 @@ export async function executeControlToolBatch(ctx: ControlLoopCtx, step: any): P
           }
 
           if (tc.name === "annotate_screen" && result.ok) {
-            ctx.pointedToTarget = true;
-            if (result.annotatedTarget) {
-              ctx.lastAnnotatedTarget = result.annotatedTarget;
+            const requestedStyle = String(tc.arguments.style ?? "").trim().toLowerCase();
+            if (requestedStyle === "clear" || requestedStyle === "erase") {
+              ctx.lastWrittenNoteText = "";
+            } else {
+              ctx.pointedToTarget = true;
+              if (result.annotatedTarget) {
+                ctx.lastAnnotatedTarget = result.annotatedTarget;
+              }
+              if (typeof tc.arguments.text === "string" && tc.arguments.text.trim()) {
+                ctx.lastWrittenNoteText = tc.arguments.text.trim();
+              }
             }
             if (result.spokenText) {
               saveSessionOutcome(ctx.sessionId, result.spokenText);
@@ -388,6 +396,19 @@ export async function executeControlToolBatch(ctx: ControlLoopCtx, step: any): P
                   contextHint: runtimeState.liveOriginalGoal,
                   allowSystemFallback: ctx.forceSpeakOutcome,
                 });
+              } else if (
+                shouldShowExecutionVisualReply({
+                  voiceMode: false,
+                  replyText: result.spokenText,
+                  lastWrittenNoteText: ctx.lastWrittenNoteText,
+                })
+              ) {
+                const shown = await showSilentVisualFallbackNote(result.spokenText, {
+                  keepExisting: true,
+                });
+                if (shown) {
+                  ctx.lastWrittenNoteText = result.spokenText;
+                }
               }
             }
           }

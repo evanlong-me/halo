@@ -4,6 +4,7 @@ import { isVoiceInteractionMode, settings } from "../../../llm/providers";
 import { Native } from "../../../native";
 import { isLocalSpeakerActive, LocalSpeechPipeline, nextLocalTurnGen, parseSemanticVoiceDirective, realtimeLiveActive, realtimeLiveConnecting, realtimeLiveMuted, realtimeLiveStatus, realtimeSessionMode, syncLiveCursorState, waitForLocalSpeechIdle } from "../../live";
 import { clearCursorActivity, CURSOR_PRIORITY, flashCursorStatus, setCursorActivity } from "../../cursor/status";
+import { shouldShowExecutionVisualReply, showSilentVisualFallbackNote } from "../../cursor/fallback-note";
 import { appendSessionPrompt } from "../../memory/sessions";
 import { parsePointTag, parseVoiceToneTag, speakTextIfReady } from "../../voice";
 import { grabLiveSharedScreenFrame } from "../capture";
@@ -282,6 +283,17 @@ export function attachSideChannelHandlers(ctx: RealtimeSessionCtx): void {
         }
         if (cleanReply) {
           runtimeState.liveRealtimeTranscriptBuffer.push({ role: "assistant", text: cleanReply });
+          if (
+            !isVoiceInteractionMode() &&
+            !sideAbort.signal.aborted &&
+            ctx.sideReplySeq === mySideId &&
+            shouldShowExecutionVisualReply({
+              voiceMode: false,
+              replyText: cleanReply,
+            })
+          ) {
+            await showSilentVisualFallbackNote(cleanReply, { keepExisting: true });
+          }
         }
         if (sideRequestedEndSession) {
           await waitForLocalSpeechIdle(10_000, sideAbort.signal, { minGraceMs: 260 });

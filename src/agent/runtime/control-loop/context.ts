@@ -121,6 +121,7 @@ export function createControlLoopCtx(
     label: string;
     style?: Exclude<ScreenAnnotationStyle, "auto">;
   } | null = null;
+  let lastWrittenNoteText = "";
   let spokeInPreviousToolTurn = false;
   let turnCount = 0;
   let runUsedWebSearch = false;
@@ -413,6 +414,7 @@ export function createControlLoopCtx(
     get handoffToSpeech() { return handoffToSpeech; }, set handoffToSpeech(v) { handoffToSpeech = v; },
     get pointedToTarget() { return pointedToTarget; }, set pointedToTarget(v) { pointedToTarget = v; },
     get lastAnnotatedTarget() { return lastAnnotatedTarget; }, set lastAnnotatedTarget(v) { lastAnnotatedTarget = v; },
+    get lastWrittenNoteText() { return lastWrittenNoteText; }, set lastWrittenNoteText(v) { lastWrittenNoteText = v; },
     get spokeInPreviousToolTurn() { return spokeInPreviousToolTurn; }, set spokeInPreviousToolTurn(v) { spokeInPreviousToolTurn = v; },
     get turnCount() { return turnCount; }, set turnCount(v) { turnCount = v; },
     get runUsedWebSearch() { return runUsedWebSearch; }, set runUsedWebSearch(v) { runUsedWebSearch = v; },

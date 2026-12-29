@@ -100,14 +100,29 @@ impl AppState {
             if let Some(idx) = auto_idx {
                 st.overlay.breath_phase = now * 3.0;
                 st.overlay.stroke_alpha = 1.0;
-                let step_due = now - st.overlay.screen_notes[idx].last_auto_step_time >= 0.032;
+                let step_due = now - st.overlay.screen_notes[idx].last_auto_step_time >= 0.018;
                 if step_due {
                     st.overlay.screen_notes[idx].last_auto_step_time = now;
                     let total_u16 = st.overlay.screen_notes[idx].full_text.encode_utf16().count();
                     let cur_u16 = st.overlay.screen_notes[idx].visible_len_u16;
                     if cur_u16 < total_u16 {
-                        let next_u16 =
-                            advance_one_scalar_u16(&st.overlay.screen_notes[idx].full_text, cur_u16);
+                        let step_scalars = if total_u16 > 80 {
+                            3
+                        } else if total_u16 > 36 {
+                            2
+                        } else {
+                            1
+                        };
+                        let mut next_u16 = cur_u16;
+                        for _ in 0..step_scalars {
+                            if next_u16 >= total_u16 {
+                                break;
+                            }
+                            next_u16 = advance_one_scalar_u16(
+                                &st.overlay.screen_notes[idx].full_text,
+                                next_u16,
+                            );
+                        }
                         st.overlay.screen_notes[idx].visible_len_u16 = next_u16;
                         needs_circle_redraw = true;
                     } else {

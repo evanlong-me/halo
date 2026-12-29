@@ -222,6 +222,19 @@ pub(super) fn estimate_note_card_height(card_text: &str, card_w: f64, font_size:
     (total_lines.max(1) as f64) * line_h + 32.0
 }
 
+/// Uses non-intrusive `halo-cursor` auto-animation (no real mouse hijacking) whenever
+/// Accessibility permission is missing or Execution Mode requests `"instant"` / `"execution"` speed.
+pub fn should_use_non_intrusive_note_animation(
+    accessibility_trusted: bool,
+    speed: Option<&str>,
+) -> bool {
+    !accessibility_trusted
+        || matches!(
+            speed.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("instant") | Some("execution")
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_single_progressive_card(
     text: &str,
@@ -234,6 +247,7 @@ pub(super) fn run_single_progressive_card(
     hold_sec: f64,
     speed: Option<&str>,
     is_multi_card: bool,
+    is_last_card: bool,
     origin_x: f64,
     origin_y: f64,
     screen_w: f64,
@@ -264,8 +278,10 @@ pub(super) fn run_single_progressive_card(
     let total_steps = chars.len().div_ceil(step_chars).max(1);
     let per_step_ms = (target_total_ms / (total_steps as f64)).clamp(12.0, 40.0).round() as u64;
 
-    if !trusted {
-        let _ = crate::sfx_daemon::play("point");
+    if should_use_non_intrusive_note_animation(trusted, speed) {
+        if !keep_existing {
+            let _ = crate::sfx_daemon::play("point");
+        }
         let _ = cursor_daemon::send_annotate_text_start(
             card_x,
             card_y,
@@ -277,15 +293,16 @@ pub(super) fn run_single_progressive_card(
             hold_sec,
             true,
         );
-        let wait_ms = ((chars.len() as u64) * 24).clamp(220, if is_multi_card { 1200 } else { 2000 });
-        let start = Instant::now();
-        while start.elapsed().as_millis() < wait_ms as u128 {
-            if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
-                return (false, card_x, card_y);
+        if !is_last_card {
+            let wait_ms = ((chars.len() as u64) * 6).clamp(120, 260);
+            let start = Instant::now();
+            while start.elapsed().as_millis() < wait_ms as u128 {
+                if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {
+                    return (false, card_x, card_y);
+                }
+                std::thread::sleep(Duration::from_millis(16));
             }
-            std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = cursor_daemon::send_annotate_text_finish(hold_sec);
         return (true, card_x, card_y);
     }
 
@@ -449,6 +466,7 @@ pub(super) fn run_progressive_screen_writing(
         }
 
         let card_keep = keep_existing || idx > 0;
+        let is_last_card = idx + 1 == cards.len();
         let (ok, ex, ey) = run_single_progressive_card(
             card_text,
             cur_x,
@@ -460,6 +478,7 @@ pub(super) fn run_progressive_screen_writing(
             effective_hold,
             speed,
             is_multi,
+            is_last_card,
             origin_x,
             origin_y,
             screen_w,

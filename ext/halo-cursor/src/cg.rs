@@ -11,7 +11,17 @@ use objc2_foundation::{NSArray, NSString, NSUserDefaults};
 pub type CGContextRef = *mut c_void;
 pub type CGPathRef = *const c_void;
 pub type CGMutablePathRef = *mut c_void;
-pub type CGColorRef = *const c_void;
+#[repr(C)]
+pub struct CGColorOpaque {
+    _private: [u8; 0],
+}
+
+unsafe impl objc2::encode::RefEncode for CGColorOpaque {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColor", &[]));
+}
+
+pub type CGColorRef = *const CGColorOpaque;
 pub type CGEventRef = *mut c_void;
 pub type CGEventTapProxy = *mut c_void;
 pub type CFMachPortRef = *mut c_void;
