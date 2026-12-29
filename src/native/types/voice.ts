@@ -73,6 +73,7 @@ export interface PttEvent {
 
 export interface PttPollResult {
   active: boolean;
+  tapMode?: "hid_active" | "session_active" | "session_listen_only";
   events: PttEvent[];
 }
 

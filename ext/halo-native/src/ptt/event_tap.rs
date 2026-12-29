@@ -21,8 +21,10 @@ pub(super) mod cg {
     pub type CGEventType = u32;
     pub type CGEventMask = u64;
 
+    pub const K_CG_HID_EVENT_TAP: u32 = 0;
     pub const K_CG_SESSION_EVENT_TAP: u32 = 1;
     pub const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    pub const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
     pub const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 
     pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
@@ -139,6 +141,19 @@ fn check_and_heal_tap(force: bool) -> bool {
     if tap.is_null() {
         return false;
     }
+    if TAP_LEVEL.load(Ordering::Acquire) == 3 && crate::ffi::is_accessibility_trusted() {
+        PHYSICAL_MOUSE_TAP_ACTIVE.store(false, Ordering::SeqCst);
+        if let Ok(mut st) = shared().lock() {
+            st.active = false;
+        }
+        let rl = TAP_RUNLOOP.load(Ordering::Acquire);
+        if !rl.is_null() {
+            unsafe {
+                cg::CFRunLoopStop(rl);
+            }
+        }
+        return false;
+    }
     if unsafe { cg::CFMachPortIsValid(tap) } == 0 {
         PHYSICAL_MOUSE_TAP_ACTIVE.store(false, Ordering::SeqCst);
         if let Ok(mut st) = shared().lock() {
@@ -200,6 +215,7 @@ pub fn start(
     if cfg!(test) {
         return Ok(PttPollResult {
             active: false,
+            tap_mode: None,
             events: Vec::new(),
         });
     }
@@ -208,6 +224,7 @@ pub fn start(
     {
         Ok(PttPollResult {
             active: false,
+            tap_mode: None,
             events: Vec::new(),
         })
     }
@@ -239,18 +256,11 @@ pub fn start(
                     | (1u64 << cg::K_CG_EVENT_LEFT_MOUSE_DRAGGED)
                     | (1u64 << cg::K_CG_EVENT_RIGHT_MOUSE_DRAGGED);
 
-                let tap = unsafe {
-                    cg::CGEventTapCreate(
-                        cg::K_CG_SESSION_EVENT_TAP,
-                        cg::K_CG_HEAD_INSERT_EVENT_TAP,
-                        cg::K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
-                        mask,
-                        event_tap_callback,
-                        ptr::null_mut(),
-                    )
-                };
+                let (tap, tap_level) = create_best_event_tap(mask);
 
                 if tap.is_null() {
+                    TAP_LEVEL.store(0, Ordering::Release);
+                    TAP_IS_ACTIVE_FILTER.store(false, Ordering::Release);
                     if let Ok(mut st) = shared().lock() {
                         st.active = false;
                     }
@@ -265,6 +275,8 @@ pub fn start(
                         cg::CFMachPortInvalidate(tap);
                         cg::CFRelease(tap);
                     }
+                    TAP_LEVEL.store(0, Ordering::Release);
+                    TAP_IS_ACTIVE_FILTER.store(false, Ordering::Release);
                     if let Ok(mut st) = shared().lock() {
                         st.active = false;
                     }
@@ -274,6 +286,8 @@ pub fn start(
                 }
 
                 TAP_PORT.store(tap, Ordering::Release);
+                TAP_LEVEL.store(tap_level, Ordering::Release);
+                TAP_IS_ACTIVE_FILTER.store(tap_level == 1 || tap_level == 2, Ordering::Release);
                 unsafe {
                     let rl = cg::CFRunLoopGetCurrent();
                     TAP_RUNLOOP.store(rl, Ordering::Release);
@@ -298,6 +312,8 @@ pub fn start(
                 }
                 PHYSICAL_MOUSE_TAP_ACTIVE.store(false, Ordering::SeqCst);
                 TAP_PORT.store(ptr::null_mut(), Ordering::Release);
+                TAP_LEVEL.store(0, Ordering::Release);
+                TAP_IS_ACTIVE_FILTER.store(false, Ordering::Release);
                 if let Ok(mut st) = shared().lock() {
                     st.active = false;
                 }
@@ -371,13 +387,40 @@ pub fn poll() -> PttPollResult {
         let events: Vec<PttEvent> = st.events.drain(..).collect();
         PttPollResult {
             active: st.active,
+            tap_mode: current_tap_mode_label(),
             events,
         }
     } else {
         PttPollResult {
             active: false,
+            tap_mode: None,
             events: Vec::new(),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn create_best_event_tap(mask: cg::CGEventMask) -> (cg::CFMachPortRef, u8) {
+    let attempts = [
+        (cg::K_CG_HID_EVENT_TAP, cg::K_CG_EVENT_TAP_OPTION_DEFAULT, 1u8),
+        (cg::K_CG_SESSION_EVENT_TAP, cg::K_CG_EVENT_TAP_OPTION_DEFAULT, 2u8),
+        (cg::K_CG_SESSION_EVENT_TAP, cg::K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, 3u8),
+    ];
+    for (tap_loc, option, level) in attempts {
+        let tap = unsafe {
+            cg::CGEventTapCreate(
+                tap_loc,
+                cg::K_CG_HEAD_INSERT_EVENT_TAP,
+                option,
+                mask,
+                event_tap_callback,
+                ptr::null_mut(),
+            )
+        };
+        if !tap.is_null() {
+            return (tap, level);
+        }
+    }
+    (ptr::null_mut(), 0)
 }
 

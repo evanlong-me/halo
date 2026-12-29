@@ -146,4 +146,89 @@ mod tests {
             3700,
         ));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn should_swallow_key_combo_event_matches_only_enabled_key_combo_keydowns() {
+        let ctrl_space = SlotState::from_config(&default_window_toggle_config(), true);
+        let opt_space = SlotState::from_config(&default_live_toggle_config(), true);
+        let disabled_ctrl_space = SlotState::from_config(&default_window_toggle_config(), false);
+        let single_mod = SlotState::from_config(&PttHotkeyConfig::default(), true);
+
+        assert!(should_swallow_key_combo_event(
+            &ctrl_space,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+        ));
+        assert!(should_swallow_key_combo_event(
+            &opt_space,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_ALTERNATE | cg::K_DEV_MASK_R_OPTION,
+        ));
+        assert!(!should_swallow_key_combo_event(
+            &ctrl_space,
+            cg::K_CG_EVENT_KEY_UP,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+        ));
+        assert!(!should_swallow_key_combo_event(
+            &ctrl_space,
+            cg::K_CG_EVENT_FLAGS_CHANGED,
+            59,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+        ));
+        assert!(!should_swallow_key_combo_event(
+            &ctrl_space,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL | cg::K_CG_EVENT_FLAG_MASK_SHIFT,
+        ));
+        assert!(!should_swallow_key_combo_event(
+            &disabled_ctrl_space,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+        ));
+        assert!(!should_swallow_key_combo_event(
+            &single_mod,
+            cg::K_CG_EVENT_KEY_DOWN,
+            61,
+            cg::K_CG_EVENT_FLAG_MASK_ALTERNATE,
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_ctrl_space_window_toggle_triggers_and_debounces() {
+        let _ = poll();
+        let mut st = TapState::default();
+        st.window_toggle = SlotState::from_config(&default_window_toggle_config(), true);
+
+        assert!(process_window_toggle(
+            &mut st,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+            0,
+            10_000,
+        ));
+        assert!(!process_window_toggle(
+            &mut st,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+            0,
+            10_200,
+        ));
+        assert!(process_window_toggle(
+            &mut st,
+            cg::K_CG_EVENT_KEY_DOWN,
+            49,
+            cg::K_CG_EVENT_FLAG_MASK_CONTROL,
+            0,
+            10_400,
+        ));
+    }
 }

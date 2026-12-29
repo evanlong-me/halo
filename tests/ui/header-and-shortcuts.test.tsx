@@ -330,7 +330,7 @@ test("window shortcut coordinator deduplicates unchanged configs and serializes 
   expect(events[events.length - 1]).toBe("resolved:右 ⌃:false:none");
 });
 
-test("window shortcut coordinator falls back to ctrl+shift+space when default ctrl+space is taken", async () => {
+test("window shortcut coordinator falls back to ctrl+shift+space when default ctrl+space is taken and tap is inactive", async () => {
   const registered: string[] = [];
   let resolvedLabel = "";
   let resolvedHandled = false;
@@ -340,6 +340,7 @@ test("window shortcut coordinator falls back to ctrl+shift+space when default ct
       return shortcut === "ctrl+shift+space";
     },
     unregister: () => undefined,
+    isTapActive: () => false,
     onPress: () => undefined,
     onResolved: ({ label, handledByGlobalShortcut }) => {
       resolvedLabel = label;
@@ -352,6 +353,96 @@ test("window shortcut coordinator falls back to ctrl+shift+space when default ct
   expect(resolvedLabel).toBe("⌃ ⇧ Space");
   expect(resolvedHandled).toBe(true);
   expect(coord.getRegisteredShortcut()).toBe("ctrl+shift+space");
+});
+
+test("window shortcut coordinator keeps ctrl+space on CGEventTap when tap is active and transitions cleanly from fallback", async () => {
+  const registered: string[] = [];
+  const unregistered: string[] = [];
+  const resolved: Array<{ label: string; handled: boolean; shortcut: string | null }> = [];
+  let tapActive = true;
+
+  const coord = createWindowShortcutCoordinator({
+    register: async (shortcut) => {
+      registered.push(shortcut);
+      return shortcut === "ctrl+shift+space";
+    },
+    unregister: (shortcut) => {
+      unregistered.push(shortcut);
+    },
+    isTapActive: () => tapActive,
+    onPress: () => undefined,
+    onResolved: ({ label, handledByGlobalShortcut, registeredShortcut }) => {
+      resolved.push({
+        label,
+        handled: handledByGlobalShortcut,
+        shortcut: registeredShortcut,
+      });
+    },
+  });
+
+  await coord.apply(DEFAULT_WINDOW_TOGGLE_HOTKEY, true);
+  expect(registered).toEqual(["ctrl+space"]);
+  expect(coord.getRegisteredShortcut()).toBeNull();
+  expect(resolved[resolved.length - 1]).toEqual({
+    label: "⌃ Space",
+    handled: false,
+    shortcut: null,
+  });
+
+  // Transition tap off -> uses ctrl+shift+space fallback
+  tapActive = false;
+  await coord.apply(DEFAULT_WINDOW_TOGGLE_HOTKEY, false);
+  expect(coord.getRegisteredShortcut()).toBe("ctrl+shift+space");
+  expect(resolved[resolved.length - 1]).toEqual({
+    label: "⌃ ⇧ Space",
+    handled: true,
+    shortcut: "ctrl+shift+space",
+  });
+
+  // Transition tap back on -> unregisters temporary fallback and hands ⌃ Space back to CGEventTap
+  tapActive = true;
+  await coord.apply(DEFAULT_WINDOW_TOGGLE_HOTKEY, true);
+  expect(unregistered).toContain("ctrl+shift+space");
+  expect(coord.getRegisteredShortcut()).toBeNull();
+  expect(resolved[resolved.length - 1]).toEqual({
+    label: "⌃ Space",
+    handled: false,
+    shortcut: null,
+  });
+});
+
+test("window shortcut coordinator times out stalled GlobalShortcut.register and cleans up late registrations", async () => {
+  const unregistered: string[] = [];
+  let resolveLate!: (ok: boolean) => void;
+  let resolvedHandled = true;
+  let resolvedShortcut: string | null = "pending";
+
+  const coord = createWindowShortcutCoordinator({
+    register: () =>
+      new Promise<boolean>((resolve) => {
+        resolveLate = resolve;
+      }),
+    unregister: (shortcut) => {
+      unregistered.push(shortcut);
+    },
+    isTapActive: () => true,
+    registerTimeoutMs: 25,
+    onPress: () => undefined,
+    onResolved: ({ handledByGlobalShortcut, registeredShortcut }) => {
+      resolvedHandled = handledByGlobalShortcut;
+      resolvedShortcut = registeredShortcut;
+    },
+  });
+
+  await coord.apply(DEFAULT_WINDOW_TOGGLE_HOTKEY, true);
+  expect(resolvedHandled).toBe(false);
+  expect(resolvedShortcut).toBeNull();
+  expect(coord.getRegisteredShortcut()).toBeNull();
+
+  // When the hung promise eventually resolves true, it must immediately unregister
+  resolveLate(true);
+  await new Promise((r) => setTimeout(r, 15));
+  expect(unregistered).toEqual(["ctrl+space"]);
 });
 
 test("shouldHandleStopBackFromTap handles unfocused default Esc cleanly without double-firing focused Esc", () => {

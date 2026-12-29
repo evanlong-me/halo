@@ -8,10 +8,13 @@ import {
   realtimeLiveConnecting,
   toggleRealtimeLiveCall,
 } from "../agent/runtime";
+import { logEvent } from "../agent/system/logger";
 import {
   cancelPttKeyCapture,
   initGlobalPtt,
   pttCapturing,
+  pttTapActive,
+  pttTapMode,
   setWindowToggleHandledByGlobalShortcut,
   syncPttConfig,
 } from "../agent/voice/ptt";
@@ -58,6 +61,8 @@ export function createWindowShortcutCoordinator(deps: {
   register: (shortcut: string, onPress: () => void) => Promise<boolean>;
   unregister: (shortcut: string) => void;
   onPress: () => void;
+  isTapActive?: () => boolean;
+  registerTimeoutMs?: number;
   onResolved: (params: {
     cfg: PttHotkeyConfig;
     label: string;
@@ -67,13 +72,57 @@ export function createWindowShortcutCoordinator(deps: {
 }) {
   let registeredGlobalShortcut: string | null = null;
   let lastRequestedSig: string | null = null;
+  let lastAppliedCfgSig: string | null = null;
   let lastAppliedSig: string | null = null;
   let syncSeq = 0;
   let syncChain: Promise<void> = Promise.resolve();
+  const timeoutMs = deps.registerTimeoutMs ?? 1500;
 
-  const apply = (cfg: PttHotkeyConfig): Promise<void> => {
-    const sig = `${cfg.mode}:${cfg.keyCode}:${cfg.modifiers}:${cfg.label}`;
+  const registerWithTimeout = (shortcut: string, onPress: () => void): Promise<boolean> => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    return new Promise<boolean>((resolve) => {
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          resolve(false);
+        }, timeoutMs);
+      }
+      Promise.resolve(deps.register(shortcut, onPress))
+        .then((ok) => {
+          if (timer) clearTimeout(timer);
+          if (settled) {
+            if (ok) deps.unregister(shortcut);
+            return;
+          }
+          settled = true;
+          resolve(Boolean(ok));
+        })
+        .catch(() => {
+          if (timer) clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          resolve(false);
+        });
+    });
+  };
+
+  const apply = (cfg: PttHotkeyConfig, tapActive?: boolean): Promise<void> => {
+    const hasTap = tapActive ?? deps.isTapActive?.() ?? false;
+    const cfgSig = `${cfg.mode}:${cfg.keyCode}:${cfg.modifiers}:${cfg.label}`;
+    const sig = `${cfgSig}:tap=${hasTap ? 1 : 0}`;
     if (sig === lastRequestedSig) {
+      return syncChain;
+    }
+    const shortcutStr = hotkeyConfigToGlobalShortcutString(cfg);
+    if (
+      cfgSig === lastAppliedCfgSig &&
+      shortcutStr !== null &&
+      registeredGlobalShortcut === shortcutStr
+    ) {
+      lastRequestedSig = sig;
+      lastAppliedSig = sig;
       return syncChain;
     }
     lastRequestedSig = sig;
@@ -86,15 +135,15 @@ export function createWindowShortcutCoordinator(deps: {
           deps.unregister(registeredGlobalShortcut);
           registeredGlobalShortcut = null;
         }
-        const shortcutStr = hotkeyConfigToGlobalShortcutString(cfg);
         if (shortcutStr) {
-          const ok = await deps.register(shortcutStr, deps.onPress);
+          const ok = await registerWithTimeout(shortcutStr, deps.onPress);
           if (mySeq !== syncSeq) {
             if (ok) deps.unregister(shortcutStr);
             return;
           }
           if (ok) {
             registeredGlobalShortcut = shortcutStr;
+            lastAppliedCfgSig = cfgSig;
             lastAppliedSig = sig;
             deps.onResolved({
               cfg,
@@ -104,14 +153,15 @@ export function createWindowShortcutCoordinator(deps: {
             });
             return;
           }
-          if (isSameHotkey(cfg, DEFAULT_WINDOW_TOGGLE_HOTKEY)) {
-            const okShift = await deps.register("ctrl+shift+space", deps.onPress);
+          if (!hasTap && isSameHotkey(cfg, DEFAULT_WINDOW_TOGGLE_HOTKEY)) {
+            const okShift = await registerWithTimeout("ctrl+shift+space", deps.onPress);
             if (mySeq !== syncSeq) {
               if (okShift) deps.unregister("ctrl+shift+space");
               return;
             }
             if (okShift) {
               registeredGlobalShortcut = "ctrl+shift+space";
+              lastAppliedCfgSig = cfgSig;
               lastAppliedSig = sig;
               deps.onResolved({
                 cfg,
@@ -123,6 +173,7 @@ export function createWindowShortcutCoordinator(deps: {
             }
           }
         }
+        lastAppliedCfgSig = cfgSig;
         lastAppliedSig = sig;
         deps.onResolved({
           cfg,
@@ -133,6 +184,7 @@ export function createWindowShortcutCoordinator(deps: {
       })
       .catch(() => {
         if (mySeq === syncSeq) {
+          lastAppliedCfgSig = cfgSig;
           lastAppliedSig = sig;
           deps.onResolved({
             cfg,
@@ -196,10 +248,27 @@ export function setupGlobalShortcuts(params: {
     const coordinator = createWindowShortcutCoordinator({
       register: (shortcut, onPress) => GlobalShortcut.register(shortcut, onPress),
       unregister: (shortcut) => GlobalShortcut.unregister(shortcut),
+      isTapActive: () => pttTapActive(),
       onPress: () => params.toggleMainWindow(false),
-      onResolved: ({ cfg, label, handledByGlobalShortcut }) => {
+      onResolved: ({ cfg, label, handledByGlobalShortcut, registeredShortcut }) => {
         params.shortcutLabel.set(label);
         setWindowToggleHandledByGlobalShortcut(handledByGlobalShortcut);
+        logEvent({
+          level: "info",
+          module: "system",
+          event: "shortcut.window_toggle_resolved",
+          ok: true,
+          msg: handledByGlobalShortcut
+            ? `Window toggle bound via GlobalShortcut (${registeredShortcut ?? label})`
+            : `Window toggle bound via CGEventTap (${label})`,
+          data: {
+            label,
+            handledByGlobalShortcut,
+            registeredShortcut,
+            tapActive: pttTapActive(),
+            tapMode: pttTapMode(),
+          },
+        });
         void syncPttConfig({
           windowToggleHotkey: cfg,
           windowToggleEnabled: !handledByGlobalShortcut,
@@ -209,7 +278,8 @@ export function setupGlobalShortcuts(params: {
 
     effect(() => {
       const cfg = settings().windowToggleHotkey;
-      void coordinator.apply(cfg);
+      const tapActive = pttTapActive();
+      void coordinator.apply(cfg, tapActive);
     });
   }
 

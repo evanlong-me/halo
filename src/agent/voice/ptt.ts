@@ -9,6 +9,7 @@ import {
   settings,
 } from "../../llm/providers";
 import { Native, type PttHotkeyConfig, type VoiceHotkeyTarget } from "../../native";
+import { logEvent } from "../system/logger";
 import { playSfx } from "./sfx";
 import { voiceNotice } from "./index";
 
@@ -23,6 +24,7 @@ export const pttPressed = signal(false);
 export const pttCapturing = signal(false);
 export const pttCapturingTarget = signal<VoiceHotkeyTarget | null>(null);
 export const pttTapActive = signal(true);
+export const pttTapMode = signal<"hid_active" | "session_active" | "session_listen_only" | null>(null);
 
 const MIN_SINGLE_MODIFIER_HOLD_MS = 220;
 
@@ -30,7 +32,26 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollBusy = false;
 let retryCounter = 0;
 let pressedAtMs = 0;
-let windowToggleHandledByGlobalShortcut = true;
+let windowToggleHandledByGlobalShortcut = false;
+let lastLoggedTapState = "";
+
+function recordTapState(active: boolean, tapMode: "hid_active" | "session_active" | "session_listen_only" | null): void {
+  pttTapActive.set(active);
+  pttTapMode.set(tapMode);
+  const sig = `${active}:${tapMode ?? "none"}`;
+  if (sig === lastLoggedTapState) return;
+  lastLoggedTapState = sig;
+  logEvent({
+    level: "info",
+    module: "system",
+    event: "ptt.tap_state",
+    ok: active,
+    msg: active
+      ? `Global event tap active (${tapMode ?? "unknown"})`
+      : "Global event tap inactive",
+    data: { active, tapMode },
+  });
+}
 
 let handlers: {
   onPttPress: () => void;
@@ -76,10 +97,10 @@ export async function syncPttConfig(override?: {
       stopBackConfig: stopCfg,
       stopBackEnabled: stopTapEnabled,
     });
-    pttTapActive.set(Boolean(res.active));
+    recordTapState(Boolean(res.active), res.tapMode ?? null);
     return res.active;
   } catch {
-    pttTapActive.set(false);
+    recordTapState(false, null);
     return false;
   }
 }
@@ -163,10 +184,10 @@ export function initGlobalPtt(opts: {
         const res = await Native.pttPoll().catch(() => null);
         if (!res) return;
 
-        pttTapActive.set(Boolean(res.active));
+        recordTapState(Boolean(res.active), res.tapMode ?? null);
         if (!res.active) {
           retryCounter += 1;
-          if (retryCounter >= 50) {
+          if (retryCounter >= 80) {
             retryCounter = 0;
             void syncPttConfig();
           }
@@ -252,7 +273,7 @@ export function initGlobalPtt(opts: {
         pollBusy = false;
       }
     })();
-  }, 50);
+  }, 30);
 
   return () => {
     if (pollTimer) {

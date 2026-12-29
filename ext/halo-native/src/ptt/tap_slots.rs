@@ -5,13 +5,6 @@ use std::sync::atomic::Ordering;
 use super::config::*;
 use super::labels::*;
 #[cfg(target_os = "macos")]
-
-
-// ============================================================================
-// macOS CoreGraphics + CoreFoundation pure C FFI
-// ============================================================================
-
-#[cfg(target_os = "macos")]
 use super::event_tap::*;
 
 pub(super) fn commit_captured_spec(st: &mut TapState, spec: PttHotkeyConfig) {
@@ -401,6 +394,20 @@ pub(super) fn process_ptt_hold(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn should_swallow_key_combo_event(
+    slot: &SlotState,
+    event_type: u32,
+    key_code: i32,
+    raw_flags: u64,
+) -> bool {
+    slot.enabled
+        && slot.mode == TapMode::KeyCombo
+        && event_type == cg::K_CG_EVENT_KEY_DOWN
+        && key_code == slot.key_code
+        && normalize_key_mods(raw_flags, slot.modifiers) == slot.modifiers
+}
+
+#[cfg(target_os = "macos")]
 pub(super) extern "C" fn event_tap_callback(
     _proxy: cg::CGEventTapProxy,
     event_type: cg::CGEventType,
@@ -419,8 +426,7 @@ pub(super) extern "C" fn event_tap_callback(
         return event;
     }
 
-    // Ignore synthetic events injected by Halo itself so simulated typing/hotkeys/pointer glides
-    // never self-trigger voice hotkeys or physical mouse takeover pauses.
+    // Ignore Halo's synthetic events so simulated inputs never self-trigger hotkeys or takeover.
     let user_data = unsafe { cg::CGEventGetIntegerValueField(event, cg::K_CG_EVENT_SOURCE_USER_DATA) };
     if user_data == crate::ffi::HALO_EVENT_TAG {
         return event;
@@ -458,6 +464,7 @@ pub(super) extern "C" fn event_tap_callback(
     } else {
         0
     };
+    let active_filter = TAP_IS_ACTIVE_FILTER.load(Ordering::Acquire);
 
     let Ok(mut st) = tap_state().lock() else {
         return event;
@@ -465,15 +472,22 @@ pub(super) extern "C" fn event_tap_callback(
 
     if st.capturing {
         handle_capture_event(&mut st, event_type, key_code, raw_flags);
+        if active_filter && event_type == cg::K_CG_EVENT_KEY_DOWN {
+            return ptr::null_mut();
+        }
         return event;
     }
 
     let ts = now_ms();
-    if process_live_toggle(&mut st, event_type, key_code, raw_flags, is_repeat, ts) {
-        return event;
+    let swallow_live =
+        active_filter && should_swallow_key_combo_event(&st.live_toggle, event_type, key_code, raw_flags);
+    if process_live_toggle(&mut st, event_type, key_code, raw_flags, is_repeat, ts) || swallow_live {
+        return if swallow_live { ptr::null_mut() } else { event };
     }
-    if process_window_toggle(&mut st, event_type, key_code, raw_flags, is_repeat, ts) {
-        return event;
+    let swallow_win =
+        active_filter && should_swallow_key_combo_event(&st.window_toggle, event_type, key_code, raw_flags);
+    if process_window_toggle(&mut st, event_type, key_code, raw_flags, is_repeat, ts) || swallow_win {
+        return if swallow_win { ptr::null_mut() } else { event };
     }
     if process_stop_back(&mut st, event_type, key_code, raw_flags, is_repeat, ts) {
         return event;

@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
@@ -88,6 +88,8 @@ pub struct PttEvent {
 #[serde(rename_all = "camelCase")]
 pub struct PttPollResult {
     pub active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap_mode: Option<String>,
     pub events: Vec<PttEvent>,
 }
 
@@ -212,6 +214,27 @@ pub(super) static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 pub(super) static TAP_RUNLOOP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 #[cfg(target_os = "macos")]
 pub(super) static LAST_TAP_HEALTH_CHECK_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(super) static TAP_IS_ACTIVE_FILTER: AtomicBool = AtomicBool::new(false);
+/// 0 = inactive, 1 = hid_active, 2 = session_active, 3 = session_listen_only
+#[cfg(target_os = "macos")]
+pub(super) static TAP_LEVEL: AtomicU8 = AtomicU8::new(0);
+
+pub(super) fn current_tap_mode_label() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        match TAP_LEVEL.load(Ordering::Acquire) {
+            1 => Some("hid_active".to_string()),
+            2 => Some("session_active".to_string()),
+            3 => Some("session_listen_only".to_string()),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
 
 /// Lock-free physical mouse activity counters fed by the listen-only HID `CGEventTap`
 /// (excluding Halo's own `HALO_EVENT_TAG` synthetic events and active agent mouse ops).

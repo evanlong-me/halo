@@ -91,6 +91,7 @@ function HaloApp() {
 
   let lastShownAt = Date.now();
   let lastHiddenByBlurAt = 0;
+  let lastToggleAt = 0;
 
   const showMainWindow = () => {
     const win = Window.get("main");
@@ -100,17 +101,16 @@ function HaloApp() {
     nudgeUpdatePushConnection();
     void Native.ensureWindowsShareable().catch(() => undefined);
     void refreshPullSuggestions();
-    const st = win.state();
-    if (!st?.visible) {
-      win.show();
-    }
     win.focus();
   };
 
   const toggleMainWindow = (fromTray = false) => {
     const win = Window.get("main");
     if (!win) return;
-    if (fromTray && Date.now() - lastHiddenByBlurAt < 260) return;
+    const now = Date.now();
+    if (fromTray && now - lastHiddenByBlurAt < 260) return;
+    if (!fromTray && now - lastToggleAt < 180) return;
+    lastToggleAt = now;
     const st = win.state();
     if (st?.visible && st?.focused) {
       win.hide();
@@ -232,7 +232,7 @@ function HaloApp() {
             void refreshPullSuggestions();
             return;
           }
-          if (activeTab() === "main" && Date.now() - lastShownAt > 350) {
+          if (activeTab() === "main" && Date.now() - lastShownAt > 450) {
             lastHiddenByBlurAt = Date.now();
             Window.get("main")?.hide();
           }
