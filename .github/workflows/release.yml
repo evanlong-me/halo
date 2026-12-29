@@ -125,7 +125,7 @@ jobs:
         if: steps.meta.outputs.mode == 'full'
         run: cargo test --manifest-path ext/halo-native/Cargo.toml
 
-      - name: Package & ad-hoc sign Halo.app
+      - name: Package & sign Halo.app
         if: steps.meta.outputs.mode == 'full'
         shell: bash
         run: |
@@ -134,12 +134,38 @@ jobs:
           if [[ -f "$APP_BUNDLE/Contents/MacOS/Halo" ]]; then
             strip -x "$APP_BUNDLE/Contents/MacOS/Halo" 2>/dev/null || true
           fi
-          CODESIGN_ARGS=(--force --deep --options runtime --sign -)
-          if [[ -f ".nsh/out/Halo.entitlements" ]]; then
-            CODESIGN_ARGS+=(--entitlements ".nsh/out/Halo.entitlements")
+
+          KEYS_DIR="$HOME/.halo-release-keys"
+          KC="$KEYS_DIR/codesign.keychain-db"
+          PASS_FILE="$KEYS_DIR/codesign.keychain.pass"
+          SHA1_FILE="$KEYS_DIR/halo-local-signer.sha1"
+
+          if [[ -f "$KC" && -f "$PASS_FILE" && -f "$SHA1_FILE" ]]; then
+            PASS="$(tr -d '\r\n' < "$PASS_FILE")"
+            CERT_SHA1="$(tr -d '\r\n ' < "$SHA1_FILE")"
+            /usr/bin/security unlock-keychain -p "$PASS" "$KC"
+            CODESIGN_ARGS=(
+              --force --deep --options runtime --timestamp=none
+              --keychain "$KC"
+              --sign "$CERT_SHA1"
+              -r="designated => identifier \"me.evanlong.halo\" and certificate leaf = H\"${CERT_SHA1}\""
+            )
+            if [[ -f ".nsh/out/Halo.entitlements" ]]; then
+              CODESIGN_ARGS+=(--entitlements ".nsh/out/Halo.entitlements")
+            fi
+            codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+            echo "Signed Halo.app with persistent local cert (${CERT_SHA1:0:8}...)"
+          else
+            CODESIGN_ARGS=(--force --deep --options runtime --sign -)
+            if [[ -f ".nsh/out/Halo.entitlements" ]]; then
+              CODESIGN_ARGS+=(--entitlements ".nsh/out/Halo.entitlements")
+            fi
+            codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+            echo "::notice::Persistent local codesign keychain not found; used ad-hoc signing."
           fi
-          codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+
           codesign --verify --deep --strict "$APP_BUNDLE"
+          codesign -d -r- "$APP_BUNDLE"
 
       - name: Build DMG & checksums
         if: steps.meta.outputs.mode == 'full'
