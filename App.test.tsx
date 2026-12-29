@@ -14,6 +14,7 @@ import "./tests/agent/live-beat-scheduler.test";
 import "./tests/agent/live-speech-duplex-and-interrupt.test";
 import "./tests/agent/live-speech-timing-and-visual-sync.test";
 import "./tests/agent/logger-and-sync.test";
+import "./tests/agent/mcp-oauth-and-editor.test";
 import "./tests/agent/memory-knowledge.test";
 import "./tests/agent/ptt-autoclose-and-prosody.test";
 import "./tests/agent/sessions-and-replay.test";

@@ -61,6 +61,7 @@ pub(super) struct McpStdioSession {
     pub(super) child: Child,
     pub(super) stdin: ChildStdin,
     pub(super) rx: Receiver<Value>,
+    pub(super) stderr_tail: Arc<Mutex<String>>,
     pub(super) next_id: u64,
     pub(super) server_name: Option<String>,
     pub(super) server_version: Option<String>,
@@ -127,10 +128,28 @@ impl McpStdioSession {
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(format!("MCP 请求 {method} 超时 ({}ms)", timeout.as_millis()));
+                    let tail = self
+                        .stderr_tail
+                        .lock()
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    return Err(match tail {
+                        Some(msg) => format!("MCP 请求 {method} 超时 ({}ms)：{msg}", timeout.as_millis()),
+                        None => format!("MCP 请求 {method} 超时 ({}ms)", timeout.as_millis()),
+                    });
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("MCP 进程已意外退出".to_string());
+                    let tail = self
+                        .stderr_tail
+                        .lock()
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    return Err(match tail {
+                        Some(msg) => format!("MCP 进程已意外退出：{msg}"),
+                        None => "MCP 进程已意外退出".to_string(),
+                    });
                 }
             }
         }
@@ -189,9 +208,30 @@ pub(super) fn parse_semver_key(name: &str) -> (u64, u64, u64) {
 
 pub(super) fn resolve_command_in_path(command: &str, path_env: &str) -> String {
     if command.contains('/') {
-        return super::fs::expand_tilde(command)
-            .to_string_lossy()
-            .to_string();
+        let expanded = super::fs::expand_tilde(command);
+        if expanded.is_file() {
+            return expanded.to_string_lossy().to_string();
+        }
+        let raw_str = expanded.to_string_lossy();
+        let is_version_mgr_path = raw_str.contains("/.nvm/versions/node/")
+            || raw_str.contains("/.fnm/")
+            || raw_str.contains("/.volta/")
+            || raw_str.contains("/.asdf/");
+        if is_version_mgr_path
+            && let Some(bin_name) = expanded.file_name().and_then(|n| n.to_str())
+            && matches!(
+                bin_name,
+                "node" | "npx" | "npm" | "bun" | "uvx" | "uv" | "python" | "python3"
+            )
+        {
+            for dir in path_env.split(':').filter(|s| !s.is_empty()) {
+                let candidate = std::path::Path::new(dir).join(bin_name);
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().to_string();
+                }
+            }
+        }
+        return raw_str.to_string();
     }
     for dir in path_env.split(':').filter(|s| !s.is_empty()) {
         let candidate = std::path::Path::new(dir).join(command);
@@ -242,5 +282,30 @@ pub(super) fn build_enriched_path() -> String {
         }
     }
     parts.join(":")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_command_recovers_stale_nvm_node_path() {
+        let tmp = std::env::temp_dir().join(format!("halo_mcp_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let bin_dir = tmp.join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir");
+        let fake_node = bin_dir.join("node");
+        std::fs::write(&fake_node, "#!/bin/sh\n").expect("write");
+
+        let stale = "/Users/nonexistent/.nvm/versions/node/v0.0.0/bin/node";
+        let resolved = resolve_command_in_path(stale, &bin_dir.to_string_lossy());
+        assert_eq!(resolved, fake_node.to_string_lossy());
+
+        // Existing absolute path stays untouched
+        let existing = resolve_command_in_path(&fake_node.to_string_lossy(), "/nonexistent");
+        assert_eq!(existing, fake_node.to_string_lossy());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 

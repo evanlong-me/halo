@@ -7,6 +7,39 @@ import { buildMcpExposedToolName, mcpConfigFingerprint, sanitizeToolSegment } fr
 import { httpSessionIds, loadMcpServers, mcpExternalSources, mcpLoaded, mcpRuntimeStates, mcpServers, persistMcpServers, setRuntimeState } from "./store";
 import { parseExternalServerEntry } from "./schema";
 import { MAX_EXPOSED_MCP_TOOLS, type McpServerConfig, type McpServerRuntimeState, type McpToolRoute } from "./types";
+import {
+  authorizeMcpServer,
+  cancelMcpOAuthFlow,
+  clearMcpOAuthToken,
+  getValidMcpOAuthAccessToken,
+  hasMcpOAuthToken,
+  parseWwwAuthenticateHeader,
+  type McpOAuthChallenge,
+} from "./oauth";
+
+export class McpAuthRequiredError extends Error {
+  status: number;
+  challenge?: McpOAuthChallenge;
+
+  constructor(status: number, challenge?: McpOAuthChallenge, message?: string) {
+    super(
+      message ||
+        (status === 403
+          ? "授权范围不足，请重新点击「去授权」或编辑访问令牌"
+          : "该服务需要授权，点击右侧「去授权」或编辑填入令牌"),
+    );
+    this.name = "McpAuthRequiredError";
+    this.status = status;
+    this.challenge = challenge;
+  }
+}
+
+function hasExplicitAuthHeader(headers?: Record<string, string>): boolean {
+  if (!headers) return false;
+  return Object.entries(headers).some(
+    ([k, v]) => k.toLowerCase() === "authorization" && typeof v === "string" && v.trim().length > 0,
+  );
+}
 
 function extractRpcFromHttpText(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
@@ -41,6 +74,7 @@ async function httpMcpRequest(
   method: string,
   params: Record<string, unknown>,
   timeoutMs = 15_000,
+  retriedAuth = false,
 ): Promise<Record<string, unknown>> {
   const url = (server.url ?? "").trim();
   if (!/^https?:\/\//i.test(url)) {
@@ -56,6 +90,11 @@ async function httpMcpRequest(
       "User-Agent": "HaloDesktop/1.0 (macOS; +https://halo.evanlong.me)",
       ...(server.headers ?? {}),
     };
+    const explicitAuth = hasExplicitAuthHeader(server.headers);
+    const oauthToken = explicitAuth ? null : await getValidMcpOAuthAccessToken(server.id);
+    if (oauthToken) {
+      headers.Authorization = `Bearer ${oauthToken}`;
+    }
     const sid = httpSessionIds.get(server.id);
     if (sid) {
       headers["Mcp-Session-Id"] = sid;
@@ -76,6 +115,22 @@ async function httpMcpRequest(
     const newSid = resp.headers.get("mcp-session-id") ?? resp.headers.get("Mcp-Session-Id");
     if (newSid) {
       httpSessionIds.set(server.id, newSid);
+    }
+
+    if (
+      resp.status === 401 ||
+      (resp.status === 403 &&
+        (resp.headers.get("www-authenticate") ?? "").toLowerCase().includes("insufficient_scope"))
+    ) {
+      if (!retriedAuth && oauthToken && !explicitAuth) {
+        const refreshed = await getValidMcpOAuthAccessToken(server.id, { forceRefresh: true });
+        if (refreshed) {
+          return httpMcpRequest(server, method, params, timeoutMs, true);
+        }
+      }
+      httpSessionIds.delete(server.id);
+      const challenge = parseWwwAuthenticateHeader(resp.headers.get("www-authenticate"));
+      throw new McpAuthRequiredError(resp.status, challenge);
     }
 
     const text = await resp.text();
@@ -155,7 +210,10 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
         const info = initRes.serverInfo as { name?: string; version?: string } | undefined;
         serverName = info?.name;
         serverVersion = info?.version;
-      } catch {
+      } catch (initErr) {
+        if (initErr instanceof McpAuthRequiredError) {
+          throw initErr;
+        }
         // Some stateless Streamable HTTP MCP endpoints accept direct tools/list without initialize
       }
 
@@ -178,19 +236,21 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
         serverName,
         serverVersion,
         error: undefined,
+        authChallenge: undefined,
+        oauthConnected: !hasExplicitAuthHeader(server.headers) && hasMcpOAuthToken(server.id),
         lastSyncedAt: Date.now(),
       });
       return mcpRuntimeStates()[server.id];
     }
 
-    // stdio transport via Rust persistent process pool
+    // stdio transport via Rust persistent process pool (allow generous timeout for cold npx/uvx)
     const res = await Native.mcpStdioListTools({
       id: server.id,
       command: server.command ?? "",
       args: server.args ?? [],
       env: server.env ?? {},
       cwd: server.cwd,
-      timeoutMs: 20_000,
+      timeoutMs: 45_000,
     });
     if (!res.ok) {
       throw new Error(res.error || "连接 stdio MCP 服务失败");
@@ -201,19 +261,86 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
       serverName: res.serverName ?? undefined,
       serverVersion: res.serverVersion ?? undefined,
       error: undefined,
+      authChallenge: undefined,
+      oauthConnected: false,
       lastSyncedAt: Date.now(),
     });
     return mcpRuntimeStates()[server.id];
   } catch (err) {
+    if (err instanceof McpAuthRequiredError) {
+      setRuntimeState(server.id, {
+        status: "auth_required",
+        tools: [],
+        error: err.message,
+        authChallenge: err.challenge,
+        oauthConnected: false,
+      });
+      return mcpRuntimeStates()[server.id];
+    }
     const msg = err instanceof Error ? err.message : String(err);
     setRuntimeState(server.id, {
       status: "error",
       tools: [],
       error: msg,
+      authChallenge: undefined,
     });
     return mcpRuntimeStates()[server.id];
   } finally {
     clearCursorActivity(cursorSlotId);
+  }
+}
+
+export async function authorizeAndSyncMcpServer(
+  serverId: string,
+): Promise<{ ok: boolean; message: string }> {
+  const server = mcpServers().find((s) => s.id === serverId);
+  if (!server || server.transport !== "http") {
+    return { ok: false, message: "未找到对应的 HTTP MCP 服务" };
+  }
+  const prevChallenge = mcpRuntimeStates()[server.id]?.authChallenge;
+  setRuntimeState(server.id, { status: "authorizing", error: undefined });
+  const res = await authorizeMcpServer(server, prevChallenge);
+  if (!res.ok) {
+    const cancelled = res.message.includes("取消");
+    setRuntimeState(server.id, {
+      status: "auth_required",
+      tools: [],
+      error: cancelled ? "已取消授权，可随时重试" : res.message,
+      oauthConnected: false,
+    });
+    return res;
+  }
+  const synced = await syncMcpServer(server);
+  if (synced.status === "connected") {
+    return { ok: true, message: `已授权并连接 ${server.name}` };
+  }
+  return { ok: false, message: synced.error || "授权完成但连接失败" };
+}
+
+export function cancelMcpServerAuth(serverId: string): void {
+  cancelMcpOAuthFlow(serverId);
+  const rt = mcpRuntimeStates()[serverId];
+  if (rt?.status === "authorizing") {
+    setRuntimeState(serverId, {
+      status: "auth_required",
+      error: "已取消授权，可随时重试",
+    });
+  }
+}
+
+export async function signOutMcpServerAuth(serverId: string): Promise<void> {
+  await clearMcpOAuthToken(serverId);
+  httpSessionIds.delete(serverId);
+  const server = mcpServers().find((s) => s.id === serverId);
+  if (server && server.enabled) {
+    await syncMcpServer(server);
+  } else {
+    setRuntimeState(serverId, {
+      status: "idle",
+      tools: [],
+      oauthConnected: false,
+      error: undefined,
+    });
   }
 }
 
@@ -411,6 +538,9 @@ export async function removeMcpServer(id: string): Promise<void> {
   if (target?.transport === "stdio") {
     void Native.mcpStdioStop(id).catch(() => undefined);
   }
+  cancelMcpOAuthFlow(id);
+  httpSessionIds.delete(id);
+  await clearMcpOAuthToken(id);
   await persistMcpServers(mcpServers().filter((s) => s.id !== id));
   const nextRt = { ...mcpRuntimeStates() };
   delete nextRt[id];

@@ -1,75 +1,67 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
-import { MCP_SERVER_PRESETS, getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
-import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
-import { externalKnowledgeNotes, knowledgeNotes, knowledgeScanningExternal, openKnowledgeFolder, scanExternalKnowledgeDirs } from "../../../agent/memory/knowledge";
-import { MEMORY_CATEGORIES, clearAllMemories, forgetMemory, isProtectedMemory, memories, memoryProfile, openArchiveFolder, openMemoryFolder, openSoulFile, saveMemory, setMemoryAutoExtract, setMemoryEnabled, toggleMemoryPin, updateMemoryProfile, type MemoryCategory } from "../../../agent/memory";
+import { refreshIcon, slidersIcon, terminalIcon, trashIcon } from "../../icons";
+import {
+  MCP_SERVER_PRESETS,
+  authorizeAndSyncMcpServer,
+  cancelMcpServerAuth,
+  getActiveMcpToolRoutes,
+  importExternalMcpSource,
+  importMcpJsonText,
+  mcpExternalSources,
+  mcpRuntimeStates,
+  mcpServers,
+  removeMcpServer,
+  scanExternalMcpConfigs,
+  setMcpMasterEnabled,
+  signOutMcpServerAuth,
+  syncAllEnabledMcpServers,
+  syncMcpServer,
+  toggleMcpServerEnabled,
+  upsertMcpServer,
+  type McpServerConfig,
+} from "../../../agent/tools/mcp";
 import { playSfx } from "../../../agent/voice/sfx";
-import { getEnabledSkills, getSkillsList, openHaloSkillsFolder, refreshSkills, setSkillsMasterEnabled, skillsLoading, toggleSkillEnabled } from "../../../agent/tools/skills";
 import { liveSyncStatus } from "../../../agent/memory/live-sync";
-import { applyPreparedUpdateNow, cancelActiveDownload, checkForHaloUpdates, downloadAndPrepareUpdate, getCurrentVersionSummary, openManualDownloadPage, openUpdatePrompt, setAutoUpdateEnabled, updateState } from "../../../agent/system/updater";
-import { WEB_SEARCH_PRESETS } from "../../../agent/tools/web";
-import { inspectSystemProxy, testNetworkConnectivity, validateProxyUrl } from "../../../llm/auth/network";
-import { DEFAULT_NETWORK_CONFIG, saveSettings, setAutoEvolutionEnabled, setKnowledgeEnabled, setKnowledgeExternalDirs, setNetworkConfig, settings, type NetworkProxyMode, type WebSearchPresetId } from "../../../llm/providers";
-import type { SystemProxyInfo } from "../../../native";
-import { ChoiceChip, DownloadProgressBar, IconButton, inputBoxStyle, PillToggle, SegmentedControl, settingsCardStyle, SettingsGroupHeader, StatusDot, UIButton } from "../../primitives";
+import { settings } from "../../../llm/providers";
+import {
+  ChoiceChip,
+  IconButton,
+  inputBoxStyle,
+  PillToggle,
+  settingsCardStyle,
+  SettingsGroupHeader,
+  StatusDot,
+  UIButton,
+} from "../../primitives";
 import { TEXT_BASE, THEME, theme } from "../../theme";
-
+import { McpServerEditor } from "./McpServerEditor";
 import { SkillsListCard } from "./SkillsListCard";
 
 export function SkillsAndMcpSettingsSection() {
   const showAddMcp = signal(false);
+  const editingServerId = signal<string | null>(null);
   const mcpNotice = signal<string | null>(null);
-  const newMcpName = signal("");
-  const newMcpTransport = signal<McpTransport>("http");
-  const newMcpUrl = signal("");
-  const newMcpCmd = signal("");
-  const newMcpArgs = signal("");
   const pasteJsonMode = signal(false);
   const pasteJsonDraft = signal("");
 
   const activeToolsCount = () => getActiveMcpToolRoutes().length;
-  const transportOptions: McpTransport[] = ["http", "stdio"];
+  const editingServer = (): McpServerConfig | null => {
+    const id = editingServerId();
+    if (!id) return null;
+    return mcpServers().find((s) => s.id === id) ?? null;
+  };
 
-  const handleAddCustomMcp = async () => {
-    const name = newMcpName().trim();
-    if (!name) {
-      mcpNotice.set("请填写工具名称");
-      return;
-    }
-    if (newMcpTransport() === "http") {
-      const url = newMcpUrl().trim();
-      if (!/^https?:\/\//i.test(url)) {
-        mcpNotice.set("请填写有效的网址");
-        return;
-      }
-      await upsertMcpServer({ id: name, name, transport: "http", enabled: true, url });
-    } else {
-      const cmd = newMcpCmd().trim();
-      if (!cmd) {
-        mcpNotice.set("请填写启动命令");
-        return;
-      }
-      const args = newMcpArgs()
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-      await upsertMcpServer({
-        id: name,
-        name,
-        transport: "stdio",
-        enabled: true,
-        command: cmd,
-        args,
-      });
-    }
-    newMcpName.set("");
-    newMcpUrl.set("");
-    newMcpCmd.set("");
-    newMcpArgs.set("");
+  const closeEditor = () => {
     showAddMcp.set(false);
-    mcpNotice.set(`已添加「${name}」`);
+    editingServerId.set(null);
+  };
+
+  const handleSaveMcp = async (config: McpServerConfig) => {
+    const isEdit = Boolean(editingServerId());
+    await upsertMcpServer(config, true);
+    closeEditor();
+    mcpNotice.set(isEdit ? `已更新「${config.name}」，正在重新连接…` : `已添加「${config.name}」，正在连接…`);
     playSfx("confirm");
   };
 
@@ -81,8 +73,16 @@ export function SkillsAndMcpSettingsSection() {
       mcpNotice.set(`已导入 ${res.count} 项工具`);
       playSfx("confirm");
     } else {
-      mcpNotice.set("配置格式有误，请检查后重试");
+      mcpNotice.set(res.error || "配置格式有误，请检查后重试");
     }
+  };
+
+  const handleAuthorize = async (srv: McpServerConfig) => {
+    playSfx("confirm");
+    mcpNotice.set(`正在打开浏览器授权「${srv.name}」…`);
+    const res = await authorizeAndSyncMcpServer(srv.id);
+    mcpNotice.set(res.message);
+    playSfx(res.ok ? "done" : "error");
   };
 
   return (
@@ -149,12 +149,17 @@ export function SkillsAndMcpSettingsSection() {
 
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <UIButton
-                label={showAddMcp() ? "取消" : "添加工具"}
+                label={showAddMcp() && !editingServerId() ? "取消" : "添加工具"}
                 variant="secondary"
                 size="md"
                 onPress={() => {
-                  showAddMcp.set(!showAddMcp());
-                  pasteJsonMode.set(false);
+                  if (showAddMcp() && !editingServerId()) {
+                    closeEditor();
+                  } else {
+                    editingServerId.set(null);
+                    showAddMcp.set(true);
+                    pasteJsonMode.set(false);
+                  }
                 }}
               />
               <UIButton
@@ -163,7 +168,7 @@ export function SkillsAndMcpSettingsSection() {
                 size="md"
                 onPress={() => {
                   pasteJsonMode.set(!pasteJsonMode());
-                  showAddMcp.set(false);
+                  closeEditor();
                 }}
               />
               <UIButton
@@ -212,65 +217,15 @@ export function SkillsAndMcpSettingsSection() {
             </If>
 
             <If when={showAddMcp()}>
-              <View
-                style={{
-                  padding: 10,
-                  borderRadius: THEME.radiusRow,
-                  borderCurve: "continuous",
-                  backgroundColor: theme().bgSubtleSurface,
-                  borderWidth: 0.5,
-                  borderColor: theme().dividerSoft,
-                  gap: 8,
+              <McpServerEditor
+                initialServer={editingServer()}
+                onSave={handleSaveMcp}
+                onCancel={closeEditor}
+                onError={(msg) => {
+                  playSfx("error");
+                  mcpNotice.set(msg);
                 }}
-              >
-                <SegmentedControl<McpTransport>
-                  size="md"
-                  width={176}
-                  value={() => newMcpTransport()}
-                  onChange={(t) => newMcpTransport.set(t)}
-                  options={transportOptions.map((t) => ({
-                    value: t,
-                    label: t === "http" ? "在线地址" : "本地命令",
-                  }))}
-                />
-                <Input
-                  value={newMcpName()}
-                  placeholder="名称"
-                  onChange={({ value }) => newMcpName.set(value)}
-                  style={inputBoxStyle()}
-                />
-                <If when={newMcpTransport() === "http"}>
-                  <Input
-                    value={newMcpUrl()}
-                    placeholder="服务地址（https:// 开头）"
-                    onChange={({ value }) => newMcpUrl.set(value)}
-                    style={inputBoxStyle()}
-                  />
-                </If>
-                <If when={newMcpTransport() === "stdio"}>
-                  <View style={{ flexDirection: "row", gap: 6 }}>
-                    <Input
-                      value={newMcpCmd()}
-                      placeholder="命令"
-                      onChange={({ value }) => newMcpCmd.set(value)}
-                      style={{ ...inputBoxStyle(), flex: 1 }}
-                    />
-                    <Input
-                      value={newMcpArgs()}
-                      placeholder="启动参数（空格分隔）"
-                      onChange={({ value }) => newMcpArgs.set(value)}
-                      style={{ ...inputBoxStyle(), flex: 2 }}
-                    />
-                  </View>
-                </If>
-                <UIButton
-                  label="保存并连接"
-                  variant="primary"
-                  size="md"
-                  alignSelf="flex-end"
-                  onPress={() => void handleAddCustomMcp()}
-                />
-              </View>
+              />
             </If>
 
             <If when={pasteJsonMode()}>
@@ -316,7 +271,9 @@ export function SkillsAndMcpSettingsSection() {
                       if (!srv().enabled) return theme().textFaint;
                       const st = rt()?.status;
                       if (st === "connected") return theme().emerald;
-                      if (st === "connecting") return theme().amber;
+                      if (st === "connecting" || st === "authorizing" || st === "auth_required") {
+                        return theme().amber;
+                      }
                       if (st === "error") return theme().rose;
                       return theme().textFaint;
                     };
@@ -325,78 +282,162 @@ export function SkillsAndMcpSettingsSection() {
                       const st = rt();
                       if (!st || st.status === "idle") return "未连接";
                       if (st.status === "connecting") return "连接中…";
-                      if (st.status === "connected") return `${st.tools.length} 项`;
+                      if (st.status === "authorizing") return "授权中…";
+                      if (st.status === "auth_required") return "需要授权";
+                      if (st.status === "connected") {
+                        return st.oauthConnected
+                          ? `${st.tools.length} 项 · 已授权`
+                          : `${st.tools.length} 项`;
+                      }
                       return "连接失败";
+                    };
+                    const showDetail = () => {
+                      const st = rt();
+                      return (
+                        srv().enabled &&
+                        (st?.status === "error" || st?.status === "auth_required") &&
+                        Boolean(st?.error)
+                      );
                     };
                     return (
                       <View
                         style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 8,
                           paddingVertical: 8,
+                          gap: 4,
                           borderBottomWidth: 0.5,
                           borderColor: theme().dividerSoft,
                         }}
                       >
-                        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7 }}>
-                          <StatusDot
-                            color={dotColor()}
-                            size={3.5}
-                            pulse={rt()?.status === "connecting"}
-                          />
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                          }}
+                        >
+                          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 7 }}>
+                            <StatusDot
+                              color={dotColor()}
+                              size={3.5}
+                              pulse={rt()?.status === "connecting" || rt()?.status === "authorizing"}
+                            />
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 11.5,
+                                fontWeight: "500",
+                                color: theme().textPrimary,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {srv().name}
+                            </Text>
+                            <Text
+                              style={{
+                                ...TEXT_BASE,
+                                fontSize: 10.5,
+                                fontVariant: ["tabular-nums"],
+                                color:
+                                  !srv().enabled
+                                    ? theme().textFaint
+                                    : rt()?.status === "error"
+                                      ? theme().rose
+                                      : rt()?.status === "auth_required" || rt()?.status === "authorizing"
+                                        ? theme().amber
+                                        : theme().textFaint,
+                              }}
+                            >
+                              {statusLabel()}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                            <If when={srv().enabled && rt()?.status === "auth_required"}>
+                              <UIButton
+                                label="去授权"
+                                variant="secondary"
+                                size="sm"
+                                tone={() => "amber"}
+                                onPress={() => void handleAuthorize(srv())}
+                              />
+                            </If>
+                            <If when={srv().enabled && rt()?.status === "authorizing"}>
+                              <UIButton
+                                label="取消"
+                                variant="ghost"
+                                size="sm"
+                                onPress={() => {
+                                  cancelMcpServerAuth(srv().id);
+                                  playSfx("back");
+                                }}
+                              />
+                            </If>
+                            <If when={srv().enabled && rt()?.status === "connected" && Boolean(rt()?.oauthConnected)}>
+                              <UIButton
+                                label="退出授权"
+                                variant="ghost"
+                                size="sm"
+                                onPress={() => {
+                                  playSfx("back");
+                                  void signOutMcpServerAuth(srv().id);
+                                }}
+                              />
+                            </If>
+                            <IconButton
+                              icon={refreshIcon}
+                              size="sm"
+                              tooltip="重新连接"
+                              onPress={() => void syncMcpServer(srv())}
+                            />
+                            <IconButton
+                              icon={slidersIcon}
+                              size="sm"
+                              tooltip="编辑配置"
+                              onPress={() => {
+                                editingServerId.set(srv().id);
+                                showAddMcp.set(true);
+                                pasteJsonMode.set(false);
+                                playSfx("confirm");
+                              }}
+                            />
+                            <PillToggle
+                              size="sm"
+                              enabled={() => srv().enabled}
+                              onLabel="开"
+                              offLabel="关"
+                              onPress={() => {
+                                playSfx("confirm");
+                                void toggleMcpServerEnabled(srv().id);
+                              }}
+                            />
+                            <IconButton
+                              icon={trashIcon}
+                              size="sm"
+                              danger
+                              tooltip="删除"
+                              onPress={() => {
+                                playSfx("stop");
+                                void removeMcpServer(srv().id);
+                              }}
+                            />
+                          </View>
+                        </View>
+                        <If when={showDetail()}>
                           <Text
                             style={{
                               ...TEXT_BASE,
-                              fontSize: 11.5,
-                              fontWeight: "500",
-                              color: theme().textPrimary,
-                              numberOfLines: 1,
-                            }}
-                          >
-                            {srv().name}
-                          </Text>
-                          <Text
-                            style={{
-                              ...TEXT_BASE,
-                              fontSize: 10.5,
-                              fontVariant: ["tabular-nums"],
+                              fontSize: 10,
+                              paddingLeft: 11,
+                              numberOfLines: 2,
                               color:
-                                rt()?.status === "error" && srv().enabled
-                                  ? theme().rose
-                                  : theme().textFaint,
+                                rt()?.status === "auth_required"
+                                  ? theme().amber
+                                  : theme().rose,
                             }}
                           >
-                            {statusLabel()}
+                            {rt()?.error ?? ""}
                           </Text>
-                        </View>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                          <IconButton
-                            icon={refreshIcon}
-                            size="sm"
-                            onPress={() => void syncMcpServer(srv())}
-                          />
-                          <PillToggle
-                            size="sm"
-                            enabled={() => srv().enabled}
-                            onLabel="开"
-                            offLabel="关"
-                            onPress={() => {
-                              playSfx("confirm");
-                              void toggleMcpServerEnabled(srv().id);
-                            }}
-                          />
-                          <IconButton
-                            icon={trashIcon}
-                            size="sm"
-                            danger
-                            onPress={() => {
-                              playSfx("stop");
-                              void removeMcpServer(srv().id);
-                            }}
-                          />
-                        </View>
+                        </If>
                       </View>
                     );
                   }}

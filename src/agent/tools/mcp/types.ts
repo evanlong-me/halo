@@ -20,11 +20,17 @@ export interface McpServerConfig {
 
 export interface McpServerRuntimeState {
   id: string;
-  status: "idle" | "connecting" | "connected" | "error";
+  status: "idle" | "connecting" | "connected" | "auth_required" | "authorizing" | "error";
   tools: NativeMcpToolInfo[];
   serverName?: string;
   serverVersion?: string;
   error?: string;
+  authChallenge?: {
+    resourceMetadataUrl?: string;
+    scope?: string;
+    rawHeader?: string;
+  };
+  oauthConnected?: boolean;
   lastSyncedAt?: number;
 }
 

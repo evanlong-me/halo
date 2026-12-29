@@ -73,6 +73,38 @@ fn spawn_stdout_reader(stdout: std::process::ChildStdout, tx: mpsc::Sender<Value
     });
 }
 
+fn spawn_stderr_reader(stderr: std::process::ChildStderr, tail: Arc<Mutex<String>>) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        let mut recent: Vec<String> = Vec::with_capacity(4);
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if recent.len() >= 3 {
+                recent.remove(0);
+            }
+            recent.push(trimmed.chars().take(240).collect());
+            if let Ok(mut guard) = tail.lock() {
+                let mut joined = recent.join(" | ");
+                if joined.chars().count() > 600 {
+                    joined = joined.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+                }
+                *guard = joined;
+            }
+        }
+    });
+}
+
 fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String> {
     let command = cfg.command.trim();
     if command.is_empty() {
@@ -99,7 +131,7 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
     cmd.args(&expanded_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env("PATH", &enriched_path);
     crate::network::apply_to_subprocess(&mut cmd);
 
@@ -123,6 +155,11 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
         .take()
         .ok_or_else(|| "无法打开 MCP stdout".to_string())?;
 
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    if let Some(stderr) = child.stderr.take() {
+        spawn_stderr_reader(stderr, Arc::clone(&stderr_tail));
+    }
+
     let (tx, rx) = mpsc::channel();
     spawn_stdout_reader(stdout, tx);
 
@@ -131,6 +168,7 @@ fn spawn_and_initialize(cfg: &McpStdioConfig) -> Result<McpStdioSession, String>
         child,
         stdin,
         rx,
+        stderr_tail,
         next_id: 1,
         server_name: None,
         server_version: None,
