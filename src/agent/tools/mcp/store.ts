@@ -13,10 +13,28 @@ export const mcpLoaded = signal(false);
 export const mcpExternalSources = signal<ImportedMcpSource[]>([]);
 
 export const httpSessionIds = new Map<string, string>();
+const mcpPersistedListeners = new Set<(list: McpServerConfig[]) => void>();
 
+export function onMcpServersPersisted(fn: (list: McpServerConfig[]) => void): () => void {
+  mcpPersistedListeners.add(fn);
+  return () => {
+    mcpPersistedListeners.delete(fn);
+  };
+}
+
+function notifyMcpPersisted(list: McpServerConfig[]): void {
+  for (const fn of mcpPersistedListeners) {
+    try {
+      fn(list);
+    } catch {
+      // Non-fatal listener failure
+    }
+  }
+}
 
 export async function persistMcpServers(list: McpServerConfig[]): Promise<void> {
   mcpServers.set(list);
+  notifyMcpPersisted(list);
   try {
     await Storage.setItem(STORAGE_KEY, JSON.stringify(list));
   } catch (err) {

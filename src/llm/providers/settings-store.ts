@@ -19,6 +19,7 @@ import {
   DEFAULT_CONTROL_FAST_THINKING_LEVEL,
   DEFAULT_NETWORK_CONFIG,
   DEFAULT_SLOT_THINKING_LEVELS,
+  DEFAULT_WEBDAV_CONFIG,
   STORAGE_KEY,
   type HaloSettings,
   type InteractionMode,
@@ -279,6 +280,60 @@ export async function loadSettings(): Promise<void> {
                     : DEFAULT_NETWORK_CONFIG.noProxy,
               }
             : { ...DEFAULT_NETWORK_CONFIG },
+        webdav:
+          parsed.webdav && typeof parsed.webdav === "object"
+            ? {
+                enabled:
+                  typeof parsed.webdav.enabled === "boolean"
+                    ? parsed.webdav.enabled
+                    : DEFAULT_WEBDAV_CONFIG.enabled,
+                serverUrl:
+                  typeof parsed.webdav.serverUrl === "string"
+                    ? parsed.webdav.serverUrl.trim()
+                    : DEFAULT_WEBDAV_CONFIG.serverUrl,
+                username:
+                  typeof parsed.webdav.username === "string"
+                    ? parsed.webdav.username.trim()
+                    : DEFAULT_WEBDAV_CONFIG.username,
+                remotePath:
+                  typeof parsed.webdav.remotePath === "string" && parsed.webdav.remotePath.trim()
+                    ? parsed.webdav.remotePath.trim()
+                    : DEFAULT_WEBDAV_CONFIG.remotePath,
+                autoSync:
+                  typeof parsed.webdav.autoSync === "boolean"
+                    ? parsed.webdav.autoSync
+                    : DEFAULT_WEBDAV_CONFIG.autoSync,
+                includeSecrets:
+                  typeof parsed.webdav.includeSecrets === "boolean"
+                    ? parsed.webdav.includeSecrets
+                    : DEFAULT_WEBDAV_CONFIG.includeSecrets,
+                syncMcp:
+                  typeof parsed.webdav.syncMcp === "boolean"
+                    ? parsed.webdav.syncMcp
+                    : DEFAULT_WEBDAV_CONFIG.syncMcp,
+                syncMemory:
+                  typeof parsed.webdav.syncMemory === "boolean"
+                    ? parsed.webdav.syncMemory
+                    : DEFAULT_WEBDAV_CONFIG.syncMemory,
+                ...(typeof parsed.webdav.lastSyncAt === "number" &&
+                Number.isFinite(parsed.webdav.lastSyncAt)
+                  ? { lastSyncAt: parsed.webdav.lastSyncAt }
+                  : {}),
+                ...(parsed.webdav.lastSyncAction === "push" ||
+                parsed.webdav.lastSyncAction === "pull" ||
+                parsed.webdav.lastSyncAction === "auto"
+                  ? { lastSyncAction: parsed.webdav.lastSyncAction }
+                  : {}),
+                ...(typeof parsed.webdav.lastSyncRevision === "string" &&
+                parsed.webdav.lastSyncRevision
+                  ? { lastSyncRevision: parsed.webdav.lastSyncRevision }
+                  : {}),
+                ...(typeof parsed.webdav.lastSyncError === "string" &&
+                parsed.webdav.lastSyncError
+                  ? { lastSyncError: parsed.webdav.lastSyncError }
+                  : {}),
+              }
+            : { ...DEFAULT_WEBDAV_CONFIG },
         webSearchPreset:
           parsed.webSearchPreset === "exa" ||
           parsed.webSearchPreset === "tavily" ||
@@ -337,9 +392,27 @@ export async function loadSettings(): Promise<void> {
 }
 
 let settingsPersistChain: Promise<void> = Promise.resolve();
+const settingsSavedListeners = new Set<(next: HaloSettings, prev: HaloSettings) => void>();
+
+export function onSettingsPersisted(
+  fn: (next: HaloSettings, prev: HaloSettings) => void,
+): () => void {
+  settingsSavedListeners.add(fn);
+  return () => {
+    settingsSavedListeners.delete(fn);
+  };
+}
 
 export function saveSettings(next: HaloSettings): Promise<void> {
+  const prev = settings();
   settings.set(next);
+  for (const fn of settingsSavedListeners) {
+    try {
+      fn(next, prev);
+    } catch {
+      // Non-fatal listener failure
+    }
+  }
   const serialized = JSON.stringify(next);
   settingsPersistChain = settingsPersistChain
     .then(async () => {

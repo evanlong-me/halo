@@ -33,6 +33,12 @@ import {
   stopBackgroundUpdateChecks,
   updateState,
 } from "../agent/system/updater";
+import {
+  initWebDavAutoSync,
+  loadWebDavPassword,
+  runWebDavAutoSyncOnStartup,
+  stopWebDavAutoSync,
+} from "../agent/system/webdav";
 import { loadMcpServers, syncAllEnabledMcpServers } from "../agent/tools/mcp";
 import { loadSkillUsageCounts, refreshSkills } from "../agent/tools/skills";
 import {
@@ -124,6 +130,7 @@ export function bootstrapApp(params: {
       stopProactiveMonitor();
       stopAutoDreamMonitor();
       stopWorkspaceLiveSync();
+      stopWebDavAutoSync();
     });
     effect(() => {
       const upd = updateState();
@@ -171,6 +178,12 @@ export function bootstrapApp(params: {
     void loadProactiveBudget();
     void loadEvolutionState();
     void loadMcpServers().then(() => syncAllEnabledMcpServers());
+    void loadWebDavPassword().then(() => {
+      initWebDavAutoSync();
+      if (desktopAvailable) {
+        void runWebDavAutoSyncOnStartup();
+      }
+    });
     if (desktopAvailable) {
       startBackgroundUpdateChecks({
         isBusy: isAppBusy,

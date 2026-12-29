@@ -23,6 +23,7 @@ import "./tests/agent/updater-lifecycle-and-ws.test";
 import "./tests/agent/updater-push-and-recovery.test";
 import "./tests/agent/visual-sync.test";
 import "./tests/agent/voice-tags-and-chunker.test";
+import "./tests/agent/webdav-sync.test";
 import "./tests/agent/working-memory-and-persistence.test";
 import "./tests/llm/decision-adapters-oauth-fallback.test";
 import "./tests/llm/decision-adapters-protocols.test";

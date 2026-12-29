@@ -53,6 +53,32 @@ export interface ProviderCredentials {
 }
 
 
+export interface WebDavSyncConfig {
+  enabled: boolean;
+  serverUrl: string;
+  username: string;
+  remotePath: string;
+  autoSync: boolean;
+  includeSecrets: boolean;
+  syncMcp: boolean;
+  syncMemory: boolean;
+  lastSyncAt?: number;
+  lastSyncAction?: "push" | "pull" | "auto";
+  lastSyncRevision?: string;
+  lastSyncError?: string;
+}
+
+export const DEFAULT_WEBDAV_CONFIG: WebDavSyncConfig = {
+  enabled: false,
+  serverUrl: "",
+  username: "",
+  remotePath: "/Halo",
+  autoSync: false,
+  includeSecrets: true,
+  syncMcp: true,
+  syncMemory: false,
+};
+
 export const DEFAULT_NETWORK_CONFIG: NetworkProxyConfig = {
   mode: "system",
   proxyUrl: "",
@@ -85,6 +111,7 @@ export interface HaloSettings {
   mouseTakeoverSmartPauseMigrated?: boolean;
   soundEffectsEnabled: boolean;
   network: NetworkProxyConfig;
+  webdav: WebDavSyncConfig;
   webSearchPreset: WebSearchPresetId;
   webSearchApiKey: string;
   webSearchEndpoint: string;

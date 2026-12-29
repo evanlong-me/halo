@@ -52,7 +52,7 @@ import {
   settings,
 } from "../../../llm/providers";
 import type { LocalModelId, PermissionItem, PttHotkeyConfig, VoiceHotkeyTarget, VoiceModelState } from "../../../native";
-import { NetworkSettingsSection, UpdateSettingsSection } from "./index";
+import { NetworkSettingsSection, UpdateSettingsSection, WebDavSettingsSection } from "./index";
 import {
   ChoiceChip,
   DownloadProgressBar,
@@ -336,6 +336,8 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           <If when={props.activeTab() === "system"}>
             <View style={{ gap: 16 }}>
               <NetworkSettingsSection />
+
+              <WebDavSettingsSection />
 
               <UpdateSettingsSection />
 

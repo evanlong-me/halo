@@ -4,7 +4,15 @@ import { getProviderPlan } from "./credentials";
 import { getProviderPreset, PROVIDERS } from "./registry";
 import { saveSettings, settings } from "./settings-store";
 import { getProviderCreds } from "./slots";
-import { DEFAULT_NETWORK_CONFIG, type HaloSettings, type InteractionMode, type LocalAsrEngine, type ProviderCredentials } from "./types";
+import {
+  DEFAULT_NETWORK_CONFIG,
+  DEFAULT_WEBDAV_CONFIG,
+  type HaloSettings,
+  type InteractionMode,
+  type LocalAsrEngine,
+  type ProviderCredentials,
+  type WebDavSyncConfig,
+} from "./types";
 
 
 
@@ -168,5 +176,18 @@ export function setNetworkConfig(patch: Partial<NetworkProxyConfig>): void {
     proxyUrl: next.proxyUrl.trim(),
     noProxy: next.noProxy.trim(),
   }).catch(() => undefined);
+}
+
+export function setWebDavConfig(patch: Partial<WebDavSyncConfig>): void {
+  const s = settings();
+  const prev = s.webdav ?? DEFAULT_WEBDAV_CONFIG;
+  const next: WebDavSyncConfig = {
+    ...prev,
+    ...patch,
+    serverUrl: typeof patch.serverUrl === "string" ? patch.serverUrl : prev.serverUrl,
+    username: typeof patch.username === "string" ? patch.username : prev.username,
+    remotePath: typeof patch.remotePath === "string" ? patch.remotePath : prev.remotePath,
+  };
+  void saveSettings({ ...s, webdav: next });
 }
 
