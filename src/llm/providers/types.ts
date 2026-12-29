@@ -83,6 +83,7 @@ export const DEFAULT_NETWORK_CONFIG: NetworkProxyConfig = {
   mode: "system",
   proxyUrl: "",
   noProxy: "localhost, 127.0.0.1, ::1, *.local",
+  http3Enabled: false,
 };
 
 export interface HaloSettings {

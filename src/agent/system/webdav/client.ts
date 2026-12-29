@@ -1,7 +1,5 @@
-import { isAvailable as desktopAvailable } from "nsh/desktop";
 import { haloFetch } from "../../../llm/auth/network";
-import { DEFAULT_NETWORK_CONFIG, settings, type WebDavSyncConfig } from "../../../llm/providers";
-import { Native } from "../../../native";
+import type { WebDavSyncConfig } from "../../../llm/providers";
 import type { WebDavHttpRequest, WebDavHttpResponse, WebDavTestResult, WebDavTransport } from "./types";
 
 const DEFAULT_REMOTE_DIR = "/Halo";
@@ -26,16 +24,6 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...sub);
   }
   return btoa(binary);
-}
-
-function decodeBase64ToBytes(b64: string): Uint8Array {
-  if (!b64) return new Uint8Array(0);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
 }
 
 function encodeSegment(segment: string): string {
@@ -115,95 +103,8 @@ export function resolveWebDavPaths(serverUrl: string, remotePath: string): Resol
   };
 }
 
-function normalizeHeaders(headers?: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!headers) return out;
-  for (const [k, v] of Object.entries(headers)) {
-    out[k.toLowerCase()] = v;
-  }
-  return out;
-}
-
-function mergeBytes(chunks: Uint8Array[]): Uint8Array {
-  if (chunks.length === 0) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0];
-  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.byteLength;
-  }
-  return merged;
-}
-
 export async function defaultWebDavTransport(req: WebDavHttpRequest): Promise<WebDavHttpResponse> {
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const netCfg = settings().network ?? DEFAULT_NETWORK_CONFIG;
-
-  if (desktopAvailable && typeof Native.httpRequestStart === "function") {
-    const bodyBase64 =
-      req.body !== undefined ? encodeBytesToBase64(new TextEncoder().encode(req.body)) : "";
-    const startRes = await Native.httpRequestStart({
-      url: req.url,
-      method: req.method,
-      headers: req.headers ?? {},
-      bodyBase64,
-      timeoutMs,
-      proxyMode: netCfg.mode,
-      proxyUrl: netCfg.proxyUrl,
-      noProxy: netCfg.noProxy,
-    });
-    if (!startRes.ok || typeof startRes.requestId !== "number") {
-      throw new Error(startRes.error || "网络请求启动失败");
-    }
-
-    const reqId = startRes.requestId;
-    const deadline = Date.now() + timeoutMs;
-    const chunks: Uint8Array[] = [];
-    let status = 0;
-    let headers: Record<string, string> = {};
-    let ready = false;
-
-    try {
-      while (true) {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          throw new Error("请求超时，请检查服务器地址或网络代理");
-        }
-        const poll = await Native.httpRequestPoll(reqId, Math.min(350, remaining));
-        if (poll.error && !poll.ready) {
-          throw new Error(`网络错误：${poll.error}`);
-        }
-        if (typeof poll.status === "number" && poll.status > 0) {
-          status = poll.status;
-        }
-        if (poll.headers) {
-          headers = normalizeHeaders(poll.headers);
-        }
-        if (poll.ready) {
-          ready = true;
-        }
-        if (poll.chunkBase64) {
-          const decoded = decodeBase64ToBytes(poll.chunkBase64);
-          if (decoded.byteLength > 0) chunks.push(decoded);
-        }
-        if (poll.done) {
-          if (poll.error && !ready) {
-            throw new Error(`网络错误：${poll.error}`);
-          }
-          break;
-        }
-      }
-    } catch (err) {
-      void Native.httpRequestAbort(reqId).catch(() => undefined);
-      throw err;
-    }
-
-    const bodyText = new TextDecoder().decode(mergeBytes(chunks));
-    return { status, headers, body: bodyText };
-  }
-
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort("timeout"), timeoutMs);
   try {

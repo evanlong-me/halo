@@ -60,6 +60,19 @@ export async function runWebDavConnectionTest(opts?: {
   try {
     const res = await testWebDavConnection(cfg, password, opts?.transport ?? defaultWebDavTransport);
     setState("idle", { ok: res.ok, text: res.message });
+    logEvent({
+      level: res.ok ? "info" : "warn",
+      module: "system",
+      event: "webdav.test",
+      ok: res.ok,
+      msg: res.ok ? "WebDAV connection test succeeded" : "WebDAV connection test failed",
+      data: {
+        serverUrl: cfg.serverUrl,
+        latencyMs: res.latencyMs,
+        remoteExists: res.remoteExists,
+        ...(res.ok ? {} : { error: res.message }),
+      },
+    });
     return res;
   } finally {
     if (webdavSyncState().status === "testing") {

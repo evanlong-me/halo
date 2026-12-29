@@ -52,6 +52,7 @@ export interface NetworkProxyConfig {
   mode: NetworkProxyMode;
   proxyUrl: string;
   noProxy: string;
+  http3Enabled?: boolean;
 }
 
 export interface SystemProxyInfo {
@@ -81,6 +82,7 @@ export interface NativeHttpPollResult {
   ready?: boolean;
   status?: number;
   headers?: Record<string, string>;
+  protocol?: string;
   chunkBase64?: string;
   done?: boolean;
   error?: string;

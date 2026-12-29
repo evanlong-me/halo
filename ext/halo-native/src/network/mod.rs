@@ -3,6 +3,8 @@
 
 mod http_client;
 #[cfg(target_os = "macos")]
+mod macos_http;
+#[cfg(target_os = "macos")]
 mod macos_proxy;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,8 @@ pub struct NetworkConfig {
     pub proxy_url: String,
     #[serde(default = "default_no_proxy")]
     pub no_proxy: String,
+    #[serde(default)]
+    pub http3_enabled: bool,
 }
 
 fn default_mode() -> String {
@@ -36,6 +40,7 @@ impl Default for NetworkConfig {
             mode: default_mode(),
             proxy_url: String::new(),
             no_proxy: default_no_proxy(),
+            http3_enabled: false,
         }
     }
 }
@@ -151,6 +156,8 @@ pub struct HttpRequestStartArgs {
     pub proxy_url: Option<String>,
     #[serde(default)]
     pub no_proxy: Option<String>,
+    #[serde(default)]
+    pub http3_enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -195,8 +202,26 @@ pub fn http_request_abort(request_id: u64) {
 mod tests {
     use super::*;
     use base64::Engine as _;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    fn read_http_head(stream: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 512];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 8192 {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
 
     #[test]
     fn network_config_normalizes_modes() {
@@ -204,17 +229,21 @@ mod tests {
             mode: "CUSTOM".into(),
             proxy_url: "  http://127.0.0.1:7890  ".into(),
             no_proxy: " localhost,127.0.0.1 ".into(),
+            http3_enabled: true,
         });
         assert_eq!(c1.mode, "custom");
         assert_eq!(c1.proxy_url, "http://127.0.0.1:7890");
+        assert!(c1.http3_enabled);
         assert_eq!(current_network_config(), c1);
 
         let c2 = set_network_config(NetworkConfig {
             mode: "invalid_mode".into(),
             proxy_url: "".into(),
             no_proxy: "".into(),
+            http3_enabled: false,
         });
         assert_eq!(c2.mode, "system");
+        assert!(!c2.http3_enabled);
     }
 
     #[test]
@@ -240,6 +269,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_head(&mut stream);
             let _ = stream.write_all(
                 b"HTTP/1.1 418 Teapot\r\nX-Halo-Test: ok\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n",
             );
@@ -258,6 +288,7 @@ mod tests {
             proxy_mode: Some("direct".into()),
             proxy_url: None,
             no_proxy: None,
+            http3_enabled: None,
         })
         .expect("start");
         let start_val: serde_json::Value = serde_json::from_str(&start_json).unwrap();
@@ -294,5 +325,78 @@ mod tests {
 
         // Abort unknown handle is a safe no-op
         http_request_abort(999_999);
+    }
+
+    #[test]
+    fn webdav_methods_propfind_and_mkcol_succeed() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_head(&mut stream);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("PROPFIND ") {
+                    let body = b"<d:multistatus xmlns:d=\"DAV:\"/>";
+                    let resp = format!(
+                        "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else if first_line.starts_with("MKCOL ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let send_method = |method: &str, path: &str| -> u64 {
+            let start_json = http_request_start(HttpRequestStartArgs {
+                url: format!("http://{addr}{path}"),
+                method: Some(method.to_string()),
+                headers: Some(HashMap::from([("Depth".to_string(), "0".to_string())])),
+                body_base64: None,
+                timeout_ms: Some(5_000),
+                proxy_mode: Some("direct".into()),
+                proxy_url: None,
+                no_proxy: None,
+                http3_enabled: Some(false),
+            })
+            .expect("start webdav");
+            let start_val: serde_json::Value = serde_json::from_str(&start_json).unwrap();
+            assert_eq!(start_val["ok"], true, "start failed: {start_json}");
+            let req_id = start_val["requestId"].as_u64().unwrap();
+            let mut status = 0u64;
+            for _ in 0..20 {
+                let poll_json = http_request_poll(HttpRequestPollArgs {
+                    request_id: req_id,
+                    wait_ms: Some(300),
+                })
+                .expect("poll webdav");
+                let v: serde_json::Value = serde_json::from_str(&poll_json).unwrap();
+                if v["ready"] == true {
+                    status = v["status"].as_u64().unwrap_or(0);
+                }
+                if v["done"] == true {
+                    assert!(
+                        v.get("error").is_none(),
+                        "unexpected webdav error: {poll_json}"
+                    );
+                    break;
+                }
+            }
+            status
+        };
+
+        assert_eq!(send_method("PROPFIND", "/dav/"), 207);
+        assert_eq!(send_method("MKCOL", "/dav/Halo/"), 201);
+        server.join().unwrap();
     }
 }

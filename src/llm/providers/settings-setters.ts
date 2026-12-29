@@ -169,12 +169,15 @@ export function setNetworkConfig(patch: Partial<NetworkProxyConfig>): void {
         : prev.mode,
     proxyUrl: typeof patch.proxyUrl === "string" ? patch.proxyUrl : prev.proxyUrl,
     noProxy: typeof patch.noProxy === "string" ? patch.noProxy : prev.noProxy,
+    http3Enabled:
+      typeof patch.http3Enabled === "boolean" ? patch.http3Enabled : Boolean(prev.http3Enabled),
   };
   void saveSettings({ ...s, network: next });
   void Native.setNetworkConfig({
     ...next,
     proxyUrl: next.proxyUrl.trim(),
     noProxy: next.noProxy.trim(),
+    http3Enabled: Boolean(next.http3Enabled),
   }).catch(() => undefined);
 }
 

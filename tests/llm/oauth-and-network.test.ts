@@ -273,11 +273,14 @@ test("abnormal disconnect notice, network proxy validation/bypass, and hysteresi
   // Settings persistence update
   const prevNet = settings().network;
   try {
-    setNetworkConfig({ mode: "custom", proxyUrl: "http://127.0.0.1:7890" });
+    expect(DEFAULT_NETWORK_CONFIG.http3Enabled).toBe(false);
+    setNetworkConfig({ mode: "custom", proxyUrl: "http://127.0.0.1:7890", http3Enabled: true });
     expect(settings().network.mode).toBe("custom");
     expect(settings().network.proxyUrl).toBe("http://127.0.0.1:7890");
-    setNetworkConfig({ mode: "direct" });
+    expect(settings().network.http3Enabled).toBe(true);
+    setNetworkConfig({ mode: "direct", http3Enabled: false });
     expect(settings().network.mode).toBe("direct");
+    expect(settings().network.http3Enabled).toBe(false);
   } finally {
     setNetworkConfig(prevNet ?? DEFAULT_NETWORK_CONFIG);
   }

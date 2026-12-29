@@ -47,6 +47,7 @@ export const systemBridge = {
       mode: cfg.mode,
       proxyUrl: cfg.proxyUrl,
       noProxy: cfg.noProxy,
+      http3Enabled: Boolean(cfg.http3Enabled),
     }),
   getSystemProxy: () => callBridge<SystemProxyInfo>("network_get_system_proxy"),
   httpRequestStart: (args: {
@@ -58,6 +59,7 @@ export const systemBridge = {
     proxyMode?: NetworkProxyMode;
     proxyUrl?: string;
     noProxy?: string;
+    http3Enabled?: boolean;
   }) => callBridge<NativeHttpStartResult>("http_request_start", args),
   httpRequestPoll: (requestId: number, waitMs = 400) =>
     callBridge<NativeHttpPollResult>("http_request_poll", { requestId, waitMs }),

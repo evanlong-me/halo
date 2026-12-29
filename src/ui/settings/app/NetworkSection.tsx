@@ -67,7 +67,7 @@ export function NetworkSettingsSection() {
       <SettingsGroupHeader
         title="网络与代理"
         icon={linkIcon}
-        right={modeLabel()}
+        right={`${modeLabel()} · ${net().http3Enabled ? "HTTP/3" : "HTTP/2"}`}
         dotColor={
           testStatus()
             ? testStatus()?.ok
@@ -84,7 +84,7 @@ export function NetworkSettingsSection() {
             paddingHorizontal: 14,
             paddingVertical: 11,
             gap: 8,
-            borderBottomWidth: net().mode === "custom" ? 1 : 0,
+            borderBottomWidth: 1,
             borderColor: theme().dividerSoft,
           }}
         >
@@ -166,6 +166,36 @@ export function NetworkSettingsSection() {
               {testStatus()?.text ?? ""}
             </Text>
           </If>
+        </View>
+
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            gap: 12,
+            borderBottomWidth: net().mode === "custom" ? 1 : 0,
+            borderColor: theme().dividerSoft,
+          }}
+        >
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
+              优先使用 HTTP/3（QUIC）
+            </Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+              默认使用 HTTP/2 · 开启后优先走 HTTP/3，不走 HTTP/1.1
+            </Text>
+          </View>
+          <PillToggle
+            enabled={() => Boolean(net().http3Enabled)}
+            onPress={() => {
+              setNetworkConfig({ http3Enabled: !net().http3Enabled });
+              testStatus.set(null);
+              playSfx("confirm");
+            }}
+          />
         </View>
 
         <If when={net().mode === "custom"}>

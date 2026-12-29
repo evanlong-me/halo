@@ -3,6 +3,7 @@
  * HTTP/HTTPS/SOCKS5 proxies with zero-buffering real-time SSE streaming via native `NSURLSession`.
  */
 
+import { isAvailable as desktopAvailable } from "nsh/desktop";
 import { Native, type NetworkProxyConfig, type SystemProxyInfo } from "../../native";
 import { DEFAULT_NETWORK_CONFIG, settings } from "../providers";
 
@@ -170,6 +171,7 @@ async function fetchViaNativeBridge(
     proxyMode: netCfg.mode,
     proxyUrl: netCfg.proxyUrl,
     noProxy: netCfg.noProxy,
+    http3Enabled: Boolean(netCfg.http3Enabled),
   });
   if (!startRes.ok || typeof startRes.requestId !== "number") {
     throw new TypeError(startRes.error || "Network request failed");
@@ -306,10 +308,11 @@ async function fetchViaNativeBridge(
 }
 
 /**
- * Halo's unified proxy-aware `fetch`.
- * - `mode === "system"`: delegates directly to runtime `fetch` (zero overhead, uses macOS System Proxy).
- * - `mode === "direct"` or `mode === "custom"`: routes through native `NSURLSession` with explicit
- *   `connectionProxyDictionary` and zero-buffering real-time chunk streaming, while bypassing local hosts.
+ * Halo's unified proxy- & HTTP/3-aware `fetch`.
+ * - `mode === "system" && !http3Enabled`: delegates directly to runtime `fetch` (NSH `NSURLSession`, HTTP/2 default).
+ * - `http3Enabled === true`, `mode === "direct"`, or `mode === "custom"`: routes through native
+ *   `NSURLSession` (`macos_http.rs`) with explicit `connectionProxyDictionary`, proactive HTTP/3
+ *   (`assumesHTTP3Capable`), and zero-buffering real-time chunk streaming, while bypassing local hosts.
  */
 export async function haloFetch(
   input: string | URL | Request,
@@ -323,16 +326,16 @@ export async function haloFetch(
         : input.url;
 
   const netCfg = settings().network ?? DEFAULT_NETWORK_CONFIG;
-  if (netCfg.mode === "system") {
-    return fetch(input, init);
-  }
   if (!/^https?:\/\//i.test(url)) {
     return fetch(input, init);
   }
-  if (shouldBypassProxy(url, netCfg.noProxy)) {
+  if (netCfg.mode === "system" && !netCfg.http3Enabled) {
     return fetch(input, init);
   }
-  if (netCfg.mode === "custom") {
+  if (netCfg.http3Enabled !== true && shouldBypassProxy(url, netCfg.noProxy)) {
+    return fetch(input, init);
+  }
+  if (netCfg.mode === "custom" && !shouldBypassProxy(url, netCfg.noProxy)) {
     const check = validateProxyUrl(netCfg.proxyUrl);
     if (!check.ok) {
       throw new Error(check.error || "自定义代理配置无效");
@@ -349,9 +352,74 @@ export async function inspectSystemProxy(): Promise<SystemProxyInfo | null> {
   }
 }
 
+function formatProtocolLabel(proto?: string): string {
+  const p = (proto ?? "").trim().toLowerCase();
+  if (!p) return "";
+  if (p === "h3" || p.startsWith("h3-") || p.startsWith("http/3")) return "HTTP/3";
+  if (p === "h2" || p.startsWith("http/2")) return "HTTP/2";
+  if (p.startsWith("http/1")) return p.toUpperCase();
+  return proto!.trim().toUpperCase();
+}
+
+async function probeViaNativeBridge(
+  target: string,
+  cfg: NetworkProxyConfig,
+  timeoutMs = 8_000,
+): Promise<{ status: number; protocol?: string }> {
+  const startRes = await Native.httpRequestStart({
+    url: target,
+    method: "HEAD",
+    headers: {},
+    bodyBase64: "",
+    timeoutMs,
+    proxyMode: cfg.mode,
+    proxyUrl: cfg.proxyUrl,
+    noProxy: cfg.noProxy,
+    http3Enabled: Boolean(cfg.http3Enabled),
+  });
+  if (!startRes.ok || typeof startRes.requestId !== "number") {
+    throw new TypeError(startRes.error || "Network request failed");
+  }
+  const reqId = startRes.requestId;
+  const deadline = Date.now() + timeoutMs;
+  let status = 0;
+  let protocol: string | undefined;
+  let ready = false;
+  try {
+    while (true) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error("timeout");
+      }
+      const poll = await Native.httpRequestPoll(reqId, Math.min(350, remaining));
+      if (poll.error && !poll.ready) {
+        throw new TypeError(poll.error);
+      }
+      if (typeof poll.status === "number" && poll.status > 0) {
+        status = poll.status;
+      }
+      if (typeof poll.protocol === "string" && poll.protocol.trim()) {
+        protocol = poll.protocol.trim();
+      }
+      if (poll.ready) {
+        ready = true;
+      }
+      if (poll.done) {
+        if (poll.error && !ready) {
+          throw new TypeError(poll.error);
+        }
+        return { status: status || 200, protocol };
+      }
+    }
+  } catch (err) {
+    void Native.httpRequestAbort(reqId).catch(() => undefined);
+    throw err;
+  }
+}
+
 export async function testNetworkConnectivity(
   overrideCfg?: NetworkProxyConfig,
-): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+): Promise<{ ok: boolean; latencyMs: number; protocol?: string; message: string }> {
   const cfg = overrideCfg ?? settings().network ?? DEFAULT_NETWORK_CONFIG;
   if (cfg.mode === "custom") {
     const check = validateProxyUrl(cfg.proxyUrl);
@@ -377,17 +445,30 @@ export async function testNetworkConnectivity(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort("timeout"), 8_000);
     try {
-      const resp =
-        cfg.mode === "system"
-          ? await fetch(target, { method: "HEAD", signal: ctrl.signal })
-          : await fetchViaNativeBridge(target, { method: "HEAD", signal: ctrl.signal }, cfg);
+      let status = 200;
+      let protocol: string | undefined;
+      if (desktopAvailable && typeof Native.httpRequestStart === "function") {
+        const res = await probeViaNativeBridge(target, cfg, 8_000);
+        status = res.status;
+        protocol = res.protocol;
+      } else {
+        const resp =
+          cfg.mode === "system" && !cfg.http3Enabled
+            ? await fetch(target, { method: "HEAD", signal: ctrl.signal })
+            : await fetchViaNativeBridge(target, { method: "HEAD", signal: ctrl.signal }, cfg);
+        status = resp.status;
+      }
       clearTimeout(timer);
       const latencyMs = Math.max(1, Date.now() - startedAt);
-      // Any HTTP response (including 401/403/404 from API gateway) proves full TCP+TLS+Proxy reachability
+      const protoLabel = formatProtocolLabel(protocol);
+      // Any HTTP response (including 401/403/404 from API gateway) proves full TCP+TLS/QUIC+Proxy reachability
       return {
         ok: true,
         latencyMs,
-        message: `${modeLabel}连接正常 · ${latencyMs}ms (HTTP ${resp.status})`,
+        ...(protocol ? { protocol } : {}),
+        message: protoLabel
+          ? `${modeLabel}连接正常 · ${latencyMs}ms (${protoLabel} · HTTP ${status})`
+          : `${modeLabel}连接正常 · ${latencyMs}ms (HTTP ${status})`,
       };
     } catch (err) {
       clearTimeout(timer);

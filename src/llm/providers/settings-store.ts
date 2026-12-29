@@ -278,6 +278,7 @@ export async function loadSettings(): Promise<void> {
                   typeof parsed.network.noProxy === "string"
                     ? parsed.network.noProxy.trim()
                     : DEFAULT_NETWORK_CONFIG.noProxy,
+                http3Enabled: parsed.network.http3Enabled === true,
               }
             : { ...DEFAULT_NETWORK_CONFIG },
         webdav:
