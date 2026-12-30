@@ -1,15 +1,12 @@
-//! Pure-Rust in-process streaming Qwen3-TTS engine (Candle + Metal).
-//! Replaces the Python MLX daemon (`halo_qwen_tts.py`) and `tts-venv` completely:
-//! - True chunked streaming decode (6-frame / ~0.48s TTFA on first segment, 9-frame continuation)
-//! - Direct zero-copy PCM16 delivery into CoreAudio (`audio_native::stream_audio_play_pcm_with_gen`)
-//! - Per-step instant cancellation via `AtomicBool` (no subprocess IPC or base64 overhead)
-//! - Same-turn clause coalescing up to ~130 chars for seamless prosody
+//! Pure-Rust in-process streaming Qwen3-TTS engine (Candle + Metal) with adaptive RTF-aware buffering.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use super::qwen_tts_synth::{CONT_CHUNK_FRAMES, FIRST_CHUNK_FRAMES, synthesize_segment_streaming};
+use super::qwen_tts_synth::{
+    CONT_CHUNK_FRAMES, FIRST_CHUNK_FRAMES, choose_segment_char_limit, synthesize_segment_streaming,
+};
 use super::qwen_tts_weights::load_qwen_tts_components;
 use super::types::{
     CURRENT_TTS_TURN, TTS_SYNTH_UPDATED_MS, dec_tts_synth_in_flight, model_dir, now_epoch_ms,
@@ -293,39 +290,25 @@ fn worker_loop(
     };
 
     let (lock, cv) = &*state_pair;
-    // Only run the dummy warmup when idle; if a real user utterance is already waiting, serve it immediately.
     let has_waiting_job = lock.lock().map(|q| !q.pending.is_empty()).unwrap_or(false);
     if !has_waiting_job {
         let dummy_cancel = AtomicBool::new(false);
         let _ = synthesize_segment_streaming(
-            &loaded,
-            "好",
-            "Vivian",
-            "chinese",
-            None,
-            4,
-            &dummy_cancel,
-            FIRST_CHUNK_FRAMES,
-            |_pcm, _sr| Ok(()),
+            &loaded, "好", "Vivian", "chinese", None, 4, &dummy_cancel, FIRST_CHUNK_FRAMES, None, |_pcm, _sr| Ok(()),
         );
     }
 
     let mut last_synth_turn_id = 0u64;
+    let mut ms_per_frame_ema: Option<f64> = None;
     loop {
+        let seg_limit = choose_segment_char_limit(ms_per_frame_ema);
         let (job, extra_count, is_turn_first) = {
             let Ok(mut q) = lock.lock() else { break };
             while q.pending.is_empty() && !q.should_quit {
-                q = match cv.wait(q) {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
+                q = match cv.wait(q) { Ok(g) => g, Err(_) => return };
             }
-            if q.should_quit && q.pending.is_empty() {
-                break;
-            }
-            let Some(mut job) = q.pending.pop_front() else {
-                continue;
-            };
+            if q.should_quit && q.pending.is_empty() { break; }
+            let Some(mut job) = q.pending.pop_front() else { continue };
             if q.active_turn_id > 0 && job.turn_id > 0 && job.turn_id != q.active_turn_id {
                 dec_tts_synth_in_flight();
                 continue;
@@ -335,7 +318,7 @@ fn worker_loop(
                 if nxt.turn_id != job.turn_id
                     || nxt.voice != job.voice
                     || nxt.instruct != job.instruct
-                    || job.text.chars().count() + nxt.text.chars().count() > 130
+                    || job.text.chars().count() + nxt.text.chars().count() > seg_limit
                 {
                     break;
                 }
@@ -343,19 +326,9 @@ fn worker_loop(
                 extra += 1;
                 job.allow_system_fallback |= nxt.allow_system_fallback;
                 if !nxt.text.is_empty() {
-                    let ascii_join = job
-                        .text
-                        .chars()
-                        .last()
-                        .is_some_and(|c| c.is_ascii_alphanumeric())
-                        && nxt
-                            .text
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_alphanumeric());
-                    if ascii_join {
-                        job.text.push(' ');
-                    }
+                    let ascii_join = job.text.chars().last().is_some_and(|c| c.is_ascii_alphanumeric())
+                        && nxt.text.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+                    if ascii_join { job.text.push(' '); }
                     job.text.push_str(&nxt.text);
                 }
             }
@@ -366,11 +339,14 @@ fn worker_loop(
         };
 
         let _ = job.req_id;
-        if job.turn_id > 0 {
-            last_synth_turn_id = job.turn_id;
-        }
-        let segments = split_sentences(&job.text, 140);
+        if job.turn_id > 0 { last_synth_turn_id = job.turn_id; }
+        let segments = split_sentences(&job.text, seg_limit);
         let mut emitted_any_for_job = false;
+        let update_ema = |ema: &mut Option<f64>, obs: Option<f64>| {
+            if let Some(v) = obs {
+                *ema = Some(ema.map_or(v, |prev| prev * 0.65 + v * 0.35));
+            }
+        };
         for (seg_idx, seg) in segments.iter().enumerate() {
             if cancel_flag.load(Ordering::Relaxed)
                 || (job.turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != job.turn_id)
@@ -379,50 +355,27 @@ fn worker_loop(
             }
             let lang = detect_language(seg);
             let max_tokens = (seg.chars().count() * 18).clamp(160, 1280);
-            let first_chunk = if is_turn_first && seg_idx == 0 {
-                FIRST_CHUNK_FRAMES
-            } else {
-                CONT_CHUNK_FRAMES
-            };
+            let first_chunk = if is_turn_first && seg_idx == 0 { FIRST_CHUNK_FRAMES } else { CONT_CHUNK_FRAMES };
             let turn_id = job.turn_id;
             let res = synthesize_segment_streaming(
-                &loaded,
-                seg,
-                &job.voice,
-                lang,
-                job.instruct.as_deref(),
-                max_tokens,
-                &cancel_flag,
-                first_chunk,
+                &loaded, seg, &job.voice, lang, job.instruct.as_deref(), max_tokens,
+                &cancel_flag, first_chunk, ms_per_frame_ema,
                 |pcm_bytes, sr| {
-                    if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id {
-                        return Ok(());
-                    }
+                    if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id { return Ok(()); }
                     TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
                     crate::audio_native::stream_audio_play_pcm_with_gen(pcm_bytes, sr, turn_id)
                 },
             );
             let mut seg_emitted = false;
             match res {
-                Ok(true) => {
-                    seg_emitted = true;
-                }
-                Ok(false) => {
-                    if !cancel_flag.load(Ordering::Relaxed) {
-                        eprintln!(
-                            "[halo-qwen-tts] synth emitted no audio (voice={}, instruct={})",
-                            job.voice,
-                            job.instruct.is_some()
-                        );
+                Ok(out) => {
+                    update_ema(&mut ms_per_frame_ema, out.ms_per_frame);
+                    seg_emitted = out.emitted;
+                    if !seg_emitted && !cancel_flag.load(Ordering::Relaxed) {
+                        eprintln!("[halo-qwen-tts] synth emitted no audio (voice={}, instruct={})", job.voice, job.instruct.is_some());
                     }
                 }
-                Err(e) => {
-                    eprintln!(
-                        "[halo-qwen-tts] synth failed (voice={}, instruct={}): {e}",
-                        job.voice,
-                        job.instruct.is_some()
-                    );
-                }
+                Err(e) => eprintln!("[halo-qwen-tts] synth failed (voice={}, instruct={}): {e}", job.voice, job.instruct.is_some()),
             }
             if !seg_emitted
                 && job.instruct.is_some()
@@ -430,31 +383,22 @@ fn worker_loop(
                 && (job.turn_id == 0 || CURRENT_TTS_TURN.load(Ordering::SeqCst) == job.turn_id)
             {
                 match synthesize_segment_streaming(
-                    &loaded,
-                    seg,
-                    &job.voice,
-                    lang,
-                    None,
-                    max_tokens,
-                    &cancel_flag,
-                    first_chunk,
+                    &loaded, seg, &job.voice, lang, None, max_tokens,
+                    &cancel_flag, first_chunk, ms_per_frame_ema,
                     |pcm_bytes, sr| {
-                        if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id {
-                            return Ok(());
-                        }
+                        if turn_id > 0 && CURRENT_TTS_TURN.load(Ordering::SeqCst) != turn_id { return Ok(()); }
                         TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
                         crate::audio_native::stream_audio_play_pcm_with_gen(pcm_bytes, sr, turn_id)
                     },
                 ) {
-                    Ok(true) => seg_emitted = true,
-                    Ok(false) => {
-                        if !cancel_flag.load(Ordering::Relaxed) {
+                    Ok(out) => {
+                        update_ema(&mut ms_per_frame_ema, out.ms_per_frame);
+                        seg_emitted = out.emitted;
+                        if !seg_emitted && !cancel_flag.load(Ordering::Relaxed) {
                             eprintln!("[halo-qwen-tts] retry without instruct emitted no audio");
                         }
                     }
-                    Err(e) => {
-                        eprintln!("[halo-qwen-tts] retry without instruct failed: {e}");
-                    }
+                    Err(e) => eprintln!("[halo-qwen-tts] retry without instruct failed: {e}"),
                 }
             }
             emitted_any_for_job |= seg_emitted;
@@ -485,7 +429,7 @@ pub(super) fn synthesize_segment_pcm16_for_test(
     let cancel = AtomicBool::new(false);
     let mut pcm_all = Vec::new();
     let sr = loaded.sample_rate;
-    let emitted = synthesize_segment_streaming(
+    let out = synthesize_segment_streaming(
         &loaded,
         text,
         speaker,
@@ -494,12 +438,13 @@ pub(super) fn synthesize_segment_pcm16_for_test(
         96,
         &cancel,
         FIRST_CHUNK_FRAMES,
+        None,
         |chunk, _sr| {
             pcm_all.extend_from_slice(chunk);
             Ok(())
         },
     )?;
-    if !emitted {
+    if !out.emitted {
         return Err("no audio emitted".to_string());
     }
     Ok((pcm_all, sr))

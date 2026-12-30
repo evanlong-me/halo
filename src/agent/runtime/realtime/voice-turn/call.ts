@@ -21,7 +21,7 @@ export async function executeVoiceTurnModelCall(
   const {
     step, stepBeatId, baseSystemPrompt, compacted, stepExecutionMode,
     stepSpeedChoice, livePromptCacheKey, liveSplitPrompt, stepAbort,
-    onTurnAbortForStep, createStepSpeech, triggerSilentToolBridgeIfNeeded,
+    onTurnAbortForStep, createStepSpeech,
     voiceActionQueue, clearSlowThinkTimers, liveSpecCursor,
   } = st;
   let {

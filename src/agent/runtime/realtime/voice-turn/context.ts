@@ -88,7 +88,6 @@ export async function createVoiceTurnCtx(
 
     let turnUsedSpatialMouse = false;
     let voiceHasRunGuiAction = false;
-    let turnSpokeCompanionCue = false;
     let voiceTakeoverPaused = false;
     let voiceTakeoverTimer: ReturnType<typeof setInterval> | null = null;
     let voiceTakeoverProbing = false;
@@ -265,7 +264,6 @@ export async function createVoiceTurnCtx(
   let cachedAutoSpeakOutcome = false;
   let turnUsedAnnotateScreen = false;
   let lastWrittenNoteText = "";
-  let turnUsedThinkingHum = false;
   let turnSpeechSchedulerLocal!: LiveSpeechBeatScheduler;
   let turnBeatSeq = 0;
   let activeVoiceBeatId = 0;
@@ -293,7 +291,6 @@ export async function createVoiceTurnCtx(
     get pausedSnapshot() { return pausedSnapshot; },
     get turnUsedSpatialMouse() { return turnUsedSpatialMouse; }, set turnUsedSpatialMouse(v) { turnUsedSpatialMouse = v; },
     get voiceHasRunGuiAction() { return voiceHasRunGuiAction; }, set voiceHasRunGuiAction(v) { voiceHasRunGuiAction = v; },
-    get turnSpokeCompanionCue() { return turnSpokeCompanionCue; }, set turnSpokeCompanionCue(v) { turnSpokeCompanionCue = v; },
     get voiceTakeoverPaused() { return voiceTakeoverPaused; }, set voiceTakeoverPaused(v) { voiceTakeoverPaused = v; },
     get voiceTakeoverTimer() { return voiceTakeoverTimer; }, set voiceTakeoverTimer(v) { voiceTakeoverTimer = v; },
     get voiceTakeoverProbing() { return voiceTakeoverProbing; }, set voiceTakeoverProbing(v) { voiceTakeoverProbing = v; },
@@ -326,7 +323,6 @@ export async function createVoiceTurnCtx(
     get cachedAutoSpeakOutcome() { return cachedAutoSpeakOutcome; }, set cachedAutoSpeakOutcome(v) { cachedAutoSpeakOutcome = v; },
     get turnUsedAnnotateScreen() { return turnUsedAnnotateScreen; }, set turnUsedAnnotateScreen(v) { turnUsedAnnotateScreen = v; },
     get lastWrittenNoteText() { return lastWrittenNoteText; }, set lastWrittenNoteText(v) { lastWrittenNoteText = v; },
-    get turnUsedThinkingHum() { return turnUsedThinkingHum; }, set turnUsedThinkingHum(v) { turnUsedThinkingHum = v; },
     get turnSpeechSchedulerLocal() { return turnSpeechSchedulerLocal; }, set turnSpeechSchedulerLocal(v) { turnSpeechSchedulerLocal = v; },
     get turnBeatSeq() { return turnBeatSeq; }, set turnBeatSeq(v) { turnBeatSeq = v; },
     get activeVoiceBeatId() { return activeVoiceBeatId; }, set activeVoiceBeatId(v) { activeVoiceBeatId = v; },

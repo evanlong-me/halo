@@ -120,47 +120,6 @@ export function buildAbnormalDisconnectNotice(errOrMsg: unknown): {
 }
 
 
-export function buildNaturalToolLeadIn(
-  toolName: string,
-  args: Record<string, unknown> = {},
-): string | null {
-  const rawLabel = typeof args.label === "string" ? args.label.trim() : "";
-  const cleanLabel = rawLabel && rawLabel.length <= 10 ? rawLabel : "";
-  if (toolName.startsWith("mcp_")) {
-    const lower = toolName.toLowerCase();
-    if (lower.includes("image") || lower.includes("draw") || lower.includes("paint")) {
-      return "正在帮你生成图片，稍等几秒";
-    }
-    return "正在调用扩展工具处理，稍等一下";
-  }
-  switch (toolName) {
-    case "mouse_click":
-      return cleanLabel ? `好，我先点一下${cleanLabel}` : "好，我来点一下";
-    case "keyboard_type":
-      return "好，我来输入内容";
-    case "keyboard_hotkey":
-      return "好，我用快捷键处理一下";
-    case "mouse_scroll":
-      return "好，我翻一下页面";
-    case "mouse_drag":
-      return "好，我来拖动一下";
-    case "mouse_sketch":
-      return cleanLabel ? `来，我顺着这儿${cleanLabel}` : "来，我顺着画板勾勒几笔";
-    case "open_app": {
-      const app = typeof args.app === "string" ? args.app.trim() : "";
-      return app ? `好，我先打开${app}` : "好，我先打开应用";
-    }
-    case "web_search":
-      return "我先帮你联网查一下";
-    case "web_fetch":
-      return "我先帮你看看这个网页";
-    case "run_shell":
-      return "我先在后台处理一下，稍等";
-    default:
-      return null;
-  }
-}
-
 export function friendlyToolStatus(name: string): string {
   switch (name) {
     case "capture_screen":

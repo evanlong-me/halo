@@ -46,7 +46,7 @@ import { resolveActionGuard, shouldConfirmHumanTakeover } from "../action-guard"
 import { captureObservationMessage, formatCompositeLayoutSummary, formatProtectedWindowsNotice } from "../capture";
 import { appendMissingToolPlaceholders, formatTurnContextAnchor, getAppAwareMemoryHintForApp, getLiveContextSession, recordTaskEcho, schedulePersistContinuousConversation } from "../conversation-store";
 import { executeTool } from "../executors";
-import { buildAbnormalDisconnectNotice, buildGuiTraceEntry, buildNaturalToolLeadIn, buildPlanProgressLabel, buildSystemPrompt, buildSystemPromptParts, cursorHintForTool, extractSpokenSummary, friendlyToolStatus, recordGuiTraceAsync, resolveEffectiveActionSpeed, type GuiActionTraceMeta, shouldAutoContinueUnfinishedPlan } from "../prompt-builder";
+import { buildAbnormalDisconnectNotice, buildGuiTraceEntry, buildPlanProgressLabel, buildSystemPrompt, buildSystemPromptParts, cursorHintForTool, extractSpokenSummary, friendlyToolStatus, recordGuiTraceAsync, resolveEffectiveActionSpeed, type GuiActionTraceMeta, shouldAutoContinueUnfinishedPlan } from "../prompt-builder";
 import { assessToolRisk } from "../action-guard";
 import { grabLiveSharedScreenFrame } from "../capture";
 import { normalizeBrushWeight, type ScreenAnnotationStyle } from "../../cursor/coords";

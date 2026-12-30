@@ -104,7 +104,6 @@ export async function setupVoiceTurnObservation(
       vt.cachedAutoSpeakOutcome = settings().autoSpeakOutcome;
       vt.turnUsedAnnotateScreen = false;
       vt.lastWrittenNoteText = "";
-      vt.turnUsedThinkingHum = false;
       if (ctx.activeTurnScheduler) {
         ctx.activeTurnScheduler.cancelAll();
         ctx.activeTurnScheduler = null;

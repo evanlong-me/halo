@@ -1,6 +1,7 @@
 //! Chunked streaming autoregressive synthesis loop for pure-Rust Qwen3-TTS (Candle + Metal).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use candle_core::{DType, IndexOp, Tensor};
 use qwen_tts::nn::generation_options::GenerationOptions;
@@ -8,10 +9,38 @@ use qwen_tts::nn::kv_cache::KVCache;
 use qwen_tts::nn::sampling::sample_token;
 
 use super::qwen_tts_weights::LoadedQwenTts;
+use super::types::{TTS_SYNTH_UPDATED_MS, now_epoch_ms};
 
 pub(super) const STREAM_LEFT_CONTEXT_FRAMES: usize = 24;
 pub(super) const FIRST_CHUNK_FRAMES: usize = 6;
 pub(super) const CONT_CHUNK_FRAMES: usize = 9;
+/// 12Hz codec = 83.33ms/frame real-time; <= 72ms/frame gives safe headroom for vocoder decode.
+pub(super) const REALTIME_STREAM_MS_PER_FRAME_MAX: f64 = 72.0;
+pub(super) const SLOW_GPU_SEGMENT_MAX_CHARS: usize = 28;
+pub(super) const FAST_GPU_SEGMENT_MAX_CHARS: usize = 130;
+
+pub(super) struct SynthSegmentOutcome {
+    pub(super) emitted: bool,
+    pub(super) ms_per_frame: Option<f64>,
+}
+
+pub(super) fn should_stream_chunks(
+    prior_ema_ms_per_frame: Option<f64>,
+    observed_ms_per_frame: f64,
+) -> bool {
+    if let Some(ema) = prior_ema_ms_per_frame {
+        return ema <= REALTIME_STREAM_MS_PER_FRAME_MAX;
+    }
+    observed_ms_per_frame <= REALTIME_STREAM_MS_PER_FRAME_MAX
+}
+
+pub(super) fn choose_segment_char_limit(ema_ms_per_frame: Option<f64>) -> usize {
+    if ema_ms_per_frame.is_some_and(|v| v <= REALTIME_STREAM_MS_PER_FRAME_MAX) {
+        FAST_GPU_SEGMENT_MAX_CHARS
+    } else {
+        SLOW_GPU_SEGMENT_MAX_CHARS
+    }
+}
 
 fn decode_and_emit_chunk(
     loaded: &LoadedQwenTts,
@@ -62,14 +91,18 @@ pub(super) fn synthesize_segment_streaming<F>(
     max_new_tokens: usize,
     cancel_flag: &AtomicBool,
     first_chunk_frames: usize,
+    prior_ema_ms_per_frame: Option<f64>,
     mut emit: F,
-) -> Result<bool, String>
+) -> Result<SynthSegmentOutcome, String>
 where
     F: FnMut(&[u8], u32) -> Result<(), String>,
 {
     let token_ids = loaded.text_processor.tokenize_for_tts(text);
     if token_ids.is_empty() {
-        return Ok(false);
+        return Ok(SynthSegmentOutcome {
+            emitted: false,
+            ms_per_frame: None,
+        });
     }
     let text_ids = Tensor::from_vec(token_ids.clone(), (1, token_ids.len()), &loaded.device)
         .map_err(|e| format!("text_ids tensor failed: {e}"))?;
@@ -138,10 +171,17 @@ where
     let mut emitted_frames = 0usize;
     let mut next_chunk_target = first_chunk_frames.max(4);
     let mut emitted_any = false;
+    let mut streaming_allowed: Option<bool> =
+        prior_ema_ms_per_frame.map(|ema| ema <= REALTIME_STREAM_MS_PER_FRAME_MAX);
+    let gen_started = Instant::now();
+    let mut decode_elapsed_ms = 0.0_f64;
 
     for step in 0..max_new_tokens {
         if cancel_flag.load(Ordering::Relaxed) {
-            return Ok(emitted_any);
+            return Ok(SynthSegmentOutcome {
+                emitted: emitted_any,
+                ms_per_frame: None,
+            });
         }
         let seq_d = logits.dim(1).map_err(|e| format!("logits dim failed: {e}"))?;
         let last_logits = logits
@@ -177,10 +217,29 @@ where
             .map_err(|e| format!("cat codes failed: {e}"))?;
         all_codes.push(codes.clone());
 
+        if all_codes.len() % 6 == 0 {
+            TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
+        }
+
         if all_codes.len() >= next_chunk_target {
-            emitted_frames = decode_and_emit_chunk(loaded, &all_codes, emitted_frames, &mut emit)?;
-            emitted_any = true;
-            next_chunk_target = emitted_frames + CONT_CHUNK_FRAMES;
+            if streaming_allowed.is_none() {
+                let gen_ms = (gen_started.elapsed().as_secs_f64() * 1000.0 - decode_elapsed_ms)
+                    .max(0.0);
+                let observed_ms = gen_ms / (all_codes.len() as f64);
+                streaming_allowed = Some(should_stream_chunks(prior_ema_ms_per_frame, observed_ms));
+            }
+            if streaming_allowed == Some(true) {
+                let t_dec = Instant::now();
+                emitted_frames =
+                    decode_and_emit_chunk(loaded, &all_codes, emitted_frames, &mut emit)?;
+                decode_elapsed_ms += t_dec.elapsed().as_secs_f64() * 1000.0;
+                emitted_any = true;
+                next_chunk_target = emitted_frames + CONT_CHUNK_FRAMES;
+            } else {
+                // Slower than real-time: buffer the entire short clause and decode once at EOS
+                // to eliminate mid-clause pauses and redundant 24-frame left-context re-decodes.
+                next_chunk_target = usize::MAX;
+            }
         }
 
         let mut next_emb = talker
@@ -216,9 +275,20 @@ where
         hidden = out.1;
     }
 
+    let ms_per_frame = if all_codes.len() >= 4 {
+        let gen_ms =
+            (gen_started.elapsed().as_secs_f64() * 1000.0 - decode_elapsed_ms).max(0.0);
+        Some(gen_ms / (all_codes.len() as f64))
+    } else {
+        None
+    };
+
     if !cancel_flag.load(Ordering::Relaxed) && all_codes.len() > emitted_frames {
         let _ = decode_and_emit_chunk(loaded, &all_codes, emitted_frames, &mut emit)?;
         emitted_any = true;
     }
-    Ok(emitted_any)
+    Ok(SynthSegmentOutcome {
+        emitted: emitted_any,
+        ms_per_frame,
+    })
 }

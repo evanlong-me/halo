@@ -1,16 +1,15 @@
 import { signal } from "nsh";
-import { type ChatMessage, type ToolCall } from "../../../../llm/protocol";
+import { type ChatMessage } from "../../../../llm/protocol";
 import { settings } from "../../../../llm/providers";
 import { Native } from "../../../../native";
 import { SpeculativeCursorController } from "../../../cursor/speculative";
-import { isAsrTranscribingOrQueued, isLocalSpeakerActive, isLocalSpeechBusy, isLocalUserSpeaking, LocalSpeechPipeline, realtimeLiveStatus, resetLiveCursorStateCache, syncLiveCursorState } from "../../../live";
+import { isLocalSpeakerActive, isLocalSpeechBusy, LocalSpeechPipeline, realtimeLiveStatus, resetLiveCursorStateCache, syncLiveCursorState } from "../../../live";
 import { resolveTargetCoords, triggerCursorPointFromTag } from "../../../cursor/coords";
 import { StreamingActionQueue } from "../../../tools/action-queue";
 import { setSessionDuration } from "../../../memory/sessions";
 import { isSubstantiveActionTool } from "../../../memory/flow";
-import { resolveBeatClauseInstruct } from "../../../voice";
 import { assessToolRisk } from "../../action-guard";
-import { buildNaturalToolLeadIn, buildPlanProgressLabel, resolveEffectiveActionSpeed } from "../../prompt-builder";
+import { buildPlanProgressLabel, resolveEffectiveActionSpeed } from "../../prompt-builder";
 import { type ToolExecOutcome, appendTimeline, realtimeActionRunning, updateTimelineTitle } from "../../state";
 import { canStreamExecuteVoiceTool, isConcurrentSafeTool, isVisibleDesktopActionTool } from "../../tool-policy";
 import type { RealtimeSessionCtx } from "../context";
@@ -112,82 +111,6 @@ export function prepareVoiceTurnStream(
         let liveLlmFirstDeltaAt = 0;
         let liveLlmCompacted = false;
 
-        const SLOW_BRIDGE_TOOL_RE = /^(?:mcp_|run_shell$|web_search$|web_fetch$)/;
-        const FIRST_STEP_GUI_BRIDGE_TOOLS = new Set([
-          "mouse_click",
-          "keyboard_type",
-          "keyboard_hotkey",
-          "mouse_scroll",
-          "mouse_drag",
-          "mouse_sketch",
-          "open_app",
-        ]);
-        let stepSpokeFallbackBridge = false;
-        const enqueueStepBridgeCue = (cue: string) => {
-          const clean = cue.trim();
-          if (!clean || !settings().autoSpeakOutcome || vt.turnAbort.signal.aborted) return;
-          if (isLocalSpeechBusy()) return;
-          const voice = settings().localTtsVoice || "Vivian";
-          const resolved = resolveBeatClauseInstruct({
-            clause: clean,
-            contextHint: vt.spokenText,
-            voiceId: voice,
-          });
-          vt.turnSpeechSchedulerLocal.enqueue({
-            turnGen: ctx.activeSharedTurnGen,
-            beatId: stepBeatId,
-            clause: clean,
-            voice,
-            instruct: resolved.instruct,
-            droppable: true,
-            allowContinuityBridge: true,
-          });
-        };
-        const triggerSilentToolBridgeIfNeeded = (tc: ToolCall): (() => void) => {
-          if (
-            !settings().autoSpeakOutcome ||
-            stepSpokeFallbackBridge ||
-            vt.turnAbort.signal.aborted ||
-            ctx.activeTurnRunId !== vt.myTurnRunId
-          ) {
-            return () => undefined;
-          }
-          const alreadySpokeThisStep = speech.getSpokenText().trim().length > 0;
-          if (alreadySpokeThisStep) {
-            vt.turnSpokeCompanionCue = true;
-            return () => undefined;
-          }
-          const cue = buildNaturalToolLeadIn(tc.name, tc.arguments);
-          if (!cue) return () => undefined;
-          // Immediate brief lead-in on step 0 first GUI action when the model emitted zero text
-          if (step === 0 && !vt.turnSpokeCompanionCue && FIRST_STEP_GUI_BRIDGE_TOOLS.has(tc.name)) {
-            stepSpokeFallbackBridge = true;
-            vt.turnSpokeCompanionCue = true;
-            enqueueStepBridgeCue(cue);
-            return () => undefined;
-          }
-          // Delayed reassuring cue if a slow tool (MCP image gen, shell, web) runs >1.8s in silence
-          if (SLOW_BRIDGE_TOOL_RE.test(tc.name)) {
-            const timer = setTimeout(() => {
-              if (
-                stepSpokeFallbackBridge ||
-                vt.turnAbort.signal.aborted ||
-                ctx.activeTurnRunId !== vt.myTurnRunId ||
-                !settings().autoSpeakOutcome ||
-                speech.getSpokenText().trim().length > 0 ||
-                isLocalSpeechBusy()
-              ) {
-                return;
-              }
-              stepSpokeFallbackBridge = true;
-              vt.turnSpokeCompanionCue = true;
-              enqueueStepBridgeCue(cue);
-            }, 1800);
-            return () => clearTimeout(timer);
-          }
-          return () => undefined;
-        };
-
         // Streaming ActionQueue in Realtime Voice Mode:
         // Only allows non-visible bookkeeping tools to overlap SSE streaming; all visible desktop
         // actions wait until cloud thinking settles and `decidePreToolSpeechGate` confirms speech
@@ -218,50 +141,14 @@ export function prepareVoiceTurnStream(
             if (isSubstantiveActionTool(tc.name)) {
               ctx.ensureVoiceTrajectory();
             }
-            const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
-            try {
-              return await executeVoiceToolWithVisualSync(tc, () => voiceActionQueue.haltPending());
-            } finally {
-              clearBridge();
-            }
+            return await executeVoiceToolWithVisualSync(tc, () => voiceActionQueue.haltPending());
           },
         });
 
-        // Human-like slow-thinking bridge: if a cloud LLM turn takes >3.8s before emitting its
-        // first token while Halo is completely silent (and user is not speaking), murmur ONE brief
-        // droppable natural filler so Halo never feels frozen like a statue on a rare tail-latency turn.
-        const SLOW_THINK_HUM_CUES = ["嗯，我想一下…", "稍等，我看一眼…"];
-        let slowThinkVoiceTimer: ReturnType<typeof setTimeout> | null =
-          settings().autoSpeakOutcome && !vt.turnUsedThinkingHum
-            ? setTimeout(() => {
-                slowThinkVoiceTimer = null;
-                if (
-                  liveLlmFirstDeltaAt > 0 ||
-                  vt.turnUsedThinkingHum ||
-                  stepAbort.signal.aborted ||
-                  vt.turnAbort.signal.aborted ||
-                  ctx.activeTurnRunId !== vt.myTurnRunId ||
-                  !settings().autoSpeakOutcome ||
-                  ctx.isExecutingTools ||
-                  isLocalSpeechBusy() ||
-                  isLocalUserSpeaking() ||
-                  isAsrTranscribingOrQueued()
-                ) {
-                  return;
-                }
-                vt.turnUsedThinkingHum = true;
-                const hum = SLOW_THINK_HUM_CUES[step % SLOW_THINK_HUM_CUES.length];
-                enqueueStepBridgeCue(hum);
-              }, 3800)
-            : null;
         const clearSlowThinkTimers = () => {
           if (slowThinkHintTimer) {
             clearTimeout(slowThinkHintTimer);
             slowThinkHintTimer = null;
-          }
-          if (slowThinkVoiceTimer) {
-            clearTimeout(slowThinkVoiceTimer);
-            slowThinkVoiceTimer = null;
           }
         };
 
@@ -308,7 +195,6 @@ export function prepareVoiceTurnStream(
     liveLlmStartedAt,
     liveLlmFirstDeltaAt,
     liveLlmCompacted,
-    triggerSilentToolBridgeIfNeeded,
     voiceActionQueue,
     clearSlowThinkTimers,
     liveSpecCursor,

@@ -242,7 +242,7 @@ test("execution mode (default) silences LocalSpeechPipeline, unlocks fast execut
 
 test("paused takeover cursor phase, header status, and live talk-while-acting narration helpers work", async () => {
   const { realtimeLivePausedInfo } = await import("../../src/agent/live");
-  const { buildNaturalToolLeadIn, buildSystemPromptParts } = await import("../../src/agent/runtime");
+  const { buildSystemPromptParts } = await import("../../src/agent/runtime");
   const { resolveMainHeaderStatus } = await import("../../src/ui/home");
   const { setAutoSpeakOutcome, settings } = await import("../../src/llm/providers");
 
@@ -276,13 +276,11 @@ test("paused takeover cursor phase, header status, and live talk-while-acting na
     expect(hdr.dotTone).toBe("amber");
     expect(hdr.pulse).toBe(false);
 
-    // 2. Talk-while-acting prompt guidance & silent-tool bridge cues
+    // 2. Talk-while-acting prompt guidance (no hardcoded canned phrases)
     setAutoSpeakOutcome(true);
     const livePrompt = buildSystemPromptParts(true, true, "帮我给微信发张图");
     expect(livePrompt.staticPrefix).toContain("TALK WHILE ACTING");
     expect(livePrompt.staticPrefix).toContain("logs_query");
-    expect(buildNaturalToolLeadIn("mouse_click", { label: "发送GIF" })).toBe("好，我先点一下发送GIF");
-    expect(buildNaturalToolLeadIn("mcp_image_relay__image_generate", {})).toContain("生成图片");
   } finally {
     realtimeLivePausedInfo.set(null);
     setAutoSpeakOutcome(prevAutoSpeak);

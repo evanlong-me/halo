@@ -20,7 +20,7 @@ export async function executeVoiceTurnTools(
   const {
     step, stepBeatId, advanceBeatForStep, executeVoiceToolWithVisualSync,
     stepExecutionMode, stepSpeedChoice, response, voiceActionQueue,
-    speech, triggerSilentToolBridgeIfNeeded, cleanReply,
+    speech, cleanReply,
   } = st;
         // Settled speech-action gate ("先想完、说稳、再动手"):
         // Under default `speak_first` (or explicit `wait_for_speech` / teardown), waits calmly
@@ -118,7 +118,6 @@ export async function executeVoiceTurnTools(
               group.calls,
               MAX_CONCURRENT_TOOLS,
               async (tc) => {
-                const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
                 try {
                   if (isSubstantiveActionTool(tc.name)) {
                     ctx.ensureVoiceTrajectory();
@@ -130,7 +129,6 @@ export async function executeVoiceTurnTools(
                 } catch (err) {
                   return { tc, outcome: null as ToolExecOutcome | null, error: err };
                 } finally {
-                  clearBridge();
                   clearCursorActivity(`tool:${tc.id}`);
                 }
               },
@@ -254,12 +252,7 @@ export async function executeVoiceTurnTools(
                 ctx.ensureVoiceTrajectory();
               }
               const tVoiceExec0 = Date.now();
-              const clearBridge = triggerSilentToolBridgeIfNeeded(tc);
-              try {
-                outcome = await executeVoiceToolWithVisualSync(tc);
-              } finally {
-                clearBridge();
-              }
+              outcome = await executeVoiceToolWithVisualSync(tc);
               voiceExecutionMs = Math.max(0, Date.now() - tVoiceExec0);
               if (vt.voiceTakeoverPaused || vt.turnAbort.signal.reason === "human_takeover") {
                 voiceActionQueue.haltPending();

@@ -365,4 +365,32 @@ mod tests {
         assert!(res.ok);
         assert_eq!(res.engine.as_deref(), Some("qwen"));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adaptive_tts_streaming_buffers_whole_clause_when_slower_than_realtime() {
+        use crate::voice::qwen_tts_synth::{
+            FAST_GPU_SEGMENT_MAX_CHARS, SLOW_GPU_SEGMENT_MAX_CHARS, choose_segment_char_limit,
+            should_stream_chunks,
+        };
+
+        // Cold start: decide purely from live observed ms/frame
+        assert!(!should_stream_chunks(None, 190.0));
+        assert!(should_stream_chunks(None, 45.0));
+        assert_eq!(choose_segment_char_limit(None), SLOW_GPU_SEGMENT_MAX_CHARS);
+
+        // Slow GPU (e.g. M1 Pro ~190ms/frame vs 83.3ms real-time): buffer whole short clause
+        assert!(!should_stream_chunks(Some(190.0), 40.0));
+        assert_eq!(
+            choose_segment_char_limit(Some(190.0)),
+            SLOW_GPU_SEGMENT_MAX_CHARS
+        );
+
+        // Fast GPU (~45ms/frame): stream chunks immediately with wide coalescing window
+        assert!(should_stream_chunks(Some(45.0), 190.0));
+        assert_eq!(
+            choose_segment_char_limit(Some(45.0)),
+            FAST_GPU_SEGMENT_MAX_CHARS
+        );
+    }
 }
