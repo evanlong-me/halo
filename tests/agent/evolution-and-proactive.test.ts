@@ -158,7 +158,7 @@ import {
 } from "../../src/agent/system/logger";
 import { getToolsForMode } from "../../src/agent/tools/catalog";
 
-import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "../../src/agent/tools/mcp";
+import { buildMcpExposedToolName } from "../../src/agent/tools/mcp";
 import {
   buildCompanionGreeting,
   buildMemoryPromptSection,

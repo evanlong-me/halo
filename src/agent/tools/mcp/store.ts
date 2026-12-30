@@ -3,11 +3,65 @@ import { settings } from "../../../llm/providers";
 import { Native, type ImportedMcpSource } from "../../../native";
 import { mcpConfigFingerprint, parseExternalServerEntry, serializeToStandardMcpJson } from "./schema";
 import { syncMcpServer } from "./client";
-import { HALO_MCP_JSON_PATH, STORAGE_KEY, type McpServerConfig, type McpServerRuntimeState } from "./types";
+import {
+  BUILTIN_MCP_SERVERS,
+  HALO_MCP_JSON_PATH,
+  isBuiltinMcpServer,
+  STORAGE_KEY,
+  type McpServerConfig,
+  type McpServerRuntimeState,
+} from "./types";
+
+function isLegacyPresetExa(srv: McpServerConfig): boolean {
+  return (
+    srv.id === "exa" &&
+    srv.transport === "http" &&
+    (srv.url ?? "").trim().replace(/\/+$/, "") === "https://mcp.exa.ai/mcp" &&
+    (!srv.headers || Object.keys(srv.headers).length === 0)
+  );
+}
+
+export function ensureBuiltinMcpServers(list: McpServerConfig[]): McpServerConfig[] {
+  const filtered = list.filter((s) => !isLegacyPresetExa(s));
+  const byId = new Map<string, McpServerConfig>();
+  for (const srv of filtered) {
+    if (!byId.has(srv.id)) {
+      byId.set(srv.id, srv);
+    }
+  }
+
+  const pinned: McpServerConfig[] = BUILTIN_MCP_SERVERS.map((def) => {
+    const existing = byId.get(def.id);
+    if (existing) {
+      return {
+        ...def,
+        ...existing,
+        id: def.id,
+        name: existing.name?.trim() || def.name,
+        description: existing.description || def.description,
+        builtin: true,
+      };
+    }
+    return {
+      ...def,
+      ...(def.args ? { args: [...def.args] } : {}),
+      builtin: true,
+    };
+  });
+
+  const customs: McpServerConfig[] = [];
+  for (const srv of filtered) {
+    if (isBuiltinMcpServer(srv.id)) continue;
+    const { builtin: _strip, ...rest } = srv;
+    customs.push(rest);
+  }
+
+  return [...pinned, ...customs];
+}
 
 export let lastSelfWrittenMcpJson = "";
 export let lastSelfWriteMcpAt = 0;
-export const mcpServers = signal<McpServerConfig[]>([]);
+export const mcpServers = signal<McpServerConfig[]>(ensureBuiltinMcpServers([]));
 export const mcpRuntimeStates = signal<Record<string, McpServerRuntimeState>>({});
 export const mcpLoaded = signal(false);
 export const mcpExternalSources = signal<ImportedMcpSource[]>([]);
@@ -33,15 +87,16 @@ function notifyMcpPersisted(list: McpServerConfig[]): void {
 }
 
 export async function persistMcpServers(list: McpServerConfig[]): Promise<void> {
-  mcpServers.set(list);
-  notifyMcpPersisted(list);
+  const normalized = ensureBuiltinMcpServers(list);
+  mcpServers.set(normalized);
+  notifyMcpPersisted(normalized);
   try {
-    await Storage.setItem(STORAGE_KEY, JSON.stringify(list));
+    await Storage.setItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch (err) {
     console.warn("Failed to persist MCP servers to Storage:", err);
   }
   try {
-    const serialized = serializeToStandardMcpJson(list);
+    const serialized = serializeToStandardMcpJson(normalized);
     lastSelfWrittenMcpJson = serialized;
     lastSelfWriteMcpAt = Date.now();
     await Native.fsWriteText(HALO_MCP_JSON_PATH, serialized);
@@ -81,13 +136,10 @@ export async function reloadMcpServersFromDisk(opts?: {
 
     const prevList = mcpServers();
     const prevById = new Map(prevList.map((s) => [s.id, s]));
-    const nextList: McpServerConfig[] = [];
+    const parsedEntries: McpServerConfig[] = [];
     const seenIds = new Set<string>();
     const toSync: McpServerConfig[] = [];
     const toStopIds: string[] = [];
-
-    let added = 0;
-    let updated = 0;
 
     for (const [key, entry] of Object.entries(parsedFile.mcpServers)) {
       if (!entry || typeof entry !== "object") continue;
@@ -103,8 +155,24 @@ export async function reloadMcpServersFromDisk(opts?: {
             description: prev.description,
           }
         : cfg;
-      nextList.push(merged);
+      parsedEntries.push(merged);
+    }
 
+    // Preserve built-in servers even when omitted from `~/.halo/mcp.json`
+    for (const prev of prevList) {
+      if (isBuiltinMcpServer(prev.id) && !seenIds.has(prev.id)) {
+        parsedEntries.push(prev);
+        seenIds.add(prev.id);
+      }
+    }
+
+    const nextList = ensureBuiltinMcpServers(parsedEntries);
+    const nextById = new Map(nextList.map((s) => [s.id, s]));
+
+    let added = 0;
+    let updated = 0;
+    for (const merged of nextList) {
+      const prev = prevById.get(merged.id);
       if (!prev) {
         added += 1;
         if (merged.enabled) toSync.push(merged);
@@ -121,7 +189,7 @@ export async function reloadMcpServersFromDisk(opts?: {
 
     let removed = 0;
     for (const prev of prevList) {
-      if (!seenIds.has(prev.id)) {
+      if (!isBuiltinMcpServer(prev.id) && !nextById.has(prev.id)) {
         removed += 1;
         if (prev.transport === "stdio") {
           toStopIds.push(prev.id);
@@ -146,7 +214,7 @@ export async function reloadMcpServersFromDisk(opts?: {
     }
     const nextRt = { ...mcpRuntimeStates() };
     for (const prev of prevList) {
-      if (!seenIds.has(prev.id)) {
+      if (!isBuiltinMcpServer(prev.id) && !nextById.has(prev.id)) {
         delete nextRt[prev.id];
       }
     }
@@ -206,7 +274,12 @@ export async function loadMcpServers(): Promise<void> {
       // Ignore malformed/missing local mcp.json
     }
 
-    mcpServers.set(loaded);
+    const hadLegacyExa = loaded.some(isLegacyPresetExa);
+    const normalized = ensureBuiltinMcpServers(loaded);
+    mcpServers.set(normalized);
+    if (hadLegacyExa) {
+      void Storage.setItem(STORAGE_KEY, JSON.stringify(normalized)).catch(() => undefined);
+    }
   } catch (err) {
     console.warn("Failed to load MCP servers:", err);
   } finally {

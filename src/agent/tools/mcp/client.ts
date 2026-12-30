@@ -6,7 +6,7 @@ import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "../../c
 import { buildMcpExposedToolName, mcpConfigFingerprint, sanitizeToolSegment } from "./schema";
 import { httpSessionIds, loadMcpServers, mcpExternalSources, mcpLoaded, mcpRuntimeStates, mcpServers, persistMcpServers, setRuntimeState } from "./store";
 import { parseExternalServerEntry } from "./schema";
-import { MAX_EXPOSED_MCP_TOOLS, type McpServerConfig, type McpServerRuntimeState, type McpToolRoute } from "./types";
+import { isBuiltinMcpServer, MAX_EXPOSED_MCP_TOOLS, type McpServerConfig, type McpServerRuntimeState, type McpToolRoute } from "./types";
 import {
   authorizeMcpServer,
   cancelMcpOAuthFlow,
@@ -507,7 +507,11 @@ export async function executeMcpTool(
 
 export async function upsertMcpServer(config: McpServerConfig, autoSync = true): Promise<void> {
   const cleanId = sanitizeToolSegment(config.id || config.name);
-  const nextItem: McpServerConfig = { ...config, id: cleanId };
+  const nextItem: McpServerConfig = {
+    ...config,
+    id: cleanId,
+    ...(isBuiltinMcpServer(cleanId) ? { builtin: true } : {}),
+  };
   const list = mcpServers();
   const exists = list.some((s) => s.id === cleanId);
   const next = exists ? list.map((s) => (s.id === cleanId ? nextItem : s)) : [nextItem, ...list];
@@ -534,6 +538,7 @@ export async function toggleMcpServerEnabled(id: string): Promise<void> {
 }
 
 export async function removeMcpServer(id: string): Promise<void> {
+  if (isBuiltinMcpServer(id)) return;
   const target = mcpServers().find((s) => s.id === id);
   if (target?.transport === "stdio") {
     void Native.mcpStdioStop(id).catch(() => undefined);

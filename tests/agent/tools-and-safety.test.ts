@@ -4,7 +4,14 @@ import { assessToolRisk, isConcurrentSafeTool, isForbiddenGuiShellCommand, isGui
 import { buildReplayPrompt, TRAJECTORY_TOOLS, type AgentSession } from "../../src/agent/memory/sessions";
 import { classifyRealtimeInterruption } from "../../src/agent/live";
 import { getToolsForMode } from "../../src/agent/tools/catalog";
-import { buildMcpExposedToolName, MCP_SERVER_PRESETS } from "../../src/agent/tools/mcp";
+import {
+  BUILTIN_MCP_SERVERS,
+  buildMcpExposedToolName,
+  ensureBuiltinMcpServers,
+  isBuiltinMcpServer,
+  mcpServers,
+  removeMcpServer,
+} from "../../src/agent/tools/mcp";
 import { buildSkillsPromptSection, discoveredSkills, isProtectedSkill, recordSkillUsage } from "../../src/agent/tools/skills";
 import { parseBingRssXml, parseExaMcpSearchText, stripHtmlToText, WEB_SEARCH_PRESETS } from "../../src/agent/tools/web";
 import { getBackgroundProvider, setModelSlot, settings } from "../../src/llm/providers";
@@ -129,7 +136,7 @@ test("Agent web search presets default to zero-key auto and parse Exa MCP result
 
 
 
-test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly", () => {
+test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly", async () => {
   discoveredSkills.set([
     {
       id: "officecli",
@@ -149,8 +156,49 @@ test("Skills progressive-disclosure catalog and MCP/Memory tools expose cleanly"
   expect(catalog).toContain("load_skill");
 
   expect(buildMcpExposedToolName("exa-search", "web_search_exa")).toBe("mcp__exa_search__web_search_exa");
-  expect(MCP_SERVER_PRESETS.some((p) => p.id === "exa")).toBe(true);
-  expect(MCP_SERVER_PRESETS.some((p) => p.id === "context7")).toBe(true);
+  expect(BUILTIN_MCP_SERVERS.map((s) => s.id)).toEqual(["context7", "filesystem", "fetch"]);
+  expect(BUILTIN_MCP_SERVERS.every((s) => s.enabled === false && s.builtin === true)).toBe(true);
+  expect(isBuiltinMcpServer("context7")).toBe(true);
+  expect(isBuiltinMcpServer("exa")).toBe(false);
+
+  const normalized = ensureBuiltinMcpServers([
+    {
+      id: "exa",
+      name: "Exa Search",
+      transport: "http",
+      enabled: true,
+      url: "https://mcp.exa.ai/mcp",
+    },
+    {
+      id: "custom-tool",
+      name: "Custom Tool",
+      transport: "http",
+      enabled: true,
+      url: "https://mcp.example.com/mcp",
+    },
+    {
+      id: "context7",
+      name: "Context7 Custom Name",
+      transport: "http",
+      enabled: true,
+      url: "https://mcp.context7.com/mcp",
+    },
+  ]);
+  expect(normalized.some((s) => s.id === "exa")).toBe(false);
+  expect(normalized.slice(0, 3).map((s) => s.id)).toEqual(["context7", "filesystem", "fetch"]);
+  expect(normalized[0]?.enabled).toBe(true);
+  expect(normalized[0]?.builtin).toBe(true);
+  expect(normalized[3]?.id).toBe("custom-tool");
+  expect(normalized[3]?.builtin).toBeUndefined();
+
+  const prevMcp = mcpServers();
+  try {
+    mcpServers.set(ensureBuiltinMcpServers([]));
+    await removeMcpServer("context7");
+    expect(mcpServers().some((s) => s.id === "context7")).toBe(true);
+  } finally {
+    mcpServers.set(prevMcp);
+  }
 
   const tools = getToolsForMode(true);
   expect(tools.some((t) => t.name === "load_skill")).toBe(true);

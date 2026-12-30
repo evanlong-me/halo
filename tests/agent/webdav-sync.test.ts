@@ -347,9 +347,11 @@ test("pullConfigFromWebDav restores settings/MCP/memory and preserves local secr
     // Local webdav settings never clobbered
     expect(settings().webdav.serverUrl).toBe("https://dav.example.com/dav");
     expect(settings().webdav.syncMemory).toBe(true);
-    // MCP secret header preserved
-    expect(mcpServers()[0]?.name).toBe("Demo Renamed");
-    expect(mcpServers()[0]?.headers?.Authorization).toBe("Bearer local-token");
+    // MCP secret header preserved and built-in MCP remains pinned
+    const demoMcp = mcpServers().find((s) => s.id === "demo-mcp");
+    expect(demoMcp?.name).toBe("Demo Renamed");
+    expect(demoMcp?.headers?.Authorization).toBe("Bearer local-token");
+    expect(mcpServers().some((s) => s.id === "context7" && s.builtin === true)).toBe(true);
     // Memory merged non-destructively
     expect(memories().length).toBe(2);
     expect(memories().find((m) => m.id === "mem-1")?.content).toBe("远端较新记忆");

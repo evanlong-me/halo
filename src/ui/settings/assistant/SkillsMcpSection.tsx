@@ -2,12 +2,12 @@ import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { refreshIcon, slidersIcon, terminalIcon, trashIcon } from "../../icons";
 import {
-  MCP_SERVER_PRESETS,
   authorizeAndSyncMcpServer,
   cancelMcpServerAuth,
   getActiveMcpToolRoutes,
   importExternalMcpSource,
   importMcpJsonText,
+  isBuiltinMcpServer,
   mcpExternalSources,
   mcpRuntimeStates,
   mcpServers,
@@ -124,29 +124,6 @@ export function SkillsAndMcpSettingsSection() {
           </View>
 
           <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 10 }}>
-            <View style={{ gap: 6 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>精选</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                <Each of={MCP_SERVER_PRESETS} key={(p) => p.id}>
-                  {(preset) => {
-                    const installed = () => mcpServers().some((s) => s.id === preset().config.id);
-                    return (
-                      <ChoiceChip
-                        label={preset().name}
-                        selected={installed}
-                        dotColor={() => (installed() ? theme().emerald : null)}
-                        onPress={() => {
-                          playSfx("confirm");
-                          void upsertMcpServer({ ...preset().config }, true);
-                          mcpNotice.set(`已添加「${preset().name}」，正在连接…`);
-                        }}
-                      />
-                    );
-                  }}
-                </Each>
-              </View>
-            </View>
-
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <UIButton
                 label={showAddMcp() && !editingServerId() ? "取消" : "添加工具"}
@@ -333,6 +310,23 @@ export function SkillsAndMcpSettingsSection() {
                             >
                               {srv().name}
                             </Text>
+                            <If when={isBuiltinMcpServer(srv().id)}>
+                              <Text
+                                style={{
+                                  ...TEXT_BASE,
+                                  fontSize: 9.5,
+                                  color: theme().textFaint,
+                                  backgroundColor: theme().bgSubtleSurface,
+                                  paddingHorizontal: 5,
+                                  paddingVertical: 1,
+                                  borderRadius: 4,
+                                  borderWidth: 0.5,
+                                  borderColor: theme().dividerSoft,
+                                }}
+                              >
+                                内置
+                              </Text>
+                            </If>
                             <Text
                               style={{
                                 ...TEXT_BASE,
@@ -410,16 +404,18 @@ export function SkillsAndMcpSettingsSection() {
                                 void toggleMcpServerEnabled(srv().id);
                               }}
                             />
-                            <IconButton
-                              icon={trashIcon}
-                              size="sm"
-                              danger
-                              tooltip="删除"
-                              onPress={() => {
-                                playSfx("stop");
-                                void removeMcpServer(srv().id);
-                              }}
-                            />
+                            <If when={!isBuiltinMcpServer(srv().id)}>
+                              <IconButton
+                                icon={trashIcon}
+                                size="sm"
+                                danger
+                                tooltip="删除"
+                                onPress={() => {
+                                  playSfx("stop");
+                                  void removeMcpServer(srv().id);
+                                }}
+                              />
+                            </If>
                           </View>
                         </View>
                         <If when={showDetail()}>
