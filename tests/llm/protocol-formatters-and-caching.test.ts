@@ -425,3 +425,179 @@ test("beta feedback fixes: mouseTakeoverGuard default/toggle, Gemini prefix cach
     await saveSettings(prev);
   }
 });
+
+test("append-only KV cache fixes: static prefix immutability, tool pruning hysteresis, Anthropic message breakpoint, anchored compaction, stable toolsets, and screen frame dedupe", async () => {
+  const { setInteractionMode } = await import("../../src/llm/providers");
+  const { buildTurnRecallContext, shouldDedupeLiveScreenFrame } = await import("../../src/agent/runtime");
+  const { memories } = await import("../../src/agent/memory");
+  const { compactConversationIfNeeded, pruneEphemeralPayloads } = await import("../../src/agent/memory/context");
+  const { getToolsForMode } = await import("../../src/agent/tools/catalog");
+
+  const prev = settings();
+  const prevMemories = memories();
+  try {
+    memories.set([
+      {
+        id: "mem_pref_1",
+        category: "preference",
+        content: "用户偏好简洁中文回复",
+        tags: ["偏好", "中文"],
+        importance: 5,
+        source: "explicit",
+        createdAt: 1000,
+        updatedAt: 1000,
+        lastAccessedAt: 1000,
+        accessCount: 1,
+      },
+      {
+        id: "mem_proj_2",
+        category: "project",
+        content: "用户在做 Halo macOS 桌面助手项目",
+        tags: ["halo", "项目"],
+        importance: 3,
+        source: "explicit",
+        createdAt: 2000,
+        updatedAt: 2000,
+        lastAccessedAt: 2000,
+        accessCount: 1,
+      },
+    ]);
+
+    // 1. staticPrefix is byte-identical across different prompts & dynamicSections is empty in BOTH modes
+    setInteractionMode("execution");
+    const execA = buildSystemPromptParts(true, true, "帮我查一下 Halo 项目进度");
+    const execB = buildSystemPromptParts(true, true, "打开微信看看消息");
+    expect(execA.staticPrefix).toBe(execB.staticPrefix);
+    expect(execA.dynamicSections).toEqual([]);
+    expect(execB.dynamicSections).toEqual([]);
+
+    setInteractionMode("voice");
+    const voiceA = buildSystemPromptParts(true, true, "帮我查一下 Halo 项目进度");
+    const voiceB = buildSystemPromptParts(true, true, "今天天气怎么样");
+    expect(voiceA.staticPrefix).toBe(voiceB.staticPrefix);
+    expect(voiceA.dynamicSections).toEqual([]);
+    expect(voiceB.dynamicSections).toEqual([]);
+
+    // Query-specific memory recall moves cleanly into per-turn [Turn Context]
+    const recallHalo = buildTurnRecallContext("Halo 项目进度");
+    const recallWeather = buildTurnRecallContext("今天天气怎么样");
+    expect(recallHalo).toContain("Halo macOS 桌面助手项目");
+    expect(recallWeather).not.toContain("Halo macOS 桌面助手项目");
+
+    // 2. Tool text pruning hysteresis keeps earlier oversized tool outputs intact until >=6 aged oversized tools
+    const big = "x".repeat(4_000);
+    const makeToolMsgs = (count: number): ChatMessage[] => {
+      const out: ChatMessage[] = [{ role: "user", text: "run tools" }];
+      for (let i = 0; i < count; i += 1) {
+        out.push({
+          role: "assistant",
+          text: "",
+          toolCalls: [{ id: `tc_${i}`, name: "run_shell", arguments: { i } }],
+        });
+        out.push({
+          role: "tool",
+          toolCallId: `tc_${i}`,
+          toolName: "run_shell",
+          content: big,
+        });
+      }
+      return out;
+    };
+    const nineTools = pruneEphemeralPayloads(makeToolMsgs(9)); // 5 aged oversized (< 6)
+    const agedNine = nineTools.filter((m) => m.role === "tool").slice(0, 5);
+    expect(agedNine.every((m) => m.role === "tool" && m.content.length === 4_000)).toBe(true);
+
+    const tenTools = pruneEphemeralPayloads(makeToolMsgs(10)); // 6 aged oversized (>= 6 -> batch trim!)
+    const agedTen = tenTools.filter((m) => m.role === "tool").slice(0, 6);
+    expect(agedTen.every((m) => m.role === "tool" && m.content.length < 2_000)).toBe(true);
+
+    // 3. Anthropic rolling message breakpoint attaches cache_control only when enabled
+    const sampleMsgs: ChatMessage[] = [
+      { role: "user", text: "第一句" },
+      { role: "assistant", text: "好的" },
+      { role: "user", text: "第二句" },
+    ];
+    const anthOff = formatAnthropicMessages(sampleMsgs);
+    const lastOffContent = anthOff[anthOff.length - 1].content as Array<Record<string, unknown>>;
+    expect(lastOffContent[lastOffContent.length - 1].cache_control).toBeUndefined();
+
+    const anthOn = formatAnthropicMessages(sampleMsgs, { enableCacheControl: true });
+    const lastOnContent = anthOn[anthOn.length - 1].content as Array<Record<string, unknown>>;
+    expect(lastOnContent[lastOnContent.length - 1].cache_control).toEqual({ type: "ephemeral" });
+
+    // 4. Compaction anchors Rolling Conversation Memory directly in messages[0]
+    const longHistory: ChatMessage[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      longHistory.push({ role: "user", text: `第 ${i} 轮指令：处理任务 ${i}` });
+      longHistory.push({ role: "assistant", text: `已完成第 ${i} 轮处理` });
+    }
+    const compacted = await compactConversationIfNeeded({
+      preset: PROVIDERS.find((p) => p.id === "openai")!,
+      creds: prev.providers.openai,
+      baseSystemPrompt: "SYS",
+      messages: longHistory,
+      existingSummary: "",
+      compactedCount: 0,
+      originalGoal: "完成多轮任务",
+      preferLocalSummary: true,
+    });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.messages[0].role).toBe("user");
+    expect((compacted.messages[0] as Extract<ChatMessage, { role: "user" }>).text).toContain(
+      "Rolling Conversation Memory",
+    );
+
+    // 5. Execution Mode stable compact toolset keeps identical tools across different prompts (no enable_toolset churn)
+    const toolsA = getToolsForMode(true, {
+      executionMode: true,
+      slimExecutionTools: false,
+      compactDescriptions: true,
+      promptHint: "点右上角按钮",
+    }).map((t) => t.name);
+    const toolsB = getToolsForMode(true, {
+      executionMode: true,
+      slimExecutionTools: false,
+      compactDescriptions: true,
+      promptHint: "搜一下最新论文",
+    }).map((t) => t.name);
+    expect(toolsA).toEqual(toolsB);
+    expect(toolsA).not.toContain("enable_toolset");
+    expect(toolsA).toContain("web_search");
+    expect(toolsA).toContain("mouse_click");
+
+    // 6. shouldDedupeLiveScreenFrame skips duplicate static frames on non-screen queries
+    expect(
+      shouldDedupeLiveScreenFrame({
+        prevFrameHash: "hash1",
+        prevFrontmostApp: "Antigravity",
+        nextFrameHash: "hash1",
+        nextFrontmostApp: "Antigravity",
+        forceIncludeImage: false,
+        historyHasImage: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDedupeLiveScreenFrame({
+        prevFrameHash: "hash1",
+        prevFrontmostApp: "Antigravity",
+        nextFrameHash: "hash1",
+        nextFrontmostApp: "Antigravity",
+        forceIncludeImage: true,
+        historyHasImage: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldDedupeLiveScreenFrame({
+        prevFrameHash: "hash1",
+        prevFrontmostApp: "Antigravity",
+        nextFrameHash: "hash2",
+        nextFrontmostApp: "Antigravity",
+        forceIncludeImage: false,
+        historyHasImage: true,
+      }),
+    ).toBe(false);
+  } finally {
+    memories.set(prevMemories);
+    await saveSettings(prev);
+  }
+});

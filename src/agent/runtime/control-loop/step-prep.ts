@@ -291,16 +291,17 @@ export async function prepareControlStep(ctx: ControlLoopCtx): Promise<any | nul
         deepThinkingLevel: latestCtrl.thinkingLevel,
       });
       const controlEscalationNote = ctx.controlDualSpeed.consumeEscalationNote();
-      const controlPromptCacheKey = `halo:continuous:${controlExecutionMode ? "exec" : "voice"}`;
-      // In Execution Mode, avoid repeating `originalGoal` inside a moving trailing `[Runtime Context]`
-      // so normal steps have `dynamicTail === ""` -> 100% pure append-only Prefix KV-Cache reuse!
-      const splitPrompt = buildSplitSystemPrompt(ctx.promptParts.staticPrefix, runtimeState.liveMemorySummary, {
-        originalGoal: controlExecutionMode ? "" : runtimeState.liveOriginalGoal,
-        plan: liveTaskPlan(),
-        extraDynamicSections: [
-          ...ctx.promptParts.dynamicSections,
-          controlEscalationNote,
-        ].filter(Boolean),
+      const safeModelTag = (ctx.activeModelName || "default")
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "_")
+        .slice(0, 48);
+      const controlPromptCacheKey = `halo:v1:${controlExecutionMode ? "exec" : "voice"}:${safeModelTag}`;
+      // Pure append-only prefix caching: `memorySummary` is anchored in `liveMessages[0]` upon compaction,
+      // and per-turn query recall/plan live in `liveMessages`, so normal steps keep `dynamicTail === ""`!
+      const splitPrompt = buildSplitSystemPrompt(ctx.promptParts.staticPrefix, "", {
+        originalGoal: "",
+        plan: [],
+        extraDynamicSections: [controlEscalationNote].filter(Boolean),
       });
 
       let response;

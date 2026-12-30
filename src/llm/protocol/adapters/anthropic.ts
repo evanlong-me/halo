@@ -18,7 +18,6 @@ import { estimateFallbackUsage, asNonNegInt, extractAnthropicTokenUsage, mergeSt
 
 export async function callAnthropic(params: ProtocolCallParams): Promise<ModelResponse> {
   const { target } = params;
-  const apiMessages = formatAnthropicMessages(params.messages, { allowImages: params.allowImages });
   const cacheKey = thinkingCacheKey(target.providerId, target.baseUrl, params.model);
   const wantStream = Boolean(
     params.onTextDelta || params.onToolCallReady || params.onToolCallDelta,
@@ -28,6 +27,10 @@ export async function callAnthropic(params: ProtocolCallParams): Promise<ModelRe
     : params.systemPrompt;
 
   const buildBaseBody = (enableCacheControl: boolean): Record<string, unknown> => {
+    const apiMessages = formatAnthropicMessages(params.messages, {
+      allowImages: params.allowImages,
+      enableCacheControl,
+    });
     const cachedParts = buildAnthropicCachedPayloadParts({
       staticSystem: params.systemPrompt,
       dynamicSystem: params.systemPromptDynamic,

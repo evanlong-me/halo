@@ -14,7 +14,7 @@ function sanitizeAnthropicToolId(rawId: string): string {
  */
 export function formatAnthropicMessages(
   messages: ChatMessage[],
-  opts?: { allowImages?: boolean },
+  opts?: { allowImages?: boolean; enableCacheControl?: boolean },
 ): Record<string, unknown>[] {
   const safeMessages = sanitizeChatHistory(messages, opts);
   const apiMessages: Array<{ role: "user" | "assistant"; content: Record<string, unknown>[] }> = [];
@@ -93,6 +93,18 @@ export function formatAnthropicMessages(
       role: "user",
       content: [{ type: "text", text: "请基于已有上下文继续完成任务。" }],
     });
+  }
+
+  // Rolling conversation breakpoint so multi-turn history & screenshots hit Anthropic prompt cache.
+  if (opts?.enableCacheControl && apiMessages.length > 0) {
+    const lastMsg = apiMessages[apiMessages.length - 1];
+    if (lastMsg.content.length > 0) {
+      const lastIdx = lastMsg.content.length - 1;
+      lastMsg.content[lastIdx] = {
+        ...lastMsg.content[lastIdx],
+        cache_control: { type: "ephemeral" },
+      };
+    }
   }
 
   return apiMessages;

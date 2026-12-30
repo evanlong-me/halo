@@ -44,7 +44,7 @@ import { isTtsReady, outcomeSpeaking, parsePointTag, parseTimingTag, parseVoiceT
 import { createRunId, createTurnId, logEvent, patchActiveLogContext, queryLogs, setActiveLogContext, summarizeToolArgsForLog } from "../system/logger";
 import { resolveActionGuard } from "./action-guard";
 import { captureObservationMessage } from "./capture";
-import { buildPlanProgressLabel } from "./prompt-builder";
+import { buildPlanProgressLabel, buildTurnRecallContext } from "./prompt-builder";
 import { formatTurnContextAnchor, getLiveContextSession, schedulePersistContinuousConversation } from "./conversation-store";
 import { runLoop } from "./control-loop";
 import { stopRealtimeActionOnly, stopRealtimeLiveCall } from "./realtime";
@@ -301,16 +301,10 @@ export async function startTask(
   });
 
   const turnAnchor = formatTurnContextAnchor(runtimeState.lastFrontmostApp);
-  const execTrajectoryHint =
-    !isVoiceInteractionMode() && !opts?.isReplay
-      ? buildTrajectoryHintForPrompt(trimmed, {
-          currentApp: runtimeState.lastFrontmostApp,
-          excludeSessionId: sessionId,
-        })
-      : "";
+  const turnRecall = !opts?.isReplay ? buildTurnRecallContext(trimmed, sessionId) : "";
   const requestBody = `${turnAnchor} User request: ${effectivePromptText}`;
   const initialMsg = await captureObservationMessage(
-    execTrajectoryHint ? `${requestBody}\n\n${execTrajectoryHint}` : requestBody,
+    turnRecall ? `${requestBody}\n\n${turnRecall}` : requestBody,
   );
   if (runId !== runtimeState.activeRunId) return;
 

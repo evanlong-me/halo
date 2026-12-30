@@ -32,28 +32,32 @@ export async function callOpenAIResponses(params: ProtocolCallParams): Promise<M
     ? target.baseUrl
     : `${target.baseUrl}/responses`;
 
-  const baseBody: Record<string, unknown> = {
-    model: params.model,
-    instructions: params.systemPrompt.trim() || "You are Halo, a helpful macOS desktop AI assistant.",
-    input,
-    store: false,
-    stream: true,
-    ...(params.promptCacheKey &&
-    target.providerId === "openai" &&
-    !unsupportedPromptCacheKeyCache.has(cacheKey)
-      ? { prompt_cache_key: params.promptCacheKey }
-      : {}),
+  const buildBaseBody = (): Record<string, unknown> => {
+    const b: Record<string, unknown> = {
+      model: params.model,
+      instructions: params.systemPrompt.trim() || "You are Halo, a helpful macOS desktop AI assistant.",
+      input,
+      store: false,
+      stream: true,
+      ...(params.promptCacheKey &&
+      target.providerId === "openai" &&
+      !unsupportedPromptCacheKeyCache.has(cacheKey)
+        ? { prompt_cache_key: params.promptCacheKey }
+        : {}),
+    };
+    if (params.tools.length > 0) {
+      b.tools = params.tools.map((t) => ({
+        type: "function",
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      }));
+      b.tool_choice = "auto";
+      b.parallel_tool_calls = true;
+    }
+    return b;
   };
-  if (params.tools.length > 0) {
-    baseBody.tools = params.tools.map((t) => ({
-      type: "function",
-      name: t.name,
-      description: t.description,
-      parameters: t.parameters,
-    }));
-    baseBody.tool_choice = "auto";
-    baseBody.parallel_tool_calls = true;
-  }
+  let baseBody = buildBaseBody();
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -90,6 +94,31 @@ export async function callOpenAIResponses(params: ProtocolCallParams): Promise<M
     });
 
   let res = await runResponsesRequest();
+
+  if (
+    !res.ok &&
+    (res.status === 400 || res.status === 422) &&
+    !unsupportedPromptCacheKeyCache.has(cacheKey)
+  ) {
+    const msg = extractApiErrorMessage(res.data, res.status);
+    if (/prompt_cache_key/i.test(msg)) {
+      unsupportedPromptCacheKeyCache.add(cacheKey);
+      baseBody = buildBaseBody();
+      body = unsupportedThinkingCache.has(cacheKey)
+        ? baseBody
+        : {
+            ...baseBody,
+            ...buildThinkingPatch({
+              protocol: "openai-responses",
+              providerId: target.providerId,
+              model: params.model,
+              level: params.thinkingLevel,
+            }),
+          };
+      tracker.reset();
+      res = await runResponsesRequest();
+    }
+  }
 
   if (!res.ok && !unsupportedThinkingCache.has(cacheKey)) {
     const msg = extractApiErrorMessage(res.data, res.status);

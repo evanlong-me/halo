@@ -211,18 +211,18 @@ export async function executeVoiceTurnModelCall(
             st.visualStreamer = visualStreamer;
             const retryVoiceSplit = buildSplitSystemPrompt(
               vt.cachedPromptParts.staticPrefix,
-              runtimeState.liveMemorySummary,
+              "",
               {
-                originalGoal: ctx.liveVoiceOriginalGoal,
-                plan: liveTaskPlan(),
-                extraDynamicSections: vt.cachedPromptParts.dynamicSections,
+                originalGoal: "",
+                plan: [],
               },
             );
             response = await callModel({
               preset: ctx.preset,
               creds: ctx.creds,
               systemPrompt: retryVoiceSplit.staticPrefix,
-              systemPromptDynamic: retryVoiceSplit.dynamicTail,
+              systemPromptDynamic: retryVoiceSplit.dynamicTail || undefined,
+              promptCacheKey: livePromptCacheKey,
               messages: runtimeState.liveMessages,
               tools: ctx.tools,
               thinkingLevelOverride: vt.liveThinkingLevel,

@@ -217,16 +217,16 @@ export async function streamControlStep(ctx: ControlLoopCtx, step: any): Promise
           runtimeState.liveCompactedCount = forced.compactedCount;
           schedulePersistContinuousConversation();
           setCursorStatus(buildPlanProgressLabel("思考中…"));
-          const retrySplit = buildSplitSystemPrompt(ctx.promptParts.staticPrefix, runtimeState.liveMemorySummary, {
-            originalGoal: runtimeState.liveOriginalGoal,
-            plan: liveTaskPlan(),
-            extraDynamicSections: ctx.promptParts.dynamicSections,
+          const retrySplit = buildSplitSystemPrompt(ctx.promptParts.staticPrefix, "", {
+            originalGoal: "",
+            plan: [],
           });
           response = await callModel({
             preset: ctx.preset,
             creds: ctx.creds,
             systemPrompt: retrySplit.staticPrefix,
-            systemPromptDynamic: retrySplit.dynamicTail,
+            systemPromptDynamic: retrySplit.dynamicTail || undefined,
+            promptCacheKey: controlPromptCacheKey,
             messages: runtimeState.liveMessages,
             tools: ctx.tools,
             signal: controlStepAbort.signal,

@@ -326,18 +326,22 @@ export async function compactConversationIfNeeded(params: {
     });
   }
 
-  // Ensure the post-compaction tail ALWAYS begins with a `user` turn so Anthropic and Gemini
-  // never reject the conversation with "first message must be user".
+  // Anchor the rolling memory checkpoint directly inside `messages[0]` so post-compaction steps
+  // stay 100% pure append-only with zero moving `systemPromptDynamic` tail (preserving KV cache).
+  const checkpointText = nextSummary.trim()
+    ? `[长任务上下文续接 — Rolling Conversation Memory]\n${nextSummary.trim()}\n\n请结合上方已归档的前序上下文与下方最新进展继续完成所有未完成的子目标，不要重复已完成的动作。`
+    : "[长任务上下文续接] 前序对话与操作已归档。请结合下方最新进展继续完成所有未完成的子目标，不要重复已完成的动作。";
   const normalizedTail: ChatMessage[] =
-    tail.length > 0 && tail[0].role !== "user"
+    tail.length > 0 && tail[0].role === "user"
       ? [
           {
             role: "user",
-            text: "[长任务上下文续接] 前序对话与操作已完整归档至系统提示词的 Rolling Conversation Memory 中。请结合下方最新进展继续完成所有未完成的子目标，不要重复已完成的动作。",
+            text: `${checkpointText}\n\n${tail[0].text}`,
+            ...(tail[0].images ? { images: tail[0].images } : {}),
           },
-          ...tail,
+          ...tail.slice(1),
         ]
-      : tail;
+      : [{ role: "user", text: checkpointText }, ...tail];
 
   return {
     compacted: true,

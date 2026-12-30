@@ -11,9 +11,9 @@ import { HandMotorBus } from "../../../cursor/hand-bus";
 import { getToolsForMode } from "../../../tools/catalog";
 import { buildTrajectoryHintForPrompt } from "../../../memory/sessions";
 import { workspaceContextVersion } from "../../../memory/live-sync";
-import { captureLiveSharedScreenMessage } from "../../capture";
+import { captureLiveSharedScreenMessage, isExplicitScreenQuery } from "../../capture";
 import { annotateInterruptedAssistantHistory, formatTurnContextAnchor } from "../../conversation-store";
-import { buildSystemPrompt, buildSystemPromptParts } from "../../prompt-builder";
+import { buildSystemPrompt, buildSystemPromptParts, buildTurnRecallContext } from "../../prompt-builder";
 import { runtimeState } from "../../state";
 import type { RealtimeSessionCtx } from "../context";
 import type { VoiceTurnCtx } from "./context";
@@ -38,12 +38,7 @@ export async function setupVoiceTurnObservation(
       vt.turnAnchor = formatTurnContextAnchor(runtimeState.lastFrontmostApp);
       vt.turnGoalHint = ctx.liveVoiceOriginalGoal || vt.spokenText;
       vt.turnInitialExecMode = !isVoiceInteractionMode();
-      vt.execTrajectoryHint = vt.turnInitialExecMode
-        ? buildTrajectoryHintForPrompt(vt.turnGoalHint, {
-            currentApp: runtimeState.lastFrontmostApp,
-            excludeSessionId: ctx.callSessionId,
-          })
-        : "";
+      vt.execTrajectoryHint = buildTurnRecallContext(vt.turnGoalHint, ctx.callSessionId);
       vt.promptBody = vt.resumingPausedVoiceTask && vt.pausedSnapshot
         ? `[恢复执行] 用户刚刚手动接管操作并已忙完，现在说「${vt.spokenText}」要求继续原任务「${vt.pausedSnapshot.goal}」。请结合当前最新屏幕状态与未完成计划接着往下做，不要重复已完成的步骤。`
         : vt.turnOpts?.interruptedPivot || vt.interruptedSnippet
@@ -55,10 +50,18 @@ export async function setupVoiceTurnObservation(
       });
       runtimeState.activeUnlockedToolGroups = ctx.liveUnlockedGroups;
       runtimeState.activeToolsetChangedFlag = false;
+      const historyHasImage = runtimeState.liveMessages.some(
+        (m) => m.role !== "assistant" && Array.isArray(m.images) && m.images.length > 0,
+      );
       // Run Turn-1 Decision Model lane routing IN PARALLEL with SCStream frame grab (0ms extra stall!)
       const [obsRes, turnLaneDecision] = await Promise.all([
         captureLiveSharedScreenMessage(vt.promptPrefix, {
           maxFrameAgeMs: 300,
+          prevFrameHash: ctx.lastFedFrameHash,
+          prevFrontmostApp: ctx.lastFedFrontmostApp,
+          forceIncludeImage:
+            isExplicitScreenQuery(vt.spokenText) || Boolean(vt.resumingPausedVoiceTask),
+          historyHasImage,
         }),
         vt.turnInitialExecMode && getDecisionProvider().configured
           ? judgeTurnExecutionLane({
@@ -177,10 +180,7 @@ export async function setupVoiceTurnObservation(
       >();
       if (vt.cachedPromptContextVersion !== ctx.lastLiveToolsContextVersion) {
         ctx.lastLiveToolsContextVersion = vt.cachedPromptContextVersion;
-        ctx.tools = getToolsForMode(ctx.effectiveVision, {
-          liveScreenShare: ctx.effectiveVision,
-          liveVoiceMode: true,
-        });
+        ctx.tools = ctx.buildLiveTools("", !vt.turnInitialExecMode);
       }
 
   return true;

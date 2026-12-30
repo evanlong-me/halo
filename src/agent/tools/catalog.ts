@@ -186,6 +186,8 @@ export function getToolsForMode(
     executionMode?: boolean;
     /** When true in Execution Mode, ships only the lean core desktop toolset + inferred/unlocked groups (~70% fewer schema tokens). */
     slimExecutionTools?: boolean;
+    /** Compacts tool descriptions in Execution Mode without dynamically adding/removing tool groups (preserves KV cache). */
+    compactDescriptions?: boolean;
     promptHint?: string;
     extraToolGroups?: Iterable<ExecutionToolsetGroup>;
   },
@@ -195,6 +197,7 @@ export function getToolsForMode(
   const includeVoiceSessionTools = Boolean(opts?.liveVoiceMode || opts?.liveScreenShare);
   const executionMode = opts?.executionMode ?? !isVoiceInteractionMode(s);
   const useSlimExecution = Boolean(executionMode && opts?.slimExecutionTools);
+  const useCompactDescriptions = Boolean(executionMode && (useSlimExecution || opts?.compactDescriptions));
 
   const enabledGroups = new Set<ExecutionToolsetGroup>();
   if (useSlimExecution) {
@@ -230,7 +233,7 @@ export function getToolsForMode(
     if (useSlimExecution && !isAllowedInSlimExecution(t.name)) return false;
     return true;
   }).map((t) =>
-    useSlimExecution
+    useCompactDescriptions
       ? compactToolSpecForExecution(t)
       : executionMode
         ? stripWaitForSpeechParam(t)

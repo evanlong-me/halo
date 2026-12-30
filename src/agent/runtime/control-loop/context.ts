@@ -81,9 +81,8 @@ export function createControlLoopCtx(
   const buildControlTools = (voiceMode: boolean) =>
     getToolsForMode(effectiveVision, {
       executionMode: !voiceMode,
-      slimExecutionTools: !voiceMode,
-      promptHint: runtimeState.liveOriginalGoal || runSessionObj()?.prompt || "",
-      extraToolGroups: runUnlockedGroups,
+      slimExecutionTools: false,
+      compactDescriptions: !voiceMode,
     });
   let lastControlVoiceMode = isVoiceInteractionMode();
   let tools = buildControlTools(lastControlVoiceMode);

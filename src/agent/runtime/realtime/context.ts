@@ -5,7 +5,7 @@ import { getControlProvider, isVoiceInteractionMode, resolveEffectiveBaseUrl, se
 import { isAsrTranscribingOrQueued, isLocalSpeechBusy, LiveSpeechBeatScheduler, LocalSpeechPipeline, nextLocalTurnGen, realtimeLiveActive, realtimePttHolding, realtimeSessionMode, waitForLocalSpeechIdle, type LocalRealtimeMode } from "../../live";
 import { HandMotorBus } from "../../cursor/hand-bus";
 import { getToolsForMode, type ExecutionToolsetGroup } from "../../tools/catalog";
-import { IMAGE_PRUNE_HIGH_WATER, type TaskPlanStep } from "../../memory/context";
+import { pruneEphemeralPayloads, type TaskPlanStep } from "../../memory/context";
 import { appendSessionPrompt, createAgent, generateSessionId, recordSessionTokenUsage, updateAgent } from "../../memory/sessions";
 import { workspaceContextVersion } from "../../memory/live-sync";
 import { markUserInteraction } from "../../memory/proactive";
@@ -44,14 +44,13 @@ export function createRealtimeSessionCtx(
     effectiveVision = latest.creds.visionEnabled;
   };
   const liveUnlockedGroups = new Set<ExecutionToolsetGroup>();
-  const buildLiveTools = (goalHint: string, voiceMode: boolean) =>
+  const buildLiveTools = (_goalHint: string, voiceMode: boolean) =>
     getToolsForMode(effectiveVision, {
       liveScreenShare: effectiveVision,
       liveVoiceMode: true,
       executionMode: !voiceMode,
-      slimExecutionTools: !voiceMode,
-      promptHint: goalHint,
-      extraToolGroups: liveUnlockedGroups,
+      slimExecutionTools: false,
+      compactDescriptions: !voiceMode,
     });
   // In live voice mode with vision, SCStream screen sharing streams fresh frames automatically;
   // omit `capture_screen` so the model never wastes a round-trip taking manual screenshots.
@@ -246,28 +245,7 @@ export function createRealtimeSessionCtx(
   };
 
   const pruneOldScreenImages = () => {
-    // Hysteresis batch-prune ONLY once >= IMAGE_PRUNE_HIGH_WATER image messages accumulate
-    // (trimming back down to the latest 3): keeps the message prefix 100% immutable across
-    // 10+ consecutive steps so cloud Prefix KV-Cache stays hot with full-res frames.
-    let totalImageMsgs = 0;
-    for (let i = 0; i < runtimeState.liveMessages.length; i++) {
-      const m = runtimeState.liveMessages[i];
-      if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        totalImageMsgs += 1;
-      }
-    }
-    if (totalImageMsgs < IMAGE_PRUNE_HIGH_WATER) return;
-    let keptCount = 0;
-    for (let i = runtimeState.liveMessages.length - 1; i >= 0; i--) {
-      const m = runtimeState.liveMessages[i];
-      if (m.role !== "assistant" && m.images && m.images.length > 0) {
-        if (keptCount < 3) {
-          keptCount += 1;
-        } else {
-          runtimeState.liveMessages[i] = { ...m, images: undefined };
-        }
-      }
-    }
+    runtimeState.liveMessages = pruneEphemeralPayloads(runtimeState.liveMessages);
   };
 
   const hooks: Partial<RealtimeSessionLateHooks> = {};

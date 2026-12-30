@@ -329,6 +329,10 @@ export async function captureLiveSharedScreenMessage(
   opts?: {
     maxFrameAgeMs?: number;
     liveVoiceFast?: boolean;
+    prevFrameHash?: string | null;
+    prevFrontmostApp?: string;
+    forceIncludeImage?: boolean;
+    historyHasImage?: boolean;
   },
 ): Promise<{
   msg: ChatMessage;
@@ -342,16 +346,27 @@ export async function captureLiveSharedScreenMessage(
     liveVoiceFast: opts?.liveVoiceFast ?? true,
   });
   if (frame) {
+    const canDedupe = shouldDedupeLiveScreenFrame({
+      prevFrameHash: opts?.prevFrameHash ?? null,
+      prevFrontmostApp: opts?.prevFrontmostApp ?? "",
+      nextFrameHash: frame.frameHash,
+      nextFrontmostApp: frame.frontmostApp,
+      forceIncludeImage: opts?.forceIncludeImage ?? true,
+      historyHasImage: opts?.historyHasImage ?? false,
+    });
+    const text = canDedupe
+      ? `${promptPrefix}\n${frame.metaLine} [screen unchanged; reusing prior live frame]`
+      : `${promptPrefix}\n${frame.metaLine}`;
     return {
       msg: {
         role: "user",
-        text: `${promptPrefix}\n${frame.metaLine}`,
-        images: frame.images,
+        text,
+        ...(canDedupe ? {} : { images: frame.images }),
       },
       frameHash: frame.frameHash,
       streamSeq: frame.streamSeq,
       frontmostApp: frame.frontmostApp,
-      includedImage: frame.images.length > 0,
+      includedImage: !canDedupe && frame.images.length > 0,
     };
   }
   const fallback = await captureObservationMessage(promptPrefix);

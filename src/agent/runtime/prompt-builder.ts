@@ -5,7 +5,7 @@ import { Native } from "../../native";
 import { buildEffectiveSystemPrompt, buildSplitSystemPrompt, type PlanStepStatus, type TaskPlanStep } from "../memory/context";
 import { buildWorkingMemoryEchoSection } from "../memory/flow";
 import { buildKnowledgePromptSection } from "../memory/knowledge";
-import { buildMemoryPromptSection } from "../memory/index";
+import { buildQueryMemoryRecallSection, buildStaticMemoryProfileSection } from "../memory/index";
 import { activeAgent, buildTrajectoryHintForPrompt } from "../memory/sessions";
 import { buildSkillsPromptSection } from "../tools/skills";
 import { logEvent } from "../system/logger";
@@ -45,26 +45,45 @@ const BUILT_IN_CAPABILITY_DISCOVERY_RULE = [
 ].join("\n");
 
 /**
- * Builds the KV-cache-stable static prefix and per-turn dynamic tail separately so OpenAI/Gemini
- * prefix caching and Anthropic explicit `cache_control` achieve maximum cache hit rate.
+ * Builds per-turn query-specific context (memory recall, knowledge snippets, trajectory hints,
+ * and working-memory echo) meant to be attached ONCE to the incoming `user` turn message so
+ * `staticPrefix` and earlier history stay 100% byte-identical for KV-cache reuse.
+ */
+export function buildTurnRecallContext(
+  userPromptHint: string,
+  excludeEchoSessionId?: string | null,
+): string {
+  const cleanHint = userPromptHint.trim();
+  const sections = [
+    cleanHint ? buildQueryMemoryRecallSection(cleanHint) : "",
+    cleanHint ? buildKnowledgePromptSection(cleanHint) : "",
+    cleanHint
+      ? buildTrajectoryHintForPrompt(cleanHint, {
+          currentApp: runtimeState.lastFrontmostApp,
+          excludeSessionId: excludeEchoSessionId,
+        })
+      : "",
+    runtimeState.liveMessages.length === 0
+      ? buildWorkingMemoryEchoSection(runtimeState.recentTaskEchoes, Date.now(), excludeEchoSessionId)
+      : "",
+  ].filter(Boolean);
+  if (sections.length === 0) return "";
+  return `[Turn Context]\n${sections.join("\n\n")}`;
+}
+
+/**
+ * Builds the KV-cache-stable static prefix strictly from prompt-independent data (rules,
+ * skills catalog, SOUL.md, core user profile, top-2 static preferences) so OpenAI/Gemini/Anthropic
+ * prompt caches stay 100% hot across turns and multi-step tool runs.
  */
 export function buildSystemPromptParts(
   visionEnabled: boolean,
   liveVoiceMode = false,
-  userPromptHint = "",
-  excludeEchoSessionId?: string | null,
+  _userPromptHint = "",
+  _excludeEchoSessionId?: string | null,
 ): { staticPrefix: string; dynamicSections: string[] } {
-  const memorySection = buildMemoryPromptSection(userPromptHint);
-  const knowledgeSection = buildKnowledgePromptSection(userPromptHint);
+  const staticMemorySection = buildStaticMemoryProfileSection();
   const skillsSection = buildSkillsPromptSection();
-  const trajectoryHintSection = buildTrajectoryHintForPrompt(userPromptHint, {
-    currentApp: runtimeState.lastFrontmostApp,
-    excludeSessionId: excludeEchoSessionId,
-  });
-  const workingEchoSection =
-    runtimeState.liveMessages.length === 0
-      ? buildWorkingMemoryEchoSection(runtimeState.recentTaskEchoes, Date.now(), excludeEchoSessionId)
-      : "";
 
   const modeDesc =
     "Act directly with macOS mouse/keyboard tools when asked to do something. To point out, explain, sketch, or write notes directly on screen without clicking, use `annotate_screen` (or inline `[POINT:x,y:label]`).";
@@ -77,12 +96,9 @@ export function buildSystemPromptParts(
 
   const voiceModeEnabled = isVoiceInteractionMode();
   if (!voiceModeEnabled) {
-    // Lean, MiniSkydive-style immutable Message 0 for Execution Mode:
-    // Bakes compact session-stable memory directly into `staticPrefix` and leaves `dynamicSections`
-    // EMPTY so `messages` stays 100% pure append-only (maximizing Prefix KV-Cache hit rate from Step 2).
-    const compactMemory = memorySection.length > 1200
-      ? `${memorySection.slice(0, 1180).trimEnd()}\n…`
-      : memorySection;
+    const compactMemory = staticMemorySection.length > 1200
+      ? `${staticMemorySection.slice(0, 1180).trimEnd()}\n…`
+      : staticMemorySection;
     const liveFarewellNote = liveVoiceMode
       ? "On interruption, immediately adopt the user's new instruction. When the user says goodbye (「没事了」「拜拜」「关闭对话」), call `end_voice_session`."
       : "";
@@ -132,18 +148,12 @@ export function buildSystemPromptParts(
     obsHint,
     "Optionally pass a short 2-6 char `label` on `mouse_click` / `mouse_move`.",
     liveRules,
+    staticMemorySection,
   ]
     .filter(Boolean)
     .join("\n\n");
 
-  const dynamicSections = [
-    memorySection,
-    knowledgeSection,
-    trajectoryHintSection,
-    workingEchoSection,
-  ].filter(Boolean);
-
-  return { staticPrefix, dynamicSections };
+  return { staticPrefix, dynamicSections: [] };
 }
 
 export function buildSystemPrompt(

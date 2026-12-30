@@ -5,7 +5,7 @@ import { judgePostActionVisualOutcome } from "../../../decision/router";
 import { formatLiveVideoStreamTelemetry, isLocalSpeakerActive, realtimeLiveMuted, syncLiveCursorState } from "../../../live";
 import { clearCursorActivitiesByPrefix, clearCursorActivity } from "../../../cursor/status";
 import { setCursorStatus } from "../../../cursor/coords";
-import { grabLiveSharedScreenFrame } from "../../capture";
+import { grabLiveSharedScreenFrame, shouldDedupeLiveScreenFrame } from "../../capture";
 import { buildGuiTraceEntry, buildPlanProgressLabel, recordGuiTraceAsync } from "../../prompt-builder";
 import { realtimeActionRunning, runtimeState } from "../../state";
 import type { RealtimeSessionCtx } from "../context";
@@ -171,6 +171,19 @@ export async function settleVoiceTurnStep(
                 hadToolError: !batchGuiOk,
                 toolSignature: stepToolSig,
               });
+              const historyHasImage = runtimeState.liveMessages.some(
+                (m) => m.role !== "assistant" && Array.isArray(m.images) && m.images.length > 0,
+              );
+              const canDedupe =
+                !ranHoverTool &&
+                shouldDedupeLiveScreenFrame({
+                  prevFrameHash: ctx.lastFedFrameHash,
+                  prevFrontmostApp: ctx.lastFedFrontmostApp,
+                  nextFrameHash: deltaFrame.frameHash,
+                  nextFrontmostApp: deltaFrame.frontmostApp,
+                  forceIncludeImage: false,
+                  historyHasImage,
+                });
               if (deltaFrame.frameHash) ctx.lastFedFrameHash = deltaFrame.frameHash;
               if (deltaFrame.frontmostApp) ctx.lastFedFrontmostApp = deltaFrame.frontmostApp;
               vt.turnVisualSyncLocal?.onFrameAnchored(deltaFrame.frontmostApp, deltaFrame.streamSeq);
@@ -181,12 +194,15 @@ export async function settleVoiceTurnStep(
                 lastChangeRatio: deltaFrame.lastChangeRatio,
                 externalShiftNote: shiftNote,
               });
+              const frameSuffix = canDedupe ? " [screen unchanged; reusing prior live frame]" : "";
               runtimeState.liveMessages[lastIdx] = {
                 ...lastMsg,
-                content: `${lastMsg.content}\n[Live screen frame: ${deltaFrame.metaLine}]${streamNote ? `\n${streamNote}` : ""}`,
-                images: deltaFrame.images,
+                content: `${lastMsg.content}\n[Live screen frame: ${deltaFrame.metaLine}${frameSuffix}]${streamNote ? `\n${streamNote}` : ""}`,
+                ...(canDedupe ? {} : { images: deltaFrame.images }),
               };
-              ctx.pruneOldScreenImages();
+              if (!canDedupe) {
+                ctx.pruneOldScreenImages();
+              }
             }
           }
         }

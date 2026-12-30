@@ -107,7 +107,18 @@ export function searchMemories(
 }
 
 
-export function buildMemoryPromptSection(userPrompt: string): string {
+function getHighPriorityStaticMemories(): MemoryItem[] {
+  return memories()
+    .filter((m) => m.importance >= 4 && (m.category === "preference" || m.category === "profile"))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, 2);
+}
+
+/**
+ * Pure, prompt-independent static memory profile section safe for `staticPrefix` KV caching.
+ * Never depends on the current user query, never calls `Date.now()`, and never mutates state.
+ */
+export function buildStaticMemoryProfileSection(): string {
   const s = settings();
   const sections: string[] = [];
 
@@ -135,38 +146,15 @@ export function buildMemoryPromptSection(userPrompt: string): string {
     );
   }
 
-  const recalled = searchMemories(userPrompt, { limit: 6, minScore: 0.08 });
-  // Also include up to 2 high-importance preference/profile memories even on general queries
-  const highPriority = memories()
-    .filter((m) => m.importance >= 4 && (m.category === "preference" || m.category === "profile"))
-    .slice(0, 2);
-
-  const merged: MemoryItem[] = [];
-  const seen = new Set<string>();
-  for (const item of [...recalled, ...highPriority]) {
-    if (!seen.has(item.id)) {
-      seen.add(item.id);
-      merged.push(item);
-    }
-  }
-
-  if (merged.length > 0) {
-    const now = Date.now();
-    // Touch access counts in-memory (no extra disk thrash)
-    const touchedIds = new Set(merged.map((m) => m.id));
-    memories.set(
-      memories().map((m) =>
-        touchedIds.has(m.id) ? { ...m, lastAccessedAt: now, accessCount: m.accessCount + 1 } : m,
-      ),
-    );
-
-    const lines = merged.map((m) => {
+  const highPriority = getHighPriorityStaticMemories();
+  if (highPriority.length > 0) {
+    const lines = highPriority.map((m) => {
       const catLabel = MEMORY_CATEGORIES.find((c) => c.id === m.category)?.label ?? m.category;
       return `- [${catLabel}] ${m.content}`;
     });
     sections.push(
       [
-        "## Recalled Long-Term Memories (Relevant to This Conversation)",
+        "## Core Long-Term Preferences",
         "Use these naturally when helpful. If the user explicitly asks you to remember/forget something or shares a new personal preference/name, use `memory_save`, `memory_update_profile`, or `memory_forget`.",
         ...lines,
       ].join("\n"),
@@ -178,6 +166,47 @@ export function buildMemoryPromptSection(userPrompt: string): string {
   }
 
   return sections.join("\n\n");
+}
+
+/**
+ * Per-turn query-specific memory recall section (attached once to the incoming user turn
+ * so it stays permanently anchored in history without mutating `staticPrefix`).
+ */
+export function buildQueryMemoryRecallSection(userPrompt: string): string {
+  if (!settings().memoryEnabled) return "";
+  const cleanQuery = userPrompt.trim();
+  if (!cleanQuery) return "";
+  const staticIds = new Set(getHighPriorityStaticMemories().map((m) => m.id));
+  const recalled = searchMemories(cleanQuery, { limit: 6, minScore: 0.08 }).filter(
+    (m) => !staticIds.has(m.id),
+  );
+  if (recalled.length === 0) return "";
+
+  const now = Date.now();
+  const touchedIds = new Set(recalled.map((m) => m.id));
+  memories.set(
+    memories().map((m) =>
+      touchedIds.has(m.id) ? { ...m, lastAccessedAt: now, accessCount: m.accessCount + 1 } : m,
+    ),
+  );
+
+  const lines = recalled.map((m) => {
+    const catLabel = MEMORY_CATEGORIES.find((c) => c.id === m.category)?.label ?? m.category;
+    return `- [${catLabel}] ${m.content}`;
+  });
+  return [
+    "## Recalled Long-Term Memories (Relevant to This Turn)",
+    ...lines,
+  ].join("\n");
+}
+
+export function buildMemoryPromptSection(userPrompt: string): string {
+  return [
+    buildStaticMemoryProfileSection(),
+    buildQueryMemoryRecallSection(userPrompt),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /**

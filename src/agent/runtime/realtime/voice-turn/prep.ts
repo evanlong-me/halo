@@ -254,44 +254,6 @@ export async function prepareVoiceTurnStep(
               summaryChars: runtimeState.liveMemorySummary.length,
             },
           });
-          // Quietly refine the rolling summary with the background model slot (zero foreground stall!)
-          if (compacted.archivedTranscript) {
-            const bg = getBackgroundProvider();
-            if (hasCredentialsAuth(bg.preset, bg.creds)) {
-              const myRefineSeq = ++vt.compactionRefineSeq;
-              const prevSummarySnapshot = runtimeState.liveMemorySummary;
-              void refineCompactedSummaryAsync({
-                preset: bg.preset,
-                creds: bg.creds,
-                originalGoal: ctx.liveVoiceOriginalGoal,
-                existingSummary: prevSummarySnapshot,
-                archivedTranscript: compacted.archivedTranscript,
-                signal: vt.turnAbort.signal,
-              }).then((refined) => {
-                if (
-                  refined?.summary &&
-                  myRefineSeq === vt.compactionRefineSeq &&
-                  !vt.turnAbort.signal.aborted &&
-                  ctx.activeTurnRunId === vt.myTurnRunId
-                ) {
-                  runtimeState.liveMemorySummary = refined.summary;
-                  schedulePersistContinuousConversation();
-                }
-                if (refined?.usage) {
-                  const bgModelName = (bg.creds.model || bg.preset.defaultBackgroundModel || bg.preset.defaultModel).trim();
-                  if (ctx.callSessionId) {
-                    recordSessionTokenUsage(ctx.callSessionId, refined.usage, bgModelName, {
-                      baseUrl: resolveEffectiveBaseUrl(bg.preset, bg.creds),
-                      defaultBaseUrl: bg.preset.defaultBaseUrl,
-                      providerId: bg.preset.id,
-                    });
-                  } else {
-                    ctx.pendingUsage.push({ usage: refined.usage, model: bgModelName });
-                  }
-                }
-              });
-            }
-          }
         }
 
         const stepExecutionMode = !isVoiceInteractionMode();
@@ -302,25 +264,25 @@ export async function prepareVoiceTurnStep(
         });
         vt.liveThinkingLevel = stepSpeedChoice.level;
         const stepEscalationNote = vt.turnDualSpeed.consumeEscalationNote();
-        const livePromptCacheKey = `halo:continuous:${stepExecutionMode ? "exec" : "voice"}`;
+        const safeModelTag = (ctx.activeModelName || "default")
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "_")
+          .slice(0, 48);
+        const livePromptCacheKey = `halo:v1:${stepExecutionMode ? "exec" : "voice"}:${safeModelTag}`;
 
         const doomLoopNudge =
           vt.repeatedToolStreak >= 5
             ? "[System hint: the last several identical actions did not change the screen or kept failing. Pause briefly, reassess the live screen, and try a different approach or ask the user if needed.]"
             : "";
-        // In Execution Mode, avoid repeating `originalGoal` in the moving trailing `[Runtime Context]`
-        // so normal fast steps keep `dynamicTail === ""` and hit 100% Append-Only Prefix KV-Cache!
+        // Pure append-only prefix caching: `memorySummary` is anchored in `liveMessages[0]` upon compaction,
+        // and per-turn query recall/plan stay in `liveMessages`, so normal steps keep `dynamicTail === ""`!
         const liveSplitPrompt = buildSplitSystemPrompt(
           vt.cachedPromptParts.staticPrefix,
-          runtimeState.liveMemorySummary,
+          "",
           {
-            originalGoal: stepExecutionMode ? "" : ctx.liveVoiceOriginalGoal,
-            plan: liveTaskPlan(),
-            extraDynamicSections: [
-              ...vt.cachedPromptParts.dynamicSections,
-              stepEscalationNote,
-              doomLoopNudge,
-            ].filter(Boolean),
+            originalGoal: "",
+            plan: [],
+            extraDynamicSections: [stepEscalationNote, doomLoopNudge].filter(Boolean),
           },
         );
 

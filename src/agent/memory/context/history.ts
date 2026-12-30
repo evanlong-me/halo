@@ -17,6 +17,9 @@ export const FORCE_KEEP_TARGET = 4;
 const MAX_RAW_IMAGES = 3;
 /** Hysteresis high-water mark so KV prompt cache stays immutable across 10+ consecutive turns between trims. */
 export const IMAGE_PRUNE_HIGH_WATER = 12;
+/** Hysteresis thresholds for aged tool-output truncation so earlier steps stay byte-identical between trims. */
+export const TOOL_PRUNE_HIGH_WATER = 12;
+export const TOOL_TEXT_CHARS_HIGH_WATER = 48_000;
 const FORCE_MAX_RAW_IMAGES = 1;
 const RECENT_VERBATIM_TOOLS = 4;
 const RECENT_TOOL_CHAR_CAP = 12_000;
@@ -163,16 +166,31 @@ export function pruneEphemeralPayloads(
   const recentCharCap = aggressive ? FORCE_RECENT_TOOL_CHAR_CAP : RECENT_TOOL_CHAR_CAP;
   const agedCharCap = aggressive ? FORCE_AGED_TOOL_CHAR_LIMIT : AGED_TOOL_CHAR_LIMIT;
 
-  // Hysteresis check: only trim images when aggressive OR when accumulated image count crosses
-  // `IMAGE_PRUNE_HIGH_WATER`. This avoids mutating earlier turns on every single step.
+  // Hysteresis checks: only batch-trim older images or aged tool text once accumulated volume
+  // crosses high-water marks (or when `aggressive` is set). This keeps the message prefix 100%
+  // byte-identical across consecutive multi-step operations so provider KV caches stay hot.
   let totalImageMsgs = 0;
-  for (let i = 0; i < messages.length; i++) {
+  let totalToolMsgs = 0;
+  let totalToolChars = 0;
+  let oversizedAgedTools = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role !== "assistant" && m.images && m.images.length > 0) {
       totalImageMsgs += 1;
     }
+    if (m.role === "tool") {
+      totalToolMsgs += 1;
+      totalToolChars += m.content.length;
+      if (totalToolMsgs > recentToolsLimit && m.content.length > agedCharCap) {
+        oversizedAgedTools += 1;
+      }
+    }
   }
   const shouldPruneImages = aggressive || totalImageMsgs >= IMAGE_PRUNE_HIGH_WATER;
+  const shouldPruneAgedTools =
+    aggressive ||
+    oversizedAgedTools >= 6 ||
+    totalToolChars >= TOOL_TEXT_CHARS_HIGH_WATER;
 
   let imageMsgsSeen = 0;
   let toolMsgsSeen = 0;
@@ -204,7 +222,10 @@ export function pruneEphemeralPayloads(
         }
       }
 
-      const charCap = toolMsgsSeen > recentToolsLimit ? agedCharCap : recentCharCap;
+      const charCap =
+        toolMsgsSeen > recentToolsLimit && shouldPruneAgedTools
+          ? agedCharCap
+          : recentCharCap;
       if (nextContent.length > charCap) {
         nextContent = truncateMiddle(nextContent, charCap);
       }
