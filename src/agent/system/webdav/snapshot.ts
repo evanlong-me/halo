@@ -1,3 +1,4 @@
+import { isAvailable as desktopAvailable } from "nsh/desktop";
 import {
   buildDefaultSettings,
   DEFAULT_WEBDAV_CONFIG,
@@ -6,6 +7,7 @@ import {
   type HaloSettings,
 } from "../../../llm/providers";
 import { Native } from "../../../native";
+import { scanExternalKnowledgeDirs } from "../../memory/knowledge";
 import {
   getSoulContent,
   memories,
@@ -21,9 +23,10 @@ import {
   syncAllEnabledMcpServers,
   type McpServerConfig,
 } from "../../tools/mcp";
+import { refreshSkills } from "../../tools/skills";
 import { syncPttConfig } from "../../voice/ptt";
 import { syncSfxEnabled } from "../../voice/sfx";
-import { getCurrentVersionSummary } from "../updater";
+import { getCurrentVersionSummary, syncAutoUpdatePushState } from "../updater";
 import type { WebDavSyncPayload } from "./types";
 
 function canonicalize(value: unknown): unknown {
@@ -247,10 +250,17 @@ export async function applyWebDavSnapshot(
     }
   }
 
+  const resolvedInteractionMode =
+    remoteSettings.interactionMode === "voice" || remoteSettings.interactionMode === "execution"
+      ? remoteSettings.interactionMode
+      : current.interactionMode;
+
   const nextSettings: HaloSettings = {
     ...defaults,
     ...current,
     ...remoteSettings,
+    interactionMode: resolvedInteractionMode,
+    autoSpeakOutcome: resolvedInteractionMode === "voice",
     providers: mergedProviders,
     modelSlots: remoteSettings.modelSlots
       ? {
@@ -282,7 +292,15 @@ export async function applyWebDavSnapshot(
   await saveSettings(nextSettings);
   void Native.setNetworkConfig(nextSettings.network).catch(() => undefined);
   syncSfxEnabled(nextSettings.soundEffectsEnabled);
+  syncAutoUpdatePushState(nextSettings.autoUpdateEnabled);
   void syncPttConfig();
+  if (!nextSettings.mcpEnabled) {
+    void Native.mcpStdioStopAll().catch(() => undefined);
+  }
+  if (desktopAvailable) {
+    void refreshSkills().catch(() => undefined);
+    void scanExternalKnowledgeDirs(nextSettings.knowledgeExternalDirs).catch(() => undefined);
+  }
   appliedSections.push("基础与模型设置");
 
   const shouldSyncMcp = opts?.syncMcp ?? localWebDav.syncMcp;

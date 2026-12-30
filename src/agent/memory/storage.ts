@@ -56,6 +56,7 @@ export async function saveSoulContent(
   }
 
   soulContent.set(clean);
+  notifyMemoryPersisted();
   if (memoryDiskIoEnabled) {
     try {
       await Storage.setItem(SOUL_STORAGE_KEY, clean);
@@ -232,6 +233,25 @@ export async function syncMemoryFilesToDisk(items: MemoryItem[], profile: Memory
   await diskSyncChain;
 }
 
+const memoryPersistedListeners = new Set<() => void>();
+
+export function onMemoryPersisted(fn: () => void): () => void {
+  memoryPersistedListeners.add(fn);
+  return () => {
+    memoryPersistedListeners.delete(fn);
+  };
+}
+
+function notifyMemoryPersisted(): void {
+  for (const fn of memoryPersistedListeners) {
+    try {
+      fn();
+    } catch {
+      // Non-fatal listener failure
+    }
+  }
+}
+
 export async function persistMemories(items: MemoryItem[]): Promise<void> {
   // Never drop protected memories; sort protected + recently updated first, only enforcing OOM safety cap.
   const sorted = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -245,6 +265,7 @@ export async function persistMemories(items: MemoryItem[]): Promise<void> {
     );
   }
   memories.set(bounded);
+  notifyMemoryPersisted();
   if (!memoryDiskIoEnabled) return;
   try {
     await Storage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(bounded));
@@ -256,6 +277,7 @@ export async function persistMemories(items: MemoryItem[]): Promise<void> {
 
 export async function persistProfile(profile: MemoryProfile): Promise<void> {
   memoryProfile.set(profile);
+  notifyMemoryPersisted();
   if (!memoryDiskIoEnabled) return;
   try {
     await Storage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));

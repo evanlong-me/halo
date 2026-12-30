@@ -67,22 +67,27 @@ export function validateWebDavConfig(
 
 export function resolveWebDavPaths(serverUrl: string, remotePath: string): ResolvedWebDavPaths {
   const serverRootUrl = serverUrl.trim().replace(/\/+$/, "");
-  const rawPath = (remotePath || DEFAULT_REMOTE_DIR).trim();
-  const normalized = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
-  const clean = normalized.replace(/\/+/g, "/").replace(/\/+$/, "") || DEFAULT_REMOTE_DIR;
+  const trimmed = (remotePath ?? "").trim();
+  const rawPath = trimmed ? trimmed : DEFAULT_REMOTE_DIR;
+  const normalized = (rawPath.startsWith("/") ? rawPath : `/${rawPath}`).replace(/\/+/g, "/");
+  const isRoot = normalized === "/";
+  const clean = isRoot ? "/" : normalized.replace(/\/+$/, "");
 
   let dirPath: string;
   let filePath: string;
-  if (clean.toLowerCase().endsWith(".json")) {
+  if (!isRoot && clean.toLowerCase().endsWith(".json")) {
     filePath = clean;
     const slashIdx = clean.lastIndexOf("/");
-    dirPath = slashIdx > 0 ? clean.slice(0, slashIdx) : "";
+    dirPath = slashIdx > 0 ? clean.slice(0, slashIdx) : "/";
+  } else if (isRoot) {
+    dirPath = "/";
+    filePath = `/${DEFAULT_REMOTE_FILENAME}`;
   } else {
     dirPath = clean;
     filePath = `${clean}/${DEFAULT_REMOTE_FILENAME}`;
   }
 
-  const dirSegments = dirPath.split("/").filter(Boolean);
+  const dirSegments = dirPath === "/" ? [] : dirPath.split("/").filter(Boolean);
   const fileSegments = filePath.split("/").filter(Boolean);
 
   const dirUrls: string[] = [];
@@ -95,7 +100,7 @@ export function resolveWebDavPaths(serverUrl: string, remotePath: string): Resol
   const fileUrl = `${serverRootUrl}/${fileSegments.map(encodeSegment).join("/")}`;
   return {
     serverRootUrl: `${serverRootUrl}/`,
-    dirPath: dirPath || "/",
+    dirPath,
     filePath,
     dirSegments,
     dirUrls,

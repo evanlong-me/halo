@@ -131,6 +131,25 @@ test("WebDAV path resolution, validation, and UTF-8 Basic Auth encoding", () => 
     `https://nas.local/webdav/${encodeURIComponent("配置")}/backup.json`,
   );
 
+  // Explicit root directory "/" must NOT create an extra "/Halo" subdirectory or "//" path
+  const rootDir = resolveWebDavPaths("https://dav.evanlong.me/dav", "/");
+  expect(rootDir.dirPath).toBe("/");
+  expect(rootDir.dirSegments).toEqual([]);
+  expect(rootDir.dirUrls).toEqual([]);
+  expect(rootDir.filePath).toBe("/halo-config.json");
+  expect(rootDir.fileUrl).toBe("https://dav.evanlong.me/dav/halo-config.json");
+
+  const multiSlashRoot = resolveWebDavPaths("https://dav.evanlong.me/dav/", "///");
+  expect(multiSlashRoot.dirUrls).toEqual([]);
+  expect(multiSlashRoot.filePath).toBe("/halo-config.json");
+  expect(multiSlashRoot.fileUrl).toBe("https://dav.evanlong.me/dav/halo-config.json");
+
+  const rootJsonFile = resolveWebDavPaths("https://dav.evanlong.me/dav", "/backup.json");
+  expect(rootJsonFile.dirPath).toBe("/");
+  expect(rootJsonFile.dirUrls).toEqual([]);
+  expect(rootJsonFile.filePath).toBe("/backup.json");
+  expect(rootJsonFile.fileUrl).toBe("https://dav.evanlong.me/dav/backup.json");
+
   expect(
     validateWebDavConfig(
       { serverUrl: "ftp://example.com", username: "u", remotePath: "/Halo" },
@@ -411,4 +430,120 @@ test("runWebDavAutoSyncOnStartup initializes 404, no-ops on match, pulls remote-
     expect(pullRemote.ok).toBe(true);
     expect(pullRemote.action).toBe("pull");
     expect(settings().maxSteps).toBe(19);
+  }));
+
+test("WebDAV root remotePath '/' uploads directly without MKCOL and round-trips every settings panel field", () =>
+  withIsolatedState(async () => {
+    const rich = buildDefaultSettings();
+    rich.activeProviderId = "anthropic";
+    rich.providers.anthropic.apiKey = "sk-ant-sync";
+    rich.providers.anthropic.model = "claude-sonnet-4-5";
+    rich.modelSlots.control = {
+      providerId: "anthropic",
+      model: "claude-sonnet-4-5",
+      thinkingLevel: "medium",
+      fastThinkingLevel: "low",
+    };
+    rich.modelSlots.background = {
+      providerId: "openai",
+      model: "gpt-4o-mini",
+      thinkingLevel: "high",
+    };
+    rich.interactionMode = "voice";
+    rich.autoSpeakOutcome = true;
+    rich.localTtsVoice = "Chelsie";
+    rich.localAsrEngine = "qwen";
+    rich.localDialectStyleEnabled = true;
+    rich.soundEffectsEnabled = false;
+    rich.pttEnabled = false;
+    rich.pttHotkey = { mode: "key_combo", keyCode: 49, modifiers: 2, label: "⌥ Space" };
+    rich.liveToggleEnabled = false;
+    rich.liveToggleHotkey = { mode: "key_combo", keyCode: 37, modifiers: 4, label: "⌃ L" };
+    rich.windowToggleHotkey = { mode: "key_combo", keyCode: 49, modifiers: 5, label: "⌃⇧ Space" };
+    rich.stopBackHotkey = { mode: "key_combo", keyCode: 53, modifiers: 0, label: "Esc" };
+    rich.mouseTakeoverGuard = false;
+    rich.network = {
+      mode: "custom",
+      proxyUrl: "http://127.0.0.1:7890",
+      noProxy: "localhost, *.corp",
+      http3Enabled: true,
+    };
+    rich.webSearchPreset = "tavily";
+    rich.webSearchApiKey = "tvly-sync-key";
+    rich.webSearchEndpoint = "https://search.local";
+    rich.memoryEnabled = false;
+    rich.memoryAutoExtract = false;
+    rich.knowledgeEnabled = false;
+    rich.knowledgeExternalDirs = ["~/Notes", "~/Docs"];
+    rich.autoEvolutionEnabled = false;
+    rich.skillsEnabled = false;
+    rich.disabledSkillIds = ["skill-a"];
+    rich.extraSkillDirs = ["~/CustomSkills"];
+    rich.mcpEnabled = false;
+    rich.autoUpdateEnabled = false;
+    rich.webdav = {
+      ...DEFAULT_WEBDAV_CONFIG,
+      enabled: true,
+      serverUrl: "https://dav.evanlong.me/dav",
+      username: "halo",
+      remotePath: "/",
+      includeSecrets: true,
+      syncMcp: true,
+      syncMemory: true,
+    };
+    settings.set(rich);
+    await saveWebDavPassword("pw");
+
+    const server = createInMemoryWebDavServer();
+    const pushRes = await pushConfigToWebDav({ transport: server.transport });
+    expect(pushRes.ok).toBe(true);
+    expect(server.requests.some((r) => r.method === "MKCOL")).toBe(false);
+    expect(server.files.has("https://dav.evanlong.me/dav/halo-config.json")).toBe(true);
+    expect(server.files.has("https://dav.evanlong.me/dav/Halo/halo-config.json")).toBe(false);
+
+    // Reset local settings to defaults (preserving only local webdav connection) and pull back
+    const fresh = buildDefaultSettings();
+    fresh.webdav = { ...rich.webdav };
+    settings.set(fresh);
+
+    const pullRes = await pullConfigFromWebDav({ transport: server.transport });
+    expect(pullRes.ok).toBe(true);
+
+    const restored = settings();
+    expect(restored.activeProviderId).toBe("anthropic");
+    expect(restored.providers.anthropic.apiKey).toBe("sk-ant-sync");
+    expect(restored.modelSlots.control.fastThinkingLevel).toBe("low");
+    expect(restored.modelSlots.background.thinkingLevel).toBe("high");
+    expect(restored.interactionMode).toBe("voice");
+    expect(restored.autoSpeakOutcome).toBe(true);
+    expect(restored.localTtsVoice).toBe("Chelsie");
+    expect(restored.localAsrEngine).toBe("qwen");
+    expect(restored.localDialectStyleEnabled).toBe(true);
+    expect(restored.soundEffectsEnabled).toBe(false);
+    expect(restored.pttEnabled).toBe(false);
+    expect(restored.pttHotkey.label).toBe("⌥ Space");
+    expect(restored.liveToggleEnabled).toBe(false);
+    expect(restored.liveToggleHotkey.label).toBe("⌃ L");
+    expect(restored.windowToggleHotkey.label).toBe("⌃⇧ Space");
+    expect(restored.mouseTakeoverGuard).toBe(false);
+    expect(restored.network).toEqual({
+      mode: "custom",
+      proxyUrl: "http://127.0.0.1:7890",
+      noProxy: "localhost, *.corp",
+      http3Enabled: true,
+    });
+    expect(restored.webSearchPreset).toBe("tavily");
+    expect(restored.webSearchApiKey).toBe("tvly-sync-key");
+    expect(restored.webSearchEndpoint).toBe("https://search.local");
+    expect(restored.memoryEnabled).toBe(false);
+    expect(restored.memoryAutoExtract).toBe(false);
+    expect(restored.knowledgeEnabled).toBe(false);
+    expect(restored.knowledgeExternalDirs).toEqual(["~/Notes", "~/Docs"]);
+    expect(restored.autoEvolutionEnabled).toBe(false);
+    expect(restored.skillsEnabled).toBe(false);
+    expect(restored.disabledSkillIds).toEqual(["skill-a"]);
+    expect(restored.extraSkillDirs).toEqual(["~/CustomSkills"]);
+    expect(restored.mcpEnabled).toBe(false);
+    expect(restored.autoUpdateEnabled).toBe(false);
+    expect(restored.webdav.remotePath).toBe("/");
   }));

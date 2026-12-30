@@ -7,6 +7,7 @@ export {
   recentMemoryHint,
   getSoulContent,
   saveSoulContent,
+  onMemoryPersisted,
   setMemoryDiskIoEnabledForTests,
   reloadMemoryFromDisk,
   hasPopulatedProfile,

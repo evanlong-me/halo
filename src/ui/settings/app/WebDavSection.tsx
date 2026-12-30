@@ -5,6 +5,7 @@ import {
   loadWebDavPassword,
   pullConfigFromWebDav,
   pushConfigToWebDav,
+  resolveWebDavPaths,
   runWebDavConnectionTest,
   saveWebDavPassword,
   webdavPassword,
@@ -63,11 +64,8 @@ export function WebDavSettingsSection() {
     return cfg().serverUrl.trim() ? undefined : theme().amber;
   };
 
-  const resolvedFilePreview = () => {
-    const raw = (cfg().remotePath || "/Halo").trim().replace(/\/+$/, "");
-    const clean = raw.startsWith("/") ? raw : `/${raw}`;
-    return clean.toLowerCase().endsWith(".json") ? clean : `${clean}/halo-config.json`;
-  };
+  const resolvedFilePreview = () =>
+    resolveWebDavPaths("https://example.invalid", cfg().remotePath).filePath;
 
   const onTest = async () => {
     playSfx("send");

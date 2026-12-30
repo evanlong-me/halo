@@ -76,7 +76,7 @@ export const DEFAULT_WEBDAV_CONFIG: WebDavSyncConfig = {
   autoSync: false,
   includeSecrets: true,
   syncMcp: true,
-  syncMemory: false,
+  syncMemory: true,
 };
 
 export const DEFAULT_NETWORK_CONFIG: NetworkProxyConfig = {

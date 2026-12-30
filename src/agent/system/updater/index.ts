@@ -12,9 +12,7 @@ export { handlePushReleaseEvent } from "./push";
 export { flushDeferredUpdatePrompt, openUpdatePrompt, dismissUpdatePromptLater, skipCurrentUpdateVersion, openManualDownloadPage, cancelActiveDownload, checkForHaloUpdates, downloadAndPrepareUpdate, applyPreparedUpdateNow } from "./download";
 export { nudgeUpdatePushConnection } from "./push";
 
-export function setAutoUpdateEnabled(enabled: boolean): void {
-  const s = settings();
-  void saveSettings({ ...s, autoUpdateEnabled: enabled });
+export function syncAutoUpdatePushState(enabled: boolean): void {
   if (!updaterCtx.engineStarted) return;
   if (enabled) {
     updaterCtx.pushReconnectAttempt = 0;
@@ -22,6 +20,12 @@ export function setAutoUpdateEnabled(enabled: boolean): void {
   } else {
     stopPushClientOnly();
   }
+}
+
+export function setAutoUpdateEnabled(enabled: boolean): void {
+  const s = settings();
+  void saveSettings({ ...s, autoUpdateEnabled: enabled });
+  syncAutoUpdatePushState(enabled);
 }
 
 /**

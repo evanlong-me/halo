@@ -6,6 +6,7 @@ import {
   settings,
   type HaloSettings,
 } from "../../../llm/providers";
+import { onMemoryPersisted } from "../../memory";
 import { onMcpServersPersisted } from "../../tools/mcp";
 import { logEvent } from "../logger";
 import {
@@ -41,6 +42,7 @@ let activeOp: Promise<unknown> | null = null;
 let autoPushTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubSettings: (() => void) | null = null;
 let unsubMcp: (() => void) | null = null;
+let unsubMemory: (() => void) | null = null;
 
 function setState(status: WebDavRuntimeState["status"], notice: WebDavRuntimeState["notice"]): void {
   webdavSyncState.set({ status, notice });
@@ -343,7 +345,7 @@ function didNonWebDavSettingsChange(next: HaloSettings, prev: HaloSettings): boo
 }
 
 export function initWebDavAutoSync(): void {
-  if (unsubSettings || unsubMcp) return;
+  if (unsubSettings || unsubMcp || unsubMemory) return;
   unsubSettings = onSettingsPersisted((next, prev) => {
     if (didNonWebDavSettingsChange(next, prev)) {
       scheduleAutoPush();
@@ -351,6 +353,11 @@ export function initWebDavAutoSync(): void {
   });
   unsubMcp = onMcpServersPersisted(() => {
     if (getEffectiveConfig().syncMcp) {
+      scheduleAutoPush();
+    }
+  });
+  unsubMemory = onMemoryPersisted(() => {
+    if (getEffectiveConfig().syncMemory) {
       scheduleAutoPush();
     }
   });
@@ -365,4 +372,6 @@ export function stopWebDavAutoSync(): void {
   unsubSettings = null;
   unsubMcp?.();
   unsubMcp = null;
+  unsubMemory?.();
+  unsubMemory = null;
 }
