@@ -1,6 +1,7 @@
 import { volumeIcon, zapIcon } from "../icons";
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { isLocalSpeechBusy } from "../../agent/live";
 import {
   acceptAmbientCard,
   ambientCard,
@@ -135,16 +136,16 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                       )}
                     >
                       <UIButton
-                        label={outcomeSpeaking() || voiceStatus().speaking ? "停止播报" : "播报"}
+                        label={outcomeSpeaking() || voiceStatus().speaking || isLocalSpeechBusy() ? "停止播报" : "播报"}
                         icon={volumeIcon}
                         variant="secondary"
                         size="sm"
                         tone={() =>
-                          outcomeSpeaking() || voiceStatus().speaking ? "emerald" : "default"
+                          outcomeSpeaking() || voiceStatus().speaking || isLocalSpeechBusy() ? "emerald" : "default"
                         }
                         onPress={() => {
-                          if (outcomeSpeaking() || voiceStatus().speaking) {
-                            playSfx("back");
+                          if (outcomeSpeaking() || voiceStatus().speaking || isLocalSpeechBusy()) {
+                            if (!realtimeLiveActive()) playSfx("back");
                             stopVoiceAll();
                             return;
                           }
@@ -154,7 +155,7 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                               .find((i) => i.kind === "assistant")
                               ?.title?.trim() ?? "";
                           if (!latestReply) return;
-                          playSfx("confirm");
+                          if (!realtimeLiveActive()) playSfx("confirm");
                           void toggleSpeakOutcome(extractSpokenSummary(latestReply) || latestReply);
                         }}
                       />

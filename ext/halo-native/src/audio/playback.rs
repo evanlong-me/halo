@@ -196,6 +196,8 @@ pub fn stream_audio_play_pcm_with_gen(
                 if let Ok(mut st) = unsafe { &*e.shared }.lock() {
                     st.play_gen = st.play_gen.wrapping_add(1);
                     st.running = true;
+                    st.was_silent = true;
+                    st.silent_buffers = 0;
                     st.rebuffering = false;
                     st.last_callback_ms = now_epoch_ms();
                 }
@@ -209,6 +211,7 @@ pub fn stream_audio_play_pcm_with_gen(
 
             let mut sst = start_eng(eng);
             if sst != 0 {
+                eprintln!("[halo-audio] AudioQueueStart failed ({sst}), rebuilding output queue...");
                 // CoreAudio output device/route likely changed (e.g. Bluetooth / CleanShot X audio):
                 // salvage queued samples, rebuild the AudioQueue cleanly, and retry once.
                 let salvaged: Vec<i16> = if let Ok(mut st) = unsafe { &*eng.shared }.lock() {
@@ -232,6 +235,7 @@ pub fn stream_audio_play_pcm_with_gen(
                 }
                 sst = start_eng(&mut rebuilt);
                 if sst != 0 {
+                    eprintln!("[halo-audio] AudioQueueStart retry failed ({sst})");
                     if let Ok(mut st) = unsafe { &*rebuilt.shared }.lock() {
                         st.running = false;
                         st.samples.clear();

@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use super::qwen_tts_synth::{
-    CONT_CHUNK_FRAMES, FIRST_CHUNK_FRAMES, choose_segment_char_limit, synthesize_segment_streaming,
+    CONT_CHUNK_FRAMES, FIRST_CHUNK_FRAMES, choose_first_segment_char_limit,
+    choose_segment_char_limit, synthesize_segment_streaming,
 };
 use super::qwen_tts_weights::load_qwen_tts_components;
 use super::types::{
-    CURRENT_TTS_TURN, TTS_SYNTH_UPDATED_MS, dec_tts_synth_in_flight, model_dir, now_epoch_ms,
+    CURRENT_TTS_TURN, TTS_LOADING, TTS_SYNTH_UPDATED_MS, dec_tts_synth_in_flight_for_turn,
+    model_dir, now_epoch_ms,
 };
 
 struct TtsJob {
@@ -24,6 +26,7 @@ struct TtsJob {
 struct TtsQueueState {
     pending: VecDeque<TtsJob>,
     active_turn_id: u64,
+    busy_turn_id: u64,
     should_quit: bool,
 }
 
@@ -144,6 +147,7 @@ fn ensure_engine_started() -> Result<(), String> {
         Mutex::new(TtsQueueState {
             pending: VecDeque::new(),
             active_turn_id: 0,
+            busy_turn_id: 0,
             should_quit: false,
         }),
         Condvar::new(),
@@ -163,6 +167,25 @@ fn ensure_engine_started() -> Result<(), String> {
 
 pub(super) fn prewarm_tts_engine() {
     let _ = ensure_engine_started();
+}
+
+/// Returns true if the TTS worker currently owns or has queued a job for `CURRENT_TTS_TURN`.
+pub(super) fn is_engine_busy_for_current_turn() -> bool {
+    let cur = CURRENT_TTS_TURN.load(Ordering::SeqCst);
+    if cur == 0 {
+        return false;
+    }
+    let Ok(guard) = engine_slot().try_lock() else {
+        return false;
+    };
+    let Some(handle) = guard.as_ref() else {
+        return false;
+    };
+    let (lock, _) = &*handle.state;
+    let Ok(q) = lock.try_lock() else {
+        return false;
+    };
+    q.busy_turn_id == cur || q.pending.iter().any(|j| j.turn_id == cur)
 }
 
 pub(super) fn enqueue_tts(
@@ -188,10 +211,8 @@ pub(super) fn enqueue_tts(
     if turn_id != q.active_turn_id {
         q.active_turn_id = turn_id;
         cancel_flag.store(true, Ordering::SeqCst);
-        let dropped = q.pending.len();
-        q.pending.clear();
-        for _ in 0..dropped {
-            dec_tts_synth_in_flight();
+        for old_job in q.pending.drain(..) {
+            dec_tts_synth_in_flight_for_turn(old_job.turn_id);
         }
     }
     q.pending.push_back(TtsJob {
@@ -226,10 +247,8 @@ pub(super) fn cancel_tts(turn_id: Option<u64>, blocking: bool) {
         if matches {
             q.active_turn_id = 0;
             handle.cancel_flag.store(true, Ordering::SeqCst);
-            let dropped = q.pending.len();
-            q.pending.clear();
-            for _ in 0..dropped {
-                dec_tts_synth_in_flight();
+            for old_job in q.pending.drain(..) {
+                dec_tts_synth_in_flight_for_turn(old_job.turn_id);
             }
             cv.notify_all();
         }
@@ -255,9 +274,18 @@ fn worker_loop(
     state_pair: Arc<(Mutex<TtsQueueState>, Condvar)>,
     cancel_flag: Arc<AtomicBool>,
 ) {
+    TTS_LOADING.store(true, Ordering::SeqCst);
+    TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
+    let load_started = std::time::Instant::now();
     let loaded = match load_qwen_tts_components(&dir) {
-        Ok(m) => m,
+        Ok(m) => {
+            TTS_LOADING.store(false, Ordering::SeqCst);
+            TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
+            eprintln!("[halo-qwen-tts] loaded Q8_0 model in {}ms", load_started.elapsed().as_millis());
+            m
+        }
         Err(e) => {
+            TTS_LOADING.store(false, Ordering::SeqCst);
             eprintln!("[halo-qwen-tts] failed to load local model: {e}");
             if let Ok(mut slot) = engine_slot().lock() {
                 *slot = None;
@@ -265,23 +293,18 @@ fn worker_loop(
             let (lock, _) = &*state_pair;
             let fallback_job = if let Ok(mut q) = lock.lock() {
                 let mut fb: Option<(String, u64)> = None;
-                let n = q.pending.len();
                 for job in q.pending.drain(..) {
                     if job.allow_system_fallback
                         && (job.turn_id == 0 || CURRENT_TTS_TURN.load(Ordering::SeqCst) == job.turn_id)
                     {
                         fb = Some((job.text, job.turn_id));
                     }
-                }
-                for _ in 0..n {
-                    dec_tts_synth_in_flight();
+                    dec_tts_synth_in_flight_for_turn(job.turn_id);
                 }
                 fb
             } else {
-                super::types::TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
                 None
             };
-            super::types::TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
             if let Some((text, turn_id)) = fallback_job {
                 super::tts::trigger_system_say_fallback(&text, turn_id);
             }
@@ -310,9 +333,10 @@ fn worker_loop(
             if q.should_quit && q.pending.is_empty() { break; }
             let Some(mut job) = q.pending.pop_front() else { continue };
             if q.active_turn_id > 0 && job.turn_id > 0 && job.turn_id != q.active_turn_id {
-                dec_tts_synth_in_flight();
+                dec_tts_synth_in_flight_for_turn(job.turn_id);
                 continue;
             }
+            q.busy_turn_id = job.turn_id;
             let mut extra = 0usize;
             while let Some(nxt) = q.pending.front() {
                 if nxt.turn_id != job.turn_id
@@ -340,7 +364,12 @@ fn worker_loop(
 
         let _ = job.req_id;
         if job.turn_id > 0 { last_synth_turn_id = job.turn_id; }
-        let segments = split_sentences(&job.text, seg_limit);
+        let effective_limit = if is_turn_first {
+            choose_first_segment_char_limit(ms_per_frame_ema)
+        } else {
+            seg_limit
+        };
+        let segments = split_sentences(&job.text, effective_limit);
         let mut emitted_any_for_job = false;
         let update_ema = |ema: &mut Option<f64>, obs: Option<f64>| {
             if let Some(v) = obs {
@@ -404,8 +433,13 @@ fn worker_loop(
             emitted_any_for_job |= seg_emitted;
         }
 
+        if let Ok(mut q) = lock.lock()
+            && q.busy_turn_id == job.turn_id
+        {
+            q.busy_turn_id = 0;
+        }
         for _ in 0..(1 + extra_count) {
-            dec_tts_synth_in_flight();
+            dec_tts_synth_in_flight_for_turn(job.turn_id);
         }
 
         if !emitted_any_for_job
@@ -419,13 +453,27 @@ fn worker_loop(
 }
 
 #[cfg(test)]
-pub(super) fn synthesize_segment_pcm16_for_test(
+pub(super) struct BenchSynthStats {
+    pub(super) pcm: Vec<u8>,
+    pub(super) sample_rate: u32,
+    pub(super) load_ms: u128,
+    pub(super) frames: usize,
+    pub(super) ms_per_frame: Option<f64>,
+    pub(super) prefill_ms: f64,
+    pub(super) decode_ms: f64,
+    pub(super) total_ms: f64,
+}
+
+#[cfg(test)]
+pub(super) fn synthesize_segment_pcm16_bench_for_test(
     text: &str,
     speaker: &str,
     instruct: Option<&str>,
-) -> Result<(Vec<u8>, u32), String> {
+) -> Result<BenchSynthStats, String> {
     let dir = model_dir("tts")?;
+    let t_load = std::time::Instant::now();
     let loaded = load_qwen_tts_components(&dir)?;
+    let load_ms = t_load.elapsed().as_millis();
     let cancel = AtomicBool::new(false);
     let mut pcm_all = Vec::new();
     let sr = loaded.sample_rate;
@@ -447,5 +495,14 @@ pub(super) fn synthesize_segment_pcm16_for_test(
     if !out.emitted {
         return Err("no audio emitted".to_string());
     }
-    Ok((pcm_all, sr))
+    Ok(BenchSynthStats {
+        pcm: pcm_all,
+        sample_rate: sr,
+        load_ms,
+        frames: out.frames,
+        ms_per_frame: out.ms_per_frame,
+        prefill_ms: out.prefill_ms,
+        decode_ms: out.decode_ms,
+        total_ms: out.total_ms,
+    })
 }

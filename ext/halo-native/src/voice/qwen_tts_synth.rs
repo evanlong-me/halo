@@ -1,13 +1,11 @@
-//! Chunked streaming autoregressive synthesis loop for pure-Rust Qwen3-TTS (Candle + Metal).
+//! Chunked streaming autoregressive synthesis loop for pure-Rust Qwen3-TTS (`Q8_0` Metal).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use candle_core::{DType, IndexOp, Tensor};
-use qwen_tts::nn::generation_options::GenerationOptions;
-use qwen_tts::nn::kv_cache::KVCache;
-use qwen_tts::nn::sampling::sample_token;
 
+use super::qwen_tts_talker::{FastKvCache, FastRng, sample_logits_fast};
 use super::qwen_tts_weights::LoadedQwenTts;
 use super::types::{TTS_SYNTH_UPDATED_MS, now_epoch_ms};
 
@@ -16,12 +14,21 @@ pub(super) const FIRST_CHUNK_FRAMES: usize = 6;
 pub(super) const CONT_CHUNK_FRAMES: usize = 9;
 /// 12Hz codec = 83.33ms/frame real-time; <= 72ms/frame gives safe headroom for vocoder decode.
 pub(super) const REALTIME_STREAM_MS_PER_FRAME_MAX: f64 = 72.0;
-pub(super) const SLOW_GPU_SEGMENT_MAX_CHARS: usize = 28;
+pub(super) const SLOW_GPU_FIRST_SEGMENT_MAX_CHARS: usize = 16;
+pub(super) const SLOW_GPU_SEGMENT_MAX_CHARS: usize = 26;
 pub(super) const FAST_GPU_SEGMENT_MAX_CHARS: usize = 130;
 
 pub(super) struct SynthSegmentOutcome {
     pub(super) emitted: bool,
     pub(super) ms_per_frame: Option<f64>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) frames: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) prefill_ms: f64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) decode_ms: f64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) total_ms: f64,
 }
 
 pub(super) fn should_stream_chunks(
@@ -42,9 +49,17 @@ pub(super) fn choose_segment_char_limit(ema_ms_per_frame: Option<f64>) -> usize 
     }
 }
 
+pub(super) fn choose_first_segment_char_limit(ema_ms_per_frame: Option<f64>) -> usize {
+    if ema_ms_per_frame.is_some_and(|v| v <= REALTIME_STREAM_MS_PER_FRAME_MAX) {
+        FAST_GPU_SEGMENT_MAX_CHARS
+    } else {
+        SLOW_GPU_FIRST_SEGMENT_MAX_CHARS
+    }
+}
+
 fn decode_and_emit_chunk(
     loaded: &LoadedQwenTts,
-    all_codes: &[Tensor],
+    all_codes: &[Vec<u32>],
     emitted_frames: usize,
     emit: &mut impl FnMut(&[u8], u32) -> Result<(), String>,
 ) -> Result<usize, String> {
@@ -54,9 +69,14 @@ fn decode_and_emit_chunk(
     }
     let ctx_frames = emitted_frames.min(STREAM_LEFT_CONTEXT_FRAMES);
     let start = emitted_frames - ctx_frames;
-    let slice_refs: Vec<&Tensor> = all_codes[start..total_frames].iter().collect();
-    let window = Tensor::stack(&slice_refs, 1)
-        .map_err(|e| format!("stack codes window failed: {e}"))?;
+    let window_frames = total_frames - start;
+    let n_groups = all_codes[start].len();
+    let mut flat = Vec::with_capacity(window_frames * n_groups);
+    for frame in &all_codes[start..total_frames] {
+        flat.extend_from_slice(frame);
+    }
+    let window = Tensor::from_vec(flat, (1, window_frames, n_groups), &loaded.device)
+        .map_err(|e| format!("build codes window failed: {e}"))?;
     let wav = loaded
         .audio_tokenizer
         .decode(&window)
@@ -97,49 +117,28 @@ pub(super) fn synthesize_segment_streaming<F>(
 where
     F: FnMut(&[u8], u32) -> Result<(), String>,
 {
+    let total_started = Instant::now();
     let token_ids = loaded.text_processor.tokenize_for_tts(text);
     if token_ids.is_empty() {
         return Ok(SynthSegmentOutcome {
             emitted: false,
             ms_per_frame: None,
+            frames: 0,
+            prefill_ms: 0.0,
+            decode_ms: 0.0,
+            total_ms: 0.0,
         });
     }
-    let text_ids = Tensor::from_vec(token_ids.clone(), (1, token_ids.len()), &loaded.device)
-        .map_err(|e| format!("text_ids tensor failed: {e}"))?;
-    let instruct_ids = match instruct.filter(|s| !s.trim().is_empty()) {
-        Some(inst) => {
-            let ids = loaded.text_processor.tokenize_instruct(inst);
-            if ids.is_empty() {
-                None
-            } else {
-                Some(
-                    Tensor::new(ids.as_slice(), &loaded.device)
-                        .and_then(|t| t.unsqueeze(0))
-                        .map_err(|e| format!("instruct_ids tensor failed: {e}"))?,
-                )
-            }
-        }
-        None => None,
-    };
-
-    let options = GenerationOptions {
-        language: language.to_string(),
-        speaker: Some(speaker.to_lowercase()),
-        instruct: instruct.map(str::to_string),
-        instruct_ids,
-        non_streaming_mode: true,
-        speaker_embed: None,
-        ref_codes: None,
-        ref_text_ids: None,
-        x_vector_only_mode: false,
-    };
+    let instruct_ids = instruct
+        .filter(|s| !s.trim().is_empty())
+        .map(|inst| loaded.text_processor.tokenize_instruct(inst))
+        .filter(|ids| !ids.is_empty());
 
     let mut sampling = loaded
         .generate_config
         .merge(None, None, None, None, None, None, None, None, None);
-    let talker = loaded.model.get_talker();
-    let (eos_id, _bos_id, _pad_id) = talker.get_special_tokens();
-    let vocab_size = loaded.model.get_config().talker_config.vocab_size;
+    let (eos_id, _bos_id, _pad_id) = loaded.talker.special_tokens();
+    let vocab_size = loaded.config.talker_config.vocab_size;
     sampling.eos_token_id = Some(eos_id);
     sampling.suppress_tokens = (vocab_size.saturating_sub(1024)..vocab_size)
         .filter(|&i| i != eos_id)
@@ -147,27 +146,20 @@ where
     let sub_sampling = sampling.for_subtalker();
 
     let (prompt_embeds, trailing_text_hidden, tts_pad_embed) = loaded
-        .model
-        .build_prompt(&text_ids, &options)
+        .talker
+        .build_prompt(&token_ids, instruct_ids.as_deref(), language, Some(speaker))
         .map_err(|e| format!("build_prompt failed: {e}"))?;
-    let dtype = prompt_embeds.dtype();
-    let init_len = prompt_embeds.dim(1).map_err(|e| format!("dim failed: {e}"))?;
-    let mut cache = KVCache::with_num_layers(talker.num_layers());
+    let mut cache = FastKvCache::new(loaded.talker.num_layers());
 
-    let pos_ids = loaded
-        .model
-        .create_position_ids(init_len, 1)
-        .map_err(|e| format!("pos_ids failed: {e}"))?;
-    let attn_mask = loaded
-        .model
-        .create_causal_mask(init_len, dtype)
-        .map_err(|e| format!("causal_mask failed: {e}"))?;
-    let (mut logits, mut hidden) = talker
-        .forward_with_cache(&prompt_embeds, &pos_ids, Some(&attn_mask), &mut cache)
+    let (mut logits, mut hidden) = loaded
+        .talker
+        .forward_with_cache(&prompt_embeds, 0, &mut cache)
         .map_err(|e| format!("prefill forward failed: {e}"))?;
+    let prefill_ms = total_started.elapsed().as_secs_f64() * 1000.0;
 
+    let mut rng = FastRng::from_clock();
     let mut gen_code0: Vec<i64> = Vec::with_capacity(max_new_tokens);
-    let mut all_codes: Vec<Tensor> = Vec::with_capacity(max_new_tokens);
+    let mut all_codes: Vec<Vec<u32>> = Vec::with_capacity(max_new_tokens);
     let mut emitted_frames = 0usize;
     let mut next_chunk_target = first_chunk_frames.max(4);
     let mut emitted_any = false;
@@ -181,45 +173,43 @@ where
             return Ok(SynthSegmentOutcome {
                 emitted: emitted_any,
                 ms_per_frame: None,
+                frames: all_codes.len(),
+                prefill_ms,
+                decode_ms: decode_elapsed_ms,
+                total_ms: total_started.elapsed().as_secs_f64() * 1000.0,
             });
         }
         let seq_d = logits.dim(1).map_err(|e| format!("logits dim failed: {e}"))?;
         let last_logits = logits
             .i((0, seq_d - 1, ..))
             .map_err(|e| format!("slice logits failed: {e}"))?;
-        let tok0 = sample_token(&last_logits, &sampling, &gen_code0)
+        let tok0 = sample_logits_fast(&last_logits, &sampling, &gen_code0, gen_code0.len(), &mut rng)
             .map_err(|e| format!("sample code0 failed: {e}"))?;
         gen_code0.push(tok0);
         if tok0 as usize == eos_id {
             break;
         }
 
-        let code0_t = Tensor::from_vec(vec![tok0], 1, &loaded.device)
-            .map_err(|e| format!("code0 tensor failed: {e}"))?;
         let last_h = hidden
             .i((.., seq_d - 1, ..))
             .and_then(|t| t.unsqueeze(1))
             .map_err(|e| format!("last_h failed: {e}"))?;
-        let c0_emb = talker
-            .embed_code(&code0_t.unsqueeze(1).map_err(|e| format!("unsq failed: {e}"))?)
-            .map_err(|e| format!("embed_code failed: {e}"))?;
-        let pred_in = Tensor::cat(&[&last_h, &c0_emb], 1)
-            .map_err(|e| format!("cat pred_in failed: {e}"))?;
-        let rem = talker
-            .get_code_predictor()
-            .generate_with_cache(&pred_in, None, &sub_sampling)
+        let rem = loaded
+            .talker
+            .predict_subcodes(&last_h, tok0 as u32, &sub_sampling, &mut rng)
             .map_err(|e| format!("code_predictor failed: {e}"))?;
-        let c0_u32 = code0_t
-            .to_dtype(DType::U32)
-            .and_then(|t| t.unsqueeze(1))
-            .map_err(|e| format!("c0_u32 failed: {e}"))?;
-        let codes = Tensor::cat(&[&c0_u32, &rem], 1)
-            .map_err(|e| format!("cat codes failed: {e}"))?;
-        all_codes.push(codes.clone());
+        let mut frame = Vec::with_capacity(1 + rem.len());
+        frame.push(tok0 as u32);
+        frame.extend_from_slice(&rem);
 
-        if all_codes.len() % 6 == 0 {
-            TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
-        }
+        let mut next_emb = loaded
+            .talker
+            .sum_code_embeddings(&frame)
+            .map_err(|e| format!("sum_code_embeddings failed: {e}"))?;
+        all_codes.push(frame);
+
+        // Heartbeat every generated frame so the watchdog never fires during healthy synthesis.
+        TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
 
         if all_codes.len() >= next_chunk_target {
             if streaming_allowed.is_none() {
@@ -236,16 +226,10 @@ where
                 emitted_any = true;
                 next_chunk_target = emitted_frames + CONT_CHUNK_FRAMES;
             } else {
-                // Slower than real-time: buffer the entire short clause and decode once at EOS
-                // to eliminate mid-clause pauses and redundant 24-frame left-context re-decodes.
                 next_chunk_target = usize::MAX;
             }
         }
 
-        let mut next_emb = talker
-            .sum_code_embeddings(&codes)
-            .and_then(|t| t.unsqueeze(1))
-            .map_err(|e| format!("sum_code_embeddings failed: {e}"))?;
         if let Some(ref trailing) = trailing_text_hidden {
             let t_len = trailing.dim(1).unwrap_or(0);
             if step < t_len {
@@ -259,17 +243,10 @@ where
             }
         }
 
-        let cache_len = cache.seq_len();
-        let next_pos = loaded
-            .model
-            .create_position_ids_range(cache_len, 1, 1)
-            .map_err(|e| format!("next_pos failed: {e}"))?;
-        let next_mask = loaded
-            .model
-            .create_causal_mask_cached(cache_len, 1, dtype)
-            .map_err(|e| format!("next_mask failed: {e}"))?;
-        let out = talker
-            .forward_with_cache(&next_emb, &next_pos, Some(&next_mask), &mut cache)
+        let offset = cache.seq_len;
+        let out = loaded
+            .talker
+            .forward_with_cache(&next_emb, offset, &mut cache)
             .map_err(|e| format!("step forward failed: {e}"))?;
         logits = out.0;
         hidden = out.1;
@@ -284,11 +261,17 @@ where
     };
 
     if !cancel_flag.load(Ordering::Relaxed) && all_codes.len() > emitted_frames {
+        let t_dec = Instant::now();
         let _ = decode_and_emit_chunk(loaded, &all_codes, emitted_frames, &mut emit)?;
+        decode_elapsed_ms += t_dec.elapsed().as_secs_f64() * 1000.0;
         emitted_any = true;
     }
     Ok(SynthSegmentOutcome {
         emitted: emitted_any,
         ms_per_frame,
+        frames: all_codes.len(),
+        prefill_ms,
+        decode_ms: decode_elapsed_ms,
+        total_ms: total_started.elapsed().as_secs_f64() * 1000.0,
     })
 }

@@ -13,6 +13,8 @@ mod qwen_tts_engine;
 #[cfg(target_os = "macos")]
 mod qwen_tts_synth;
 #[cfg(target_os = "macos")]
+mod qwen_tts_talker;
+#[cfg(target_os = "macos")]
 mod qwen_tts_weights;
 mod runtime_probe;
 mod sensevoice;

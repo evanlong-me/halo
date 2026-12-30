@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { isVoiceInteractionMode, settings } from "../../llm/providers";
 import { Native, type LocalModelId, type VoiceModelState, type VoiceStatusResult } from "../../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "../cursor/status";
+import { logEvent } from "../system/logger";
 import { getVoiceDialectProfile, TTS_PREVIEW_INSTRUCT, TTS_PREVIEW_STORY } from "./profiles";
 import { inferContextVoiceInstruct, parseTimingTag, parseVoiceToneTag } from "./tags";
 
@@ -66,6 +67,7 @@ let downloadPollTimer: ReturnType<typeof setInterval> | null = null;
 let previewPollTimer: ReturnType<typeof setInterval> | null = null;
 let showingStandaloneSpeakLabel = false;
 let speakRequestGen = 0;
+let speakStartedAtMs = 0;
 
 function setLocalSpeaking(speaking: boolean): void {
   voiceStatus.update((prev) => (prev.speaking === speaking ? prev : { ...prev, speaking }));
@@ -126,17 +128,23 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
     stopDownloadPolling();
   }
   if (!normalized.speaking) {
-    if (previewingVoiceId()) {
-      previewingVoiceId.set(null);
+    const withinStartGrace = speakStartedAtMs > 0 && Date.now() - speakStartedAtMs < 600;
+    if (!withinStartGrace) {
+      speakStartedAtMs = 0;
+      if (previewingVoiceId()) {
+        previewingVoiceId.set(null);
+      }
+      if (outcomeSpeaking()) {
+        outcomeSpeaking.set(false);
+      }
+      if (showingStandaloneSpeakLabel) {
+        showingStandaloneSpeakLabel = false;
+        clearCursorActivity("standalone_speak");
+      }
+      stopSpeakingPolling();
     }
-    if (outcomeSpeaking()) {
-      outcomeSpeaking.set(false);
-    }
-    if (showingStandaloneSpeakLabel) {
-      showingStandaloneSpeakLabel = false;
-      clearCursorActivity("standalone_speak");
-    }
-    stopSpeakingPolling();
+  } else {
+    speakStartedAtMs = 0;
   }
 }
 
@@ -258,6 +266,15 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
   const profile = getVoiceDialectProfile(cleanId);
   previewingVoiceId.set(cleanId);
   outcomeSpeaking.set(false);
+  speakStartedAtMs = Date.now();
+  logEvent({
+    level: "info",
+    module: "tts",
+    event: "tts.preview_start",
+    ok: true,
+    msg: `TTS preview started (${cleanId}, ${profile.previewStory.length} chars)`,
+    data: { voice: cleanId, chars: profile.previewStory.length },
+  });
   try {
     await Native.voiceSpeak(profile.previewStory, cleanId, profile.previewInstruct, false);
     if (myGen !== speakRequestGen) {
@@ -268,8 +285,18 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
     ensureSpeakingPolling();
   } catch (err) {
     if (myGen !== speakRequestGen) return;
+    speakStartedAtMs = 0;
     previewingVoiceId.set(null);
     setLocalSpeaking(false);
+    logEvent({
+      level: "error",
+      module: "tts",
+      event: "tts.preview_error",
+      ok: false,
+      msg: `TTS preview failed (${cleanId})`,
+      data: { voice: cleanId },
+      error: err,
+    });
     voiceNotice.set({
       ok: false,
       text: err instanceof Error ? err.message : String(err),
@@ -306,6 +333,15 @@ export async function speakTextIfReady(
 
   previewingVoiceId.set(null);
   outcomeSpeaking.set(true);
+  speakStartedAtMs = Date.now();
+  logEvent({
+    level: "info",
+    module: "tts",
+    event: "tts.speak_start",
+    ok: true,
+    msg: `TTS standalone speak (${voice}, ${cleanText.length} chars, fallback=${allowSystemFallback})`,
+    data: { voice, chars: cleanText.length, allowSystemFallback, force },
+  });
   try {
     await Native.voiceSpeak(cleanText, voice, instruct, allowSystemFallback);
     if (myGen !== speakRequestGen) {
@@ -328,12 +364,22 @@ export async function speakTextIfReady(
     return true;
   } catch (err) {
     if (myGen !== speakRequestGen) return false;
+    speakStartedAtMs = 0;
     outcomeSpeaking.set(false);
     setLocalSpeaking(false);
     if (showingStandaloneSpeakLabel) {
       showingStandaloneSpeakLabel = false;
       clearCursorActivity("standalone_speak");
     }
+    logEvent({
+      level: "error",
+      module: "tts",
+      event: "tts.speak_error",
+      ok: false,
+      msg: `TTS standalone speak failed (${voice})`,
+      data: { voice, chars: cleanText.length, allowSystemFallback },
+      error: err,
+    });
     voiceNotice.set({
       ok: false,
       text: err instanceof Error ? err.message : String(err),
@@ -386,6 +432,7 @@ export function registerVoiceStopHook(fn: () => void): () => void {
 
 export function stopVoiceAll(): void {
   const stopGen = ++speakRequestGen;
+  speakStartedAtMs = 0;
   previewingVoiceId.set(null);
   outcomeSpeaking.set(false);
   setLocalSpeaking(false);

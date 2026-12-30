@@ -256,24 +256,23 @@ pub fn speak(
     CURRENT_TTS_TURN.store(audio_gen, Ordering::SeqCst);
     TTS_SYNTH_IN_FLIGHT.store(1, Ordering::SeqCst);
     TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
-    let voice_owned = voice.map(|s| s.to_string());
-    let instruct_owned = instruct.map(|s| s.to_string());
-    std::thread::spawn(move || {
-        if let Err(e) = dispatch_tts_enqueue_with_audio_gen(
-            audio_gen,
-            true,
-            true,
-            &cleaned_speech,
-            voice_owned.as_deref(),
-            instruct_owned.as_deref(),
-            allow_system_fallback,
-        ) {
-            eprintln!("[halo-qwen-tts] enqueue failed: {e}");
-            if allow_system_fallback {
-                trigger_system_say_fallback(&cleaned_speech, audio_gen);
-            }
+    if let Err(e) = dispatch_tts_enqueue_with_audio_gen(
+        audio_gen,
+        true,
+        true,
+        &cleaned_speech,
+        voice,
+        instruct,
+        allow_system_fallback,
+    ) {
+        eprintln!("[halo-qwen-tts] enqueue failed: {e}");
+        if allow_system_fallback {
+            trigger_system_say_fallback(&cleaned_speech, audio_gen);
+        } else {
+            dec_tts_synth_in_flight_for_turn(audio_gen);
+            return Err(e);
         }
-    });
+    }
     Ok(())
 }
 

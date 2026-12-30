@@ -154,21 +154,34 @@ mod tests {
             assert!(rms > 0.002, "{label}: synthesized audio RMS unexpectedly silent: {rms}");
         };
 
-        let (pcm, sr) = super::super::qwen_tts_engine::synthesize_segment_pcm16_for_test(
-            "你好",
-            "Vivian",
-            None,
-        )
-        .expect("pure-Rust Qwen3-TTS should synthesize locally on Metal without Python");
+        let (pcm, sr) = {
+            let s = super::super::qwen_tts_engine::synthesize_segment_pcm16_bench_for_test(
+                "你好",
+                "Vivian",
+                None,
+            )
+            .expect("pure-Rust Qwen3-TTS should synthesize locally on Metal without Python");
+            println!(
+                "[bench] Vivian: load={}ms frames={} prefill={:.1}ms decode={:.1}ms total={:.1}ms ms/frame={:?}",
+                s.load_ms, s.frames, s.prefill_ms, s.decode_ms, s.total_ms, s.ms_per_frame
+            );
+            (s.pcm, s.sample_rate)
+        };
         assert_non_silent_24k(&pcm, sr, "Vivian/no-instruct");
 
-        let (pcm_dylan, sr_dylan) =
-            super::super::qwen_tts_engine::synthesize_segment_pcm16_for_test(
+        let (pcm_dylan, sr_dylan) = {
+            let s = super::super::qwen_tts_engine::synthesize_segment_pcm16_bench_for_test(
                 "你好，今天下午过得挺轻松的。",
                 "Dylan",
                 Some("用自然亲切、轻松平实的口语节奏说。"),
             )
             .expect("pure-Rust Qwen3-TTS should synthesize Dylan with instruct on Metal");
+            println!(
+                "[bench] Dylan: load={}ms frames={} prefill={:.1}ms decode={:.1}ms total={:.1}ms ms/frame={:?}",
+                s.load_ms, s.frames, s.prefill_ms, s.decode_ms, s.total_ms, s.ms_per_frame
+            );
+            (s.pcm, s.sample_rate)
+        };
         assert_non_silent_24k(&pcm_dylan, sr_dylan, "Dylan/with-instruct");
     }
 
@@ -392,5 +405,105 @@ mod tests {
             choose_segment_char_limit(Some(45.0)),
             FAST_GPU_SEGMENT_MAX_CHARS
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mlx_affine_u8_to_q8_0_roundtrip_matches_dequantize() {
+        use super::super::qwen_tts_weights::{
+            Q8_0_BLOCK_BYTES, Q8_0_BLOCK_SIZE, dequantize_mlx_affine_u8, f16_to_f32,
+            mlx_affine_u8_to_q8_0_bytes,
+        };
+
+        let rows = 2usize;
+        let cols = 64usize;
+        let packed_cols = cols / 4;
+        let group_size = 64usize;
+        let packed: Vec<u8> = (0..(rows * cols)).map(|i| ((i * 7 + 13) % 256) as u8).collect();
+        let scales = vec![0.02_f32, 0.015_f32];
+        let biases = vec![-2.5_f32, -1.9_f32];
+
+        let reference = dequantize_mlx_affine_u8(&packed, &scales, &biases, rows, packed_cols, group_size)
+            .expect("dequantize reference should succeed");
+        let q8 = mlx_affine_u8_to_q8_0_bytes(&packed, &scales, &biases, rows, packed_cols, group_size)
+            .expect("q8_0 conversion should succeed");
+        let blocks = (rows * cols) / Q8_0_BLOCK_SIZE;
+        assert_eq!(q8.len(), blocks * Q8_0_BLOCK_BYTES);
+
+        let mut max_err = 0.0_f32;
+        for b in 0..blocks {
+            let blk = &q8[b * Q8_0_BLOCK_BYTES..(b + 1) * Q8_0_BLOCK_BYTES];
+            let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+            for i in 0..Q8_0_BLOCK_SIZE {
+                let got = (blk[2 + i] as i8) as f32 * d;
+                let expected = reference[b * Q8_0_BLOCK_SIZE + i];
+                let err = (got - expected).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        assert!(max_err < 0.02, "max Q8_0 roundtrip error too high: {max_err}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fast_sampler_respects_greedy_suppress_min_tokens_and_top_k() {
+        use candle_core::{Device, Tensor};
+        use qwen_tts::nn::sampling::SamplingConfig;
+        use super::super::qwen_tts_talker::{FastRng, sample_logits_fast};
+
+        let dev = Device::Cpu;
+        let mut rng = FastRng::from_clock();
+
+        // Greedy + EOS suppression before min_new_tokens
+        let logits = Tensor::from_vec(vec![0.5_f32, 3.0, 2.0, 1.0], 4, &dev).unwrap();
+        let mut greedy = SamplingConfig::greedy();
+        greedy.eos_token_id = Some(1);
+        greedy.min_new_tokens = 2;
+        assert_eq!(sample_logits_fast(&logits, &greedy, &[], 0, &mut rng).unwrap(), 2);
+        assert_eq!(sample_logits_fast(&logits, &greedy, &[2, 3], 2, &mut rng).unwrap(), 1);
+
+        // Explicit suppress_tokens + repetition penalty
+        greedy.min_new_tokens = 0;
+        greedy.suppress_tokens = vec![1, 2];
+        assert_eq!(sample_logits_fast(&logits, &greedy, &[], 0, &mut rng).unwrap(), 3);
+
+        let logits_rep = Tensor::from_vec(vec![1.0_f32, 2.2, 2.0], 3, &dev).unwrap();
+        greedy.suppress_tokens.clear();
+        greedy.repetition_penalty = 1.5;
+        assert_eq!(sample_logits_fast(&logits_rep, &greedy, &[1], 1, &mut rng).unwrap(), 2);
+
+        // Top-k = 1 always picks argmax even when sampling
+        let mut samp = SamplingConfig::default();
+        samp.do_sample = true;
+        samp.top_k = 1;
+        samp.repetition_penalty = 1.0;
+        for _ in 0..8 {
+            assert_eq!(sample_logits_fast(&logits, &samp, &[], 0, &mut rng).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn tts_speak_cancel_race_never_clears_new_turn_in_flight() {
+        use std::sync::atomic::Ordering;
+        use super::super::types::{
+            CURRENT_TTS_TURN, TTS_SYNTH_IN_FLIGHT, dec_tts_synth_in_flight_for_turn,
+        };
+
+        let prev_turn = CURRENT_TTS_TURN.load(Ordering::SeqCst);
+        let prev_inflight = TTS_SYNTH_IN_FLIGHT.load(Ordering::SeqCst);
+
+        CURRENT_TTS_TURN.store(200, Ordering::SeqCst);
+        TTS_SYNTH_IN_FLIGHT.store(1, Ordering::SeqCst);
+        // Cancelled old turn (199) finishing late must NOT decrement turn 200's in-flight counter
+        dec_tts_synth_in_flight_for_turn(199);
+        assert_eq!(TTS_SYNTH_IN_FLIGHT.load(Ordering::SeqCst), 1);
+        // Current turn (200) finishing DOES decrement cleanly
+        dec_tts_synth_in_flight_for_turn(200);
+        assert_eq!(TTS_SYNTH_IN_FLIGHT.load(Ordering::SeqCst), 0);
+
+        CURRENT_TTS_TURN.store(prev_turn, Ordering::SeqCst);
+        TTS_SYNTH_IN_FLIGHT.store(prev_inflight, Ordering::SeqCst);
     }
 }

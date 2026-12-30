@@ -204,14 +204,23 @@ pub fn is_tts_in_flight() -> bool {
     if SYSTEM_SAY_ACTIVE.load(Ordering::Relaxed) {
         return true;
     }
+    #[cfg(target_os = "macos")]
+    let engine_busy = super::qwen_tts_engine::is_engine_busy_for_current_turn();
+    #[cfg(not(target_os = "macos"))]
+    let engine_busy = false;
     let count = TTS_SYNTH_IN_FLIGHT.load(Ordering::Relaxed);
-    if count == 0 {
+    if count == 0 && !engine_busy {
         return false;
     }
-    // Watchdog: if TTS synthesis has neither emitted audio nor completed for >18s,
-    // recover automatically instead of wedging UI state on "说话中…" forever.
+    // Watchdog: allow generous window during cold model load (60s) and healthy synthesis (35s),
+    // while per-frame heartbeats keep active synthesis alive indefinitely.
     let updated = TTS_SYNTH_UPDATED_MS.load(Ordering::Relaxed);
-    if updated > 0 && now_epoch_ms().saturating_sub(updated) > 18_000 {
+    let timeout_ms = if TTS_LOADING.load(Ordering::Relaxed) {
+        60_000
+    } else {
+        35_000
+    };
+    if updated > 0 && now_epoch_ms().saturating_sub(updated) > timeout_ms {
         TTS_SYNTH_IN_FLIGHT.store(0, Ordering::SeqCst);
         return false;
     }

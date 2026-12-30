@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { TextView } from "nsh/base";
 import { volumeIcon } from "../icons";
+import { isLocalSpeechBusy, realtimeLiveActive } from "../../agent/live";
 import {
   agentStatus,
   extractSpokenSummary,
@@ -20,7 +21,7 @@ import { TEXT_BASE, theme } from "../theme";
 
 export function DetailOutcomeCard(props: { displayOutcome: () => string }) {
   const isSpeaking = () =>
-    replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking;
+    replayStage() === "speak" || outcomeSpeaking() || voiceStatus().speaking || isLocalSpeechBusy();
 
   return (
     <View>
@@ -61,7 +62,7 @@ export function DetailOutcomeCard(props: { displayOutcome: () => string }) {
             tone={() => (isSpeaking() ? "emerald" : "default")}
             onPress={() => {
               if (isSpeaking()) {
-                playSfx("back");
+                if (!realtimeLiveActive()) playSfx("back");
                 if (replayStage() === "speak") {
                   replayStage.set("idle");
                 }
@@ -70,7 +71,7 @@ export function DetailOutcomeCard(props: { displayOutcome: () => string }) {
               }
               const text = props.displayOutcome();
               if (!text) return;
-              playSfx("confirm");
+              if (!realtimeLiveActive()) playSfx("confirm");
               const spoken = extractSpokenSummary(text) || text;
               void toggleSpeakOutcome(spoken, activeAgent()?.prompt ?? "");
             }}

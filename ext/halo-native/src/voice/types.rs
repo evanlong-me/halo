@@ -105,6 +105,7 @@ pub(super) static TTS_REQ_SEQ: AtomicU64 = AtomicU64::new(0);
 pub(super) static CURRENT_TTS_TURN: AtomicU64 = AtomicU64::new(0);
 pub(super) static TTS_SYNTH_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static TTS_SYNTH_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
+pub(super) static TTS_LOADING: AtomicBool = AtomicBool::new(false);
 pub(super) static SYSTEM_SAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn tts_turn_router() -> &'static Mutex<TtsTurnRouter> {
@@ -123,6 +124,14 @@ pub(super) fn dec_tts_synth_in_flight() {
             Ok(_) => break,
             Err(next) => cur = next,
         }
+    }
+}
+
+/// Decrements `TTS_SYNTH_IN_FLIGHT` only when `turn_id` is still the active turn,
+/// preventing a cancelled old worker job from wiping out a newly started `speak()` turn.
+pub(super) fn dec_tts_synth_in_flight_for_turn(turn_id: u64) {
+    if turn_id == 0 || CURRENT_TTS_TURN.load(Ordering::SeqCst) == turn_id {
+        dec_tts_synth_in_flight();
     }
 }
 
