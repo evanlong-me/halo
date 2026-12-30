@@ -335,7 +335,7 @@ export const AGENT_RESEARCH_TOOLS_RULE =
   "Use available web, memory, knowledge-base, skill, and MCP tools directly whenever relevant.";
 
 export const SCREEN_DRAW_WRITE_RULE =
-  "DIRECT ON-SCREEN DRAWING & WRITING (`annotate_screen`): You can draw hand-drawn shapes (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `bracket`, `check`, `cross`, `star`, `freehand`) and progressively write notes (`style: 'text'` or `text` param) directly on the user's screen—every stroke and character appears visibly with live cursor motion (never pops in). Set `keep_existing: true` to layer multiple marks or bullet notes together, and `style: 'clear'` to erase when done.";
+  "DIRECT ON-SCREEN DRAWING & WRITING (`annotate_screen`): You can draw hand-drawn shapes (`circle`, `box`, `underline`, `arrow`, `line`, `highlight`, `bracket`, `check`, `cross`, `star`, `freehand`) and progressively write notes (`style: 'text'` or `text` param) directly on the user's screen—every stroke and character appears visibly with live cursor motion (never pops in). For multi-point explanations, reveal concise sequential paragraphs/cards one by one instead of dumping one giant wall of text at once. Set `keep_existing: true` to layer multiple marks or bullet notes together, and `style: 'clear'` to erase when done.";
 
 export const CANVAS_SKETCHING_RULE = [
   "ALWAYS-ON EYE-HAND-MOUTH CO-SCHEDULING & 4D BRUSHWORK (全时看屏、脑手随时调度、重笔轻笔意识):",

@@ -1,3 +1,4 @@
+import { isAvailable as desktopAvailable } from "nsh/desktop";
 import { Native } from "../../native";
 import { isVoiceInteractionMode, settings } from "../../llm/providers";
 import { parsePointTag, parseTimingTag, parseVoiceToneTag } from "../voice";
@@ -219,6 +220,29 @@ export function shouldShowExecutionVisualReply(opts: {
   return true;
 }
 
+export function estimateAutoAnimateCardRevealMs(text: string): number {
+  const totalU16 = text.length;
+  if (totalU16 === 0) return 260;
+  const stepScalars = totalU16 > 80 ? 3 : totalU16 > 36 ? 2 : 1;
+  const ticks = Math.ceil(totalU16 / stepScalars);
+  return Math.max(260, Math.min(2_200, ticks * 18 + 220));
+}
+
+export function sleepRevealMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Automatic visual fallback when "自动播报语音" is disabled:
  * renders full readable text directly on screen via `Native.annotateScreen` (`style: "text"`)
@@ -232,6 +256,7 @@ export async function showSilentVisualFallbackNote(
     holdSeconds?: number;
     keepExisting?: boolean;
     speed?: "instant" | "fast" | "balanced" | "cinematic";
+    signal?: AbortSignal;
   },
 ): Promise<boolean> {
   if (isVoiceInteractionMode()) return false;
@@ -323,6 +348,10 @@ export async function showSilentVisualFallbackNote(
       }
       anyShown = true;
       curY += estH + gap;
+      if (i < cards.length - 1 && desktopAvailable) {
+        await sleepRevealMs(estimateAutoAnimateCardRevealMs(cardText), opts?.signal);
+        if (opts?.signal?.aborted) break;
+      }
     }
     if (anyShown) {
       runtimeState.lastAnnotateScreenAt = Date.now();

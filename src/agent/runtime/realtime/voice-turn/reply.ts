@@ -133,12 +133,26 @@ export async function handleVoiceTurnReply(
         if (!hasToolCalls) {
           // If the user steered while the final reply was streaming, keep the turn alive to handle it!
           if (ctx.liveTurnSteers.length > 0) {
+            if (st.visualStreamer) {
+              const shown = await st.visualStreamer.finish({ flushRemainder: false });
+              if (shown) {
+                vt.lastWrittenNoteText = vt.lastWrittenNoteText ? `${vt.lastWrittenNoteText}\n${shown}` : shown;
+                vt.turnUsedAnnotateScreen = true;
+              }
+            }
             return "continue";
           }
           if (liveTaskPlan().some((st) => st.status === "in_progress")) {
             liveTaskPlan.update((prev) =>
               prev.map((st) => (st.status === "in_progress" ? { ...st, status: "done" } : st)),
             );
+          }
+          if (st.visualStreamer) {
+            const shown = await st.visualStreamer.finish({ flushRemainder: true });
+            if (shown) {
+              vt.lastWrittenNoteText = vt.lastWrittenNoteText ? `${vt.lastWrittenNoteText}\n${shown}` : shown;
+              vt.turnUsedAnnotateScreen = true;
+            }
           }
           // In Execution Mode, always display the final reply as a non-blocking glass note on screen
           // (regardless of main window focus state, since compact/settings views never show the full reply).
@@ -156,9 +170,17 @@ export async function handleVoiceTurnReply(
           ) {
             await showSilentVisualFallbackNote(cleanReply, {
               keepExisting: vt.turnUsedAnnotateScreen,
+              signal: vt.turnAbort.signal,
             });
           }
           return "break";
+        }
+        if (st.visualStreamer) {
+          const shown = await st.visualStreamer.finish({ flushRemainder: false });
+          if (shown) {
+            vt.lastWrittenNoteText = vt.lastWrittenNoteText ? `${vt.lastWrittenNoteText}\n${shown}` : shown;
+            vt.turnUsedAnnotateScreen = true;
+          }
         }
 
         // Track consecutive identical single-tool repeats without stopping legitimate long tasks

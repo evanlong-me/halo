@@ -1,7 +1,6 @@
 import { settings } from "../../llm/providers";
 import { Native } from "../../native";
 import { logEvent } from "../system/logger";
-import { isFastSenseVoiceReady } from "../voice";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -71,8 +70,6 @@ export function runLiveAudioPoller(opts: {
 
   void (async () => {
     let consecutivePollFailures = 0;
-    let lastPttPartialAt = 0;
-    let pttPartialInFlight = false;
     try {
       while (!state.stopped && liveCtx.activeSession?.id === sessionId) {
         await new Promise((r) => setTimeout(r, 30));
@@ -153,43 +150,7 @@ export function runLiveAudioPoller(opts: {
         if (state.mode === "ptt") {
           if (state.pttHolding && rawChunks.length > 0) {
             state.pttChunks.push(...rawChunks);
-            const nowMs = Date.now();
-            const bufferedBytes = state.pttChunks.reduce((sum, c) => sum + c.byteLength, 0);
-            if (
-              !pttPartialInFlight &&
-              bufferedBytes >= 16_000 &&
-              nowMs - lastPttPartialAt >= 420 &&
-              isFastSenseVoiceReady() &&
-              settings().localAsrEngine === "sensevoice"
-            ) {
-              pttPartialInFlight = true;
-              lastPttPartialAt = nowMs;
-              const snapshotPcm = concatBytes(state.pttChunks);
-              const partialB64 = bytesToBase64(snapshotPcm);
-              void Native.voiceTranscribePcm(partialB64, 16000, "sensevoice")
-                .then((partialRes) => {
-                  if (
-                    state.stopped ||
-                    !state.pttHolding ||
-                    liveCtx.activeSession?.id !== sessionId
-                  ) {
-                    return;
-                  }
-                  const partialText = (partialRes?.text ?? "").trim();
-                  if (partialText && !isLikelyNoiseTranscript(partialText)) {
-                    const compact =
-                      partialText.length > 18 ? `…${partialText.slice(-17)}` : partialText;
-                    realtimeLiveStatus.set(`聆听：${partialText}`);
-                    if (!isExecutingTools?.()) {
-                      syncLiveCursorState("ptt_hold", { label: compact });
-                    }
-                  }
-                })
-                .catch(() => undefined)
-                .finally(() => {
-                  pttPartialInFlight = false;
-                });
-            } else if (!isExecutingTools?.() && !pttPartialInFlight && lastPttPartialAt === 0) {
+            if (!isExecutingTools?.()) {
               syncLiveCursorState("ptt_hold");
             }
           }

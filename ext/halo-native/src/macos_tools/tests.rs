@@ -203,4 +203,14 @@ mod takeover_tests {
         assert!(!should_use_non_intrusive_note_animation(true, Some("balanced")));
         assert!(!should_use_non_intrusive_note_animation(true, None));
     }
+
+    #[test]
+    fn auto_animate_card_ms_scales_and_clamps() {
+        let tiny = compute_auto_animate_card_ms("好");
+        let medium = compute_auto_animate_card_ms("这一段内容会先逐字写出来，然后再展示下一张卡片。");
+        let huge = compute_auto_animate_card_ms(&"字".repeat(400));
+        assert!(tiny >= 260 && tiny <= 2_200);
+        assert!(medium > tiny && medium <= 2_200);
+        assert_eq!(huge, 2_200);
+    }
 }

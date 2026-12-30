@@ -90,7 +90,7 @@ export function buildLiveCursorPayload(
                 : phase === "muted"
                   ? "通话已静音"
                   : phase === "ptt_hold"
-                    ? "按住聆听中…"
+                    ? "正在听你说…"
                     : "");
 
   if (phase === "ptt_standby") {

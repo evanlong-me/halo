@@ -59,9 +59,23 @@ import type { ControlLoopCtx } from "./context";
 export async function handleControlFinalReply(ctx: ControlLoopCtx, step: any): Promise<boolean> {
   const {
     controlTurnBeatId, controlExecutionMode, displayText, parsedPoint, parsedTone,
-    streamActionQueue, response, traceTurnId, controlSpeedChoice,
+    streamActionQueue, response, traceTurnId, controlSpeedChoice, visualStreamer,
   } = step;
+      if (response.toolCalls.length > 0 && visualStreamer) {
+        const shown = await visualStreamer.finish({ flushRemainder: false });
+        if (shown) {
+          ctx.lastWrittenNoteText = ctx.lastWrittenNoteText ? `${ctx.lastWrittenNoteText}\n${shown}` : shown;
+        }
+      }
       if (response.toolCalls.length === 0) {
+        let streamedVisualReply = false;
+        if (visualStreamer) {
+          const shown = await visualStreamer.finish({ flushRemainder: true });
+          if (shown) {
+            streamedVisualReply = true;
+            ctx.lastWrittenNoteText = ctx.lastWrittenNoteText ? `${ctx.lastWrittenNoteText}\n${shown}` : shown;
+          }
+        }
         // Mark any still-in-progress plan steps cleanly if the model wrapped up
         if (liveTaskPlan().some((st) => st.status === "in_progress")) {
           liveTaskPlan.update((prev) =>
@@ -114,7 +128,7 @@ export async function handleControlFinalReply(ctx: ControlLoopCtx, step: any): P
           completedAt: completedNow,
         });
         playSfx("done");
-        let showedVisualReply = false;
+        let showedVisualReply = streamedVisualReply;
         if (displayText && !ctx.spokeInPreviousToolTurn) {
           const lastUserText =
             runtimeState.liveOriginalGoal ||
@@ -143,7 +157,8 @@ export async function handleControlFinalReply(ctx: ControlLoopCtx, step: any): P
             })
           ) {
             showedVisualReply = await showSilentVisualFallbackNote(displayText, {
-              keepExisting: Boolean(ctx.lastAnnotatedTarget || ctx.pointedToTarget),
+              keepExisting: Boolean(ctx.lastAnnotatedTarget || ctx.pointedToTarget || streamedVisualReply),
+              signal: ctx.signalRef,
             });
           }
         }

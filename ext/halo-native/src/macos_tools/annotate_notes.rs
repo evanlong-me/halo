@@ -222,6 +222,25 @@ pub(super) fn estimate_note_card_height(card_text: &str, card_w: f64, font_size:
     (total_lines.max(1) as f64) * line_h + 32.0
 }
 
+/// Matches `ext/halo-cursor/src/controller/tick.rs` typewriter cadence (`18ms` per tick,
+/// `step_scalars = 1/2/3`) plus a brief `220ms` inter-card breath so multi-card notes reveal
+/// one card at a time instead of dumping together.
+pub fn compute_auto_animate_card_ms(text: &str) -> u64 {
+    let total_u16 = text.encode_utf16().count();
+    if total_u16 == 0 {
+        return 260;
+    }
+    let step_scalars = if total_u16 > 80 {
+        3
+    } else if total_u16 > 36 {
+        2
+    } else {
+        1
+    };
+    let ticks = total_u16.div_ceil(step_scalars) as u64;
+    (ticks * 18 + 220).clamp(260, 2_200)
+}
+
 /// Uses non-intrusive `halo-cursor` auto-animation (no real mouse hijacking) whenever
 /// Accessibility permission is missing or Execution Mode requests `"instant"` / `"execution"` speed.
 pub fn should_use_non_intrusive_note_animation(
@@ -294,7 +313,7 @@ pub(super) fn run_single_progressive_card(
             true,
         );
         if !is_last_card {
-            let wait_ms = ((chars.len() as u64) * 6).clamp(120, 260);
+            let wait_ms = compute_auto_animate_card_ms(text);
             let start = Instant::now();
             while start.elapsed().as_millis() < wait_ms as u128 {
                 if INPUT_CANCEL_GEN.load(Ordering::SeqCst) != my_gen {

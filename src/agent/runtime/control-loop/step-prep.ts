@@ -24,6 +24,7 @@ import {
 } from "../../cursor/status";
 import { circleVirtualCursorAt, clearVirtualCursorAll, clearVirtualCursorCircleOnly, hideVirtualCursor, refreshVirtualCursorCircleHold, resolveTargetCoords, setCursorStatus, triggerCursorPointFromTag } from "../../cursor/coords";
 import { showSilentVisualFallbackNote } from "../../cursor/fallback-note";
+import { ExecutionVisualNoteStreamer } from "../../cursor/visual-streamer";
 import { HandMotorBus, isSoftLiftCapableTool, type BrushWeight } from "../../cursor/hand-bus";
 import { StreamingActionQueue } from "../../tools/action-queue";
 import { getToolsForMode, type ExecutionToolsetGroup } from "../../tools/catalog";
@@ -334,10 +335,23 @@ export async function prepareControlStep(ctx: ControlLoopCtx): Promise<any | nul
       const llmStartedAt = Date.now();
       let llmFirstDeltaAt = 0;
       let llmCompactedRetry = false;
+      const controlStepAbort = new AbortController();
+      runtimeState.currentControlStepAbort = controlStepAbort;
+      const onParentAbortForControl = () => controlStepAbort.abort("cancelled");
+      ctx.signalRef.addEventListener("abort", onParentAbortForControl, { once: true });
+
+      const visualStreamer: ExecutionVisualNoteStreamer | null = controlExecutionMode
+        ? new ExecutionVisualNoteStreamer({
+            signal: controlStepAbort.signal,
+            keepExisting: Boolean(ctx.lastAnnotatedTarget || ctx.pointedToTarget),
+          })
+        : null;
+
       const onTextDelta = (delta: string) => {
         if (!delta || ctx.signalRef.aborted || ctx.runId !== runtimeState.activeRunId) return;
         if (!llmFirstDeltaAt) llmFirstDeltaAt = Date.now();
         streamRawText += delta;
+        visualStreamer?.pushDelta(delta);
         const elapsed = Date.now() - lastStreamPaintAt;
         if (elapsed >= 65) {
           flushStreamPreview();
@@ -349,16 +363,11 @@ export async function prepareControlStep(ctx: ControlLoopCtx): Promise<any | nul
       const onToolCallStart = (toolName: string) => {
         if (ctx.signalRef.aborted || ctx.runId !== runtimeState.activeRunId) return;
         if (!llmFirstDeltaAt) llmFirstDeltaAt = Date.now();
+        visualStreamer?.markToolCallStarted(toolName);
         const label = friendlyToolStatus(toolName);
         agentStatusText.set(label);
         setCursorStatus(label, undefined, "spinner");
       };
-
-      const controlStepAbort = new AbortController();
-      runtimeState.currentControlStepAbort = controlStepAbort;
-      const onParentAbortForControl = () => controlStepAbort.abort("cancelled");
-      ctx.signalRef.addEventListener("abort", onParentAbortForControl, { once: true });
-
 
   return {
     advanceControlBeat, compacted, controlExecutionMode, controlPromptCacheKey,
@@ -366,6 +375,6 @@ export async function prepareControlStep(ctx: ControlLoopCtx): Promise<any | nul
     executeControlToolWithVisualSync, llmCompactedRetry, llmFirstDeltaAt,
     llmStartedAt, onParentAbortForControl, onTextDelta, onToolCallStart,
     response, splitPrompt, streamBubbleId, streamFlushTimer, streamRawText,
-    traceTurnId,
+    traceTurnId, visualStreamer,
   };
 }

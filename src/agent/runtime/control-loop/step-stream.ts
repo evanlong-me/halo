@@ -156,6 +156,7 @@ export async function streamControlStep(ctx: ControlLoopCtx, step: any): Promise
           (controlStepAbort.signal.aborted && controlStepAbort.signal.reason === "human_takeover") ||
           ctx.takeoverPausedInRun
         ) {
+          step.visualStreamer?.cancel();
           ctx.pauseControlRunForTakeover();
           return "stop";
         }
@@ -167,9 +168,11 @@ export async function streamControlStep(ctx: ControlLoopCtx, step: any): Promise
           !ctx.signalRef.aborted &&
           ctx.runId === runtimeState.activeRunId
         ) {
+          step.visualStreamer?.cancel();
           return "continue";
         }
         if (!ctx.signalRef.aborted && ctx.runId === runtimeState.activeRunId && isContextOverflowError(callErr)) {
+          step.visualStreamer?.cancel();
           llmCompactedRetry = true;
           logEvent({
             level: "warn",
@@ -231,6 +234,7 @@ export async function streamControlStep(ctx: ControlLoopCtx, step: any): Promise
             onToolCallStart,
           });
         } else {
+          step.visualStreamer?.cancel();
           logEvent({
             level: "error",
             module: "llm",

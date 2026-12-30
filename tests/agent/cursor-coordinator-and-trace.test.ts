@@ -40,8 +40,62 @@ test("buildLiveCursorPayload always tracks the real macOS system cursor across a
   expect(midMouseThinking.follow).toBe(true);
   expect(midMouseThinking.forceFollow).toBe(true);
 
+  // PTT hold matches Voice Mode hearing label identically (no live transcript words next to cursor)
+  const hearing = buildLiveCursorPayload("hearing");
+  const pttHold = buildLiveCursorPayload("ptt_hold");
+  expect(pttHold.label).toBe("正在听你说…");
+  expect(pttHold.label).toBe(hearing.label);
+
   // PTT standby hides cleanly
   expect(buildLiveCursorPayload("ptt_standby")).toEqual({ cmd: "hide" });
+});
+
+test("ExecutionVisualNoteStreamer emits glass cards progressively as paragraphs arrive and suppresses on annotate_screen", async () => {
+  const { ExecutionVisualNoteStreamer } = await import("../../src/agent/cursor/visual-streamer");
+  const { Native } = await import("../../src/native");
+  const origAnnotate = Native.annotateScreen;
+  const calls: Array<{ text?: string; keepExisting?: boolean }> = [];
+  (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = async (args) => {
+    calls.push({ text: args.text, keepExisting: args.keepExisting });
+    return {
+      ok: true,
+      logicalX: args.x,
+      logicalY: args.y,
+      endX: args.x + 40,
+      endY: args.y,
+      style: "text",
+      drawnMs: 100,
+      cancelled: false,
+    };
+  };
+  try {
+    const streamer = new ExecutionVisualNoteStreamer({ keepExisting: false });
+    streamer.pushDelta("第一段结论：我们已定位到多张卡片同时弹出的原因。");
+    expect(calls.length).toBe(0);
+    streamer.pushDelta("\n\n");
+    await streamer.finish({ flushRemainder: false });
+    expect(calls.length).toBe(1);
+    expect(calls[0].text).toContain("第一段结论");
+    expect(calls[0].keepExisting).toBe(false);
+
+    streamer.pushDelta("第二段补充：现在每张卡片写完再出下一张。");
+    const shown = await streamer.finish({ flushRemainder: true });
+    expect(calls.length).toBe(2);
+    expect(calls[1].text).toContain("第二段补充");
+    expect(calls[1].keepExisting).toBe(true);
+    expect(shown).toContain("第一段结论");
+    expect(shown).toContain("第二段补充");
+
+    // Suppresses queued cards if explicit `annotate_screen` tool takes over
+    calls.length = 0;
+    const suppressed = new ExecutionVisualNoteStreamer();
+    suppressed.markToolCallStarted("annotate_screen");
+    suppressed.pushDelta("这段文字不应该再重复贴出来。\n\n");
+    expect(await suppressed.finish({ flushRemainder: true })).toBe("");
+    expect(calls.length).toBe(0);
+  } finally {
+    (Native as { annotateScreen: typeof Native.annotateScreen }).annotateScreen = origAnnotate;
+  }
 });
 
 

@@ -275,7 +275,7 @@ export async function startLocalLiveSession(params: {
       realtimeSessionMode.set("ptt");
       realtimePttStandby.set(false);
       realtimePttHolding.set(true);
-      realtimeLiveStatus.set("聆听中…");
+      realtimeLiveStatus.set("正在听你说…");
       void Native.voiceStreamSetBargeInEnabled(false).catch(() => undefined);
       interruptLocalSpeech();
       state.callbacks.onBargeIn?.("ptt_press");

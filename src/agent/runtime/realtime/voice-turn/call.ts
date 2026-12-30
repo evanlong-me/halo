@@ -3,6 +3,7 @@ import { callModel } from "../../../../llm/protocol";
 import { resolveEffectiveBaseUrl } from "../../../../llm/providers";
 import { isLocalSpeechBusy, realtimeLiveStatus, syncLiveCursorState } from "../../../live";
 import { setCursorStatus } from "../../../cursor/coords";
+import { ExecutionVisualNoteStreamer } from "../../../cursor/visual-streamer";
 import { buildSplitSystemPrompt, compactConversationIfNeeded, isContextOverflowError } from "../../../memory/context";
 import { recordSessionTokenUsage } from "../../../memory/sessions";
 import { logEvent } from "../../../system/logger";
@@ -28,6 +29,13 @@ export async function executeVoiceTurnModelCall(
     response, liveLlmStartedAt, liveLlmFirstDeltaAt, liveLlmCompacted,
     speech, getStreamingId, beatRecord,
   } = st;
+  let visualStreamer: ExecutionVisualNoteStreamer | null = stepExecutionMode
+    ? new ExecutionVisualNoteStreamer({
+        signal: stepAbort.signal,
+        keepExisting: vt.turnUsedAnnotateScreen,
+      })
+    : null;
+  st.visualStreamer = visualStreamer;
         try {
           response = await callModel({
             preset: ctx.preset,
@@ -67,12 +75,14 @@ export async function executeVoiceTurnModelCall(
               clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.pushDelta(delta);
+              visualStreamer?.pushDelta(delta);
             },
             onToolCallStart: (toolName) => {
               if (stepAbort.signal.aborted || ctx.activeTurnRunId !== vt.myTurnRunId) return;
               clearSlowThinkTimers();
               if (!liveLlmFirstDeltaAt) liveLlmFirstDeltaAt = Date.now();
               speech.markToolCallStarted(toolName);
+              visualStreamer?.markToolCallStarted(toolName);
               // Keep the calm "说话中…" status while Halo is still narrating before a visible
               // desktop action, instead of flashing a premature "点击/快捷键" spinner mid-sentence.
               if (
@@ -108,6 +118,7 @@ export async function executeVoiceTurnModelCall(
             vt.turnAbort.signal.reason === "human_takeover"
           ) {
             speech.cancel();
+            visualStreamer?.cancel();
             if (ctx.activeSpeech === speech) ctx.activeSpeech = null;
             vt.pauseVoiceTurnForTakeover();
             return "break";
@@ -121,6 +132,7 @@ export async function executeVoiceTurnModelCall(
             ctx.activeTurnRunId === vt.myTurnRunId
           ) {
             speech.cancel();
+            visualStreamer?.cancel();
             if (ctx.activeSpeech === speech) ctx.activeSpeech = null;
             return "continue";
           }
@@ -173,6 +185,7 @@ export async function executeVoiceTurnModelCall(
             if (vt.turnAbort.signal.aborted || ctx.activeTurnRunId !== vt.myTurnRunId) return "break";
             if (stepAbort.signal.aborted && stepAbort.signal.reason === "steered") {
               speech.cancel();
+              visualStreamer?.cancel();
               if (ctx.activeSpeech === speech) ctx.activeSpeech = null;
               return "continue";
             }
@@ -189,6 +202,13 @@ export async function executeVoiceTurnModelCall(
             getStreamingId = retryBundle.getStreamingId;
             beatRecord = retryBundle.beatRecord;
             ctx.activeSpeech = speech;
+            visualStreamer = stepExecutionMode
+              ? new ExecutionVisualNoteStreamer({
+                  signal: stepAbort.signal,
+                  keepExisting: vt.turnUsedAnnotateScreen,
+                })
+              : null;
+            st.visualStreamer = visualStreamer;
             const retryVoiceSplit = buildSplitSystemPrompt(
               vt.cachedPromptParts.staticPrefix,
               runtimeState.liveMemorySummary,
@@ -210,10 +230,12 @@ export async function executeVoiceTurnModelCall(
               onTextDelta: (delta) => {
                 if (stepAbort.signal.aborted || ctx.activeTurnRunId !== vt.myTurnRunId) return;
                 speech.pushDelta(delta);
+                visualStreamer?.pushDelta(delta);
               },
               onToolCallStart: (toolName) => {
                 if (stepAbort.signal.aborted || ctx.activeTurnRunId !== vt.myTurnRunId) return;
                 speech.markToolCallStarted(toolName);
+                visualStreamer?.markToolCallStarted(toolName);
                 const label = friendlyToolStatus(toolName);
                 realtimeLiveStatus.set(label);
                 setCursorStatus(label, undefined, "spinner", undefined, {
@@ -222,6 +244,7 @@ export async function executeVoiceTurnModelCall(
               },
             });
           } else {
+            visualStreamer?.cancel();
             if (!stepAbort.signal.aborted) {
               logEvent({
                 level: "error",
@@ -249,7 +272,7 @@ export async function executeVoiceTurnModelCall(
 
   Object.assign(st, {
     response, liveLlmStartedAt, liveLlmFirstDeltaAt, liveLlmCompacted,
-    speech, getStreamingId, beatRecord,
+    speech, getStreamingId, beatRecord, visualStreamer,
   });
   return "ok";
 }
