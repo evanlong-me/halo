@@ -77,9 +77,15 @@ pub fn stream_audio_is_active() -> bool {
         if st.running && st.last_callback_ms > 0 && now.saturating_sub(st.last_callback_ms) > 1200 {
             st.running = false;
             st.samples.clear();
+            st.last_audible_ms = 0;
             return false;
         }
-        st.running && (!st.samples.is_empty() || tail_until > now)
+        let audible_now = !st.samples.is_empty() || tail_until > now;
+        let active_gen = STREAM_OUT_ACTIVE_TURN_GEN.load(Ordering::Acquire);
+        let bridging_same_turn = st.last_audible_ms > 0
+            && now.saturating_sub(st.last_audible_ms) <= 950
+            && crate::voice::is_tts_in_flight_for_turn(active_gen);
+        st.running && (audible_now || bridging_same_turn)
     }
 }
 
@@ -200,6 +206,7 @@ pub fn stream_audio_play_pcm_with_gen(
                     st.silent_buffers = 0;
                     st.rebuffering = false;
                     st.last_callback_ms = now_epoch_ms();
+                    st.last_audible_ms = 0;
                 }
                 unsafe {
                     for &buf in &e.buffers {
@@ -274,6 +281,7 @@ pub fn stream_audio_soft_barge_in() {
         st.samples.clear();
         st.was_silent = true;
         st.rebuffering = false;
+        st.last_audible_ms = 0;
     }
 }
 
@@ -311,6 +319,7 @@ pub fn stream_audio_stop() {
                 st.was_silent = true;
                 st.rebuffering = false;
                 st.silent_buffers = 0;
+                st.last_audible_ms = 0;
                 st.samples.clear();
             }
             unsafe {

@@ -15,13 +15,14 @@ use candle_core::quantized::{GgmlDType, QMatMul, QStorage, QTensor};
 use candle_core::{DType, Device, Error as CError, Module, Result as CResult, Tensor};
 use candle_nn::{Embedding, VarBuilder};
 use memmap2::Mmap;
-use qwen_tts::audio::tokenizer::v2::{TokenizerV2, config::TokenizerV2Config};
+use qwen_tts::audio::tokenizer::v2::config::TokenizerV2Config;
 use qwen_tts::config::tts_config::Config as QwenTtsConfig;
 use qwen_tts::model::config::GenerateConfig;
 use qwen_tts::text::processing::TextProcessor;
 use safetensors::Dtype as SDtype;
 
 use super::qwen_tts_talker::FastTalker;
+use super::qwen_tts_vocoder::FastAudioDecoder;
 use super::types::{TTS_SYNTH_UPDATED_MS, now_epoch_ms};
 
 pub(super) const Q8_0_BLOCK_SIZE: usize = 32;
@@ -29,7 +30,7 @@ pub(super) const Q8_0_BLOCK_BYTES: usize = 34;
 
 pub(super) struct LoadedQwenTts {
     pub(super) talker: FastTalker,
-    pub(super) audio_tokenizer: TokenizerV2,
+    pub(super) audio_tokenizer: FastAudioDecoder,
     pub(super) text_processor: TextProcessor,
     pub(super) generate_config: GenerateConfig,
     pub(super) config: QwenTtsConfig,
@@ -608,8 +609,8 @@ pub(super) fn load_qwen_tts_components(model_dir: &Path) -> Result<LoadedQwenTts
         VarBuilder::from_mmaped_safetensors(&[tok_weights_path], DType::F32, &device)
             .map_err(|e| format!("load speech_tokenizer safetensors failed: {e}"))?
     };
-    let audio_tokenizer = TokenizerV2::new(tok_cfg, false, tok_vb)
-        .map_err(|e| format!("init TokenizerV2 decoder failed: {e}"))?;
+    let audio_tokenizer = FastAudioDecoder::new(tok_cfg, tok_vb)
+        .map_err(|e| format!("init FastAudioDecoder failed: {e}"))?;
 
     let text_processor = TextProcessor::from_pretrained(model_dir)
         .map_err(|e| format!("load TextProcessor failed: {e}"))?;

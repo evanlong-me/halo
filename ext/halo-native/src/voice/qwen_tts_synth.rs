@@ -6,17 +6,18 @@ use std::time::Instant;
 use candle_core::{DType, IndexOp, Tensor};
 
 use super::qwen_tts_talker::{FastKvCache, FastRng, sample_logits_fast};
+use super::qwen_tts_vocoder::FastAudioStreamState;
 use super::qwen_tts_weights::LoadedQwenTts;
 use super::types::{TTS_SYNTH_UPDATED_MS, now_epoch_ms};
 
-pub(super) const STREAM_LEFT_CONTEXT_FRAMES: usize = 24;
-pub(super) const FIRST_CHUNK_FRAMES: usize = 6;
-pub(super) const CONT_CHUNK_FRAMES: usize = 9;
-/// 12Hz codec = 83.33ms/frame real-time; <= 72ms/frame gives safe headroom for vocoder decode.
-pub(super) const REALTIME_STREAM_MS_PER_FRAME_MAX: f64 = 72.0;
+pub(super) const FIRST_CHUNK_FRAMES: usize = 8;
+pub(super) const CONT_CHUNK_FRAMES: usize = 12;
+pub(super) const CONT_CHUNK_MAX_FRAMES: usize = 28;
+/// 12.5Hz codec = 80.0ms/frame real-time; <= 68ms/frame end-to-end leaves safe headroom.
+pub(super) const REALTIME_STREAM_MS_PER_FRAME_MAX: f64 = 68.0;
 pub(super) const SLOW_GPU_FIRST_SEGMENT_MAX_CHARS: usize = 16;
 pub(super) const SLOW_GPU_SEGMENT_MAX_CHARS: usize = 26;
-pub(super) const FAST_GPU_SEGMENT_MAX_CHARS: usize = 130;
+pub(super) const FAST_GPU_SEGMENT_MAX_CHARS: usize = 76;
 
 pub(super) struct SynthSegmentOutcome {
     pub(super) emitted: bool,
@@ -61,44 +62,39 @@ fn decode_and_emit_chunk(
     loaded: &LoadedQwenTts,
     all_codes: &[Vec<u32>],
     emitted_frames: usize,
+    stream_state: &mut FastAudioStreamState,
     emit: &mut impl FnMut(&[u8], u32) -> Result<(), String>,
-) -> Result<usize, String> {
+) -> Result<(usize, usize), String> {
     let total_frames = all_codes.len();
     if total_frames <= emitted_frames {
-        return Ok(emitted_frames);
+        return Ok((emitted_frames, 0));
     }
-    let ctx_frames = emitted_frames.min(STREAM_LEFT_CONTEXT_FRAMES);
-    let start = emitted_frames - ctx_frames;
-    let window_frames = total_frames - start;
-    let n_groups = all_codes[start].len();
-    let mut flat = Vec::with_capacity(window_frames * n_groups);
-    for frame in &all_codes[start..total_frames] {
+    let new_frames = total_frames - emitted_frames;
+    let n_groups = all_codes[emitted_frames].len();
+    let mut flat = Vec::with_capacity(new_frames * n_groups);
+    for frame in &all_codes[emitted_frames..total_frames] {
         flat.extend_from_slice(frame);
     }
-    let window = Tensor::from_vec(flat, (1, window_frames, n_groups), &loaded.device)
-        .map_err(|e| format!("build codes window failed: {e}"))?;
+    let chunk_codes = Tensor::from_vec(flat, (1, new_frames, n_groups), &loaded.device)
+        .map_err(|e| format!("build codes chunk failed: {e}"))?;
     let wav = loaded
         .audio_tokenizer
-        .decode(&window)
-        .map_err(|e| format!("tokenizer decode failed: {e}"))?;
+        .streaming_step(&chunk_codes, stream_state)
+        .map_err(|e| format!("tokenizer streaming_step failed: {e}"))?;
     let wav_f32 = wav
         .to_dtype(DType::F32)
         .and_then(|t| t.flatten_all())
         .and_then(|t| t.to_vec1::<f32>())
         .map_err(|e| format!("waveform extract failed: {e}"))?;
-    let skip_samples = ctx_frames * loaded.audio_tokenizer.decode_upsample_rate();
-    if skip_samples >= wav_f32.len() {
-        return Ok(total_frames);
-    }
-    let mut pcm = Vec::with_capacity((wav_f32.len() - skip_samples) * 2);
-    for &s in &wav_f32[skip_samples..] {
+    let mut pcm = Vec::with_capacity(wav_f32.len() * 2);
+    for &s in &wav_f32 {
         let clamped = (s * 32767.0).clamp(-32768.0, 32767.0) as i16;
         pcm.extend_from_slice(&clamped.to_le_bytes());
     }
     if !pcm.is_empty() {
         emit(&pcm, loaded.sample_rate)?;
     }
-    Ok(total_frames)
+    Ok((total_frames, new_frames))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -157,11 +153,29 @@ where
         .map_err(|e| format!("prefill forward failed: {e}"))?;
     let prefill_ms = total_started.elapsed().as_secs_f64() * 1000.0;
 
+    let frame_audio_ms = ((loaded.audio_tokenizer.decode_upsample_rate() as f64) * 1000.0)
+        / (loaded.sample_rate.max(1) as f64);
+    let start_buffered_ms = crate::audio_native::stream_audio_buffered_ms();
+    let mut sim_buffered_ms = start_buffered_ms as f64;
+    let mut last_sim_tick: Option<Instant> = if start_buffered_ms > 0 {
+        Some(Instant::now())
+    } else {
+        None
+    };
+    let mut stream_state = loaded.audio_tokenizer.new_stream_state();
     let mut rng = FastRng::from_clock();
     let mut gen_code0: Vec<i64> = Vec::with_capacity(max_new_tokens);
     let mut all_codes: Vec<Vec<u32>> = Vec::with_capacity(max_new_tokens);
     let mut emitted_frames = 0usize;
-    let mut next_chunk_target = first_chunk_frames.max(4);
+    let mut next_chunk_target = if prior_ema_ms_per_frame
+        .is_some_and(|ema| ema > REALTIME_STREAM_MS_PER_FRAME_MAX)
+    {
+        usize::MAX
+    } else if start_buffered_ms >= 900 {
+        first_chunk_frames.max(18)
+    } else {
+        first_chunk_frames.max(6)
+    };
     let mut emitted_any = false;
     let mut streaming_allowed: Option<bool> =
         prior_ema_ms_per_frame.map(|ema| ema <= REALTIME_STREAM_MS_PER_FRAME_MAX);
@@ -212,19 +226,60 @@ where
         TTS_SYNTH_UPDATED_MS.store(now_epoch_ms(), Ordering::Relaxed);
 
         if all_codes.len() >= next_chunk_target {
+            let talker_only_ms =
+                (gen_started.elapsed().as_secs_f64() * 1000.0 - decode_elapsed_ms).max(1.0);
+            let talker_ms_per_frame = talker_only_ms / (all_codes.len() as f64);
             if streaming_allowed.is_none() {
-                let gen_ms = (gen_started.elapsed().as_secs_f64() * 1000.0 - decode_elapsed_ms)
-                    .max(0.0);
-                let observed_ms = gen_ms / (all_codes.len() as f64);
-                streaming_allowed = Some(should_stream_chunks(prior_ema_ms_per_frame, observed_ms));
+                let est_ms = if prior_ema_ms_per_frame.is_some() {
+                    talker_ms_per_frame
+                } else {
+                    talker_ms_per_frame + 10.0
+                };
+                streaming_allowed = Some(should_stream_chunks(prior_ema_ms_per_frame, est_ms));
             }
             if streaming_allowed == Some(true) {
                 let t_dec = Instant::now();
-                emitted_frames =
-                    decode_and_emit_chunk(loaded, &all_codes, emitted_frames, &mut emit)?;
-                decode_elapsed_ms += t_dec.elapsed().as_secs_f64() * 1000.0;
+                let (new_emitted, emitted_new_frames) = decode_and_emit_chunk(
+                    loaded,
+                    &all_codes,
+                    emitted_frames,
+                    &mut stream_state,
+                    &mut emit,
+                )?;
+                let chunk_dec_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
+                decode_elapsed_ms += chunk_dec_ms;
+                emitted_frames = new_emitted;
                 emitted_any = true;
-                next_chunk_target = emitted_frames + CONT_CHUNK_FRAMES;
+
+                let now_inst = Instant::now();
+                if let Some(prev_inst) = last_sim_tick {
+                    let drained = prev_inst.elapsed().as_secs_f64() * 1000.0;
+                    sim_buffered_ms = (sim_buffered_ms - drained).max(0.0);
+                }
+                sim_buffered_ms += (emitted_new_frames as f64) * frame_audio_ms;
+                last_sim_tick = Some(now_inst);
+
+                let effective_elapsed_ms =
+                    prefill_ms.min(180.0) + gen_started.elapsed().as_secs_f64() * 1000.0;
+                let effective_ms_per_frame = effective_elapsed_ms / (emitted_frames.max(1) as f64);
+                let hw_buf_ms = crate::audio_native::stream_audio_buffered_ms() as f64;
+                let runway_ms = if hw_buf_ms > 0.0 {
+                    hw_buf_ms
+                } else {
+                    sim_buffered_ms
+                };
+                if effective_ms_per_frame > REALTIME_STREAM_MS_PER_FRAME_MAX && runway_ms < 640.0 {
+                    streaming_allowed = Some(false);
+                    next_chunk_target = usize::MAX;
+                } else {
+                    let voc_ms_per_frame =
+                        (chunk_dec_ms / (emitted_new_frames.max(1) as f64)).max(0.5);
+                    let est_next_voc_ms = voc_ms_per_frame * (CONT_CHUNK_FRAMES as f64);
+                    let budget_ms = (runway_ms - 180.0 - est_next_voc_ms).max(0.0);
+                    let safe_step = ((budget_ms / talker_ms_per_frame.max(15.0)).floor() as usize)
+                        .clamp(FIRST_CHUNK_FRAMES, CONT_CHUNK_MAX_FRAMES);
+                    next_chunk_target = emitted_frames + safe_step;
+                }
             } else {
                 next_chunk_target = usize::MAX;
             }
@@ -252,26 +307,31 @@ where
         hidden = out.1;
     }
 
-    let ms_per_frame = if all_codes.len() >= 4 {
-        let gen_ms =
-            (gen_started.elapsed().as_secs_f64() * 1000.0 - decode_elapsed_ms).max(0.0);
-        Some(gen_ms / (all_codes.len() as f64))
-    } else {
-        None
-    };
-
     if !cancel_flag.load(Ordering::Relaxed) && all_codes.len() > emitted_frames {
         let t_dec = Instant::now();
-        let _ = decode_and_emit_chunk(loaded, &all_codes, emitted_frames, &mut emit)?;
+        let _ = decode_and_emit_chunk(
+            loaded,
+            &all_codes,
+            emitted_frames,
+            &mut stream_state,
+            &mut emit,
+        )?;
         decode_elapsed_ms += t_dec.elapsed().as_secs_f64() * 1000.0;
         emitted_any = true;
     }
+    let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
+    let ms_per_frame = if all_codes.len() >= 4 && !cancel_flag.load(Ordering::Relaxed) {
+        let effective_total_ms = (total_ms - prefill_ms).max(0.0) + prefill_ms.min(180.0);
+        Some(effective_total_ms / (all_codes.len() as f64))
+    } else {
+        None
+    };
     Ok(SynthSegmentOutcome {
         emitted: emitted_any,
         ms_per_frame,
         frames: all_codes.len(),
         prefill_ms,
         decode_ms: decode_elapsed_ms,
-        total_ms: total_started.elapsed().as_secs_f64() * 1000.0,
+        total_ms,
     })
 }

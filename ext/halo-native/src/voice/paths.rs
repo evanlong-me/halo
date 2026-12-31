@@ -227,6 +227,12 @@ pub fn is_tts_in_flight() -> bool {
     true
 }
 
+pub fn is_tts_in_flight_for_turn(audio_gen: u64) -> bool {
+    audio_gen > 0
+        && CURRENT_TTS_TURN.load(Ordering::Acquire) == audio_gen
+        && is_tts_in_flight()
+}
+
 pub(super) fn refresh_speaking_state() -> bool {
     let mut afplay_active = false;
     if let Ok(mut guard) = speaking_slot().lock() {

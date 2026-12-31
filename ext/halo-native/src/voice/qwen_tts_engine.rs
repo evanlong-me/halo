@@ -313,16 +313,32 @@ fn worker_loop(
     };
 
     let (lock, cv) = &*state_pair;
+    let mut ms_per_frame_ema: Option<f64> = None;
     let has_waiting_job = lock.lock().map(|q| !q.pending.is_empty()).unwrap_or(false);
     if !has_waiting_job {
         let dummy_cancel = AtomicBool::new(false);
         let _ = synthesize_segment_streaming(
             &loaded, "好", "Vivian", "chinese", None, 4, &dummy_cancel, FIRST_CHUNK_FRAMES, None, |_pcm, _sr| Ok(()),
         );
+        if lock.lock().map(|q| q.pending.is_empty()).unwrap_or(false)
+            && let Ok(out) = synthesize_segment_streaming(
+                &loaded,
+                "你好啊",
+                "Vivian",
+                "chinese",
+                None,
+                12,
+                &dummy_cancel,
+                FIRST_CHUNK_FRAMES,
+                None,
+                |_pcm, _sr| Ok(()),
+            )
+        {
+            ms_per_frame_ema = out.ms_per_frame;
+        }
     }
 
     let mut last_synth_turn_id = 0u64;
-    let mut ms_per_frame_ema: Option<f64> = None;
     loop {
         let seg_limit = choose_segment_char_limit(ms_per_frame_ema);
         let (job, extra_count, is_turn_first) = {

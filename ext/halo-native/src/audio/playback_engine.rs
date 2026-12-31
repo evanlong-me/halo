@@ -25,6 +25,7 @@ pub(super) struct StreamOutShared {
     pub(super) disposing: bool,
     pub(super) play_gen: u64,
     pub(super) last_callback_ms: u64,
+    pub(super) last_audible_ms: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -104,6 +105,7 @@ pub(super) extern "C" fn stream_out_callback(
             dst.fill(0);
             st.was_silent = true;
             st.rebuffering = false;
+            st.last_audible_ms = 0;
             st.silent_buffers = st.silent_buffers.saturating_add(1);
             let pause = st.silent_buffers >= 80;
             if pause {
@@ -124,6 +126,7 @@ pub(super) extern "C" fn stream_out_callback(
             if pause {
                 st.running = false;
                 st.rebuffering = false;
+                st.last_audible_ms = 0;
             }
             (pause, st.play_gen, false)
         } else {
@@ -141,6 +144,7 @@ pub(super) extern "C" fn stream_out_callback(
                 if pause {
                     st.running = false;
                     st.rebuffering = false;
+                    st.last_audible_ms = 0;
                 }
                 (pause, st.play_gen, false)
             } else {
@@ -148,6 +152,9 @@ pub(super) extern "C" fn stream_out_callback(
                 let n = st.samples.len().min(cap_samples);
                 for slot in dst.iter_mut().take(n) {
                     *slot = st.samples.pop_front().unwrap_or(0);
+                }
+                if n > 0 {
+                    st.last_audible_ms = now_epoch_ms();
                 }
                 if st.was_silent && n > 1 {
                     let ramp = n.min(48);
@@ -246,6 +253,7 @@ pub(super) fn create_stream_out_engine(sample_rate: u32) -> Result<StreamOutEngi
         disposing: false,
         play_gen: 0,
         last_callback_ms: 0,
+        last_audible_ms: 0,
     })));
 
     let fmt = ca::AudioStreamBasicDescription {

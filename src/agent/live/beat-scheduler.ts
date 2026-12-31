@@ -44,6 +44,8 @@ export interface LiveSpeechBeatSchedulerOptions {
   mustDeliverCoalesceMaxChars?: number;
   /** Enable lightweight self-managed `voiceStreamPoll` pump when running outside an active live mic session (e.g. Control Mode). */
   enableStandalonePolling?: boolean;
+  /** Optional callback notified on stabilized standalone speaking state transitions (for Control Mode cursor/UI). */
+  onStandaloneSpeakingChange?: (speaking: boolean) => void;
   /** Optional audio telemetry probe override (for deterministic unit tests). */
   telemetryProbe?: () => LocalAudioTelemetrySnapshot;
   /** Optional dispatch sink override (defaults to `Native.voiceTtsEnqueue`). */
@@ -78,6 +80,7 @@ export class LiveSpeechBeatScheduler {
   private readonly inFlightHoldMs: number;
   private readonly mustDeliverCoalesceMaxChars: number;
   private readonly enableStandalonePolling: boolean;
+  private readonly onStandaloneSpeakingChange?: (speaking: boolean) => void;
   private readonly telemetryProbe: () => LocalAudioTelemetrySnapshot;
   private readonly dispatchSink: (
     turnGen: number,
@@ -101,6 +104,8 @@ export class LiveSpeechBeatScheduler {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private standalonePollTimer: ReturnType<typeof setInterval> | null = null;
   private standaloneObservedBusy = false;
+  private standaloneReportedSpeaking = false;
+  private standaloneHoldUntilMs = 0;
   private standaloneLastAudio: LocalAudioTelemetrySnapshot = {
     speaking: false,
     ttsInFlight: false,
@@ -114,6 +119,7 @@ export class LiveSpeechBeatScheduler {
     this.inFlightHoldMs = Math.max(0, opts.inFlightHoldMs ?? 220);
     this.mustDeliverCoalesceMaxChars = Math.max(24, opts.mustDeliverCoalesceMaxChars ?? 68);
     this.enableStandalonePolling = Boolean(opts.enableStandalonePolling);
+    this.onStandaloneSpeakingChange = opts.onStandaloneSpeakingChange;
     this.telemetryProbe =
       opts.telemetryProbe ??
       (() =>
@@ -305,18 +311,94 @@ export class LiveSpeechBeatScheduler {
     }
   }
 
+  private resetStandaloneLiveCtx(): void {
+    if (this.enableStandalonePolling && !realtimeLiveActive()) {
+      liveCtx.latestSpeakerActive = false;
+      liveCtx.latestTtsInFlight = false;
+      liveCtx.latestBufferedMs = 0;
+    }
+  }
+
+  private setStandaloneReportedSpeaking(next: boolean): void {
+    if (this.standaloneReportedSpeaking === next) return;
+    this.standaloneReportedSpeaking = next;
+    if (!next) {
+      this.standaloneHoldUntilMs = 0;
+    }
+    try {
+      this.onStandaloneSpeakingChange?.(next);
+    } catch {
+      // Ignore observer errors
+    }
+  }
+
+  /**
+   * Processes one standalone `voiceStreamPoll` telemetry snapshot with a 750ms inter-clause
+   * speaking hold so cursor/UI status does not flicker across brief synthesis/IPC handoffs.
+   * Returns true when playback has completely drained and the standalone poll timer can stop.
+   */
+  applyStandaloneAudioSnapshot(snap: LocalAudioTelemetrySnapshot, nowMs = Date.now()): boolean {
+    this.standaloneLastAudio = snap;
+    if (!realtimeLiveActive()) {
+      liveCtx.latestSpeakerActive = snap.speaking;
+      liveCtx.latestTtsInFlight = snap.ttsInFlight;
+      liveCtx.latestBufferedMs = snap.bufferedMs;
+    }
+    if (snap.speaking || snap.ttsInFlight || snap.bufferedMs > 0) {
+      this.standaloneObservedBusy = true;
+    }
+    this.onAudioTelemetry(snap);
+    if (snap.speaking) {
+      this.standaloneHoldUntilMs = nowMs + 750;
+    }
+    const bridgingClause =
+      !snap.speaking &&
+      this.standaloneReportedSpeaking &&
+      nowMs < this.standaloneHoldUntilMs &&
+      (snap.ttsInFlight || this.hasPendingWork());
+    const effectiveSpeaking = snap.speaking || bridgingClause;
+    this.setStandaloneReportedSpeaking(effectiveSpeaking);
+    if (
+      this.pending.length === 0 &&
+      !this.dispatching &&
+      this.standaloneObservedBusy &&
+      !snap.speaking &&
+      !snap.ttsInFlight &&
+      snap.bufferedMs === 0
+    ) {
+      this.setStandaloneReportedSpeaking(false);
+      this.resetStandaloneLiveCtx();
+      return true;
+    }
+    return false;
+  }
+
   private ensureStandalonePollTimer(): void {
     if (this.standalonePollTimer || this.cancelled || this.disposed) return;
     this.standaloneObservedBusy = false;
     this.standalonePollTimer = setInterval(() => {
-      if (this.cancelled || this.disposed || realtimeLiveActive()) {
+      if (this.cancelled || realtimeLiveActive()) {
+        if (this.standaloneReportedSpeaking) {
+          this.setStandaloneReportedSpeaking(false);
+        }
+        this.resetStandaloneLiveCtx();
         this.stopStandalonePollTimer();
+        if (this.autoDisposeWhenIdle) {
+          this.disposed = true;
+        }
         return;
       }
       void Native.voiceStreamPoll()
         .then((poll) => {
-          if (this.cancelled || this.disposed) {
+          if (this.cancelled || realtimeLiveActive()) {
+            if (this.standaloneReportedSpeaking) {
+              this.setStandaloneReportedSpeaking(false);
+            }
+            this.resetStandaloneLiveCtx();
             this.stopStandalonePollTimer();
+            if (this.autoDisposeWhenIdle) {
+              this.disposed = true;
+            }
             return;
           }
           const snap: LocalAudioTelemetrySnapshot = {
@@ -324,20 +406,12 @@ export class LiveSpeechBeatScheduler {
             ttsInFlight: Boolean(poll?.ttsInFlight),
             bufferedMs: typeof poll?.bufferedMs === "number" ? Math.max(0, poll.bufferedMs) : 0,
           };
-          this.standaloneLastAudio = snap;
-          if (snap.speaking || snap.ttsInFlight || snap.bufferedMs > 0) {
-            this.standaloneObservedBusy = true;
-          }
-          this.onAudioTelemetry(snap);
-          if (
-            this.pending.length === 0 &&
-            !this.dispatching &&
-            this.standaloneObservedBusy &&
-            !snap.speaking &&
-            !snap.ttsInFlight &&
-            snap.bufferedMs === 0
-          ) {
+          const drained = this.applyStandaloneAudioSnapshot(snap);
+          if (drained) {
             this.stopStandalonePollTimer();
+            if (this.autoDisposeWhenIdle) {
+              this.disposed = true;
+            }
           }
         })
         .catch(() => undefined);
@@ -467,6 +541,10 @@ export class LiveSpeechBeatScheduler {
     this.cancelled = true;
     this.clearRetryTimer();
     this.stopStandalonePollTimer();
+    if (this.standaloneReportedSpeaking) {
+      this.setStandaloneReportedSpeaking(false);
+    }
+    this.resetStandaloneLiveCtx();
     const dropped = this.pending.splice(0, this.pending.length);
     for (const item of dropped) {
       try {
@@ -482,10 +560,19 @@ export class LiveSpeechBeatScheduler {
   disposeWhenIdle(): void {
     this.autoDisposeWhenIdle = true;
     if (this.pending.length === 0 && !this.dispatching) {
-      this.disposed = true;
       this.clearRetryTimer();
-      this.stopStandalonePollTimer();
       activeSpeechSchedulers.delete(this);
+      if (!this.standalonePollTimer) {
+        this.disposed = true;
+        if (this.standaloneReportedSpeaking) {
+          this.setStandaloneReportedSpeaking(false);
+        }
+        this.resetStandaloneLiveCtx();
+      } else if (!this.standaloneObservedBusy && !this.standaloneReportedSpeaking) {
+        this.disposed = true;
+        this.stopStandalonePollTimer();
+        this.resetStandaloneLiveCtx();
+      }
     }
   }
 }

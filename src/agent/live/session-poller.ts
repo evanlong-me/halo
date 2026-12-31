@@ -5,6 +5,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   concatBytes,
+  hasScheduledLocalSpeech,
   notifyActiveSpeechSchedulers,
 } from "./audio-telemetry";
 import { syncLiveCursorState } from "./cursor-state";
@@ -24,6 +25,7 @@ export interface LiveAudioCaptureBuffers {
   liveSpeechBytes: number;
   prevGateOpen: boolean;
   prevSpeaking: boolean;
+  speakingHoldUntilMs: number;
   pendingIncompleteText: string;
   pendingIncompleteTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -36,6 +38,7 @@ export function createLiveAudioBuffers(): LiveAudioCaptureBuffers {
     liveSpeechBytes: 0,
     prevGateOpen: false,
     prevSpeaking: false,
+    speakingHoldUntilMs: 0,
     pendingIncompleteText: "",
     pendingIncompleteTimer: null,
   };
@@ -94,8 +97,8 @@ export function runLiveAudioPoller(opts: {
         const rawChunks = (poll.chunks ?? []).map(base64ToBytes).filter((c) => c.byteLength > 0);
         const gateOpen = Boolean(poll.gateOpen);
         const bargeIn = Boolean(poll.bargeIn);
-        const speakerActive = Boolean(poll.speaking);
-        liveCtx.latestSpeakerActive = speakerActive;
+        const rawSpeakerActive = Boolean(poll.speaking);
+        liveCtx.latestSpeakerActive = rawSpeakerActive;
         liveCtx.latestTtsInFlight = Boolean(poll.ttsInFlight);
         liveCtx.latestBufferedMs =
           typeof poll.bufferedMs === "number" ? Math.max(0, poll.bufferedMs) : 0;
@@ -105,23 +108,36 @@ export function runLiveAudioPoller(opts: {
           bufferedMs: liveCtx.latestBufferedMs,
         });
 
-        if (speakerActive !== buf.prevSpeaking) {
-          buf.prevSpeaking = speakerActive;
+        const nowMs = Date.now();
+        if (rawSpeakerActive && !realtimeLiveMuted() && !bargeIn) {
+          buf.speakingHoldUntilMs = nowMs + 750;
+        } else if (realtimeLiveMuted() || bargeIn || gateOpen) {
+          buf.speakingHoldUntilMs = 0;
+        }
+        const bridgingScheduledClause =
+          !rawSpeakerActive &&
+          buf.prevSpeaking &&
+          nowMs < buf.speakingHoldUntilMs &&
+          (liveCtx.latestTtsInFlight || hasScheduledLocalSpeech());
+        const uiSpeakerActive = rawSpeakerActive || bridgingScheduledClause;
+
+        if (uiSpeakerActive !== buf.prevSpeaking) {
+          buf.prevSpeaking = uiSpeakerActive;
           logEvent({
             level: "debug",
             module: "tts",
-            event: speakerActive ? "tts.playback_start" : "tts.playback_end",
+            event: uiSpeakerActive ? "tts.playback_start" : "tts.playback_end",
             mode: state.mode === "ptt" ? "ptt" : "realtime",
             ok: true,
-            msg: speakerActive
+            msg: uiSpeakerActive
               ? "CoreAudio TTS playback started"
               : "CoreAudio TTS playback ended",
           });
           const toolsRunning = Boolean(isExecutingTools?.());
-          if (speakerActive && !realtimeLiveMuted()) {
+          if (uiSpeakerActive && !realtimeLiveMuted()) {
             realtimeLiveStatus.set("说话中…");
             if (!toolsRunning) syncLiveCursorState("speaking");
-          } else if (!speakerActive && !isAssistantBusy() && !state.transcribing) {
+          } else if (!uiSpeakerActive && !isAssistantBusy() && !state.transcribing) {
             const paused = realtimeLivePausedInfo();
             realtimeLiveStatus.set(
               realtimeLiveMuted()
@@ -167,11 +183,11 @@ export function runLiveAudioPoller(opts: {
               mode: "realtime",
               ok: true,
               msg: "Voice barge-in interrupted TTS",
-              data: { reason: "speech_barge_in", speakerActive },
+              data: { reason: "speech_barge_in", speakerActive: rawSpeakerActive },
             });
             onInterruptSpeech();
             state.callbacks.onBargeIn?.("speech_barge_in");
-          } else if (gateOpen && !buf.prevGateOpen && speakerActive) {
+          } else if (gateOpen && !buf.prevGateOpen && rawSpeakerActive) {
             logEvent({
               level: "debug",
               module: "tts",
@@ -179,7 +195,7 @@ export function runLiveAudioPoller(opts: {
               mode: "realtime",
               ok: true,
               msg: "User speech onset interrupted audible TTS",
-              data: { reason: "user_speech_start", speakerActive },
+              data: { reason: "user_speech_start", speakerActive: rawSpeakerActive },
             });
             onInterruptSpeech();
             state.callbacks.onBargeIn?.("user_speech_start");
@@ -227,7 +243,7 @@ export function runLiveAudioPoller(opts: {
               buf.prevGateOpen &&
               !toolsRunning &&
               !isAssistantBusy() &&
-              !speakerActive
+              !uiSpeakerActive
             ) {
               const paused = realtimeLivePausedInfo();
               if (paused) {

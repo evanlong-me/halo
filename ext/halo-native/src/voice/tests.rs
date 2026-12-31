@@ -176,9 +176,18 @@ mod tests {
                 Some("用自然亲切、轻松平实的口语节奏说。"),
             )
             .expect("pure-Rust Qwen3-TTS should synthesize Dylan with instruct on Metal");
+            let audio_ms = (s.pcm.len() as f64 / 2.0) * 1000.0 / (s.sample_rate as f64);
+            let rtf = s.total_ms / audio_ms.max(1.0);
             println!(
-                "[bench] Dylan: load={}ms frames={} prefill={:.1}ms decode={:.1}ms total={:.1}ms ms/frame={:?}",
-                s.load_ms, s.frames, s.prefill_ms, s.decode_ms, s.total_ms, s.ms_per_frame
+                "[bench] Dylan: load={}ms frames={} audio={:.1}ms prefill={:.1}ms decode={:.1}ms total={:.1}ms rtf={:.2}x ms/frame={:?}",
+                s.load_ms, s.frames, audio_ms, s.prefill_ms, s.decode_ms, s.total_ms, rtf, s.ms_per_frame
+            );
+            assert!(
+                s.ms_per_frame.unwrap_or(0.0) * (s.frames as f64) >= s.decode_ms * 0.95,
+                "ms_per_frame must include vocoder decode time: ms_per_frame={:?} frames={} decode_ms={}",
+                s.ms_per_frame,
+                s.frames,
+                s.decode_ms
             );
             (s.pcm, s.sample_rate)
         };
@@ -389,6 +398,7 @@ mod tests {
 
         // Cold start: decide purely from live observed ms/frame
         assert!(!should_stream_chunks(None, 190.0));
+        assert!(!should_stream_chunks(None, 78.0));
         assert!(should_stream_chunks(None, 45.0));
         assert_eq!(choose_segment_char_limit(None), SLOW_GPU_SEGMENT_MAX_CHARS);
 
@@ -482,6 +492,246 @@ mod tests {
         for _ in 0..8 {
             assert_eq!(sample_logits_fast(&logits, &samp, &[], 0, &mut rng).unwrap(), 1);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fast_convnext_and_vocoder_blocks_match_reference_numerically() {
+        use std::collections::HashMap;
+        use candle_core::{DType, Device, Module, Tensor};
+        use candle_nn::VarBuilder;
+        use qwen_tts::audio::decoder::config::TokenizerV2DecoderConfig;
+        use qwen_tts::audio::decoder::residual_unit::DecoderResidualUnit;
+        use qwen_tts::audio::tokenizer::v2::config::TokenizerV2Config;
+        use qwen_tts::audio::tokenizer::v2::convnext::ConvNeXtBlock;
+        use qwen_tts::audio::tokenizer::v2::transformer::TokenizerV2DecoderTransformer;
+        use super::super::qwen_tts_vocoder::{
+            FastAudioDecoder, FastConvNeXtBlock, FastDecoderResidualUnit, FastDecoderTransformer,
+        };
+
+        let dev = Device::Cpu;
+        let make = |shape: &[usize], seed: u32, scale: f32| -> Tensor {
+            let n: usize = shape.iter().product();
+            let vals: Vec<f32> = (0..n)
+                .map(|i| (((i as u32).wrapping_mul(31).wrapping_add(seed)) % 23) as f32 * scale - scale * 11.0)
+                .collect();
+            Tensor::from_vec(vals, shape, &dev).unwrap()
+        };
+        let assert_close = |a: &Tensor, b: &Tensor, label: &str, tol: f32| {
+            assert_eq!(a.dims(), b.dims(), "{label}: shape mismatch");
+            let va: Vec<f32> = a.flatten_all().unwrap().to_vec1().unwrap();
+            let vb: Vec<f32> = b.flatten_all().unwrap().to_vec1().unwrap();
+            let mut max_diff = 0.0_f32;
+            for (x, y) in va.iter().zip(&vb) {
+                let d = (x - y).abs();
+                if d > max_diff {
+                    max_diff = d;
+                }
+            }
+            assert!(max_diff < tol, "{label}: max abs diff {max_diff} >= {tol}");
+        };
+
+        // 1. FastConvNeXtBlock vs upstream ConvNeXtBlock (dim=16, len=19)
+        let dim = 16usize;
+        let mut cn_t: HashMap<String, Tensor> = HashMap::new();
+        cn_t.insert("dwconv.conv.weight".into(), make(&[dim, 1, 7], 3, 0.05));
+        cn_t.insert("dwconv.conv.bias".into(), make(&[dim], 5, 0.02));
+        cn_t.insert("norm.weight".into(), make(&[dim], 7, 0.04));
+        cn_t.insert("norm.bias".into(), make(&[dim], 11, 0.02));
+        cn_t.insert("pwconv1.weight".into(), make(&[dim * 4, dim], 13, 0.03));
+        cn_t.insert("pwconv1.bias".into(), make(&[dim * 4], 17, 0.01));
+        cn_t.insert("pwconv2.weight".into(), make(&[dim, dim * 4], 19, 0.03));
+        cn_t.insert("pwconv2.bias".into(), make(&[dim], 23, 0.01));
+        cn_t.insert("gamma".into(), make(&[dim], 29, 0.02));
+        let cn_vb = VarBuilder::from_tensors(cn_t, DType::F32, &dev);
+        let ref_cn = ConvNeXtBlock::new(dim, cn_vb.clone()).expect("ref ConvNeXtBlock");
+        let fast_cn = FastConvNeXtBlock::new(dim, cn_vb).expect("fast ConvNeXtBlock");
+        let cn_in = make(&[1, dim, 19], 31, 0.08);
+        assert_close(
+            &fast_cn.forward(&cn_in).expect("fast cn forward"),
+            &ref_cn.forward(&cn_in).expect("ref cn forward"),
+            "FastConvNeXtBlock",
+            1e-5,
+        );
+
+        // 2. FastDecoderResidualUnit vs upstream DecoderResidualUnit (dim=16, dilation=3, len=19)
+        let mut ru_t: HashMap<String, Tensor> = HashMap::new();
+        ru_t.insert("act1.alpha".into(), make(&[dim], 37, 0.05));
+        ru_t.insert("act1.beta".into(), make(&[dim], 41, 0.05));
+        ru_t.insert("conv1.conv.weight".into(), make(&[dim, dim, 7], 43, 0.03));
+        ru_t.insert("conv1.conv.bias".into(), make(&[dim], 47, 0.01));
+        ru_t.insert("act2.alpha".into(), make(&[dim], 53, 0.05));
+        ru_t.insert("act2.beta".into(), make(&[dim], 59, 0.05));
+        ru_t.insert("conv2.conv.weight".into(), make(&[dim, dim, 1], 61, 0.04));
+        ru_t.insert("conv2.conv.bias".into(), make(&[dim], 67, 0.01));
+        let ru_vb = VarBuilder::from_tensors(ru_t, DType::F32, &dev);
+        let ref_ru = DecoderResidualUnit::new(dim, 3, ru_vb.clone()).expect("ref DecoderResidualUnit");
+        let fast_ru = FastDecoderResidualUnit::new(dim, 3, ru_vb).expect("fast DecoderResidualUnit");
+        let ru_in = make(&[1, dim, 19], 71, 0.06);
+        assert_close(
+            &fast_ru.forward(&ru_in).expect("fast ru forward"),
+            &ref_ru.forward(&ru_in).expect("ref ru forward"),
+            "FastDecoderResidualUnit",
+            1e-5,
+        );
+
+        // 3. FastDecoderTransformer vs upstream TokenizerV2DecoderTransformer (sliding_window=6, seq_len=15)
+        let tr_cfg = TokenizerV2DecoderConfig {
+            attention_bias: false,
+            latent_dim: 16,
+            codebook_dim: 16,
+            codebook_size: 16,
+            decoder_dim: 32,
+            hidden_size: 16,
+            intermediate_size: 32,
+            layer_scale_initial_scale: 0.01,
+            max_position_embeddings: 256,
+            head_dim: Some(8),
+            num_attention_heads: 2,
+            num_hidden_layers: 2,
+            num_key_value_heads: 2,
+            num_quantizers: 4,
+            rms_norm_eps: 1e-5,
+            rope_theta: 10000.0,
+            sliding_window: 6,
+            upsample_rates: vec![4, 3],
+            upsampling_ratios: vec![2, 2],
+            ..Default::default()
+        };
+        let mut tr_t: HashMap<String, Tensor> = HashMap::new();
+        let insert_transformer = |t: &mut HashMap<String, Tensor>, prefix: &str, cfg: &TokenizerV2DecoderConfig| {
+            let p = |k: &str| if prefix.is_empty() { k.to_string() } else { format!("{prefix}.{k}") };
+            t.insert(p("input_proj.weight"), make(&[cfg.hidden_size, cfg.latent_dim], 101, 0.03));
+            t.insert(p("input_proj.bias"), make(&[cfg.hidden_size], 103, 0.01));
+            t.insert(p("output_proj.weight"), make(&[cfg.latent_dim, cfg.hidden_size], 107, 0.03));
+            t.insert(p("output_proj.bias"), make(&[cfg.latent_dim], 109, 0.01));
+            t.insert(p("norm.weight"), make(&[cfg.hidden_size], 113, 0.05));
+            for i in 0..cfg.num_hidden_layers {
+                let s = 127 + (i as u32) * 41;
+                let lp = p(&format!("layers.{i}"));
+                t.insert(format!("{lp}.input_layernorm.weight"), make(&[cfg.hidden_size], s, 0.05));
+                t.insert(format!("{lp}.post_attention_layernorm.weight"), make(&[cfg.hidden_size], s + 1, 0.05));
+                t.insert(format!("{lp}.self_attn_layer_scale.scale"), make(&[cfg.hidden_size], s + 2, 0.02));
+                t.insert(format!("{lp}.mlp_layer_scale.scale"), make(&[cfg.hidden_size], s + 3, 0.02));
+                let qd = cfg.num_attention_heads * cfg.head_dim.unwrap();
+                let kvd = cfg.num_key_value_heads * cfg.head_dim.unwrap();
+                t.insert(format!("{lp}.self_attn.q_proj.weight"), make(&[qd, cfg.hidden_size], s + 5, 0.03));
+                t.insert(format!("{lp}.self_attn.k_proj.weight"), make(&[kvd, cfg.hidden_size], s + 7, 0.03));
+                t.insert(format!("{lp}.self_attn.v_proj.weight"), make(&[kvd, cfg.hidden_size], s + 11, 0.03));
+                t.insert(format!("{lp}.self_attn.o_proj.weight"), make(&[cfg.hidden_size, qd], s + 13, 0.03));
+                t.insert(format!("{lp}.mlp.gate_proj.weight"), make(&[cfg.intermediate_size, cfg.hidden_size], s + 17, 0.03));
+                t.insert(format!("{lp}.mlp.up_proj.weight"), make(&[cfg.intermediate_size, cfg.hidden_size], s + 19, 0.03));
+                t.insert(format!("{lp}.mlp.down_proj.weight"), make(&[cfg.hidden_size, cfg.intermediate_size], s + 23, 0.03));
+            }
+        };
+        insert_transformer(&mut tr_t, "", &tr_cfg);
+        let tr_vb = VarBuilder::from_tensors(tr_t, DType::F32, &dev);
+        let ref_tr = TokenizerV2DecoderTransformer::new(&tr_cfg, false, tr_vb.clone()).expect("ref transformer");
+        let fast_tr = FastDecoderTransformer::new(&tr_cfg, tr_vb).expect("fast transformer");
+        let tr_in = make(&[1, 15, tr_cfg.latent_dim], 211, 0.08);
+        assert_close(
+            &fast_tr.forward(&tr_in).expect("fast tr forward"),
+            &ref_tr.forward(&tr_in).expect("ref tr forward"),
+            "FastDecoderTransformer",
+            1e-5,
+        );
+
+        // 4. Full FastAudioDecoder stateful streaming equivalence (3 + 4 + 5 + 1 = 13 frames vs single-shot)
+        let mut dec_cfg = tr_cfg;
+        dec_cfg.sliding_window = 5;
+        let tok_cfg = TokenizerV2Config {
+            decode_upsample_rate: 48,
+            decoder_config: dec_cfg.clone(),
+            ..Default::default()
+        };
+        let mut dt: HashMap<String, Tensor> = HashMap::new();
+        let insert_vq = |t: &mut HashMap<String, Tensor>, prefix: &str, n_layers: usize, seed: u32| {
+            t.insert(format!("{prefix}.input_proj.weight"), make(&[8, 16, 1], seed, 0.03));
+            t.insert(format!("{prefix}.output_proj.weight"), make(&[16, 8, 1], seed + 1, 0.03));
+            for i in 0..n_layers {
+                let lp = format!("{prefix}.vq.layers.{i}");
+                let s = seed + 10 + (i as u32) * 7;
+                t.insert(format!("{lp}.project_in.weight"), make(&[8, 8], s, 0.03));
+                t.insert(format!("{lp}.project_out.weight"), make(&[8, 8], s + 1, 0.03));
+                t.insert(format!("{lp}._codebook.cluster_usage"), Tensor::ones(&[16], DType::F32, &dev).unwrap());
+                t.insert(format!("{lp}._codebook.embedding_sum"), make(&[16, 8], s + 2, 0.06));
+            }
+        };
+        insert_vq(&mut dt, "decoder.quantizer.rvq_first", 1, 301);
+        insert_vq(&mut dt, "decoder.quantizer.rvq_rest", 3, 353);
+        dt.insert("decoder.pre_conv.conv.weight".into(), make(&[16, 16, 3], 401, 0.03));
+        dt.insert("decoder.pre_conv.conv.bias".into(), make(&[16], 409, 0.01));
+        insert_transformer(&mut dt, "decoder.pre_transformer", &dec_cfg);
+        for (i, &factor) in dec_cfg.upsampling_ratios.iter().enumerate() {
+            let s = 457 + (i as u32) * 31;
+            dt.insert(format!("decoder.upsample.{i}.0.conv.weight"), make(&[16, 16, factor], s, 0.03));
+            dt.insert(format!("decoder.upsample.{i}.0.conv.bias"), make(&[16], s + 1, 0.01));
+            let cp = format!("decoder.upsample.{i}.1");
+            dt.insert(format!("{cp}.dwconv.conv.weight"), make(&[16, 1, 7], s + 2, 0.04));
+            dt.insert(format!("{cp}.dwconv.conv.bias"), make(&[16], s + 3, 0.01));
+            dt.insert(format!("{cp}.norm.weight"), make(&[16], s + 4, 0.04));
+            dt.insert(format!("{cp}.norm.bias"), make(&[16], s + 5, 0.01));
+            dt.insert(format!("{cp}.pwconv1.weight"), make(&[64, 16], s + 6, 0.03));
+            dt.insert(format!("{cp}.pwconv1.bias"), make(&[64], s + 7, 0.01));
+            dt.insert(format!("{cp}.pwconv2.weight"), make(&[16, 64], s + 8, 0.03));
+            dt.insert(format!("{cp}.pwconv2.bias"), make(&[16], s + 9, 0.01));
+            dt.insert(format!("{cp}.gamma"), make(&[16], s + 10, 0.02));
+        }
+        dt.insert("decoder.decoder.0.conv.weight".into(), make(&[32, 16, 7], 541, 0.03));
+        dt.insert("decoder.decoder.0.conv.bias".into(), make(&[32], 547, 0.01));
+        let mut cur_dim = dec_cfg.decoder_dim;
+        for (i, &rate) in dec_cfg.upsample_rates.iter().enumerate() {
+            let next_dim = cur_dim / 2;
+            let bp = format!("decoder.decoder.{}", i + 1);
+            let s = 563 + (i as u32) * 53;
+            dt.insert(format!("{bp}.block.0.alpha"), make(&[cur_dim], s, 0.05));
+            dt.insert(format!("{bp}.block.0.beta"), make(&[cur_dim], s + 1, 0.05));
+            dt.insert(format!("{bp}.block.1.conv.weight"), make(&[cur_dim, next_dim, 2 * rate], s + 2, 0.03));
+            dt.insert(format!("{bp}.block.1.conv.bias"), make(&[next_dim], s + 3, 0.01));
+            for j in 0..3 {
+                let rp = format!("{bp}.block.{}", j + 2);
+                let rs = s + 11 + (j as u32) * 13;
+                dt.insert(format!("{rp}.act1.alpha"), make(&[next_dim], rs, 0.05));
+                dt.insert(format!("{rp}.act1.beta"), make(&[next_dim], rs + 1, 0.05));
+                dt.insert(format!("{rp}.conv1.conv.weight"), make(&[next_dim, next_dim, 7], rs + 2, 0.03));
+                dt.insert(format!("{rp}.conv1.conv.bias"), make(&[next_dim], rs + 3, 0.01));
+                dt.insert(format!("{rp}.act2.alpha"), make(&[next_dim], rs + 4, 0.05));
+                dt.insert(format!("{rp}.act2.beta"), make(&[next_dim], rs + 5, 0.05));
+                dt.insert(format!("{rp}.conv2.conv.weight"), make(&[next_dim, next_dim, 1], rs + 6, 0.03));
+                dt.insert(format!("{rp}.conv2.conv.bias"), make(&[next_dim], rs + 7, 0.01));
+            }
+            cur_dim = next_dim;
+        }
+        let out_idx = dec_cfg.upsample_rates.len() + 1;
+        dt.insert(format!("decoder.decoder.{out_idx}.alpha"), make(&[cur_dim], 701, 0.05));
+        dt.insert(format!("decoder.decoder.{out_idx}.beta"), make(&[cur_dim], 709, 0.05));
+        dt.insert(format!("decoder.decoder.{}.conv.weight", out_idx + 1), make(&[1, cur_dim, 7], 719, 0.04));
+        dt.insert(format!("decoder.decoder.{}.conv.bias", out_idx + 1), make(&[1], 727, 0.01));
+
+        let dec_vb = VarBuilder::from_tensors(dt, DType::F32, &dev);
+        let fast_dec = FastAudioDecoder::new(tok_cfg, dec_vb).expect("FastAudioDecoder");
+        let code_vals: Vec<u32> = (0..(13 * 4)).map(|i| ((i * 5 + 3) % 16) as u32).collect();
+        let full_codes = Tensor::from_vec(code_vals, (1, 13, 4), &dev).unwrap();
+        let full_wav = fast_dec.decode(&full_codes).expect("single-shot decode");
+        assert_eq!(full_wav.dims(), &[1, 13 * 48]);
+
+        let mut st = fast_dec.new_stream_state();
+        let mut chunks = Vec::new();
+        let mut off = 0usize;
+        for len in [3usize, 4, 5, 1] {
+            let sub = full_codes.narrow(1, off, len).unwrap();
+            off += len;
+            chunks.push(fast_dec.streaming_step(&sub, &mut st).expect("streaming_step"));
+        }
+        let refs: Vec<&Tensor> = chunks.iter().collect();
+        let streamed_wav = Tensor::cat(&refs, 1).expect("cat streamed wav");
+        assert_eq!(streamed_wav.dims(), &[1, 624]);
+        assert_close(
+            &streamed_wav,
+            &full_wav,
+            "FastAudioDecoder streaming_step vs decode",
+            1e-4,
+        );
     }
 
     #[test]

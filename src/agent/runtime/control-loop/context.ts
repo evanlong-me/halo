@@ -274,6 +274,23 @@ export function createControlLoopCtx(
       controlSpeechScheduler = new LiveSpeechBeatScheduler({
         turnGen: nextLocalTurnGen(),
         enableStandalonePolling: true,
+        onStandaloneSpeakingChange: (speaking) => {
+          outcomeSpeaking.set(speaking);
+          if (speaking) {
+            if (!realtimeLiveActive()) {
+              setCursorActivity({
+                id: "standalone_speak",
+                label: "正在说话…",
+                mode: "live",
+                priority: CURSOR_PRIORITY.STANDALONE_SPEAK,
+                keepDetached: false,
+                isWork: true,
+              });
+            }
+          } else {
+            clearCursorActivity("standalone_speak");
+          }
+        },
       });
     }
     return controlSpeechScheduler;

@@ -407,3 +407,58 @@ test("settled thought-speech-action rhythm blocks mid-stream desktop jump-ahead,
   });
   expect(stalled).toBe(false);
 });
+
+test("standalone speaking telemetry bridges brief inter-clause synthesis dips without flickering off and clears cleanly on drain", async () => {
+  const transitions: boolean[] = [];
+  const scheduler = new LiveSpeechBeatScheduler({
+    turnGen: 960,
+    enableStandalonePolling: true,
+    inFlightHoldMs: 0,
+    telemetryProbe: () => ({ speaking: false, ttsInFlight: false, bufferedMs: 0 }),
+    dispatchSink: async () => true,
+    onStandaloneSpeakingChange: (speaking) => {
+      transitions.push(speaking);
+    },
+  });
+
+  // Never reports speaking before first audible audio plays (no fake pre-roll label)
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: false, ttsInFlight: true, bufferedMs: 0 }, 1000),
+  ).toBe(false);
+  expect(transitions).toEqual([]);
+
+  // First audible audio starts speaking
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: true, ttsInFlight: true, bufferedMs: 600 }, 1200),
+  ).toBe(false);
+  expect(transitions).toEqual([true]);
+
+  // Brief dip while next chunk of the same turn is actively synthesizing -> stays steady true!
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: false, ttsInFlight: true, bufferedMs: 0 }, 1450),
+  ).toBe(false);
+  expect(transitions).toEqual([true]);
+
+  // Audio resumes -> still no flicker!
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: true, ttsInFlight: false, bufferedMs: 500 }, 1650),
+  ).toBe(false);
+  expect(transitions).toEqual([true]);
+
+  // Playback fully drains and nothing is in flight or queued -> immediately reports false and signals done
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: false, ttsInFlight: false, bufferedMs: 0 }, 2150),
+  ).toBe(true);
+  expect(transitions).toEqual([true, false]);
+
+  // Hold timeout safety: if ttsInFlight lingers with silence > 750ms, clears speaking cleanly
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: true, ttsInFlight: true, bufferedMs: 400 }, 3000),
+  ).toBe(false);
+  expect(
+    scheduler.applyStandaloneAudioSnapshot({ speaking: false, ttsInFlight: true, bufferedMs: 0 }, 3800),
+  ).toBe(false);
+  expect(transitions).toEqual([true, false, true, false]);
+
+  scheduler.cancelAll();
+});
