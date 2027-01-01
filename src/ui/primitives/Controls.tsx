@@ -214,7 +214,7 @@ export function SegmentedControl<T extends string>(props: {
                 style={{
                   flex: 1,
                   height: innerHeight(),
-                  paddingHorizontal: isSm() ? 7 : 8,
+                  paddingHorizontal: isSm() ? 10 : 12,
                   borderRadius: innerRadius(),
                   borderCurve: "continuous",
                   flexDirection: "row",

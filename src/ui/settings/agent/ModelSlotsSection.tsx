@@ -168,7 +168,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                     </View>
                     <SegmentedControl<ThinkingLevel>
                       size="md"
-                      width={204}
+                      width={224}
                       value={() => controlSlot().fastThinkingLevel}
                       onChange={(lvl) => setControlFastThinkingLevel(lvl)}
                       options={getThinkingLevelOptions()}
@@ -198,7 +198,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                     </View>
                     <SegmentedControl<ThinkingLevel>
                       size="md"
-                      width={204}
+                      width={224}
                       value={() => controlSlot().thinkingLevel}
                       onChange={(lvl) => setModelSlotThinkingLevel("control", lvl)}
                       options={getThinkingLevelOptions()}
@@ -411,7 +411,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                     </Text>
                     <SegmentedControl<ThinkingLevel>
                       size="md"
-                      width={204}
+                      width={224}
                       value={() => backgroundSlot().thinkingLevel}
                       onChange={(lvl) => setModelSlotThinkingLevel("background", lvl)}
                       options={getThinkingLevelOptions()}

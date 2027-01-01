@@ -354,29 +354,16 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
-                      minHeight: 48,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
                       paddingHorizontal: 14,
-                      paddingVertical: 8,
-                      gap: 10,
+                      paddingVertical: 11,
+                      gap: 8,
                     }}
                   >
-                    <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
-                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        {L("显示语言", "Display Language")}
-                      </Text>
-                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        {L(
-                          "跟随系统或手动切换中英文界面",
-                          "Follow macOS or switch between Chinese and English",
-                        )}
-                      </Text>
-                    </View>
+                    <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
+                      {L("显示语言", "Display Language")}
+                    </Text>
                     <SegmentedControl<AppLanguage>
-                      size="sm"
-                      width={204}
+                      size="md"
                       value={appLanguage}
                       onChange={(next) => {
                         setLanguage(next);
@@ -388,6 +375,12 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                         { value: "en", label: "English" },
                       ]}
                     />
+                    <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
+                      {L(
+                        "跟随系统或手动切换中英文界面",
+                        "Follow macOS or switch between Chinese and English",
+                      )}
+                    </Text>
                   </View>
                 </View>
               </View>

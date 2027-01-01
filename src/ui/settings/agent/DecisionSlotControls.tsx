@@ -141,8 +141,8 @@ export function DecisionSlotControls() {
               {L("判断风格", "Confidence")}
             </Text>
             <SegmentedControl<string>
-              size="sm"
-              width={168}
+              size="md"
+              width={220}
               value={() => {
                 const match = CONFIDENCE_PRESETS.find(
                   (opt) => Math.abs(dec().minConfidence - opt.value) < 0.02,
@@ -172,8 +172,8 @@ export function DecisionSlotControls() {
               {L("最长等待", "Timeout")}
             </Text>
             <SegmentedControl<string>
-              size="sm"
-              width={168}
+              size="md"
+              width={220}
               value={() => String(dec().timeoutMs)}
               onChange={(val) => {
                 setDecisionSlotOptions({ timeoutMs: Number(val) });

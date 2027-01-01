@@ -271,7 +271,7 @@ export function HomeView(props: HomeViewProps) {
         <SegmentedControl<InteractionMode>
           size="md"
           pill
-          width={isEnglish() ? 106 : 96}
+          width={isEnglish() ? 116 : 104}
           silent
           value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
           onChange={(nextMode) => switchInteractionMode(nextMode)}

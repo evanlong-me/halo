@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { L } from "../../../i18n";
+import { isEnglish, L } from "../../../i18n";
 import type { McpServerConfig, McpTransport } from "../../../agent/tools/mcp";
 import { inputBoxStyle, SegmentedControl, UIButton } from "../../primitives";
 import { TEXT_BASE, THEME, theme } from "../../theme";
@@ -146,7 +146,7 @@ export function McpServerEditor(props: McpServerEditorProps) {
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <SegmentedControl<McpTransport>
           size="md"
-          width={176}
+          width={isEnglish() ? 228 : 188}
           value={() => transport()}
           onChange={(t) => transport.set(t)}
           options={transportOptions.map((t) => ({

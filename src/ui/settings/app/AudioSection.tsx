@@ -207,7 +207,7 @@ export function createOfflineVoiceRenderers(
           </View>
           <SegmentedControl<"sensevoice" | "qwen">
             size="md"
-            width={220}
+            width={264}
             value={() => (settings().localAsrEngine === "qwen" ? "qwen" : "sensevoice")}
             onChange={(engine) => {
               setLocalAsrEngine(engine);
@@ -244,7 +244,7 @@ export function createOfflineVoiceRenderers(
           </View>
           <SegmentedControl<"execution" | "voice">
             size="md"
-            width={172}
+            width={192}
             value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
             onChange={(mode) => {
               setInteractionMode(mode);
