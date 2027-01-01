@@ -21,7 +21,7 @@
 
 <br />
 
-<img src="./web/public/og-halo.jpg" width="840" alt="Halo" />
+<img src="./assets/preview.jpg" width="840" alt="Halo" />
 
 </div>
 
