@@ -110,6 +110,7 @@ export default async function TermsPage({
           objectPosition="bottom"
           driftVariant="a"
           parallax={8}
+          edgeFade="bottom"
         />
         <div
           aria-hidden="true"

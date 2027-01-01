@@ -15,6 +15,7 @@ export function SkyBackdrop({
   objectPosition = "center",
   driftVariant = "a",
   parallax = 20,
+  edgeFade = "none",
   blurClass = "",
   opacityClass = "opacity-100",
   priority = false,
@@ -24,6 +25,7 @@ export function SkyBackdrop({
   objectPosition?: "center" | "bottom" | "top";
   driftVariant?: "a" | "b";
   parallax?: number;
+  edgeFade?: "none" | "bottom" | "both";
   blurClass?: string;
   opacityClass?: string;
   priority?: boolean;
@@ -88,13 +90,20 @@ export function SkyBackdrop({
         ? "object-top"
         : "object-center";
 
+  const edgeFadeCls =
+    edgeFade === "bottom"
+      ? "halo-backdrop-fade-bottom"
+      : edgeFade === "both"
+        ? "halo-backdrop-fade-both"
+        : "";
+
   return (
     <div
       ref={wrapRef}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 overflow-hidden select-none"
+      className={`pointer-events-none absolute inset-0 overflow-hidden select-none ${edgeFadeCls}`}
     >
-      <div ref={layerRef} className="absolute -inset-6 will-change-transform">
+      <div ref={layerRef} className="absolute -inset-12 will-change-transform">
         <picture className="block h-full w-full">
           {hdrSrc ? (
             <source srcSet={hdrSrc} type="image/jpeg" media="(dynamic-range: high)" />
@@ -111,7 +120,6 @@ export function SkyBackdrop({
           />
         </picture>
       </div>
-      <div className="halo-sunlight-sweep pointer-events-none absolute inset-0" />
     </div>
   );
 }

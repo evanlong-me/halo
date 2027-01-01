@@ -32,7 +32,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
   };
 
   return (
-    <footer className="relative overflow-hidden bg-[#fafaf7] transition-colors duration-250">
+    <footer className="relative overflow-hidden bg-transparent transition-colors duration-250">
       <div className="mx-auto max-w-[1160px] px-4 pt-16 sm:px-8 sm:pt-20">
         <div className="grid grid-cols-1 gap-12 pb-14 md:grid-cols-12 md:gap-8">
           <div className="md:col-span-6">

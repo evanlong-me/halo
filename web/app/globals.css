@@ -121,26 +121,85 @@ body {
   -webkit-backdrop-filter: blur(24px) saturate(145%);
 }
 
-/* Botanical meadow feathering into sunlit cotton canvas */
+/* True cubic S-curve alpha-mask edge feathering so sky & meadow dissolve seamlessly with zero seam */
+.halo-backdrop-fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 78%,
+    rgba(0, 0, 0, 0.92) 84%,
+    rgba(0, 0, 0, 0.68) 90%,
+    rgba(0, 0, 0, 0.3) 95%,
+    rgba(0, 0, 0, 0.06) 98%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 78%,
+    rgba(0, 0, 0, 0.92) 84%,
+    rgba(0, 0, 0, 0.68) 90%,
+    rgba(0, 0, 0, 0.3) 95%,
+    rgba(0, 0, 0, 0.06) 98%,
+    transparent 100%
+  );
+}
+
+.halo-backdrop-fade-both {
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.02) 4%,
+    rgba(0, 0, 0, 0.09) 10%,
+    rgba(0, 0, 0, 0.24) 16%,
+    rgba(0, 0, 0, 0.48) 23%,
+    rgba(0, 0, 0, 0.78) 29%,
+    #000 36%,
+    #000 68%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.48) 83%,
+    rgba(0, 0, 0, 0.2) 90%,
+    rgba(0, 0, 0, 0.05) 96%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.02) 4%,
+    rgba(0, 0, 0, 0.09) 10%,
+    rgba(0, 0, 0, 0.24) 16%,
+    rgba(0, 0, 0, 0.48) 23%,
+    rgba(0, 0, 0, 0.78) 29%,
+    #000 36%,
+    #000 68%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.48) 83%,
+    rgba(0, 0, 0, 0.2) 90%,
+    rgba(0, 0, 0, 0.05) 96%,
+    transparent 100%
+  );
+}
+
+/* Soft translucent daylight veil over mid-section meadows (zero opaque edge bands) */
 .halo-meadow-feather-bento {
   background: linear-gradient(
     180deg,
-    rgb(var(--halo-feather-rgb)) 0%,
-    rgba(var(--halo-feather-rgb), 0.56) 16%,
-    rgba(var(--halo-feather-rgb), 0.42) 52%,
-    rgba(var(--halo-feather-rgb), 0.56) 86%,
-    rgb(var(--halo-feather-rgb)) 100%
+    transparent 0%,
+    rgba(var(--halo-feather-rgb), 0.34) 26%,
+    rgba(var(--halo-feather-rgb), 0.28) 52%,
+    rgba(var(--halo-feather-rgb), 0.34) 76%,
+    transparent 100%
   );
 }
 
 .halo-meadow-feather-closing {
   background: linear-gradient(
     180deg,
-    rgb(var(--halo-feather-rgb)) 0%,
-    rgba(var(--halo-feather-rgb), 0.34) 22%,
-    rgba(var(--halo-feather-rgb), 0.08) 64%,
-    rgba(var(--halo-feather-rgb), 0.82) 96%,
-    rgb(var(--halo-feather-rgb)) 100%
+    transparent 0%,
+    rgba(var(--halo-feather-rgb), 0.38) 28%,
+    rgba(var(--halo-feather-rgb), 0.46) 52%,
+    rgba(var(--halo-feather-rgb), 0.36) 74%,
+    transparent 100%
   );
 }
 
@@ -177,27 +236,6 @@ body {
 .halo-sky-drift-b {
   animation: halo-sky-drift-b 32s ease-in-out infinite;
   will-change: transform;
-}
-
-@keyframes halo-sunlight-sweep {
-  0%, 100% {
-    opacity: 0.14;
-    transform: translate3d(-4%, -2%, 0);
-  }
-  50% {
-    opacity: 0.28;
-    transform: translate3d(4%, 2%, 0);
-  }
-}
-
-.halo-sunlight-sweep {
-  background: radial-gradient(
-    ellipse 55% 44% at 72% 24%,
-    rgba(255, 252, 240, 0.38) 0%,
-    rgba(255, 255, 255, 0.12) 45%,
-    transparent 74%
-  );
-  animation: halo-sunlight-sweep 16s ease-in-out infinite;
 }
 
 /* Crisp zero-blur reveal & directional tab panel glide transitions */
@@ -313,7 +351,6 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .halo-sky-drift-a,
   .halo-sky-drift-b,
-  .halo-sunlight-sweep,
   .halo-view-enter,
   .halo-tab-from-right,
   .halo-tab-from-left,

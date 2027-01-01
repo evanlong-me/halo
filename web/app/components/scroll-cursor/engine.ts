@@ -402,7 +402,6 @@ export function stepScrollCursorFrame(params: {
     state.velY = 0;
     state.scaleVel = 0;
     state.tiltDeg = 0;
-    triggerCursorClick(state, now, home.x + 5, home.y + 5, true);
   }
 
   setAnchorHidden(home.el, state.airborne);

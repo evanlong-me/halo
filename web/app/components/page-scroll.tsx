@@ -11,7 +11,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useI18n } from "./i18n-context";
 
 interface ScrollStateContextValue {
   scrolled: boolean;
@@ -40,25 +39,11 @@ const TRACK_Y =
 const THUMB_Y =
   "w-full rounded-full bg-ink/20 transition-colors duration-150 hover:bg-ink/40";
 
-const CHAPTERS = [
-  { id: "top", zh: "首页", en: "Top" },
-  { id: "scenarios", zh: "场景", en: "Scenarios" },
-  { id: "modes", zh: "方式", en: "Talk" },
-  { id: "architecture", zh: "体验", en: "Core" },
-  { id: "models", zh: "模型", en: "Models" },
-  { id: "closing", zh: "加入", en: "Join" },
-] as const;
-
 export function PageScroll({ children }: { children: ReactNode }) {
-  const { locale } = useI18n();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [activeIdx, setActiveIdx] = useState(0);
   const pathname = usePathname();
-  const isEn = locale === "en";
-  const showChapterRail =
-    pathname === "/zh" || pathname === "/en" || pathname === "/zh/" || pathname === "/en/";
 
   useEffect(() => {
     const vp = viewportRef.current;
@@ -77,32 +62,16 @@ export function PageScroll({ children }: { children: ReactNode }) {
   useEffect(() => {
     const vp = viewportRef.current;
     const onScroll = () => {
-      const useInner = Boolean(vp && vp.scrollHeight > vp.clientHeight + 2 && window.innerWidth >= 768);
+      const useInner = Boolean(
+        vp && vp.scrollHeight > vp.clientHeight + 2 && window.innerWidth >= 768,
+      );
       const top = useInner && vp ? vp.scrollTop : window.scrollY;
-      const max = useInner && vp
-        ? Math.max(1, vp.scrollHeight - vp.clientHeight)
-        : Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      const max =
+        useInner && vp
+          ? Math.max(1, vp.scrollHeight - vp.clientHeight)
+          : Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       setScrolled(top > 18);
       setProgress(Math.max(0, Math.min(1, top / max)));
-
-      if (top < 60) {
-        setActiveIdx(0);
-        return;
-      }
-      if (top >= max - 60) {
-        setActiveIdx(CHAPTERS.length - 1);
-        return;
-      }
-      const probeY = window.innerHeight * 0.45;
-      let current = 0;
-      for (let i = 1; i < CHAPTERS.length; i += 1) {
-        const el = document.getElementById(CHAPTERS[i]!.id);
-        if (!el) continue;
-        if (el.getBoundingClientRect().top <= probeY) {
-          current = i;
-        }
-      }
-      setActiveIdx(current);
     };
     onScroll();
     vp?.addEventListener("scroll", onScroll, { passive: true });
@@ -144,54 +113,6 @@ export function PageScroll({ children }: { children: ReactNode }) {
             {children}
           </ScrollArea.Content>
         </ScrollArea.Viewport>
-
-        {/* Precision Minimalist Horizontal Tick Index (home page only; adapts cleanly between Hero & Light/Dark sections) */}
-        {showChapterRail ? (
-        <nav
-          aria-label={isEn ? "Section index" : "页面章节导航"}
-          className="group/rail fixed top-1/2 right-7 z-40 hidden -translate-y-1/2 flex-col items-end gap-1 xl:flex"
-        >
-          {CHAPTERS.map((ch, idx) => {
-            const active = idx === activeIdx;
-            const onSky = activeIdx === 0 && !scrolled;
-            return (
-              <button
-                key={ch.id}
-                type="button"
-                aria-current={active ? "location" : undefined}
-                onClick={() => scrollToElement(ch.id)}
-                className="group flex h-6 items-center justify-end gap-3 text-right outline-none"
-              >
-                <span
-                  className={`text-[11.5px] leading-none font-medium tracking-[-0.01em] transition-[opacity,transform,color] duration-200 ${
-                    active
-                      ? onSky
-                        ? "translate-x-0 text-white opacity-100"
-                        : "translate-x-0 text-ink opacity-100"
-                      : onSky
-                        ? "translate-x-1 text-white/75 opacity-0 group-hover/rail:translate-x-0 group-hover/rail:opacity-75 group-hover:!text-white group-hover:!opacity-100"
-                        : "translate-x-1 text-ink-muted opacity-0 group-hover/rail:translate-x-0 group-hover/rail:opacity-65 group-hover:!text-ink group-hover:!opacity-100"
-                  }`}
-                >
-                  {isEn ? ch.en : ch.zh}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={`block h-[1.5px] rounded-full transition-[width,background-color,box-shadow] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    active
-                      ? onSky
-                        ? "w-5 bg-white shadow-[0_1px_8px_rgba(14,42,82,0.35)]"
-                        : "w-5 bg-[#1f7a5c]"
-                      : onSky
-                        ? "w-2 bg-white/45 group-hover:w-3.5 group-hover:bg-white/85"
-                        : "w-2 bg-ink/24 group-hover:w-3.5 group-hover:bg-ink/60"
-                  }`}
-                />
-              </button>
-            );
-          })}
-        </nav>
-        ) : null}
 
         <ScrollArea.Scrollbar orientation="vertical" className={`${TRACK_Y} max-md:hidden`}>
           <ScrollArea.Thumb className={THUMB_Y} />

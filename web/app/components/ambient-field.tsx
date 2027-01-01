@@ -102,30 +102,30 @@ export function HaloAmbientField() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Warm sunlit cotton-paper & alpine meadow atmosphere
+      // Seamless sunlit cotton-porcelain atmosphere across the whole scroll journey
       const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-      baseGrad.addColorStop(0, "#fbfaf6");
-      baseGrad.addColorStop(0.5, "#fafaf7");
-      baseGrad.addColorStop(1, "#f4f6f0");
+      baseGrad.addColorStop(0, "#fafaf7");
+      baseGrad.addColorStop(0.55, "#f8faf6");
+      baseGrad.addColorStop(1, "#f4f7f2");
       ctx.fillStyle = baseGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // Whisper-soft sunlit alpine-sky breath drifting gently across open sections
+      // Gentle sunlit sky-blue breath gliding smoothly with scroll
       const cloudX = w * (0.28 + Math.sin(smoothProgress * Math.PI * 1.8 + t * 0.35) * 0.22);
       const cloudY = h * (0.24 + Math.cos(t * 0.28) * 0.08);
-      const g1 = ctx.createRadialGradient(cloudX, cloudY, 0, cloudX, cloudY, Math.max(w, h) * 0.52);
-      g1.addColorStop(0, "rgba(170, 206, 232, 0.1)");
-      g1.addColorStop(0.5, "rgba(212, 228, 220, 0.05)");
+      const g1 = ctx.createRadialGradient(cloudX, cloudY, 0, cloudX, cloudY, Math.max(w, h) * 0.56);
+      g1.addColorStop(0, "rgba(136, 194, 240, 0.14)");
+      g1.addColorStop(0.5, "rgba(196, 224, 232, 0.07)");
       g1.addColorStop(1, "rgba(250, 250, 247, 0)");
       ctx.fillStyle = g1;
       ctx.fillRect(0, 0, w, h);
 
-      // Warm morning meadow-sunlight hint on opposite diagonal
+      // Soft warm meadow-sunlight wash on opposite diagonal
       const sunX = w * (0.76 - Math.sin(smoothProgress * Math.PI * 1.6 + t * 0.3) * 0.2);
       const sunY = h * 0.78;
-      const g2 = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.max(w, h) * 0.48);
-      g2.addColorStop(0, "rgba(238, 228, 194, 0.16)");
-      g2.addColorStop(0.55, "rgba(214, 228, 204, 0.08)");
+      const g2 = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, Math.max(w, h) * 0.52);
+      g2.addColorStop(0, "rgba(232, 226, 184, 0.16)");
+      g2.addColorStop(0.55, "rgba(206, 228, 196, 0.09)");
       g2.addColorStop(1, "rgba(250, 250, 247, 0)");
       ctx.fillStyle = g2;
       ctx.fillRect(0, 0, w, h);

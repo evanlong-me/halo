@@ -53,6 +53,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
         objectPosition="bottom"
         driftVariant="a"
         parallax={16}
+        edgeFade="both"
       />
       <div
         aria-hidden="true"

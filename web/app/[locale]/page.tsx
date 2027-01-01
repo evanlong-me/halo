@@ -43,6 +43,7 @@ export default async function HomePage({
             objectPosition="bottom"
             driftVariant="a"
             parallax={20}
+            edgeFade="bottom"
             priority
           />
           <div
@@ -50,7 +51,7 @@ export default async function HomePage({
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "linear-gradient(180deg, rgba(10,36,80,0.24) 0%, rgba(12,42,88,0.04) 36%, rgba(12,34,20,0.08) 62%, rgba(8,24,16,0.64) 100%)",
+                "linear-gradient(180deg, rgba(10,36,80,0.22) 0%, rgba(12,42,88,0.02) 34%, rgba(10,28,18,0.16) 58%, rgba(10,28,18,0.48) 72%, rgba(10,28,18,0.56) 84%, rgba(10,28,18,0.18) 94%, rgba(10,28,18,0) 100%)",
             }}
           />
 
@@ -60,7 +61,7 @@ export default async function HomePage({
             </h1>
           </div>
 
-          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-10 pb-16 sm:px-8 sm:pt-12 sm:pb-24">
+          <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-10 pb-24 sm:px-8 sm:pt-12 sm:pb-32">
             <div className="grid grid-cols-1 items-end gap-6 lg:grid-cols-12 lg:gap-10">
               <div className="min-w-0 lg:col-span-6">
                 <p className="max-w-[44ch] text-[15.5px] leading-[1.7] text-white/95 sm:text-[16px]">
@@ -92,15 +93,6 @@ export default async function HomePage({
               </div>
             </div>
           </div>
-
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 h-16"
-            style={{
-              background:
-                "linear-gradient(180deg, rgba(250,250,247,0) 0%, rgba(250,250,247,0.72) 72%, rgb(250,250,247) 100%)",
-            }}
-          />
         </section>
 
         {/* ================= DUAL-MODE INTERACTIVE STAGE ================= */}
@@ -130,6 +122,7 @@ export default async function HomePage({
             objectPosition="bottom"
             driftVariant="b"
             parallax={16}
+            edgeFade="both"
           />
           <div
             aria-hidden="true"
@@ -171,15 +164,6 @@ export default async function HomePage({
               <GitClonePill tone="light" />
             </div>
           </div>
-
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 h-16"
-            style={{
-              background:
-                "linear-gradient(180deg, rgba(250,250,247,0) 0%, rgba(250,250,247,0.72) 72%, rgb(250,250,247) 100%)",
-            }}
-          />
         </section>
       </main>
 

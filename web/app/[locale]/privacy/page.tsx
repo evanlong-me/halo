@@ -110,6 +110,7 @@ export default async function PrivacyPage({
           objectPosition="bottom"
           driftVariant="b"
           parallax={8}
+          edgeFade="bottom"
         />
         <div
           aria-hidden="true"
