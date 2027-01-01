@@ -147,25 +147,25 @@ body {
 /* Soft breeze & cloud micro-motion for sunlit sky & wildflower photographs */
 @keyframes halo-sky-drift-a {
   0% {
-    transform: scale(1.04) translate3d(0%, 0%, 0);
+    transform: scale(1.02) translate3d(0%, 0%, 0);
   }
   50% {
-    transform: scale(1.085) translate3d(-1.1%, -0.6%, 0);
+    transform: scale(1.05) translate3d(-0.8%, -0.4%, 0);
   }
   100% {
-    transform: scale(1.04) translate3d(0%, 0%, 0);
+    transform: scale(1.02) translate3d(0%, 0%, 0);
   }
 }
 
 @keyframes halo-sky-drift-b {
   0% {
-    transform: scale(1.045) translate3d(-0.6%, 0.3%, 0);
+    transform: scale(1.02) translate3d(-0.4%, 0.2%, 0);
   }
   50% {
-    transform: scale(1.09) translate3d(1.0%, -0.6%, 0);
+    transform: scale(1.05) translate3d(0.7%, -0.4%, 0);
   }
   100% {
-    transform: scale(1.045) translate3d(-0.6%, 0.3%, 0);
+    transform: scale(1.02) translate3d(-0.4%, 0.2%, 0);
   }
 }
 

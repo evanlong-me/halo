@@ -76,8 +76,8 @@ export async function generateMetadata({
       images: [
         {
           url: `${SITE_URL}/og-halo.jpg`,
-          width: 1200,
-          height: 630,
+          width: 2400,
+          height: 1260,
           type: "image/jpeg",
           alt: dict.meta.ogAlt,
         },

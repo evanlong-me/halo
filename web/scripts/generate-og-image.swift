@@ -10,15 +10,14 @@ import AppKit
 
 let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let visualsDir = cwd.appendingPathComponent("public/visuals")
-let skyUrl = visualsDir.appendingPathComponent("hero-sky-meadow.webp")
+let skyUrl: URL = CommandLine.arguments.count > 1
+    ? URL(fileURLWithPath: CommandLine.arguments[1])
+    : visualsDir.appendingPathComponent("hero-sky-meadow-v4-hdr.jpg")
 let hudUrl = visualsDir.appendingPathComponent("halo-hud-preview.jpg")
-let outWebUrl = cwd.appendingPathComponent("public/og-halo.jpg")
-let outDesktopUrl = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop/og-halo.jpg")
+let outPngUrl = cwd.appendingPathComponent("public/og-halo-tmp.png")
 
 let canvasW = 2400
 let canvasH = 1260
-let outW = 1200
-let outH = 630
 
 guard let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB),
       let workingP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else {
@@ -93,13 +92,13 @@ hsa.setValue(0.96, forKey: "inputHighlightAmount")
 
 let vib = CIFilter(name: "CIVibrance")!
 vib.setValue(hsa.outputImage!, forKey: kCIInputImageKey)
-vib.setValue(0.44, forKey: "inputAmount")
+vib.setValue(0.14, forKey: "inputAmount")
 
 let cc = CIFilter(name: "CIColorControls")!
 cc.setValue(vib.outputImage!, forKey: kCIInputImageKey)
-cc.setValue(1.32, forKey: kCIInputSaturationKey)
-cc.setValue(1.09, forKey: kCIInputContrastKey)
-cc.setValue(0.005, forKey: kCIInputBrightnessKey)
+cc.setValue(1.06, forKey: kCIInputSaturationKey)
+cc.setValue(1.04, forKey: kCIInputContrastKey)
+cc.setValue(0.0, forKey: kCIInputBrightnessKey)
 
 let gradedSkyFull = clampCI(cc.outputImage!, minVal: 0.0, maxVal: 1.0).cropped(to: rawSky.extent)
 
@@ -386,31 +385,23 @@ NSAttributedString(string: "macOS · Local-first · Open Source", attributes: me
 
 NSGraphicsContext.restoreGraphicsState()
 
-// 8. Downsample 2400x1260 -> exact 1200x630 sRGB JPEG (quality 0.92)
+// 8. Export full 2x Retina 2400x1260 lossless PNG (encoded to 4:4:4 sRGB JPEG downstream)
 guard let fullCG = rep.cgImage else {
     fputs("Failed to finalize 2x bitmap\n", stderr)
     exit(1)
 }
 
-let lanczos = CIFilter(name: "CILanczosScaleTransform")!
-lanczos.setValue(CIImage(cgImage: fullCG), forKey: kCIInputImageKey)
-lanczos.setValue(Double(outW) / Double(canvasW), forKey: "inputScale")
-lanczos.setValue(1.0, forKey: "inputAspectRatio")
-let finalOutCI = clampCI(lanczos.outputImage!, minVal: 0.0, maxVal: 1.0)
-    .cropped(to: CGRect(x: 0, y: 0, width: outW, height: outH))
-
 do {
-    try srgbCtx.writeJPEGRepresentation(
-        of: finalOutCI,
-        to: outWebUrl,
+    try srgbCtx.writePNGRepresentation(
+        of: CIImage(cgImage: fullCG).cropped(to: CGRect(x: 0, y: 0, width: canvasW, height: canvasH)),
+        to: outPngUrl,
+        format: .RGBA8,
         colorSpace: srgbSpace,
-        options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.92]
+        options: [:]
     )
-    try? FileManager.default.removeItem(at: outDesktopUrl)
-    try FileManager.default.copyItem(at: outWebUrl, to: outDesktopUrl)
 } catch {
-    fputs("Failed writing output: \(error)\n", stderr)
+    fputs("Failed writing output PNG: \(error)\n", stderr)
     exit(1)
 }
 
-print("OK: wrote \(outWebUrl.path) and \(outDesktopUrl.path)")
+print("OK: wrote 2400x1260 lossless PNG \(outPngUrl.path) (src=\(skyUrl.lastPathComponent))")

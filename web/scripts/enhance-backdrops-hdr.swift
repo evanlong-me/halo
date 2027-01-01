@@ -3,61 +3,68 @@ import CoreImage
 import ImageIO
 
 struct Job {
-    let input: String
+    let inputName: String
+    let fallbackName: String
     let hdrOutput: String
     let pngOutput: String
+    let targetWidth: Double
     let vibrance: Double
     let saturation: Double
     let contrast: Double
     let brightness: Double
-    let shadowAmount: Double
-    let highlightAmount: Double
+    let sharpenAmount: Double
     let hdrHeadroom: Double
     let highlightThreshold: Double
 }
 
 let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let visualsDir = cwd.appendingPathComponent("public/visuals")
+let masterDir: URL = CommandLine.arguments.count > 1
+    ? URL(fileURLWithPath: CommandLine.arguments[1])
+    : visualsDir
 
 let jobs: [Job] = [
     Job(
-        input: "hero-sky-meadow.webp",
-        hdrOutput: "hero-sky-meadow-v3-hdr.jpg",
-        pngOutput: "hero-sky-meadow-v3-p3.png",
-        vibrance: 0.30,
-        saturation: 1.18,
-        contrast: 1.06,
-        brightness: 0.004,
-        shadowAmount: 0.05,
-        highlightAmount: 0.97,
-        hdrHeadroom: 2.2,
+        inputName: "hero-sky-meadow-master.png",
+        fallbackName: "hero-sky-meadow.webp",
+        hdrOutput: "hero-sky-meadow-v4-hdr.jpg",
+        pngOutput: "hero-sky-meadow-v4-p3.png",
+        targetWidth: 3072,
+        vibrance: 0.14,
+        saturation: 1.06,
+        contrast: 1.04,
+        brightness: 0.0,
+        sharpenAmount: 0.32,
+        hdrHeadroom: 2.3,
         highlightThreshold: 0.56
     ),
     Job(
-        input: "macos-sky-clouds.webp",
-        hdrOutput: "macos-sky-clouds-v3-hdr.jpg",
-        pngOutput: "macos-sky-clouds-v3-p3.png",
-        vibrance: 0.30,
-        saturation: 1.18,
-        contrast: 1.06,
-        brightness: 0.004,
-        shadowAmount: 0.05,
-        highlightAmount: 0.97,
-        hdrHeadroom: 2.2,
+        inputName: "macos-sky-clouds-master.png",
+        fallbackName: "macos-sky-clouds.webp",
+        hdrOutput: "macos-sky-clouds-v4-hdr.jpg",
+        pngOutput: "macos-sky-clouds-v4-p3.png",
+        targetWidth: 3200,
+        vibrance: 0.14,
+        saturation: 1.06,
+        contrast: 1.04,
+        brightness: 0.0,
+        sharpenAmount: 0.30,
+        hdrHeadroom: 2.3,
         highlightThreshold: 0.56
     ),
     Job(
-        input: "meadow-horizon-closing.webp",
-        hdrOutput: "meadow-horizon-closing-v3-hdr.jpg",
-        pngOutput: "meadow-horizon-closing-v3-p3.png",
-        vibrance: 0.42,
-        saturation: 1.30,
-        contrast: 1.09,
-        brightness: 0.004,
-        shadowAmount: 0.04,
-        highlightAmount: 0.96,
-        hdrHeadroom: 2.2,
-        highlightThreshold: 0.54
+        inputName: "meadow-horizon-closing-master.png",
+        fallbackName: "meadow-horizon-closing.webp",
+        hdrOutput: "meadow-horizon-closing-v4-hdr.jpg",
+        pngOutput: "meadow-horizon-closing-v4-p3.png",
+        targetWidth: 3072,
+        vibrance: 0.14,
+        saturation: 1.06,
+        contrast: 1.04,
+        brightness: 0.0,
+        sharpenAmount: 0.32,
+        hdrHeadroom: 2.3,
+        highlightThreshold: 0.56
     ),
 ]
 
@@ -82,7 +89,6 @@ func clamp(_ img: CIImage, minVal: Double = 0.0, maxVal: Double = 1.0) -> CIImag
 }
 
 func makeGainMask(from sdr: CIImage, threshold: Double) -> CIImage {
-    // Convert linear Display P3 RGB to scalar luminance
     let lum = CIFilter(name: "CIColorMatrix")!
     lum.setValue(sdr, forKey: kCIInputImageKey)
     lum.setValue(CIVector(x: 0.22897, y: 0.69174, z: 0.07929, w: 0), forKey: "inputRVector")
@@ -90,7 +96,6 @@ func makeGainMask(from sdr: CIImage, threshold: Double) -> CIImage {
     lum.setValue(CIVector(x: 0.22897, y: 0.69174, z: 0.07929, w: 0), forKey: "inputBVector")
     lum.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
 
-    // Remap [threshold, 1.0] -> [0.0, 1.0] smoothly
     let span = max(0.05, 1.0 - threshold)
     let slope = 1.0 / span
     let bias = -threshold * slope
@@ -103,7 +108,6 @@ func makeGainMask(from sdr: CIImage, threshold: Double) -> CIImage {
     remap.setValue(CIVector(x: bias, y: bias, z: bias, w: 0), forKey: "inputBiasVector")
 
     let clamped = clamp(remap.outputImage!, minVal: 0.0, maxVal: 1.0)
-    // Apply gentle gamma curve so only true sunlit highlights hit maximum headroom
     let gamma = CIFilter(name: "CIGammaAdjust")!
     gamma.setValue(clamped, forKey: kCIInputImageKey)
     gamma.setValue(1.45, forKey: "inputPower")
@@ -111,7 +115,10 @@ func makeGainMask(from sdr: CIImage, threshold: Double) -> CIImage {
 }
 
 for job in jobs {
-    let inputUrl = visualsDir.appendingPathComponent(job.input)
+    let preferredUrl = masterDir.appendingPathComponent(job.inputName)
+    let inputUrl = FileManager.default.fileExists(atPath: preferredUrl.path)
+        ? preferredUrl
+        : visualsDir.appendingPathComponent(job.fallbackName)
     let hdrUrl = visualsDir.appendingPathComponent(job.hdrOutput)
     let pngUrl = visualsDir.appendingPathComponent(job.pngOutput)
 
@@ -120,27 +127,37 @@ for job in jobs {
         exit(1)
     }
 
-    // 1. Subtle shadow/highlight clarity balance
-    let hsa = CIFilter(name: "CIHighlightShadowAdjust")!
-    hsa.setValue(raw, forKey: kCIInputImageKey)
-    hsa.setValue(job.shadowAmount, forKey: "inputShadowAmount")
-    hsa.setValue(job.highlightAmount, forKey: "inputHighlightAmount")
+    // 1. High-fidelity Lanczos upscale to true Retina 3K+ width
+    let scale = job.targetWidth / raw.extent.width
+    let lanczos = CIFilter(name: "CILanczosScaleTransform")!
+    lanczos.setValue(raw, forKey: kCIInputImageKey)
+    lanczos.setValue(scale, forKey: "inputScale")
+    lanczos.setValue(1.0, forKey: "inputAspectRatio")
+    let targetW = Int(round(raw.extent.width * scale))
+    let targetH = Int(round(raw.extent.height * scale))
+    let targetExtent = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+    let upscaled = lanczos.outputImage!.cropped(to: targetExtent)
 
-    // 2. Vibrance boost for crisp, non-muddy sky & foliage
+    // 2. Subtle optical micro-sharpness (zero haloing)
+    let sharpen = CIFilter(name: "CISharpenLuminance")!
+    sharpen.setValue(upscaled, forKey: kCIInputImageKey)
+    sharpen.setValue(job.sharpenAmount, forKey: "inputSharpness")
+    sharpen.setValue(1.0, forKey: "inputRadius")
+
+    // 3. Natural vivid Display P3 polish
     let vib = CIFilter(name: "CIVibrance")!
-    vib.setValue(hsa.outputImage!, forKey: kCIInputImageKey)
+    vib.setValue(sharpen.outputImage!, forKey: kCIInputImageKey)
     vib.setValue(job.vibrance, forKey: "inputAmount")
 
-    // 3. Maximum vivid saturation + luminous contrast
     let cc = CIFilter(name: "CIColorControls")!
     cc.setValue(vib.outputImage!, forKey: kCIInputImageKey)
     cc.setValue(job.saturation, forKey: kCIInputSaturationKey)
     cc.setValue(job.contrast, forKey: kCIInputContrastKey)
     cc.setValue(job.brightness, forKey: kCIInputBrightnessKey)
 
-    let sdr = clamp(cc.outputImage!, minVal: 0.0, maxVal: 1.0).cropped(to: raw.extent)
+    let sdr = clamp(cc.outputImage!, minVal: 0.0, maxVal: 1.0).cropped(to: targetExtent)
 
-    // 4. Construct extended-linear Display P3 HDR image (headroom up to 2.8x SDR white)
+    // 4. Extended-linear Display P3 HDR image (headroom up to 2.3x SDR white)
     let boosted = CIFilter(name: "CIColorMatrix")!
     boosted.setValue(sdr, forKey: kCIInputImageKey)
     boosted.setValue(CIVector(x: job.hdrHeadroom, y: 0, z: 0, w: 0), forKey: "inputRVector")
@@ -152,11 +169,10 @@ for job in jobs {
 
     let blend = CIFilter(name: "CIBlendWithMask")!
     blend.setValue(sdr, forKey: kCIInputBackgroundImageKey)
-    blend.setValue(boosted.outputImage!.cropped(to: raw.extent), forKey: kCIInputImageKey)
+    blend.setValue(boosted.outputImage!.cropped(to: targetExtent), forKey: kCIInputImageKey)
     blend.setValue(mask, forKey: kCIInputMaskImageKey)
-    let hdr = blend.outputImage!.cropped(to: raw.extent)
+    let hdr = blend.outputImage!.cropped(to: targetExtent)
 
-    // 5. Export true HDR Gain Map JPEG (ISO 21496-1 / Apple Gain Map)
     do {
         try ctx.writeJPEGRepresentation(
             of: sdr,
@@ -164,7 +180,7 @@ for job in jobs {
             colorSpace: displayP3,
             options: [
                 CIImageRepresentationOption.hdrImage: hdr,
-                kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.88,
+                kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.94,
             ]
         )
         try ctx.writePNGRepresentation(
@@ -175,17 +191,16 @@ for job in jobs {
             options: [:]
         )
     } catch {
-        fputs("Failed writing outputs for \(job.input): \(error)\n", stderr)
+        fputs("Failed writing outputs for \(job.inputName): \(error)\n", stderr)
         exit(1)
     }
 
-    // Verify ISO 21496-1 HDR gain map exists
     if let src = CGImageSourceCreateWithURL(hdrUrl as CFURL, nil) {
         let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap)
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let w = props?[kCGImagePropertyPixelWidth] ?? 0
         let h = props?[kCGImagePropertyPixelHeight] ?? 0
         let colorModel = props?[kCGImagePropertyProfileName] ?? "unknown"
-        print("OK \(job.hdrOutput): \(w)x\(h), profile=\(colorModel), isoGainMap=\(isoAux != nil)")
+        print("OK \(job.hdrOutput): \(w)x\(h), profile=\(colorModel), isoGainMap=\(isoAux != nil), src=\(inputUrl.lastPathComponent)")
     }
 }
