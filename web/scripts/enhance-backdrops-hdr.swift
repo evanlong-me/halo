@@ -22,42 +22,42 @@ let visualsDir = cwd.appendingPathComponent("public/visuals")
 let jobs: [Job] = [
     Job(
         input: "hero-sky-meadow.webp",
-        hdrOutput: "hero-sky-meadow-v2-hdr.jpg",
-        pngOutput: "hero-sky-meadow-v2-p3.png",
-        vibrance: 0.92,
-        saturation: 1.78,
-        contrast: 1.12,
-        brightness: 0.01,
-        shadowAmount: 0.08,
-        highlightAmount: 0.94,
-        hdrHeadroom: 2.8,
-        highlightThreshold: 0.50
+        hdrOutput: "hero-sky-meadow-v3-hdr.jpg",
+        pngOutput: "hero-sky-meadow-v3-p3.png",
+        vibrance: 0.30,
+        saturation: 1.18,
+        contrast: 1.06,
+        brightness: 0.004,
+        shadowAmount: 0.05,
+        highlightAmount: 0.97,
+        hdrHeadroom: 2.2,
+        highlightThreshold: 0.56
     ),
     Job(
         input: "macos-sky-clouds.webp",
-        hdrOutput: "macos-sky-clouds-v2-hdr.jpg",
-        pngOutput: "macos-sky-clouds-v2-p3.png",
-        vibrance: 0.92,
-        saturation: 1.78,
-        contrast: 1.12,
-        brightness: 0.01,
-        shadowAmount: 0.08,
-        highlightAmount: 0.94,
-        hdrHeadroom: 2.8,
-        highlightThreshold: 0.50
+        hdrOutput: "macos-sky-clouds-v3-hdr.jpg",
+        pngOutput: "macos-sky-clouds-v3-p3.png",
+        vibrance: 0.30,
+        saturation: 1.18,
+        contrast: 1.06,
+        brightness: 0.004,
+        shadowAmount: 0.05,
+        highlightAmount: 0.97,
+        hdrHeadroom: 2.2,
+        highlightThreshold: 0.56
     ),
     Job(
         input: "meadow-horizon-closing.webp",
-        hdrOutput: "meadow-horizon-closing-v2-hdr.jpg",
-        pngOutput: "meadow-horizon-closing-v2-p3.png",
-        vibrance: 1.0,
-        saturation: 1.98,
-        contrast: 1.18,
-        brightness: 0.005,
-        shadowAmount: 0.06,
-        highlightAmount: 0.92,
-        hdrHeadroom: 2.8,
-        highlightThreshold: 0.48
+        hdrOutput: "meadow-horizon-closing-v3-hdr.jpg",
+        pngOutput: "meadow-horizon-closing-v3-p3.png",
+        vibrance: 0.42,
+        saturation: 1.30,
+        contrast: 1.09,
+        brightness: 0.004,
+        shadowAmount: 0.04,
+        highlightAmount: 0.96,
+        hdrHeadroom: 2.2,
+        highlightThreshold: 0.54
     ),
 ]
 
@@ -179,13 +179,13 @@ for job in jobs {
         exit(1)
     }
 
-    // Verify HDR gain map exists
+    // Verify ISO 21496-1 HDR gain map exists
     if let src = CGImageSourceCreateWithURL(hdrUrl as CFURL, nil) {
-        let aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeHDRGainMap)
+        let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap)
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let w = props?[kCGImagePropertyPixelWidth] ?? 0
         let h = props?[kCGImagePropertyPixelHeight] ?? 0
         let colorModel = props?[kCGImagePropertyProfileName] ?? "unknown"
-        print("OK \(job.hdrOutput): \(w)x\(h), profile=\(colorModel), hdrGainMap=\(aux != nil)")
+        print("OK \(job.hdrOutput): \(w)x\(h), profile=\(colorModel), isoGainMap=\(isoAux != nil)")
     }
 }

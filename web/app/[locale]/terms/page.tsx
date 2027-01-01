@@ -105,8 +105,8 @@ export default async function TermsPage({
 
       <div className="pointer-events-none relative -mt-16 h-44 w-full overflow-hidden">
         <SkyBackdrop
-          src="/visuals/meadow-horizon-closing-v2.webp"
-          hdrSrc="/visuals/meadow-horizon-closing-v2-hdr.jpg"
+          src="/visuals/meadow-horizon-closing-v3.webp"
+          hdrSrc="/visuals/meadow-horizon-closing-v3-hdr.jpg"
           objectPosition="bottom"
           driftVariant="a"
           parallax={8}

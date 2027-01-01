@@ -38,8 +38,8 @@ export default async function HomePage({
         {/* ================= HERO ================= */}
         <section className="relative flex min-h-dvh w-full flex-col justify-between overflow-hidden">
           <SkyBackdrop
-            src="/visuals/hero-sky-meadow-v2.webp"
-            hdrSrc="/visuals/hero-sky-meadow-v2-hdr.jpg"
+            src="/visuals/hero-sky-meadow-v3.webp"
+            hdrSrc="/visuals/hero-sky-meadow-v3-hdr.jpg"
             objectPosition="bottom"
             driftVariant="a"
             parallax={20}
@@ -125,8 +125,8 @@ export default async function HomePage({
           className="relative flex min-h-[440px] w-full scroll-mt-24 items-center overflow-hidden sm:min-h-[520px]"
         >
           <SkyBackdrop
-            src="/visuals/meadow-horizon-closing-v2.webp"
-            hdrSrc="/visuals/meadow-horizon-closing-v2-hdr.jpg"
+            src="/visuals/meadow-horizon-closing-v3.webp"
+            hdrSrc="/visuals/meadow-horizon-closing-v3-hdr.jpg"
             objectPosition="bottom"
             driftVariant="b"
             parallax={16}

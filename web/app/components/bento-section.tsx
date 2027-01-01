@@ -48,8 +48,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
       className="relative w-full scroll-mt-24 overflow-hidden"
     >
       <SkyBackdrop
-        src="/visuals/meadow-horizon-closing-v2.webp"
-        hdrSrc="/visuals/meadow-horizon-closing-v2-hdr.jpg"
+        src="/visuals/meadow-horizon-closing-v3.webp"
+        hdrSrc="/visuals/meadow-horizon-closing-v3-hdr.jpg"
         objectPosition="bottom"
         driftVariant="a"
         parallax={16}
