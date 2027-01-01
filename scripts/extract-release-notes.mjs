@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Extract structured GitHub Release notes (and optional concise OTA notes)
- * from CHANGELOG.md, with a Conventional-Commits git-log fallback so a
- * release can never publish an empty "Full Changelog" stub.
+ * Automatically generate 100% English GitHub Release notes (and optional concise
+ * OTA notes) directly from Git commits between the previous release tag and the
+ * target tag/ref.
  *
  * Usage:
  *   node scripts/extract-release-notes.mjs \
@@ -11,7 +11,6 @@
  *     --dmg Halo-0.1.72-macos-arm64.dmg \
  *     --out /tmp/github-release-notes.md \
  *     [--ota-out /tmp/release-notes.md] \
- *     [--changelog CHANGELOG.md] \
  *     [--repo evanlong-me/halo]
  */
 
@@ -35,34 +34,6 @@ function parseArgs(argv) {
   return args;
 }
 
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function extractFromChangelog(changelogPath, version) {
-  if (!fs.existsSync(changelogPath)) return "";
-  const content = fs.readFileSync(changelogPath, "utf8");
-  const lines = content.split(/\r?\n/);
-  const bare = version.replace(/^v/, "");
-  const headerRe = new RegExp(`^##\\s+\\[?v?${escapeRegExp(bare)}\\]?(?:\\s|$|-)`, "i");
-
-  let collecting = false;
-  const collected = [];
-  for (const line of lines) {
-    if (headerRe.test(line)) {
-      collecting = true;
-      continue;
-    }
-    if (collecting && /^##\s+/.test(line)) {
-      break;
-    }
-    if (collecting) {
-      collected.push(line);
-    }
-  }
-  return collected.join("\n").trim();
-}
-
 function gitSafe(args) {
   try {
     return execFileSync("git", args, {
@@ -81,19 +52,79 @@ function findPreviousTag(tag) {
   return "";
 }
 
-function synthesizeFromGitLog(tag, prevTag) {
-  const range = prevTag ? `${prevTag}..${tag}` : tag;
-  const logOut = gitSafe(["log", "--no-merges", "--pretty=format:%s", range]);
-  if (!logOut) return "";
+function capitalize(str) {
+  if (!str) return "";
+  return str[0].toUpperCase() + str.slice(1);
+}
 
-  const subjects = logOut
+function parseConventionalCommit(subject) {
+  const m = subject.match(/^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i);
+  if (!m) {
+    return {
+      type: "other",
+      scope: "",
+      breaking: false,
+      description: capitalize(subject.trim()),
+    };
+  }
+  const type = m[1].toLowerCase();
+  const scope = (m[2] || "").trim();
+  const breaking = Boolean(m[3]);
+  const description = capitalize(m[4].trim());
+  return { type, scope, breaking, description };
+}
+
+function collectCommits(tag, prevTag) {
+  const logArgs = prevTag
+    ? ["log", "--no-merges", "--pretty=format:%h%x09%s", `${prevTag}..${tag}`]
+    : ["log", "--no-merges", "-n", "15", "--pretty=format:%h%x09%s", tag];
+
+  const logOut = gitSafe(logArgs);
+  if (!logOut) return [];
+
+  const all = logOut
     .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .filter((s) => !/^chore\(release\):/i.test(s))
-    .filter((s) => !/^[a-z]+\(web\):/i.test(s));
+    .map((line) => {
+      const tabIdx = line.indexOf("\t");
+      if (tabIdx === -1) return null;
+      const sha = line.slice(0, tabIdx).trim();
+      const subject = line.slice(tabIdx + 1).trim();
+      if (!sha || !subject) return null;
+      return { sha, subject };
+    })
+    .filter(Boolean);
 
-  if (subjects.length === 0) return "";
+  const nonBump = all.filter(
+    (c) => !/^(?:chore|release)(?:\([^)]+\))?:\s*bump version/i.test(c.subject),
+  );
+  const desktopOnly = nonBump.filter((c) => !/^[a-z]+\(web\)(?:!)?:/i.test(c.subject));
+
+  if (desktopOnly.length > 0) return desktopOnly;
+  if (nonBump.length > 0) return nonBump;
+  return all;
+}
+
+function formatGithubBullet(commit, repo) {
+  const { scope, breaking, description } = parseConventionalCommit(commit.subject);
+  const breakingPrefix = breaking ? "**Breaking:** " : "";
+  const link = `([\`${commit.sha}\`](https://github.com/${repo}/commit/${commit.sha}))`;
+  if (scope) {
+    return `- **${scope}**: ${breakingPrefix}${description} ${link}`;
+  }
+  return `- ${breakingPrefix}${description} ${link}`;
+}
+
+function formatOtaBullet(commit) {
+  const { scope, breaking, description } = parseConventionalCommit(commit.subject);
+  const breakingPrefix = breaking ? "Breaking: " : "";
+  if (scope) {
+    return `- ${scope}: ${breakingPrefix}${description}`;
+  }
+  return `- ${breakingPrefix}${description}`;
+}
+
+function buildChangelogSections(commits, repo) {
+  if (commits.length === 0) return "";
 
   const groups = {
     feat: [],
@@ -102,41 +133,33 @@ function synthesizeFromGitLog(tag, prevTag) {
     other: [],
   };
 
-  for (const subj of subjects) {
-    if (/^feat(?:\([^)]+\))?!?:/i.test(subj)) groups.feat.push(subj);
-    else if (/^fix(?:\([^)]+\))?!?:/i.test(subj)) groups.fix.push(subj);
-    else if (/^(?:perf|refactor)(?:\([^)]+\))?!?:/i.test(subj)) groups.perfRefactor.push(subj);
-    else groups.other.push(subj);
+  for (const commit of commits) {
+    const { type } = parseConventionalCommit(commit.subject);
+    if (type === "feat") groups.feat.push(commit);
+    else if (type === "fix") groups.fix.push(commit);
+    else if (type === "perf" || type === "refactor") groups.perfRefactor.push(commit);
+    else groups.other.push(commit);
   }
 
   const sections = [];
   if (groups.feat.length > 0) {
-    sections.push(`### 新增功能 / Added\n${groups.feat.map((s) => `- ${s}`).join("\n")}`);
+    sections.push(`### Features\n${groups.feat.map((c) => formatGithubBullet(c, repo)).join("\n")}`);
   }
   if (groups.fix.length > 0) {
-    sections.push(`### 问题修复 / Fixed\n${groups.fix.map((s) => `- ${s}`).join("\n")}`);
+    sections.push(`### Bug Fixes\n${groups.fix.map((c) => formatGithubBullet(c, repo)).join("\n")}`);
   }
   if (groups.perfRefactor.length > 0) {
     sections.push(
-      `### 优化与重构 / Improved\n${groups.perfRefactor.map((s) => `- ${s}`).join("\n")}`,
+      `### Performance & Refactoring\n${groups.perfRefactor.map((c) => formatGithubBullet(c, repo)).join("\n")}`,
     );
   }
   if (groups.other.length > 0) {
-    sections.push(`### 其他变更 / Other\n${groups.other.map((s) => `- ${s}`).join("\n")}`);
+    sections.push(
+      `### Maintenance & CI\n${groups.other.map((c) => formatGithubBullet(c, repo)).join("\n")}`,
+    );
   }
 
   return sections.join("\n\n");
-}
-
-function buildOtaSummary(bodyMarkdown) {
-  const bullets = bodyMarkdown
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("- "));
-  if (bullets.length > 0) {
-    return bullets.slice(0, 6).join("\n");
-  }
-  return bodyMarkdown.split(/\r?\n/).slice(0, 6).join("\n").trim();
 }
 
 function main() {
@@ -146,38 +169,32 @@ function main() {
   const dmgName = (args.dmg || (version ? `Halo-${version}-macos-arm64.dmg` : "")).trim();
   const outPath = args.out ? path.resolve(args.out) : "";
   const otaOutPath = args["ota-out"] ? path.resolve(args["ota-out"]) : "";
-  const changelogPath = path.resolve(args.changelog || "CHANGELOG.md");
   const repo = (args.repo || "evanlong-me/halo").trim();
 
   if (!version || !outPath) {
-    console.error("Usage: extract-release-notes.mjs --version <ver> --out <file> [--tag <tag>] [--dmg <name>] [--ota-out <file>]");
+    console.error(
+      "Usage: extract-release-notes.mjs --version <ver> --out <file> [--tag <tag>] [--dmg <name>] [--ota-out <file>] [--repo <owner/repo>]",
+    );
     process.exit(1);
   }
 
   const prevTag = findPreviousTag(tag);
-  let body = extractFromChangelog(changelogPath, version);
-  const source = body ? "changelog" : "git-log";
+  const commits = collectCommits(tag, prevTag);
+  const body = buildChangelogSections(commits, repo) || `- Maintenance release \`${tag}\`.`;
 
-  if (!body) {
-    body = synthesizeFromGitLog(tag, prevTag);
-  }
-  if (!body) {
-    body = `- Maintenance release \`${tag}\`.`;
-  }
-
-  const parts = [`## 更新内容 / What's Changed\n\n${body}`];
+  const parts = [`## What's Changed\n\n${body}`];
 
   if (dmgName) {
     parts.push(
       [
-        "### macOS 安装说明（Apple Silicon · macOS 14+）",
+        "### macOS Installation (Apple Silicon · macOS 14+)",
         "",
-        `1. 下载 \`${dmgName}\`，打开后将 \`Halo.app\` 拖入 \`/Applications\`。`,
-        "2. 校验完整性（可选）：",
+        `1. Download \`${dmgName}\`, open it, and drag \`Halo.app\` into \`/Applications\`.`,
+        "2. Verify checksum (optional):",
         "   ```sh",
         "   shasum -a 256 -c SHA256SUMS.txt",
         "   ```",
-        "3. 如首次启动遇到 Gatekeeper 拦截（开源本地签名，未经 Apple 公证），请执行：",
+        "3. If macOS Gatekeeper blocks the first launch (this open-source build uses local signing and is not Apple-notarized), run:",
         "   ```sh",
         "   xattr -cr /Applications/Halo.app",
         "   ```",
@@ -186,7 +203,7 @@ function main() {
   }
 
   if (prevTag && /^v\d+\.\d+\.\d+/.test(tag)) {
-    parts.push(`**完整对比 / Full Changelog**: https://github.com/${repo}/compare/${prevTag}...${tag}`);
+    parts.push(`**Full Changelog**: https://github.com/${repo}/compare/${prevTag}...${tag}`);
   }
 
   const finalNotes = `${parts.join("\n\n")}\n`;
@@ -195,10 +212,16 @@ function main() {
 
   if (otaOutPath) {
     fs.mkdirSync(path.dirname(otaOutPath), { recursive: true });
-    fs.writeFileSync(otaOutPath, `${buildOtaSummary(body)}\n`, "utf8");
+    const otaText =
+      commits.length > 0
+        ? commits.slice(0, 6).map(formatOtaBullet).join("\n")
+        : `- Maintenance release ${tag}.`;
+    fs.writeFileSync(otaOutPath, `${otaText}\n`, "utf8");
   }
 
-  console.log(`Generated release notes for ${tag} (source=${source}, prev=${prevTag || "none"}) -> ${outPath}`);
+  console.log(
+    `Generated English release notes for ${tag} (${commits.length} commits, prev=${prevTag || "none"}) -> ${outPath}`,
+  );
 }
 
 main();

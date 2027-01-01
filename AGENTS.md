@@ -13,7 +13,7 @@
    - 仅 `git add` 桌面端相关文件与根目录配置，确认无 `web/` 改动混入后直接 `git commit` 并 `git push origin main`。
    - **禁止**在计划打 tag 发版的 commit message 中写入 `[skip ci]`（否则 GitHub Actions 会跳过该 tag 触发的 Release workflow）。
 3. **发版与 OTA 更新（全在 GitHub Actions）**
-   - **全量发版（公开 DMG + R2 全量壳 OTA + Webhook）**：递增 `nsh.json` 的 `version` 与 `build`，并在 [`CHANGELOG.md`](CHANGELOG.md) 中新增 `## [v<version>] - YYYY-MM-DD` 具体更新条目（禁止只留空 compare 链接），提交并推送 `main`，等 `CI` 跑完（避免与 `Release` 在同一台 self-hosted runner 上排队），再打并推送 `v<version>` tag；[`.github/workflows/release.yml`](.github/workflows/release.yml) 会通过 [`scripts/extract-release-notes.mjs`](scripts/extract-release-notes.mjs) 自动提取结构化更新日志（若 `CHANGELOG.md` 暂未补充则按 Conventional Commits 自动兜底汇总）、完成校验打包签名、发布 `Halo-<version>-macos-arm64.dmg` 与 `SHA256SUMS.txt` 至 GitHub Releases、上传 `.tar.gz` 与签名 `latest.json` 至 Cloudflare R2 并触发客户端实时推送 Webhook。
+   - **全量发版（公开 DMG + R2 全量壳 OTA + Webhook）**：递增 `nsh.json` 的 `version` 与 `build` 后提交并推送 `main`（桌面端 commit 请使用清晰的英文 Conventional Commit 信息），等 `CI` 跑完（避免与 `Release` 在同一台 self-hosted runner 上排队），再打并推送 `v<version>` tag；[`.github/workflows/release.yml`](.github/workflows/release.yml) 会通过 [`scripts/extract-release-notes.mjs`](scripts/extract-release-notes.mjs) **自动根据上一 tag 至当前 tag 的 Git 提交生成英文版 GitHub Release 更新日志**（含分类列表、可点击 commit SHA、安装与校验说明及 Full Changelog 对比链接）、完成校验打包签名、发布 `Halo-<version>-macos-arm64.dmg` 与 `SHA256SUMS.txt` 至 GitHub Releases、上传 `.tar.gz` 与签名 `latest.json` 至 Cloudflare R2 并触发客户端实时推送 Webhook。
    - **热更新 OTA（仅改动 TS/TSX，不改 Rust 原生桥）**：递增 `nsh.json` 的 `build` 并推送 `main` 后，执行 `gh workflow run release.yml -f mode=hot -f notes "<简短中文更新说明>"`（或在 GitHub Actions UI 手动触发 `Release` 选择 `hot`），自动打包签名 `.nshpkg` 与 `latest.json` 上传至 R2 并触发 Webhook。
 
 ## 2. Web 端（`web/`）标准交付流程（与桌面端分开提交与推送）
