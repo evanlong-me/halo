@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
 import { getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
 import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
@@ -37,15 +38,20 @@ export function NetworkSettingsSection() {
   const net = () => settings().network ?? DEFAULT_NETWORK_CONFIG;
   const modeLabel = () => {
     const m = net().mode;
-    if (m === "direct") return "直连";
-    if (m === "custom") return "自定义代理";
-    return "跟随系统";
+    if (m === "direct") return L("直连", "Direct");
+    if (m === "custom") return L("自定义代理", "Custom");
+    return L("跟随系统", "System");
   };
   const customValidation = () => {
     if (net().mode !== "custom") return null;
-    if (!net().proxyUrl.trim()) return "请填写代理地址 · 如 http://127.0.0.1:7890";
+    if (!net().proxyUrl.trim()) {
+      return L(
+        "请填写代理地址 · 如 http://127.0.0.1:7890",
+        "Enter a proxy URL, e.g. http://127.0.0.1:7890",
+      );
+    }
     const check = validateProxyUrl(net().proxyUrl);
-    return check.ok ? null : (check.error ?? "代理地址格式有误");
+    return check.ok ? null : (check.error ?? L("代理地址格式有误", "Invalid proxy URL format"));
   };
 
   const runProbe = async () => {
@@ -65,7 +71,7 @@ export function NetworkSettingsSection() {
   return (
     <View>
       <SettingsGroupHeader
-        title="网络与代理"
+        title={L("网络与代理", "Network & Proxy")}
         icon={linkIcon}
         right={`${modeLabel()} · ${net().http3Enabled ? "HTTP/3" : "HTTP/2"}`}
         dotColor={
@@ -104,14 +110,15 @@ export function NetworkSettingsSection() {
                   setNetworkConfig({ mode });
                   testStatus.set(null);
                 }}
-                options={NETWORK_MODE_OPTIONS.map((opt) => ({
-                  value: opt.id,
-                  label: opt.label,
-                }))}
+                options={[
+                  { value: "system", label: L("跟随系统", "System") },
+                  { value: "direct", label: L("直连", "Direct") },
+                  { value: "custom", label: L("自定义代理", "Custom") },
+                ]}
               />
             </View>
             <UIButton
-              label={testing() ? "检测中…" : "检测连接"}
+              label={testing() ? L("检测中…", "Testing…") : L("检测连接", "Test")}
               variant="secondary"
               size="md"
               disabled={() => testing()}
@@ -129,8 +136,11 @@ export function NetworkSettingsSection() {
           >
             <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().textFaint }}>
               {sysProxy()
-                ? `系统代理 · ${sysProxy()!.summary}`
-                : "对模型、搜索、离线语音与扩展工具生效"}
+                ? L(`系统代理 · ${sysProxy()!.summary}`, `System proxy · ${sysProxy()!.summary}`)
+                : L(
+                    "对模型、搜索、离线语音与扩展工具生效",
+                    "Applies to models, search, voice downloads, and MCP tools",
+                  )}
             </Text>
             <If
               when={
@@ -140,7 +150,7 @@ export function NetworkSettingsSection() {
               }
             >
               <UIButton
-                label="填入系统代理"
+                label={L("填入系统代理", "Use System")}
                 variant="ghost"
                 size="sm"
                 onPress={() => {
@@ -182,10 +192,13 @@ export function NetworkSettingsSection() {
         >
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
-              优先使用 HTTP/3（QUIC）
+              {L("优先使用 HTTP/3（QUIC）", "Prefer HTTP/3 (QUIC)")}
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-              默认使用 HTTP/2 · 开启后优先走 HTTP/3，不走 HTTP/1.1
+              {L(
+                "默认使用 HTTP/2 · 开启后优先走 HTTP/3，不走 HTTP/1.1",
+                "Uses HTTP/2 by default · prefers HTTP/3 when enabled",
+              )}
             </Text>
           </View>
           <PillToggle
@@ -202,11 +215,14 @@ export function NetworkSettingsSection() {
           <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
             <View style={{ gap: 4 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                代理地址（HTTP / HTTPS / SOCKS5）
+                {L("代理地址（HTTP / HTTPS / SOCKS5）", "Proxy URL (HTTP / HTTPS / SOCKS5)")}
               </Text>
               <Input
                 value={net().proxyUrl}
-                placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                placeholder={L(
+                  "http://127.0.0.1:7890 或 socks5://127.0.0.1:7891",
+                  "http://127.0.0.1:7890 or socks5://127.0.0.1:7891",
+                )}
                 onChange={({ value }) => {
                   setNetworkConfig({ proxyUrl: value });
                   testStatus.set(null);
@@ -222,7 +238,7 @@ export function NetworkSettingsSection() {
 
             <View style={{ gap: 4 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                不走代理的地址（绕过列表）
+                {L("不走代理的地址（绕过列表）", "Bypass list (No Proxy)")}
               </Text>
               <Input
                 value={net().noProxy}

@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { TextView } from "nsh/base";
+import { L } from "../../i18n";
 import { volumeIcon } from "../icons";
 import { isLocalSpeechBusy, realtimeLiveActive } from "../../agent/live";
 import {
@@ -50,12 +51,12 @@ export function DetailOutcomeCard(props: { displayOutcome: () => string }) {
               color: theme().textMuted,
             }}
           >
-            执行结果
+            {L("执行结果", "Outcome")}
           </Text>
         </View>
         <If when={Boolean(props.displayOutcome()) && agentStatus() !== "running"}>
           <UIButton
-            label={isSpeaking() ? "停止播报" : "播报"}
+            label={isSpeaking() ? L("停止播报", "Stop") : L("播报", "Speak")}
             icon={volumeIcon}
             variant="secondary"
             size="sm"
@@ -148,10 +149,10 @@ export function DetailOutcomeCard(props: { displayOutcome: () => string }) {
           <If when={!props.displayOutcome()}>
             <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
               {agentStatus() === "running"
-                ? "等待执行完成…"
+                ? L("等待执行完成…", "Waiting for completion…")
                 : agentStatus() === "error"
-                  ? "任务未完成，暂无播报"
-                  : "暂无播报内容"}
+                  ? L("任务未完成，暂无播报", "Task did not finish — no readout available")
+                  : L("暂无播报内容", "No spoken summary")}
             </Text>
           </If>
         </View>

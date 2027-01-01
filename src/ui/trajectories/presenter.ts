@@ -1,5 +1,6 @@
 import { activityIcon, clockIcon, copyIcon, cpuIcon, eyeIcon, keyboardIcon, layersIcon, linkIcon, mousePointerIcon, refreshIcon, scrollIcon, sparkIcon, trashIcon, typeTextIcon, volumeIcon, zapIcon } from "../icons";
 import type { ImageAsset } from "nsh";
+import { L } from "../../i18n";
 import { formatDurationMs, formatTokenCount, getCloudSessionTokenUsage, type AgentSession, type RecordedStep, type SessionTokenUsage } from "../../agent/memory/sessions";
 import { formatHotkeySymbol } from "../../llm/providers";
 import { THEME, theme } from "../theme";
@@ -8,35 +9,35 @@ import { parsePointTag, parseVoiceToneTag } from "../../agent/voice";
 export function stepKindLabel(kind: RecordedStep["kind"]): string {
   switch (kind) {
     case "click":
-      return "点击";
+      return L("点击", "Click");
     case "move":
-      return "移动";
+      return L("移动", "Move");
     case "drag":
-      return "拖拽";
+      return L("拖拽", "Drag");
     case "scroll":
-      return "滚动";
+      return L("滚动", "Scroll");
     case "type":
-      return "输入";
+      return L("输入", "Type");
     case "hotkey":
-      return "快捷键";
+      return L("快捷键", "Hotkey");
     case "open":
-      return "打开";
+      return L("打开", "Open");
     case "annotate":
-      return "标注";
+      return L("标注", "Annotate");
     case "clipboard":
-      return "剪贴板";
+      return L("剪贴板", "Clipboard");
     case "wait":
     default:
-      return "等待";
+      return L("等待", "Wait");
   }
 }
 
 export const HOME_TRAJECTORY_LIMIT = 3;
 
 export function sessionModeLabel(session: AgentSession): string {
-  if (session.mode === "realtime") return "实时协作";
-  if (session.stepCount > 0) return "桌面流程";
-  return "深度执行";
+  if (session.mode === "realtime") return L("实时协作", "Live Session");
+  if (session.stepCount > 0) return L("桌面流程", "Workflow");
+  return L("深度执行", "Deep Task");
 }
 
 export function formatTokenBadge(usage: SessionTokenUsage): string {

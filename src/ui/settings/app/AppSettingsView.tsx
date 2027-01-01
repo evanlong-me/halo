@@ -1,7 +1,8 @@
-import { chevronsUpDownIcon, downloadIcon, keyboardIcon, shieldIcon, slidersIcon, trashIcon, volumeIcon } from "../../icons";
+import { chevronsUpDownIcon, downloadIcon, globeIcon, keyboardIcon, shieldIcon, slidersIcon, trashIcon, volumeIcon } from "../../icons";
 import { Scroll, Text, View } from "nsh";
 import { Select } from "nsh/base";
 import { isAvailable as desktopAvailable } from "nsh/desktop";
+import { appLanguage, L, type AppLanguage } from "../../../i18n";
 import {
   cancelPttKeyCapture,
   pttCapturingTarget,
@@ -39,6 +40,7 @@ import {
   isSameHotkey,
   isVoiceInteractionMode,
   setInteractionMode,
+  setLanguage,
   setLiveToggleEnabled,
   setLiveToggleHotkey,
   setLocalAsrEngine,
@@ -98,9 +100,9 @@ export function AppSettingsView(props: AppSettingsViewProps) {
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
       <PageHeader
-        title="软件设置"
+        title={L("软件设置", "Settings")}
         onBack={props.onBack}
-        switchLabel="Agent 设置"
+        switchLabel={L("Agent 设置", "Agent Settings")}
         onSwitch={props.onSwitchToAgentSettings}
       />
 
@@ -116,10 +118,10 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           value={props.activeTab}
           onChange={props.onChangeTab}
           options={[
-            { value: "controls", label: "操控" },
+            { value: "controls", label: L("操控", "Controls") },
             {
               value: "audio",
-              label: "语音",
+              label: L("语音", "Voice"),
               dotColor: () =>
                 isLocalVoiceReady()
                   ? null
@@ -127,7 +129,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                     ? theme().rose
                     : theme().amber,
             },
-            { value: "system", label: "系统" },
+            { value: "system", label: L("系统", "System") },
           ]}
         />
       </View>
@@ -144,15 +146,15 @@ export function AppSettingsView(props: AppSettingsViewProps) {
             <View style={{ gap: 16 }}>
               <View>
                 <SettingsGroupHeader
-                  title="快捷键"
+                  title={L("快捷键", "Shortcuts")}
                   icon={keyboardIcon}
-                  right="按 Esc 取消录制"
+                  right={L("按 Esc 取消录制", "Press Esc to cancel")}
                   dotColor={pttCapturingTarget() ? theme().amber : undefined}
                 />
                 <View style={settingsCardStyle()}>
                   {renderHotkeySlot({
                     target: "live_toggle",
-                    title: "实时对话",
+                    title: L("实时对话", "Live Voice"),
                     enabled: () => settings().liveToggleEnabled,
                     onToggleEnabled: () => {
                       const next = !settings().liveToggleEnabled;
@@ -166,7 +168,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   })}
                   {renderHotkeySlot({
                     target: "ptt",
-                    title: "按住说话",
+                    title: L("按住说话", "Push to Talk"),
                     enabled: () => settings().pttEnabled,
                     onToggleEnabled: () => {
                       const next = !settings().pttEnabled;
@@ -180,7 +182,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   })}
                   {renderHotkeySlot({
                     target: "window_toggle",
-                    title: "显示或隐藏窗口",
+                    title: L("显示或隐藏窗口", "Show / Hide Window"),
                     keyLabel: () => props.shortcutLabel() || settings().windowToggleHotkey.label,
                     current: () => settings().windowToggleHotkey,
                     defaultSpec: DEFAULT_WINDOW_TOGGLE_HOTKEY,
@@ -188,7 +190,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   })}
                   {renderHotkeySlot({
                     target: "stop_back",
-                    title: "停止或返回",
+                    title: L("停止或返回", "Stop / Back"),
                     current: () => settings().stopBackHotkey,
                     defaultSpec: DEFAULT_STOP_BACK_HOTKEY,
                     borderedBottom: !isLocalVoiceReady() || (desktopAvailable && !pttTapActive()),
@@ -217,11 +219,14 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                             numberOfLines: 1,
                           }}
                         >
-                          全局快捷键未生效 · 请检查「辅助功能」权限
+                          {L(
+                            "全局快捷键未生效 · 请检查「辅助功能」权限",
+                            "Global shortcuts inactive · check Accessibility permission",
+                          )}
                         </Text>
                       </View>
                       <UIButton
-                        label="去开启"
+                        label={L("去开启", "Grant")}
                         variant="ghost"
                         size="md"
                         tone={() => "amber"}
@@ -259,8 +264,14 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           }}
                         >
                           {voiceReadiness().downloading
-                            ? `离线语音包下载中 ${Math.round(voiceReadiness().progress * 100)}%`
-                            : "按住说话与实时对话需离线语音包"}
+                            ? L(
+                                `离线语音包下载中 ${Math.round(voiceReadiness().progress * 100)}%`,
+                                `Downloading voice packs ${Math.round(voiceReadiness().progress * 100)}%`,
+                              )
+                            : L(
+                                "按住说话与实时对话需离线语音包",
+                                "Push to Talk & Live Voice require offline voice packs",
+                              )}
                         </Text>
                       </View>
                       <UIButton
@@ -279,7 +290,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               </View>
 
               <View>
-                <SettingsGroupHeader title="桌面协同" icon={slidersIcon} />
+                <SettingsGroupHeader title={L("桌面协同", "Desktop Control")} icon={slidersIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -294,10 +305,13 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   >
                     <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                        手动接管自动暂停
+                        {L("手动接管自动暂停", "Pause on Manual Takeover")}
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                        任务中移动鼠标即暂停 · 保留当前进度
+                        {L(
+                          "任务中移动鼠标即暂停 · 保留当前进度",
+                          "Pause when you move the mouse · keeps progress",
+                        )}
                       </Text>
                     </View>
                     <PillToggle
@@ -335,6 +349,49 @@ export function AppSettingsView(props: AppSettingsViewProps) {
           {/* Tab 3: System */}
           <If when={props.activeTab() === "system"}>
             <View style={{ gap: 16 }}>
+              <View>
+                <SettingsGroupHeader title={L("界面语言", "Language")} icon={globeIcon} />
+                <View style={settingsCardStyle()}>
+                  <View
+                    style={{
+                      minHeight: 48,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ gap: 2, flex: 1, minWidth: 0 }}>
+                      <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+                        {L("显示语言", "Display Language")}
+                      </Text>
+                      <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
+                        {L(
+                          "跟随系统或手动切换中英文界面",
+                          "Follow macOS or switch between Chinese and English",
+                        )}
+                      </Text>
+                    </View>
+                    <SegmentedControl<AppLanguage>
+                      size="sm"
+                      width={204}
+                      value={appLanguage}
+                      onChange={(next) => {
+                        setLanguage(next);
+                        playSfx("confirm");
+                      }}
+                      options={[
+                        { value: "system", label: L("跟随系统", "System") },
+                        { value: "zh-CN", label: "中文" },
+                        { value: "en", label: "English" },
+                      ]}
+                    />
+                  </View>
+                </View>
+              </View>
+
               <NetworkSettingsSection />
 
               <WebDavSettingsSection />
@@ -342,7 +399,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
               <UpdateSettingsSection />
 
               <View>
-                <SettingsGroupHeader title="权限" icon={shieldIcon} />
+                <SettingsGroupHeader title={L("权限", "Permissions")} icon={shieldIcon} />
                 <View style={settingsCardStyle()}>
                   <View
                     style={{
@@ -357,7 +414,7 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                   >
                     <View style={{ gap: 2 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 12, fontWeight: "500", color: theme().textPrimary }}>
-                        系统权限
+                        {L("系统权限", "System Permissions")}
                       </Text>
                       <Text
                         style={{
@@ -367,11 +424,14 @@ export function AppSettingsView(props: AppSettingsViewProps) {
                           color: theme().textMuted,
                         }}
                       >
-                        {`已开启 ${coreGranted()}/${coreTotal()}`}
+                        {L(
+                          `已开启 ${coreGranted()}/${coreTotal()}`,
+                          `${coreGranted()}/${coreTotal()} granted`,
+                        )}
                       </Text>
                     </View>
                     <UIButton
-                      label="管理权限"
+                      label={L("管理权限", "Manage")}
                       variant="secondary"
                       size="md"
                       onPress={() => {

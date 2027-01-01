@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
 import { getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
 import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
@@ -42,9 +43,9 @@ export function KnowledgeAndProactiveSettingsSection() {
       {/* Personal Knowledge Base */}
       <View>
         <SettingsGroupHeader
-          title="个人知识库"
+          title={L("个人知识库", "Local Knowledge Base")}
           icon={layersIcon}
-          right={`${totalNotes()} 篇`}
+          right={L(`${totalNotes()} 篇`, `${totalNotes()} notes`)}
           dotColor={settings().knowledgeEnabled ? theme().emerald : undefined}
         />
         <View style={settingsCardStyle()}>
@@ -63,10 +64,13 @@ export function KnowledgeAndProactiveSettingsSection() {
           >
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                启用个人知识库
+                {L("启用个人知识库", "Enable Local Knowledge Base")}
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                沉淀笔记 · 支持只读关联本地 Markdown 目录
+                {L(
+                  "沉淀笔记 · 支持只读关联本地 Markdown 目录",
+                  "Plain-text notes · read-only mounting for Obsidian or Markdown folders",
+                )}
               </Text>
             </View>
             <PillToggle
@@ -81,14 +85,14 @@ export function KnowledgeAndProactiveSettingsSection() {
           <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 10 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <UIButton
-                label="打开目录"
+                label={L("打开目录", "Open Folder")}
                 variant="secondary"
                 size="md"
                 onPress={() => void openKnowledgeFolder()}
               />
               <If when={settings().knowledgeExternalDirs.length > 0}>
                 <UIButton
-                  label={knowledgeScanningExternal() ? "扫描中…" : "重新扫描"}
+                  label={knowledgeScanningExternal() ? L("扫描中…", "Scanning…") : L("重新扫描", "Rescan")}
                   variant="secondary"
                   size="md"
                   onPress={() => {
@@ -102,13 +106,13 @@ export function KnowledgeAndProactiveSettingsSection() {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Input
                 value={newDirDraft()}
-                placeholder="添加本地笔记目录（只读）"
+                placeholder={L("添加本地笔记目录（只读）", "Add a local notes folder (read-only)")}
                 onChange={({ value }) => newDirDraft.set(value)}
                 onSubmit={handleAddExternalDir}
                 style={{ ...inputBoxStyle(), flex: 1 }}
               />
               <UIButton
-                label="添加"
+                label={L("添加", "Add")}
                 variant="secondary"
                 size="input"
                 onPress={handleAddExternalDir}
@@ -139,7 +143,7 @@ export function KnowledgeAndProactiveSettingsSection() {
                           numberOfLines: 1,
                         }}
                       >
-                        {`${dir()} · 仅读取`}
+                        {L(`${dir()} · 仅读取`, `${dir()} · read-only`)}
                       </Text>
                       <IconButton
                         icon={trashIcon}

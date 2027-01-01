@@ -2,6 +2,7 @@ import { createAgentSettingsActions, getFilteredModelsForRole, getSortedProvider
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { L, localizeLabel } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { warmUpProviderTls } from "../../../llm/protocol";
 import { loadOAuthSessions, oauthSessions, type OAuthProviderId } from "../../../llm/auth/oauth";
@@ -159,12 +160,21 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         ? creds.model.trim() || customFetchedModels()[0]?.id || ""
         : creds.model.trim() || preset.defaultModel;
     if (!model) {
-      testResult.set({ ok: false, text: "请先填写自定义接口的默认模型名称" });
+      testResult.set({
+        ok: false,
+        text: L("请先填写自定义接口的默认模型名称", "Enter a default model name for the custom API"),
+      });
       playSfx("error");
       return;
     }
     setModelSlot("control", { providerId: preset.id, model });
-    testResult.set({ ok: true, text: `已将主脑切换为 ${preset.shortName} · ${model}` });
+    testResult.set({
+      ok: true,
+      text: L(
+        `已将主脑切换为 ${preset.shortName} · ${model}`,
+        `Primary model set to ${preset.shortName} · ${model}`,
+      ),
+    });
     playSfx("done");
   };
 
@@ -175,7 +185,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     setModelSlot("background", { providerId: ctrl.preset.id, model: bgModel });
     testResult.set({
       ok: true,
-      text: `记忆整理已跟随 ${ctrl.preset.shortName} · ${bgModel}`,
+      text: L(
+        `记忆整理已跟随 ${ctrl.preset.shortName} · ${bgModel}`,
+        `Memory model now follows ${ctrl.preset.shortName} · ${bgModel}`,
+      ),
     });
     playSfx("done");
   };
@@ -191,7 +204,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
   const renderProviderChip = (p: () => ProviderPreset) => (
     <ChoiceChip
-      label={p().shortName}
+      label={localizeLabel(p().shortName)}
       selected={() => settings().activeProviderId === p().id}
       dotColor={() => (isProviderReady(p().id) ? theme().emerald : null)}
       onPress={() => selectProviderForCreds(p())}
@@ -250,12 +263,12 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     const id = active().preset.id;
     const ready = isProviderReady(id);
     if (activeUsesOAuth()) {
-      return ready ? "已登录" : "未登录";
+      return ready ? L("已登录", "Signed in") : L("未登录", "Not signed in");
     }
     if (id === "custom") {
-      return ready ? "已配置" : "待填写接口";
+      return ready ? L("已配置", "Configured") : L("待填写接口", "Setup needed");
     }
-    return ready ? "已配置" : "未配置密钥";
+    return ready ? L("已配置", "Configured") : L("未配置密钥", "Key needed");
   };
 
   const activeHeaderSubtitle = () => {
@@ -265,21 +278,26 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         return (
           [activeOAuthSession()?.planLabel, activeOAuthSession()?.accountLabel]
             .filter(Boolean)
-            .join(" · ") || "订阅已连接"
+            .join(" · ") || L("订阅已连接", "Subscription connected")
         );
       }
-      return p.id === "openai" ? "直接登录 ChatGPT 账号" : "直接登录 GitHub Copilot 账号";
+      return p.id === "openai"
+        ? L("直接登录 ChatGPT 账号", "Sign in with your ChatGPT account")
+        : L("直接登录 GitHub Copilot 账号", "Sign in with your GitHub Copilot account");
     }
     if (p.id === "custom") {
-      return "支持中转站、NewAPI 或本地 Ollama / LM Studio";
+      return L(
+        "支持中转站、NewAPI 或本地 Ollama / LM Studio",
+        "Supports OpenAI-compatible relays, NewAPI, or local Ollama / LM Studio",
+      );
     }
     return (
-      activePlan()?.subtitle ||
+      (activePlan()?.subtitle ? localizeLabel(activePlan()!.subtitle!) : undefined) ||
       (p.id === "typesafe"
-        ? "仅用于快速决策加速"
+        ? L("仅用于快速决策加速", "Fast decision acceleration only")
         : p.isGateway
-          ? "聚合多模型订阅 / 网关"
-          : "官方直连 API")
+          ? L("聚合多模型订阅 / 网关", "Multi-model gateway / subscription")
+          : L("官方直连 API", "Official direct API"))
     );
   };
 
@@ -298,7 +316,9 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     const ready = () => isProviderReady(slot().preset.id);
     const labelText = () => {
       const m = slot().model.trim();
-      return m ? `${slot().preset.shortName} · ${m}` : `${slot().preset.shortName} · 选择模型`;
+      return m
+        ? `${slot().preset.shortName} · ${m}`
+        : `${slot().preset.shortName} · ${L("选择模型", "Select model")}`;
     };
     return (
       <Button
@@ -349,9 +369,9 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
       <PageHeader
-        title="Agent 设置"
+        title={L("Agent 设置", "Agent Settings")}
         onBack={props.onBack}
-        switchLabel="软件设置"
+        switchLabel={L("软件设置", "Settings")}
         onSwitch={props.onSwitchToAppSettings}
       />
 
@@ -369,11 +389,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           options={[
             {
               value: "model",
-              label: "模型",
+              label: L("模型", "Models"),
               dotColor: () => (isProviderReady(controlSlot().preset.id) ? null : theme().amber),
             },
-            { value: "memory", label: "记忆" },
-            { value: "capabilities", label: "能力" },
+            { value: "memory", label: L("记忆", "Memory") },
+            { value: "capabilities", label: L("能力", "Capabilities") },
           ]}
         />
       </View>
@@ -472,7 +492,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         </Text>
         <If when={activeUsesOAuth() && !activeOAuthSession()?.connected}>
           <UIButton
-            label={active().preset.id === "openai" ? "登录 ChatGPT" : "登录 GitHub"}
+            label={
+              active().preset.id === "openai"
+                ? L("登录 ChatGPT", "Sign in to ChatGPT")
+                : L("登录 GitHub", "Sign in to GitHub")
+            }
             variant="primary"
             size="md"
             disabled={() => oauthBusy()}
@@ -481,7 +505,11 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         </If>
         <If when={!activeUsesOAuth() || Boolean(activeOAuthSession()?.connected)}>
           <UIButton
-            label={testing() ? "测试中…" : `测试 ${active().preset.shortName}`}
+            label={
+              testing()
+                ? L("测试中…", "Testing…")
+                : L(`测试 ${active().preset.shortName}`, `Test ${active().preset.shortName}`)
+            }
             variant="primary"
             size="md"
             disabled={() => testing()}

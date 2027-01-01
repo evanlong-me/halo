@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../../i18n";
 import type { McpServerConfig, McpTransport } from "../../../agent/tools/mcp";
 import { inputBoxStyle, SegmentedControl, UIButton } from "../../primitives";
 import { TEXT_BASE, THEME, theme } from "../../theme";
@@ -76,7 +77,7 @@ export function McpServerEditor(props: McpServerEditorProps) {
   const handleSubmit = async () => {
     const cleanName = name().trim();
     if (!cleanName) {
-      props.onError("请填写工具名称");
+      props.onError(L("请填写工具名称", "Enter a server name"));
       return;
     }
     const id = initial?.id ?? cleanName;
@@ -85,7 +86,7 @@ export function McpServerEditor(props: McpServerEditorProps) {
     if (transport() === "http") {
       const cleanUrl = url().trim();
       if (!/^https?:\/\//i.test(cleanUrl)) {
-        props.onError("请填写有效的网址（http:// 或 https:// 开头）");
+        props.onError(L("请填写有效的网址（http:// 或 https:// 开头）", "Enter a valid URL starting with http:// or https://"));
         return;
       }
       const headers = parseKeyValueLines(customHeaders(), ":");
@@ -108,7 +109,7 @@ export function McpServerEditor(props: McpServerEditorProps) {
     } else {
       const cleanCmd = cmd().trim();
       if (!cleanCmd) {
-        props.onError("请填写启动命令");
+        props.onError(L("请填写启动命令", "Enter a launch command"));
         return;
       }
       const parsedArgs = args()
@@ -150,17 +151,17 @@ export function McpServerEditor(props: McpServerEditorProps) {
           onChange={(t) => transport.set(t)}
           options={transportOptions.map((t) => ({
             value: t,
-            label: t === "http" ? "在线地址" : "本地命令",
+            label: t === "http" ? L("在线地址", "HTTP URL") : L("本地命令", "Local Command"),
           }))}
         />
         <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-          {initial ? "编辑扩展配置" : "新增扩展工具"}
+          {initial ? L("编辑扩展配置", "Edit MCP Server") : L("新增扩展工具", "New MCP Server")}
         </Text>
       </View>
 
       <Input
         value={name()}
-        placeholder="名称"
+        placeholder={L("名称", "Name")}
         onChange={({ value }) => name.set(value)}
         style={inputBoxStyle()}
       />
@@ -169,7 +170,7 @@ export function McpServerEditor(props: McpServerEditorProps) {
         <View style={{ gap: 7 }}>
           <Input
             value={url()}
-            placeholder="服务地址（https:// 开头）"
+            placeholder={L("服务地址（https:// 开头）", "Server URL (https://...)")}
             onChange={({ value }) => url.set(value)}
             style={inputBoxStyle()}
           />
@@ -177,14 +178,20 @@ export function McpServerEditor(props: McpServerEditorProps) {
             <Input
               masked
               value={bearerToken()}
-              placeholder="Bearer 访问令牌（可选，留空可免密或用 OAuth 浏览器授权）"
+              placeholder={L(
+                "Bearer 访问令牌（可选，留空可免密或用 OAuth 浏览器授权）",
+                "Bearer token (optional — leave blank for OAuth or public server)",
+              )}
               onChange={({ value }) => bearerToken.set(value)}
               style={inputBoxStyle()}
             />
           </View>
           <Input
             value={customHeaders()}
-            placeholder="自定义请求头（可选，如 X-API-Key: xxx, X-Org: acme）"
+            placeholder={L(
+              "自定义请求头（可选，如 X-API-Key: xxx, X-Org: acme）",
+              "Custom headers (optional, e.g. X-API-Key: xxx, X-Org: acme)",
+            )}
             onChange={({ value }) => customHeaders.set(value)}
             style={inputBoxStyle()}
           />
@@ -196,20 +203,23 @@ export function McpServerEditor(props: McpServerEditorProps) {
           <View style={{ flexDirection: "row", gap: 6 }}>
             <Input
               value={cmd()}
-              placeholder="命令"
+              placeholder={L("命令", "Command")}
               onChange={({ value }) => cmd.set(value)}
               style={{ ...inputBoxStyle(), flex: 1 }}
             />
             <Input
               value={args()}
-              placeholder="启动参数（空格分隔）"
+              placeholder={L("启动参数（空格分隔）", "Arguments (space-separated)")}
               onChange={({ value }) => args.set(value)}
               style={{ ...inputBoxStyle(), flex: 2 }}
             />
           </View>
           <Input
             value={envText()}
-            placeholder="环境变量（可选，如 API_KEY=xxx, DEBUG=1）"
+            placeholder={L(
+              "环境变量（可选，如 API_KEY=xxx, DEBUG=1）",
+              "Environment variables (optional, e.g. API_KEY=xxx, DEBUG=1)",
+            )}
             onChange={({ value }) => envText.set(value)}
             style={inputBoxStyle()}
           />
@@ -217,9 +227,9 @@ export function McpServerEditor(props: McpServerEditorProps) {
       </If>
 
       <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 6 }}>
-        <UIButton label="取消" variant="ghost" size="md" onPress={props.onCancel} />
+        <UIButton label={L("取消", "Cancel")} variant="ghost" size="md" onPress={props.onCancel} />
         <UIButton
-          label={initial ? "保存并重连" : "保存并连接"}
+          label={initial ? L("保存并重连", "Save & Reconnect") : L("保存并连接", "Save & Connect")}
           variant="primary"
           size="md"
           onPress={() => void handleSubmit()}

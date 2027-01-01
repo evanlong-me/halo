@@ -155,6 +155,7 @@ test("displays per-session token badges and timeline telemetry in redesigned tra
   ];
 
   const app = await open("./App.tsx", {
+    locale: "zh-CN",
     storage: { "halo.agents.v1": JSON.stringify(seeded) },
   });
   await app.waitFor("打开 Safari 搜索 Halo", { timeout: 3000 });
@@ -296,6 +297,7 @@ test("shows only latest 3 trajectories on Home and opens dedicated Trajectories 
   expect(extractTopTrajectoryKeywords(seeded).map((k) => k.label)).toEqual(["Safari", "WeChat"]);
 
   const app = await open("./App.tsx", {
+    locale: "zh-CN",
     storage: { "halo.agents.v1": JSON.stringify(seeded) },
   });
   await app.waitFor("最新任务一：打开 Safari", { timeout: 3000 });

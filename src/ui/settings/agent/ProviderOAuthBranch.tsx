@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { L } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import {
   cancelOAuthLogin,
@@ -68,7 +69,7 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
                 color: theme().textPrimary,
               }}
             >
-              {activeOAuthSession()?.accountLabel ?? "订阅已连接"}
+              {activeOAuthSession()?.accountLabel ?? L("订阅已连接", "Subscription connected")}
             </Text>
             <If when={Boolean(activeOAuthSession()?.planLabel)}>
               <Text
@@ -85,14 +86,14 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             <UIButton
-              label={oauthBusy() ? "刷新中…" : "刷新"}
+              label={oauthBusy() ? L("刷新中…", "Refreshing…") : L("刷新", "Refresh")}
               variant="ghost"
               size="sm"
               disabled={() => oauthBusy()}
               onPress={() => void runOAuthRefresh(active().preset.id as OAuthProviderId)}
             />
             <UIButton
-              label="退出"
+              label={L("退出", "Sign Out")}
               variant="ghost"
               size="sm"
               tone={() => "rose"}
@@ -154,7 +155,7 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
               <UIButton
-                label={copiedDeviceCode() ? "已复制 · 打开" : "复制并打开"}
+                label={copiedDeviceCode() ? L("已复制 · 打开", "Copied · Open") : L("复制并打开", "Copy & Open")}
                 variant="primary"
                 size="sm"
                 onPress={() => {
@@ -163,7 +164,7 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
                 }}
               />
               <UIButton
-                label="取消"
+                label={L("取消", "Cancel")}
                 variant="ghost"
                 size="sm"
                 onPress={() => {
@@ -174,7 +175,10 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
             </View>
           </View>
           <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-            在 GitHub 页面输入上方配对码，完成授权后会自动连接
+            {L(
+              "在 GitHub 页面输入上方配对码，完成授权后会自动连接",
+              "Enter the pairing code on GitHub to finish connecting",
+            )}
           </Text>
         </View>
       </If>
@@ -202,14 +206,14 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
             <StatusDot color={theme().amber} size={4} pulse />
             <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>
               {activeOAuthSession()?.status === "exchanging"
-                ? "正在完成订阅授权…"
+                ? L("正在完成订阅授权…", "Completing authorization…")
                 : active().preset.id === "openai"
-                  ? "请在浏览器中完成 ChatGPT 登录…"
-                  : "正在获取 GitHub 授权码…"}
+                  ? L("请在浏览器中完成 ChatGPT 登录…", "Finish signing in with ChatGPT in your browser…")
+                  : L("正在获取 GitHub 授权码…", "Requesting GitHub device code…")}
             </Text>
           </View>
           <UIButton
-            label="取消"
+            label={L("取消", "Cancel")}
             variant="ghost"
             size="sm"
             onPress={() => {
@@ -251,13 +255,19 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
           >
             {activeOAuthSession()?.error ||
               (active().preset.id === "openai"
-                ? "直接登录现有 ChatGPT Plus / Pro / Team 订阅，无需额外购买 API"
-                : "通过 GitHub 设备授权连接现有 Copilot 订阅")}
+                ? L(
+                    "直接登录现有 ChatGPT Plus / Pro / Team 订阅，无需额外购买 API",
+                    "Sign in with your ChatGPT Plus / Pro / Team subscription — no separate API key needed",
+                  )
+                : L(
+                    "通过 GitHub 设备授权连接现有 Copilot 订阅",
+                    "Connect your existing Copilot subscription via GitHub device flow",
+                  ))}
           </Text>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <If when={active().preset.id === "openai" && codexLocalAuthAvailable()}>
               <UIButton
-                label="导入 Codex"
+                label={L("导入 Codex", "Import Codex")}
                 variant="secondary"
                 size="sm"
                 disabled={() => oauthBusy()}
@@ -265,7 +275,11 @@ export function ProviderOAuthBranch(p: ProviderOAuthBranchProps) {
               />
             </If>
             <UIButton
-              label={active().preset.id === "openai" ? "登录 ChatGPT" : "登录 GitHub"}
+              label={
+                active().preset.id === "openai"
+                  ? L("登录 ChatGPT", "Sign in to ChatGPT")
+                  : L("登录 GitHub", "Sign in to GitHub")
+              }
               variant="primary"
               size="sm"
               disabled={() => oauthBusy()}

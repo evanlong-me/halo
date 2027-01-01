@@ -1,3 +1,4 @@
+import { normalizeAppLanguage, syncAppLanguageSignal, type AppLanguage } from "../../i18n";
 import { Native, type NetworkProxyConfig, type PttHotkeyConfig } from "../../native";
 import { isVisionModel } from "./capabilities";
 import { getProviderPlan } from "./credentials";
@@ -54,6 +55,13 @@ export function setProviderPlan(providerId: string, planId: string): void {
     ...(matchesKnownPlan && target.authKind === "api_key" ? { baseUrl: target.baseUrl } : {}),
   };
   updateProviderCredentials(providerId, patch);
+}
+
+export function setLanguage(language: AppLanguage): void {
+  const next = normalizeAppLanguage(language);
+  syncAppLanguageSignal(next);
+  const s = settings();
+  void saveSettings({ ...s, language: next });
 }
 
 export function setActiveProviderId(id: string): void {

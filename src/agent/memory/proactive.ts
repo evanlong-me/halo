@@ -10,6 +10,7 @@
  */
 
 import { Storage, signal } from "nsh";
+import { L } from "../../i18n";
 import { callModel } from "../../llm/protocol";
 import { getBackgroundProvider, hasCredentialsAuth, settings } from "../../llm/providers";
 import { Native } from "../../native";
@@ -52,6 +53,23 @@ export const DEFAULT_QUICK_PROMPTS: PullSuggestion[] = [
   { label: "整理桌面上的截屏与临时文件", hint: "整理" },
 ];
 
+export function getDefaultQuickPrompts(): PullSuggestion[] {
+  return [
+    {
+      label: L("查看当前系统资源占用与最耗电应用", "Inspect current CPU, memory, and battery usage"),
+      hint: L("系统", "System"),
+    },
+    {
+      label: L("总结我当前屏幕上打开的内容", "Summarize what is currently open on my screen"),
+      hint: L("总结", "Summary"),
+    },
+    {
+      label: L("整理桌面上的截屏与临时文件", "Organize screenshots and temporary files on Desktop"),
+      hint: L("整理", "Tidy"),
+    },
+  ];
+}
+
 const BUDGET_STORAGE_KEY = "halo.proactive.budget.v1";
 const BASE_COOLDOWN_MS = 2 * 60 * 60 * 1000; // 2 hours
 const BACKOFF_COOLDOWN_MS = 12 * 60 * 60 * 1000; // 12 hours after 2 consecutive ignores
@@ -68,7 +86,7 @@ const ERROR_CLIPBOARD_RE =
   /(traceback \(most recent call last\)|uncaught\s+\w*error|typeerror:|syntaxerror:|referenceerror:|panic:|panicked at|fatal error|exit code [1-9]|command failed|error\[e\d+\]|error ts\d+:|exception in thread|goroutine \d+|econnrefused|enotfound|\berr_[a-z0-9_]+\b|500 internal server error|502 bad gateway|\bat\s+\S+:\d+:\d+)/i;
 const URL_ONLY_RE = /^https?:\/\/\S{8,500}$/i;
 
-export const pullSuggestions = signal<PullSuggestion[]>(DEFAULT_QUICK_PROMPTS);
+export const pullSuggestions = signal<PullSuggestion[]>([]);
 export const ambientCard = signal<AmbientCard | null>(null);
 
 let silenceBudget: SilenceBudgetState = {};
@@ -135,52 +153,52 @@ export function buildContextualSuggestions(ctx: {
   // Avoid duplicating the exact clipboard CTA when L2 already surfaced a richer AI ambient card above
   if (isLikelyErrorClipboard(clip) && ambientKind !== "clipboard_error") {
     push({
-      label: "排查剪贴板里的报错并给出修复方案",
-      hint: "排错",
+      label: L("排查剪贴板里的报错并给出修复方案", "Diagnose the error in clipboard and suggest a fix"),
+      hint: L("排错", "Debug"),
       prompt: `请分析我剪贴板里的这段报错信息，直接定位根因并给出修复步骤：\n\n${clip.slice(0, 2400)}`,
     });
   } else if (URL_ONLY_RE.test(clip)) {
     push({
-      label: "读取剪贴板链接并提炼要点存入知识库",
-      hint: "阅读",
+      label: L("读取剪贴板链接并提炼要点存入知识库", "Read the copied link and save key points to notes"),
+      hint: L("阅读", "Read"),
       prompt: `请使用 web_fetch 读取这个网页，提炼核心要点给我，并用 kb_save 沉淀到知识库：${clip}`,
     });
   } else if (isLikelyEnglishLongText(clip) && ambientKind !== "clipboard_text") {
     push({
-      label: "整理剪贴板英文内容为自然中文要点",
-      hint: "翻译",
+      label: L("整理剪贴板英文内容为自然中文要点", "Summarize copied text into concise bullet points"),
+      hint: L("翻译", "Digest"),
       prompt: `请把我剪贴板里的这段英文整理成简洁自然的中文要点：\n\n${clip.slice(0, 3000)}`,
     });
   } else if (clip.length >= 260 && clip.length <= 8000 && ambientKind !== "clipboard_text") {
     push({
-      label: "提炼剪贴板里的长文本核心要点",
-      hint: "提炼",
+      label: L("提炼剪贴板里的长文本核心要点", "Extract key takeaways from copied text"),
+      hint: L("提炼", "Extract"),
       prompt: `请帮我提炼剪贴板里这段内容的核心结论与待办：\n\n${clip.slice(0, 3000)}`,
     });
   }
 
   if (DEV_APP_RE.test(app)) {
     push({
-      label: "结合当前开发界面协助排查或推进",
-      hint: "开发",
+      label: L("结合当前开发界面协助排查或推进", "Help debug or advance work in the active IDE"),
+      hint: L("开发", "Code"),
     });
   } else if (BROWSER_APP_RE.test(app)) {
     push({
-      label: "总结当前浏览页面要点并存入知识库",
-      hint: "网页",
+      label: L("总结当前浏览页面要点并存入知识库", "Summarize the active webpage and save to local notes"),
+      hint: L("网页", "Web"),
     });
   }
 
   if (focus && (ctx.hour === undefined || ctx.hour >= 6)) {
     const shortFocus = focus.slice(0, 18);
     push({
-      label: `继续推进「${shortFocus}」`,
-      hint: "近况",
+      label: L(`继续推进「${shortFocus}」`, `Continue "${shortFocus}"`),
+      hint: L("近况", "Focus"),
       prompt: `结合我近期重点「${focus}」和当前屏幕状态，帮我看看下一步最该推进什么。`,
     });
   }
 
-  for (const fallback of DEFAULT_QUICK_PROMPTS) {
+  for (const fallback of getDefaultQuickPrompts()) {
     push(fallback);
   }
   return out;

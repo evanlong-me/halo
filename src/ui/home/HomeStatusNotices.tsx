@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { L } from "../../i18n";
 import { playSfx } from "../../agent/voice/sfx";
 import { DownloadProgressBar, StatusDot } from "../primitives";
 import { TEXT_BASE, theme, TRANSITION_FAST } from "../theme";
@@ -62,11 +63,11 @@ export function HomeStatusNotices(props: {
                     numberOfLines: 1,
                   }}
                 >
-                  正在下载可选离线包
+                  {L("正在下载可选离线包", "Downloading optional voice pack")}
                 </Text>
               </View>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint, flexShrink: 0 }}>
-                查看
+                {L("查看", "View")}
               </Text>
             </View>
             <DownloadProgressBar
@@ -98,10 +99,12 @@ export function HomeStatusNotices(props: {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
               <StatusDot color={theme().amber} size={3.5} />
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textSecondary }}>
-                语音唤醒快捷键均已关闭
+                {L("语音唤醒快捷键均已关闭", "Voice hotkeys are disabled")}
               </Text>
             </View>
-            <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>去开启</Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
+              {L("去开启", "Enable")}
+            </Text>
           </Button>
         </If>
       </View>

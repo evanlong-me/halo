@@ -274,7 +274,7 @@ test("supports ChatGPT OAuth + OpenAI Responses API, GitHub Copilot Device Flow,
   setProviderPlan("openai", "api");
   await signOutOAuthProvider("openai");
   await signOutOAuthProvider("github_copilot");
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   await app.press("Agent");
 
   // OpenAI shows 接入方式 (API 密钥 / ChatGPT 订阅); switching to ChatGPT 订阅 hides API 密钥 input

@@ -1,5 +1,6 @@
 import { cleanup, effect, Image, signal, Text, View, type ImageAsset } from "nsh";
 import { Button } from "nsh/base";
+import { L } from "../../i18n";
 import { chevronLeftIcon } from "../icons";
 import { playSfx } from "../../agent/voice/sfx";
 import { splitHotkeyTokens } from "../../llm/providers";
@@ -276,7 +277,7 @@ export function PageHeader(props: {
           hoverStyle={{ backgroundColor: theme().bgRowHover }}
         >
           <SvgIcon src={chevronLeftIcon} size={13} color={theme().textSecondary} />
-          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>返回</Text>
+          <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textSecondary }}>{L("返回", "Back")}</Text>
         </Button>
         <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textFaint }}>/</Text>
         <Text

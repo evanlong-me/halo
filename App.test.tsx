@@ -37,6 +37,7 @@ import "./tests/llm/provider-fallbacks-and-gateways.test";
 import "./tests/llm/provider-oauth-and-plans.test";
 import "./tests/ui/header-and-shortcuts.test";
 import "./tests/ui/hud-navigation.test";
+import "./tests/ui/i18n.test";
 import "./tests/ui/settings-and-theme.test";
 import "./tests/ui/trajectories-scale-and-search.test";
 import "./tests/ui/trajectories-view-and-tokens.test";

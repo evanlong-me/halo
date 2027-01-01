@@ -74,6 +74,7 @@ export function buildDefaultSettings(): HaloSettings {
     };
   }
   return {
+    language: "system",
     activeProviderId: "openai",
     providers,
     modelSlots: buildDefaultModelSlots(),

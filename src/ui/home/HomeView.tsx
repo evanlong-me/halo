@@ -1,6 +1,7 @@
 import { trayIcon as pointerIcon } from "../icons";
 import { Scroll, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { isEnglish, L } from "../../i18n";
 import { recentMemoryHint } from "../../agent/memory";
 import { pttPressed } from "../../agent/voice/ptt";
 import {
@@ -78,12 +79,12 @@ export function HomeView(props: HomeViewProps) {
   const footerModelSummary = () => {
     const modelName = controlSlot().model || controlSlot().preset.shortName;
     if (!isVoiceInteractionMode()) {
-      return `${modelName} · 执行模式`;
+      return `${modelName} · ${L("执行模式", "Run Mode")}`;
     }
     const voicePart = isLocalVoiceReady()
       ? getVoiceDialectProfile(settings().localTtsVoice).label
-      : "未下载语音包";
-    return `${modelName} · 语音 · ${voicePart}`;
+      : L("未下载语音包", "Voice packs needed");
+    return `${modelName} · ${L("语音", "Voice")} · ${voicePart}`;
   };
   const switchInteractionMode = (nextMode: InteractionMode) => {
     if (settings().interactionMode === nextMode) return;
@@ -94,7 +95,7 @@ export function HomeView(props: HomeViewProps) {
     } else if (!isLocalVoiceReady()) {
       voiceNotice.set({
         ok: false,
-        text: "语音模式需先下载离线语音包",
+        text: L("语音模式需先下载离线语音包", "Voice mode requires offline voice packs"),
       });
     } else {
       voiceNotice.set(null);
@@ -132,12 +133,14 @@ export function HomeView(props: HomeViewProps) {
     };
     for (const item of items) {
       const t = item.title;
-      if (item.kind === "assistant" && t.trim()) add("文字");
+      if (item.kind === "assistant" && t.trim()) add(L("文字", "Text"));
       if (item.kind === "tool") {
-        if (/(?:circle|圈|标注)/.test(t)) add("画圈");
-        if (/(?:line|underline|arrow|highlight|box|划线|画线|下划线|箭头|高亮)/.test(t)) add("画线");
-        if (/(?:勾勒|笔触|轻笔|重笔)/.test(t)) add("4D 笔触");
-        if (/(?:写字)/.test(t)) add("屏幕文字");
+        if (/(?:circle|圈|标注)/.test(t)) add(L("画圈", "Circle"));
+        if (/(?:line|underline|arrow|highlight|box|划线|画线|下划线|箭头|高亮)/.test(t)) {
+          add(L("画线", "Highlight"));
+        }
+        if (/(?:勾勒|笔触|轻笔|重笔)/.test(t)) add(L("4D 笔触", "4D Stroke"));
+        if (/(?:写字)/.test(t)) add(L("屏幕文字", "Screen Text"));
       }
     }
     return tags.slice(0, 4);
@@ -268,18 +271,18 @@ export function HomeView(props: HomeViewProps) {
         <SegmentedControl<InteractionMode>
           size="md"
           pill
-          width={96}
+          width={isEnglish() ? 106 : 96}
           silent
           value={() => (isVoiceInteractionMode() ? "voice" : "execution")}
           onChange={(nextMode) => switchInteractionMode(nextMode)}
           options={[
-            { value: "execution", label: "执行" },
-            { value: "voice", label: "语音" },
+            { value: "execution", label: L("执行", "Run") },
+            { value: "voice", label: L("语音", "Voice") },
           ]}
         />
 
         <If when={agentStatus() === "running"}>
-          <UIButton label="停止" variant="danger" size="md" onPress={stopTask} />
+          <UIButton label={L("停止", "Stop")} variant="danger" size="md" onPress={stopTask} />
         </If>
 
         <If
@@ -292,7 +295,7 @@ export function HomeView(props: HomeViewProps) {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <If when={realtimeLiveActive() && realtimeActionRunning()}>
               <UIButton
-                label="停操作"
+                label={L("停操作", "Stop Action")}
                 variant="danger"
                 size="md"
                 onPress={() => stopRealtimeActionOnly()}
@@ -300,7 +303,9 @@ export function HomeView(props: HomeViewProps) {
             </If>
             <If when={realtimeLiveActive() && realtimeSessionMode() === "live"}>
               <UIButton
-                label={realtimeLiveMuted() ? "取消静音" : "静音"}
+                label={
+                  realtimeLiveMuted() ? L("取消静音", "Unmute") : L("静音", "Mute")
+                }
                 variant={realtimeLiveMuted() ? "danger" : "secondary"}
                 size="md"
                 onPress={() => {
@@ -310,7 +315,7 @@ export function HomeView(props: HomeViewProps) {
               />
             </If>
             <UIButton
-              label={realtimeLiveConnecting() ? "取消" : "结束"}
+              label={realtimeLiveConnecting() ? L("取消", "Cancel") : L("结束", "End")}
               variant={realtimeLiveActive() ? "danger" : "secondary"}
               size="md"
               onPress={() => void stopRealtimeLiveCall()}
@@ -323,7 +328,7 @@ export function HomeView(props: HomeViewProps) {
             <If when={settings().pttEnabled}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                  按住说话
+                  {L("按住说话", "Push to Talk")}
                 </Text>
                 <Keycap label={settings().pttHotkey.label} />
               </View>
@@ -336,7 +341,7 @@ export function HomeView(props: HomeViewProps) {
             <If when={settings().liveToggleEnabled}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                  实时对话
+                  {L("实时对话", "Live Voice")}
                 </Text>
                 <Keycap label={settings().liveToggleHotkey.label} />
               </View>

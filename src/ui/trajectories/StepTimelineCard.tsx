@@ -1,6 +1,7 @@
 import { activityIcon, clockIcon, copyIcon, cpuIcon, eyeIcon, keyboardIcon, layersIcon, linkIcon, mousePointerIcon, refreshIcon, scrollIcon, sparkIcon, trashIcon, typeTextIcon, volumeIcon, zapIcon } from "../icons";
 import { cleanup, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { L } from "../../i18n";
 import {
   activeReplayStepIndex,
   agentStatus,
@@ -63,12 +64,12 @@ export function StepTimelineCard(props: StepTimelineCardProps) {
       <If when={steps().length > 0 || agentStatus() === "running"}>
         <View>
           <SettingsGroupHeader
-            title="操作轨迹"
+            title={L("操作轨迹", "Action Timeline")}
             icon={activityIcon}
             right={
               steps().length > 0 && agentStatus() !== "running"
-                ? `${steps().length} 步 · 可复现`
-                : `${steps().length} 步`
+                ? L(`${steps().length} 步 · 可复现`, `${steps().length} steps · replayable`)
+                : L(`${steps().length} 步`, `${steps().length} steps`)
             }
           />
           <If when={steps().length > 0}>
@@ -231,7 +232,7 @@ export function StepTimelineCard(props: StepTimelineCardProps) {
           <If when={steps().length === 0}>
             <View style={{ ...settingsCardStyle(), paddingHorizontal: 15, paddingVertical: 12 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
-                正在执行并记录步骤…
+                {L("正在执行并记录步骤…", "Running and recording steps…")}
               </Text>
             </View>
           </If>

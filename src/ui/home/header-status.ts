@@ -1,5 +1,6 @@
 import type { AgentStatus } from "../../agent/runtime";
 import type { VoiceReadinessSummary } from "../../agent/voice";
+import { L } from "../../i18n";
 import { formatHotkeySymbol, type InteractionMode } from "../../llm/providers";
 import { THEME } from "../theme";
 
@@ -30,11 +31,19 @@ export interface ResolvedHeaderStatus {
 }
 
 export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeaderStatus {
-  const modeTitle = input.realtimeSessionMode === "ptt" ? "按住对话" : "实时对话";
+  const modeTitle =
+    input.realtimeSessionMode === "ptt"
+      ? L("按住对话", "Push to Talk")
+      : L("实时对话", "Live Voice");
   if (input.realtimePttHolding) {
     return {
-      primary: "聆听中…",
-      detail: input.pttPressed ? `松开 ${formatHotkeySymbol(input.pttHotkeyLabel)} 发送` : "",
+      primary: L("聆听中…", "Listening…"),
+      detail: input.pttPressed
+        ? L(
+            `松开 ${formatHotkeySymbol(input.pttHotkeyLabel)} 发送`,
+            `Release ${formatHotkeySymbol(input.pttHotkeyLabel)} to send`,
+          )
+        : "",
       dotTone: "emerald",
       pulse: true,
       detailTone: "default",
@@ -44,7 +53,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
   if (input.realtimeLiveConnecting) {
     return {
       primary: modeTitle,
-      detail: "连接中…",
+      detail: L("连接中…", "Connecting…"),
       dotTone: "amber",
       pulse: true,
       detailTone: "default",
@@ -52,13 +61,14 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
     };
   }
   if (input.realtimeLiveActive && !(input.realtimeSessionMode === "ptt" && input.realtimePttStandby)) {
+    const rawLive = input.realtimeLiveStatus.trim();
     const liveText =
-      input.realtimeLiveStatus.trim() || (input.realtimeLiveMuted ? "已静音" : "对话中");
-    const muted = input.realtimeLiveMuted || liveText === "已静音";
-    const paused = !muted && liveText.startsWith("已暂停");
+      rawLive || (input.realtimeLiveMuted ? L("已静音", "Muted") : L("对话中", "In Call"));
+    const muted = input.realtimeLiveMuted || liveText === "已静音" || liveText === "Muted";
+    const paused = !muted && (liveText.startsWith("已暂停") || liveText.startsWith("Paused"));
     if (paused) {
       return {
-        primary: "已暂停",
+        primary: L("已暂停", "Paused"),
         detail: liveText,
         dotTone: "amber",
         pulse: false,
@@ -67,7 +77,13 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
       };
     }
     const busyThinking =
-      !muted && liveText !== "对话中" && liveText !== "聆听中…" && liveText !== "说话中…";
+      !muted &&
+      liveText !== "对话中" &&
+      liveText !== "聆听中…" &&
+      liveText !== "说话中…" &&
+      liveText !== "In Call" &&
+      liveText !== "Listening…" &&
+      liveText !== "Speaking…";
     return {
       primary: modeTitle,
       detail: liveText,
@@ -80,8 +96,11 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
   if (input.agentStatus === "running") {
     const txt = input.agentStatusText.trim();
     return {
-      primary: "执行中",
-      detail: txt && txt !== "执行中" && txt !== "执行中…" ? txt : "",
+      primary: L("执行中", "Running"),
+      detail:
+        txt && txt !== "执行中" && txt !== "执行中…" && txt !== "Running" && txt !== "Running…"
+          ? txt
+          : "",
       dotTone: "primary",
       pulse: true,
       detailTone: "default",
@@ -91,8 +110,8 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
   if (input.agentStatus === "paused") {
     const txt = input.agentStatusText.trim();
     return {
-      primary: "已暂停",
-      detail: txt && txt !== "已暂停" ? txt : "",
+      primary: L("已暂停", "Paused"),
+      detail: txt && txt !== "已暂停" && txt !== "Paused" ? txt : "",
       dotTone: "amber",
       pulse: false,
       detailTone: "amber",
@@ -101,7 +120,7 @@ export function resolveMainHeaderStatus(input: HeaderStatusInput): ResolvedHeade
   }
   if (input.agentStatus === "error") {
     return {
-      primary: "未能完成",
+      primary: L("未能完成", "Failed"),
       detail: input.voiceNotice?.text?.trim() ?? "",
       dotTone: "rose",
       pulse: false,

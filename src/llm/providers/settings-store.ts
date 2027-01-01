@@ -1,4 +1,5 @@
 import { signal, Storage } from "nsh";
+import { normalizeAppLanguage, syncAppLanguageSignal } from "../../i18n";
 import { Native } from "../../native";
 import { isOAuthProviderConnected, loadOAuthSessions } from "../auth/oauth";
 import { DEFAULT_DECISION_MODEL_ID, normalizeDecisionConfidence, normalizeDecisionTimeoutMs } from "../decision/types";
@@ -155,8 +156,11 @@ export async function loadSettings(): Promise<void> {
         parsed.interactionMode === "voice" || parsed.interactionMode === "execution"
           ? parsed.interactionMode
           : "execution";
+      const language = normalizeAppLanguage(parsed.language);
+      syncAppLanguageSignal(language);
 
       settings.set({
+        language,
         activeProviderId,
         providers: mergedProviders,
         modelSlots,
@@ -406,15 +410,19 @@ export function onSettingsPersisted(
 
 export function saveSettings(next: HaloSettings): Promise<void> {
   const prev = settings();
-  settings.set(next);
+  const normalizedLang = normalizeAppLanguage(next.language);
+  const normalizedNext =
+    normalizedLang === next.language ? next : { ...next, language: normalizedLang };
+  settings.set(normalizedNext);
+  syncAppLanguageSignal(normalizedLang);
   for (const fn of settingsSavedListeners) {
     try {
-      fn(next, prev);
+      fn(normalizedNext, prev);
     } catch {
       // Non-fatal listener failure
     }
   }
-  const serialized = JSON.stringify(next);
+  const serialized = JSON.stringify(normalizedNext);
   settingsPersistChain = settingsPersistChain
     .then(async () => {
       await Storage.setItem(STORAGE_KEY, serialized);

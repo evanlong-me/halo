@@ -11,6 +11,7 @@ import {
   type ReadonlyListSource,
 } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../i18n";
 import { agentStatus, removeAgent, removeAllAgents } from "../../agent/runtime";
 import {
   activeAgent,
@@ -212,24 +213,30 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
   const headerRightText = () => {
     const { totalCount, totalTokens } = dataset();
     return totalTokens > 0
-      ? `${totalCount} 条 · 累计 ${formatTokenCount(totalTokens)} tok`
-      : `${totalCount} 条`;
+      ? L(
+          `${totalCount} 条 · 累计 ${formatTokenCount(totalTokens)} tok`,
+          `${totalCount} items · ${formatTokenCount(totalTokens)} tok`,
+        )
+      : L(`${totalCount} 条`, `${totalCount} items`);
   };
 
   const footerSummaryText = () => {
     const { totalCount, totalSteps } = dataset();
-    if (totalCount === 0) return "暂无历史记录";
+    if (totalCount === 0) return L("暂无历史记录", "No history yet");
     if (isFiltered()) {
-      return `显示 ${filteredSessions().length} / ${totalCount} 条`;
+      return L(
+        `显示 ${filteredSessions().length} / ${totalCount} 条`,
+        `Showing ${filteredSessions().length} of ${totalCount}`,
+      );
     }
-    return `共 ${totalCount} 条 · ${totalSteps} 步`;
+    return L(`共 ${totalCount} 条 · ${totalSteps} 步`, `${totalCount} items · ${totalSteps} steps`);
   };
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
       <If when={showingDetail()}>
         <PageHeader
-          title="任务详情"
+          title={L("任务详情", "Task Details")}
           onBack={props.onCloseDetail}
         />
 
@@ -239,7 +246,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
 
         <View style={footerBarStyle()}>
           <UIButton
-            label="返回轨迹列表"
+            label={L("返回轨迹列表", "All Trajectories")}
             variant="ghost"
             size="md"
             onPress={() => {
@@ -248,7 +255,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
             }}
           />
           <UIButton
-            label="删除轨迹"
+            label={L("删除轨迹", "Delete")}
             icon={trashIcon}
             variant="danger"
             size="md"
@@ -266,7 +273,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
 
       <If when={!showingDetail()}>
         <PageHeader
-          title="任务轨迹"
+          title={L("任务轨迹", "Trajectories")}
           onBack={props.onBack}
           rightText={headerRightText}
         />
@@ -284,12 +291,15 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
             <Input
               value={queryInput()}
               onChange={({ value }) => handleQueryChange(value)}
-              placeholder="输入关键词筛选（支持空格分隔多个词）…"
+              placeholder={L(
+                "输入关键词筛选（支持空格分隔多个词）…",
+                "Filter by keywords (space-separated)…",
+              )}
               style={{ ...inputBoxStyle(), flex: 1 }}
             />
             <If when={Boolean(queryInput().trim())}>
               <UIButton
-                label="清除"
+                label={L("清除", "Clear")}
                 variant="ghost"
                 size="md"
                 onPress={() => {
@@ -358,7 +368,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
                       color: theme().textSecondary,
                     }}
                   >
-                    暂无任务轨迹
+                    {L("暂无任务轨迹", "No trajectories yet")}
                   </Text>
                   <Text
                     style={{
@@ -368,7 +378,10 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
                       textAlign: "center",
                     }}
                   >
-                    执行桌面操作或深度任务后，可复用的流程与行动记录会保存在这里
+                    {L(
+                      "执行桌面操作或深度任务后，可复用的流程与行动记录会保存在这里",
+                      "Replayable workflows and action records will appear here after tasks run.",
+                    )}
                   </Text>
                 </View>
               </If>
@@ -391,10 +404,10 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
                       color: theme().textSecondary,
                     }}
                   >
-                    没有匹配的任务轨迹
+                    {L("没有匹配的任务轨迹", "No matching trajectories")}
                   </Text>
                   <UIButton
-                    label="重置筛选"
+                    label={L("重置筛选", "Reset Filters")}
                     variant="secondary"
                     size="sm"
                     onPress={resetFilters}
@@ -439,7 +452,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
 
           <If when={dataset().totalCount > 0 && !confirmClearAll()}>
             <UIButton
-              label="清空全部"
+              label={L("清空全部", "Clear All")}
               icon={trashIcon}
               variant="ghost"
               size="md"
@@ -451,7 +464,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
           <If when={dataset().totalCount > 0 && confirmClearAll()}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
               <UIButton
-                label="取消"
+                label={L("取消", "Cancel")}
                 variant="ghost"
                 size="sm"
                 onPress={() => {
@@ -460,7 +473,7 @@ export function TrajectoriesView(props: TrajectoriesViewProps) {
                 }}
               />
               <UIButton
-                label="确认清空"
+                label={L("确认清空", "Confirm Clear")}
                 variant="danger"
                 size="sm"
                 disabled={() => agentStatus() === "running"}

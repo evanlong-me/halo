@@ -1,5 +1,6 @@
 import { downloadIcon, trashIcon } from "../../icons";
 import { Text, View } from "nsh";
+import { L } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import {
   canDownloadRequiredVoiceModels,
@@ -9,9 +10,9 @@ import {
   downloadVoiceModel,
   formatBytes,
   formatSpeed,
+  getLocalVoiceModelMeta,
   getVoiceReadinessSummary,
   isLocalVoiceReady,
-  LOCAL_VOICE_MODEL_META,
   voiceStatus,
 } from "../../../agent/voice";
 import { isVoiceInteractionMode, settings } from "../../../llm/providers";
@@ -37,7 +38,7 @@ export function createOfflinePacksSection(
     fallbackTotalBytes: number;
     borderedBottom?: boolean;
   }) => {
-    const meta = LOCAL_VOICE_MODEL_META[opts.id];
+    const meta = () => getLocalVoiceModelMeta(opts.id);
     const st = opts.state;
     const isDownloading = () => st().status === "downloading";
     const isReady = () => st().status === "ready";
@@ -51,16 +52,19 @@ export function createOfflinePacksSection(
         if (s.currentFile.startsWith("正在")) return s.currentFile;
         return (
           [formatSpeed(s.speedBytesPerSec), s.sourceLabel].filter(Boolean).join(" · ") ||
-          "正在拉取模型文件…"
+          L("正在拉取模型文件…", "Fetching model files…")
         );
       }
       if (s.status === "ready") {
-        return `已就绪 · ${formatBytes(s.downloadedBytes)}`;
+        return L(`已就绪 · ${formatBytes(s.downloadedBytes)}`, `Ready · ${formatBytes(s.downloadedBytes)}`);
       }
       if (s.status === "error") {
-        return s.error || "下载失败，请重试";
+        return s.error || L("下载失败，请重试", "Download failed, please retry");
       }
-      return `${meta.summary} · 约 ${formatBytes(s.totalBytes || opts.fallbackTotalBytes)}`;
+      return L(
+        `${meta().summary} · 约 ${formatBytes(s.totalBytes || opts.fallbackTotalBytes)}`,
+        `${meta().summary} · ~${formatBytes(s.totalBytes || opts.fallbackTotalBytes)}`,
+      );
     };
 
     return (
@@ -91,7 +95,7 @@ export function createOfflinePacksSection(
                       ? theme().amber
                       : isError()
                         ? theme().rose
-                        : meta.required
+                        : meta().required
                           ? theme().amber
                           : theme().textFaint
                 }
@@ -106,7 +110,7 @@ export function createOfflinePacksSection(
                   color: theme().textPrimary,
                 }}
               >
-                {meta.title}
+                {meta().title}
               </Text>
               <View
                 style={{
@@ -127,17 +131,17 @@ export function createOfflinePacksSection(
                     numberOfLines: 1,
                   }}
                 >
-                  {meta.modelTag}
+                  {meta().modelTag}
                 </Text>
               </View>
               <Text
                 style={{
                   ...TEXT_BASE,
                   fontSize: 10,
-                  color: meta.required && !isReady() ? theme().amber : theme().textFaint,
+                  color: meta().required && !isReady() ? theme().amber : theme().textFaint,
                 }}
               >
-                {meta.badgeLabel}
+                {meta().badgeLabel}
               </Text>
             </View>
             <Text
@@ -154,8 +158,8 @@ export function createOfflinePacksSection(
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <If when={!isReady() && !isDownloading()}>
               <UIButton
-                label={isError() ? "重试" : "下载"}
-                variant={meta.required && !isError() ? "primary" : "secondary"}
+                label={isError() ? L("重试", "Retry") : L("下载", "Download")}
+                variant={meta().required && !isError() ? "primary" : "secondary"}
                 size="md"
                 onPress={() => {
                   playSfx("confirm");
@@ -165,7 +169,7 @@ export function createOfflinePacksSection(
             </If>
             <If when={isDownloading()}>
               <UIButton
-                label="取消"
+                label={L("取消", "Cancel")}
                 variant="danger"
                 size="md"
                 onPress={() => {
@@ -178,7 +182,7 @@ export function createOfflinePacksSection(
               <IconButton
                 icon={trashIcon}
                 danger
-                tooltip="删除离线包"
+                tooltip={L("删除离线包", "Delete Voice Pack")}
                 onPress={() => {
                   playSfx("back");
                   void deleteVoiceModel(opts.id);
@@ -197,7 +201,7 @@ export function createOfflinePacksSection(
   return () => (
     <View>
       <SettingsGroupHeader
-        title="离线语音包（按需可选）"
+        title={L("离线语音包（按需可选）", "Offline Voice Packs (Optional)")}
         icon={downloadIcon}
         dotColor={
           isLocalVoiceReady()
@@ -209,9 +213,9 @@ export function createOfflinePacksSection(
         right={
           isLocalVoiceReady()
             ? isVoiceInteractionMode()
-              ? "语音模式已就绪"
-              : "语音输入已就绪"
-            : "可选下载"
+              ? L("语音模式已就绪", "Voice Mode Ready")
+              : L("语音输入已就绪", "Voice Input Ready")
+            : L("可选下载", "Optional")
         }
       />
       <View style={settingsCardStyle()}>
@@ -235,22 +239,25 @@ export function createOfflinePacksSection(
                 style={{ ...TEXT_BASE, fontSize: 11.5, fontWeight: "500", color: theme().textPrimary }}
               >
                 {isVoiceInteractionMode()
-                  ? "下载识别与播报包，开启语音模式"
+                  ? L("下载识别与播报包，开启语音模式", "Download ASR & TTS packs for Voice Mode")
                   : settings().localAsrEngine === "qwen"
-                    ? "下载 Qwen3 多语言识别包 · 开启按住说话"
-                    : "下载极速识别包 · 开启按住说话"}
+                    ? L("下载 Qwen3 多语言识别包 · 开启按住说话", "Download Qwen3 ASR pack for Push to Talk")
+                    : L("下载极速识别包 · 开启按住说话", "Download Fast ASR pack for Push to Talk")}
               </Text>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                {`本地运行 · 约 ${formatBytes(voiceReadiness().missingBytes)}`}
+                {L(
+                  `本地运行 · 约 ${formatBytes(voiceReadiness().missingBytes)}`,
+                  `Runs locally · ~${formatBytes(voiceReadiness().missingBytes)}`,
+                )}
               </Text>
             </View>
             <UIButton
               label={
                 isVoiceInteractionMode()
-                  ? "一键下载"
+                  ? L("一键下载", "Download All")
                   : settings().localAsrEngine === "qwen"
-                    ? "下载 Qwen3 识别"
-                    : "下载极速识别"
+                    ? L("下载 Qwen3 识别", "Download Qwen3")
+                    : L("下载极速识别", "Download Fast ASR")
               }
               variant="primary"
               size="md"

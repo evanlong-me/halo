@@ -1,8 +1,9 @@
 import type { NetworkProxyConfig, NetworkProxyMode, PttHotkeyConfig } from "../../native";
+import { L, type AppLanguage } from "../../i18n";
 import type { DecisionAdapterMode, DecisionSlotConfig } from "../decision/types";
 import type { ModelCatalogEntry, ProviderPlanOption, ProviderPreset, ProtocolKind } from "./registry";
 
-export type { NetworkProxyConfig, NetworkProxyMode, DecisionAdapterMode, DecisionSlotConfig };
+export type { NetworkProxyConfig, NetworkProxyMode, DecisionAdapterMode, DecisionSlotConfig, AppLanguage };
 
 export type ModelRoleId = "control" | "decision" | "background";
 export type WebSearchPresetId = "auto" | "exa" | "tavily" | "bocha" | "searxng" | "builtin";
@@ -39,6 +40,28 @@ export const THINKING_LEVEL_OPTIONS: Array<{ value: ThinkingLevel; label: string
   { value: "medium", label: "均衡" },
   { value: "high", label: "深度" },
 ];
+
+export function getThinkingLevelLabel(level: ThinkingLevel): string {
+  switch (level) {
+    case "minimal":
+      return L("极速", "Minimal");
+    case "low":
+      return L("轻度", "Low");
+    case "medium":
+      return L("均衡", "Medium");
+    case "high":
+      return L("深度", "High");
+  }
+}
+
+export function getThinkingLevelOptions(): Array<{ value: ThinkingLevel; label: string }> {
+  return [
+    { value: "minimal", label: L("极速", "Minimal") },
+    { value: "low", label: L("轻度", "Low") },
+    { value: "medium", label: L("均衡", "Medium") },
+    { value: "high", label: L("深度", "High") },
+  ];
+}
 
 
 export interface ProviderCredentials {
@@ -87,6 +110,7 @@ export const DEFAULT_NETWORK_CONFIG: NetworkProxyConfig = {
 };
 
 export interface HaloSettings {
+  language: AppLanguage;
   activeProviderId: string;
   providers: Record<string, ProviderCredentials>;
   modelSlots: ModelSlotsConfig;

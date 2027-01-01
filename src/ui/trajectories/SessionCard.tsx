@@ -1,6 +1,7 @@
 import { activityIcon, clockIcon, copyIcon, cpuIcon, eyeIcon, keyboardIcon, layersIcon, linkIcon, mousePointerIcon, refreshIcon, scrollIcon, sparkIcon, trashIcon, typeTextIcon, volumeIcon, zapIcon } from "../icons";
 import { cleanup, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { L } from "../../i18n";
 import {
   activeReplayStepIndex,
   agentStatus,
@@ -63,7 +64,10 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
   const preview = () => a().lastOutcome.slice(0, 140).trim().replace(/\s+/g, " ");
   const hasPreview = () => Boolean(preview());
   const previewOrPlaceholder = () =>
-    preview() || (a().stepCount > 0 ? "已记录可执行轨迹，点击查看详情" : "暂无执行摘要");
+    preview() ||
+    (a().stepCount > 0
+      ? L("已记录可执行轨迹，点击查看详情", "Replayable trajectory recorded · Click to inspect steps")
+      : L("暂无执行摘要", "No summary yet"));
   const isBusy = () => agentStatus() === "running";
 
   return (
@@ -153,7 +157,9 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
               color: theme().textMuted,
             }}
           >
-            {a().stepCount > 0 ? `${a().stepCount} 步` : sessionModeLabel(a())}
+            {a().stepCount > 0
+              ? L(`${a().stepCount} 步`, `${a().stepCount} steps`)
+              : sessionModeLabel(a())}
           </Text>
           <If when={typeof a().lastDurationMs === "number" && (a().lastDurationMs ?? 0) > 0}>
             <Text
@@ -189,7 +195,7 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
                 color: theme().textFaint,
               }}
             >
-              {`已复用 ${a().replayCount} 次`}
+              {L(`已复用 ${a().replayCount} 次`, `Replayed ${a().replayCount}×`)}
             </Text>
           </If>
         </View>
@@ -212,8 +218,8 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
         }}
       >
         <Button
-          tooltip="一键复用"
-          accessibilityLabel="复用"
+          tooltip={L("一键复用", "Replay")}
+          accessibilityLabel={L("复用", "Replay")}
           disabled={isBusy()}
           onPress={() => props.onReplay(a().id)}
           style={{
@@ -243,8 +249,8 @@ export function TrajectorySessionCard(props: TrajectorySessionCardProps) {
         />
 
         <Button
-          tooltip="删除"
-          accessibilityLabel="删除"
+          tooltip={L("删除", "Delete")}
+          accessibilityLabel={L("删除", "Delete")}
           onPress={() => {
             playSfx("back");
             props.onDelete(a().id);

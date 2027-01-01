@@ -1,3 +1,4 @@
+import { L } from "../i18n";
 import type { PttHotkeyConfig } from "../native";
 
 const CG_FLAG_SHIFT = 0x0002_0000;
@@ -11,14 +12,14 @@ export function formatHotkeySymbol(raw: string): string {
   if (!trimmed) return "";
 
   const sideMap: Array<[RegExp, string]> = [
-    [/^(右侧|右|right)\s*(option|alt|⌥)$/i, "右 ⌥"],
-    [/^(左侧|左|left)\s*(option|alt|⌥)$/i, "左 ⌥"],
-    [/^(右侧|右|right)\s*(command|cmd|meta|super|⌘)$/i, "右 ⌘"],
-    [/^(左侧|左|left)\s*(command|cmd|meta|super|⌘)$/i, "左 ⌘"],
-    [/^(右侧|右|right)\s*(shift|⇧)$/i, "右 ⇧"],
-    [/^(左侧|左|left)\s*(shift|⇧)$/i, "左 ⇧"],
-    [/^(右侧|右|right)\s*(control|ctrl|⌃)$/i, "右 ⌃"],
-    [/^(左侧|左|left)\s*(control|ctrl|⌃)$/i, "左 ⌃"],
+    [/^(右侧|右|right)\s*(option|alt|⌥)$/i, L("右 ⌥", "Right ⌥")],
+    [/^(左侧|左|left)\s*(option|alt|⌥)$/i, L("左 ⌥", "Left ⌥")],
+    [/^(右侧|右|right)\s*(command|cmd|meta|super|⌘)$/i, L("右 ⌘", "Right ⌘")],
+    [/^(左侧|左|left)\s*(command|cmd|meta|super|⌘)$/i, L("左 ⌘", "Left ⌘")],
+    [/^(右侧|右|right)\s*(shift|⇧)$/i, L("右 ⇧", "Right ⇧")],
+    [/^(左侧|左|left)\s*(shift|⇧)$/i, L("左 ⇧", "Left ⇧")],
+    [/^(右侧|右|right)\s*(control|ctrl|⌃)$/i, L("右 ⌃", "Right ⌃")],
+    [/^(左侧|左|left)\s*(control|ctrl|⌃)$/i, L("左 ⌃", "Left ⌃")],
   ];
   for (const [re, sym] of sideMap) {
     if (re.test(trimmed)) return sym;
@@ -63,7 +64,7 @@ export function splitHotkeyTokens(raw: string): string[] {
     const cur = parts[i] ?? "";
     const next = parts[i + 1] ?? "";
     if (
-      (cur === "右" || cur === "左") &&
+      (cur === "右" || cur === "左" || cur === "Right" || cur === "Left") &&
       (next === "⌥" || next === "⌘" || next === "⇧" || next === "⌃")
     ) {
       tokens.push(`${cur} ${next}`);

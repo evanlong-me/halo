@@ -158,6 +158,7 @@ test("rollback cleanly removes local_mlx and migrates saved local_mlx slots back
   expect(PROVIDERS.some((p) => p.id === "local_mlx")).toBe(false);
 
   const app = await open("./App.tsx", {
+    locale: "zh-CN",
     storage: {
       "halo.settings.v1": JSON.stringify({
         activeProviderId: "local_mlx",
@@ -304,7 +305,7 @@ test("cursor status syncs cleanly after silent visual note and tabs switch smoot
   }
 
   // Smooth SegmentedControl & SmoothTabTransition switches across Main / App Settings / Agent Settings
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   await app.waitFor("执行", { timeout: 3000 });
   await app.press("语音");
   await app.waitFor("语音", { timeout: 1500 });

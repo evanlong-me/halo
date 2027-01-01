@@ -5,6 +5,7 @@
  */
 
 import { signal, Text, View } from "nsh";
+import { L } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { testDecisionConnection } from "../../../llm/decision/client";
 import {
@@ -87,14 +88,14 @@ export function DecisionSlotControls() {
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
           <UIButton
-            label={probing() ? "测速中…" : "测速"}
+            label={probing() ? L("测速中…", "Testing…") : L("测速", "Test")}
             variant="secondary"
             size="sm"
             disabled={() => probing()}
             onPress={() => void runDecisionProbe()}
           />
           <UIButton
-            label={showAdvanced() ? "收起微调" : "参数微调"}
+            label={showAdvanced() ? L("收起微调", "Hide Tuning") : L("参数微调", "Tune")}
             variant="ghost"
             size="sm"
             onPress={() => {
@@ -137,7 +138,7 @@ export function DecisionSlotControls() {
             }}
           >
             <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-              判断风格
+              {L("判断风格", "Confidence")}
             </Text>
             <SegmentedControl<string>
               size="sm"
@@ -151,10 +152,11 @@ export function DecisionSlotControls() {
               onChange={(val) => {
                 setDecisionSlotOptions({ minConfidence: Number(val) });
               }}
-              options={CONFIDENCE_PRESETS.map((opt) => ({
-                value: String(opt.value),
-                label: opt.label,
-              }))}
+              options={[
+                { value: "0.7", label: L("更快", "Faster") },
+                { value: "0.78", label: L("均衡", "Balanced") },
+                { value: "0.88", label: L("更稳", "Safer") },
+              ]}
             />
           </View>
 
@@ -167,7 +169,7 @@ export function DecisionSlotControls() {
             }}
           >
             <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-              最长等待
+              {L("最长等待", "Timeout")}
             </Text>
             <SegmentedControl<string>
               size="sm"

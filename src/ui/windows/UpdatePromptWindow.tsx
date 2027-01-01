@@ -1,6 +1,7 @@
 import { haloMark } from "../icons";
 import { effect, Image, Scroll, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { L } from "../../i18n";
 import { playSfx } from "../../agent/voice/sfx";
 import {
   applyPreparedUpdateNow,
@@ -21,7 +22,8 @@ import { TEXT_BASE, THEME, theme, TRANSITION_APPEARANCE } from "../theme";
 export function UpdatePromptWindow() {
   const st = () => updateState();
   const currentVer = () => getCurrentVersionSummary();
-  const targetLabel = () => formatUpdateVersionLabel(st().version, st().build) || "新版本";
+  const targetLabel = () =>
+    formatUpdateVersionLabel(st().version, st().build) || L("新版本", "New version");
 
   // Ensure macOS accessory app reliably raises and focuses the dialog when opened by background push.
   effect(() => {
@@ -41,15 +43,15 @@ export function UpdatePromptWindow() {
   const headline = () => {
     switch (st().status) {
       case "ready":
-        return "新版本已就绪";
+        return L("新版本已就绪", "Update Ready");
       case "downloading":
-        return "正在下载更新";
+        return L("正在下载更新", "Downloading Update");
       case "installing":
-        return "正在重启安装";
+        return L("正在重启安装", "Restarting to Install");
       case "error":
-        return "更新失败";
+        return L("更新失败", "Update Failed");
       default:
-        return "发现新版本";
+        return L("发现新版本", "Update Available");
     }
   };
 
@@ -70,7 +72,7 @@ export function UpdatePromptWindow() {
   return (
     <Window
       id="update-prompt"
-      title="Halo 更新"
+      title={L("Halo 更新", "Halo Update")}
       open={updatePromptOpen()}
       kind="dialog"
       frame="none"
@@ -216,7 +218,11 @@ export function UpdatePromptWindow() {
                   color: theme().textBody,
                 }}
               >
-                {st().notes?.trim() || "包含体验优化与稳定性修复，重启即可生效。"}
+                {st().notes?.trim() ||
+                  L(
+                    "包含体验优化与稳定性修复，重启即可生效。",
+                    "Includes performance improvements and stability fixes. Restart to apply.",
+                  )}
               </Text>
             </Scroll>
           </View>
@@ -275,7 +281,7 @@ export function UpdatePromptWindow() {
           <View style={{ flexDirection: "row", alignItems: "center" }}>
             <If when={st().status === "ready" || st().status === "available"}>
               <UIButton
-                label="跳过"
+                label={L("跳过", "Skip")}
                 variant="ghost"
                 size="sm"
                 onPress={() => {
@@ -286,7 +292,7 @@ export function UpdatePromptWindow() {
             </If>
             <If when={st().status === "downloading"}>
               <UIButton
-                label="取消"
+                label={L("取消", "Cancel")}
                 variant="danger"
                 size="sm"
                 onPress={() => {
@@ -300,7 +306,7 @@ export function UpdatePromptWindow() {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <If when={st().status === "ready"}>
               <UIButton
-                label="稍后"
+                label={L("稍后", "Later")}
                 variant="secondary"
                 size="sm"
                 onPress={() => {
@@ -309,7 +315,7 @@ export function UpdatePromptWindow() {
                 }}
               />
               <UIButton
-                label="立即重启安装"
+                label={L("立即重启安装", "Restart & Install")}
                 variant="primary"
                 size="sm"
                 onPress={() => {
@@ -321,7 +327,7 @@ export function UpdatePromptWindow() {
 
             <If when={st().status === "available" && st().canInstall}>
               <UIButton
-                label="稍后"
+                label={L("稍后", "Later")}
                 variant="secondary"
                 size="sm"
                 onPress={() => {
@@ -330,7 +336,7 @@ export function UpdatePromptWindow() {
                 }}
               />
               <UIButton
-                label="立即更新"
+                label={L("立即更新", "Update Now")}
                 variant="primary"
                 size="sm"
                 onPress={() => {
@@ -346,7 +352,7 @@ export function UpdatePromptWindow() {
 
             <If when={st().status === "available" && !st().canInstall}>
               <UIButton
-                label="稍后"
+                label={L("稍后", "Later")}
                 variant="secondary"
                 size="sm"
                 onPress={() => {
@@ -355,7 +361,7 @@ export function UpdatePromptWindow() {
                 }}
               />
               <UIButton
-                label="前往下载"
+                label={L("前往下载", "Download")}
                 variant="primary"
                 size="sm"
                 onPress={() => {
@@ -367,7 +373,7 @@ export function UpdatePromptWindow() {
 
             <If when={st().status === "downloading"}>
               <UIButton
-                label="后台下载"
+                label={L("后台下载", "Background")}
                 variant="secondary"
                 size="sm"
                 onPress={() => {
@@ -379,7 +385,7 @@ export function UpdatePromptWindow() {
 
             <If when={st().status === "installing"}>
               <UIButton
-                label="正在重启…"
+                label={L("正在重启…", "Restarting…")}
                 variant="primary"
                 size="sm"
                 disabled={() => true}
@@ -389,7 +395,7 @@ export function UpdatePromptWindow() {
 
             <If when={st().status === "error"}>
               <UIButton
-                label="关闭"
+                label={L("关闭", "Close")}
                 variant="secondary"
                 size="sm"
                 onPress={() => {
@@ -398,7 +404,7 @@ export function UpdatePromptWindow() {
                 }}
               />
               <UIButton
-                label="重试"
+                label={L("重试", "Retry")}
                 variant="primary"
                 size="sm"
                 onPress={() => {

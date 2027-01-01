@@ -1,6 +1,7 @@
 import { activityIcon, clockIcon, copyIcon, cpuIcon, eyeIcon, keyboardIcon, layersIcon, linkIcon, mousePointerIcon, refreshIcon, scrollIcon, sparkIcon, trashIcon, typeTextIcon, volumeIcon, zapIcon } from "../icons";
 import { cleanup, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { L } from "../../i18n";
 import {
   activeReplayStepIndex,
   agentStatus,
@@ -88,7 +89,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
     const dur = currentSession()?.lastDurationMs ?? 0;
     const calls = usage()?.calls ?? 0;
     if (dur <= 0 || calls <= 1) return "";
-    return `均 ${formatDurationMs(dur / calls)}/次`;
+    return L(`均 ${formatDurationMs(dur / calls)}/次`, `avg ${formatDurationMs(dur / calls)}/call`);
   };
 
   const displayOutcome = () => {
@@ -209,7 +210,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
               <If when={steps().length === 0 && Boolean(displayOutcome())}>
                 <UIButton
-                  label={copied() ? "已复制" : "复制结果"}
+                  label={copied() ? L("已复制", "Copied") : L("复制结果", "Copy Result")}
                   icon={copyIcon}
                   variant="secondary"
                   size="md"
@@ -229,7 +230,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                 />
               </If>
               <UIButton
-                label={steps().length > 0 ? "一键复用" : "重新执行"}
+                label={steps().length > 0 ? L("一键复用", "Replay") : L("重新执行", "Run Again")}
                 icon={refreshIcon}
                 variant={steps().length > 0 ? "primary" : "secondary"}
                 size="md"
@@ -302,7 +303,10 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
                   color: theme().textMuted,
                 }}
               >
-                {`· 已复用 ${currentSession()?.replayCount ?? 0} 次`}
+                {L(
+                  `· 已复用 ${currentSession()?.replayCount ?? 0} 次`,
+                  `· Replayed ${currentSession()?.replayCount ?? 0}×`,
+                )}
               </Text>
             </If>
           </View>
@@ -365,7 +369,7 @@ export function TrajectoryDetailView(props: TrajectoryDetailViewProps = {}) {
       <If when={liveTaskPlan().length > 0}>
         <View>
           <SettingsGroupHeader
-            title="执行计划"
+            title={L("执行计划", "Execution Plan")}
             icon={layersIcon}
             right={`${donePlanCount()}/${liveTaskPlan().length}`}
           />

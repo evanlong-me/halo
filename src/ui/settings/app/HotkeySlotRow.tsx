@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { L } from "../../../i18n";
 import {
   cancelPttKeyCapture,
   pttCapturingTarget,
@@ -26,13 +27,13 @@ import { TEXT_BASE, theme } from "../../theme";
 function hotkeyTargetName(tgt: VoiceHotkeyTarget): string {
   switch (tgt) {
     case "live_toggle":
-      return "实时对话";
+      return L("实时对话", "Live Voice");
     case "window_toggle":
-      return "显示或隐藏窗口";
+      return L("显示或隐藏窗口", "Show / Hide Window");
     case "stop_back":
-      return "停止或返回";
+      return L("停止或返回", "Stop / Back");
     default:
-      return "按住说话";
+      return L("按住说话", "Push to Talk");
   }
 }
 
@@ -41,21 +42,42 @@ function resetHotkeyToDefault(target: VoiceHotkeyTarget) {
   if (target === "live_toggle") {
     setLiveToggleHotkey({ ...DEFAULT_LIVE_TOGGLE_HOTKEY });
     void syncPttConfig({ liveToggleHotkey: DEFAULT_LIVE_TOGGLE_HOTKEY });
-    voiceNotice.set({ ok: true, text: `实时对话已恢复为 ${DEFAULT_LIVE_TOGGLE_HOTKEY.label}` });
+    voiceNotice.set({
+      ok: true,
+      text: L(
+        `实时对话已恢复为 ${DEFAULT_LIVE_TOGGLE_HOTKEY.label}`,
+        `Live Voice reset to ${formatHotkeySymbol(DEFAULT_LIVE_TOGGLE_HOTKEY.label)}`,
+      ),
+    });
   } else if (target === "window_toggle") {
     setWindowToggleHotkey({ ...DEFAULT_WINDOW_TOGGLE_HOTKEY });
     voiceNotice.set({
       ok: true,
-      text: `显示或隐藏窗口已恢复为 ${DEFAULT_WINDOW_TOGGLE_HOTKEY.label}`,
+      text: L(
+        `显示或隐藏窗口已恢复为 ${DEFAULT_WINDOW_TOGGLE_HOTKEY.label}`,
+        `Show / Hide Window reset to ${formatHotkeySymbol(DEFAULT_WINDOW_TOGGLE_HOTKEY.label)}`,
+      ),
     });
   } else if (target === "stop_back") {
     setStopBackHotkey({ ...DEFAULT_STOP_BACK_HOTKEY });
     void syncPttConfig({ stopBackHotkey: DEFAULT_STOP_BACK_HOTKEY, stopBackEnabled: true });
-    voiceNotice.set({ ok: true, text: `停止或返回已恢复为 ${DEFAULT_STOP_BACK_HOTKEY.label}` });
+    voiceNotice.set({
+      ok: true,
+      text: L(
+        `停止或返回已恢复为 ${DEFAULT_STOP_BACK_HOTKEY.label}`,
+        `Stop / Back reset to ${formatHotkeySymbol(DEFAULT_STOP_BACK_HOTKEY.label)}`,
+      ),
+    });
   } else {
     setPttHotkey({ ...DEFAULT_PTT_HOTKEY });
     void syncPttConfig({ pttHotkey: DEFAULT_PTT_HOTKEY });
-    voiceNotice.set({ ok: true, text: `按住说话已恢复为 ${DEFAULT_PTT_HOTKEY.label}` });
+    voiceNotice.set({
+      ok: true,
+      text: L(
+        `按住说话已恢复为 ${DEFAULT_PTT_HOTKEY.label}`,
+        `Push to Talk reset to ${formatHotkeySymbol(DEFAULT_PTT_HOTKEY.label)}`,
+      ),
+    });
   }
 }
 
@@ -67,14 +89,20 @@ async function toggleCaptureForTarget(target: VoiceHotkeyTarget) {
   const ok = await startPttKeyCapture(target, (spec, tgt) => {
     voiceNotice.set({
       ok: true,
-      text: `${hotkeyTargetName(tgt)}已设为 ${formatHotkeySymbol(spec.label)}`,
+      text: L(
+        `${hotkeyTargetName(tgt)}已设为 ${formatHotkeySymbol(spec.label)}`,
+        `${hotkeyTargetName(tgt)} set to ${formatHotkeySymbol(spec.label)}`,
+      ),
     });
   });
   if (!ok) {
     playSfx("error");
     voiceNotice.set({
       ok: false,
-      text: "无法开始录制：请先在「系统权限」开启辅助功能权限",
+      text: L(
+        "无法开始录制：请先在「系统权限」开启辅助功能权限",
+        "Cannot record hotkey: grant Accessibility permission first",
+      ),
     });
   }
 }
@@ -127,14 +155,14 @@ export function renderHotkeySlot(opts: {
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
         <If when={isCustomized() && !isCapturing()}>
           <UIButton
-            label="恢复默认"
+            label={L("恢复默认", "Reset")}
             variant="ghost"
             size="md"
             onPress={() => resetHotkeyToDefault(opts.target)}
           />
         </If>
         <UIButton
-          label={isCapturing() ? "请按键…" : "自定义按键"}
+          label={isCapturing() ? L("请按键…", "Press key…") : L("自定义按键", "Record")}
           variant="secondary"
           size="md"
           minWidth={84}
@@ -146,8 +174,8 @@ export function renderHotkeySlot(opts: {
           <PillToggle
             enabled={() => (opts.enabled ? opts.enabled() : true)}
             onPress={() => opts.onToggleEnabled?.()}
-            onLabel="开启"
-            offLabel="关闭"
+            onLabel={L("开启", "On")}
+            offLabel={L("关闭", "Off")}
           />
         </If>
       </View>

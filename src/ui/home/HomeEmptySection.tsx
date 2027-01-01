@@ -1,11 +1,13 @@
 import { volumeIcon, zapIcon } from "../icons";
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { L } from "../../i18n";
 import { isLocalSpeechBusy } from "../../agent/live";
 import {
   acceptAmbientCard,
   ambientCard,
   dismissAmbientCard,
+  getDefaultQuickPrompts,
   pullSuggestions,
 } from "../../agent/memory/proactive";
 import {
@@ -99,9 +101,9 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                     >
                       {realtimeLiveActive() || realtimeLiveConnecting()
                         ? isVoiceInteractionMode()
-                          ? "实时对话与同步操控"
-                          : "极速执行中"
-                        : "执行结果与视觉呈现"}
+                          ? L("实时对话与同步操控", "Live Voice & Control")
+                          : L("极速执行中", "Fast Execution")
+                        : L("执行结果与视觉呈现", "Results & Visual Output")}
                     </Text>
                     <Each of={executionFeatureTags()} key={(tag) => tag}>
                       {(tag) => (
@@ -136,7 +138,11 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                       )}
                     >
                       <UIButton
-                        label={outcomeSpeaking() || voiceStatus().speaking || isLocalSpeechBusy() ? "停止播报" : "播报"}
+                        label={
+                          outcomeSpeaking() || voiceStatus().speaking || isLocalSpeechBusy()
+                            ? L("停止播报", "Stop")
+                            : L("播报", "Speak")
+                        }
                         icon={volumeIcon}
                         variant="secondary"
                         size="sm"
@@ -168,7 +174,7 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                       }
                     >
                       <UIButton
-                        label="清除"
+                        label={L("清除", "Clear")}
                         variant="ghost"
                         size="sm"
                         onPress={() => {
@@ -199,11 +205,11 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                         }}
                       >
                         {item().kind === "user"
-                          ? "你"
+                          ? L("你", "You")
                           : item().kind === "tool"
-                            ? "操控"
+                            ? L("操控", "Action")
                             : item().kind === "system"
-                              ? "提示"
+                              ? L("提示", "Note")
                               : "Halo"}
                       </Text>
                       <Text
@@ -235,7 +241,10 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                       marginTop: 2,
                     }}
                   >
-                    说「拜拜」结束对话 · 说「提交反馈」反馈问题
+                    {L(
+                      "说「拜拜」结束对话 · 说「提交反馈」反馈问题",
+                      'Say "bye" to end · Say "send feedback" to report an issue',
+                    )}
                   </Text>
                 </If>
               </View>
@@ -281,7 +290,7 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <UIButton
-                      label="交给我办"
+                      label={L("交给我办", "Run")}
                       variant="primary"
                       size="sm"
                       onPress={() => {
@@ -292,7 +301,7 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
                       }}
                     />
                     <UIButton
-                      label="忽略"
+                      label={L("忽略", "Dismiss")}
                       variant="ghost"
                       size="sm"
                       onPress={() => {
@@ -332,10 +341,16 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
               controlSlot={controlSlot}
             />
 
-            <SectionTitle text="快捷指令" icon={zapIcon} />
+            <SectionTitle text={L("快捷指令", "Quick Commands")} icon={zapIcon} />
 
             <View style={{ paddingHorizontal: 10, gap: 2 }}>
-              <Each of={pullSuggestions()} key={(p) => p.label}>
+              <Each
+                of={(() => {
+                  const raw = pullSuggestions();
+                  return raw.length > 0 ? raw : getDefaultQuickPrompts();
+                })()}
+                key={(p) => p.label}
+              >
                 {(p) => (
                   <Button
                     onPress={() => submitVoicePrompt(p().prompt ?? p().label)}

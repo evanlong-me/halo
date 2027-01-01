@@ -1,5 +1,6 @@
 import { mount, signal, View } from "nsh";
 import { isAvailable as desktopAvailable, Window } from "nsh/desktop";
+import { L } from "./src/i18n";
 import { markUserInteraction, refreshPullSuggestions } from "./src/agent/memory/proactive";
 import { activeAgent } from "./src/agent/memory/sessions";
 import {
@@ -128,9 +129,18 @@ function HaloApp() {
         ok: false,
         text: isVoiceInteractionMode()
           ? isAsrReady()
-            ? "语音模式需下载「语音播报」离线包，或切回执行模式直接使用"
-            : "语音模式需下载离线语音识别与播报包"
-          : "请先下载「极速流式识别」离线包（仅约 228 MB）以开启语音下令",
+            ? L(
+                "语音模式需下载「语音播报」离线包，或切回执行模式直接使用",
+                "Voice mode needs the TTS voice pack, or switch back to Run mode",
+              )
+            : L(
+                "语音模式需下载离线语音识别与播报包",
+                "Voice mode needs offline ASR and TTS voice packs",
+              )
+          : L(
+              "请先下载「极速流式识别」离线包（仅约 228 MB）以开启语音下令",
+              "Download the Fast Streaming ASR pack (~228 MB) to enable voice commands",
+            ),
       });
       playSfx("error");
       return false;
@@ -142,8 +152,8 @@ function HaloApp() {
       voiceNotice.set({
         ok: false,
         text: isProviderUsingOAuth(ctrl.preset, ctrl.creds)
-          ? "请先登录主力模型订阅账号"
-          : "请先配置主力模型 API 密钥",
+          ? L("请先登录主力模型订阅账号", "Please sign in to your primary model account")
+          : L("请先配置主力模型 API 密钥", "Please configure an API key for your primary model"),
       });
       playSfx("error");
       return false;
@@ -155,7 +165,10 @@ function HaloApp() {
       void refreshPerms();
       activeTab.set("permissions");
       showMainWindow();
-      voiceNotice.set({ ok: false, text: "请先开启「麦克风」权限" });
+      voiceNotice.set({
+        ok: false,
+        text: L("请先开启「麦克风」权限", "Please enable Microphone permission"),
+      });
       playSfx("error");
       return false;
     }
@@ -217,8 +230,8 @@ function HaloApp() {
         level="floating"
         workspaces="all"
         backdrop="none"
-        defaultSize={{ width: 580, height: 500 }}
-        minSize={{ width: 500, height: 400 }}
+        defaultSize={{ width: 640, height: 500 }}
+        minSize={{ width: 520, height: 400 }}
         defaultPosition="center"
         resizable
         movable

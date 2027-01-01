@@ -1,6 +1,7 @@
 import { activityIcon, clockIcon, copyIcon, cpuIcon, eyeIcon, keyboardIcon, layersIcon, linkIcon, mousePointerIcon, refreshIcon, scrollIcon, sparkIcon, trashIcon, typeTextIcon, volumeIcon, zapIcon } from "../icons";
 import { cleanup, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { L } from "../../i18n";
 import {
   activeReplayStepIndex,
   agentStatus,
@@ -68,14 +69,18 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
     }
     return typeof props.maxItems === "number" ? agents().slice(0, props.maxItems) : agents();
   };
-  const sectionLabel = () => (props.reusableOnly ? "最近轨迹" : "任务轨迹");
+  const sectionLabel = () =>
+    props.reusableOnly ? L("最近轨迹", "Recent Trajectories") : L("任务轨迹", "Trajectories");
   const summaryRight = () => {
     if (props.reusableOnly) {
-      return `${reusableCount()} 条轨迹`;
+      return L(`${reusableCount()} 条轨迹`, `${reusableCount()} trajectories`);
     }
     return totalTokens() > 0
-      ? `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`
-      : `${agents().length} 条`;
+      ? L(
+          `${agents().length} 条 · 累计 ${formatTokenCount(totalTokens())} tok`,
+          `${agents().length} items · ${formatTokenCount(totalTokens())} tok`,
+        )
+      : L(`${agents().length} 条`, `${agents().length} items`);
   };
 
   return (
@@ -157,7 +162,7 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
                   color: theme().textSecondary,
                 }}
               >
-                查看更多
+                {L("查看更多", "View all")}
               </Text>
             </Button>
           </View>
@@ -165,7 +170,7 @@ export function TrajectoryListSection(props: TrajectoryListSectionProps = {}) {
       </If>
 
       <If when={!props.onOpenAll}>
-        <SectionTitle text="任务轨迹" icon={clockIcon} right={summaryRight()} />
+        <SectionTitle text={L("任务轨迹", "Trajectories")} icon={clockIcon} right={summaryRight()} />
       </If>
 
       <View style={{ paddingHorizontal: 14, gap: 6 }}>

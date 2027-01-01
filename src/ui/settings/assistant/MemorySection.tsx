@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
 import { getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
 import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
@@ -38,9 +39,9 @@ export function MemoryCompanionSettingsSection() {
   return (
     <View>
       <SettingsGroupHeader
-        title="记忆与偏好"
+        title={L("记忆与偏好", "Memory & Preferences")}
         icon={sparkIcon}
-        right={`${memories().length} 条`}
+        right={L(`${memories().length} 条`, `${memories().length} items`)}
         dotColor={settings().memoryEnabled ? theme().emerald : undefined}
       />
       <View style={settingsCardStyle()}>
@@ -58,9 +59,14 @@ export function MemoryCompanionSettingsSection() {
           }}
         >
           <View style={{ flex: 1, gap: 2 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>记住我的偏好</Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+              {L("记住我的偏好", "Remember my preferences")}
+            </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              对话时参考称呼、习惯与近期重点
+              {L(
+                "对话时参考称呼、习惯与近期重点",
+                "Uses your name, habits, and current focus in conversations",
+              )}
             </Text>
           </View>
           <PillToggle
@@ -87,10 +93,10 @@ export function MemoryCompanionSettingsSection() {
         >
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              自动学习与整理记忆
+              {L("自动学习与整理记忆", "Auto-learn & distill memories")}
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              后台提炼长期偏好 · 可随时撤回
+              {L("后台提炼长期偏好 · 可随时撤回", "Extracts long-term preferences in background · reversible")}
             </Text>
           </View>
           <PillToggle
@@ -115,31 +121,35 @@ export function MemoryCompanionSettingsSection() {
         >
           <View style={{ flexDirection: "row", gap: 8 }}>
             <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>称呼</Text>
+              <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+                {L("称呼", "Preferred Name")}
+              </Text>
               <Input
                 value={memoryProfile().preferredName}
-                placeholder="如：小林"
+                placeholder={L("如：小林", "e.g. Alex")}
                 onChange={({ value }) => void updateMemoryProfile({ preferredName: value })}
                 style={inputBoxStyle()}
               />
             </View>
             <View style={{ flex: 1.4, gap: 4 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                近期重点
+                {L("近期重点", "Current Focus")}
               </Text>
               <Input
                 value={memoryProfile().currentFocus}
-                placeholder="如：准备季度汇报"
+                placeholder={L("如：准备季度汇报", "e.g. Q1 launch deck")}
                 onChange={({ value }) => void updateMemoryProfile({ currentFocus: value })}
                 style={inputBoxStyle()}
               />
             </View>
           </View>
           <View style={{ gap: 4 }}>
-            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>常用偏好</Text>
+            <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
+              {L("常用偏好", "Preferences")}
+            </Text>
             <Input
               value={memoryProfile().preferences}
-              placeholder="如：结论先行，表达简洁"
+              placeholder={L("如：结论先行，表达简洁", "e.g. Be concise and lead with conclusions")}
               onChange={({ value }) => void updateMemoryProfile({ preferences: value })}
               style={inputBoxStyle()}
             />
@@ -150,13 +160,13 @@ export function MemoryCompanionSettingsSection() {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Input
               value={newMemoryDraft()}
-              placeholder="添加一条想让 Halo 记住的内容…"
+              placeholder={L("添加一条想让 Halo 记住的内容…", "Add something for Halo to remember…")}
               onChange={({ value }) => newMemoryDraft.set(value)}
               onSubmit={() => void handleAddMemory()}
               style={{ ...inputBoxStyle(), flex: 1 }}
             />
             <UIButton
-              label="添加"
+              label={L("添加", "Add")}
               variant="secondary"
               size="input"
               onPress={() => void handleAddMemory()}
@@ -194,11 +204,13 @@ export function MemoryCompanionSettingsSection() {
                           {item().content}
                         </Text>
                         <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                          {isProtectedMemory(item()) ? `${catLabel()} · 已保护` : catLabel()}
+                          {isProtectedMemory(item())
+                            ? L(`${catLabel()} · 已保护`, `${catLabel()} · Protected`)
+                            : catLabel()}
                         </Text>
                       </View>
                       <ChoiceChip
-                        label={item().pinned ? "已锁定" : "固定"}
+                        label={item().pinned ? L("已锁定", "Pinned") : L("固定", "Pin")}
                         selected={() => Boolean(item().pinned)}
                         onPress={() => {
                           playSfx("confirm");
@@ -247,7 +259,7 @@ export function MemoryCompanionSettingsSection() {
               </Text>
               <If when={recentRollbackable() !== null}>
                 <UIButton
-                  label="撤回"
+                  label={L("撤回", "Undo")}
                   variant="ghost"
                   size="sm"
                   onPress={async () => {
@@ -273,26 +285,30 @@ export function MemoryCompanionSettingsSection() {
           >
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <UIButton
-                label="打开目录"
+                label={L("打开目录", "Open Folder")}
                 variant="secondary"
                 size="md"
                 onPress={() => void openMemoryFolder()}
               />
               <UIButton
-                label="个性设定"
+                label={L("个性设定", "SOUL.md")}
                 variant="secondary"
                 size="md"
                 onPress={() => void openSoulFile()}
               />
               <UIButton
-                label="历史归档"
+                label={L("历史归档", "Archive")}
                 variant="secondary"
                 size="md"
                 onPress={() => void openArchiveFolder()}
               />
               <If when={memories().length > 6}>
                 <UIButton
-                  label={showAllMemories() ? "收起" : `展开全部 (${memories().length})`}
+                  label={
+                    showAllMemories()
+                      ? L("收起", "Collapse")
+                      : L(`展开全部 (${memories().length})`, `Show all (${memories().length})`)
+                  }
                   variant="secondary"
                   size="md"
                   onPress={() => showAllMemories.set(!showAllMemories())}
@@ -301,7 +317,7 @@ export function MemoryCompanionSettingsSection() {
             </View>
             <If when={memories().length > 0}>
               <UIButton
-                label="清空"
+                label={L("清空", "Clear All")}
                 variant="ghost"
                 size="md"
                 tone={() => "rose"}

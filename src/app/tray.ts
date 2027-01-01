@@ -1,5 +1,6 @@
 import { effect } from "nsh";
 import { Application, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
+import { L, resolvedLanguage } from "../i18n";
 import { stopRealtimeLiveCall, stopTask, toggleRealtimeLiveCall } from "../agent/runtime";
 import {
   checkForHaloUpdates,
@@ -23,51 +24,64 @@ export function setupAppTray(params: {
 
   let lastTraySignature = "";
   effect(() => {
+    const lang = resolvedLanguage();
     const upd = updateState();
     const versionLabel = formatUpdateVersionLabel(upd.version, upd.build);
-    const traySignature = `${upd.status}:${versionLabel}`;
+    const traySignature = `${lang}:${upd.status}:${versionLabel}`;
     if (traySignature === lastTraySignature) return;
     lastTraySignature = traySignature;
 
     const updateMenuLabel =
       upd.status === "ready"
-        ? `安装更新 ${versionLabel || ""}（已就绪）`.trim()
+        ? L(
+            `安装更新 ${versionLabel || ""}（已就绪）`.trim(),
+            `Install Update ${versionLabel || ""} (Ready)`.trim(),
+          )
         : upd.status === "downloading"
-          ? "正在后台下载更新…"
+          ? L("正在后台下载更新…", "Downloading update…")
           : upd.status === "available"
-            ? `发现新版本 ${versionLabel || ""}`.trim()
-            : "检查更新";
+            ? L(
+                `发现新版本 ${versionLabel || ""}`.trim(),
+                `Update Available ${versionLabel || ""}`.trim(),
+              )
+            : L("检查更新", "Check for Updates");
 
     Tray.set({
       icon: trayIcon,
-      tooltip: upd.status === "ready" ? `Halo · ${versionLabel || "新版本"} 已就绪` : "Halo",
+      tooltip:
+        upd.status === "ready"
+          ? L(
+              `Halo · ${versionLabel || "新版本"} 已就绪`,
+              `Halo · ${versionLabel || "Update"} ready`,
+            )
+          : "Halo",
       onClick: () => params.toggleMainWindow(true),
       menu: [
         {
-          label: "显示 / 隐藏 Halo",
+          label: L("显示 / 隐藏 Halo", "Show / Hide Halo"),
           onSelect: () => params.toggleMainWindow(false),
         },
         {
-          label: "开始 / 结束实时语音通话",
+          label: L("开始 / 结束实时语音通话", "Start / End Live Voice"),
           onSelect: () => {
             if (!params.ensureVoiceEntryReady()) return;
             void toggleRealtimeLiveCall();
           },
         },
         {
-          label: "停止当前任务",
+          label: L("停止当前任务", "Stop Current Task"),
           onSelect: () => stopTask(),
         },
         { type: "separator" },
         {
-          label: "任务轨迹",
+          label: L("任务轨迹", "Trajectories"),
           onSelect: () => {
             params.openTrajectories();
             params.showMainWindow();
           },
         },
         {
-          label: "系统权限",
+          label: L("系统权限", "Permissions"),
           onSelect: () => {
             params.openPermissions();
             params.showMainWindow();
@@ -91,14 +105,14 @@ export function setupAppTray(params: {
           },
         },
         {
-          label: "Agent 设置",
+          label: L("Agent 设置", "Agent Settings"),
           onSelect: () => {
             params.openAgentSettings();
             params.showMainWindow();
           },
         },
         {
-          label: "软件设置",
+          label: L("软件设置", "Settings"),
           onSelect: () => {
             params.openAppSettings("controls");
             params.showMainWindow();
@@ -106,7 +120,7 @@ export function setupAppTray(params: {
         },
         { type: "separator" },
         {
-          label: "退出 Halo",
+          label: L("退出 Halo", "Quit Halo"),
           onSelect: () => {
             stopBackgroundUpdateChecks();
             void stopRealtimeLiveCall().finally(() => Application.quit());

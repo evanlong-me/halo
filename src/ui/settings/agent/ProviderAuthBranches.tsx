@@ -2,6 +2,7 @@ import { ProviderOAuthBranch } from "./ProviderOAuthBranch";
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -139,11 +140,11 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                             flexShrink: 0,
                           }}
                         >
-                          常用预设
+                          {L("常用预设", "Presets")}
                         </Text>
                         <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
                           <ChoiceChip
-                            label="本地 Ollama"
+                            label={L("本地 Ollama", "Local Ollama")}
                             selected={() =>
                               active().creds.baseUrl.trim() === "http://127.0.0.1:11434/v1"
                             }
@@ -169,7 +170,7 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                             }}
                           />
                           <ChoiceChip
-                            label="清空重填"
+                            label={L("清空重填", "Clear")}
                             selected={() => false}
                             onPress={() => {
                               updateActiveCredentials({ baseUrl: "", apiKey: "", model: "" });
@@ -194,12 +195,12 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                         <Text
                           style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                         >
-                          接口地址
+                          {L("接口地址", "Base URL")}
                         </Text>
                         <Input
                           value={active().creds.baseUrl}
                           onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
-                          placeholder="https://your-relay.com/v1（必填）"
+                          placeholder={L("https://your-relay.com/v1（必填）", "https://your-relay.com/v1 (required)")}
                           style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
                         />
                       </View>
@@ -218,13 +219,16 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                         <Text
                           style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                         >
-                          API 密钥
+                          {L("API 密钥", "API Key")}
                         </Text>
                         <Input
                           masked
                           value={active().creds.apiKey}
                           onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
-                          placeholder="sk-...（中转站必填，本地模型可留空）"
+                          placeholder={L(
+                            "sk-...（中转站必填，本地模型可留空）",
+                            "sk-... (optional for local models)",
+                          )}
                           style={inlineInputStyle()}
                         />
                       </View>
@@ -241,7 +245,7 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                         <Text
                           style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                         >
-                          模型名称
+                          {L("模型名称", "Model")}
                         </Text>
                         <Input
                           value={active().creds.model}
@@ -251,11 +255,14 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                               setModelSlot("control", { providerId: "custom", model: value.trim() });
                             }
                           }}
-                          placeholder="例如 gpt-4o / claude-sonnet-4 / qwen2.5"
+                          placeholder={L(
+                            "例如 gpt-4o / claude-sonnet-4 / qwen2.5",
+                            "e.g. gpt-4o / claude-sonnet-4 / qwen2.5",
+                          )}
                           style={inlineInputStyle()}
                         />
                         <UIButton
-                          label={fetchingCustomModels() ? "拉取中…" : "拉取列表"}
+                          label={fetchingCustomModels() ? L("拉取中…", "Fetching…") : L("拉取列表", "Fetch Models")}
                           variant="secondary"
                           size="sm"
                           disabled={() => fetchingCustomModels()}
@@ -275,7 +282,10 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                           }}
                         >
                           <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                            点选已拉取的模型（共 {customFetchedModels().length} 个）：
+                            {L(
+                              `点选已拉取的模型（共 ${customFetchedModels().length} 个）：`,
+                              `Select a fetched model (${customFetchedModels().length}):`,
+                            )}
                           </Text>
                           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
                             <Each of={customFetchedModels().slice(0, 12)} key={(m) => m.id}>
@@ -316,7 +326,7 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                         <Text
                           style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                         >
-                          API 密钥
+                          {L("API 密钥", "API Key")}
                         </Text>
                         <Input
                           masked
@@ -339,12 +349,15 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                         <Text
                           style={{ ...TEXT_BASE, width: 68, fontSize: 11.5, color: theme().textMuted }}
                         >
-                          接口地址
+                          {L("接口地址", "Base URL")}
                         </Text>
                         <Input
                           value={active().creds.baseUrl}
                           onChange={({ value }) => updateActiveCredentials({ baseUrl: value })}
-                          placeholder={`${activePlan()?.baseUrl ?? active().preset.defaultBaseUrl}（留空用默认）`}
+                          placeholder={L(
+                            `${activePlan()?.baseUrl ?? active().preset.defaultBaseUrl}（留空用默认）`,
+                            `${activePlan()?.baseUrl ?? active().preset.defaultBaseUrl} (leave blank for default)`,
+                          )}
                           style={{ ...inlineInputStyle(), fontSize: 11.5, color: theme().textSecondary }}
                         />
                       </View>

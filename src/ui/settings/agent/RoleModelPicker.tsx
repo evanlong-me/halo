@@ -1,6 +1,7 @@
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -137,7 +138,10 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
             <Input
               value={searchQuery()}
               onChange={({ value }) => searchQuery.set(value)}
-              placeholder={`搜索模型，或直接输入 ${currentPreset().shortName} 模型名…`}
+              placeholder={L(
+                `搜索模型，或直接输入 ${currentPreset().shortName} 模型名…`,
+                `Search models or enter a ${currentPreset().shortName} model ID…`,
+              )}
               style={{
                 ...TEXT_BASE,
                 flex: 1,
@@ -152,7 +156,7 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
             />
           </View>
           <UIButton
-            label={fetchingModels() ? "同步中…" : "刷新模型"}
+            label={fetchingModels() ? L("同步中…", "Syncing…") : L("刷新模型", "Refresh Models")}
             variant="secondary"
             size="sm"
             disabled={() => fetchingModels()}
@@ -257,7 +261,7 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
                               color: theme().textFaint,
                             }}
                           >
-                            不适用
+                            {L("不适用", "N/A")}
                           </Text>
                         </If>
                         <If when={evalProv().supported && matchCount() > 0}>
@@ -313,7 +317,7 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
                         numberOfLines: 1,
                       }}
                     >
-                      {`使用该模型名：${customQuery()}`}
+                      {L(`使用该模型名：${customQuery()}`, `Use model: ${customQuery()}`)}
                     </Text>
                   </Button>
                 </If>
@@ -408,7 +412,7 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
                               flexShrink: 0,
                             }}
                           >
-                            {row().reason ?? "不适用"}
+                            {row().reason ?? L("不适用", "N/A")}
                           </Text>
                         </If>
                       </Button>
@@ -427,8 +431,11 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
                   >
                     <Text style={{ ...TEXT_BASE, fontSize: 11.5, color: theme().textMuted }}>
                       {currentPid() === "custom"
-                        ? "在上方输入模型名称，或在下方点「拉取列表」"
-                        : "未找到匹配的模型"}
+                        ? L(
+                            "在上方输入模型名称，或在下方点「拉取列表」",
+                            'Enter a model name above or click "Fetch Models" below',
+                          )
+                        : L("未找到匹配的模型", "No matching models")}
                     </Text>
                   </View>
                 </If>
@@ -448,10 +455,13 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
             }}
           >
             <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-              {`${currentPreset().shortName} 尚未完成接入，选好模型后请在下方配置`}
+              {L(
+                `${currentPreset().shortName} 尚未完成接入，选好模型后请在下方配置`,
+                `${currentPreset().shortName} is not configured yet — add credentials below`,
+              )}
             </Text>
             <UIButton
-              label={`去配置 ${currentPreset().shortName}`}
+              label={L(`去配置 ${currentPreset().shortName}`, `Configure ${currentPreset().shortName}`)}
               variant="ghost"
               size="sm"
               tone={() => "amber"}

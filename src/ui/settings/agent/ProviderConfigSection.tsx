@@ -1,6 +1,7 @@
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { L, localizeLabel } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -118,7 +119,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
   return (
               <View>
                 <SettingsGroupHeader
-                  title="账号与接口配置"
+                  title={L("账号与接口配置", "Accounts & API Providers")}
                   dotColor={isProviderReady(active().preset.id) ? theme().emerald : theme().amber}
                   right={activeStatusBadge()}
                 />
@@ -135,7 +136,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                   >
                     <View style={{ gap: 6 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                        账号订阅与海外官方
+                        {L("账号订阅与海外官方", "Global & Subscription")}
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                         <Each of={overseas()} key={(p) => p.id}>
@@ -146,7 +147,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
 
                     <View style={{ gap: 6 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                        订阅与聚合网关
+                        {L("订阅与聚合网关", "Gateways & Aggregators")}
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                         <Each of={visibleGateways()} key={(p) => p.id}>
@@ -154,7 +155,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                         </Each>
                         <If when={hiddenGatewayCount() > 0 || showAllGateways()}>
                           <ChoiceChip
-                            label={showAllGateways() ? "收起" : `+${hiddenGatewayCount()}`}
+                            label={showAllGateways() ? L("收起", "Less") : `+${hiddenGatewayCount()}`}
                             selected={() => false}
                             onPress={() => {
                               showAllGateways.set(!showAllGateways());
@@ -167,7 +168,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
 
                     <View style={{ gap: 6 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                        国内官方
+                        {L("国内官方", "China Official")}
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                         <Each of={domesticOfficial()} key={(p) => p.id}>
@@ -178,7 +179,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
 
                     <View style={{ gap: 6 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
-                        自定义接口（中转站 / 本地模型）
+                        {L("自定义接口（中转站 / 本地模型）", "Custom API (Relay / Local)")}
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         {renderProviderChip(customPreset)}
@@ -191,7 +192,10 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                             numberOfLines: 1,
                           }}
                         >
-                          任意 OpenAI 兼容中转站、NewAPI 或本机 Ollama
+                          {L(
+                            "任意 OpenAI 兼容中转站、NewAPI 或本机 Ollama",
+                            "Any OpenAI-compatible relay, NewAPI, or local Ollama",
+                          )}
                         </Text>
                       </View>
                     </View>
@@ -221,7 +225,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                           color: theme().textPrimary,
                         }}
                       >
-                        {active().preset.name}
+                        {localizeLabel(active().preset.name)}
                       </Text>
                       <Text
                         style={{
@@ -236,7 +240,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                     </View>
                     <If when={canSetActiveAsBrain()}>
                       <UIButton
-                        label="设为主脑"
+                        label={L("设为主脑", "Use as Primary")}
                         variant="secondary"
                         size="sm"
                         onPress={applyActiveAsControlBrain}
@@ -267,7 +271,9 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                           flexShrink: 0,
                         }}
                       >
-                        {active().preset.planLabel ?? "套餐线路"}
+                        {active().preset.planLabel
+                          ? localizeLabel(active().preset.planLabel!)
+                          : L("套餐线路", "Plan / Endpoint")}
                       </Text>
                       <View
                         style={{
@@ -280,7 +286,7 @@ export function ProviderConfigSection(p: ProviderConfigSectionProps) {
                         <Each of={active().preset.plans ?? []} key={(pl) => pl.id}>
                           {(pl) => (
                             <ChoiceChip
-                              label={pl().label}
+                              label={localizeLabel(pl().label)}
                               selected={() => activePlan()?.id === pl().id}
                               onPress={() => selectPlanForActive(pl().id)}
                             />

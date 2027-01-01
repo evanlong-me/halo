@@ -8,6 +8,7 @@ import cpuIcon from "../../assets/icons/cpu.svg";
 import downloadIcon from "../../assets/icons/download.svg";
 import eyeIcon from "../../assets/icons/eye.svg";
 import folderIcon from "../../assets/icons/folder.svg";
+import globeIcon from "../../assets/icons/globe.svg";
 import keyboardIcon from "../../assets/icons/keyboard.svg";
 import layersIcon from "../../assets/icons/layers.svg";
 import linkIcon from "../../assets/icons/link.svg";
@@ -36,6 +37,7 @@ export {
   downloadIcon,
   eyeIcon,
   folderIcon,
+  globeIcon,
   keyboardIcon,
   layersIcon,
   linkIcon,

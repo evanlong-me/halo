@@ -1,5 +1,6 @@
 import { effect, Scroll, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { L } from "../../i18n";
 import { realtimeLiveActive } from "../../agent/live";
 import { pendingActionGuard, resolveActionGuard } from "../../agent/runtime";
 import { playSfx } from "../../agent/voice/sfx";
@@ -35,7 +36,7 @@ export function ActionGuardWindow() {
   return (
     <Window
       id="action-guard"
-      title="高风险操作确认"
+      title={L("高风险操作确认", "Confirm Action")}
       open={guard() !== null}
       kind="dialog"
       frame="none"
@@ -102,7 +103,7 @@ export function ActionGuardWindow() {
                 numberOfLines: 1,
               }}
             >
-              {guard()?.title ?? "高风险操作，确认执行？"}
+              {guard()?.title ?? L("高风险操作，确认执行？", "Confirm this high-risk action?")}
             </Text>
           </View>
           <If when={Boolean(guard()?.toolName)}>
@@ -185,12 +186,18 @@ export function ActionGuardWindow() {
             }}
           >
             {realtimeLiveActive()
-              ? "可直接语音表达同意或拒绝，或点击确认"
-              : "请核对上方操作内容后决定是否放行"}
+              ? L(
+                  "可直接语音表达同意或拒绝，或点击确认",
+                  "Approve or reject by voice, or click below",
+                )
+              : L(
+                  "请核对上方操作内容后决定是否放行",
+                  "Review the action details above before continuing",
+                )}
           </Text>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <UIButton
-              label="拒绝"
+              label={L("拒绝", "Deny")}
               variant="danger"
               size="md"
               onPress={() => {
@@ -199,7 +206,7 @@ export function ActionGuardWindow() {
               }}
             />
             <UIButton
-              label="允许执行"
+              label={L("允许执行", "Allow")}
               variant="primary"
               size="md"
               onPress={() => {

@@ -1,5 +1,6 @@
 import { cleanup, effect, Image, signal, Text, View, type ImageAsset } from "nsh";
 import { Button } from "nsh/base";
+import { L } from "../../i18n";
 import { chevronLeftIcon } from "../icons";
 import { playSfx } from "../../agent/voice/sfx";
 import { splitHotkeyTokens } from "../../llm/providers";
@@ -53,7 +54,7 @@ export function PillToggle(props: {
           transitionTimingFunction: "ease-out",
         }}
       >
-        {props.enabled() ? (props.onLabel ?? "已开启") : (props.offLabel ?? "已关闭")}
+        {props.enabled() ? (props.onLabel ?? L("已开启", "On")) : (props.offLabel ?? L("已关闭", "Off"))}
       </Text>
     </Button>
   );

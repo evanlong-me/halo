@@ -1,6 +1,7 @@
 import { chevronLeftIcon, clockIcon, shieldIcon, slidersIcon, sparkIcon, trayIcon as pointerIcon, volumeIcon, zapIcon } from "../icons";
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { L } from "../../i18n";
 import { recentMemoryHint } from "../../agent/memory";
 import {
   acceptAmbientCard,
@@ -129,7 +130,7 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                           color: theme().textPrimary,
                         }}
                       >
-                        开始前准备
+                        {L("开始前准备", "Setup Checklist")}
                       </Text>
                       <Text
                         style={{
@@ -178,14 +179,17 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                           }}
                         >
                           {setupStepPermsDone()
-                            ? "系统权限已开启"
-                            : `开启系统权限（还差 ${coreTotal() - coreGranted()} 项）`}
+                            ? L("系统权限已开启", "System permissions granted")
+                            : L(
+                                `开启系统权限（还差 ${coreTotal() - coreGranted()} 项）`,
+                                `Grant system permissions (${coreTotal() - coreGranted()} left)`,
+                              )}
                         </Text>
                       </View>
                     </View>
                     <If when={!setupStepPermsDone()}>
                       <UIButton
-                        label="去开启"
+                        label={L("去开启", "Grant")}
                         variant={nextOnboardingStep() === "perms" ? "primary" : "secondary"}
                         size="sm"
                         onPress={() => {
@@ -196,7 +200,7 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                     </If>
                     <If when={setupStepPermsDone()}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().emerald }}>
-                        已就绪
+                        {L("已就绪", "Ready")}
                       </Text>
                     </If>
                   </View>
@@ -230,14 +234,17 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                           }}
                         >
                           {setupStepKeyDone()
-                            ? `已配置主力模型 · ${controlSlot().preset.shortName}`
-                            : "配置主力模型密钥"}
+                            ? L(
+                                `已配置主力模型 · ${controlSlot().preset.shortName}`,
+                                `Primary model ready · ${controlSlot().preset.shortName}`,
+                              )
+                            : L("配置主力模型密钥", "Configure primary model API key")}
                         </Text>
                       </View>
                     </View>
                     <If when={!setupStepKeyDone()}>
                       <UIButton
-                        label="去设置"
+                        label={L("去设置", "Configure")}
                         variant={nextOnboardingStep() === "key" ? "primary" : "secondary"}
                         size="sm"
                         onPress={() => {
@@ -248,7 +255,7 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                     </If>
                     <If when={setupStepKeyDone()}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().emerald }}>
-                        已就绪
+                        {L("已就绪", "Ready")}
                       </Text>
                     </If>
                   </View>
@@ -296,7 +303,7 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                           }}
                         >
                           {setupStepVoiceDone()
-                            ? "离线语音包已就绪"
+                            ? L("离线语音包已就绪", "Offline voice packs ready")
                             : voiceReadiness().headline}
                         </Text>
                       </View>
@@ -317,7 +324,7 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                       </If>
                       <If when={setupStepVoiceDone()}>
                         <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().emerald }}>
-                          已就绪
+                          {L("已就绪", "Ready")}
                         </Text>
                       </If>
                     </View>

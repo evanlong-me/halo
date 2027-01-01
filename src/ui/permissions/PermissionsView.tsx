@@ -1,5 +1,6 @@
 import { folderIcon, refreshIcon, shieldIcon } from "../icons";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { L } from "../../i18n";
 import { playSfx } from "../../agent/voice/sfx";
 import { Native, type PermissionItem, type RuntimeIdentity } from "../../native";
 import {
@@ -19,20 +20,31 @@ export interface PermissionsViewProps {
   onBack: () => void;
 }
 
-function shortPermissionName(name: string): string {
-  return name.replace(/\s*\([^)]*\)\s*$/, "").trim() || name;
+function shortPermissionName(name: string, id?: string): string {
+  switch (id) {
+    case "accessibility":
+      return L("辅助功能", "Accessibility");
+    case "screen_recording":
+      return L("屏幕录制", "Screen Recording");
+    case "microphone":
+      return L("麦克风", "Microphone");
+    case "automation":
+      return L("自动化", "Automation");
+    default:
+      return name.replace(/\s*\([^)]*\)\s*$/, "").trim() || name;
+  }
 }
 
 function permissionPurpose(id: string, fallback: string): string {
   switch (id) {
     case "accessibility":
-      return "操作鼠标、键盘与全局快捷键";
+      return L("操作鼠标、键盘与全局快捷键", "Mouse, keyboard, and global hotkeys");
     case "screen_recording":
-      return "识别当前屏幕内容";
+      return L("识别当前屏幕内容", "Real-time screen perception");
     case "microphone":
-      return "按住说话与实时对话";
+      return L("按住说话与实时对话", "Push to Talk and live voice calls");
     case "automation":
-      return "识别并切换当前应用";
+      return L("识别并切换当前应用", "Inspect and switch active macOS apps");
     default:
       return fallback;
   }
@@ -67,13 +79,20 @@ export function PermissionsView(props: PermissionsViewProps) {
       autoGuide.set(false);
       lastGuidedId.set(null);
       playSfx("done");
-      feedback.set({ ok: true, text: "全部权限已开启" });
+      feedback.set({ ok: true, text: L("全部权限已开启", "All permissions granted") });
       return;
     }
     if (pending.id !== lastGuidedId()) {
       lastGuidedId.set(pending.id);
       promptedIds.update((prev) => ({ ...prev, [pending.id]: true }));
-      feedback.set({ ok: true, text: `请在系统弹窗中允许「${shortPermissionName(pending.name)}」` });
+      const label = shortPermissionName(pending.name, pending.id);
+      feedback.set({
+        ok: true,
+        text: L(
+          `请在系统弹窗中允许「${label}」`,
+          `Please allow "${label}" in the system prompt`,
+        ),
+      });
       await Native.requestPermission(pending.id).catch(() => undefined);
     }
   };
@@ -100,7 +119,7 @@ export function PermissionsView(props: PermissionsViewProps) {
     if (autoGuide()) {
       autoGuide.set(false);
       lastGuidedId.set(null);
-      feedback.set({ ok: true, text: "已暂停引导" });
+      feedback.set({ ok: true, text: L("已暂停引导", "Guided setup paused") });
       return;
     }
     busy.set(true);
@@ -108,7 +127,7 @@ export function PermissionsView(props: PermissionsViewProps) {
       const current = props.permissions().filter((p) => p.category === "core");
       const firstPending = current.find((p) => p.status !== "granted");
       if (!firstPending) {
-        feedback.set({ ok: true, text: "全部权限已开启" });
+        feedback.set({ ok: true, text: L("全部权限已开启", "All permissions granted") });
         return;
       }
       promptedIds.update((prev) => ({ ...prev, [firstPending.id]: true }));
@@ -121,14 +140,26 @@ export function PermissionsView(props: PermissionsViewProps) {
       if (pending) {
         autoGuide.set(true);
         lastGuidedId.set(pending.id);
-        feedback.set({ ok: true, text: `请在弹窗中允许「${shortPermissionName(pending.name)}」` });
+        const label = shortPermissionName(pending.name, pending.id);
+        feedback.set({
+          ok: true,
+          text: L(
+            `请在弹窗中允许「${label}」`,
+            `Please allow "${label}" in the prompt`,
+          ),
+        });
       } else {
         autoGuide.set(false);
         lastGuidedId.set(null);
-        feedback.set({ ok: true, text: "全部权限已开启" });
+        feedback.set({ ok: true, text: L("全部权限已开启", "All permissions granted") });
       }
     } catch {
-      if (!disposed) feedback.set({ ok: false, text: "请求失败，请手动打开系统设置" });
+      if (!disposed) {
+        feedback.set({
+          ok: false,
+          text: L("请求失败，请手动打开系统设置", "Request failed — open System Settings manually"),
+        });
+      }
     } finally {
       if (!disposed) busy.set(false);
     }
@@ -137,12 +168,17 @@ export function PermissionsView(props: PermissionsViewProps) {
   const requestOne = async (item: PermissionItem) => {
     busy.set(true);
     playSfx("confirm");
-    const label = shortPermissionName(item.name);
+    const label = shortPermissionName(item.name, item.id);
     const alreadyPrompted = Boolean(promptedIds()[item.id]);
     try {
       if (item.status === "granted") {
         await Native.openSystemSettings(item.settingsUrl);
-        if (!disposed) feedback.set({ ok: true, text: `已打开「${label}」设置` });
+        if (!disposed) {
+          feedback.set({
+            ok: true,
+            text: L(`已打开「${label}」设置`, `Opened ${label} settings`),
+          });
+        }
         return;
       }
       promptedIds.update((prev) => ({ ...prev, [item.id]: true }));
@@ -152,10 +188,12 @@ export function PermissionsView(props: PermissionsViewProps) {
       if (disposed) return;
       feedback.set({
         ok: true,
-        text: alreadyPrompted ? `已打开「${label}」设置` : `请在弹窗中允许「${label}」`,
+        text: alreadyPrompted
+          ? L(`已打开「${label}」设置`, `Opened ${label} settings`)
+          : L(`请在弹窗中允许「${label}」`, `Please allow "${label}" in the prompt`),
       });
     } catch {
-      if (!disposed) feedback.set({ ok: false, text: "操作失败，请重试" });
+      if (!disposed) feedback.set({ ok: false, text: L("操作失败，请重试", "Action failed, please retry") });
     } finally {
       if (!disposed) busy.set(false);
     }
@@ -167,9 +205,9 @@ export function PermissionsView(props: PermissionsViewProps) {
     try {
       await Native.clipboardWrite(path);
       playSfx("confirm");
-      if (!disposed) feedback.set({ ok: true, text: "已复制应用路径" });
+      if (!disposed) feedback.set({ ok: true, text: L("已复制应用路径", "App path copied") });
     } catch {
-      if (!disposed) feedback.set({ ok: false, text: "复制失败" });
+      if (!disposed) feedback.set({ ok: false, text: L("复制失败", "Copy failed") });
     }
   };
 
@@ -177,9 +215,9 @@ export function PermissionsView(props: PermissionsViewProps) {
     try {
       await Native.revealAppInFinder();
       playSfx("confirm");
-      if (!disposed) feedback.set({ ok: true, text: "已在访达中显示 Halo" });
+      if (!disposed) feedback.set({ ok: true, text: L("已在访达中显示 Halo", "Revealed Halo in Finder") });
     } catch {
-      if (!disposed) feedback.set({ ok: false, text: "打开失败" });
+      if (!disposed) feedback.set({ ok: false, text: L("打开失败", "Failed to open Finder") });
     }
   };
 
@@ -191,7 +229,7 @@ export function PermissionsView(props: PermissionsViewProps) {
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }}>
       <PageHeader
-        title="系统权限"
+        title={L("系统权限", "Permissions")}
         onBack={props.onBack}
         rightText={() => `${coreGranted()}/${coreTotal()}`}
         rightTextColor={() => (allCoreReady() ? theme().emerald : theme().textMuted)}
@@ -209,7 +247,12 @@ export function PermissionsView(props: PermissionsViewProps) {
                 color: theme().textPrimary,
               }}
             >
-              {allCoreReady() ? "全部权限已就绪" : `已开启 ${coreGranted()}/${coreTotal()} 项`}
+              {allCoreReady()
+                ? L("全部权限已就绪", "All permissions ready")
+                : L(
+                    `已开启 ${coreGranted()}/${coreTotal()} 项`,
+                    `${coreGranted()}/${coreTotal()} granted`,
+                  )}
             </Text>
             <HairlineProgress
               total={coreTotal()}
@@ -219,7 +262,7 @@ export function PermissionsView(props: PermissionsViewProps) {
           </View>
 
           <View>
-            <SettingsGroupHeader title="所需权限" icon={shieldIcon} />
+            <SettingsGroupHeader title={L("所需权限", "Required Permissions")} icon={shieldIcon} />
             <View style={settingsCardStyle()}>
               <Each of={coreItems()} key={(item) => item.id}>
                 {(item, idx) => {
@@ -249,7 +292,7 @@ export function PermissionsView(props: PermissionsViewProps) {
                               color: theme().textPrimary,
                             }}
                           >
-                            {shortPermissionName(item().name)}
+                            {shortPermissionName(item().name, item().id)}
                           </Text>
                         </View>
                         <Text
@@ -267,10 +310,10 @@ export function PermissionsView(props: PermissionsViewProps) {
                       <UIButton
                         label={
                           granted()
-                            ? "已开启"
+                            ? L("已开启", "Granted")
                             : promptedIds()[item().id]
-                              ? "打开设置"
-                              : "去开启"
+                              ? L("打开设置", "Open Settings")
+                              : L("去开启", "Grant")
                         }
                         variant={granted() ? "ghost" : "secondary"}
                         size="md"
@@ -286,7 +329,7 @@ export function PermissionsView(props: PermissionsViewProps) {
 
           <If when={identity() !== null}>
             <View>
-              <SettingsGroupHeader title="应用位置" icon={folderIcon} />
+              <SettingsGroupHeader title={L("应用位置", "App Location")} icon={folderIcon} />
               <View style={settingsCardStyle()}>
                 <View
                   style={{
@@ -307,13 +350,13 @@ export function PermissionsView(props: PermissionsViewProps) {
                   </Text>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <UIButton
-                      label="在访达中显示"
+                      label={L("在访达中显示", "Reveal in Finder")}
                       variant="secondary"
                       size="md"
                       onPress={() => void revealInFinder()}
                     />
                     <UIButton
-                      label="复制路径"
+                      label={L("复制路径", "Copy Path")}
                       variant="secondary"
                       size="md"
                       onPress={() => void copyPath()}
@@ -329,7 +372,7 @@ export function PermissionsView(props: PermissionsViewProps) {
       <View style={footerBarStyle()}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
           <UIButton
-            label="刷新"
+            label={L("刷新", "Refresh")}
             icon={refreshIcon}
             variant="ghost"
             size="md"
@@ -351,7 +394,13 @@ export function PermissionsView(props: PermissionsViewProps) {
           </If>
         </View>
         <UIButton
-          label={busy() ? "请稍候…" : autoGuide() ? "停止引导" : "一键授权"}
+          label={
+            busy()
+              ? L("请稍候…", "Please wait…")
+              : autoGuide()
+                ? L("停止引导", "Pause Guide")
+                : L("一键授权", "Grant All")
+          }
           variant={autoGuide() ? "secondary" : "primary"}
           size="md"
           disabled={() => busy()}

@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
 import { getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
 import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
@@ -20,16 +21,25 @@ export function UpdateSettingsSection() {
   const ver = () => getCurrentVersionSummary();
   const st = () => updateState();
   const pushHint = () => {
-    if (!settings().autoUpdateEnabled) return "已关闭自动检查与下载";
-    if (st().pushStatus === "connected") return "已连接 · 新版本后台静默下载";
-    if (st().pushStatus === "connecting") return "连接更新服务中…";
-    return "自动检测新版本 · 后台下载就绪后提示";
+    if (!settings().autoUpdateEnabled) {
+      return L("已关闭自动检查与下载", "Automatic checks and downloads disabled");
+    }
+    if (st().pushStatus === "connected") {
+      return L("已连接 · 新版本后台静默下载", "Connected · downloads updates silently in background");
+    }
+    if (st().pushStatus === "connecting") {
+      return L("连接更新服务中…", "Connecting to update service…");
+    }
+    return L(
+      "自动检测新版本 · 后台下载就绪后提示",
+      "Checks automatically · notifies when ready to restart",
+    );
   };
 
   return (
     <View>
       <SettingsGroupHeader
-        title="版本更新"
+        title={L("版本更新", "Updates")}
         icon={refreshIcon}
         right={ver().displayVersion}
         dotColor={
@@ -62,7 +72,9 @@ export function UpdateSettingsSection() {
           >
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-                {st().message}
+                {st().status === "idle" && st().message === "已是最新版本"
+                  ? L("已是最新版本", "Up to date")
+                  : st().message}
               </Text>
               <If when={Boolean(st().detail)}>
                 <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textFaint }}>
@@ -73,7 +85,7 @@ export function UpdateSettingsSection() {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <If when={st().status === "available"}>
                 <UIButton
-                  label={st().canInstall ? "立即更新" : "前往下载"}
+                  label={st().canInstall ? L("立即更新", "Update Now") : L("前往下载", "Download")}
                   variant="primary"
                   size="md"
                   onPress={() => {
@@ -92,7 +104,7 @@ export function UpdateSettingsSection() {
               </If>
               <If when={st().status === "downloading"}>
                 <UIButton
-                  label="取消"
+                  label={L("取消", "Cancel")}
                   variant="danger"
                   size="md"
                   onPress={() => {
@@ -103,7 +115,7 @@ export function UpdateSettingsSection() {
               </If>
               <If when={st().status === "ready"}>
                 <UIButton
-                  label="更新详情"
+                  label={L("更新详情", "Details")}
                   variant="secondary"
                   size="md"
                   onPress={() => {
@@ -112,7 +124,7 @@ export function UpdateSettingsSection() {
                   }}
                 />
                 <UIButton
-                  label="重启生效"
+                  label={L("重启生效", "Restart")}
                   variant="primary"
                   size="md"
                   onPress={() => {
@@ -122,7 +134,7 @@ export function UpdateSettingsSection() {
                 />
               </If>
               <UIButton
-                label={st().status === "checking" ? "检查中…" : "检查更新"}
+                label={st().status === "checking" ? L("检查中…", "Checking…") : L("检查更新", "Check Now")}
                 variant="secondary"
                 size="md"
                 disabled={() =>
@@ -165,7 +177,7 @@ export function UpdateSettingsSection() {
         >
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              自动检查并下载更新
+              {L("自动检查并下载更新", "Automatically check & download updates")}
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
               {pushHint()}

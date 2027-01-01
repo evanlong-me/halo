@@ -1,6 +1,7 @@
 import { chevronLeftIcon, clockIcon, shieldIcon, slidersIcon, sparkIcon, trayIcon as pointerIcon, volumeIcon, zapIcon } from "../icons";
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { L } from "../../i18n";
 import { recentMemoryHint } from "../../agent/memory";
 import {
   acceptAmbientCard,
@@ -162,7 +163,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
               <If when={updateState().status === "available"}>
                 <UIButton
-                  label="查看详情"
+                  label={L("查看详情", "Details")}
                   variant="ghost"
                   size="sm"
                   onPress={() => {
@@ -171,7 +172,11 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
                   }}
                 />
                 <UIButton
-                  label={updateState().canInstall ? "立即更新" : "前往下载"}
+                  label={
+                    updateState().canInstall
+                      ? L("立即更新", "Update Now")
+                      : L("前往下载", "Download")
+                  }
                   variant="primary"
                   size="sm"
                   onPress={() => {
@@ -190,7 +195,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
               </If>
               <If when={updateState().status === "downloading"}>
                 <UIButton
-                  label="查看进度"
+                  label={L("查看进度", "Progress")}
                   variant="secondary"
                   size="sm"
                   onPress={() => {
@@ -201,7 +206,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
               </If>
               <If when={updateState().status === "ready"}>
                 <UIButton
-                  label="更新详情"
+                  label={L("更新详情", "Details")}
                   variant="secondary"
                   size="sm"
                   onPress={() => {
@@ -210,7 +215,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
                   }}
                 />
                 <UIButton
-                  label="重启生效"
+                  label={L("重启生效", "Restart")}
                   variant="primary"
                   size="sm"
                   onPress={() => {
@@ -273,7 +278,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
           <View style={{ flexDirection: "row", gap: 6 }}>
             <If when={agentStatus() === "paused"}>
               <UIButton
-                label="继续"
+                label={L("继续", "Resume")}
                 variant="primary"
                 size="sm"
                 onPress={() => void resumeTask()}
@@ -281,14 +286,14 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
             </If>
             <If when={agentStatus() === "error"}>
               <UIButton
-                label="重试"
+                label={L("重试", "Retry")}
                 variant="primary"
                 size="sm"
                 onPress={() => void retryLastTask()}
               />
             </If>
             <If when={agentStatus() !== "error"}>
-              <UIButton label="停止" variant="danger" size="sm" onPress={stopTask} />
+              <UIButton label={L("停止", "Stop")} variant="danger" size="sm" onPress={stopTask} />
             </If>
           </View>
         </View>
@@ -349,7 +354,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
           <UIButton
-            label="轨迹"
+            label={L("轨迹", "History")}
             icon={clockIcon}
             variant="ghost"
             size="md"
@@ -367,7 +372,10 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
           />
           <VerticalDivider />
           <UIButton
-            label={`权限 ${coreGranted()}/${coreTotal()}`}
+            label={L(
+              `权限 ${coreGranted()}/${coreTotal()}`,
+              `Perms ${coreGranted()}/${coreTotal()}`,
+            )}
             icon={shieldIcon}
             iconColor={() =>
               allCoreOk() || corePerms().length === 0 ? theme().emerald : theme().amber
@@ -379,7 +387,7 @@ export function HomeFooterStrip(p: HomeFooterStripProps) {
           />
           <VerticalDivider />
           <UIButton
-            label="软件设置"
+            label={L("软件设置", "Settings")}
             icon={slidersIcon}
             iconColor={() => (isLocalVoiceReady() ? theme().textSecondary : theme().amber)}
             variant="ghost"

@@ -50,6 +50,7 @@ test("handles 10,000+ trajectories with fast indexed keyword filtering and virtu
 
   // Verify end-to-end 10,000-item load + Home 3-item reusable workflow cap + virtualized <List> rendering
   const app = await open("./App.tsx", {
+    locale: "zh-CN",
     storage: { "halo.agents.v1": JSON.stringify(bigList) },
   });
   await app.waitFor("批量轨迹 #1 - WeChat", { timeout: 5000 });

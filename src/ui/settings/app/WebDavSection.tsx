@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { layersIcon } from "../../icons";
 import {
   loadWebDavPassword,
@@ -26,7 +27,7 @@ import { TEXT_BASE, theme } from "../../theme";
 const NUTSTORE_WEBDAV_URL = "https://dav.jianguoyun.com/dav";
 
 function formatSyncTime(ts?: number): string {
-  if (!ts || !Number.isFinite(ts)) return "尚未同步";
+  if (!ts || !Number.isFinite(ts)) return L("尚未同步", "Not synced yet");
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
@@ -44,14 +45,14 @@ export function WebDavSettingsSection() {
 
   const statusLabel = () => {
     const s = rt().status;
-    if (s === "testing") return "测试中…";
-    if (s === "pushing") return "上传中…";
-    if (s === "pulling") return "拉取中…";
-    if (s === "syncing") return "同步中…";
-    if (!cfg().enabled) return "未开启";
-    if (cfg().lastSyncError) return "上次同步失败";
+    if (s === "testing") return L("测试中…", "Testing…");
+    if (s === "pushing") return L("上传中…", "Pushing…");
+    if (s === "pulling") return L("拉取中…", "Pulling…");
+    if (s === "syncing") return L("同步中…", "Syncing…");
+    if (!cfg().enabled) return L("未开启", "Off");
+    if (cfg().lastSyncError) return L("上次同步失败", "Last sync failed");
     if (cfg().lastSyncAt) return formatSyncTime(cfg().lastSyncAt);
-    return cfg().serverUrl.trim() ? "已就绪" : "待配置";
+    return cfg().serverUrl.trim() ? L("已就绪", "Ready") : L("待配置", "Setup needed");
   };
 
   const dotColor = () => {
@@ -88,7 +89,7 @@ export function WebDavSettingsSection() {
   return (
     <View>
       <SettingsGroupHeader
-        title="WebDAV 云同步"
+        title={L("WebDAV 云同步", "WebDAV Sync")}
         icon={layersIcon}
         right={statusLabel()}
         dotColor={dotColor()}
@@ -109,10 +110,13 @@ export function WebDavSettingsSection() {
         >
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
-              启用 WebDAV 配置云同步
+              {L("启用 WebDAV 配置云同步", "Enable WebDAV Cloud Sync")}
             </Text>
             <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-              支持坚果云、Nextcloud、NAS 等标准 WebDAV 服务
+              {L(
+                "支持坚果云、Nextcloud、NAS 等标准 WebDAV 服务",
+                "Works with Nutstore, Nextcloud, NAS, and standard WebDAV servers",
+              )}
             </Text>
           </View>
           <PillToggle
@@ -136,11 +140,11 @@ export function WebDavSettingsSection() {
                 }}
               >
                 <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                  服务器地址
+                  {L("服务器地址", "Server URL")}
                 </Text>
                 <If when={cfg().serverUrl.trim() !== NUTSTORE_WEBDAV_URL}>
                   <UIButton
-                    label="填入坚果云"
+                    label={L("填入坚果云", "Use Nutstore")}
                     variant="ghost"
                     size="sm"
                     onPress={() => {
@@ -161,23 +165,23 @@ export function WebDavSettingsSection() {
             <View style={{ flexDirection: "row", gap: 8 }}>
               <View style={{ flex: 1, gap: 4 }}>
                 <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                  用户名
+                  {L("用户名", "Username")}
                 </Text>
                 <Input
                   value={cfg().username}
-                  placeholder="账号邮箱 / 用户名"
+                  placeholder={L("账号邮箱 / 用户名", "Email / username")}
                   onChange={({ value }) => setWebDavConfig({ username: value })}
                   style={inputBoxStyle()}
                 />
               </View>
               <View style={{ flex: 1, gap: 4 }}>
                 <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                  密码 / 应用密码
+                  {L("密码 / 应用密码", "Password / App Password")}
                 </Text>
                 <Input
                   masked
                   value={webdavPassword()}
-                  placeholder="仅存本机加密保险库"
+                  placeholder={L("仅存本机加密保险库", "Stored locally in encrypted vault")}
                   onChange={({ value }) => void saveWebDavPassword(value)}
                   style={inputBoxStyle()}
                 />
@@ -186,7 +190,10 @@ export function WebDavSettingsSection() {
 
             <View style={{ gap: 4 }}>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                {`远端目录（目标文件：${resolvedFilePreview()}）`}
+                {L(
+                  `远端目录（目标文件：${resolvedFilePreview()}）`,
+                  `Remote path (target: ${resolvedFilePreview()})`,
+                )}
               </Text>
               <Input
                 value={cfg().remotePath}
@@ -205,8 +212,11 @@ export function WebDavSettingsSection() {
               }}
             >
               {renderMiniToggleRow({
-                title: "启动与变更时自动同步",
-                subtitle: "配置变动 10 秒后静默上传 · 启动时按版本自动双向对齐",
+                title: L("启动与变更时自动同步", "Auto-sync on startup & changes"),
+                subtitle: L(
+                  "配置变动 10 秒后静默上传 · 启动时按版本自动双向对齐",
+                  "Uploads 10s after changes · reconciles on launch",
+                ),
                 enabled: () => cfg().autoSync,
                 onToggle: () => {
                   setWebDavConfig({ autoSync: !cfg().autoSync });
@@ -214,8 +224,11 @@ export function WebDavSettingsSection() {
                 },
               })}
               {renderMiniToggleRow({
-                title: "包含 API 密钥与 MCP 鉴权",
-                subtitle: "关闭后上传前自动脱敏 · 拉取时不覆盖本机密钥",
+                title: L("包含 API 密钥与 MCP 鉴权", "Include API keys & MCP auth"),
+                subtitle: L(
+                  "关闭后上传前自动脱敏 · 拉取时不覆盖本机密钥",
+                  "Redacts secrets on upload when off · keeps local keys on pull",
+                ),
                 enabled: () => cfg().includeSecrets,
                 onToggle: () => {
                   setWebDavConfig({ includeSecrets: !cfg().includeSecrets });
@@ -223,8 +236,11 @@ export function WebDavSettingsSection() {
                 },
               })}
               {renderMiniToggleRow({
-                title: "同步 MCP 服务器配置",
-                subtitle: "同步 mcpServers 列表并在拉取后自动重连",
+                title: L("同步 MCP 服务器配置", "Sync MCP server config"),
+                subtitle: L(
+                  "同步 mcpServers 列表并在拉取后自动重连",
+                  "Syncs mcpServers and reconnects after pull",
+                ),
                 enabled: () => cfg().syncMcp,
                 onToggle: () => {
                   setWebDavConfig({ syncMcp: !cfg().syncMcp });
@@ -232,8 +248,11 @@ export function WebDavSettingsSection() {
                 },
               })}
               {renderMiniToggleRow({
-                title: "同步记忆与人格设定",
-                subtitle: "可选 · 按更新时间非破坏性合并 SOUL 与记忆条目",
+                title: L("同步记忆与人格设定", "Sync memory & persona"),
+                subtitle: L(
+                  "可选 · 按更新时间非破坏性合并 SOUL 与记忆条目",
+                  "Optional · non-destructively merges SOUL and memories",
+                ),
                 enabled: () => cfg().syncMemory,
                 onToggle: () => {
                   setWebDavConfig({ syncMemory: !cfg().syncMemory });
@@ -251,21 +270,21 @@ export function WebDavSettingsSection() {
               }}
             >
               <UIButton
-                label={rt().status === "testing" ? "测试中…" : "测试连接"}
+                label={rt().status === "testing" ? L("测试中…", "Testing…") : L("测试连接", "Test")}
                 variant="secondary"
                 size="md"
                 disabled={() => busy()}
                 onPress={() => void onTest()}
               />
               <UIButton
-                label={rt().status === "pushing" ? "上传中…" : "上传到云端"}
+                label={rt().status === "pushing" ? L("上传中…", "Pushing…") : L("上传到云端", "Push")}
                 variant="primary"
                 size="md"
                 disabled={() => busy()}
                 onPress={() => void onPush()}
               />
               <UIButton
-                label={rt().status === "pulling" ? "拉取中…" : "从云端拉取"}
+                label={rt().status === "pulling" ? L("拉取中…", "Pulling…") : L("从云端拉取", "Pull")}
                 variant="secondary"
                 size="md"
                 disabled={() => busy()}
@@ -287,12 +306,19 @@ export function WebDavSettingsSection() {
                       : theme().rose,
                 }}
               >
-                {rt().notice?.text ?? `上次同步失败：${cfg().lastSyncError ?? ""}`}
+                {rt().notice?.text ??
+                  L(
+                    `上次同步失败：${cfg().lastSyncError ?? ""}`,
+                    `Last sync failed: ${cfg().lastSyncError ?? ""}`,
+                  )}
               </Text>
             </If>
             <If when={!rt().notice && !cfg().lastSyncError && Boolean(cfg().lastSyncAt)}>
               <Text style={{ ...TEXT_BASE, fontSize: 10, color: theme().textFaint }}>
-                {`上次同步：${formatSyncTime(cfg().lastSyncAt)} · 密码仅保存在本机加密保险库`}
+                {L(
+                  `上次同步：${formatSyncTime(cfg().lastSyncAt)} · 密码仅保存在本机加密保险库`,
+                  `Last synced: ${formatSyncTime(cfg().lastSyncAt)} · password stored locally`,
+                )}
               </Text>
             </If>
           </View>

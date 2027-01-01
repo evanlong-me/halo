@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { L } from "../../../i18n";
 import { layersIcon } from "../../icons";
 import { liveSyncStatus } from "../../../agent/memory/live-sync";
 import {
@@ -28,7 +29,7 @@ export function SkillsListCard() {
   return (
     <View>
       <SettingsGroupHeader
-        title="技能"
+        title={L("技能", "Skills")}
         icon={layersIcon}
         right={`${getEnabledSkills().length}/${skills().length}`}
         dotColor={settings().skillsEnabled && liveSyncStatus().active ? theme().emerald : undefined}
@@ -46,7 +47,9 @@ export function SkillsListCard() {
             borderColor: theme().dividerSoft,
           }}
         >
-          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>启用技能</Text>
+          <Text style={{ ...TEXT_BASE, fontSize: 12, color: theme().textPrimary }}>
+            {L("启用技能", "Enable Skills")}
+          </Text>
           <PillToggle
             enabled={() => settings().skillsEnabled}
             onPress={() => {
@@ -59,7 +62,7 @@ export function SkillsListCard() {
         <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <UIButton
-              label={skillsLoading() ? "扫描中…" : "重新扫描"}
+              label={skillsLoading() ? L("扫描中…", "Scanning…") : L("重新扫描", "Rescan")}
               variant="secondary"
               size="md"
               onPress={() => {
@@ -68,7 +71,7 @@ export function SkillsListCard() {
               }}
             />
             <UIButton
-              label="打开目录"
+              label={L("打开目录", "Open Folder")}
               variant="secondary"
               size="md"
               onPress={() => void openHaloSkillsFolder()}
@@ -118,8 +121,8 @@ export function SkillsListCard() {
                     <PillToggle
                       size="sm"
                       enabled={() => skill().enabled}
-                      onLabel="开"
-                      offLabel="关"
+                      onLabel={L("开", "On")}
+                      offLabel={L("关", "Off")}
                       onPress={() => {
                         toggleSkillEnabled(skill().id);
                         playSfx("confirm");
@@ -133,7 +136,11 @@ export function SkillsListCard() {
 
           <If when={skills().length > 6}>
             <UIButton
-              label={showAllSkills() ? "收起" : `查看全部 (${skills().length})`}
+              label={
+                showAllSkills()
+                  ? L("收起", "Collapse")
+                  : L(`查看全部 (${skills().length})`, `Show all (${skills().length})`)
+              }
               variant="secondary"
               size="md"
               alignSelf="flex-start"

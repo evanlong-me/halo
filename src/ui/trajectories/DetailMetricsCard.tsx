@@ -1,6 +1,7 @@
 import { activityIcon, clockIcon, copyIcon, cpuIcon, eyeIcon, keyboardIcon, layersIcon, linkIcon, mousePointerIcon, refreshIcon, scrollIcon, sparkIcon, trashIcon, typeTextIcon, volumeIcon, zapIcon } from "../icons";
 import { cleanup, signal, Text, View, type ImageAsset } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { L } from "../../i18n";
 import {
   activeReplayStepIndex,
   agentStatus,
@@ -87,7 +88,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <SvgIcon src={sparkIcon} size={12} color={theme().textMuted} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textMuted }}>
-                  Token 消耗
+                  {L("Token 消耗", "Token Usage")}
                 </Text>
                 <If when={Boolean(usage()?.estimated)}>
                   <View
@@ -98,7 +99,9 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
                       backgroundColor: theme().bgPillSubtle,
                     }}
                   >
-                    <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>估算</Text>
+                    <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textMuted }}>
+                      {L("估算", "est.")}
+                    </Text>
                   </View>
                 </If>
               </View>
@@ -127,7 +130,10 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
                         color: theme().emerald,
                       }}
                     >
-                      {`缓存命中 ${breakdown()?.cacheHitPercent ?? 0}%`}
+                      {L(
+                        `缓存命中 ${breakdown()?.cacheHitPercent ?? 0}%`,
+                        `Cache hit ${breakdown()?.cacheHitPercent ?? 0}%`,
+                      )}
                     </Text>
                   </View>
                 </If>
@@ -201,7 +207,9 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <StatusDot color={theme().textPrimary} size={3.5} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                  {(breakdown()?.cachedTokens ?? 0) > 0 ? "新增输入" : "输入"}
+                  {(breakdown()?.cachedTokens ?? 0) > 0
+                    ? L("新增输入", "Uncached input")
+                    : L("输入", "Input")}
                 </Text>
                 <Text
                   style={{
@@ -223,7 +231,9 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
               <If when={(breakdown()?.cachedTokens ?? 0) > 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                   <StatusDot color={theme().emerald} size={3.5} />
-                  <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>缓存读取</Text>
+                  <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                    {L("缓存读取", "Cached read")}
+                  </Text>
                   <Text
                     style={{
                       ...TEXT_BASE,
@@ -240,7 +250,9 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
 
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <StatusDot color={theme().iconViolet} size={3.5} />
-                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>输出</Text>
+                <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
+                  {L("输出", "Output")}
+                </Text>
                 <Text
                   style={{
                     ...TEXT_BASE,
@@ -258,7 +270,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                   <StatusDot color={theme().amber} size={3.5} />
                   <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                    含快速决策
+                    {L("含快速决策", "Incl. fast decision")}
                   </Text>
                   <Text
                     style={{
@@ -269,7 +281,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
                       color: theme().textBody,
                     }}
                   >
-                    {`${formatTokenCount(usage()?.decisionTokens ?? 0)}${(usage()?.decisionCalls ?? 0) > 0 ? ` (${usage()?.decisionCalls}次)` : ""}`}
+                    {`${formatTokenCount(usage()?.decisionTokens ?? 0)}${(usage()?.decisionCalls ?? 0) > 0 ? L(` (${usage()?.decisionCalls}次)`, ` (${usage()?.decisionCalls}×)`) : ""}`}
                   </Text>
                 </View>
               </If>
@@ -299,7 +311,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <SvgIcon src={activityIcon} size={11.5} color={theme().textMuted} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textMuted }}>
-                  操作步数
+                  {L("操作步数", "Steps")}
                 </Text>
               </View>
               <Text
@@ -311,7 +323,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
                   color: theme().textPrimary,
                 }}
               >
-                {`${steps().length} 步`}
+                {L(`${steps().length} 步`, `${steps().length}`)}
               </Text>
             </View>
 
@@ -352,7 +364,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
             </If>
             <If when={stepKindChips().length === 0}>
               <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textFaint }}>
-                无键鼠操作
+                {L("无键鼠操作", "No desktop actions")}
               </Text>
             </If>
           </View>
@@ -377,7 +389,7 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <SvgIcon src={clockIcon} size={11.5} color={theme().textMuted} />
                 <Text style={{ ...TEXT_BASE, fontSize: 11, fontWeight: "500", color: theme().textMuted }}>
-                  耗时
+                  {L("耗时", "Duration")}
                 </Text>
               </View>
               <Text
@@ -404,7 +416,9 @@ export function DetailMetricsCard(props: DetailMetricsCardProps) {
                   color: theme().textSecondary,
                 }}
               >
-                {usage() ? `${usage()!.calls} 次调用` : "—"}
+                {usage()
+                  ? L(`${usage()!.calls} 次调用`, `${usage()!.calls} calls`)
+                  : "—"}
               </Text>
               <If when={Boolean(avgCallDurationText())}>
                 <Text

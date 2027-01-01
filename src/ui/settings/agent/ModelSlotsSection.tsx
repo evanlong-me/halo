@@ -1,6 +1,7 @@
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { L } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -44,7 +45,7 @@ import {
   setProviderPlan,
   settings,
   syncOpenRouterCatalog,
-  THINKING_LEVEL_OPTIONS,
+  getThinkingLevelOptions,
   updateActiveCredentials,
   type ModelCatalogEntry,
   type ModelRoleId,
@@ -99,9 +100,9 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
   return (
               <View style={{ gap: 8 }}>
                 <SettingsGroupHeader
-                  title="模型分工"
+                  title={L("模型分工", "Model Roles")}
                   icon={cpuIcon}
-                  right="配好主脑即可使用"
+                  right={L("配好主脑即可使用", "Only Primary is required")}
                 />
 
                 {/* Card 1: 主脑 (Primary Brain — Required) */}
@@ -126,9 +127,9 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                             color: theme().textPrimary,
                           }}
                         >
-                          主脑
+                          {L("主脑", "Primary")}
                         </Text>
-                        {renderRoleBadge("核心", "emerald")}
+                        {renderRoleBadge(L("核心", "Core"), "emerald")}
                       </View>
                       <Text
                         style={{
@@ -138,7 +139,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                           numberOfLines: 1,
                         }}
                       >
-                        看屏幕 · 理解对话 · 操作电脑
+                        {L("看屏幕 · 理解对话 · 操作电脑", "Screen vision · dialogue · desktop control")}
                       </Text>
                     </View>
                     {renderModelSelectPill("control", controlSlot)}
@@ -159,10 +160,10 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                   >
                     <View style={{ gap: 1 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        执行步思考
+                        {L("执行步思考", "Action Thinking")}
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                        常规操作步 · 建议极速
+                        {L("常规操作步 · 建议极速", "Routine steps · Minimal recommended")}
                       </Text>
                     </View>
                     <SegmentedControl<ThinkingLevel>
@@ -170,7 +171,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                       width={204}
                       value={() => controlSlot().fastThinkingLevel}
                       onChange={(lvl) => setControlFastThinkingLevel(lvl)}
-                      options={THINKING_LEVEL_OPTIONS}
+                      options={getThinkingLevelOptions()}
                     />
                   </View>
 
@@ -189,10 +190,10 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                   >
                     <View style={{ gap: 1 }}>
                       <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                        思考深度
+                        {L("思考深度", "Reasoning Depth")}
                       </Text>
                       <Text style={{ ...TEXT_BASE, fontSize: 9.5, color: theme().textFaint }}>
-                        复杂推理 · 纠偏与语音模式
+                        {L("复杂推理 · 纠偏与语音模式", "Complex reasoning · recovery & voice")}
                       </Text>
                     </View>
                     <SegmentedControl<ThinkingLevel>
@@ -200,7 +201,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                       width={204}
                       value={() => controlSlot().thinkingLevel}
                       onChange={(lvl) => setModelSlotThinkingLevel("control", lvl)}
-                      options={THINKING_LEVEL_OPTIONS}
+                      options={getThinkingLevelOptions()}
                     />
                   </View>
 
@@ -219,10 +220,13 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                       }}
                     >
                       <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-                        {`${controlSlot().preset.shortName} 未配置 · 请在下方登录或填写密钥`}
+                        {L(
+                          `${controlSlot().preset.shortName} 未配置 · 请在下方登录或填写密钥`,
+                          `${controlSlot().preset.shortName} not configured · sign in or add a key below`,
+                        )}
                       </Text>
                       <UIButton
-                        label="去配置"
+                        label={L("去配置", "Configure")}
                         variant="ghost"
                         size="sm"
                         tone={() => "amber"}
@@ -256,9 +260,9 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                             color: theme().textPrimary,
                           }}
                         >
-                          快速决策
+                          {L("快速决策", "Fast Decision")}
                         </Text>
-                        {renderRoleBadge("可选加速", "subtle")}
+                        {renderRoleBadge(L("可选加速", "Optional"), "subtle")}
                       </View>
                       <Text
                         style={{
@@ -269,14 +273,14 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                         }}
                       >
                         {decisionState().enabled
-                          ? "快速分流快慢脑 · 校验界面进度"
-                          : "可选加速 · 默认由主脑自动切换"}
+                          ? L("快速分流快慢脑 · 校验界面进度", "Routes fast/slow steps & verifies UI progress")
+                          : L("可选加速 · 默认由主脑自动切换", "Optional accelerator · handled by Primary by default")}
                       </Text>
                     </View>
                     <PillToggle
                       enabled={() => decisionState().enabled}
-                      onLabel="开启"
-                      offLabel="关闭"
+                      onLabel={L("开启", "On")}
+                      offLabel={L("关闭", "Off")}
                       onPress={() => {
                         const next = !decisionState().enabled;
                         setDecisionSlotEnabled(next);
@@ -304,7 +308,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                         }}
                       >
                         <Text style={{ ...TEXT_BASE, fontSize: 11, color: theme().textMuted }}>
-                          决策模型
+                          {L("决策模型", "Decision Model")}
                         </Text>
                         {renderModelSelectPill("decision", decisionSlot)}
                       </View>
@@ -324,10 +328,13 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                           }}
                         >
                           <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-                            {`${decisionSlot().preset.shortName} 未配置 · 自动回退主脑`}
+                            {L(
+                              `${decisionSlot().preset.shortName} 未配置 · 自动回退主脑`,
+                              `${decisionSlot().preset.shortName} not configured · falling back to Primary`,
+                            )}
                           </Text>
                           <UIButton
-                            label="去配置"
+                            label={L("去配置", "Configure")}
                             variant="ghost"
                             size="sm"
                             tone={() => "amber"}
@@ -365,9 +372,9 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                             color: theme().textPrimary,
                           }}
                         >
-                          记忆整理
+                          {L("记忆整理", "Memory Worker")}
                         </Text>
-                        {renderRoleBadge("后台", "subtle")}
+                        {renderRoleBadge(L("后台", "Background"), "subtle")}
                       </View>
                       <Text
                         style={{
@@ -377,7 +384,10 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                           numberOfLines: 1,
                         }}
                       >
-                        后台提炼记忆与笔记 · 建议轻量模型
+                        {L(
+                          "后台提炼记忆与笔记 · 建议轻量模型",
+                          "Distills memories & notes · lightweight model recommended",
+                        )}
                       </Text>
                     </View>
                     {renderModelSelectPill("background", backgroundSlot)}
@@ -397,14 +407,14 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                     }}
                   >
                     <Text style={{ ...TEXT_BASE, fontSize: 10.5, color: theme().textMuted }}>
-                      思考深度
+                      {L("思考深度", "Reasoning Depth")}
                     </Text>
                     <SegmentedControl<ThinkingLevel>
                       size="md"
                       width={204}
                       value={() => backgroundSlot().thinkingLevel}
                       onChange={(lvl) => setModelSlotThinkingLevel("background", lvl)}
-                      options={THINKING_LEVEL_OPTIONS}
+                      options={getThinkingLevelOptions()}
                     />
                   </View>
 
@@ -423,19 +433,22 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                       }}
                     >
                       <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
-                        {`${backgroundSlot().preset.shortName} 未配置 · 暂未生效`}
+                        {L(
+                          `${backgroundSlot().preset.shortName} 未配置 · 暂未生效`,
+                          `${backgroundSlot().preset.shortName} not configured · inactive`,
+                        )}
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                         <If when={isProviderReady(controlSlot().preset.id)}>
                           <UIButton
-                            label="跟随主脑"
+                            label={L("跟随主脑", "Match Primary")}
                             variant="secondary"
                             size="sm"
                             onPress={followControlForBackground}
                           />
                         </If>
                         <UIButton
-                          label="去配置"
+                          label={L("去配置", "Configure")}
                           variant="ghost"
                           size="sm"
                           tone={() => "amber"}

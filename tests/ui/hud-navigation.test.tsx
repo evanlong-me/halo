@@ -3,7 +3,7 @@ import { expect, open, test } from "nsh/test";
 import type { VirtualCursorCommandPayload } from "../../src/agent/cursor/status";
 
 test("renders unified voice-first Halo HUD with minimalist dual shortcut hints", async () => {
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   expect(app.texts()).toContain("Halo");
   expect(
     app.texts().some(
@@ -38,7 +38,7 @@ test("renders unified voice-first Halo HUD with minimalist dual shortcut hints",
 
 
 test("opens Agent settings and App settings as separate views and switches providers", async () => {
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   expect(app.texts()).toContain("Agent");
   expect(app.texts()).toContain("软件设置");
 
@@ -185,7 +185,7 @@ test("opens Agent settings and App settings as separate views and switches provi
   await app.press("自定义代理");
   expect(app.texts()).toContain("代理地址（HTTP / HTTPS / SOCKS5）");
   expect(app.texts()).toContain("不走代理的地址（绕过列表）");
-  await app.press("跟随系统");
+  await app.press("跟随系统 >> nth=1");
   expect(app.texts()).toContain("版本更新");
   expect(app.texts()).toContain("系统权限");
   expect(app.texts()).toContain("管理权限");
@@ -199,7 +199,7 @@ test("opens Agent settings and App settings as separate views and switches provi
 
 
 test("opens permissions view exclusively and shows core permissions", async () => {
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   const permLabel = app.texts().find((t) => /^权限 \d+\/\d+$/.test(t));
   expect(permLabel).toBeDefined();
   await app.press(permLabel!);
@@ -222,7 +222,7 @@ test("opens permissions view exclusively and shows core permissions", async () =
 
 
 test("clicking a quick prompt stays on Home without opening a detail page", async () => {
-  const app = await open("./App.tsx");
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   await app.press("查看当前系统资源占用与最耗电应用");
   await app.waitFor("快捷指令", { timeout: 3000 });
   expect(app.texts()).toContain("快捷指令");
