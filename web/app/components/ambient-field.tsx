@@ -102,12 +102,8 @@ export function HaloAmbientField() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Seamless sunlit cotton-porcelain atmosphere across the whole scroll journey
-      const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-      baseGrad.addColorStop(0, "#fafaf7");
-      baseGrad.addColorStop(0.55, "#f8faf6");
-      baseGrad.addColorStop(1, "#f4f7f2");
-      ctx.fillStyle = baseGrad;
+      // Uniform sunlit cotton-porcelain base matching section edge feathers (#fafaf7)
+      ctx.fillStyle = "#fafaf7";
       ctx.fillRect(0, 0, w, h);
 
       // Gentle sunlit sky-blue breath gliding smoothly with scroll
