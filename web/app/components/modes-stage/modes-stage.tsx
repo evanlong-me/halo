@@ -202,13 +202,12 @@ export function ModesStage() {
   const desc = isControl ? dict.modesSection.controlDesc : dict.modesSection.realtimeDesc;
   const points = isControl ? dict.modesSection.controlPoints : dict.modesSection.realtimePoints;
   const activeTabLabel = isControl ? dict.modesSection.controlTab : dict.modesSection.realtimeTab;
-  const modeIndex = isControl ? "01" : "02";
 
   return (
     <section
       id="modes"
       data-halo-waypoint="modes"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-16 sm:px-8 sm:py-24"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28 lg:py-32"
     >
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-[620px]">
@@ -265,9 +264,8 @@ export function ModesStage() {
           } flex flex-col justify-between rounded-2xl lg:col-span-5`}
         >
           <div>
-            <div className="flex items-center justify-between text-[13px] text-ink-muted">
-              <span>{activeTabLabel}</span>
-              <span className="font-mono text-[12px]">{modeIndex}</span>
+            <div className="text-[13px] font-medium text-[#236c4e]">
+              {activeTabLabel}
             </div>
             <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">{title}</h3>
             <p className="mt-2.5 text-[15.5px] leading-[1.7] text-ink-secondary">{desc}</p>

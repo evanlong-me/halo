@@ -50,12 +50,12 @@ export default async function HomePage({
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "linear-gradient(180deg, rgba(16,48,96,0.18) 0%, rgba(16,48,96,0.02) 30%, rgba(16,38,24,0.02) 64%, rgba(12,28,20,0.52) 100%)",
+                "linear-gradient(180deg, rgba(10,36,80,0.24) 0%, rgba(12,42,88,0.04) 36%, rgba(12,34,20,0.08) 62%, rgba(8,24,16,0.64) 100%)",
             }}
           />
 
           <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-24 sm:px-8 sm:pt-32 lg:pt-36">
-            <h1 className="halo-sky-headline max-w-[15ch] text-balance text-[clamp(2.35rem,6.2vw,5.25rem)] leading-[1.06] font-bold tracking-[-0.045em]">
+            <h1 className="halo-sky-headline max-w-[11.5ch] text-balance text-[clamp(2.35rem,6vw,5.15rem)] leading-[1.04] font-bold tracking-[-0.045em]">
               {dict.hero.headline}
             </h1>
           </div>

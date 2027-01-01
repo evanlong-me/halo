@@ -42,7 +42,7 @@ export function ModelsSection() {
     <section
       id="models"
       data-halo-waypoint="models"
-      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-16 sm:px-8 sm:py-24"
+      className="mx-auto max-w-[1160px] scroll-mt-24 px-4 py-20 sm:px-8 sm:py-28 lg:py-32"
     >
       <div className="max-w-[600px]">
         <h2
@@ -54,7 +54,7 @@ export function ModelsSection() {
         >
           {dict.modelsSection.heading}
         </h2>
-        <p className="mt-3 text-[15.5px] leading-[1.7] text-ink-secondary sm:text-[16px]">
+        <p className="mt-4 max-w-[52ch] text-pretty text-[16px] leading-[1.68] text-ink-secondary">
           {dict.modelsSection.body}
         </p>
       </div>

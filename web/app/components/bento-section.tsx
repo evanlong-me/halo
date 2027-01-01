@@ -59,23 +59,23 @@ export function BentoSection({ locale }: { locale: Locale }) {
         className="halo-meadow-feather-bento pointer-events-none absolute inset-0"
       />
 
-      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-16 sm:px-8 sm:py-24">
+      <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-20 sm:px-8 sm:py-28 lg:py-32">
         <div className="max-w-[580px]">
           <h2
             data-halo-anchor="architecture"
             data-halo-anchor-align="right-top"
             data-halo-whisper-zh="待命中"
             data-halo-whisper-en="Ready"
-            className="halo-display-ink inline-block text-balance text-[length:var(--text-heading)] leading-[1.12] font-semibold tracking-[-0.035em]"
+            className="halo-display-ink inline-block text-balance text-[length:var(--text-heading)] leading-[1.1] font-semibold tracking-[-0.04em]"
           >
             {dict.bentoSection.heading}
           </h2>
-          <p className="mt-3 text-[16px] leading-[1.68] text-ink/86">
+          <p className="mt-4 max-w-[50ch] text-pretty text-[16px] leading-[1.68] text-ink/86">
             {dict.bentoSection.body}
           </p>
         </div>
 
-        <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-12">
+        <div className="mt-12 grid grid-cols-1 gap-5 md:grid-cols-12">
           {dict.bentoSection.tiles.map((tile, idx) => (
             <article
               key={tile.id}
@@ -86,7 +86,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
               data-halo-frame-radius="24"
               data-halo-frame-label-zh="已框选"
               data-halo-frame-label-en="Selected"
-              className={`flex flex-col justify-between rounded-[22px] bg-white/74 p-7 ring-1 ring-white/70 backdrop-blur-xl transition-colors duration-200 hover:bg-white/84 sm:p-8 ${getSpanClass(tile.span)}`}
+              className={`flex flex-col justify-between rounded-[22px] bg-white/74 p-7 ring-1 ring-white/70 backdrop-blur-xl transition-colors duration-200 hover:bg-white/84 sm:p-9 ${getSpanClass(tile.span)}`}
             >
               <div>
                 <div className="flex items-center gap-2 text-[13px] font-medium text-[#236c4e]">
@@ -96,7 +96,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
                 <h3 className="mt-3.5 text-[18px] font-semibold tracking-[-0.02em] text-ink">
                   {tile.title}
                 </h3>
-                <p className="mt-2 max-w-[54ch] text-[14.5px] leading-[1.68] text-ink-secondary">
+                <p className="mt-2.5 max-w-[50ch] text-pretty text-[14.5px] leading-[1.68] text-ink-secondary">
                   {tile.description}
                 </p>
               </div>
