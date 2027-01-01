@@ -26,6 +26,7 @@ const jetbrainsMono = JetBrains_Mono({
   weight: ["400", "500", "600"],
   variable: "--font-jetbrains-mono",
   display: "swap",
+  preload: false,
 });
 
 export function generateStaticParams() {
@@ -92,8 +93,8 @@ export async function generateMetadata({
       images: [
         {
           url: `${SITE_URL}/og-halo.jpg`,
-          width: 1200,
-          height: 630,
+          width: 2400,
+          height: 1260,
           alt: dict.meta.ogAlt,
         },
       ],
@@ -145,20 +146,13 @@ export default async function LocaleLayout({
           </PageScroll>
         </I18nProvider>
         {process.env.NODE_ENV === "production" && GA_MEASUREMENT_ID ? (
-          <>
-            <Script
-              async
-              strategy="lazyOnload"
-              src={`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`}
-            />
-            <Script
-              id="google-analytics"
-              strategy="lazyOnload"
-              dangerouslySetInnerHTML={{
-                __html: `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${GA_MEASUREMENT_ID}');`,
-              }}
-            />
-          </>
+          <Script
+            id="google-analytics"
+            strategy="afterInteractive"
+            dangerouslySetInnerHTML={{
+              __html: `(function(){var id='${GA_MEASUREMENT_ID}';window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.gtag=gtag;function load(){setTimeout(function(){var s=document.createElement('script');s.async=true;s.src='https://www.googletagmanager.com/gtag/js?id='+id;document.head.appendChild(s);gtag('js',new Date());gtag('config',id);},1500);}function sched(){if(window.requestIdleCallback){requestIdleCallback(load,{timeout:4000});}else{load();}}if(document.readyState==='complete'){sched();}else{window.addEventListener('load',sched,{once:true});}})();`,
+            }}
+          />
         ) : null}
       </body>
     </html>

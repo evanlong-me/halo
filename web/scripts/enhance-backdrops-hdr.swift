@@ -2,12 +2,17 @@ import Foundation
 import CoreImage
 import ImageIO
 
-struct Job {
-    let inputName: String
-    let fallbackName: String
+struct Variant {
     let hdrOutput: String
     let pngOutput: String
     let targetWidth: Double
+    let jpegQuality: Double
+}
+
+struct Job {
+    let inputName: String
+    let fallbackName: String
+    let variants: [Variant]
     let vibrance: Double
     let saturation: Double
     let contrast: Double
@@ -27,9 +32,20 @@ let jobs: [Job] = [
     Job(
         inputName: "hero-sky-meadow-master.png",
         fallbackName: "hero-sky-meadow.webp",
-        hdrOutput: "hero-sky-meadow-v4-hdr.jpg",
-        pngOutput: "hero-sky-meadow-v4-p3.png",
-        targetWidth: 3072,
+        variants: [
+            Variant(
+                hdrOutput: "hero-sky-meadow-v5-hdr.jpg",
+                pngOutput: "hero-sky-meadow-v5-p3.png",
+                targetWidth: 2400,
+                jpegQuality: 0.60
+            ),
+            Variant(
+                hdrOutput: "hero-sky-meadow-v5-m-hdr.jpg",
+                pngOutput: "hero-sky-meadow-v5-m-p3.png",
+                targetWidth: 1200,
+                jpegQuality: 0.62
+            ),
+        ],
         vibrance: 0.14,
         saturation: 1.06,
         contrast: 1.04,
@@ -41,9 +57,20 @@ let jobs: [Job] = [
     Job(
         inputName: "macos-sky-clouds-master.png",
         fallbackName: "macos-sky-clouds.webp",
-        hdrOutput: "macos-sky-clouds-v4-hdr.jpg",
-        pngOutput: "macos-sky-clouds-v4-p3.png",
-        targetWidth: 3200,
+        variants: [
+            Variant(
+                hdrOutput: "macos-sky-clouds-v5-hdr.jpg",
+                pngOutput: "macos-sky-clouds-v5-p3.png",
+                targetWidth: 2400,
+                jpegQuality: 0.68
+            ),
+            Variant(
+                hdrOutput: "macos-sky-clouds-v5-m-hdr.jpg",
+                pngOutput: "macos-sky-clouds-v5-m-p3.png",
+                targetWidth: 1200,
+                jpegQuality: 0.68
+            ),
+        ],
         vibrance: 0.14,
         saturation: 1.06,
         contrast: 1.04,
@@ -55,9 +82,20 @@ let jobs: [Job] = [
     Job(
         inputName: "meadow-horizon-closing-master.png",
         fallbackName: "meadow-horizon-closing.webp",
-        hdrOutput: "meadow-horizon-closing-v4-hdr.jpg",
-        pngOutput: "meadow-horizon-closing-v4-p3.png",
-        targetWidth: 3072,
+        variants: [
+            Variant(
+                hdrOutput: "meadow-horizon-closing-v5-hdr.jpg",
+                pngOutput: "meadow-horizon-closing-v5-p3.png",
+                targetWidth: 2400,
+                jpegQuality: 0.62
+            ),
+            Variant(
+                hdrOutput: "meadow-horizon-closing-v5-m-hdr.jpg",
+                pngOutput: "meadow-horizon-closing-v5-m-p3.png",
+                targetWidth: 1200,
+                jpegQuality: 0.64
+            ),
+        ],
         vibrance: 0.14,
         saturation: 1.06,
         contrast: 1.04,
@@ -111,7 +149,14 @@ func makeGainMask(from sdr: CIImage, threshold: Double) -> CIImage {
     let gamma = CIFilter(name: "CIGammaAdjust")!
     gamma.setValue(clamped, forKey: kCIInputImageKey)
     gamma.setValue(1.45, forKey: "inputPower")
-    return gamma.outputImage!
+
+    // Smooth the HDR illumination mask (standard UltraHDR practice):
+    // eliminates high-frequency noise in the gain map for ~8x smaller auxiliary payload
+    // while keeping base image sharpness untouched and preventing highlight haloing.
+    let blur = CIFilter(name: "CIGaussianBlur")!
+    blur.setValue(gamma.outputImage!.clampedToExtent(), forKey: kCIInputImageKey)
+    blur.setValue(12.0, forKey: kCIInputRadiusKey)
+    return blur.outputImage!.cropped(to: sdr.extent)
 }
 
 for job in jobs {
@@ -119,88 +164,92 @@ for job in jobs {
     let inputUrl = FileManager.default.fileExists(atPath: preferredUrl.path)
         ? preferredUrl
         : visualsDir.appendingPathComponent(job.fallbackName)
-    let hdrUrl = visualsDir.appendingPathComponent(job.hdrOutput)
-    let pngUrl = visualsDir.appendingPathComponent(job.pngOutput)
 
     guard let raw = CIImage(contentsOf: inputUrl) else {
         fputs("Failed to load \(inputUrl.path)\n", stderr)
         exit(1)
     }
 
-    // 1. High-fidelity Lanczos upscale to true Retina 3K+ width
-    let scale = job.targetWidth / raw.extent.width
-    let lanczos = CIFilter(name: "CILanczosScaleTransform")!
-    lanczos.setValue(raw, forKey: kCIInputImageKey)
-    lanczos.setValue(scale, forKey: "inputScale")
-    lanczos.setValue(1.0, forKey: "inputAspectRatio")
-    let targetW = Int(round(raw.extent.width * scale))
-    let targetH = Int(round(raw.extent.height * scale))
-    let targetExtent = CGRect(x: 0, y: 0, width: targetW, height: targetH)
-    let upscaled = lanczos.outputImage!.cropped(to: targetExtent)
+    for variant in job.variants {
+        let hdrUrl = visualsDir.appendingPathComponent(variant.hdrOutput)
+        let pngUrl = visualsDir.appendingPathComponent(variant.pngOutput)
 
-    // 2. Subtle optical micro-sharpness (zero haloing)
-    let sharpen = CIFilter(name: "CISharpenLuminance")!
-    sharpen.setValue(upscaled, forKey: kCIInputImageKey)
-    sharpen.setValue(job.sharpenAmount, forKey: "inputSharpness")
-    sharpen.setValue(1.0, forKey: "inputRadius")
+        // 1. High-fidelity Lanczos scaling to responsive target width
+        let scale = variant.targetWidth / raw.extent.width
+        let lanczos = CIFilter(name: "CILanczosScaleTransform")!
+        lanczos.setValue(raw, forKey: kCIInputImageKey)
+        lanczos.setValue(scale, forKey: "inputScale")
+        lanczos.setValue(1.0, forKey: "inputAspectRatio")
+        let targetW = Int(round(raw.extent.width * scale))
+        let targetH = Int(round(raw.extent.height * scale))
+        let targetExtent = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+        let scaled = lanczos.outputImage!.cropped(to: targetExtent)
 
-    // 3. Natural vivid Display P3 polish
-    let vib = CIFilter(name: "CIVibrance")!
-    vib.setValue(sharpen.outputImage!, forKey: kCIInputImageKey)
-    vib.setValue(job.vibrance, forKey: "inputAmount")
+        // 2. Subtle optical micro-sharpness (zero haloing)
+        let sharpen = CIFilter(name: "CISharpenLuminance")!
+        sharpen.setValue(scaled, forKey: kCIInputImageKey)
+        sharpen.setValue(job.sharpenAmount, forKey: "inputSharpness")
+        sharpen.setValue(1.0, forKey: "inputRadius")
 
-    let cc = CIFilter(name: "CIColorControls")!
-    cc.setValue(vib.outputImage!, forKey: kCIInputImageKey)
-    cc.setValue(job.saturation, forKey: kCIInputSaturationKey)
-    cc.setValue(job.contrast, forKey: kCIInputContrastKey)
-    cc.setValue(job.brightness, forKey: kCIInputBrightnessKey)
+        // 3. Natural vivid Display P3 polish
+        let vib = CIFilter(name: "CIVibrance")!
+        vib.setValue(sharpen.outputImage!, forKey: kCIInputImageKey)
+        vib.setValue(job.vibrance, forKey: "inputAmount")
 
-    let sdr = clamp(cc.outputImage!, minVal: 0.0, maxVal: 1.0).cropped(to: targetExtent)
+        let cc = CIFilter(name: "CIColorControls")!
+        cc.setValue(vib.outputImage!, forKey: kCIInputImageKey)
+        cc.setValue(job.saturation, forKey: kCIInputSaturationKey)
+        cc.setValue(job.contrast, forKey: kCIInputContrastKey)
+        cc.setValue(job.brightness, forKey: kCIInputBrightnessKey)
 
-    // 4. Extended-linear Display P3 HDR image (headroom up to 2.3x SDR white)
-    let boosted = CIFilter(name: "CIColorMatrix")!
-    boosted.setValue(sdr, forKey: kCIInputImageKey)
-    boosted.setValue(CIVector(x: job.hdrHeadroom, y: 0, z: 0, w: 0), forKey: "inputRVector")
-    boosted.setValue(CIVector(x: 0, y: job.hdrHeadroom, z: 0, w: 0), forKey: "inputGVector")
-    boosted.setValue(CIVector(x: 0, y: 0, z: job.hdrHeadroom, w: 0), forKey: "inputBVector")
-    boosted.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+        let sdr = clamp(cc.outputImage!, minVal: 0.0, maxVal: 1.0).cropped(to: targetExtent)
 
-    let mask = makeGainMask(from: sdr, threshold: job.highlightThreshold)
+        // 4. Extended-linear Display P3 HDR image (headroom up to 2.3x SDR white)
+        let boosted = CIFilter(name: "CIColorMatrix")!
+        boosted.setValue(sdr, forKey: kCIInputImageKey)
+        boosted.setValue(CIVector(x: job.hdrHeadroom, y: 0, z: 0, w: 0), forKey: "inputRVector")
+        boosted.setValue(CIVector(x: 0, y: job.hdrHeadroom, z: 0, w: 0), forKey: "inputGVector")
+        boosted.setValue(CIVector(x: 0, y: 0, z: job.hdrHeadroom, w: 0), forKey: "inputBVector")
+        boosted.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
 
-    let blend = CIFilter(name: "CIBlendWithMask")!
-    blend.setValue(sdr, forKey: kCIInputBackgroundImageKey)
-    blend.setValue(boosted.outputImage!.cropped(to: targetExtent), forKey: kCIInputImageKey)
-    blend.setValue(mask, forKey: kCIInputMaskImageKey)
-    let hdr = blend.outputImage!.cropped(to: targetExtent)
+        let mask = makeGainMask(from: sdr, threshold: job.highlightThreshold)
 
-    do {
-        try ctx.writeJPEGRepresentation(
-            of: sdr,
-            to: hdrUrl,
-            colorSpace: displayP3,
-            options: [
-                CIImageRepresentationOption.hdrImage: hdr,
-                kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.94,
-            ]
-        )
-        try ctx.writePNGRepresentation(
-            of: sdr,
-            to: pngUrl,
-            format: .RGBA8,
-            colorSpace: displayP3,
-            options: [:]
-        )
-    } catch {
-        fputs("Failed writing outputs for \(job.inputName): \(error)\n", stderr)
-        exit(1)
-    }
+        let blend = CIFilter(name: "CIBlendWithMask")!
+        blend.setValue(sdr, forKey: kCIInputBackgroundImageKey)
+        blend.setValue(boosted.outputImage!.cropped(to: targetExtent), forKey: kCIInputImageKey)
+        blend.setValue(mask, forKey: kCIInputMaskImageKey)
+        let hdr = blend.outputImage!.cropped(to: targetExtent)
 
-    if let src = CGImageSourceCreateWithURL(hdrUrl as CFURL, nil) {
-        let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap)
-        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
-        let w = props?[kCGImagePropertyPixelWidth] ?? 0
-        let h = props?[kCGImagePropertyPixelHeight] ?? 0
-        let colorModel = props?[kCGImagePropertyProfileName] ?? "unknown"
-        print("OK \(job.hdrOutput): \(w)x\(h), profile=\(colorModel), isoGainMap=\(isoAux != nil), src=\(inputUrl.lastPathComponent)")
+        do {
+            try ctx.writeJPEGRepresentation(
+                of: sdr,
+                to: hdrUrl,
+                colorSpace: displayP3,
+                options: [
+                    CIImageRepresentationOption.hdrImage: hdr,
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: variant.jpegQuality,
+                ]
+            )
+            try ctx.writePNGRepresentation(
+                of: sdr,
+                to: pngUrl,
+                format: .RGBA8,
+                colorSpace: displayP3,
+                options: [:]
+            )
+        } catch {
+            fputs("Failed writing outputs for \(variant.hdrOutput): \(error)\n", stderr)
+            exit(1)
+        }
+
+        if let src = CGImageSourceCreateWithURL(hdrUrl as CFURL, nil) {
+            let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap)
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+            let w = props?[kCGImagePropertyPixelWidth] ?? 0
+            let h = props?[kCGImagePropertyPixelHeight] ?? 0
+            let colorModel = props?[kCGImagePropertyProfileName] ?? "unknown"
+            let size = (try? FileManager.default.attributesOfItem(atPath: hdrUrl.path)[.size] as? Int) ?? 0
+            print("OK \(variant.hdrOutput): \(w)x\(h), \(size / 1024)KB, q=\(variant.jpegQuality), profile=\(colorModel), isoGainMap=\(isoAux != nil), src=\(inputUrl.lastPathComponent)")
+        }
     }
 }

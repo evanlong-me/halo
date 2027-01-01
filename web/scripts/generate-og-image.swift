@@ -12,7 +12,7 @@ let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let visualsDir = cwd.appendingPathComponent("public/visuals")
 let skyUrl: URL = CommandLine.arguments.count > 1
     ? URL(fileURLWithPath: CommandLine.arguments[1])
-    : visualsDir.appendingPathComponent("hero-sky-meadow-v4-hdr.jpg")
+    : visualsDir.appendingPathComponent("hero-sky-meadow-v5-hdr.jpg")
 let hudUrl = visualsDir.appendingPathComponent("halo-hud-preview.jpg")
 let outPngUrl = cwd.appendingPathComponent("public/og-halo-tmp.png")
 

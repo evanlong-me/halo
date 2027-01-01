@@ -15,8 +15,6 @@ import { SkyBackdrop } from "../components/sky-backdrop";
 
 const GITHUB_REPO_URL = "https://github.com/evanlong-me/halo";
 
-export const revalidate = 60;
-
 export default async function HomePage({
   params,
 }: {
@@ -31,6 +29,23 @@ export default async function HomePage({
 
   return (
     <div className="relative min-h-dvh overflow-x-clip text-ink">
+      <link
+        rel="preload"
+        as="image"
+        media="(dynamic-range: high)"
+        imageSrcSet="/visuals/hero-sky-meadow-v5-m-hdr.jpg 1200w, /visuals/hero-sky-meadow-v5-hdr.jpg 2400w"
+        imageSizes="100vw"
+        fetchPriority="high"
+      />
+      <link
+        rel="preload"
+        as="image"
+        media="(dynamic-range: standard)"
+        type="image/avif"
+        imageSrcSet="/visuals/hero-sky-meadow-v5-m.avif 1200w, /visuals/hero-sky-meadow-v5.avif 2400w"
+        imageSizes="100vw"
+        fetchPriority="high"
+      />
       <HaloJsonLd locale={locale} />
       <SiteHeader />
 
@@ -38,8 +53,13 @@ export default async function HomePage({
         {/* ================= HERO ================= */}
         <section className="relative flex min-h-dvh w-full flex-col justify-between overflow-hidden">
           <SkyBackdrop
-            src="/visuals/hero-sky-meadow-v4.webp"
-            hdrSrc="/visuals/hero-sky-meadow-v4-hdr.jpg"
+            src="/visuals/hero-sky-meadow-v5.webp"
+            srcSet="/visuals/hero-sky-meadow-v5-m.webp 1200w, /visuals/hero-sky-meadow-v5.webp 2400w"
+            avifSrcSet="/visuals/hero-sky-meadow-v5-m.avif 1200w, /visuals/hero-sky-meadow-v5.avif 2400w"
+            hdrSrc="/visuals/hero-sky-meadow-v5-hdr.jpg"
+            hdrSrcSet="/visuals/hero-sky-meadow-v5-m-hdr.jpg 1200w, /visuals/hero-sky-meadow-v5-hdr.jpg 2400w"
+            sizes="100vw"
+            placeholderTone="hero"
             objectPosition="bottom"
             driftVariant="a"
             parallax={20}
@@ -117,8 +137,13 @@ export default async function HomePage({
           className="relative flex min-h-[440px] w-full scroll-mt-24 items-center overflow-hidden sm:min-h-[520px]"
         >
           <SkyBackdrop
-            src="/visuals/meadow-horizon-closing-v4.webp"
-            hdrSrc="/visuals/meadow-horizon-closing-v4-hdr.jpg"
+            src="/visuals/meadow-horizon-closing-v5.webp"
+            srcSet="/visuals/meadow-horizon-closing-v5-m.webp 1200w, /visuals/meadow-horizon-closing-v5.webp 2400w"
+            avifSrcSet="/visuals/meadow-horizon-closing-v5-m.avif 1200w, /visuals/meadow-horizon-closing-v5.avif 2400w"
+            hdrSrc="/visuals/meadow-horizon-closing-v5-hdr.jpg"
+            hdrSrcSet="/visuals/meadow-horizon-closing-v5-m-hdr.jpg 1200w, /visuals/meadow-horizon-closing-v5-hdr.jpg 2400w"
+            sizes="100vw"
+            placeholderTone="meadow"
             objectPosition="bottom"
             driftVariant="b"
             parallax={16}

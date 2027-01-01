@@ -1,5 +1,4 @@
 "use client";
-/* eslint-disable @next/next/no-img-element */
 
 import { useRef, useState } from "react";
 import type { ShowcaseTab } from "@/lib/dictionaries";
@@ -86,15 +85,20 @@ export function ShowcaseSection() {
           className="lg:col-span-7"
         >
           <div className="overflow-hidden rounded-[22px] bg-[#14171a] shadow-[0_28px_64px_-24px_rgba(12,30,54,0.28),0_0_0_0.5px_rgba(17,24,39,0.12)]">
-            <img
-              src="/visuals/halo-hud-preview.jpg"
-              alt={dict.showcaseSection.previewAlt}
-              width={1690}
-              height={1380}
-              loading="eager"
-              decoding="async"
-              className="halo-hdr-backdrop block h-auto w-full object-cover"
-            />
+            <picture className="block w-full">
+              <source srcSet="/visuals/halo-hud-preview-v2.avif" type="image/avif" />
+              <source srcSet="/visuals/halo-hud-preview-v2.webp" type="image/webp" />
+              <img
+                src="/visuals/halo-hud-preview-v2.jpg"
+                alt={dict.showcaseSection.previewAlt}
+                width={1690}
+                height={1380}
+                loading="lazy"
+                decoding="async"
+                fetchPriority="low"
+                className="halo-hdr-backdrop block h-auto w-full object-cover"
+              />
+            </picture>
           </div>
         </div>
 

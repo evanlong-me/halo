@@ -3,15 +3,27 @@
 import { useEffect, useRef } from "react";
 import { usePageScroll } from "./page-scroll";
 
+const PLACEHOLDER_GRADIENTS: Record<"hero" | "clouds" | "meadow", string> = {
+  hero: "linear-gradient(180deg, #0b4a96 0%, #1b6dc4 38%, #5aa0dc 58%, #6c9a5e 74%, #2f5b35 100%)",
+  clouds: "linear-gradient(180deg, #1b5ca8 0%, #4b8fd1 52%, #9dc7e8 100%)",
+  meadow: "linear-gradient(180deg, #e7f0e9 0%, #bfd8c3 45%, #7ba477 82%, #4c744b 100%)",
+};
+
 /**
  * Living sunlit sky & wildflower meadow backdrop:
+ * - Responsive AVIF / WebP / ISO 21496-1 Display P3 HDR JPEG <picture> delivery
+ * - Instant color-matched atmospheric placeholder gradient (zero blank white flash)
  * - Gentle continuous cloud/breeze micro-drift (CSS GPU transform)
  * - Subtle mouse & scroll optical parallax
- * - Soft drifting warm sunlight sheen
  */
 export function SkyBackdrop({
   src,
+  srcSet,
+  avifSrcSet,
   hdrSrc,
+  hdrSrcSet,
+  sizes = "100vw",
+  placeholderTone = "meadow",
   objectPosition = "center",
   driftVariant = "a",
   parallax = 20,
@@ -21,7 +33,12 @@ export function SkyBackdrop({
   priority = false,
 }: {
   src: string;
+  srcSet?: string;
+  avifSrcSet?: string;
   hdrSrc?: string;
+  hdrSrcSet?: string;
+  sizes?: string;
+  placeholderTone?: "hero" | "clouds" | "meadow";
   objectPosition?: "center" | "bottom" | "top";
   driftVariant?: "a" | "b";
   parallax?: number;
@@ -102,18 +119,32 @@ export function SkyBackdrop({
       ref={wrapRef}
       aria-hidden="true"
       className={`pointer-events-none absolute inset-0 overflow-hidden select-none ${edgeFadeCls}`}
+      style={{ background: PLACEHOLDER_GRADIENTS[placeholderTone] }}
     >
       <div ref={layerRef} className="absolute -inset-12 will-change-transform">
         <picture className="block h-full w-full">
-          {hdrSrc ? (
-            <source srcSet={hdrSrc} type="image/jpeg" media="(dynamic-range: high)" />
+          {hdrSrcSet || hdrSrc ? (
+            <source
+              srcSet={hdrSrcSet ?? hdrSrc}
+              sizes={sizes}
+              type="image/jpeg"
+              media="(dynamic-range: high)"
+            />
+          ) : null}
+          {avifSrcSet ? (
+            <source srcSet={avifSrcSet} sizes={sizes} type="image/avif" />
+          ) : null}
+          {srcSet ? (
+            <source srcSet={srcSet} sizes={sizes} type="image/webp" />
           ) : null}
           <img
             src={src}
+            srcSet={srcSet}
+            sizes={sizes}
             alt=""
             loading={priority ? "eager" : "lazy"}
-            decoding="async"
-            fetchPriority={priority ? "high" : "auto"}
+            decoding={priority ? "sync" : "async"}
+            fetchPriority={priority ? "high" : "low"}
             className={`halo-hdr-backdrop h-full w-full object-cover ${posCls} ${opacityClass} ${blurClass} ${
               driftVariant === "a" ? "halo-sky-drift-a" : "halo-sky-drift-b"
             }`}

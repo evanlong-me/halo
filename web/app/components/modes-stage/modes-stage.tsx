@@ -357,8 +357,13 @@ export function ModesStage() {
             className="relative mt-4 h-[260px] w-full cursor-pointer overflow-hidden rounded-2xl shadow-[0_14px_38px_-14px_rgba(15,44,88,0.22),0_0_0_0.5px_rgba(17,24,39,0.08)] select-none sm:mt-5 sm:h-[300px]"
           >
             <SkyBackdrop
-              src="/visuals/macos-sky-clouds-v4.webp"
-              hdrSrc="/visuals/macos-sky-clouds-v4-hdr.jpg"
+              src="/visuals/macos-sky-clouds-v5.webp"
+              srcSet="/visuals/macos-sky-clouds-v5-m.webp 1200w, /visuals/macos-sky-clouds-v5.webp 2400w"
+              avifSrcSet="/visuals/macos-sky-clouds-v5-m.avif 1200w, /visuals/macos-sky-clouds-v5.avif 2400w"
+              hdrSrc="/visuals/macos-sky-clouds-v5-hdr.jpg"
+              hdrSrcSet="/visuals/macos-sky-clouds-v5-m-hdr.jpg 1200w, /visuals/macos-sky-clouds-v5-hdr.jpg 2400w"
+              sizes="(max-width: 1160px) 100vw, 1160px"
+              placeholderTone="clouds"
               objectPosition="bottom"
               driftVariant="a"
               parallax={10}
