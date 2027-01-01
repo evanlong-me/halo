@@ -166,7 +166,7 @@ export function PageScroll({ children }: { children: ReactNode }) {
                   className={`text-[11.5px] leading-none font-medium tracking-[-0.01em] transition-[opacity,transform,color] duration-200 ${
                     active
                       ? onSky
-                        ? "translate-x-0 text-white opacity-100 drop-shadow-[0_1px_6px_rgba(14,42,82,0.35)]"
+                        ? "translate-x-0 text-white opacity-100"
                         : "translate-x-0 text-ink opacity-100"
                       : onSky
                         ? "translate-x-1 text-white/75 opacity-0 group-hover/rail:translate-x-0 group-hover/rail:opacity-75 group-hover:!text-white group-hover:!opacity-100"

@@ -75,9 +75,6 @@ body {
 /* Crisp sunlit white display headline over vivid HDR blue sky */
 .halo-sky-headline {
   color: #ffffff;
-  text-shadow:
-    0 2px 14px rgba(8, 36, 76, 0.42),
-    0 4px 32px rgba(8, 36, 76, 0.28);
 }
 
 /* Monumental footer.design watermark wordmark in serene daylight mist */

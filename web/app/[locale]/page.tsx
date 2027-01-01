@@ -50,7 +50,7 @@ export default async function HomePage({
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "radial-gradient(ellipse 68% 46% at 22% 24%, rgba(8, 38, 86, 0.34) 0%, rgba(8, 38, 86, 0.12) 48%, rgba(8, 38, 86, 0) 78%), linear-gradient(180deg, rgba(10, 42, 92, 0.22) 0%, rgba(16, 48, 96, 0.02) 34%, rgba(16, 38, 24, 0.04) 62%, rgba(8, 24, 16, 0.62) 100%)",
+                "linear-gradient(180deg, rgba(16,48,96,0.18) 0%, rgba(16,48,96,0.02) 30%, rgba(16,38,24,0.02) 64%, rgba(12,28,20,0.52) 100%)",
             }}
           />
 
@@ -63,10 +63,10 @@ export default async function HomePage({
           <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-10 pb-16 sm:px-8 sm:pt-12 sm:pb-24">
             <div className="grid grid-cols-1 items-end gap-6 lg:grid-cols-12 lg:gap-10">
               <div className="min-w-0 lg:col-span-6">
-                <p className="max-w-[44ch] text-[15.5px] leading-[1.7] text-white/95 drop-shadow-[0_1px_12px_rgba(10,24,20,0.35)] sm:text-[16px]">
+                <p className="max-w-[44ch] text-[15.5px] leading-[1.7] text-white/95 sm:text-[16px]">
                   {dict.hero.subheadline}
                 </p>
-                <p className="mt-4 inline-flex items-center gap-2 font-mono text-[13px] text-white/90 drop-shadow-[0_1px_10px_rgba(10,24,20,0.32)]">
+                <p className="mt-4 inline-flex items-center gap-2 font-mono text-[13px] text-white/90">
                   <span
                     aria-hidden="true"
                     className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34d399] shadow-[0_0_8px_rgba(52,211,153,0.65)]"

@@ -281,16 +281,6 @@ cg.interpolationQuality = .high
 // Draw vivid sky & meadow backdrop
 cg.draw(skyCG, in: CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
 
-// Soft localized deep-sky radial tint behind left brand typography
-let leftColors = [
-    CGColor(colorSpace: srgbSpace, components: [8.0 / 255.0, 34.0 / 255.0, 82.0 / 255.0, 0.24])!,
-    CGColor(colorSpace: srgbSpace, components: [8.0 / 255.0, 34.0 / 255.0, 82.0 / 255.0, 0.08])!,
-    CGColor(colorSpace: srgbSpace, components: [8.0 / 255.0, 34.0 / 255.0, 82.0 / 255.0, 0.0])!,
-] as CFArray
-let leftGrad = CGGradient(colorsSpace: srgbSpace, colors: leftColors, locations: [0.0, 0.55, 1.0])!
-let leftCenter = CGPoint(x: 470, y: 740)
-cg.drawRadialGradient(leftGrad, startCenter: leftCenter, startRadius: 0, endCenter: leftCenter, endRadius: 680, options: [.drawsBeforeStartLocation])
-
 // Draw authentic soft macOS floating-window ambient drop shadow
 let outerPath = CGPath(roundedRect: hudRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 cg.saveGState()
@@ -330,12 +320,7 @@ cg.setLineWidth(1.0)
 cg.strokePath()
 cg.restoreGState()
 
-// 7. Left-side crisp brand lockup positioned cleanly in clear deep-blue sky
-let textShadow = NSShadow()
-textShadow.shadowOffset = NSSize(width: 0, height: -5)
-textShadow.shadowBlurRadius = 18
-textShadow.shadowColor = NSColor(srgbRed: 8.0 / 255.0, green: 32.0 / 255.0, blue: 74.0 / 255.0, alpha: 0.38)
-
+// 7. Left-side crisp flat white brand lockup positioned cleanly in clear deep-blue sky
 let brandX: CGFloat = 132
 let titleTopY: CGFloat = 452
 let titleCGY: CGFloat = CGFloat(canvasH) - titleTopY - 140
@@ -362,11 +347,6 @@ func drawHaloPointerMark(in ctx: CGContext, frame: CGRect, fill: CGColor) {
     path.closeSubpath()
 
     ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -5),
-        blur: 18,
-        color: CGColor(colorSpace: srgbSpace, components: [8.0 / 255.0, 32.0 / 255.0, 74.0 / 255.0, 0.36])!
-    )
     ctx.setFillColor(fill)
     ctx.addPath(path)
     ctx.fillPath()
@@ -384,7 +364,6 @@ let wordmarkAttrs: [NSAttributedString.Key: Any] = [
     .font: NSFont.systemFont(ofSize: 128, weight: .bold),
     .foregroundColor: NSColor.white,
     .kern: -4.2,
-    .shadow: textShadow,
 ]
 NSAttributedString(string: "Halo", attributes: wordmarkAttrs)
     .draw(at: NSPoint(x: brandX + 114, y: titleCGY - 8))
@@ -393,7 +372,6 @@ let subtitleAttrs: [NSAttributedString.Key: Any] = [
     .font: NSFont.systemFont(ofSize: 56, weight: .semibold),
     .foregroundColor: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.96),
     .kern: -1.6,
-    .shadow: textShadow,
 ]
 NSAttributedString(string: "Your Mac, in one line", attributes: subtitleAttrs)
     .draw(at: NSPoint(x: brandX, y: titleCGY - 96))
@@ -402,7 +380,6 @@ let metaAttrs: [NSAttributedString.Key: Any] = [
     .font: NSFont.systemFont(ofSize: 31, weight: .medium),
     .foregroundColor: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.88),
     .kern: -0.2,
-    .shadow: textShadow,
 ]
 NSAttributedString(string: "macOS · Local-first · Open Source", attributes: metaAttrs)
     .draw(at: NSPoint(x: brandX, y: titleCGY - 160))
