@@ -121,35 +121,51 @@ body {
   -webkit-backdrop-filter: blur(24px) saturate(145%);
 }
 
-/* Pure gradient cubic S-curve edge feathering (zero mask-image tile seams on HDR layers) */
+/* True cubic S-curve alpha-mask dissolve for mid/lower sections (Bento & Closing) */
+.halo-backdrop-fade-both {
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.02) 4%,
+    rgba(0, 0, 0, 0.09) 10%,
+    rgba(0, 0, 0, 0.24) 16%,
+    rgba(0, 0, 0, 0.48) 23%,
+    rgba(0, 0, 0, 0.78) 29%,
+    #000 36%,
+    #000 68%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.48) 83%,
+    rgba(0, 0, 0, 0.2) 90%,
+    rgba(0, 0, 0, 0.05) 96%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.02) 4%,
+    rgba(0, 0, 0, 0.09) 10%,
+    rgba(0, 0, 0, 0.24) 16%,
+    rgba(0, 0, 0, 0.48) 23%,
+    rgba(0, 0, 0, 0.78) 29%,
+    #000 36%,
+    #000 68%,
+    rgba(0, 0, 0, 0.78) 76%,
+    rgba(0, 0, 0, 0.48) 83%,
+    rgba(0, 0, 0, 0.2) 90%,
+    rgba(0, 0, 0, 0.05) 96%,
+    transparent 100%
+  );
+}
+
+/* Bottom-only cubic S-curve dissolve (keeps upper Hero HDR sky free of full-viewport mask tiles) */
 .halo-edge-feather-bottom {
   background: linear-gradient(
     180deg,
     rgba(250, 250, 247, 0) 0%,
-    rgba(250, 250, 247, 0) 76%,
-    rgba(250, 250, 247, 0.06) 82%,
-    rgba(250, 250, 247, 0.24) 88%,
-    rgba(250, 250, 247, 0.56) 93%,
-    rgba(250, 250, 247, 0.86) 97%,
-    #fafaf7 100%
-  );
-}
-
-.halo-edge-feather-both {
-  background: linear-gradient(
-    180deg,
-    #fafaf7 0%,
-    rgba(250, 250, 247, 0.96) 4%,
-    rgba(250, 250, 247, 0.86) 10%,
-    rgba(250, 250, 247, 0.68) 16%,
-    rgba(250, 250, 247, 0.44) 23%,
-    rgba(250, 250, 247, 0.16) 29%,
-    rgba(250, 250, 247, 0) 36%,
-    rgba(250, 250, 247, 0) 68%,
-    rgba(250, 250, 247, 0.18) 76%,
-    rgba(250, 250, 247, 0.46) 83%,
-    rgba(250, 250, 247, 0.76) 90%,
-    rgba(250, 250, 247, 0.94) 96%,
+    rgba(250, 250, 247, 0.06) 22%,
+    rgba(250, 250, 247, 0.22) 44%,
+    rgba(250, 250, 247, 0.52) 66%,
+    rgba(250, 250, 247, 0.84) 86%,
     #fafaf7 100%
   );
 }
@@ -175,6 +191,41 @@ body {
     rgba(var(--halo-feather-rgb), 0.36) 74%,
     transparent 100%
   );
+}
+
+/* Mobile-only gentle breeze drift on the single backdrop layer (desktop uses unified rAF transform) */
+@keyframes halo-sky-drift-a {
+  0% {
+    transform: scale(1.02) translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: scale(1.05) translate3d(-0.8%, -0.4%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(0%, 0%, 0);
+  }
+}
+
+@keyframes halo-sky-drift-b {
+  0% {
+    transform: scale(1.02) translate3d(-0.4%, 0.2%, 0);
+  }
+  50% {
+    transform: scale(1.05) translate3d(0.7%, -0.4%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(-0.4%, 0.2%, 0);
+  }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .halo-sky-drift-mobile-a {
+    animation: halo-sky-drift-a 28s ease-in-out infinite;
+  }
+
+  .halo-sky-drift-mobile-b {
+    animation: halo-sky-drift-b 32s ease-in-out infinite;
+  }
 }
 
 /* Crisp zero-blur reveal & directional tab panel glide transitions */
@@ -288,6 +339,8 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .halo-sky-drift-mobile-a,
+  .halo-sky-drift-mobile-b,
   .halo-view-enter,
   .halo-tab-from-right,
   .halo-tab-from-left,

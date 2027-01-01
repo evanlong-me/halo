@@ -71,12 +71,12 @@ export default async function HomePage({
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "linear-gradient(180deg, rgba(10,36,80,0.22) 0%, rgba(12,42,88,0.02) 34%, rgba(10,28,18,0.16) 56%, rgba(10,28,18,0.46) 70%, rgba(10,28,18,0.52) 80%, rgba(10,28,18,0.18) 87%, rgba(10,28,18,0) 93%, rgba(10,28,18,0) 100%)",
+                "linear-gradient(180deg, rgba(10,36,80,0.22) 0%, rgba(12,42,88,0.02) 34%, rgba(10,28,18,0.16) 56%, rgba(10,28,18,0.46) 70%, rgba(10,28,18,0.52) 78%, rgba(10,28,18,0.18) 85%, rgba(10,28,18,0) 90%, rgba(10,28,18,0) 100%)",
             }}
           />
           <div
             aria-hidden="true"
-            className="halo-edge-feather-bottom pointer-events-none absolute inset-0"
+            className="halo-edge-feather-bottom pointer-events-none absolute inset-x-0 bottom-0 h-[28%]"
           />
 
           <div className="relative z-10 mx-auto w-full max-w-[1160px] px-4 pt-24 sm:px-8 sm:pt-32 lg:pt-36">
